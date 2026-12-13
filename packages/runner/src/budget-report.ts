@@ -218,13 +218,13 @@ const width = (s: string): number => Array.from(s).length;
 const pad = (s: string, w: number): string => s + ' '.repeat(Math.max(0, w - width(s)));
 
 /**
- * `PASSED`/`FAILED`/`ERROR` with no stop; `ERROR: setup`; `STOPPED: <reason> (<scope>)` when the
+ * `PASSED`/`FAILED`/`ERROR` with no stop; `ERROR: setup` or `ERROR: infra`; `STOPPED: <reason> (<scope>)` when the
  * budget ended it without a verdict; `FAILED (<reason>: <scope>)` when a failed verdict stands and
  * the budget also tripped.
  */
 function verdict(status: TestBudgetReport['status'], stop: TestBudgetReport['stop']): string {
   if (!stop) return status.toUpperCase();
-  if (stop.reason === 'setup') return 'ERROR: setup';
+  if (stop.reason === 'setup' || stop.reason === 'infra') return `ERROR: ${stop.reason}`;
   if (status === 'failed') return `FAILED (${stop.reason}${stop.scope ? `: ${stop.scope}` : ''})`;
   return `STOPPED: ${stop.reason}${stop.scope ? ` (${stop.scope})` : ''}`;
 }

@@ -1,3 +1,5 @@
+import { EXIT_FAILED, EXIT_INFRA, EXIT_OK } from './exit-codes.js';
+
 export {
   BudgetConfigError,
   DEFAULT_BUDGETS,
@@ -84,5 +86,26 @@ export {
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 
-/** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 config or infra error. */
-export const EXIT = { ok: 0, failed: 1, error: 2 } as const;
+export {
+  EXIT_FAILED,
+  EXIT_INFRA,
+  EXIT_OK,
+  exitCodeFor,
+  testExitCode,
+  type ExitCode,
+  type ExitOptions,
+  type ExitRun,
+  type ExitTest,
+  type RunProblem,
+  type RunProblemKind,
+} from './exit-codes.js';
+export {
+  runSuite,
+  type DriverLease,
+  type RunSuiteInput,
+  type RunSuiteResult,
+  type SuiteTestOptions,
+} from './run-suite.js';
+
+/** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 config or infra error. See exit-codes.ts. */
+export const EXIT = { ok: EXIT_OK, failed: EXIT_FAILED, error: EXIT_INFRA } as const;

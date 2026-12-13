@@ -136,7 +136,7 @@ export function failureType(t: Pick<ReportTest, 'cause' | 'steps'>): string {
   return failing?.result?.cause ?? 'step';
 }
 
-/** Why an `error` test has no verdict: its reason (`timeout`, `budget`, `setup`, `cancelled`), else `assertion` or `error`. */
+/** Why an `error` test has no verdict: its reason (`timeout`, `budget`, `setup`, `cancelled`, `infra`), else `assertion` or `error`. */
 export function errorType(t: Pick<ReportTest, 'reason' | 'cause'>): string {
   return t.reason ?? (t.cause === 'assertion' ? 'assertion' : 'error');
 }

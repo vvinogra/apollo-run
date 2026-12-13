@@ -1,0 +1,375 @@
+import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import * as net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import {
+  CleanupStack,
+  defaultRunner,
+  defaultSpawner,
+  sharedSignalCleanup,
+  systemClock,
+  type ChildHandle,
+  type Clock,
+  type Runner,
+  type SignalCleanup,
+  type Spawner,
+} from '@appolo/devices';
+
+/** mitmproxy 10.1 added the `savehar` addon and its `hardump` option. */
+export const MIN_MITMDUMP_VERSION = { major: 10, minor: 1 } as const;
+
+export const MITMDUMP_INSTALL_HINT =
+  'Install mitmproxy 10.1 or newer: `pipx install mitmproxy` (or `brew install mitmproxy` on macOS), then make sure `mitmdump` is on PATH.';
+
+/** `mitmdump` is missing, too old or broken. The message carries the install hint. */
+export class MitmdumpUnavailableError extends Error {
+  constructor(reason: string, options?: { cause?: unknown }) {
+    super(`network capture needs mitmdump: ${reason}. ${MITMDUMP_INSTALL_HINT}`, options);
+    this.name = 'MitmdumpUnavailableError';
+  }
+}
+
+/** mitmdump started but did not become ready (it exited, or the readiness budget ran out). */
+export class MitmdumpStartError extends Error {
+  constructor(message: string, readonly stderr: string) {
+    super(stderr ? `${message}\n${stderr}` : message);
+    this.name = 'MitmdumpStartError';
+  }
+}
+
+export interface MitmdumpCommand {
+  /** Program to run (default `mitmdump`). Tests point it at `process.execPath`. */
+  command?: string;
+  /** Arguments put before mitmdump's own, e.g. the path of a fake mitmdump script. */
+  commandArgs?: readonly string[];
+}
+
+export interface PreflightOptions extends MitmdumpCommand {
+  run?: Runner;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface MitmdumpVersion { major: number; minor: number; patch: number; raw: string }
+
+/** Parses `mitmdump --version` output (`Mitmproxy: 10.1.5` on its first line). */
+export function parseMitmdumpVersion(output: string): MitmdumpVersion | null {
+  const m = /mitmproxy:?\s+v?(\d+)\.(\d+)(?:\.(\d+))?/i.exec(output) ?? /\b(\d+)\.(\d+)(?:\.(\d+))?\b/.exec(output);
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3] ?? 0), raw: m[0] };
+}
+
+function atLeast(v: MitmdumpVersion, min: { major: number; minor: number }): boolean {
+  return v.major > min.major || (v.major === min.major && v.minor >= min.minor);
+}
+
+/**
+ * Checks once per run that `mitmdump` is installed and new enough for
+ * `--set hardump=`. Throws `MitmdumpUnavailableError` (with the install hint)
+ * otherwise, so the run fails before its first test.
+ */
+export async function preflightMitmdump(opts: PreflightOptions = {}): Promise<MitmdumpVersion> {
+  const run = opts.run ?? defaultRunner;
+  const command = opts.command ?? 'mitmdump';
+  let result;
+  try {
+    result = await run(command, [...(opts.commandArgs ?? []), '--version'], { signal: opts.signal, timeoutMs: opts.timeoutMs ?? 30_000, maxOutputBytes: 64 * 1024 });
+  } catch (e) {
+    if (isAbort(e)) throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    throw new MitmdumpUnavailableError(code === 'ENOENT' ? `\`${command}\` was not found` : `\`${command} --version\` failed (${errorText(e)})`, { cause: e });
+  }
+  if (result.timedOut) throw new MitmdumpUnavailableError(`\`${command} --version\` timed out`);
+  if (result.code !== 0) throw new MitmdumpUnavailableError(`\`${command} --version\` exited ${result.code}: ${result.stderr.trim().slice(0, 500)}`);
+  const version = parseMitmdumpVersion(`${result.stdout}\n${result.stderr}`);
+  if (!version) throw new MitmdumpUnavailableError(`could not read a version from \`${command} --version\``);
+  if (!atLeast(version, MIN_MITMDUMP_VERSION)) {
+    throw new MitmdumpUnavailableError(`found ${version.major}.${version.minor}.${version.patch}, need ${MIN_MITMDUMP_VERSION.major}.${MIN_MITMDUMP_VERSION.minor} or newer for HAR export`);
+  }
+  return version;
+}
+
+export interface NetworkCaptureOptions extends MitmdumpCommand {
+  spawn?: Spawner;
+  clock?: Clock;
+  env?: NodeJS.ProcessEnv;
+  /**
+   * mitmproxy configuration directory (holds the CA). Pass the run's shared
+   * one so every test uses the same CA; it is never deleted by `dispose()`.
+   * Without it, a private directory is created on first `start()` and
+   * removed by `dispose()`.
+   */
+  confdir?: string;
+  /** Parent of the private temp directories (default `os.tmpdir()`). */
+  tmpRoot?: string;
+  /** Picks a free loopback port when `start()` gets none. */
+  allocatePort?: () => Promise<number>;
+  /** Returns true once something accepts TCP connections on 127.0.0.1:`port`. */
+  probe?: (port: number) => Promise<boolean>;
+  /** Readiness budget on `clock` (default 15 s). */
+  readyTimeoutMs?: number;
+  /** Delay between readiness probes on `clock` (default 50 ms). */
+  pollMs?: number;
+  /** How long `stop()` waits after SIGINT before SIGKILL (default 10 s). */
+  stopTimeoutMs?: number;
+  /** Runs `dispose()` on SIGINT/SIGTERM (default: the process-wide one; null to opt out). */
+  signalCleanup?: SignalCleanup | null;
+}
+
+export interface StartOptions {
+  /** Listen port on 127.0.0.1; allocated when absent. */
+  port?: number;
+  signal?: AbortSignal;
+}
+
+export interface StartedCapture {
+  port: number;
+  /** Where mitmdump will write the raw (unredacted) HAR on exit. Private. */
+  rawHarPath: string;
+}
+
+/** Free 127.0.0.1 port, from the kernel. */
+export function allocateLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      server.close(() => (port > 0 ? resolve(port) : reject(new Error('could not allocate a loopback port'))));
+    });
+  });
+}
+
+/** One TCP connect attempt to 127.0.0.1:`port`. */
+export function probeLoopbackPort(port: number, timeoutMs = 1000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port });
+    const done = (ok: boolean): void => { socket.destroy(); resolve(ok); };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  });
+}
+
+const MAX_STDERR = 8 * 1024;
+
+/**
+ * One mitmdump process on 127.0.0.1 with mitmproxy's HAR export. Start it
+ * before a test, stop it after; `stop()` returns the raw HAR, which must go
+ * through `writeRedactedHar` before it reaches an artifact directory.
+ * Every resource (the process, temp dirs) is registered for cleanup before it
+ * exists, so success, failure, abort and SIGINT all release it.
+ */
+export class NetworkCapture {
+  private readonly spawn: Spawner;
+  private readonly clock: Clock;
+  private readonly cleanup = new CleanupStack();
+  private unregisterSignal: (() => void) | undefined;
+  private readonly ownsConfdir: boolean;
+  private confdirPath: string | undefined;
+  private tmpDir: string | undefined;
+  private child: ChildHandle | undefined;
+  private rawHar: string | undefined;
+  private seq = 0;
+  private stderr = '';
+  private disposed = false;
+
+  constructor(private readonly opts: NetworkCaptureOptions = {}) {
+    this.spawn = opts.spawn ?? defaultSpawner;
+    this.clock = opts.clock ?? systemClock;
+    this.confdirPath = opts.confdir;
+    this.ownsConfdir = opts.confdir === undefined;
+  }
+
+  /** mitmproxy's configuration directory (exists after the first `start()` when not passed in). */
+  get confdir(): string {
+    if (!this.confdirPath) throw new Error('confdir is created by start(); pass `confdir` to know it earlier');
+    return this.confdirPath;
+  }
+
+  /** The CA certificate (public part only) to trust on a device. Never copy the confdir's `mitmproxy-ca.pem`: it holds the key. */
+  get caCertPath(): string {
+    return path.join(this.confdir, 'mitmproxy-ca-cert.pem');
+  }
+
+  get running(): boolean {
+    return this.child !== undefined && !this.child.hasExited();
+  }
+
+  async start(opts: StartOptions = {}): Promise<StartedCapture> {
+    if (this.disposed) throw new Error('NetworkCapture is disposed');
+    if (this.child) throw new Error('NetworkCapture is already running; stop() it first');
+    const signal = opts.signal;
+    throwIfAborted(signal);
+    if (!this.unregisterSignal) {
+      const sc = this.opts.signalCleanup === undefined ? sharedSignalCleanup() : this.opts.signalCleanup;
+      this.unregisterSignal = sc ? sc.register(this.cleanup) : () => undefined;
+    }
+    const port = opts.port ?? await (this.opts.allocatePort ?? allocateLoopbackPort)();
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new RangeError(`invalid port: ${port}`);
+    throwIfAborted(signal);
+
+    const tmp = this.ensureTmpDir();
+    const confdir = this.ensureConfdir();
+    const rawHarPath = path.join(tmp, `raw-${++this.seq}.har`);
+    this.rawHar = rawHarPath;
+    this.stderr = '';
+
+    // Registered before spawn: whatever happens next, the process is killed.
+    this.cleanup.add('mitmdump', async () => { await this.kill(); });
+    const args = [
+      ...(this.opts.commandArgs ?? []),
+      '--listen-host', '127.0.0.1',
+      '--listen-port', String(port),
+      '--set', `hardump=${rawHarPath}`,
+      '--set', `confdir=${confdir}`,
+      '-q',
+    ];
+    const command = this.opts.command ?? 'mitmdump';
+    let child: ChildHandle;
+    try {
+      child = this.spawn(command, args, { env: this.opts.env });
+    } catch (e) {
+      await this.cleanup.runOne('mitmdump');
+      throw e;
+    }
+    this.child = child;
+    child.stderr?.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString()).slice(-MAX_STDERR); });
+    child.stdout?.resume();
+
+    try {
+      await this.waitReady(child, port, command, signal);
+    } catch (e) {
+      await this.cleanup.runOne('mitmdump');
+      throw e;
+    }
+    return { port, rawHarPath };
+  }
+
+  /**
+   * SIGINT (mitmproxy's savehar addon writes the HAR on shutdown), then waits
+   * up to `stopTimeoutMs` before SIGKILL. Returns the raw HAR path, or null
+   * if no HAR was written.
+   */
+  async stop(): Promise<string | null> {
+    const child = this.child;
+    if (!child) return null;
+    await this.cleanup.runOne('mitmdump');
+    const raw = this.rawHar;
+    this.rawHar = undefined;
+    if (!raw || !existsSync(raw)) return null;
+    chmodSync(raw, 0o600);
+    return raw;
+  }
+
+  /** Kills the process if still running and removes the private temp files (not a caller-provided confdir). */
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    try {
+      const errors = await this.cleanup.runAll();
+      if (errors.length > 0) throw new AggregateError(errors, errors.map((e) => e.message).join('; '));
+    } finally {
+      this.unregisterSignal?.();
+    }
+  }
+
+  private async kill(): Promise<void> {
+    const child = this.child;
+    if (!child) return;
+    try {
+      if (child.hasExited()) return;
+      child.kill('SIGINT');
+      const timeout = new AbortController();
+      const gone = child.exited.then(() => true);
+      const waited = await Promise.race([
+        gone,
+        this.clock.sleep(this.opts.stopTimeoutMs ?? 10_000, timeout.signal).then(() => false, () => false),
+      ]);
+      timeout.abort();
+      if (!waited && !child.hasExited()) {
+        child.kill('SIGKILL');
+        await child.exited;
+      }
+    } finally {
+      this.child = undefined;
+    }
+  }
+
+  private async waitReady(child: ChildHandle, port: number, command: string, signal?: AbortSignal): Promise<void> {
+    const probe = this.opts.probe ?? ((p: number) => probeLoopbackPort(p));
+    const deadline = this.clock.now() + (this.opts.readyTimeoutMs ?? 15_000);
+    const pollMs = this.opts.pollMs ?? 50;
+    for (;;) {
+      throwIfAborted(signal);
+      const spawnError = child.spawnError?.();
+      if (spawnError) {
+        const code = (spawnError as NodeJS.ErrnoException).code;
+        throw new MitmdumpUnavailableError(code === 'ENOENT' ? `\`${command}\` was not found` : spawnError.message, { cause: spawnError });
+      }
+      if (child.hasExited()) {
+        await this.drainStderr(child);
+        throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.stderr.trim());
+      }
+      if (await probe(port)) {
+        // A different process may own the port; make sure ours is still alive.
+        if (!child.hasExited()) return;
+        continue;
+      }
+      if (this.clock.now() >= deadline) {
+        throw new MitmdumpStartError(`mitmdump did not accept connections on 127.0.0.1:${port} within ${this.opts.readyTimeoutMs ?? 15_000} ms`, this.stderr.trim());
+      }
+      await this.clock.sleep(pollMs, signal);
+    }
+  }
+
+  /** stderr may still be in flight when exit is seen; wait (bounded) for the stream to end. */
+  private async drainStderr(child: ChildHandle): Promise<void> {
+    const stream = child.stderr;
+    if (!stream || stream.readableEnded || stream.destroyed) return;
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 1000);
+      const done = (): void => { clearTimeout(t); resolve(); };
+      stream.once('end', done);
+      stream.once('close', done);
+    });
+  }
+
+  private ensureTmpDir(): string {
+    if (this.tmpDir) return this.tmpDir;
+    const root = this.opts.tmpRoot ?? tmpdir();
+    this.cleanup.add('tmp', () => { if (this.tmpDir) rmSync(this.tmpDir, { recursive: true, force: true }); });
+    const dir = mkdtempSync(path.join(root, 'appolo-network-'));
+    chmodSync(dir, 0o700);
+    this.tmpDir = dir;
+    return dir;
+  }
+
+  private ensureConfdir(): string {
+    if (this.confdirPath) return this.confdirPath;
+    const root = this.opts.tmpRoot ?? tmpdir();
+    this.cleanup.add('confdir', () => { if (this.ownsConfdir && this.confdirPath) rmSync(this.confdirPath, { recursive: true, force: true }); });
+    const dir = mkdtempSync(path.join(root, 'appolo-mitmproxy-'));
+    chmodSync(dir, 0o700);
+    this.confdirPath = dir;
+    return dir;
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) throw reason;
+  const e = new Error('The operation was aborted', { cause: reason });
+  e.name = 'AbortError';
+  throw e;
+}
+
+function isAbort(e: unknown): boolean {
+  return e instanceof Error && (e.name === 'AbortError' || (e as NodeJS.ErrnoException).code === 'ABORT_ERR');
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

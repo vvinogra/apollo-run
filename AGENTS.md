@@ -30,6 +30,7 @@ npm run spec:validate
 - `packages/agent`: Flash and Pro profiles, planner, grounder, validator, verifier
 - `packages/assertions`: selector engine and deterministic `assert:` evaluators (no model calls)
 - `packages/otp`: TOTP and email inbox (Mailpit, Mailosaur) one-time codes
+- `packages/network`: mitmdump capture per test, HAR redaction and the Network summary
 - `packages/replay`: action and selector cache
 - `packages/runner`: budgets, retries, sharding, JUnit, exit codes
 - `packages/cli`, `packages/mcp`, `packages/report-web`: user and agent surfaces

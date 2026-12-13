@@ -1,0 +1,15 @@
+{
+  "name": "@appolo/otp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One-time codes for tests: RFC 6238 TOTP and email inbox providers (Mailpit, Mailosaur). No runtime dependencies.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test 'dist/**/*.test.js'",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {}
+}

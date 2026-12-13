@@ -170,6 +170,26 @@ refused unless explicitly allowed, and then never scrubbed (they collide with or
 (`JSON.stringify` and `util.inspect` show placeholders). `resolve` throws on an unknown
 placeholder instead of typing it literally.
 
+### Runtime secrets
+
+Values a test produces while it runs (a one-time code saved with `save_as`) are runtime secrets:
+
+```ts
+const vault = env.vault.forTest(test.secrets, { runtime: test.runtimeSecrets });
+vault.resolve('${secrets.code}');  // throws: runtime secret "code" has no value yet
+vault.setRuntime('code', '493817'); // only names declared in `runtime`
+vault.resolve('${secrets.code}');  // '493817'
+vault.scrub(log);                  // base values plus this vault's runtime values
+```
+
+Runtime names need no value when the vault is scoped, and may not reuse the name of a secret that
+has one. `setRuntime` writes into an overlay owned by that scoped vault: the env vault and every
+other scoped vault (other tests, other shards) never see the value, and it is gone with the scoped
+vault. Scrub through the test's scoped vault, not `env.vault`, so runtime values are redacted; the
+overlay keeps its own pattern cache, rebuilt on each `setRuntime`, and a replaced value stays
+scrubbed. A runtime value must be at least 3 characters (`MIN_SCRUBBABLE_SECRET_LENGTH`) with no
+opt-out, else `ShortSecretError`; one-time codes are 4 or more characters, so they always qualify.
+
 ## Data-driven tests (params)
 
 ```yaml

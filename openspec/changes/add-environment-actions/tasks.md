@@ -20,7 +20,7 @@
 
 ## 4. OTP and email inbox helpers (appolo-biy.4)
 
-- [ ] 4.1 `@appolo/otp`: TOTP (RFC 6238) and Mailpit/Mailosaur inbox providers
+- [x] 4.1 `@appolo/otp`: TOTP (RFC 6238) and Mailpit/Mailosaur inbox providers
 - [ ] 4.2 Runtime secrets in a per-test vault overlay (`setRuntime`); every per-test sink scrubs through the scoped vault
 - [ ] 4.3 Tests: RFC vectors, local HTTP inbox fake, no code or key in logs
 

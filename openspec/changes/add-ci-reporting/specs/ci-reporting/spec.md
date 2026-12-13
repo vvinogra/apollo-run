@@ -1,10 +1,51 @@
 ## ADDED Requirements
 
 ### Requirement: Exit codes
-The CLI SHALL exit 1 if any test failed and 2 on config or infrastructure errors.
+The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on config or infrastructure errors. A test stopped by its own timeout, cost limit or action total counts as failed. Tests not started, a stop by the run's cost limit, a cancelled run, an empty suite, spec load, device and sink errors, and an assertion that cannot be evaluated count as infrastructure errors. When both apply, 2 wins.
 
 #### Scenario: One failure
 - **WHEN** one of ten tests fails
+- **THEN** exit code is 1
+
+#### Scenario: Exit code table
+- **WHEN** the run ends
+- **THEN** the exit code is the highest that applies:
+
+| Outcome | Exit |
+| --- | --- |
+| passed; flaky without `--strict` | 0 |
+| failed (step verdict, stuck, verifier, max-actions, assertion); flaky with `--strict` | 1 |
+| error: `timeout`, or `budget` with scope `test` or `actions` | 1 |
+| error: `setup`, the setup step that stopped it failed | 1 |
+| error: `setup`, that step errored or was inconclusive | 2 |
+| error: `budget` with scope `run`, `cancelled`, `infra`, or no reason | 2 |
+| error: an assertion that could not be evaluated | 2 |
+| not started (run cost limit, cancel, or an earlier runner error); run cancelled | 2 |
+| spec load, config, no device, device release, sink or report write error | 2 |
+| no tests | 2 |
+
+#### Scenario: Timeout is a test result
+- **WHEN** a test stops at its own `timeout_s` or `max_cost_usd` and every other test passes
+- **THEN** exit code is 1
+
+#### Scenario: No device
+- **WHEN** no device can be leased for one test
+- **THEN** that test is an error with reason `infra`, the other tests still run, the reports are written, and exit code is 2
+
+#### Scenario: Run cost limit
+- **WHEN** the run reaches its cost limit before the last tests start
+- **THEN** those tests are reported as skipped and exit code is 2
+
+#### Scenario: Failure and infrastructure error
+- **WHEN** one test fails and another could not get a device
+- **THEN** exit code is 2
+
+#### Scenario: Empty suite
+- **WHEN** the selection holds no tests
+- **THEN** exit code is 2
+
+#### Scenario: Strict flaky
+- **WHEN** a flaky test is the only non-pass and `--strict` is set
 - **THEN** exit code is 1
 
 ### Requirement: JUnit

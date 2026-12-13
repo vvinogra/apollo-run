@@ -126,8 +126,12 @@ export interface StepRecord {
   durationMs: number;
 }
 
-/** Why a test ended without a verdict: its budget signal fired, or (`setup`) a setup step did not pass. */
-export type TestResultReason = AbortReason | 'setup';
+/**
+ * Why a test ended without a verdict: its budget signal fired, (`setup`) a setup step did not pass,
+ * or (`infra`) the suite runner could not run it at all (no device, the sink or the test's budget
+ * config failed). runTest itself never sets `infra`; runSuite does.
+ */
+export type TestResultReason = AbortReason | 'setup' | 'infra';
 
 /** For reason `budget`: the test's or the run's cost limit, or the test's action total (`actions`). */
 export type TestBudgetScope = BudgetAbortScope | 'actions';
@@ -218,6 +222,12 @@ export interface ArtifactSink {
   onEvent?(event: TestEvent): void;
   /** Called exactly once, also after an abort or an unexpected error. A throw becomes a SinkError. */
   finish(result: TestResult): void | Promise<void>;
+  /**
+   * The files this sink wrote for the test (screenshots, logs, video), as CI should resolve them.
+   * runSuite reads it once, after `finish`, and puts the paths in the test's report entry (JUnit
+   * attachments, `summary.json`). A throw is a sink problem; the test keeps its result.
+   */
+  artifacts?(): readonly string[];
 }
 
 /** `sink.finish` threw: the test's result is kept on the error. */

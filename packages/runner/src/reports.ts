@@ -136,7 +136,7 @@ export function failureType(t: Pick<ReportTest, 'cause' | 'steps'>): string {
   return failing?.result?.cause ?? 'step';
 }
 
-/** Why an `error` test has no verdict: its reason (`timeout`, `budget`, `setup`, `cancelled`), else `assertion` or `error`. */
+/** Why an `error` test has no verdict: its reason (`timeout`, `budget`, `setup`, `cancelled`, `infra`), else `assertion` or `error`. */
 export function errorType(t: Pick<ReportTest, 'reason' | 'cause'>): string {
   return t.reason ?? (t.cause === 'assertion' ? 'assertion' : 'error');
 }
@@ -144,8 +144,12 @@ export function errorType(t: Pick<ReportTest, 'reason' | 'cause'>): string {
 const reasonText = (t: Pick<ReportTest, 'reason' | 'budgetScope'>): string =>
   t.reason ? `${t.reason}${t.budgetScope ? ` (${t.budgetScope})` : ''}` : '';
 
-const notStartedText = (t: NotStartedTest): string =>
-  t.notStarted === 'budget' ? 'not started: the run reached its cost limit' : 'not started: the run was cancelled';
+const NOT_STARTED_TEXT: Record<NotStartedTest['notStarted'], string> = {
+  budget: 'not started: the run reached its cost limit',
+  cancelled: 'not started: the run was cancelled',
+  aborted: 'not started: the runner stopped on an earlier error',
+};
+const notStartedText = (t: NotStartedTest): string => NOT_STARTED_TEXT[t.notStarted];
 
 const testCost = (t: ReportTest): number => (t.meteredCostUsd ?? 0) + (t.teardown?.costUsd ?? 0);
 

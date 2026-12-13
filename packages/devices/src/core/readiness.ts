@@ -1,0 +1,76 @@
+import type { Platform, ReadinessCause } from '../types.js';
+import { DriverNotReadyError } from '../types.js';
+import type { DriverRpc } from '../grpc/messages.js';
+import { parseHierarchy } from './hierarchy.js';
+import { sleep } from './process.js';
+
+export const DEFAULT_READINESS_TIMEOUT_MS = 30_000;
+
+export interface ReadinessOptions {
+  platform: Platform;
+  timeoutMs?: number;
+  pollMs?: number;
+  signal?: AbortSignal;
+  /** Returns a message when the driver host process has died; polling stops at once. */
+  processExited?: () => string | null;
+  now?: () => number;
+}
+
+/**
+ * Ready means a real hierarchy read succeeded: GetHierarchy returned success
+ * and a payload that parses to at least one node. A gRPC ping or a screenshot
+ * alone is not enough, because the server answers long before UiAutomation is
+ * bound (finalrun #86/#142). Fails within `timeoutMs` (default 30 s) with a
+ * named cause.
+ */
+export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): Promise<void> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
+  const pollMs = opts.pollMs ?? 500;
+  const now = opts.now ?? Date.now;
+  const started = now();
+  let cause: ReadinessCause = 'timeout';
+  let last = 'no response yet';
+  for (;;) {
+    if (opts.signal?.aborted) throw new DriverNotReadyError('aborted', 'setup was cancelled', { cause: opts.signal.reason });
+    const exited = opts.processExited?.();
+    if (exited) throw new DriverNotReadyError('process_exited', exited);
+    const remaining = timeoutMs - (now() - started);
+    if (remaining <= 0) break;
+    try {
+      const res = await rpc.call('getHierarchy', {}, { timeoutMs: Math.min(5_000, Math.max(250, remaining)), signal: opts.signal });
+      if (!res.success) {
+        cause = 'hierarchy_unavailable';
+        last = res.message ?? 'GetHierarchy reported failure';
+      } else if (!res.hierarchy) {
+        cause = 'hierarchy_unavailable';
+        last = 'GetHierarchy returned no hierarchy';
+      } else {
+        const nodes = parseHierarchy(res.hierarchy, opts.platform);
+        if (nodes.length > 0) return;
+        cause = 'hierarchy_unavailable';
+        last = 'hierarchy is empty (UiAutomation/XCTest not attached to any window)';
+      }
+    } catch (e) {
+      if (opts.signal?.aborted) continue;
+      const code = (e as { code?: number }).code;
+      // 16 UNAUTHENTICATED: a driver answers on this port but rejects our
+      // session token, so it belongs to another session. Waiting cannot help.
+      if (code === 16) throw new DriverNotReadyError('identity_mismatch', `the driver on this port rejected our session token: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      // 14 UNAVAILABLE, 4 DEADLINE_EXCEEDED: the server is not up (yet).
+      if (code === 14 || code === 4 || code === undefined) {
+        if (cause !== 'hierarchy_unavailable') cause = 'grpc_unreachable';
+      } else {
+        cause = 'hierarchy_unavailable';
+      }
+      last = e instanceof Error ? e.message : String(e);
+    }
+    const left = timeoutMs - (now() - started);
+    if (left <= 0) break;
+    try {
+      await sleep(Math.min(pollMs, left), opts.signal);
+    } catch {
+      continue;
+    }
+  }
+  throw new DriverNotReadyError(cause, `no successful hierarchy read within ${Math.round(timeoutMs / 1000)}s: ${last}`);
+}

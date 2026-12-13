@@ -1,0 +1,7 @@
+# Marks the workspace root. This example keeps its files at the top level instead of the
+# default .appolo/{tests,flows,env,suites} layout.
+paths:
+  tests: tests
+  flows: flows
+  env: env
+  suites: suites

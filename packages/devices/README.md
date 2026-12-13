@@ -1,5 +1,87 @@
 # @appolo/devices
 
-One Driver interface for Android and iOS, device discovery, pool and per-device locks, recording and logs.
+One `Driver` interface for Android and iOS, the adapters that implement it over
+`proto/appolo/driver.proto`, device discovery, and a pool with per-device leases.
+The agent imports only the types in `src/types.ts`; it never sees adb, simctl
+or gRPC.
 
-See `openspec/specs/` for the requirements this package implements.
+```ts
+import { createDevicePool } from '@appolo/devices';
+
+const pool = createDevicePool();
+await pool.withDevice({ platform: 'android' }, async (driver) => {
+  const obs = await driver.observe();              // screenshot + UiNode[] + foreground app
+  await driver.perform({ type: 'tap', target: { x: 200, y: 400 } });
+  const settled = await driver.waitForStable();    // { ...Observation, stable, waitedMs, polls }
+  if (!settled.stable) console.warn('screen still animating after 5 s');
+});
+```
+
+## Pieces
+
+| File | What |
+| --- | --- |
+| `types.ts` | `Driver`, `DevicePool`, `DriverAction`, `UiNode`, `Observation`, `StableObservation`, errors with named causes |
+| `core/base-driver.ts` | shared lifecycle, action mapping and observation for both platforms |
+| `android/AndroidDriver.ts`, `android/adb.ts` | install APKs, `adb forward`, `am instrument`, adb-side actions |
+| `ios/IosSimulatorDriver.ts`, `ios/simctl.ts` | install runner, `simctl launch`, simctl-side actions |
+| `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS, like finalrun) |
+| `core/readiness.ts` | ready = a real hierarchy read, 30 s timeout, named cause |
+| `core/stable.ts` | screenshot-hash polling, 300 ms poll, 5 s cap |
+| `core/cleanup.ts` | cleanup stack run on success, failure, abort and SIGINT/SIGTERM |
+| `core/capture.ts` | recorder/log processes with SIGINT stop and awaited file finalisation |
+| `pool.ts` | `LocalDevicePool`, `DeviceLock` (O_EXCL lock files in `$TMPDIR/appolo-device-locks`) |
+| `discovery.ts` | `adb devices -l` + getprop, `simctl list devices --json` |
+| `testing/fakes.ts` | fake adb/simctl host, fake gRPC connection, fake signals |
+
+## Behaviour worth knowing
+
+- **Processes**: short commands go through `@appolo/security` `run()` with
+  argument arrays; long-lived ones (instrumentation, scrcpy, logcat,
+  `simctl io recordVideo`, `log stream`) through a `Spawner` that also refuses a
+  shell. Arguments for `adb shell` are quoted for the device's `sh`, and app ids,
+  locales and URLs are validated (artemis #55).
+- **adb server**: `-H`/`-P` come from options or `ADB_SERVER_HOST` /
+  `ANDROID_ADB_SERVER_PORT`, and `-s <serial>` is always passed (artemis #122).
+- **Ports**: one allocator per process; the same port is used on both sides of
+  the forward, the forward is checked in `adb forward --list`, and only our own
+  forward is removed (never `--remove-all`) (finalrun #14, #52).
+- **Readiness**: GetHierarchy must return a non-empty hierarchy. On failure the
+  Android instrumentation is killed, both packages force-stopped, the test
+  package cleared and its process awaited with `pidof` polling (no blind sleep),
+  then started once more (finalrun #86, #142). The error names the cause:
+  `grpc_unreachable`, `hierarchy_unavailable`, `process_exited`,
+  `install_failed`, `aborted` or `timeout`.
+- **Cleanup**: every resource (temp dir, port, forward, driver process, rpc
+  channel, recording, log capture) is registered before it is created. Ctrl-C,
+  an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack
+  (finalrun #76, #142, #155, #157).
+- **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
+  retried once after a restart; state-changing actions are never replayed: they
+  fail with "not replayed" after the restart (finalrun #167). Restarts are
+  counted in generations: a call that started before a completed restart and
+  fails late does not restart the new driver again.
+- **Device locks**: one lock file per device under the OS temp dir. A live
+  owner with the same process start time always holds its lock, even when it is
+  stopped (SIGSTOP, Ctrl-Z, sleep); the heartbeat only decides where start times
+  are unavailable. Every heartbeat checks the lock still carries our token; if
+  not, the lease signal (`DeviceLease.signal`, passed to drivers as
+  `leaseSignal`) aborts with `DeviceLockLostError`, in-flight calls are
+  cancelled, no restart happens and later calls fail.
+- **Honest results**: driver `success: false` throws `DriverActionError`;
+  `launch_app` checks the app reached the foreground (artemis #234); a missing
+  screenshot throws instead of returning a placeholder (artemis 1x1 PNG).
+- **Logs**: piped straight to a file; stop waits for the process to exit and
+  the file stream to finish (finalrun #158, #177).
+
+## Driver artifacts
+
+See `drivers/README.md`. Set `APPOLO_ANDROID_DRIVER_APK`,
+`APPOLO_ANDROID_TEST_APK` and `APPOLO_IOS_RUNNER_APP`, or build into the default
+paths.
+
+## Tests
+
+`npm test -w @appolo/devices` runs unit tests with fakes (no device, no adb,
+no network except a loopback gRPC server). The on-device smoke test runs when
+`APPOLO_SMOKE_ANDROID=<serial>` or `APPOLO_SMOKE_IOS=<udid>` is set.

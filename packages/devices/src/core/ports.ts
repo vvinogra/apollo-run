@@ -1,0 +1,89 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by appolo-run: no logger dependency, configurable range, `release`
+// is idempotent and every allocation is paired with a cleanup by the caller.
+//
+// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+import * as net from 'node:net';
+
+export const DEFAULT_PORT_START = 47_100;
+
+/**
+ * Per-device port pool for gRPC driver connections. One instance is shared by
+ * Android and iOS adapters in a process so two drivers never pick the same
+ * loopback port. Bindability is probed so ports held by other processes (for
+ * example another runner, or a forward leaked by a crashed run) are skipped.
+ * The same port is used on both sides of an adb forward, which removes the
+ * host/device port drift of finalrun #14/#52.
+ */
+export class PortAllocator {
+  private readonly start: number;
+  private readonly end: number;
+  private readonly byKey = new Map<string, number>();
+  private readonly used = new Set<number>();
+  private lock: Promise<void> = Promise.resolve();
+  private readonly isBindable: (port: number) => Promise<boolean>;
+
+  constructor(params: { start?: number; end?: number; isBindable?: (port: number) => Promise<boolean> } = {}) {
+    this.start = params.start ?? DEFAULT_PORT_START;
+    this.end = params.end ?? this.start + 100;
+    this.isBindable = params.isBindable ?? defaultIsBindable;
+  }
+
+  /**
+   * A free port for `key` (the same one while it is held). `exclude` skips
+   * ports the caller already found taken, e.g. an adb forward another runner
+   * process created between our probe and our `forward --no-rebind`.
+   */
+  allocate(key: string, opts: { exclude?: ReadonlySet<number> } = {}): Promise<number> {
+    return this.withLock(async () => {
+      const existing = this.byKey.get(key);
+      if (existing !== undefined && !opts.exclude?.has(existing)) return existing;
+      if (existing !== undefined) { this.byKey.delete(key); this.used.delete(existing); }
+      for (let port = this.start; port < this.end; port++) {
+        if (this.used.has(port) || opts.exclude?.has(port)) continue;
+        if (!(await this.isBindable(port))) continue;
+        this.used.add(port);
+        this.byKey.set(key, port);
+        return port;
+      }
+      throw new Error(`no free driver port in ${this.start}-${this.end} for ${key}`);
+    });
+  }
+
+  get(key: string): number | undefined { return this.byKey.get(key); }
+
+  release(key: string): Promise<void> {
+    return this.withLock(async () => {
+      const port = this.byKey.get(key);
+      if (port === undefined) return;
+      this.byKey.delete(key);
+      this.used.delete(port);
+    });
+  }
+
+  private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.lock;
+    let unlock!: () => void;
+    this.lock = new Promise<void>((r) => { unlock = r; });
+    try {
+      await previous;
+      return await fn();
+    } finally {
+      unlock();
+    }
+  }
+}
+
+function defaultIsBindable(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', () => resolve(false));
+    server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
+  });
+}
+
+let sharedAllocator: PortAllocator | undefined;
+export function sharedPortAllocator(): PortAllocator {
+  sharedAllocator ??= new PortAllocator();
+  return sharedAllocator;
+}

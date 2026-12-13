@@ -1,0 +1,8 @@
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+ios/.derived-data/
+ios/appolo-ios-test/Generated/
+ios/**/xcuserdata/

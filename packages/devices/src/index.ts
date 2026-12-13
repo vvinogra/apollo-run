@@ -1,74 +1,31 @@
 /**
- * One driver contract for every platform. Android and iOS adapters implement it
- * over the gRPC protocol in `proto/appolo/driver.proto`.
+ * @appolo/devices: one `Driver` contract for Android and iOS, the adapters
+ * that implement it over `proto/appolo/driver.proto`, device discovery and a
+ * pool with per-device leases.
  */
-export type Platform = 'android' | 'ios';
-
-export interface DeviceInfo {
-  id: string;
-  platform: Platform;
-  kind: 'emulator' | 'simulator' | 'physical';
-  name: string;
-  osVersion: string;
-}
-
-export interface Point { x: number; y: number }
-
-/** Accessibility node, normalised across platforms. */
-export interface UiNode {
-  index: number;
-  id?: string;
-  text?: string;
-  label?: string;
-  role: string;
-  bounds: { x: number; y: number; width: number; height: number };
-  enabled: boolean;
-  checked?: boolean;
-  focused?: boolean;
-  children: number[];
-}
-
-export interface Observation {
-  screenshot: Uint8Array;
-  hierarchy: UiNode[];
-  foregroundApp: string;
-  takenAt: number;
-}
-
-export type DriverAction =
-  | { type: 'tap'; target: Point; repeat?: number }
-  | { type: 'long_press'; target: Point; durationMs?: number }
-  | { type: 'input_text'; text: string; clear?: boolean }
-  | { type: 'erase_text'; count?: number }
-  | { type: 'swipe'; from: Point; to: Point; durationMs?: number }
-  | { type: 'drag'; from: Point; to: Point; durationMs?: number }
-  | { type: 'pinch'; center: Point; scale: number }
-  | { type: 'back' }
-  | { type: 'home' }
-  | { type: 'hide_keyboard' }
-  | { type: 'press_key'; key: string }
-  | { type: 'rotate'; orientation: 'portrait' | 'landscape' }
-  | { type: 'deep_link'; url: string }
-  | { type: 'launch_app'; appId: string; clearState?: boolean; permissions?: Record<string, 'grant' | 'deny'>; args?: Record<string, string> }
-  | { type: 'kill_app'; appId: string }
-  | { type: 'set_location'; lat: number; lon: number }
-  | { type: 'set_appearance'; mode: 'light' | 'dark' }
-  | { type: 'set_locale'; locale: string };
-
-export interface Driver {
-  readonly device: DeviceInfo;
-  observe(signal?: AbortSignal): Promise<Observation>;
-  /** Wait until consecutive screenshots stop changing, or the cap is hit. */
-  waitForStable(opts?: { pollMs?: number; capMs?: number }): Promise<Observation>;
-  perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
-  startRecording(path: string): Promise<void>;
-  stopRecording(): Promise<void>;
-  dispose(): Promise<void>;
-}
-
-/** Hands out drivers; one lease per device at a time. */
-export interface DevicePool {
-  list(): Promise<DeviceInfo[]>;
-  acquire(filter: { platform?: Platform; id?: string }, signal?: AbortSignal): Promise<Driver>;
-  release(driver: Driver): Promise<void>;
-}
+export * from './types.js';
+export { AndroidDriver, ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE, resolveAndroidArtifacts } from './android/AndroidDriver.js';
+export type { AndroidDriverOptions, AndroidDriverArtifacts } from './android/AndroidDriver.js';
+export { Adb, parseAdbDevices, resolveAdbPath, ANDROID_HELPER_PACKAGES } from './android/adb.js';
+export type { AdbOptions, AdbDevice } from './android/adb.js';
+export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
+export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
+export { Simctl, parseSimctlList } from './ios/simctl.js';
+export { discoverDevices, discoverAndroid, discoverIos } from './discovery.js';
+export { LocalDevicePool, DeviceLock, DeviceLockLostError, defaultLockDir, processStartTime } from './pool.js';
+export type { LocalDevicePoolOptions, DeviceLockOptions, DeviceLease } from './pool.js';
+export { GrpcDriverBase } from './core/base-driver.js';
+export { CleanupStack, SignalCleanup, sharedSignalCleanup } from './core/cleanup.js';
+export { PortAllocator, sharedPortAllocator } from './core/ports.js';
+export { pollUntilStable, hashScreenshot, DEFAULT_STABLE_CAP_MS, DEFAULT_STABLE_POLL_MS } from './core/stable.js';
+export { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from './core/readiness.js';
+export { parseHierarchy } from './core/hierarchy.js';
+export { quoteDeviceArg } from './core/quote.js';
+export type { Runner, Spawner, ChildHandle, HostProcess } from './core/process.js';
+export { GrpcDriverClient } from './grpc/client.js';
+export type { DriverRpc, DriverConnectOptions, RpcMap, RpcMethod } from './grpc/messages.js';
+export { SESSION_TOKEN_METADATA_KEY } from './grpc/messages.js';
+export { createDevicePool } from './default-pool.js';
+export type { CreateDevicePoolOptions } from './default-pool.js';
+export { sha256Artifact, expectedChecksum, helperInstallFromEnv, CHECKSUM_MANIFEST } from './core/integrity.js';
+export type { HelperInstallOptions } from './core/integrity.js';

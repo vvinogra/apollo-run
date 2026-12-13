@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { awaitDriverReady } from '../core/readiness.js';
+import { DriverNotReadyError } from '../types.js';
+import { ANDROID_HIERARCHY, FakeRpc } from '../testing/fakes.js';
+import { makeAndroid, makeIos } from './helpers.js';
+
+test('ready only after a real hierarchy read, not after a ping or screenshot', async () => {
+  const rpc = new FakeRpc(ANDROID_HIERARCHY);
+  rpc.connect('127.0.0.1', 1);
+  let n = 0;
+  rpc.on('getHierarchy', () => (++n < 3
+    ? { success: true, hierarchy: '[]', screenWidth: 1, screenHeight: 1 } // server up, UiAutomation not attached
+    : { success: true, hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 }));
+  await awaitDriverReady(rpc, { platform: 'android', timeoutMs: 1_000, pollMs: 1 });
+  assert.equal(n, 3);
+  assert.ok(!rpc.methods().includes('getDeviceScale') && !rpc.methods().includes('getScreenshot'));
+});
+
+test('readiness fails within the timeout with a named cause', async () => {
+  const rpc = new FakeRpc(ANDROID_HIERARCHY);
+  rpc.connect('127.0.0.1', 1);
+  rpc.on('getHierarchy', () => ({ success: false, message: 'UiAutomation not connected', screenWidth: 0, screenHeight: 0 }));
+  const started = Date.now();
+  await assert.rejects(awaitDriverReady(rpc, { platform: 'android', timeoutMs: 150, pollMs: 10 }), (e: unknown) => {
+    assert.ok(e instanceof DriverNotReadyError);
+    assert.equal(e.reason, 'hierarchy_unavailable');
+    assert.match(e.message, /UiAutomation not connected/);
+    return true;
+  });
+  assert.ok(Date.now() - started < 1_000);
+
+  const down = new FakeRpc(ANDROID_HIERARCHY); // never connected -> UNAVAILABLE
+  await assert.rejects(awaitDriverReady(down, { platform: 'android', timeoutMs: 50, pollMs: 5 }), { reason: 'grpc_unreachable' });
+  await assert.rejects(awaitDriverReady(down, { platform: 'android', timeoutMs: 1_000, processExited: () => 'instrumentation crashed' }), { reason: 'process_exited' });
+});
+
+test('default readiness timeout is 30 s', async () => {
+  const { DEFAULT_READINESS_TIMEOUT_MS } = await import('../core/readiness.js');
+  assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 30_000);
+});
+
+test('stale UiAutomation on the second run: readiness fails, driver restarts the instrumentation once', async () => {
+  const { driver, rpc, host } = makeAndroid({ readinessTimeoutMs: 100 });
+  rpc.on('getHierarchy', () => (host.spawned.length < 2
+    ? { success: false, message: 'UiAutomation bound with id=-1', screenWidth: 0, screenHeight: 0 }
+    : { success: true, hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 }));
+  await driver.start();
+  const instr = host.spawned.filter((c) => c.args.includes('instrument'));
+  assert.equal(instr.length, 2, 'instrumentation restarted once');
+  assert.ok(instr[0]!.hasExited(), 'first instrumentation was killed');
+  const cmds = host.adbCommands();
+  assert.ok(cmds.filter((c) => c === 'shell pm clear app.appolo.android.test').length >= 2, 'test package cleared before the restart');
+  // The instrumentation runs in the target package's process, so that is the one to wait for.
+  assert.ok(cmds.includes('shell pidof app.appolo.android'), 'waited for the old process instead of sleeping');
+  assert.ok(!cmds.includes('shell pidof app.appolo.android.test'), 'not the test package, which never has its own process');
+  await driver.dispose();
+});
+
+test('readiness failure after the restart rejects with the cause and leaves nothing behind', async () => {
+  const { driver, rpc, host, ports } = makeAndroid({ readinessTimeoutMs: 50 });
+  rpc.on('getHierarchy', () => ({ success: false, message: 'still stale', screenWidth: 0, screenHeight: 0 }));
+  await assert.rejects(driver.start(), { name: 'DriverNotReadyError', reason: 'hierarchy_unavailable' });
+  assert.equal(host.spawned.filter((c) => c.args.includes('instrument')).length, 2);
+  assert.equal(host.forwards.size, 0, 'no adb forward left');
+  assert.equal(ports.get('emulator-5554'), undefined, 'port released');
+  assert.ok(host.spawned.every((c) => c.hasExited()), 'no driver process left');
+});
+
+test('iOS runner that exits during startup is reported as process_exited', async () => {
+  const { driver, rpc, host } = makeIos({ readinessTimeoutMs: 500 });
+  rpc.on('getHierarchy', () => {
+    host.spawned.at(-1)?.exit(1);
+    throw Object.assign(new Error('UNAVAILABLE'), { code: 14 });
+  });
+  await assert.rejects(driver.start(), { reason: 'process_exited' });
+});

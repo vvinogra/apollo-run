@@ -1,0 +1,19 @@
+name: Check out with a promo code
+tags: [checkout, slow]
+timeout_s: 300
+max_cost_usd: 0.60
+setup:
+  - flow: open-app
+  - flow: login
+    with: { email: "${secrets.email}", password: "${secrets.password}" }
+steps:
+  - Add the first product on the home screen to the cart
+  - Open the cart and tap "Checkout"
+  - Enter ${variables.promo_code} in the promo code field
+  - Tap "Apply"
+  - assert:
+      text_equals: { target: "Discount", value: "-10%" }
+expected_state:
+  - The order total reflects the 10% discount
+teardown:
+  - Empty the cart

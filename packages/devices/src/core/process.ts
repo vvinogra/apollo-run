@@ -1,0 +1,126 @@
+import { spawn as nodeSpawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
+import { run as securityRun, type RunOptions, type RunResult } from '@appolo/security';
+
+/**
+ * Process seams for the device adapters. Short commands go through
+ * `@appolo/security` run() (argument arrays, no shell, capped output).
+ * Long-lived children (instrumentation, recorders, log streams) need live
+ * streams, so they use `Spawner`, which also refuses a shell.
+ * Tests inject fakes for both.
+ */
+export type Runner = (file: string, args: readonly string[], opts?: RunOptions) => Promise<RunResult>;
+
+export interface ChildHandle {
+  readonly pid?: number;
+  readonly stdout: Readable | null;
+  readonly stderr: Readable | null;
+  /** Resolves once the process has exited (never rejects). */
+  readonly exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  /** null while running. */
+  exitCode(): number | null | undefined;
+  hasExited(): boolean;
+  /** Why the process could not be started (e.g. ENOENT for a missing tool), if it could not. */
+  spawnError?(): Error | undefined;
+  kill(signal?: NodeJS.Signals): boolean;
+}
+
+export interface SpawnOptions { env?: NodeJS.ProcessEnv; cwd?: string }
+export type Spawner = (file: string, args: readonly string[], opts?: SpawnOptions) => ChildHandle;
+
+export interface HostProcess { run: Runner; spawn: Spawner }
+
+export const defaultRunner: Runner = (file, args, opts) => securityRun(file, args, opts);
+
+export const defaultSpawner: Spawner = (file, args, opts = {}) => {
+  for (const a of [file, ...args]) {
+    if (typeof a !== 'string' || a.includes('\0')) throw new TypeError(`invalid argument: ${JSON.stringify(a)}`);
+  }
+  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let exited = false;
+  let code: number | null | undefined;
+  let startError: Error | undefined;
+  const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once('error', (err) => { startError = err; exited = true; code = -1; resolve({ code: -1, signal: null }); });
+    child.once('exit', (c, s) => { exited = true; code = c; resolve({ code: c, signal: s }); });
+  });
+  return {
+    pid: child.pid,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    exited: done,
+    exitCode: () => code,
+    hasExited: () => exited,
+    spawnError: () => startError,
+    kill: (sig) => (exited ? false : child.kill(sig)),
+  };
+};
+
+export const defaultHost: HostProcess = { run: defaultRunner, spawn: defaultSpawner };
+
+/** Bounded ring of recent output lines, so a chatty child cannot grow memory (finalrun #158). */
+export class LineRing {
+  private readonly lines: string[] = [];
+  private partial = '';
+  constructor(private readonly max = 50, private readonly maxLineLength = 2000) {}
+
+  push(chunk: Buffer | string): void {
+    const text = this.partial + chunk.toString();
+    const parts = text.split('\n');
+    this.partial = (parts.pop() ?? '').slice(-this.maxLineLength);
+    for (const raw of parts) {
+      const line = raw.trim();
+      if (!line) continue;
+      this.lines.push(line.slice(0, this.maxLineLength));
+      if (this.lines.length > this.max) this.lines.shift();
+    }
+  }
+
+  recent(n = this.max): string[] { return this.lines.slice(-n); }
+}
+
+export function attachRing(child: ChildHandle, ring: LineRing): void {
+  child.stdout?.on('data', (d: Buffer) => ring.push(d));
+  child.stderr?.on('data', (d: Buffer) => ring.push(d));
+}
+
+/** Kill a child and wait (bounded) for it to exit. SIGTERM first, SIGKILL after `graceMs`. */
+export async function stopChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<boolean> {
+  if (child.hasExited()) return true;
+  child.kill(opts.signal ?? 'SIGTERM');
+  if (await raceTimeout(child.exited, opts.graceMs ?? 3000)) return true;
+  child.kill('SIGKILL');
+  return raceTimeout(child.exited, 2000);
+}
+
+async function raceTimeout(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<false>((r) => { timer = setTimeout(() => r(false), ms); });
+  try {
+    return await Promise.race([p.then(() => true as const), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Abortable sleep. Rejects with the signal's reason when aborted. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortError(signal)); return; }
+    const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = (): void => { clearTimeout(t); reject(abortError(signal)); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function abortError(signal?: AbortSignal): Error {
+  const reason: unknown = signal?.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error(typeof reason === 'string' ? reason : 'aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError(signal);
+}

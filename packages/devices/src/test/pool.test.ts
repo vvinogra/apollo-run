@@ -1,0 +1,293 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DeviceInfo, Driver } from '../types.js';
+import { DeviceLock, LocalDevicePool, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
+
+const devices: DeviceInfo[] = [
+  { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'a', osVersion: '14', state: 'ready' },
+  { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'b', osVersion: '14', state: 'ready' },
+  { id: 'SIM-1', platform: 'ios', kind: 'simulator', name: 'c', osVersion: '17', state: 'ready' },
+];
+
+function fakeDriver(device: DeviceInfo, log: string[]): Driver {
+  return {
+    device,
+    observe: async () => { throw new Error('unused'); },
+    waitForStable: async () => { throw new Error('unused'); },
+    perform: async () => undefined,
+    startRecording: async () => undefined,
+    stopRecording: async () => undefined,
+    dispose: async () => { log.push(`dispose ${device.id}`); },
+  };
+}
+
+function makePool(lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'))) {
+  const log: string[] = [];
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10,
+    discover: async () => devices,
+    createDriver: async (d) => fakeDriver(d, log),
+  });
+  return { pool, log, lockDir };
+}
+
+test('two shards ask for Android devices and two are free: each gets a different device', async () => {
+  const { pool } = makePool();
+  const [a, b] = await Promise.all([pool.acquire({ platform: 'android' }), pool.acquire({ platform: 'android' })]);
+  assert.notEqual(a.device.id, b.device.id);
+  assert.deepEqual(new Set(pool.leased()), new Set(['emulator-5554', 'emulator-5556']));
+  await pool.release(a);
+  await pool.release(b);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('two runner processes (two pools sharing the lock dir) never share a device', async () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const p1 = makePool(lockDir).pool;
+  const p2 = makePool(lockDir).pool;
+  const a = await p1.acquire({ platform: 'android' });
+  const b = await p2.acquire({ platform: 'android' });
+  assert.notEqual(a.device.id, b.device.id);
+  await p1.release(a);
+  await p2.release(b);
+});
+
+test('a third shard waits until a device is released', async () => {
+  const { pool } = makePool();
+  const a = await pool.acquire({ platform: 'android' });
+  const b = await pool.acquire({ platform: 'android' });
+  let got: Driver | undefined;
+  const third = pool.acquire({ platform: 'android' }).then((d) => { got = d; return d; });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(got, undefined, 'still waiting');
+  await pool.release(a);
+  const c = await third;
+  assert.equal(c.device.id, a.device.id);
+  await pool.release(b);
+  await pool.release(c);
+});
+
+test('lease is released when the test throws, and waiting can be aborted', async () => {
+  const { pool, log } = makePool();
+  await assert.rejects(pool.withDevice({ id: 'SIM-1' }, async () => { throw new Error('test failed'); }), /test failed/);
+  assert.deepEqual(log, ['dispose SIM-1']);
+  assert.deepEqual(pool.leased(), []);
+  const held = await pool.acquire({ id: 'SIM-1' });
+  const ac = new AbortController();
+  const waiting = pool.acquire({ id: 'SIM-1' }, ac.signal);
+  setTimeout(() => ac.abort(new Error('run cancelled')), 20);
+  await assert.rejects(waiting, /run cancelled/);
+  await pool.release(held);
+  await assert.rejects(pool.acquire({ id: 'nope' }), /not found/);
+});
+
+test('driver creation failure releases the lease', async () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  let fail = true;
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10, discover: async () => devices,
+    createDriver: async (d) => { if (fail) throw new Error('driver not ready'); return fakeDriver(d, []); },
+  });
+  await assert.rejects(pool.acquire({ id: 'emulator-5554' }), /driver not ready/);
+  assert.deepEqual(pool.leased(), []);
+  fail = false;
+  const d = await pool.acquire({ id: 'emulator-5554' });
+  await pool.release(d);
+});
+
+test('lock files: live owner blocks, dead owner is taken over, release only removes our own lock', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const l1 = new DeviceLock('emulator-5554', lockDir);
+  assert.ok(l1.tryAcquire());
+  const l2 = new DeviceLock('emulator-5554', lockDir);
+  assert.equal(l2.tryAcquire(), false);
+  l2.release(); // not ours: must not delete
+  assert.ok(existsSync(l1.path));
+  l1.release();
+  assert.ok(!existsSync(l1.path));
+
+  // Stale lock left by a crashed process on this host.
+  writeFileSync(l1.path, JSON.stringify({ pid: 2 ** 22 + 12345, host: hostname(), token: 'old' }));
+  assert.ok(l2.tryAcquire(), 'stale lock taken over');
+  l2.release();
+
+  // Lock owned by a live process (our parent).
+  writeFileSync(l1.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other' }));
+  assert.equal(new DeviceLock('emulator-5554', lockDir).tryAcquire(), false);
+});
+
+const POOL_URL = new URL('../pool.js', import.meta.url).href;
+
+/** Run `code` in a fresh node process (ESM); resolves to trimmed stdout. */
+function runChild(code: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+    child.on('error', reject);
+    child.on('close', () => resolve(out.trim()));
+  });
+}
+
+test('cross-process stale-lock takeover race: at most one process ever holds the device', { timeout: 60_000 }, async () => {
+  // Reviewer's lockrace: 12 processes see the same stale lock at the same moment.
+  const code = `
+    import { DeviceLock } from ${JSON.stringify(POOL_URL)};
+    const [dir, startAt] = process.argv.slice(1);
+    while (Date.now() < Number(startAt)) {}
+    const ok = new DeviceLock('emulator-5554', dir).tryAcquire();
+    console.log(ok ? 'GOT' : 'no');
+    await new Promise((r) => setTimeout(r, 1500));`;
+  for (let trial = 0; trial < 4; trial++) {
+    const dir = mkdtempSync(join(tmpdir(), 'appolo-lockrace-'));
+    writeFileSync(join(dir, 'emulator-5554.lock'), JSON.stringify({ pid: 2 ** 22 + 4242, host: hostname(), token: 'stale' }));
+    const startAt = String(Date.now() + 800);
+    const outs = await Promise.all(Array.from({ length: 12 }, () => runChild(code, [dir, startAt])));
+    const winners = outs.filter((o) => o === 'GOT').length;
+    assert.equal(winners, 1, `trial ${trial}: ${winners} processes held the lock`);
+  }
+});
+
+test('a crash before the lock content is written cannot leave an empty lock forever', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lock = new DeviceLock('emulator-5554', lockDir, { unreadableStaleMs: 5_000 });
+  // What the old openSync('wx') + crash left behind: an empty lock file.
+  writeFileSync(lock.path, '');
+  assert.equal(lock.tryAcquire(), false, 'a fresh empty lock may still be mid-write');
+  const old = new Date(Date.now() - 10_000);
+  utimesSync(lock.path, old, old);
+  assert.ok(lock.tryAcquire(), 'an empty lock older than 5 s is stale');
+  // Written atomically: the lock is never visible without its owner.
+  const owner = JSON.parse(readFileSync(lock.path, 'utf8')) as { pid: number; token: string };
+  assert.equal(owner.pid, process.pid);
+  assert.deepEqual(readdirSync(lockDir), ['emulator-5554.lock'], 'no temp or guard files left');
+  lock.release();
+});
+
+test('a lock whose pid was reused by another process is stale (start time or heartbeat)', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lock = new DeviceLock('emulator-5554', lockDir, { staleAfterMs: 1_000 });
+  // Our parent is alive but did not take this lock: its start time differs, or its heartbeat is old.
+  writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'reused', startTime: 'not-the-real-start', heartbeatMs: 100 }));
+  if (processStartTime(process.ppid) !== undefined) {
+    assert.ok(lock.tryAcquire(), 'start time mismatch: pid reused');
+    lock.release();
+    writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'reused', heartbeatMs: 100 }));
+  }
+  assert.equal(new DeviceLock('emulator-5554', lockDir, { staleAfterMs: 1_000 }).tryAcquire(), false, 'fresh heartbeat: still held');
+  const old = new Date(Date.now() - 5_000);
+  utimesSync(lock.path, old, old);
+  assert.ok(lock.tryAcquire(), 'heartbeat older than staleAfterMs: pid reused');
+  lock.release();
+});
+
+test('held locks are released when the process exits (Ctrl-C ends in process.exit)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-lockexit-'));
+  const code = `
+    import { DeviceLock } from ${JSON.stringify(POOL_URL)};
+    const l = new DeviceLock('emulator-5554', process.argv[1]);
+    console.log(l.tryAcquire() ? 'GOT' : 'no');
+    process.on('SIGINT', () => process.exit(130));
+    process.kill(process.pid, 'SIGINT');
+    await new Promise((r) => setTimeout(r, 5000));`;
+  assert.equal(await runChild(code, [dir]), 'GOT');
+  assert.deepEqual(readdirSync(dir), [], 'lock removed on exit');
+});
+
+function poolWith(list: DeviceInfo[], extra: Partial<ConstructorParameters<typeof LocalDevicePool>[0]> = {}) {
+  return new LocalDevicePool({
+    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10,
+    discover: async () => list, createDriver: async (d) => fakeDriver(d, []), ...extra,
+  });
+}
+
+test('acquire fails at once, with the reason, when matching devices exist but none can become usable', async () => {
+  const started = Date.now();
+  await assert.rejects(poolWith([{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'x', osVersion: '18', state: 'shutdown' }]).acquire({ platform: 'ios' }), /sim-1 is shut down/);
+  await assert.rejects(poolWith([{ id: 'R58M', platform: 'android', kind: 'physical', name: 'x', osVersion: '14', state: 'unauthorized' }]).acquire({ platform: 'android' }), /R58M is unauthorized/);
+  assert.ok(Date.now() - started < 500);
+});
+
+test('acquire waits for a booting device, but only up to notReadyTimeoutMs', async () => {
+  const booting: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'x', osVersion: '14', state: 'booting' };
+  const list = [booting];
+  const pool = poolWith(list, { notReadyTimeoutMs: 2_000 });
+  setTimeout(() => { list[0] = { ...booting, state: 'ready' }; }, 50);
+  const d = await pool.acquire({ platform: 'android' });
+  assert.equal(d.device.id, 'emulator-5554');
+  await pool.release(d);
+  const stuck = poolWith([booting], { notReadyTimeoutMs: 100 });
+  await assert.rejects(stuck.acquire({ platform: 'android' }), /did not|became ready within|still booting/);
+});
+
+test('a live owner with the same start time keeps the lock while stopped (SIGSTOP), however old its heartbeat', { skip: process.platform !== 'linux' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-lockstop-'));
+  const code = `
+    import { DeviceLock } from ${JSON.stringify(POOL_URL)};
+    const l = new DeviceLock('emulator-5554', process.argv[1], { heartbeatMs: 50 });
+    console.log(l.tryAcquire() ? 'GOT' : 'no');
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code, dir], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const first = await new Promise<string>((r) => child.stdout.once('data', (d: Buffer) => r(d.toString().trim())));
+    assert.equal(first, 'GOT');
+    const b = new DeviceLock('emulator-5554', dir, { staleAfterMs: 300 });
+    assert.equal(b.tryAcquire(), false);
+    process.kill(child.pid!, 'SIGSTOP');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(dir, 'emulator-5554.lock'), old, old); // missed heartbeats
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(b.tryAcquire(), false, 'stopped owner still holds the device');
+  } finally {
+    process.kill(child.pid!, 'SIGCONT');
+    child.kill('SIGKILL');
+  }
+});
+
+test('the holder notices a lost lock on its next heartbeat and aborts the lease', async () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  let lease: AbortSignal | undefined;
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10, lock: { heartbeatMs: 20 },
+    discover: async () => [devices[0]!],
+    createDriver: async (d, _signal, l) => { lease = l.signal; return fakeDriver(d, []); },
+  });
+  const driver = await pool.acquire({ platform: 'android' });
+  assert.equal(pool.leaseSignal(driver), lease);
+  assert.equal(lease!.aborted, false);
+  // Another runner took the lock over (e.g. after we missed heartbeats where start times are unknown).
+  const path = join(lockDir, 'emulator-5554.lock');
+  writeFileSync(path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'theirs' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(lease!.aborted, true);
+  assert.equal((lease!.reason as Error).name, 'DeviceLockLostError');
+  await pool.release(driver);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'theirs', 'release never deletes the new owner\'s lock');
+});
+
+test('a stale takeover guard is removed only if it is still the guard judged stale', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lock = new DeviceLock('emulator-5554', lockDir, { takeoverStaleMs: 1_000 });
+  writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'live' }));
+  const guard = `${lock.path}.takeover`;
+  writeFileSync(guard, JSON.stringify({ pid: 1, token: 'crashed' }));
+  const old = new Date(Date.now() - 5_000);
+  utimesSync(guard, old, old);
+  assert.equal(lock.tryAcquire(), false);
+  assert.ok(!existsSync(guard), 'a crashed guard is removed');
+
+  // The primitives: what was judged stale (or ours) is removed; a guard that replaced it is kept.
+  const fresh = JSON.stringify({ pid: 2, token: 'fresh' });
+  writeFileSync(guard, fresh);
+  removeIfContent(guard, JSON.stringify({ pid: 1, token: 'crashed' }));
+  assert.equal(readFileSync(guard, 'utf8'), fresh, 'a newer guard is put back');
+  removeIfOwned(guard, 'mine');
+  assert.equal(readFileSync(guard, 'utf8'), fresh, 'someone else\'s guard is not ours to remove');
+  removeIfOwned(guard, 'fresh');
+  assert.ok(!existsSync(guard));
+  assert.deepEqual(readdirSync(lockDir).filter((f) => f.endsWith('.rm')), [], 'no leftovers');
+});

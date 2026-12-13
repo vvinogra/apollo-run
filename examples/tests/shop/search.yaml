@@ -1,0 +1,15 @@
+# Data-driven: one test case per params row. Each case is reported on its own,
+# named "Search the catalogue [query=..., expected=...]".
+name: Search the catalogue
+tags: [smoke, search]
+params:
+  - { query: running shoes, expected: Running }
+  - { query: rain jacket, expected: Jackets }
+  - { query: "${variables.promo_code}", expected: Offers }   # params may use variables
+setup:
+  - flow: open-app
+steps:
+  - Tap the search field
+  - Type "${params.query}" and submit
+  - assert:
+      visible: ${params.expected}

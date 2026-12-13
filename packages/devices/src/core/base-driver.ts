@@ -1,0 +1,387 @@
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  DeviceInfo, Driver, DriverAction, Observation, StableObservation, WaitForStableOptions,
+} from '../types.js';
+import { DriverActionError, DriverNotReadyError } from '../types.js';
+import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
+import { CleanupStack, sharedSignalCleanup, type SignalCleanup } from './cleanup.js';
+import { parseHierarchy } from './hierarchy.js';
+import { assertFinite } from './quote.js';
+import { pollUntilStable } from './stable.js';
+import { abortError } from './process.js';
+
+export interface BaseDriverOptions {
+  device: DeviceInfo;
+  rpc: DriverRpc;
+  signals?: SignalCleanup;
+  /** Parent directory for this driver's temp dir. Default: OS temp dir. */
+  tempRoot?: string;
+  /** JPEG quality requested from the driver for observations. */
+  screenshotQuality?: number;
+  /**
+   * The device lease (`DeviceLease.signal` from the pool). When it aborts (the
+   * cross-process device lock was lost), in-flight calls are cancelled, no
+   * restart happens and every later call fails: another runner owns the device.
+   */
+  leaseSignal?: AbortSignal;
+}
+
+/** gRPC status codes that mean the driver process is gone, not that the action failed. */
+const DRIVER_GONE = new Set([14 /* UNAVAILABLE */, 1 /* CANCELLED by server shutdown */]);
+
+/**
+ * Shared behaviour of the Android and iOS adapters: one action mapping, one
+ * observation path, one lifecycle. Platform classes add setup and the
+ * host-side actions (adb/simctl). Both therefore expose the same contract, and
+ * the agent never sees platform code.
+ */
+export abstract class GrpcDriverBase implements Driver {
+  readonly device: DeviceInfo;
+  protected readonly rpc: DriverRpc;
+  protected readonly cleanup: CleanupStack;
+  protected readonly lifetime = new AbortController();
+  protected tempDir: string | null = null;
+  private readonly signals: SignalCleanup;
+  private unregisterSignals: (() => void) | null = null;
+  private readonly tempRoot: string;
+  private readonly quality: number;
+  private disposed = false;
+  private started = false;
+  private readonly leaseSignal: AbortSignal | undefined;
+  /** The one in-flight driver restart; concurrent failures share it. */
+  private restarting: Promise<void> | null = null;
+  /**
+   * Bumped when a restart completes. A call remembers the generation it started
+   * on; if it fails after a newer generation is up, its failure was about the
+   * old driver and must not restart the new one.
+   */
+  private generation = 0;
+  /**
+   * Per-driver secret passed to the on-device driver at launch and sent as
+   * gRPC metadata on every call. The driver rejects calls without it, so
+   * another local process (or another runner's session on a reused port)
+   * cannot drive this device, and this host notices when it reached a driver
+   * it did not start.
+   */
+  protected readonly sessionToken = randomBytes(24).toString('hex');
+
+  constructor(opts: BaseDriverOptions) {
+    this.device = opts.device;
+    this.rpc = opts.rpc;
+    this.signals = opts.signals ?? sharedSignalCleanup();
+    this.tempRoot = opts.tempRoot ?? tmpdir();
+    this.quality = opts.screenshotQuality ?? 80;
+    this.cleanup = new CleanupStack(this.lifetime);
+    this.leaseSignal = opts.leaseSignal;
+    const lease = opts.leaseSignal;
+    if (lease) {
+      const onLost = (): void => this.lifetime.abort(lease.reason);
+      if (lease.aborted) onLost();
+      else lease.addEventListener('abort', onLost, { once: true });
+    }
+  }
+
+  /** Throws once the device lease was lost; otherwise the caller's signal joined with the lease. */
+  protected withLease(signal?: AbortSignal): AbortSignal | undefined {
+    const lease = this.leaseSignal;
+    if (!lease) return signal;
+    if (lease.aborted) {
+      const reason: unknown = lease.reason;
+      throw new DriverNotReadyError('aborted', `lease on ${this.device.id} lost: ${reason instanceof Error ? reason.message : String(reason)}`, { cause: reason });
+    }
+    return signal ? AbortSignal.any([signal, lease]) : lease;
+  }
+
+  /** Platform setup: install, start the driver, connect, readiness. Must register every resource in `cleanup` before creating it. */
+  protected abstract setup(signal: AbortSignal): Promise<void>;
+  /** Host-side handling of an action. Return true when handled, false to fall through to the gRPC driver. */
+  protected abstract performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean>;
+  /** Restart the on-device driver after it died. Must leave it ready or throw. */
+  protected abstract restartDriver(signal: AbortSignal): Promise<void>;
+  abstract startRecording(path: string): Promise<void>;
+  abstract stopRecording(): Promise<void>;
+
+  /**
+   * Bring the driver up. On any failure, abort or SIGINT, every resource
+   * created so far is released before this rejects.
+   */
+  async start(signal?: AbortSignal): Promise<this> {
+    if (this.started) throw new Error('driver already started');
+    this.started = true;
+    this.unregisterSignals = this.signals.register(this.cleanup);
+    const onAbort = (): void => this.lifetime.abort(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    try {
+      this.tempDir = mkdtempSync(join(this.tempRoot, `appolo-${this.device.platform}-`));
+      const dir = this.tempDir;
+      this.cleanup.add('temp-dir', () => rmSync(dir, { recursive: true, force: true }));
+      await this.setup(this.lifetime.signal);
+      if (this.lifetime.signal.aborted) throw abortError(this.lifetime.signal);
+      return this;
+    } catch (e) {
+      // Cleanup errors must not hide why setup failed; they are attached as the cause chain instead.
+      const cleanupError = await this.dispose().then(() => undefined, (err: unknown) => err);
+      if (cleanupError && e instanceof Error && e.cause === undefined) (e as { cause?: unknown }).cause = cleanupError;
+      if (this.lifetime.signal.aborted && !(e instanceof DriverNotReadyError)) {
+        throw new DriverNotReadyError('aborted', 'setup was cancelled', { cause: e });
+      }
+      throw e;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    const errors = await this.cleanup.runAll();
+    // A restart that was in flight stops at its next lifetime check; anything
+    // it registered before that is cleaned up here.
+    await this.restarting?.catch(() => undefined);
+    if (this.cleanup.size > 0) errors.push(...(await this.cleanup.runAll()));
+    this.rpc.close();
+    this.unregisterSignals?.();
+    this.unregisterSignals = null;
+    if (errors.length > 0) throw new AggregateError(errors, `dispose ${this.device.id}: ${errors.map((e) => e.message).join('; ')}`);
+  }
+
+  async observe(signal?: AbortSignal): Promise<Observation> {
+    signal = this.withLease(signal);
+    const res = await this.read('getScreenshotAndHierarchy', { quality: this.quality }, { timeoutMs: 60_000, signal });
+    if (!res.success) throw new DriverActionError('observe', res.message ?? 'driver reported failure');
+    // Never substitute a placeholder image (artemis returns a 1x1 PNG): no screenshot is an error.
+    if (!res.screenshot) throw new DriverActionError('observe', 'driver returned no screenshot');
+    const screenshot = Buffer.from(res.screenshot, 'base64');
+    if (screenshot.length === 0) throw new DriverActionError('observe', 'driver returned an empty screenshot');
+    if (!res.hierarchy) throw new DriverActionError('observe', 'driver returned no hierarchy');
+    const hierarchy = parseHierarchy(res.hierarchy, this.device.platform);
+    return {
+      screenshot: new Uint8Array(screenshot),
+      hierarchy,
+      foregroundApp: res.foregroundApp || this.foregroundFromHierarchy(res.hierarchy),
+      takenAt: Date.now(),
+      screen: { width: res.screenWidth, height: res.screenHeight },
+    };
+  }
+
+  async waitForStable(opts: WaitForStableOptions = {}): Promise<StableObservation> {
+    const leased = this.withLease(opts.signal);
+    opts = { ...opts, ...(leased ? { signal: leased } : {}) };
+    // No restart from inside the wait: a restart takes up to the readiness
+    // timeout and would blow the cap. A dead driver fails the wait instead.
+    const result = await pollUntilStable(async (signal, timeoutMs) => {
+      const raw = await this.read('getRawScreenshot', { quality: 30 }, { timeoutMs, signal, restart: false });
+      if (!raw.success || !raw.screenshot || raw.screenshot.length === 0) {
+        throw new DriverActionError('waitForStable', raw.message ?? 'driver returned no screenshot');
+      }
+      return raw.screenshot;
+    }, opts);
+    const obs = await this.observe(opts.signal);
+    return { ...obs, ...result };
+  }
+
+  async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
+    signal = this.withLease(signal);
+    if (signal?.aborted) throw abortError(signal);
+    if (await this.performOnHost(action, signal)) return;
+    switch (action.type) {
+      case 'tap': {
+        assertFinite('tap target', action.target.x, action.target.y);
+        await this.write('tap', { point: round(action.target), repeat: action.repeat ?? 1, delay: 0 }, signal);
+        return;
+      }
+      case 'long_press':
+        assertFinite('long_press target', action.target.x, action.target.y);
+        await this.write('longPress', { point: round(action.target), durationMs: action.durationMs ?? 1000 }, signal);
+        return;
+      case 'input_text':
+        await this.write('enterText', { value: action.text, shouldEraseText: action.clear ?? false }, signal);
+        return;
+      case 'erase_text':
+        await this.write('eraseText', action.count !== undefined ? { count: action.count } : {}, signal);
+        return;
+      case 'swipe':
+        assertFinite('swipe', action.from.x, action.from.y, action.to.x, action.to.y);
+        await this.write('swipe', { startX: Math.round(action.from.x), startY: Math.round(action.from.y), endX: Math.round(action.to.x), endY: Math.round(action.to.y), durationMs: action.durationMs ?? 400 }, signal);
+        return;
+      case 'drag':
+        assertFinite('drag', action.from.x, action.from.y, action.to.x, action.to.y);
+        await this.write('drag', { startX: Math.round(action.from.x), startY: Math.round(action.from.y), endX: Math.round(action.to.x), endY: Math.round(action.to.y), durationMs: action.durationMs ?? 800, holdMs: 600 }, signal);
+        return;
+      case 'pinch':
+        assertFinite('pinch', action.center.x, action.center.y, action.scale);
+        if (action.scale <= 0) throw new DriverActionError('pinch', `scale must be > 0, got ${action.scale}`);
+        await this.write('pinch', { center: round(action.center), scale: action.scale, durationMs: 400 }, signal);
+        return;
+      case 'back': await this.write('back', {}, signal); return;
+      case 'home': await this.write('home', {}, signal); return;
+      case 'hide_keyboard': await this.write('hideKeyboard', {}, signal); return;
+      case 'press_key': await this.write('pressKey', { key: action.key }, signal); return;
+      case 'rotate':
+        await this.write('setOrientation', { orientation: action.orientation === 'landscape' ? 'ORIENTATION_LANDSCAPE' : 'ORIENTATION_PORTRAIT' }, signal);
+        return;
+      case 'deep_link': await this.write('openDeepLink', { url: action.url }, signal); return;
+      case 'set_location':
+        assertFinite('set_location', action.lat, action.lon);
+        await this.write('setLocation', { latitude: action.lat, longitude: action.lon }, signal);
+        return;
+      case 'set_appearance':
+        await this.write('setAppearance', { appearance: action.mode === 'dark' ? 'APPEARANCE_DARK' : 'APPEARANCE_LIGHT' }, signal);
+        return;
+      case 'set_locale': await this.write('setLocale', { locale: action.locale }, signal); return;
+      case 'set_permissions':
+        await this.write('setPermissions', { packageName: action.appId, permissions: toProtoPermissions(action.permissions) }, signal);
+        return;
+      case 'launch_app':
+        await this.write('launchApp', {
+          appUpload: { packageName: action.appId },
+          allowAllPermissions: false,
+          arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
+          permissions: toProtoPermissions(action.permissions ?? {}),
+          shouldUninstallBeforeLaunch: false,
+        }, signal, 60_000);
+        return;
+      case 'kill_app': await this.write('killApp', { packageName: action.appId }, signal); return;
+      default: {
+        const never: never = action;
+        throw new DriverActionError('perform', `unknown action ${JSON.stringify(never)}`);
+      }
+    }
+  }
+
+  /**
+   * Read-only RPC. If the driver died, restart it once and retry: reads have
+   * no side effects, so replaying them is safe.
+   */
+  protected async read<M extends RpcMethod>(method: M, req: RpcMap[M][0], opts: { timeoutMs?: number; signal?: AbortSignal; restart?: boolean } = {}): Promise<RpcMap[M][1]> {
+    const signal = this.withLease(opts.signal);
+    opts = { ...opts, ...(signal ? { signal } : {}) };
+    const callOpts = { timeoutMs: opts.timeoutMs, signal };
+    const generation = this.generation;
+    try {
+      return await this.rpc.call(method, req, callOpts);
+    } catch (e) {
+      if (!isDriverGone(e) || opts.signal?.aborted || opts.restart === false || this.isShutDown()) throw e;
+      await this.restartOnce(opts.signal, generation);
+      return this.rpc.call(method, req, callOpts);
+    }
+  }
+
+  /** True once dispose (or a fatal setup failure) started; nothing may be (re)started after that. */
+  protected isShutDown(): boolean {
+    return this.disposed || this.lifetime.signal.aborted;
+  }
+
+  /** Throws if the driver is shutting down. Call right before creating a process or connection. */
+  protected assertAlive(): void {
+    if (this.isShutDown()) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} was disposed`);
+  }
+
+  /**
+   * Restart the on-device driver, at most once at a time: concurrent callers
+   * that saw the driver die share one restart. Never restarts after dispose.
+   * The restart runs on the driver's lifetime signal; a caller's own signal
+   * only stops that caller's wait. `seenGeneration` is the generation the
+   * failed call started on: if a restart has completed since, the failure was
+   * about the old driver and nothing is restarted.
+   */
+  protected async restartOnce(signal?: AbortSignal, seenGeneration?: number): Promise<void> {
+    this.assertAlive();
+    if (seenGeneration !== undefined && seenGeneration !== this.generation && !this.restarting) return;
+    this.restarting ??= this.restartDriver(this.lifetime.signal)
+      .then(() => { this.generation++; })
+      .finally(() => { this.restarting = null; });
+    const shared = this.restarting;
+    if (!signal) return shared;
+    if (signal.aborted) throw abortError(signal);
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([shared, new Promise<never>((_, reject) => {
+        onAbort = () => reject(abortError(signal));
+        signal.addEventListener('abort', onAbort, { once: true });
+      })]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
+   * After readiness: ask the driver who it is. It must accept this session's
+   * token and report the device this adapter was created for; otherwise the
+   * port reaches some other driver (another runner's session, a stale forward).
+   */
+  protected async verifyDriverIdentity(signal: AbortSignal): Promise<void> {
+    let info;
+    try {
+      info = await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000, signal });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      const code = (e as { code?: unknown }).code;
+      if (code === 16 /* UNAUTHENTICATED */) {
+        throw new DriverNotReadyError('identity_mismatch', 'the driver on this port rejected our session token (it belongs to another session)', { cause: e });
+      }
+      throw new DriverNotReadyError('grpc_unreachable', `GetDriverInfo failed: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+    }
+    if (!info.success) throw new DriverNotReadyError('identity_mismatch', `GetDriverInfo reported failure: ${info.message ?? ''}`);
+    if (info.deviceId !== this.device.id) {
+      throw new DriverNotReadyError('identity_mismatch', `the driver on this port serves device ${JSON.stringify(info.deviceId ?? '')}, expected ${JSON.stringify(this.device.id)}`);
+    }
+  }
+
+  /**
+   * State-changing RPC. Never replayed: if the driver died mid-action we
+   * cannot know whether the tap/text/launch happened, so we restart the
+   * driver for the next step and report this action as failed (finalrun #167).
+   */
+  protected async write<M extends RpcMethod>(method: M, req: RpcMap[M][0], signal?: AbortSignal, timeoutMs = 30_000): Promise<RpcMap[M][1]> {
+    signal = this.withLease(signal);
+    const generation = this.generation;
+    let res: RpcMap[M][1];
+    try {
+      res = await this.rpc.call(method, req, { signal, timeoutMs });
+    } catch (e) {
+      if (isDriverGone(e) && !signal?.aborted) {
+        if (this.isShutDown()) throw new DriverActionError(method, 'driver connection lost: the driver was disposed', { cause: e });
+        await this.restartOnce(signal, generation).catch(() => undefined);
+        throw new DriverActionError(method, 'driver connection lost during the action; the driver was restarted but the action was not replayed', { cause: e });
+      }
+      throw e;
+    }
+    const ack = res as Ack;
+    if (!ack.success) throw new DriverActionError(method, ack.message ?? 'driver reported failure');
+    return res;
+  }
+
+  /** Android payloads carry a package per node; the most common non-system one is the foreground app. */
+  protected foregroundFromHierarchy(payload: string): string {
+    try {
+      const nodes: unknown = JSON.parse(payload);
+      if (!Array.isArray(nodes)) return '';
+      const counts = new Map<string, number>();
+      for (const n of nodes) {
+        const pkg = (n as Record<string, unknown>)['package'];
+        if (typeof pkg === 'string' && pkg && pkg !== 'com.android.systemui') counts.set(pkg, (counts.get(pkg) ?? 0) + 1);
+      }
+      return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+    } catch {
+      return '';
+    }
+  }
+}
+
+function round(p: { x: number; y: number }): { x: number; y: number } {
+  return { x: Math.round(p.x), y: Math.round(p.y) };
+}
+
+export function toProtoPermissions(perms: Record<string, 'grant' | 'deny'>): Record<string, string> {
+  return Object.fromEntries(Object.entries(perms).map(([k, v]) => [k, v === 'grant' ? 'allow' : 'deny']));
+}
+
+export function isDriverGone(e: unknown): boolean {
+  const code = (e as { code?: unknown })?.code;
+  return typeof code === 'number' && DRIVER_GONE.has(code);
+}

@@ -14,13 +14,28 @@
   "scripts": {
     "build": "tsc -b packages/*",
     "typecheck": "tsc -b packages/* --dry",
-    "test": "npm run test --workspaces --if-present",
-    "lint": "eslint .",
+    "test": "npm run build && npm run test --workspaces --if-present",
+    "lint": "eslint . --max-warnings 0",
     "spec:validate": "openspec validate --all --strict",
-    "graph": "codegraph sync"
+    "graph": "codegraph sync",
+    "check:attribution": "node scripts/check-attribution.mjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "check:actions": "node scripts/check-pinned-actions.mjs"
   },
   "devDependencies": {
+    "@changesets/cli": "^2.29.0",
+    "@eslint/js": "^9.30.0",
+    "@fission-ai/openspec": "2.4.1",
+    "@types/node": "^22.0.0",
+    "eslint": "^9.30.0",
+    "globals": "^16.0.0",
     "typescript": "^5.9.0",
-    "@types/node": "^22.0.0"
+    "typescript-eslint": "^8.35.0"
+  },
+  "overrides": {
+    "skills": {
+      "tar": "8.1.8"
+    }
   }
 }

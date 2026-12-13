@@ -1,0 +1,74 @@
+/**
+ * The Kotlin and Swift drivers cannot be compiled in this repository's CI (no
+ * Android SDK, no Xcode). These checks pin the review fixes in their sources
+ * so a regression is at least caught as text; the device smoke tests cover
+ * behaviour.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const android = join(root, 'drivers/android/app/src/androidTest/java/app/appolo/android');
+const ios = join(root, 'drivers/ios/appolo-ios-test');
+const read = (...p: string[]): string => readFileSync(join(...p), 'utf8');
+
+test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
+  const minSdk = /minSdk\s*=\s*(\d+)/.exec(read(root, 'drivers/android/app/build.gradle.kts'))?.[1];
+  assert.equal(minSdk, '23');
+  assert.doesNotMatch(read(android, 'grpc/DriverServiceImpl.kt'), /java\.time\./);
+});
+
+test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
+  const impl = read(android, 'grpc/DriverServiceImpl.kt');
+  assert.doesNotMatch(impl, /request\.eraseCount else 100/);
+  assert.match(impl, /AppoloActions\.clearFocusedField\(\)\s*\n\s*DeviceActions\.enterText\(request\.value, false, 0\)/);
+});
+
+test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {
+  const server = read(android, 'grpc/GrpcDriverServer.kt');
+  assert.match(server, /ServerInterceptors\.intercept\(service, SessionTokenInterceptor\(token\)\)/);
+  assert.match(server, /Status\.UNAUTHENTICATED/);
+  assert.match(server, /MessageDigest\.isEqual/);
+  assert.match(read(android, 'AppoloDriverTest.kt'), /arguments\.getString\(TOKEN\)/);
+  assert.match(read(android, 'grpc/DriverServiceImpl.kt'), /\.setDeviceId\(DriverState\.deviceId\)/);
+  const actions = read(android, 'action/AppoloActions.kt');
+  assert.match(actions, /FLAG_RETRIEVE_INTERACTIVE_WINDOWS/);
+  assert.match(actions, /state == "unset"/);
+  assert.match(actions, /clear-permission-flags/);
+  // clear-permission-flags exists from Android 11: unset is gated to API 30+ and fails honestly below.
+  assert.match(actions, /state == "unset" && Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.R\) \{\s*\n\s*errors\.add\(/);
+  assert.doesNotMatch(actions, /debugLog\("SetPermissions: \$perm unset as revoke/);
+  // pm failures go to stderr: read it on API 31+, and verify the effect from dumpsys on every level.
+  assert.match(actions, /executeShellCommandRwe\(cmd\)/);
+  assert.match(actions, /permissionStates\(packageName\)/);
+  assert.match(actions, /shell\("dumpsys", "package", packageName\)/);
+  assert.match(actions, /still not granted after pm grant/);
+  assert.doesNotMatch(actions, /if \(state == "allow"\) "grant" else "revoke", packageName, perm\)\s*\n\s*if \(out\.contains\("Exception"\) && !out\.contains\("has not requested permission"\)\) errors\.add\("\$perm: \$\{out\.trim\(\)\}"\)\s*\n\s*\}/);
+});
+
+test('iOS: loopback only, session token interceptor, udid reported', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.doesNotMatch(server, /host: "0\.0\.0\.0"/);
+  assert.match(server, /\.ipv4\(host: "127\.0\.0\.1", port: port\)/);
+  assert.match(server, /interceptors\.append\(SessionTokenInterceptor\(token: token\)\)/);
+  assert.match(server, /code: \.unauthenticated/);
+  assert.match(server, /SIMULATOR_UDID/);
+  assert.match(read(ios, 'AppoloDriverTest.swift'), /environment\["appoloToken"\]/);
+});
+
+test('iOS: hideKeyboard never taps Return/Done or drags the app', () => {
+  const actions = read(ios, 'AppoloActions.swift');
+  const body = actions.slice(actions.indexOf('static func hideKeyboard'), actions.indexOf('static func openDeepLink'));
+  assert.doesNotMatch(body, /"Return"|"return"|"Done"/);
+  assert.doesNotMatch(body, /thenDragTo/);
+  assert.match(body, /return \(false,/);
+});
+
+test('proto: DriverInfoResponse.device_id and the token contract are documented', () => {
+  const proto = read(root, 'proto/appolo/driver.proto');
+  assert.match(proto, /string device_id = 8;/);
+  assert.match(proto, /x-appolo-token/);
+});

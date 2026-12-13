@@ -1,0 +1,338 @@
+import path from 'node:path';
+import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
+import { FlowLibrary, bindFlowParams } from './flows.js';
+import type { LoadedEnv } from './env.js';
+import { substitute, type Bindings } from './placeholders.js';
+import { TestCase, type Assertion, type Expectation, type Platform, type Step } from './schema.js';
+import { testIdFromPath, toPosix, type Workspace } from './workspace.js';
+import { YamlSource } from './yamlSource.js';
+
+/** Where a compiled step came from. `flows` is the chain of flow names it was inlined through. */
+export interface SourceRef {
+  file: string;
+  line?: number;
+  flows: string[];
+}
+
+export type ResolvedStep =
+  | { kind: 'action'; text: string; source: SourceRef }
+  | { kind: 'assert'; assert: Assertion; source: SourceRef };
+
+/**
+ * A runnable test case: variables and params substituted, flows inlined. Secrets are still
+ * `${secrets.x}` placeholders; resolve them only when typing, with the vault scoped to this test:
+ * `env.vault.forTest(test.secrets).resolve(text)`.
+ */
+export interface CompiledTest {
+  /** Stable, unique id: the path relative to the tests dir without extension, plus `[row]` for data-driven cases. */
+  id: string;
+  name: string;
+  file: string;
+  /** Path relative to the tests directory, POSIX separators. */
+  relativePath: string;
+  description?: string;
+  tags: string[];
+  platforms?: Platform[];
+  timeout_s?: number;
+  max_cost_usd?: number;
+  retries: number;
+  /** The params row this case runs with, and its index in the file. */
+  params?: Record<string, string>;
+  paramsRow?: number;
+  setup: ResolvedStep[];
+  steps: ResolvedStep[];
+  expected_state: ResolvedStep[];
+  teardown: ResolvedStep[];
+  /** Names of the secrets this case references. */
+  secrets: string[];
+}
+
+export interface CompileOptions {
+  /** Provides the tests dir (for ids) and flows dir. */
+  workspace?: Workspace;
+  /** Overrides workspace.flowsDir; or pass a shared FlowLibrary. */
+  flows?: FlowLibrary | string;
+  /** Base for `relativePath` and ids. Defaults to workspace.testsDir, then the file's directory. */
+  testsDir?: string;
+  /** Without an env, any `${variables.x}` or `${secrets.x}` reference is an error. */
+  env?: LoadedEnv;
+}
+
+/** A guard against flows that call each other in a fan-out (a -> b twice -> c twice ...). */
+export const MAX_EXPANDED_STEPS = 5000;
+
+export async function compileTestFile(file: string, options: CompileOptions = {}): Promise<CompiledTest[]> {
+  return compileTestSource(await YamlSource.read(path.resolve(file)), options);
+}
+
+export async function compileTestSource(source: YamlSource, options: CompileOptions = {}): Promise<CompiledTest[]> {
+  const test = source.validate(TestCase);
+  const flows = resolveFlowLibrary(options);
+  const testsDir = options.testsDir ?? options.workspace?.testsDir ?? path.dirname(source.file);
+  const relativePath = toPosix(path.relative(testsDir, source.file));
+  const baseId = testIdFromPath(relativePath);
+  const env = options.env;
+
+  const issues = new Map<string, SpecIssue>();
+  const report = (issue: SpecIssue): void => {
+    issues.set(formatIssue(issue), issue);
+  };
+  const secretNames = env
+    ? new Set([...Object.keys(env.secretRefs), ...env.vault.names, ...env.vault.unavailableNames])
+    : undefined;
+
+  const rows = rawRows(test, source, report);
+  const cases = rows.map((raw, index) => {
+    const ctx = new Expander(source, flows, report);
+    // Row values are substituted once, here, where they are written; `${params.x}` in a row is
+    // an error. The step text then inserts them without scanning them again.
+    const row = raw && Object.fromEntries(
+      Object.entries(raw).map(([k, v]) => [
+        k,
+        ctx.text(v, ['params', index, k], {
+          variables: env?.variables,
+          secrets: secretNames,
+          paramsLabel: 'a params row cannot use params; write the value itself',
+        }),
+      ]),
+    );
+    const bindings: Bindings = {
+      variables: env?.variables,
+      secrets: secretNames,
+      params: row,
+      paramsLabel: row ? `row ${index + 1} of params` : 'the test has no params',
+    };
+    return { index, row, ctx, bindings, name: ctx.text(test.name, ['name'], bindings) };
+  });
+  const names = rowNames(cases.map((c) => ({ name: c.name, row: c.row })), /\$\{params\./.test(test.name));
+
+  const out: CompiledTest[] = [];
+  for (const [i, { index, row, ctx, bindings }] of cases.entries()) {
+    const text = (value: string, at: FieldPath): string => ctx.text(value, at, bindings);
+    const compiled: CompiledTest = {
+      id: row ? `${baseId}[${index}]` : baseId,
+      name: names[i]!,
+      file: source.file,
+      relativePath,
+      description: test.description === undefined ? undefined : text(test.description, ['description']),
+      tags: [...test.tags],
+      platforms: test.platforms ? [...test.platforms] : undefined,
+      timeout_s: test.timeout_s,
+      max_cost_usd: test.max_cost_usd,
+      retries: test.retries,
+      params: row,
+      paramsRow: row ? index : undefined,
+      setup: await ctx.steps(test.setup, ['setup'], bindings),
+      steps: await ctx.steps(test.steps, ['steps'], bindings),
+      expected_state: await ctx.steps(test.expected_state as Expectation[], ['expected_state'], bindings),
+      teardown: await ctx.steps(test.teardown, ['teardown'], bindings),
+      secrets: [],
+    };
+    compiled.secrets = [...ctx.secrets].sort();
+    out.push(compiled);
+  }
+
+  if (issues.size) throw new SpecError([...issues.values()]);
+  return out;
+}
+
+/**
+ * Report names for params rows. A name without `${params.x}` gets every value appended. Rows whose
+ * names still collide get the values that tell them apart (`login u1 [zip=2]`), and identical rows
+ * get `#n`.
+ */
+function rowNames(cases: readonly { name: string; row?: Record<string, string> }[], usesParams: boolean): string[] {
+  const label = (row: Record<string, string>, keys: readonly string[]): string =>
+    `[${keys.map((k) => `${k}=${row[k]}`).join(', ')}]`;
+  const names = cases.map(({ name, row }) => (row && !usesParams ? `${name} ${label(row, Object.keys(row))}` : name));
+  const groups = new Map<string, number[]>();
+  names.forEach((n, i) => groups.set(n, [...(groups.get(n) ?? []), i]));
+  for (const [name, members] of groups) {
+    if (members.length < 2) continue;
+    const rows = members.map((i) => cases[i]!.row);
+    const keys = rows[0] ? Object.keys(rows[0]).filter((k) => new Set(rows.map((r) => r?.[k])).size > 1) : [];
+    for (const i of members) {
+      const row = cases[i]!.row;
+      if (keys.length && row) names[i] = `${name} ${label(row, keys)}`;
+    }
+  }
+  const seen = new Map<string, number>();
+  return names.map((n) => {
+    const count = (seen.get(n) ?? 0) + 1;
+    seen.set(n, count);
+    return count > 1 ? `${n} #${count}` : n;
+  });
+}
+
+function resolveFlowLibrary(options: CompileOptions): FlowLibrary | undefined {
+  if (options.flows instanceof FlowLibrary) return options.flows;
+  if (typeof options.flows === 'string') return new FlowLibrary(options.flows);
+  return options.workspace ? new FlowLibrary(options.workspace.flowsDir) : undefined;
+}
+
+/**
+ * Params rows as string maps, before substitution; every row must name the same params. Unquoted
+ * numbers and booleans keep their source text (`zip: 01234` stays "01234").
+ */
+function rawRows(
+  test: TestCase,
+  source: YamlSource,
+  report: (i: SpecIssue) => void,
+): (Record<string, string> | undefined)[] {
+  if (!test.params) return [undefined];
+  const rows = test.params.map((row, i) =>
+    Object.fromEntries(Object.entries(row).map(([k, v]) => [k, source.scalarString(['params', i, k], v)])),
+  );
+  const keys = Object.keys(rows[0]!).sort();
+  rows.forEach((row, i) => {
+    const own = Object.keys(row).sort();
+    const missing = keys.filter((k) => !own.includes(k));
+    const extra = own.filter((k) => !keys.includes(k));
+    if (missing.length || extra.length) {
+      const parts = [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `extra ${extra.join(', ')}` : ''];
+      report(source.issue(['params', i], `every params row must have the same keys as row 1 (${parts.filter(Boolean).join('; ')})`));
+    }
+  });
+  return rows;
+}
+
+/** One flow being expanded: its name, real path and where it was called from. */
+interface Frame {
+  name: string;
+  realPath: string;
+  /** `file:line` of the call. */
+  calledAt: string;
+}
+
+/** Substitutes text and inlines flows for one test case. */
+class Expander {
+  readonly secrets = new Set<string>();
+  #count = 0;
+
+  constructor(
+    readonly source: YamlSource,
+    readonly flows: FlowLibrary | undefined,
+    readonly report: (i: SpecIssue) => void,
+  ) {}
+
+  /** Report an issue; one inside a flow names the chain of call sites that led to it. */
+  #issue(source: YamlSource, at: FieldPath, message: string, stack: readonly Frame[]): void {
+    this.report(withCallSites(source.issue(at, message), stack));
+  }
+
+  text(value: string, at: FieldPath, bindings: Bindings, source: YamlSource = this.source, stack: readonly Frame[] = []): string {
+    const result = substitute(value, bindings);
+    for (const problem of result.problems) this.#issue(source, at, problem, stack);
+    for (const name of result.secrets) this.secrets.add(name);
+    return result.text;
+  }
+
+  async steps(
+    items: readonly (Step | Expectation)[],
+    base: FieldPath,
+    bindings: Bindings,
+    source: YamlSource = this.source,
+    stack: readonly Frame[] = [],
+  ): Promise<ResolvedStep[]> {
+    const out: ResolvedStep[] = [];
+    for (const [i, item] of items.entries()) {
+      const at = [...base, i];
+      const ref = (): SourceRef => ({ file: source.file, line: source.locate(at)?.line, flows: stack.map((f) => f.name) });
+      if (++this.#count > MAX_EXPANDED_STEPS) {
+        this.#issue(source, at, `test expands to more than ${MAX_EXPANDED_STEPS} steps; check for flows calling each other repeatedly`, stack);
+        return out;
+      }
+      if (typeof item === 'string') {
+        out.push({ kind: 'action', text: this.text(item, at, bindings, source, stack), source: ref() });
+      } else if ('assert' in item) {
+        out.push({ kind: 'assert', assert: this.#assertion(item.assert, [...at, 'assert'], bindings, source, stack), source: ref() });
+      } else {
+        out.push(...(await this.#flow(item, at, bindings, source, stack)));
+      }
+    }
+    return out;
+  }
+
+  #assertion(assertion: Assertion, at: FieldPath, bindings: Bindings, source: YamlSource, stack: readonly Frame[]): Assertion {
+    const walk = (value: unknown, p: FieldPath): unknown => {
+      if (typeof value === 'string') return this.text(value, p, bindings, source, stack);
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, [...p, k])]));
+      }
+      return value;
+    };
+    return walk(assertion, at) as Assertion;
+  }
+
+  async #flow(
+    call: { flow: string; with?: Record<string, string | number | boolean> },
+    at: FieldPath,
+    bindings: Bindings,
+    source: YamlSource,
+    stack: readonly Frame[],
+  ): Promise<ResolvedStep[]> {
+    if (!this.flows) {
+      this.#issue(source, [...at, 'flow'], 'flows need a workspace (.appolo/flows/) or a flows directory', stack);
+      return [];
+    }
+    const name = this.text(call.flow, [...at, 'flow'], bindings, source, stack).trim().replace(/\.ya?ml$/i, '');
+    // `with:` values are substituted exactly once, here at the call site; the flow body inserts
+    // them as they are.
+    const given: Record<string, string> = {};
+    for (const [k, v] of Object.entries(call.with ?? {})) {
+      const p = [...at, 'with', k];
+      given[k] = this.text(source.scalarString(p, v), p, bindings, source, stack);
+    }
+    let flow;
+    try {
+      flow = await this.flows.load(name);
+    } catch (err) {
+      if (err instanceof SpecError) err.issues.forEach((i) => this.report(withCallSites(i, [...stack, callFrame(name, '', source, at)])));
+      else this.#issue(source, [...at, 'flow'], (err as Error).message, stack);
+      return [];
+    }
+    // Cycles are found by real path, so `Login` and `login` (one file on a case-insensitive file
+    // system) or a symlinked flow cannot slip past the check.
+    const repeat = stack.findIndex((f) => f.realPath === flow.realPath);
+    if (repeat !== -1) {
+      this.#issue(source, [...at, 'flow'], `flow cycle: ${[...stack.slice(repeat).map((f) => f.name), flow.name].join(' -> ')}`, stack);
+      return [];
+    }
+    const frame = callFrame(flow.name, flow.realPath, source, at);
+    const inner = [...stack, frame];
+    // Defaults are written in the flow file: substitute them there, without params.
+    let params = flow.params;
+    if (params) {
+      params = new Map(
+        [...params].map(([k, v]) => [
+          k,
+          v === undefined || Object.hasOwn(given, k)
+            ? v
+            : this.text(v, ['params', k], { variables: bindings.variables, secrets: bindings.secrets, paramsLabel: 'flow param defaults cannot use params' }, flow.source, inner),
+        ]),
+      );
+    }
+    const bound = bindFlowParams({ name: flow.name, params }, given);
+    for (const problem of bound.problems) this.#issue(source, at, problem, stack);
+    if (bound.problems.length) return [];
+    const flowBindings: Bindings = {
+      variables: bindings.variables,
+      secrets: bindings.secrets,
+      params: bound.params,
+      paramsLabel: `flow "${flow.name}" params`,
+    };
+    return this.steps(flow.flow.steps, ['steps'], flowBindings, flow.source, inner);
+  }
+}
+
+function callFrame(name: string, realPath: string, source: YamlSource, at: FieldPath): Frame {
+  const line = source.locate(at)?.line;
+  return { name, realPath, calledAt: line === undefined ? source.file : `${source.file}:${line}` };
+}
+
+/** Append the call sites (innermost first) to an issue found inside a flow. */
+function withCallSites(issue: SpecIssue, stack: readonly Frame[]): SpecIssue {
+  if (stack.length === 0) return issue;
+  const chain = [...stack].reverse().map((f) => `flow "${f.name}" called at ${f.calledAt}`).join(', ');
+  return { ...issue, message: `${issue.message} (in ${chain})` };
+}

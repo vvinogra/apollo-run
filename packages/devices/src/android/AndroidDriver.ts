@@ -1,0 +1,375 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by appolo-run: AndroidDeviceSetup + AndroidDevice folded into one
+// `Driver` adapter. Fixes: same port on both sides of the forward and the
+// forward verified after creation (#14/#52), cleanup registered before each
+// resource exists and run on success, failure and SIGINT (#76/#142/#155),
+// readiness only after a real hierarchy read with one instrumentation restart
+// on a stale UiAutomation binding (#86/#142), polling instead of blind sleeps.
+// Since review: forwards with --no-rebind and a per-session token checked by
+// the driver, driver identity verified after readiness, one shared readiness
+// deadline, helper installs need consent and a pinned SHA-256, and every
+// device command goes through the @appolo/security shell allowlist.
+//
+// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
+  assertDeepLink, assertPackageName,
+} from '@appolo/security';
+import type { DriverAction } from '../types.js';
+import { DriverActionError, DriverNotReadyError } from '../types.js';
+import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
+import { GrpcDriverClient } from '../grpc/client.js';
+import { CaptureProcess } from '../core/capture.js';
+import { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from '../core/readiness.js';
+import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
+import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
+import { assertLocale } from '../core/quote.js';
+import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
+import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES, ANDROID_PERMISSIONS, ANDROID_TEST_PACKAGE } from './adb.js';
+
+export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
+
+/** Share of the readiness budget the first attempt may use; the restart gets the rest. */
+const FIRST_ATTEMPT_SHARE = 2 / 3;
+/** Ports tried for the adb forward before giving up. */
+const FORWARD_ATTEMPTS = 5;
+
+export interface AndroidDriverArtifacts {
+  driverApk: string;
+  testApk: string;
+  /** Pinned SHA-256 of each APK. Default: `appolo-checksums.json` next to the APK, or APPOLO_ANDROID_*_SHA256. */
+  driverSha256?: string;
+  testSha256?: string;
+}
+
+export interface AndroidDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
+  rpc?: BaseDriverOptions['rpc'];
+  adb?: Adb;
+  spawn?: Spawner;
+  ports?: PortAllocator;
+  artifacts?: AndroidDriverArtifacts;
+  readinessTimeoutMs?: number;
+  readinessPollMs?: number;
+  /** Consent and checksum rules for installing the driver APKs. Default: from the environment. */
+  helperInstall?: HelperInstallOptions;
+  /** Lock device commands to this app from the start (see `setLockedPackage`). */
+  lockedPackage?: string;
+  /** The locked app's own deep-link schemes (besides http/https). */
+  allowedSchemes?: readonly string[];
+}
+
+export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): AndroidDriverArtifacts {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+  const out = join(root, 'drivers/android/app/build/outputs/apk');
+  const driverApk = env['APPOLO_ANDROID_DRIVER_APK'] ?? join(out, 'debug/app-debug.apk');
+  const testApk = env['APPOLO_ANDROID_TEST_APK'] ?? join(out, 'androidTest/debug/app-debug-androidTest.apk');
+  return {
+    driverApk,
+    testApk,
+    driverSha256: expectedChecksum(driverApk, env['APPOLO_ANDROID_DRIVER_SHA256'], { key: 'android-driver' }),
+    testSha256: expectedChecksum(testApk, env['APPOLO_ANDROID_TEST_SHA256'], { key: 'android-test' }),
+  };
+}
+
+export class AndroidDriver extends GrpcDriverBase {
+  private readonly baseAdb: Adb;
+  private adb: Adb;
+  private readonly spawn: Spawner;
+  private readonly ports: PortAllocator;
+  private readonly artifacts: AndroidDriverArtifacts;
+  private readonly readinessTimeoutMs: number;
+  private readonly readinessPollMs: number;
+  private readonly helperInstall: Required<HelperInstallOptions>;
+  private instrumentation: ChildHandle | null = null;
+  private instrumentationLog = new LineRing(20);
+  private port = 0;
+  /** The local port whose forward this driver created (or may have, if aborted mid-command). */
+  private forwardedPort: number | null = null;
+  private recorder: CaptureProcess | null = null;
+  private logs: CaptureProcess | null = null;
+
+  constructor(opts: AndroidDriverOptions) {
+    if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
+    super({ ...opts, rpc: opts.rpc ?? new GrpcDriverClient() });
+    this.baseAdb = opts.adb ?? new Adb();
+    this.adb = this.baseAdb;
+    this.spawn = opts.spawn ?? defaultSpawner;
+    this.ports = opts.ports ?? sharedPortAllocator();
+    this.artifacts = opts.artifacts ?? resolveAndroidArtifacts();
+    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
+    this.readinessPollMs = opts.readinessPollMs ?? 500;
+    this.helperInstall = { ...helperInstallFromEnv(), ...stripUndefined(opts.helperInstall ?? {}) };
+    if (opts.lockedPackage !== undefined || opts.allowedSchemes !== undefined) this.setLockedPackage(opts.lockedPackage, { allowedSchemes: opts.allowedSchemes });
+  }
+
+  private get serial(): string { return this.device.id; }
+
+  /** The app every device command is locked to, if any. */
+  get lockedPackage(): string | undefined { return this.adb.policy.lockedPackage; }
+
+  /**
+   * Keep device commands inside one app for the rest of this lease (artemis
+   * #259): adb shell commands on other packages and deep links that are not
+   * pinned to it are refused. `undefined` lifts the lock.
+   */
+  setLockedPackage(appId: string | undefined, opts: { allowedSchemes?: readonly string[] } = {}): void {
+    const policy = new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES, lockedPackage: appId, allowedSchemes: opts.allowedSchemes });
+    this.adb = this.baseAdb.withPolicy(policy);
+  }
+
+  private assertInsideLock(action: string, appId: string): void {
+    const locked = this.lockedPackage;
+    if (locked && appId !== locked) throw new DriverActionError(action, `${appId} is outside the locked app ${locked}`);
+  }
+
+  protected async setup(signal: AbortSignal): Promise<void> {
+    for (const apk of [this.artifacts.driverApk, this.artifacts.testApk]) {
+      if (!existsSync(apk)) throw new DriverNotReadyError('install_failed', `driver APK not found: ${apk} (run scripts/build-drivers-android.sh or set APPOLO_ANDROID_DRIVER_APK/APPOLO_ANDROID_TEST_APK)`);
+    }
+    await this.stopStaleDriver(5_000, signal);
+    const installs = new InstallPolicy({ ownPackages: ANDROID_HELPER_PACKAGES, cliFlag: this.helperInstall.consent });
+    try {
+      for (const [packageId, file, sha256] of [
+        [ANDROID_DRIVER_PACKAGE, this.artifacts.driverApk, this.artifacts.driverSha256],
+        [ANDROID_TEST_PACKAGE, this.artifacts.testApk, this.artifacts.testSha256],
+      ] as const) {
+        await installHelper(installs, { packageId, file, sha256 }, this.helperInstall.allowUnverified,
+          (f) => this.adb.install(this.serial, f, signal), signal);
+      }
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw new DriverNotReadyError('install_failed', e instanceof Error ? e.message : String(e), { cause: e });
+    }
+    // Mock locations for SetLocation; failure here only affects that action.
+    await this.adb.shell(this.serial, ['appops', 'set', ANDROID_DRIVER_PACKAGE, 'android:mock_location', 'allow'], { signal });
+
+    this.cleanup.add('port', () => this.ports.release(this.serial));
+    // Registered before any forward exists, so an abort mid-command still removes it.
+    this.cleanup.add('adb-forward', async () => {
+      const port = this.forwardedPort;
+      this.forwardedPort = null;
+      if (port !== null) await this.adb.removeForward(this.serial, port);
+    });
+    this.port = await this.forwardFreePort(signal);
+    this.cleanup.add('instrumentation', async () => { await this.stopInstrumentation(5_000); });
+    this.cleanup.add('rpc', () => this.rpc.close());
+    this.assertAlive();
+    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
+    await this.startAndAwaitReady(signal);
+  }
+
+  /**
+   * Allocate a port and forward it with `--no-rebind`. Another runner process
+   * may have probed the same free port at the same moment; adb then refuses
+   * our forward instead of moving theirs to this device, and we try the next
+   * port. The forward is also checked in `adb forward --list`.
+   */
+  private async forwardFreePort(signal: AbortSignal): Promise<number> {
+    const tried = new Set<number>();
+    let lastError: unknown;
+    for (let attempt = 0; attempt < FORWARD_ATTEMPTS; attempt++) {
+      signal.throwIfAborted();
+      const port = await this.ports.allocate(this.serial, { exclude: tried });
+      tried.add(port);
+      this.forwardedPort = port;
+      try {
+        await this.adb.forward(this.serial, port, port, signal, { noRebind: true });
+      } catch (e) {
+        if (signal.aborted) throw e; // unknown whether adb created it: the disposer removes it
+        this.forwardedPort = null; // refused: the forward (if any) is not ours
+        await this.ports.release(this.serial);
+        lastError = e;
+        continue;
+      }
+      const forwards = await this.adb.listForwards(this.serial);
+      if (!forwards.some((f) => f.local === `tcp:${port}` && f.remote === `tcp:${port}`)) {
+        throw new DriverNotReadyError('grpc_unreachable', `adb forward tcp:${port} -> tcp:${port} is not in 'adb forward --list'`);
+      }
+      return port;
+    }
+    throw new DriverNotReadyError('grpc_unreachable', `no free port for adb forward after ${FORWARD_ATTEMPTS} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
+  }
+
+  /**
+   * Start the instrumentation and wait for a real hierarchy read, with one
+   * restart (kill, force-stop, clear the test package, wait for the process to
+   * go) on failure. Both attempts share one readiness deadline, so this fails
+   * within `readinessTimeoutMs` with a named cause. Then checks the driver's
+   * identity.
+   */
+  private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
+    const deadline = Date.now() + this.readinessTimeoutMs;
+    this.spawnInstrumentation();
+    try {
+      await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
+    } catch (e) {
+      if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
+      const left = deadline - Date.now();
+      if (left <= 0) throw e;
+      const gone = await this.stopInstrumentation(left, AbortSignal.any([signal, AbortSignal.timeout(left)]));
+      if (!gone) throw e; // a live old host still holds the stale binding; a second start would race it
+      signal.throwIfAborted();
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw e;
+      this.spawnInstrumentation();
+      await this.awaitReady(signal, remaining);
+    }
+    await this.verifyDriverIdentity(signal);
+  }
+
+  private awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    const child = this.instrumentation;
+    return awaitDriverReady(this.rpc, {
+      platform: 'android',
+      timeoutMs,
+      pollMs: this.readinessPollMs,
+      signal,
+      processExited: () => (child && child.hasExited()
+        ? `instrumentation exited (code ${String(child.exitCode())}): ${this.instrumentationLog.recent(5).join(' | ') || 'no output'}`
+        : null),
+    });
+  }
+
+  private spawnInstrumentation(): void {
+    const args = this.adb.shellSpawnArgs(this.serial, [
+      'am', 'instrument', '-w',
+      '-e', 'port', String(this.port),
+      '-e', 'token', this.sessionToken,
+      '-e', 'deviceId', this.serial,
+      '-e', 'class', APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER,
+    ]);
+    this.assertAlive(); // never start a process once dispose began
+    this.instrumentationLog = new LineRing(20);
+    const child = this.spawn(this.adb.path, args);
+    attachRing(child, this.instrumentationLog);
+    this.instrumentation = child;
+  }
+
+  /** Stop the instrumentation host and wait (at most `capMs`) until its process is really gone. */
+  private async stopInstrumentation(capMs: number, signal?: AbortSignal): Promise<boolean> {
+    const child = this.instrumentation;
+    this.instrumentation = null;
+    if (child) await stopChild(child, { graceMs: Math.min(2_000, Math.max(100, capMs / 2)) });
+    return this.stopStaleDriver(capMs, signal);
+  }
+
+  private async stopStaleDriver(capMs: number, signal?: AbortSignal): Promise<boolean> {
+    await this.adb.forceStop(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
+    await this.adb.forceStop(this.serial, ANDROID_DRIVER_PACKAGE, signal).catch(() => undefined);
+    // Clearing the test package drops an AccessibilityManager binding held by its UID (stale UiAutomation, #86).
+    await this.adb.clearData(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
+    // The instrumentation runs in the target package's process (app.appolo.android), not in the test package's.
+    return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal);
+  }
+
+  protected async restartDriver(signal: AbortSignal): Promise<void> {
+    await this.stopInstrumentation(5_000, signal);
+    this.assertAlive();
+    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
+    await this.startAndAwaitReady(signal);
+  }
+
+  protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
+    const s = this.serial;
+    switch (action.type) {
+      case 'deep_link': {
+        assertDeepLink(action.url);
+        // Under a lock the intent is pinned to the locked app (the policy enforces it).
+        const locked = this.lockedPackage;
+        const r = await this.adb.shell(s, ['am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', action.url, ...(locked ? ['-p', locked] : [])], { signal });
+        if (r.code !== 0 || /Error:|Exception/.test(r.stdout + r.stderr)) throw new DriverActionError('deep_link', (r.stdout + r.stderr).trim().slice(0, 500));
+        return true;
+      }
+      case 'press_key': {
+        const code = ANDROID_KEYCODES[action.key.toLowerCase().replace(/[\s-]/g, '_')];
+        if (!code) throw new DriverActionError('press_key', `key not supported on Android: ${action.key}`);
+        await this.adb.shellChecked(s, ['input', 'keyevent', code], { signal });
+        return true;
+      }
+      case 'set_appearance':
+        await this.adb.shellChecked(s, ['cmd', 'uimode', 'night', action.mode === 'dark' ? 'yes' : 'no'], { signal });
+        return true;
+      case 'set_locale':
+        assertLocale(action.locale);
+        return false; // the driver changes the configuration through UiAutomation's shell identity
+      case 'set_permissions':
+        await this.applyPermissions(action.appId, action.permissions, signal);
+        return true;
+      case 'kill_app':
+        assertPackageName(action.appId);
+        await this.adb.forceStop(s, action.appId, signal);
+        return true;
+      case 'launch_app':
+        assertPackageName(action.appId);
+        this.assertInsideLock('launch_app', action.appId);
+        if (action.clearState) {
+          try { await this.adb.clearData(s, action.appId, signal); } catch (e) { throw new DriverActionError('launch_app', `clear state: ${(e as Error).message}`, { cause: e }); }
+        }
+        if (action.permissions) await this.applyPermissions(action.appId, action.permissions, signal);
+        await this.write('launchApp', {
+          appUpload: { packageName: action.appId }, allowAllPermissions: false,
+          arguments: Object.fromEntries(Object.entries(action.args ?? {}).map(([k, v]) => [k, { type: 'string', value: v }])),
+          permissions: {}, shouldUninstallBeforeLaunch: false,
+        }, signal, 60_000);
+        // Report launch failures honestly (artemis #234): the app must actually be in front.
+        await this.write('checkAppInForeground', { packageName: action.appId, timeoutSeconds: 10 }, signal, 20_000);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private async applyPermissions(appId: string, perms: Record<string, 'grant' | 'deny'>, signal?: AbortSignal): Promise<void> {
+    assertPackageName(appId);
+    this.assertInsideLock('set_permissions', appId);
+    const errors: string[] = [];
+    for (const [name, state] of Object.entries(perms)) {
+      const targets = ANDROID_PERMISSIONS[name] ?? (name.startsWith('android.permission.') ? [name] : undefined);
+      if (!targets) { errors.push(`unknown permission ${name}`); continue; }
+      for (const perm of targets) {
+        const r = await this.adb.shell(this.serial, ['pm', state === 'grant' ? 'grant' : 'revoke', appId, perm], { signal });
+        const text = r.stdout + r.stderr;
+        if (r.code === 0 && !/Exception|Error/.test(text)) continue;
+        if (/has not requested permission|Unknown permission|not a changeable permission type/i.test(text)) continue;
+        errors.push(`${perm}: ${text.trim().slice(0, 200)}`);
+      }
+    }
+    if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
+  }
+
+  async startRecording(path: string): Promise<void> {
+    if (this.recorder?.running) throw new DriverActionError('startRecording', 'a recording is already running');
+    const rec = new CaptureProcess(this.spawn, 'scrcpy recording');
+    this.cleanup.add('recording', () => rec.stop().then(() => undefined));
+    await rec.start('scrcpy', ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4']);
+    this.recorder = rec;
+  }
+
+  async stopRecording(): Promise<void> {
+    if (!this.recorder) return;
+    this.recorder = null;
+    await this.cleanup.runOne('recording');
+  }
+
+  async startLogCapture(path: string): Promise<void> {
+    if (this.logs?.running) throw new DriverActionError('startLogCapture', 'log capture already running');
+    const cap = new CaptureProcess(this.spawn, 'logcat');
+    this.cleanup.add('logcat', () => cap.stop().then(() => undefined));
+    await this.adb.run(this.serial, ['logcat', '-c']);
+    await cap.start(this.adb.path, [...this.adb.prefix(this.serial), 'logcat', '-v', 'threadtime'], { pipeStdoutTo: path });
+    this.logs = cap;
+  }
+
+  async stopLogCapture(): Promise<void> {
+    if (!this.logs) return;
+    this.logs = null;
+    await this.cleanup.runOne('logcat');
+  }
+}
+
+function stripUndefined<T extends object>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}

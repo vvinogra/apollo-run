@@ -1,0 +1,39 @@
+import { LlmClient } from '@appolo/providers';
+import { fakeFactory, type FakeStep } from '@appolo/providers/dist/test-support/fake.js';
+import type { Observation, UiNode } from '@appolo/devices';
+
+export const PLANNER_MODEL = 'anthropic/fake-planner';
+export const GROUNDER_MODEL = 'google/fake-grounder';
+
+/** A real LlmClient over the providers fake model: planner and grounder roles use different models. */
+export function fakeLlm(script: { planner?: FakeStep[]; grounder?: FakeStep[] }) {
+  const fake = fakeFactory({ [PLANNER_MODEL]: script.planner ?? [], [GROUNDER_MODEL]: script.grounder ?? [] });
+  const llm = new LlmClient({
+    config: { default: PLANNER_MODEL, roles: { grounder: { model: GROUNDER_MODEL } } },
+    env: {},
+    modelFactory: fake.factory,
+    runtime: { sleep: async () => {}, random: () => 0.5, warn: () => {} },
+  });
+  return { llm, calls: fake.calls };
+}
+
+export const reply = (value: unknown): FakeStep => ({ text: JSON.stringify(value) });
+
+let next = 0;
+export function node(partial: Partial<UiNode> & { bounds?: UiNode['bounds'] }): UiNode {
+  return { index: next++, role: 'android.widget.TextView', bounds: { x: 0, y: 0, width: 100, height: 50 }, enabled: true, children: [], ...partial };
+}
+
+export const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+
+/** `null` screen: the driver reported no screen size. */
+export function observation(hierarchy: UiNode[], screen: Observation['screen'] | null = { width: 1080, height: 2400 }): Observation {
+  return { screenshot: PNG, hierarchy, foregroundApp: 'com.example.app', takenAt: 0, ...(screen ? { screen } : {}) };
+}
+
+export const signal = (): AbortSignal => new AbortController().signal;
+
+/** All text the model saw in one request (system prompt and user parts). */
+export function promptOf(call: { options: { prompt: unknown } }): string {
+  return JSON.stringify(call.options.prompt);
+}

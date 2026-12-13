@@ -1,0 +1,110 @@
+import { z } from 'zod';
+import type { DriverAction } from '@appolo/devices';
+
+// Number fields avoid `.int()`, `.min()` and `.max()`: they emit `minimum`/`maximum`, which some
+// providers' structured-output modes reject. Ranges are checked with `.refine`, which Zod
+// validates (triggering the providers repair retry) but leaves out of the JSON schema.
+const inRange = (what: string, min: number, max: number, opts: { integer?: boolean; exclusiveMin?: boolean } = {}) =>
+  z.number().refine(
+    (v) => Number.isFinite(v) && (opts.exclusiveMin ? v > min : v >= min) && v <= max && (!opts.integer || Number.isInteger(v)),
+    `${what} must be ${opts.integer ? 'an integer' : 'a number'} ${opts.exclusiveMin ? 'above' : 'from'} ${min} ${opts.exclusiveMin ? 'and at most' : 'to'} ${max}`,
+  );
+const positive = (what: string) => z.number().refine((v) => Number.isFinite(v) && v > 0, `${what} must be a positive number`);
+const nonEmpty = (what: string) => z.string().refine((v) => v.trim().length > 0, `${what} must not be empty`);
+
+/**
+ * A field the model may leave empty. It is required-and-nullable in the JSON schema (Anthropic native
+ * structured output allows at most 10 optional properties in the whole schema), while validation
+ * still accepts an omitted key and turns it into `null`, so prompt-only providers are not penalised.
+ */
+export const orNull = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === undefined ? null : v), schema.nullable());
+
+export const TargetRef = z
+  .object({
+    description: nonEmpty('target.description').describe(
+      'Grounding-ready description: visible text, container and position, e.g. "the Search icon in the top-right corner of the toolbar".',
+    ),
+    index: orNull(z.number()).describe('The [index] of the matching line in Elements, only when one clearly matches; otherwise null.'),
+  })
+  .describe('The element to act on.');
+export type TargetRef = z.infer<typeof TargetRef>;
+
+const v = <T extends string, S extends z.ZodRawShape>(type: T, description: string, shape: S) =>
+  z.object({ type: z.literal(type), ...shape }).describe(description);
+
+/**
+ * Every action the planner may choose. Interactive ones name a target; the grounder turns it into
+ * a point. The variant descriptions are the action catalog shown to the model.
+ */
+export const ACTION_VARIANTS = [
+  v('tap', 'Tap a visible element. `repeat` (1-10) only when the goal asks for several taps.', {
+    target: TargetRef,
+    repeat: inRange('repeat', 1, 10, { integer: true }).optional(),
+  }),
+  v('long_press', 'Long-press a visible element for up to 10 000 ms.', { target: TargetRef, durationMs: inRange('durationMs', 0, 10_000, { exclusiveMin: true }).optional() }),
+  v('input_text', 'Type text, the only way to enter text (never tap keyboard keys). `target` is the field to focus first; null when the field is already focused. `clear` empties the field first. Copy ${secrets.*} placeholders verbatim.', {
+    text: z.string(),
+    target: orNull(TargetRef),
+    clear: z.boolean().optional(),
+  }),
+  v('erase_text', 'Delete characters before the cursor of the focused field (all when `count` is omitted; at most 500).', {
+    count: inRange('count', 1, 500, { integer: true }).optional(),
+  }),
+  v('swipe', 'Scroll. `direction` is the finger movement: to see content below, swipe up. `target` is the scrollable container; null to swipe the whole screen.', {
+    direction: z.enum(['up', 'down', 'left', 'right']),
+    target: orNull(TargetRef),
+  }),
+  v('drag', 'Drag one element onto another place.', { target: TargetRef, to: TargetRef }),
+  v('pinch', 'Pinch: `scale` above 1 zooms in, below 1 zooms out.', { scale: positive('scale'), target: orNull(TargetRef) }),
+  v('back', 'Go back one screen (Android system back).', {}),
+  v('home', 'Go to the device home screen.', {}),
+  v('hide_keyboard', 'Close the on-screen keyboard.', {}),
+  v('press_key', 'Press a hardware or keyboard key, e.g. "enter".', { key: nonEmpty('key') }),
+  v('rotate', 'Rotate the device. Only when the goal asks for it.', { orientation: z.enum(['portrait', 'landscape']) }),
+  v('deep_link', 'Open a URL or deep link. Copy ${secrets.*} placeholders verbatim.', { url: nonEmpty('url') }),
+  v('launch_app', 'Launch or restart an app by id. `clearState` only when the goal asks for a fresh start.', {
+    appId: nonEmpty('appId'),
+    clearState: z.boolean().optional(),
+  }),
+  v('kill_app', 'Force-stop an app.', { appId: nonEmpty('appId') }),
+  v('set_location', 'Set the device GPS location.', { lat: inRange('lat', -90, 90), lon: inRange('lon', -180, 180) }),
+  v('set_appearance', 'Switch light or dark mode.', { mode: z.enum(['light', 'dark']) }),
+  v('set_locale', 'Change the device locale, e.g. "es-ES".', { locale: nonEmpty('locale') }),
+  // An array, not a record: a record is an open object, which Anthropic native structured output
+  // cannot represent (the model could only return `{}`).
+  v('set_permissions', 'Grant or deny app permissions, e.g. [{"permission":"camera","state":"grant"}].', {
+    appId: nonEmpty('appId'),
+    permissions: z
+      .array(z.object({ permission: nonEmpty('permission'), state: z.enum(['grant', 'deny']) }))
+      .refine((list) => list.length > 0, 'permissions must not be empty')
+      // One entry per permission: two entries for the same name would leave the final state to driver order.
+      .refine((list) => new Set(list.map((p) => p.permission.trim().toLowerCase())).size === list.length, 'permissions must not name the same permission twice'),
+  }),
+  v('wait', 'Wait for loading to finish, at most 30 s (not a device action).', { seconds: inRange('seconds', 0, 30, { exclusiveMin: true }) }),
+] as const;
+
+export const ActionIntent = z.union(ACTION_VARIANTS);
+export type ActionIntent = z.infer<typeof ActionIntent>;
+export type ActionIntentType = ActionIntent['type'];
+
+// Compile-time link to @appolo/devices: every DriverAction kind has an intent, and every intent
+// except `wait` is a DriverAction kind. Adding a driver action without an intent fails the build.
+type AssertNever<T extends never> = T;
+export type _EveryDriverActionHasIntent = AssertNever<Exclude<DriverAction['type'], ActionIntentType>>;
+export type _EveryIntentIsADriverAction = AssertNever<Exclude<ActionIntentType, DriverAction['type'] | 'wait'>>;
+
+/** Intents that need a grounded point before they can be performed. */
+export function targetsOf(intent: ActionIntent): TargetRef[] {
+  if (intent.type === 'drag') return [intent.target, intent.to];
+  return 'target' in intent && intent.target ? [intent.target] : [];
+}
+
+/** Markdown action catalog for the planner prompt, generated from the schema. */
+export function actionCatalog(): string {
+  return ACTION_VARIANTS.map((variant) => {
+    const fields = Object.entries(variant.shape)
+      .filter(([k]) => k !== 'type')
+      .map(([k, s]) => (s.safeParse(undefined).success ? `${k}?` : k));
+    return `* \`${variant.shape.type.value}\`${fields.length ? ` (${fields.join(', ')})` : ''}: ${variant.description ?? ''}`;
+  }).join('\n');
+}

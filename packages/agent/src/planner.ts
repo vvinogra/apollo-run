@@ -1,0 +1,207 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Source: packages/goal-executor/src/ai/AIAgent.ts (planner call) and src/ai/schemas.ts (PLANNER_SCHEMA).
+// Changes: one Zod schema produces the validator, the JSON schema the providers send and the action catalog
+// in the prompt (finalrun kept the prompt and schema in sync by hand); calls go through LlmClient with role
+// `planner` and an AbortSignal; an optional action policy limits actions outside the app under test.
+import { z } from 'zod';
+import type { LlmClient, MessagePart, Usage } from '@appolo/providers';
+import type { Observation, Platform } from '@appolo/devices';
+import { ActionIntent, actionCatalog, orNull, type ActionIntentType } from './intents.js';
+import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
+import { renderPrompt } from './prompts.js';
+
+/** The one structured-call method the planner and grounder need; a fake can implement it. */
+export type StructuredLlm = Pick<LlmClient, 'generateStructured'>;
+
+const reason = z.string().refine((v) => v.trim().length > 0, 'reason must not be empty');
+
+export const PlannerDecision = z.object({
+  plan: z.string().describe('Progress through the goal: [✓ done] [→ current] [○ upcoming].'),
+  think: z.string().describe('Reasoning for this turn, including "Attempt N of M on <element>" when retrying.'),
+  decision: z.union([
+    z.object({ status: z.literal('act'), action: ActionIntent }).describe('Perform one action.'),
+    z.object({ status: z.literal('done'), reason: reason.describe('Visual evidence that the whole goal is achieved.') }).describe('Goal achieved.'),
+    z
+      .object({
+        status: z.literal('failed'),
+        reason: reason.describe('Expected: ... Actual: ...'),
+        severity: orNull(z.enum(['critical', 'major', 'minor'])),
+      })
+      .describe('Goal cannot be achieved, or a bug was found.'),
+  ]),
+});
+export type PlannerDecision = z.infer<typeof PlannerDecision>;
+
+/**
+ * Limits on what the planner may do beyond the app under test. Model output is shaped by untrusted
+ * on-screen text, so a hostile screen could steer it to launch another app, open a URL, leave the
+ * app or change device settings; the policy is checked on every decision, after validation.
+ *
+ * When a policy is given, everything it does not allow is refused:
+ * - `launch_app`, `kill_app` and `set_permissions` only for an id in `appIds` (none when empty or absent);
+ * - `deep_link` only with `allowDeepLinks`, `set_permissions` only with `allowSetPermissions`,
+ *   `launch_app` with `clearState: true` only with `allowClearState`;
+ * - leaving the app (`home`, and `press_key` with a key in LEAVE_APP_KEYS such as home, app_switch,
+ *   search, assist or lock) only with `allowLeaveApp`;
+ * - device-wide settings (DEVICE_SETTINGS_ACTIONS: `rotate`, `set_location`, `set_appearance`,
+ *   `set_locale`) only with `allowDeviceSettings`;
+ * - with `allowedActions`, only those action types at all (in addition to the rules above).
+ * In-app actions (tap, input_text, swipe, back, other keys, wait, ...) are always allowed.
+ * Without a policy nothing is checked.
+ */
+export interface ActionPolicy {
+  appIds?: readonly string[];
+  allowDeepLinks?: boolean;
+  allowSetPermissions?: boolean;
+  allowClearState?: boolean;
+  /** Allow `home` and `press_key` with a key that leaves the app (LEAVE_APP_KEYS). */
+  allowLeaveApp?: boolean;
+  /** Allow actions that change device-wide settings (DEVICE_SETTINGS_ACTIONS). */
+  allowDeviceSettings?: boolean;
+  allowedActions?: readonly ActionIntentType[];
+}
+
+/** Intents that change a device-wide setting rather than the app under test. */
+export const DEVICE_SETTINGS_ACTIONS: readonly ActionIntentType[] = ['rotate', 'set_location', 'set_appearance', 'set_locale'];
+
+/** `press_key` keys (normalised: lower case, `_` for spaces and dashes, no `keycode_` prefix) that leave the app. */
+export const LEAVE_APP_KEYS: readonly string[] = ['home', 'app_switch', 'recents', 'search', 'assist', 'voice_assist', 'lock', 'power', 'sleep'];
+
+const normalizeKey = (key: string): string => key.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^keycode_/, '');
+
+/** Why the policy refuses this action, or undefined when it is allowed. */
+export function policyViolation(action: ActionIntent, policy: ActionPolicy): string | undefined {
+  if (policy.allowedActions && !policy.allowedActions.includes(action.type)) return `action ${action.type} is not allowed in this step`;
+  const apps = policy.appIds ?? [];
+  if ((action.type === 'launch_app' || action.type === 'kill_app' || action.type === 'set_permissions') && !apps.includes(action.appId)) {
+    return `${action.type} on ${JSON.stringify(action.appId)} is not allowed: only ${apps.length ? apps.join(', ') : 'no apps'}`;
+  }
+  if (action.type === 'deep_link' && !policy.allowDeepLinks) return 'deep_link is not allowed';
+  if (action.type === 'set_permissions' && !policy.allowSetPermissions) return 'set_permissions is not allowed';
+  if (action.type === 'launch_app' && action.clearState && !policy.allowClearState) return 'launch_app with clearState is not allowed';
+  if (!policy.allowLeaveApp) {
+    if (action.type === 'home') return 'home is not allowed: leaving the app';
+    if (action.type === 'press_key' && LEAVE_APP_KEYS.includes(normalizeKey(action.key))) {
+      return `press_key ${JSON.stringify(action.key)} is not allowed: leaving the app`;
+    }
+  }
+  if (!policy.allowDeviceSettings && DEVICE_SETTINGS_ACTIONS.includes(action.type)) return `${action.type} is not allowed: device settings`;
+  return undefined;
+}
+
+/**
+ * The planner chose an action the policy refuses. Not a model-format error, so there is no repair
+ * retry: the caller decides (typically fail the step). Carries the call's usage for cost accounting.
+ */
+export class PolicyViolationError extends Error {
+  override readonly name = 'PolicyViolationError';
+  constructor(
+    readonly violation: string,
+    readonly decision: PlannerDecision,
+    readonly result: Omit<PlanResult, 'decision'>,
+  ) {
+    super(`planner action refused by policy: ${violation}`);
+  }
+}
+
+export interface PlanInput {
+  llm: StructuredLlm;
+  goal: string;
+  /** One line per earlier action of this step, oldest first, including any error. */
+  history?: readonly string[];
+  observation: Observation;
+  /** The screen before the last action, so the model can judge whether it registered. */
+  previousObservation?: Observation;
+  platform?: Platform;
+  signal: AbortSignal;
+  /** Replaces secret values with their placeholders before anything reaches the prompt. */
+  scrub?: Scrub;
+  limits?: ObservationLimits;
+  testId?: string;
+  step?: string;
+  /** Restricts actions outside the app under test; see ActionPolicy. Absent: no restriction. */
+  policy?: ActionPolicy;
+}
+
+export interface PlanResult {
+  decision: PlannerDecision;
+  modelId: string;
+  usage: Usage;
+  attempts: number;
+}
+
+const systemPrompts = new Map<string, string>();
+
+/**
+ * System prompt: the ported planner prompt with the action catalog generated from Zod. The JSON schema
+ * is not repeated here: the providers send it (natively or appended to the system prompt).
+ */
+export function plannerSystemPrompt(platform?: Platform): string {
+  const name = platform === 'ios' ? 'iOS' : platform === 'android' ? 'Android' : 'mobile';
+  let prompt = systemPrompts.get(name);
+  if (prompt === undefined) {
+    prompt = renderPrompt('planner', {
+      platform: name,
+      actions: actionCatalog(),
+    });
+    systemPrompts.set(name, prompt);
+  }
+  return prompt;
+}
+
+/** The user message: goal, history, previous and current screens. */
+export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): MessagePart[] {
+  const scrub = input.scrub ?? ((t: string) => t);
+  const history = input.history?.length ? input.history.map((h, i) => `${i + 1}. ${scrub(h)}`).join('\n') : '(none: this is the first turn)';
+  const current = formatObservation(input.observation, {
+    mode: 'planner',
+    ...(input.scrub ? { scrub: input.scrub } : {}),
+    ...(input.limits ? { limits: input.limits } : {}),
+    ...(input.platform ? { platform: input.platform } : {}),
+  });
+  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy)}` : '';
+  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}` }];
+  if (input.previousObservation) {
+    parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
+    parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);
+  }
+  parts.push({ type: 'text', text: `Current screen:\n${current.text}\n\nCurrent screenshot:` });
+  parts.push(current.image);
+  return parts;
+}
+
+function describePolicy(p: ActionPolicy): string {
+  const apps = p.appIds?.length ? p.appIds.join(', ') : 'none';
+  const yn = (b: boolean | undefined) => (b ? 'yes' : 'no');
+  return [
+    `launch_app / kill_app / set_permissions: ${apps}`,
+    `deep_link: ${yn(p.allowDeepLinks)}`,
+    `set_permissions: ${yn(p.allowSetPermissions)}`,
+    `clearState: ${yn(p.allowClearState)}`,
+    `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
+    `device settings (${DEVICE_SETTINGS_ACTIONS.join(', ')}): ${yn(p.allowDeviceSettings)}`,
+    p.allowedActions ? `only these actions: ${p.allowedActions.join(', ')}` : undefined,
+  ].filter(Boolean).map((l) => `* ${l}`).join('\n');
+}
+
+/**
+ * Ask the planner for the next action, or a done/failed verdict. Invalid output throws (after the
+ * providers repair retry); an action the policy refuses throws PolicyViolationError.
+ */
+export async function plan(input: PlanInput): Promise<PlanResult> {
+  const res = await input.llm.generateStructured({
+    role: 'planner',
+    system: plannerSystemPrompt(input.platform),
+    messages: [{ role: 'user', content: plannerMessage(input) }],
+    schema: PlannerDecision,
+    schemaName: 'planner_decision',
+    signal: input.signal,
+    ...(input.testId !== undefined ? { testId: input.testId } : {}),
+    ...(input.step !== undefined ? { step: input.step } : {}),
+  });
+  const result: PlanResult = { decision: res.value, modelId: res.modelId, usage: res.usage, attempts: res.attempts };
+  const d = res.value.decision;
+  const violation = input.policy && d.status === 'act' ? policyViolation(d.action, input.policy) : undefined;
+  if (violation) throw new PolicyViolationError(violation, res.value, { modelId: res.modelId, usage: res.usage, attempts: res.attempts });
+  return result;
+}

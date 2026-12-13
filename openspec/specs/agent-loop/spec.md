@@ -1,0 +1,46 @@
+# agent-loop Specification
+
+## Purpose
+
+The agent loop runs one test step on a device: it observes the screen, plans an action, grounds its target and acts, under two profiles (`flash` and `pro`), with a no-progress guard and a bounded prompt context in both. Pre-action validation and the independent verdict are `pro` only: `flash` acts on the observation it planned on and takes the planner's verdict.
+
+## Requirements
+
+### Requirement: Two profiles
+The agent SHALL support `flash` and `pro` profiles selectable per run and per test.
+
+#### Scenario: Fast smoke run
+- **WHEN** a run uses `--profile flash`
+- **THEN** no separate verifier call is made per step
+
+### Requirement: Pre-action validation
+In `pro`, before an action the agent SHALL check the target element against a fresh observation of the live hierarchy. When the element moved and is uniquely identifiable, the agent SHALL act on its new position; otherwise (missing, ambiguous, or one of several identical elements whose surroundings changed) the agent SHALL re-ground it once on the fresh observation.
+
+#### Scenario: Element moved
+- **WHEN** a list scrolled between observe and act and the target is the only element of its kind
+- **THEN** the agent acts on the element's new position instead of tapping the old point
+
+#### Scenario: Ambiguous or missing target
+- **WHEN** the target is gone from the fresh observation, several matches moved, or the target is one of identical per-row buttons and another row now sits in its place
+- **THEN** the agent re-grounds the target once instead of guessing
+
+### Requirement: Independent verdict
+A step's final verdict in `pro` SHALL come from a verifier call that did not choose the action.
+
+#### Scenario: Planner claims success
+- **WHEN** the planner says done but the screen still shows an error
+- **THEN** the verifier returns fail
+
+### Requirement: No-progress guard
+The agent SHALL stop a step after N actions with no screen change or repeated identical actions, and report it as failed with cause `stuck`. The planner SHALL get one verdict-only turn first, as after the last allowed action.
+
+#### Scenario: Tap loop
+- **WHEN** the agent taps the same point 4 times with no change
+- **THEN** the step fails as stuck
+
+### Requirement: Bounded context
+Prompts SHALL stay under the configured token budget by summarising older turns.
+
+#### Scenario: Long test
+- **WHEN** a test runs 60 actions
+- **THEN** no prompt exceeds the budget

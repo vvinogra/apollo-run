@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -130,4 +131,58 @@ test('runChecked: redactor hides secrets in the error; long args are cut', async
   );
   const long = 'x'.repeat(5000);
   await assert.rejects(runChecked(node, ['-e', 'process.exit(1)', long]), (e: Error) => !e.message.includes(long) && e.message.length < 1000);
+});
+
+const PROCESS_URL = new URL('./process.js', import.meta.url).href;
+
+/**
+ * A parent process that runs a long child (which starts a grandchild) through
+ * `run()`, writes both pids, then receives `sig`. `appHandler` is extra code
+ * run first (e.g. the app's own signal listener).
+ */
+async function signalParent(sig: NodeJS.Signals, appHandler = ''): Promise<{ code: number | null; signal: NodeJS.Signals | null; child: number; grandchild: number; out: string }> {
+  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-sig-'));
+  try {
+    const pidFile = path.join(dir, 'gpid');
+    const code = `
+      import { run } from ${JSON.stringify(PROCESS_URL)};
+      import { readFileSync, existsSync } from 'node:fs';
+      ${appHandler}
+      const p = run(process.execPath, ['-e', ${JSON.stringify(withGrandchild)}, ${JSON.stringify(pidFile)}]);
+      p.catch(() => {});
+      while (!existsSync(${JSON.stringify(pidFile)}) || !readFileSync(${JSON.stringify(pidFile)}, 'utf8')) await new Promise((r) => setTimeout(r, 20));
+      console.log('READY ' + readFileSync(${JSON.stringify(pidFile)}, 'utf8'));
+      setInterval(() => {}, 1000);`;
+    const parent = spawn(node, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    parent.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+    const grandchild = await new Promise<number>((resolve) => {
+      const check = (): void => {
+        const m = /READY (\d+)/.exec(out);
+        if (m) resolve(Number(m[1])); else setTimeout(check, 20);
+      };
+      check();
+    });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => parent.on('exit', (c, s) => r({ code: c, signal: s })));
+    parent.kill(sig);
+    const res = await Promise.race([exited, new Promise<{ code: null; signal: null }>((r) => setTimeout(() => { parent.kill('SIGKILL'); r({ code: null, signal: null }); }, 3000))]);
+    return { ...res, child: parent.pid!, grandchild, out };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+  test(`${sig} without an app handler: detached children are killed and the process dies of ${sig}`, posix, async () => {
+    const r = await signalParent(sig);
+    assert.equal(r.signal, sig, `parent ended with ${JSON.stringify(r)}`);
+    assert.ok(await waitDead(r.grandchild), 'grandchild orphaned');
+  });
+}
+
+test('an app that handles SIGINT itself keeps control of exiting; children are still killed', posix, async () => {
+  const r = await signalParent('SIGINT', "process.on('SIGINT', () => { console.log('APP'); setTimeout(() => process.exit(7), 200); });");
+  assert.equal(r.code, 7, `parent ended with ${JSON.stringify(r)}`);
+  assert.match(r.out, /APP/);
+  assert.ok(await waitDead(r.grandchild), 'grandchild orphaned');
 });

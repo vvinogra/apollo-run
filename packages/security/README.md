@@ -31,8 +31,11 @@ kills the whole tree (grandchildren included): SIGTERM, then SIGKILL after
 `killGraceMs + 0.5 s` after the kill even if an escaped process still holds
 stdout open. On Windows the tree is killed with `taskkill /T /F`. Because the
 child has its own group, a terminal Ctrl+C does not reach it directly: CLIs
-abort their `AbortSignal` on SIGINT (groups still running when this process
-exits are SIGKILLed).
+abort their `AbortSignal` on SIGINT. Groups still running when this process
+exits are SIGKILLed. While any group is running, `run()` also listens for
+SIGINT, SIGTERM and SIGHUP: it SIGKILLs the groups and, if no other listener
+handles that signal, re-raises it with the default action so the process dies
+of it as usual. An application with its own listener keeps control of exiting.
 
 `runChecked` puts the command line and stderr in its error. Pass
 `redactor: createRedactor(secrets)` when an argument can hold a secret

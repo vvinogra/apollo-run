@@ -69,18 +69,65 @@ const DEFAULT_KILL_GRACE_MS = 2000;
 /**
  * Process groups of children still running. Children are spawned detached
  * (their own group) so the whole tree can be killed; that also means a
- * terminal Ctrl+C no longer reaches them directly, so kill what is left when
- * this process exits. Callers should still abort their AbortSignal on SIGINT.
+ * terminal Ctrl+C no longer reaches them directly. So, while any group is
+ * tracked:
+ *
+ * - on `exit`, every group is SIGKILLed;
+ * - on SIGINT, SIGTERM and SIGHUP, every group is SIGKILLed. If nothing else
+ *   listens for that signal, the signal is then re-raised with its default
+ *   action (this process dies of it, as it would have without us). If the
+ *   application has its own listener, exiting is left to it: we never hijack
+ *   an app's signal handling.
+ *
+ * Callers should still abort their AbortSignal on SIGINT.
  */
 const liveGroups = new Set<number>();
 let exitHookInstalled = false;
+const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+type ForwardedSignal = (typeof FORWARDED_SIGNALS)[number];
+const signalHandlers = new Map<ForwardedSignal, () => void>();
+
+function killGroups(): void {
+  for (const g of liveGroups) { try { process.kill(-g, 'SIGKILL'); } catch { /* already gone */ } }
+  liveGroups.clear();
+}
+
+function onSignal(sig: ForwardedSignal): void {
+  const own = signalHandlers.get(sig);
+  killGroups();
+  const others = process.listeners(sig).filter((l) => l !== own);
+  uninstallSignalHandlers();
+  if (others.length === 0) {
+    // Nobody else handles it: die of the signal, as the default action would have.
+    process.kill(process.pid, sig);
+  }
+}
+
+function installSignalHandlers(): void {
+  if (IS_WINDOWS || signalHandlers.size > 0) return;
+  for (const sig of FORWARDED_SIGNALS) {
+    const h = (): void => onSignal(sig);
+    signalHandlers.set(sig, h);
+    process.on(sig, h);
+  }
+}
+
+function uninstallSignalHandlers(): void {
+  for (const [sig, h] of signalHandlers) process.removeListener(sig, h);
+  signalHandlers.clear();
+}
+
 function trackGroup(pid: number): void {
   liveGroups.add(pid);
+  installSignalHandlers();
   if (exitHookInstalled) return;
   exitHookInstalled = true;
-  process.once('exit', () => {
-    for (const g of liveGroups) { try { process.kill(-g, 'SIGKILL'); } catch { /* already gone */ } }
-  });
+  process.once('exit', killGroups);
+}
+
+function untrackGroup(pid: number): void {
+  liveGroups.delete(pid);
+  if (liveGroups.size === 0) uninstallSignalHandlers();
 }
 
 /** Kill `pid` and every descendant in its process group (POSIX) or tree (Windows). */
@@ -143,7 +190,7 @@ export function run(file: string, args: readonly string[], opts: RunOptions = {}
       for (const t of timers) clearTimeout(t);
       if (drainTimer) clearTimeout(drainTimer);
       signal?.removeEventListener('abort', onAbort);
-      if (pid !== undefined) liveGroups.delete(pid);
+      if (pid !== undefined) untrackGroup(pid);
       if (aborted && signal) { reject(abortError(signal)); return; }
       resolve({ code: code ?? -1, stdout: out.toString(), stderr: err.toString(), truncated: out.truncated || err.truncated, timedOut, signal: sig });
     };
@@ -183,7 +230,7 @@ export function run(file: string, args: readonly string[], opts: RunOptions = {}
       for (const t of timers) clearTimeout(t);
       if (drainTimer) clearTimeout(drainTimer);
       signal?.removeEventListener('abort', onAbort);
-      if (pid !== undefined) liveGroups.delete(pid);
+      if (pid !== undefined) untrackGroup(pid);
       reject(e);
     });
     child.on('exit', (code, sig) => {

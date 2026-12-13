@@ -10,7 +10,7 @@ has it.
   one test, stops it after the test and writes a redacted `network.har` next to the test's other
   artifacts.
 - Redaction before anything is written: `Authorization`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`
-  and configured headers are masked, vault secret values are scrubbed from URLs, headers and bodies,
+  and configured headers are masked, vault secret values (including runtime OTP codes) are scrubbed from URLs, headers and bodies,
   and bodies are capped in size.
 - Device wiring: Android runs `adb reverse tcp:<port> tcp:<port>` and sets
   `settings put global http_proxy 127.0.0.1:<port>`, and clears both on cleanup; iOS simulators trust the mitmproxy CA through

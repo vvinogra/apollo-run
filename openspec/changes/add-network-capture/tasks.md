@@ -8,7 +8,7 @@
 ## 2. Redaction and summary
 
 - [ ] 2.1 HAR redaction (headers, vault values in plain, URL-encoded and JSON forms, token keys) and summary
-- [ ] 2.2 Tests: every redaction rule, body caps
+- [ ] 2.2 Tests: every redaction rule, body caps, a TOTP code in a request body is redacted
 
 ## 3. Device hooks
 

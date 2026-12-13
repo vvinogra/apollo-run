@@ -8,8 +8,12 @@ The driver SHALL simulate a biometric match or non-match on Android emulators an
 - **THEN** the match notification is posted through `simctl spawn <udid> notifyutil` with an argument array
 
 #### Scenario: No finger enrolled on the emulator
-- **WHEN** a test runs `biometric: match` or `enroll` on an Android emulator with no enrolled finger
+- **WHEN** a test runs `biometric: match`, `no_match` or `enroll` on an Android emulator with no enrolled finger
 - **THEN** the step fails with an error saying how to enroll a finger in the AVD
+
+#### Scenario: Enroll on an emulator that has a finger
+- **WHEN** a test runs `biometric: enroll` on an Android emulator whose finger 1 is enrolled
+- **THEN** the step passes without sending a command
 
 #### Scenario: Fingerprint on a physical Android device
 - **WHEN** the device is not an emulator

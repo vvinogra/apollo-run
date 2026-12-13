@@ -21,7 +21,7 @@
 ## 4. OTP and email inbox helpers (appolo-biy.4)
 
 - [ ] 4.1 `@appolo/otp`: TOTP (RFC 6238) and Mailpit/Mailosaur inbox providers
-- [ ] 4.2 Runtime secrets in the vault (`setRuntime`), scrubbed everywhere
+- [ ] 4.2 Runtime secrets in a per-test vault overlay (`setRuntime`); every per-test sink scrubs through the scoped vault
 - [ ] 4.3 Tests: RFC vectors, local HTTP inbox fake, no code or key in logs
 
 ## 5. Camera and QR injection (appolo-biy.5)
@@ -32,5 +32,5 @@
 ## 6. DSL step (filed as a new child bead of appolo-biy)
 
 - [ ] 6.1 `device:` step in the schema and compiler, `save_as` adds runtime secret names
-- [ ] 6.2 Runner executes `device:` steps without the model
+- [ ] 6.2 Runner executes `device:` steps without the model and scrubs events, logs and reports with the test's scoped vault
 - [ ] 6.3 Tests: compile errors, end to end with FakeApp and fake inbox

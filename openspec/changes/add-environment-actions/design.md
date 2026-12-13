@@ -17,7 +17,7 @@ prompt, log, event or report. Non-goals: physical-device biometrics, iOS network
 
 | Action | Android emulator | iOS simulator |
 | --- | --- | --- |
-| `biometric enroll` | not possible from the host: the AVD needs a PIN and an enrolled finger 1 (the CI job enrolls it); error explains | `notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` + `-p` (via `simctl spawn`) |
+| `biometric enroll` | cannot enroll from the host: succeeds as a no-op when `dumpsys fingerprint` shows an enrolled finger, otherwise fails with instructions to enroll finger 1 in the AVD (the CI job does) | `notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` + `-p` (via `simctl spawn`) |
 | `biometric match` / `no_match` | `adb emu finger touch 1` / `finger touch 2` (finger 2 is never enrolled); first `dumpsys fingerprint` must show an enrolled finger, else `DriverActionError` (a touch with nothing enrolled does nothing) | `notifyutil -p com.apple.BiometricKit_Sim.{pearl,fingerTouch}.{match,nomatch}` (both posted; the one the device has answers) |
 | `set_network offline` / `online` | `svc wifi` + `svc data` disable/enable; refused on wireless-adb serials (`ip:port`), where it would cut the session | unsupported (host network) |
 | `set_network` profile | `adb emu network speed <preset>` + `network delay <preset>`; speed `gsm hscsd gprs edge umts hsdpa lte evdo full`, delay `gprs edge umts none` | unsupported |
@@ -61,8 +61,11 @@ default pattern is the first 4-8 digit run. The compiler lists `save_as` names s
 `CompiledTest.runtimeSecrets`; `vault.forTest(secrets, { runtime })` accepts them without a value.
 `setRuntime(name, value)` writes into a per-test overlay of that scoped vault (never the shared
 state), so codes do not leak across tests or shards, and the overlay is dropped with the scoped
-vault. Resolving a runtime name before it is set is a clear error. Scrubbers read the live value
-set on every call, so a code set mid-test is redacted from then on (tested). The default pattern
+vault. Resolving a runtime name before it is set is a clear error. Every per-test sink (step events, logs,
+the report, HAR redaction) scrubs through the test's scoped vault: base values plus overlay.
+`secretsForStep` takes that scoped vault and reads runtime values on each call; the overlay keeps
+its own pattern cache, cleared by `setRuntime`. So a code set mid-test is redacted from then on
+(tested, including a code sent in a captured request). The default pattern
 needs at least 4 digits, above the vault's minimum scrubbable length.
 
 ## Risks / Trade-offs

@@ -18,8 +18,8 @@ nothing listens on a public interface.
 
 **Redaction.** The raw HAR is read from a private temp dir, redacted and written to the artifact
 path; the raw file is deleted. Masked headers: authorization, proxy-authorization, cookie,
-set-cookie, x-api-key plus configured names. Query parameters and bodies have vault values
-replaced with `${secrets.x}`, including their URL-encoded and JSON-escaped forms. JSON bodies also
+set-cookie, x-api-key plus configured names. Query parameters and bodies have vault values (the
+test's scoped vault, including runtime secrets such as OTP codes) replaced with `${secrets.x}`, including their URL-encoded and JSON-escaped forms. JSON bodies also
 mask the values of `access_token`, `refresh_token`, `id_token`, `password`, `client_secret`, `otp`
 and configured keys. Bodies over 64 KB are cut with a note. Binary bodies are dropped.
 

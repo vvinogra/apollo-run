@@ -36,6 +36,10 @@ The pool SHALL give each device to at most one test at a time and SHALL release 
 - **WHEN** several runner processes find the same lock left by a dead process at the same moment
 - **THEN** exactly one of them takes the device
 
+#### Scenario: Holder stopped while holding a device
+- **WHEN** the process holding a device lock is stopped (SIGSTOP, sleep) and misses heartbeats, and its start time is known
+- **THEN** no other runner takes the device; where the lock is taken anyway, the holder's lease signal aborts on its next heartbeat and its driver stops driving the device
+
 #### Scenario: No usable device
 - **WHEN** the only matching device is unauthorized or shut down
 - **THEN** acquire fails at once and names the reason instead of waiting

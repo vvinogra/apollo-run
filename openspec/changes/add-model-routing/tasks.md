@@ -19,6 +19,8 @@
 - [x] 2.6 Timed-out and aborted requests recorded with their outcome
 - [x] 2.7 Per-model quirks: drop settings a model rejects, with a warning
 - [x] 2.8 Long-context price tiers; O(1) meter totals; no listener build-up on long-lived caller signals
+- [x] 2.9 Workspace models config is untrusted: credential env vars need an allowlist, a non-vendor `baseUrl` drops built-in keys and ambient credentials; trusted configs load with `trusted: true`
+- [x] 2.10 Calls that do not fit beside in-flight reservations wait (cancellable) instead of failing with $0 spent; `BudgetExceeded` only from actual spend
 
 ## 3. Not done in this change
 

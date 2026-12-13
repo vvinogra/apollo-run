@@ -20,7 +20,8 @@
     "graph": "codegraph sync",
     "check:attribution": "node scripts/check-attribution.mjs",
     "changeset": "changeset",
-    "version-packages": "changeset version"
+    "version-packages": "changeset version",
+    "check:actions": "node scripts/check-pinned-actions.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

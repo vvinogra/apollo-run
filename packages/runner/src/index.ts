@@ -36,6 +36,18 @@ export {
   type TestBudgetReport,
 } from './budget-report.js';
 export {
+  JUNIT_FILE,
+  SUMMARY_FILE,
+  errorType,
+  failureType,
+  junitXml,
+  runSummaryMarkdown,
+  writeReports,
+  type ReportNotStarted,
+  type ReportRun,
+  type ReportTest,
+} from './reports.js';
+export {
   DEFAULT_GRACE_MS,
   DEFAULT_TEARDOWN_TIMEOUT_MS,
   SinkError,

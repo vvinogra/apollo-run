@@ -13,6 +13,12 @@
     },
     {
       "path": "../devices"
+    },
+    {
+      "path": "../security"
+    },
+    {
+      "path": "../spec"
     }
   ]
 }

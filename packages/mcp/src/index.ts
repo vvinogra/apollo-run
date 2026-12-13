@@ -1,9 +1,31 @@
 /**
- * MCP tools (planned):
- * - run_test, run_suite, get_run, stop_run       : drive the runner
- * - inspect_trace                                 : steps, screenshots, verdicts, cost
- * - diagnose                                      : host and device checks, with fixes
- * - observe, act                                  : host-agent mode; the IDE agent decides, no API key needed
- * - generate_test                                 : draft a YAML test from a description
+ * @appolo/mcp: the appolo-run MCP server (stdio). `createServer` builds a server with every tool
+ * in the registry; `runStdio` serves it on stdin/stdout; the `appolo-mcp` bin wires both to the
+ * process. Tools so far: `version`. Planned: run_test, run_suite, get_run, stop_run,
+ * inspect_trace, diagnose, generate_test, and host-agent observe/act (no API key needed).
  */
-export {};
+export { createServer, MAX_TOOL_INPUT_ELEMENTS, type CreateServerOptions, type Output, type ServerDeps } from './server.js';
+export {
+  defineTool,
+  registerTools,
+  TOOL_NAME,
+  type AnyTool,
+  type ToolContext,
+  type ToolDefinition,
+  type ToolHints,
+  type ToolHost,
+} from './registry.js';
+export { BUILTIN_TOOLS, versionTool } from './tools/index.js';
+export {
+  DEFAULT_CLOSE_TIMEOUT_MS,
+  EXIT_OK,
+  EXIT_SIGINT,
+  EXIT_SIGTERM,
+  routeConsoleToStderr,
+  runStdio,
+  type SignalSource,
+  type StdioDeps,
+  type StdioOptions,
+} from './stdio.js';
+export { envSecretRedactor, MIN_ENV_SECRET_LENGTH, SECRET_ENV_NAME } from './redaction.js';
+export { PACKAGE_INFO, type PackageInfo } from './package-info.js';

@@ -1,5 +1,20 @@
 ## ADDED Requirements
 
+### Requirement: Stdio server
+The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 protocol revisions, SHALL write only JSON-RPC messages to stdout, SHALL validate every tool's arguments with a schema that rejects unknown keys, SHALL NOT return secret values, and SHALL exit when stdin closes or on SIGINT or SIGTERM.
+
+#### Scenario: Host lists and calls tools
+- **WHEN** a host starts `appolo-mcp` in a project and calls `version`
+- **THEN** it gets the server version and the workspace root, and stdout carries nothing but JSON-RPC
+
+#### Scenario: Unknown argument
+- **WHEN** a tool is called with an argument it does not declare
+- **THEN** the call returns a tool error and the tool does not run
+
+#### Scenario: Host goes away
+- **WHEN** the host closes the server's stdin
+- **THEN** the server aborts running tool calls and exits 0
+
 ### Requirement: Run from an agent
 The MCP server SHALL expose tools to start a run, poll it, stop it and read its trace.
 

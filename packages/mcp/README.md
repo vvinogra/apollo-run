@@ -1,5 +1,69 @@
 # @appolo/mcp
 
-MCP server: run tests, inspect traces, diagnose, plus host-agent observe/act mode that needs no API key.
+The appolo-run MCP server. A coding agent (Claude Code, Codex, Cursor, ...) starts it over stdio
+and calls its tools to run, inspect and fix mobile tests. Requirements:
+`openspec/changes/add-mcp-server/specs/mcp-server/spec.md`.
 
-See `openspec/specs/` for the requirements this package implements.
+## Run
+
+The host starts `appolo-mcp` (`dist/bin.js`) in the project directory. The server finds the appolo
+workspace upward from there, as `appolo run` does (the nearest `.appolo/` or `appolo.config.yaml`).
+
+```json
+{ "mcpServers": { "appolo": { "command": "appolo-mcp" } } }
+```
+
+It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools, exits 0 when stdin
+closes, 130 on SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal; a second
+signal exits at once.
+
+## Tools
+
+| Tool | Does | Hints |
+| --- | --- | --- |
+| `version` | Server and Node.js version, tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
+
+Planned (later beads): `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`,
+`diagnose`, `generate_test`, and host-agent `observe` / `act` (no API key needed).
+
+### Adding a tool
+
+Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOOLS`
+(`src/tools/index.ts`). The registry (`src/registry.ts`) then:
+
+- registers `input` strict: unknown keys and wrong types are a tool error before `run` is called;
+- validates the result against `output` and drops keys `output` does not declare;
+- turns a thrown error into `isError` with a redacted message (never a stack), logged to stderr;
+- passes `ctx.signal`, aborted when the client cancels the call or the server shuts down.
+
+Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`) are required, so every tool states what it changes.
+
+## Trust model
+
+- **Who can call tools.** Only the host agent that started the process: stdio, no network
+  listener, no auth. The caller is a local process running as the same OS user with the same
+  rights. A remote HTTP transport is out of scope until it has authentication.
+- **Arguments are untrusted.** A model chooses them. Every tool validates its input with zod
+  (strict objects; at most 10,000 array elements and object members per call). Tools that take
+  paths will confine them to the workspace (`safeJoin`); processes are spawned with argument
+  arrays, never shell strings, and device commands go through the adb allowlist
+  (`@appolo/security`).
+- **Gating.** Today's only tool is read-only. Tools that run tests, drive a device or spend model
+  budget will declare `destructiveHint` / `openWorldHint` so hosts ask the user first, and will be
+  gated further (opt-in and budget caps) in their own beads. Hints are not a security boundary.
+- **Secrets.** Tools never return env or secret values, and results are filtered to their declared
+  schema. Tool error text and stderr logs pass through a redactor that masks the values of
+  credential-like env vars (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, 8 chars
+  or more).
+- **stdout is the protocol.** Only JSON-RPC goes to stdout. Logs go to stderr, `console.*` is
+  rerouted to stderr, and the SDK's own diagnostics are sent to stderr.
+
+## Design notes
+
+- SDK: `@modelcontextprotocol/server` v2, the stable line that replaces `@modelcontextprotocol/sdk`
+  (v1 is in maintenance and does not implement the 2026-07-28 spec). `serveStdio` picks the protocol
+  era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a
+  dev dependency, for tests only.
+- The tool set follows the ideas of artemis's MCP server (run, manage, device state, inspect trace,
+  diagnose). It is written from scratch in TypeScript; no artemis code is used.

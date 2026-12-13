@@ -2,7 +2,7 @@
 
 ## 1. mcp-server
 
-- [ ] 1.1 stdio MCP server
+- [x] 1.1 stdio MCP server
 - [ ] 1.2 Run tools
 - [ ] 1.3 Trace tools
 - [ ] 1.4 Host-agent tools

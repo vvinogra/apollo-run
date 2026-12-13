@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { constants as fsConstants, type BigIntStats, type Stats } from 'node:fs';
-import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, rm, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { openInside } from '@appolo/security';
+import { PathEscapeError, openInside } from '@appolo/security';
 import { CACHE_SCHEMA_VERSION, cacheFileName, isUnversioned, type CacheScope } from './key.js';
 import { CachedStepSchema, parseCacheFile, type CacheFile, type CachedStep, type StepEntryInput } from './schema.js';
 
@@ -26,7 +26,8 @@ export const MAX_VARIANTS_PER_INDEX = 4;
 /**
  * Per-test step cache. Keys come from `stepKeys`; a miss is `undefined`, never an error (a corrupt
  * or unknown-version file reads as a miss and is overwritten by the next `put`). `put` and
- * `invalidateFrom` never throw on filesystem errors: they warn once and report it.
+ * `invalidateFrom` never throw on filesystem errors: they warn once and report it. Other errors
+ * (bugs) propagate. `get` returns a copy: changing it never changes the cache.
  */
 export interface ReplayCache {
   /** The entry for the step whose chained key is `key`, if cached for this scope. */
@@ -69,6 +70,14 @@ export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => stri
 /** The cache directory (or one of its parents) is a symlink or not a directory: the cache is off. */
 export class CacheDirRefused extends Error {
   override readonly name = 'CacheDirRefused';
+}
+
+/**
+ * Errors the cache absorbs (warn and continue): filesystem errors (a string errno `code`), a
+ * refused cache dir and a path that escapes it (a symlinked file). Anything else is a bug and propagates.
+ */
+function isCacheIoError(err: unknown): err is Error {
+  return err instanceof CacheDirRefused || err instanceof PathEscapeError || (err instanceof Error && typeof (err as NodeJS.ErrnoException).code === 'string');
 }
 
 /** A file's text plus a stamp that changes whenever the file does. */
@@ -118,9 +127,11 @@ abstract class BaseCache implements ReplayCache {
     warn(message);
   }
 
+  /** Warn once for a filesystem error or refused dir; rethrow anything else. */
   #warnError(name: string, op: string, err: unknown): void {
+    if (!isCacheIoError(err)) throw err;
     if (err instanceof CacheDirRefused) this.warnOnce('dir', `replay cache disabled: ${err.message}`);
-    else this.warnOnce(`${name}:${op}`, `replay cache ${name}: ${op} failed (${(err as Error).message}); continuing without it`);
+    else this.warnOnce(`${name}:${op}`, `replay cache ${name}: ${op} failed (${err.message}); continuing without it`);
   }
 
   #warnUnversioned(scope: CacheScope): void {
@@ -160,8 +171,9 @@ abstract class BaseCache implements ReplayCache {
     try {
       raw = await this.readRaw(name);
     } catch (err) {
+      if (!isCacheIoError(err)) throw err;
       if (err instanceof CacheDirRefused) this.#warnError(name, 'read', err);
-      else this.warnOnce(name, `replay cache ${name} unreadable (${(err as Error).message}); treating as a miss`);
+      else this.warnOnce(`${name}:unreadable`, `replay cache ${name} unreadable (${err.message}); treating as a miss`);
       this.#parsed.set(name, { stamp, file: undefined });
       return undefined;
     }
@@ -170,7 +182,7 @@ abstract class BaseCache implements ReplayCache {
       return undefined;
     }
     const parsed = parseCacheFile(raw.text);
-    if (!parsed.ok) this.warnOnce(name, `replay cache ${name}: ${parsed.reason}; treating as a miss`);
+    if (!parsed.ok) this.warnOnce(`${name}:invalid`, `replay cache ${name}: ${parsed.reason}; treating as a miss`);
     const file = parsed.ok ? parsed.file : undefined;
     this.#parsed.set(name, { stamp: raw.stamp, file });
     return file;
@@ -180,7 +192,7 @@ abstract class BaseCache implements ReplayCache {
   async #load(scope: CacheScope, name: string): Promise<CacheFile | undefined> {
     const file = await this.#parse(name);
     if (file && (file.testId !== scope.testId || file.platform !== scope.platform)) {
-      this.warnOnce(name, `replay cache ${name} belongs to another test or platform; treating as a miss`);
+      this.warnOnce(`${name}:other-test`, `replay cache ${name} belongs to another test or platform; treating as a miss`);
       return undefined;
     }
     return file;
@@ -201,7 +213,9 @@ abstract class BaseCache implements ReplayCache {
     return this.#serial(name, async () => {
       const file = await this.#load(scope, name);
       if (!file || file.appVersion !== scope.appVersion) return undefined;
-      return file.steps.find((s) => s.key === key);
+      const step = file.steps.find((s) => s.key === key);
+      // A copy: the memoised file is reused by later gets and puts, so a caller's edit must not reach it.
+      return step && structuredClone(step);
     });
   }
 
@@ -274,15 +288,11 @@ export const CACHE_DIR_PARTS: readonly string[] = ['.appolo', 'cache'];
 
 const IGNORED_DIR_SYNC = new Set(['EINVAL', 'EISDIR', 'EPERM', 'EBADF', 'ENOTSUP']);
 
-async function syncDir(dir: string): Promise<void> {
-  let fh;
+async function syncDir(fh: FileHandle): Promise<void> {
   try {
-    fh = await open(dir, fsConstants.O_RDONLY);
     await fh.sync();
   } catch (err) {
     if (!IGNORED_DIR_SYNC.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
-  } finally {
-    await fh?.close();
   }
 }
 
@@ -295,7 +305,43 @@ async function lstatOrUndefined(p: string): Promise<Stats | undefined> {
   }
 }
 
+/**
+ * Change detection for the parsed-file memo. Limits: on filesystems with coarse timestamps (FAT's
+ * 2 s, some network mounts at 1 s) an external rewrite of the same size within one tick that also
+ * reuses the inode is missed until the next change; our own writes always drop the memo (`#save`),
+ * and our atomic rename gives a new inode, so only foreign in-place edits are affected.
+ */
 const stampOf = (st: BigIntStats): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+
+/** The identity of a directory as the lstat walk saw it. */
+export interface DirIdentity {
+  dev: number;
+  ino: number;
+}
+
+/**
+ * Open `dir` itself (`O_DIRECTORY | O_NOFOLLOW`) and check it is still the directory the walk saw.
+ * A swap (symlink or another directory) since the walk throws `CacheDirRefused`. The caller owns
+ * the returned handle.
+ */
+export async function openPinnedDir(dir: string, expected: DirIdentity): Promise<FileHandle> {
+  let fh: FileHandle;
+  try {
+    fh = await open(dir, fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'ENOTDIR' || code === 'ENOENT') throw new CacheDirRefused(`${dir} changed after it was checked (${code})`);
+    throw err;
+  }
+  try {
+    const st = await fh.stat();
+    if (st.dev !== expected.dev || st.ino !== expected.ino) throw new CacheDirRefused(`${dir} changed after it was checked`);
+    return fh;
+  } catch (err) {
+    await fh.close();
+    throw err;
+  }
+}
 
 export interface FileCacheOptions extends CacheOptions {
   /** Required for the file store: the run's secret redactor. */
@@ -309,7 +355,9 @@ export interface FileCacheOptions extends CacheOptions {
  * workspace, trusted). The directories below the root are checked (and created) one level at a time
  * with `lstat`: a symlink or non-directory there disables the cache (one warning; reads miss, writes
  * are skipped). The cache file is opened with `O_NOFOLLOW`. Writes are atomic (temp file, fsync,
- * rename, dir fsync) in the same checked directory.
+ * rename, dir fsync) in the same checked directory; right before the rename, a remove and the dir
+ * fsync, the directory is reopened with `O_DIRECTORY | O_NOFOLLOW` and must have the dev and inode
+ * the walk saw, else the cache is refused.
  */
 export class FileReplayCache extends BaseCache {
   readonly root: string;
@@ -332,8 +380,9 @@ export class FileReplayCache extends BaseCache {
   }
 
   /** Walk the cache dir below the root with `lstat`, refusing symlinks; create missing levels when asked. */
-  async #checkedDir(create: boolean): Promise<string | undefined> {
+  async #checkedDir(create: boolean): Promise<{ dir: string; id: DirIdentity } | undefined> {
     let cur = this.root;
+    let id: DirIdentity | undefined;
     for (const part of this.#parts) {
       cur = path.join(cur, part);
       let st = await lstatOrUndefined(cur);
@@ -348,12 +397,31 @@ export class FileReplayCache extends BaseCache {
       }
       if (st.isSymbolicLink()) throw new CacheDirRefused(`${cur} is a symlink`);
       if (!st.isDirectory()) throw new CacheDirRefused(`${cur} is not a directory`);
+      id = { dev: st.dev, ino: st.ino };
     }
-    return cur;
+    if (!id) {
+      const st = await lstat(cur); // no parts: the dir is the (trusted) root itself
+      id = { dev: st.dev, ino: st.ino };
+    }
+    return { dir: cur, id };
+  }
+
+  /**
+   * Run `fn` with the cache dir pinned: it must still be the directory the walk saw. Windows has no
+   * `O_NOFOLLOW` and cannot open a directory this way, so there `fn` runs unpinned.
+   */
+  async #pinned<T>(checked: { dir: string; id: DirIdentity }, fn: (fh: FileHandle | undefined) => Promise<T>): Promise<T> {
+    if (process.platform === 'win32') return fn(undefined);
+    const fh = await openPinnedDir(checked.dir, checked.id);
+    try {
+      return await fn(fh);
+    } finally {
+      await fh.close();
+    }
   }
 
   protected async stampRaw(name: string): Promise<string | undefined> {
-    const dir = await this.#checkedDir(false);
+    const dir = (await this.#checkedDir(false))?.dir;
     if (!dir) return undefined;
     try {
       return stampOf(await lstat(path.join(dir, name), { bigint: true }));
@@ -364,7 +432,7 @@ export class FileReplayCache extends BaseCache {
   }
 
   protected async readRaw(name: string): Promise<RawFile | undefined> {
-    const dir = await this.#checkedDir(false);
+    const dir = (await this.#checkedDir(false))?.dir;
     if (!dir) return undefined;
     let fh;
     try {
@@ -375,7 +443,7 @@ export class FileReplayCache extends BaseCache {
     }
     try {
       const st = await fh.stat({ bigint: true });
-      if (st.size > BigInt(MAX_CACHE_FILE_BYTES)) throw new Error(`larger than ${MAX_CACHE_FILE_BYTES} bytes`);
+      if (st.size > BigInt(MAX_CACHE_FILE_BYTES)) throw Object.assign(new Error(`larger than ${MAX_CACHE_FILE_BYTES} bytes`), { code: 'EFBIG' });
       return { text: await fh.readFile('utf8'), stamp: stampOf(st) };
     } finally {
       await fh.close();
@@ -383,7 +451,8 @@ export class FileReplayCache extends BaseCache {
   }
 
   protected async writeRaw(name: string, data: string): Promise<void> {
-    const dir = (await this.#checkedDir(true))!;
+    const checked = (await this.#checkedDir(true))!;
+    const { dir } = checked;
     const tmp = `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     const fh = await openInside(dir, [tmp], fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
     try {
@@ -393,18 +462,21 @@ export class FileReplayCache extends BaseCache {
       } finally {
         await fh.close();
       }
-      await rename(path.join(dir, tmp), path.join(dir, name));
+      await this.#pinned(checked, () => rename(path.join(dir, tmp), path.join(dir, name)));
     } catch (err) {
-      await rm(path.join(dir, tmp), { force: true });
+      // Not when the dir was swapped: the temp name would now resolve somewhere else.
+      if (!(err instanceof CacheDirRefused)) await rm(path.join(dir, tmp), { force: true });
       throw err;
     }
-    await syncDir(dir);
+    await this.#pinned(checked, async (fh) => {
+      if (fh) await syncDir(fh);
+    });
   }
 
   protected async removeRaw(name: string): Promise<void> {
-    const dir = await this.#checkedDir(false);
-    if (!dir) return;
-    await rm(path.join(dir, name), { force: true });
+    const checked = await this.#checkedDir(false);
+    if (!checked) return;
+    await this.#pinned(checked, () => rm(path.join(checked.dir, name), { force: true }));
   }
 }
 

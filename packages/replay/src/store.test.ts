@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ResolvedAction } from '@appolo/agent';
 import { CACHE_SCHEMA_VERSION, baseKey, cacheFileName, stepKeys, type CacheScope } from './key.js';
-import { FileReplayCache, MAX_VARIANTS_PER_INDEX, MemoryReplayCache, type RawFile, type ReplayCache } from './store.js';
+import { CacheDirRefused, FileReplayCache, MAX_VARIANTS_PER_INDEX, MemoryReplayCache, openPinnedDir, type RawFile, type ReplayCache } from './store.js';
 import type { StepEntryInput } from './schema.js';
 
 const scope: CacheScope = { testId: 'auth/login', platform: 'android', appVersion: '1.2.3' };
@@ -175,6 +175,99 @@ for (const [kind, make] of [
     }
   });
 }
+
+for (const [kind, make] of [
+  ['memory', () => new MemoryReplayCache(silent)],
+  ['file', (dir: string) => new FileReplayCache(dir, silent)],
+] as const) {
+  test(`${kind}: get returns a copy; mutating it never reaches the memo or the file`, async (t) => {
+    const cache: ReplayCache = make(kind === 'file' ? tempDir(t) : '');
+    const keys = stepKeys(scope, ['a', 'b']);
+    await cache.put(scope, entries(scope, ['a', 'b']));
+    const got = (await cache.get(scope, keys[0]!))!;
+    got.actions[0]!.selector!.text = 'poisoned';
+    got.actions.push(got.actions[0]!);
+    const again = (await cache.get(scope, keys[0]!))!;
+    assert.equal(again.actions.length, 1);
+    assert.equal(again.actions[0]!.selector!.text, 'a');
+    // A put of another step rewrites the file from the memo: the edit must not be persisted.
+    await cache.put(scope, [{ index: 1, key: keys[1]!, actions: [tap('B')] }]);
+    const after = (await cache.get(scope, keys[0]!))!;
+    assert.equal(after.actions.length, 1);
+    assert.equal(after.actions[0]!.selector!.text, 'a');
+    if (cache instanceof MemoryReplayCache) assert.ok(![...cache.raw.values()].some((v) => v.includes('poisoned')));
+  });
+}
+
+test('programmer errors propagate; filesystem errors are absorbed', async () => {
+  class Broken extends MemoryReplayCache {
+    fail: 'bug' | 'read-bug' | 'io' | undefined;
+    protected override writeRaw(name: string, data: string): Promise<void> {
+      if (this.fail === 'bug') throw new TypeError('bug in writeRaw');
+      if (this.fail === 'io') return Promise.reject(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+      return super.writeRaw(name, data);
+    }
+    protected override removeRaw(name: string): Promise<void> {
+      if (this.fail === 'bug') throw new TypeError('bug in removeRaw');
+      return super.removeRaw(name);
+    }
+    protected override readRaw(name: string): Promise<RawFile | undefined> {
+      if (this.fail === 'read-bug') return Promise.reject(new RangeError('bug in readRaw'));
+      return super.readRaw(name);
+    }
+  }
+  const warnings: string[] = [];
+  const cache = new Broken(collect(warnings));
+  await cache.put(scope, entries(scope, ['a']));
+  cache.fail = 'io';
+  assert.equal((await cache.put(scope, entries(scope, ['a', 'b']))).written, false);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /disk full/);
+  cache.fail = 'bug';
+  await assert.rejects(cache.put(scope, entries(scope, ['a', 'b', 'c'])), TypeError);
+  await assert.rejects(cache.invalidateFrom(scope, 0), TypeError);
+  cache.fail = 'read-bug';
+  await assert.rejects(cache.get(scope, stepKeys(scope, ['a'])[0]!), RangeError);
+  assert.equal(warnings.length, 1);
+});
+
+test('warn-once ids are per kind of problem', async () => {
+  const warnings: string[] = [];
+  const cache = new MemoryReplayCache(collect(warnings));
+  const name = cacheFileName(scope.testId, scope.platform);
+  const key = stepKeys(scope, ['a'])[0]!;
+  const other = new MemoryReplayCache(silent);
+  await other.put({ ...scope, testId: 'someone/else' }, entries(scope, ['a']));
+  const foreign = [...other.raw.values()][0]!;
+  cache.raw.set(name, foreign);
+  await cache.get(scope, key);
+  cache.raw.set(name, '{not json');
+  await cache.get(scope, key);
+  cache.raw.set(name, foreign + ' ');
+  await cache.get(scope, key);
+  cache.raw.set(name, '{still not json');
+  await cache.get(scope, key);
+  assert.equal(warnings.length, 2, warnings.join('\n'));
+  assert.match(warnings[0]!, /another test/);
+  assert.match(warnings[1]!, /invalid JSON/);
+});
+
+test('file: openPinnedDir refuses a cache dir swapped after the walk', { skip: process.platform === 'win32' }, async (t) => {
+  const root = tempDir(t);
+  const dir = path.join(root, 'cache');
+  mkdirSync(dir);
+  const st = lstatSync(dir);
+  const id = { dev: st.dev, ino: st.ino };
+  await (await openPinnedDir(dir, id)).close();
+  // Swapped for another directory.
+  renameSync(dir, path.join(root, 'moved'));
+  mkdirSync(dir);
+  await assert.rejects(openPinnedDir(dir, id), CacheDirRefused);
+  // Swapped for a symlink to the original directory (same dev/ino if followed).
+  rmSync(dir, { recursive: true });
+  symlinkSync(path.join(root, 'moved'), dir);
+  await assert.rejects(openPinnedDir(dir, id), CacheDirRefused);
+});
 
 test('file: redact is required', () => {
   assert.throws(() => new FileReplayCache('/tmp/x', { warn: () => undefined } as unknown as ConstructorParameters<typeof FileReplayCache>[1]), /redact/);

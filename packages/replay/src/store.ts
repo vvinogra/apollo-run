@@ -51,6 +51,12 @@ export interface CacheOptions {
   redact?: (text: string) => string;
   /** Called once per file and kind of problem (and once for a refused cache dir). Default: `process.emitWarning`. */
   warn?: (message: string) => void;
+  /**
+   * Warn once when a scope has no app version and no binary hash (default true). Set false when the
+   * caller never reads such entries (the runner's `requireAppBinaryHash`, which the CLI sets): they
+   * cannot replay stale actions, so the warning would only mislead.
+   */
+  warnUnversioned?: boolean;
 }
 
 function hasSecret(value: unknown, redact: (t: string) => string): boolean {
@@ -140,7 +146,7 @@ abstract class BaseCache implements ReplayCache {
   }
 
   #warnUnversioned(scope: CacheScope): void {
-    if (isUnversioned(scope)) {
+    if (this.options.warnUnversioned !== false && isUnversioned(scope)) {
       this.warnOnce('app-version', 'replay cache is not tied to an app version (version unknown, no binary hash); a new build may replay stale actions');
     }
   }

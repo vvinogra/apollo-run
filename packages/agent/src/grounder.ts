@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { MessagePart, Usage } from '@appolo/providers';
 import type { Observation, Platform, Point, UiNode } from '@appolo/devices';
 import type { ActionIntentType, TargetRef } from './intents.js';
-import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
+import { formatObservation, screenSize, visibleCentre, type ObservationLimits, type Scrub } from './observation.js';
 import { centerOf, GroundingError, NORMALIZED_MAX, normalizedToPoint, resolveIndex } from './grounding-converter.js';
 import type { StructuredLlm } from './planner.js';
 import { renderPrompt } from './prompts.js';
@@ -110,22 +110,16 @@ export function toGrounding(reply: GrounderReply, observation: Observation, list
     let point = centerOf(node);
     const screen = screenSize(observation);
     if (screen) {
-      const b = node.bounds;
-      const left = Math.max(0, b.x);
-      const top = Math.max(0, b.y);
-      const right = Math.min(screen.width, b.x + b.width);
-      const bottom = Math.min(screen.height, b.y + b.height);
-      if (!(right > left && bottom > top)) {
+      // Center of the visible part, kept within the last pixel row and column.
+      const visible = visibleCentre(node, screen);
+      if (!visible) {
+        const b = node.bounds;
         throw new GroundingError(
           'off-screen',
           `element [${node.index}] bounds (${b.x},${b.y},${b.width}x${b.height}) are outside the ${screen.width}x${screen.height} screen`,
         );
       }
-      // Center of the visible part, kept within the last pixel row and column.
-      point = {
-        x: Math.min(screen.width - 1, Math.round((left + right) / 2)),
-        y: Math.min(screen.height - 1, Math.round((top + bottom) / 2)),
-      };
+      point = visible;
     }
     return { kind: 'element', point, index: node.index, node, reason: reply.reason };
   }

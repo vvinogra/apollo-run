@@ -471,6 +471,10 @@ test('unknown app version without a binary hash warns once', async () => {
   const quiet: string[] = [];
   const hashed = new MemoryReplayCache(collect(quiet));
   await hashed.put({ ...s, appBinaryHash: 'c'.repeat(64) }, entries(s, ['a']));
+  assert.deepEqual(quiet, []);  // A caller that never reads unversioned entries (requireAppBinaryHash) turns the warning off.
+  const off = new MemoryReplayCache({ ...collect(quiet), warnUnversioned: false });
+  await off.get(s, stepKeys(s, ['a'])[0]!);
+  await off.put(s, entries(s, ['a']));
   assert.deepEqual(quiet, []);
 });
 

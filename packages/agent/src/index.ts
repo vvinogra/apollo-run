@@ -60,6 +60,7 @@ export {
   listPriority,
   onScreen,
   screenSize,
+  visibleCentre,
   type FormattedObservation,
   type ObservationLimits,
   type ObservationMode,

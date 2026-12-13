@@ -413,7 +413,9 @@ test('replay cache: a passing test is recorded under .appolo/cache; --no-cache w
   assert.equal(file.testId, 'a');
   assert.equal(file.appVersion, 'unknown');
   assert.deepEqual(file.steps.map((s) => s.index), [0]);
-  assert.match(w.stderr.text, /warning: replay cache is not tied to an app version/);
+  // Entries with no build hash are never read, so the store's "not tied to an app version" warning would mislead.
+  assert.doesNotMatch(w.stderr.text, /not tied to an app version/);
+  assert.match(w.stderr.text, /warning: replay cache: not read for android \(no app_file\.android\)/);
   assert.equal(await main(['run', '--update-cache'], w.deps), 1, w.stderr.text + w.stdout.text);
   assert.deepEqual(await readdir(cacheDir), files);
 });
@@ -469,13 +471,17 @@ test('replay cache: with no app_file the cache is written but never read, with o
   assert.doesNotMatch(w.stdout.text, /replayed/);
   const warnings = w.stderr.text.match(/replay cache: not read for/g) ?? [];
   assert.equal(warnings.length, 1, w.stderr.text);
-  assert.match(w.stderr.text, /not read for android \(no app_file\.android\), ios \(no app_file\.ios\); steps are still recorded\. Set app_file\.<platform> in the env file/);
-  // A missing build file is no pin either.
+  // Only the platform the tests ran on (android devices) is named; ios was never used.
+  assert.match(w.stderr.text, /not read for android \(no app_file\.android\); steps are still recorded, but steps recorded without app_file are not reused once app_file\.android is set\. Set app_file\.android in the env file/);
+  assert.doesNotMatch(w.stderr.text, /ios/);
+  // A missing build file is no pin either; an unused platform's app_file is never read (hashed lazily).
   await mkdir(path.join(w.root, '.appolo', 'env'), { recursive: true });
-  await writeFile(path.join(w.root, '.appolo', 'env', 'dev.yaml'), 'app_file:\n  android: nope.apk\n');
+  await writeFile(path.join(w.root, '.appolo', 'env', 'dev.yaml'), 'app_file:\n  android: nope.apk\n  ios: missing.ipa\n');
   w.stderr.text = '';
-  assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.match(w.stderr.text, /not read for android \(app_file\.android could not be read: .*ENOENT/);
+  assert.equal((w.stderr.text.match(/replay cache: not read for/g) ?? []).length, 1, 'hashed once for both tests');
+  assert.doesNotMatch(w.stderr.text, /ios|missing\.ipa/);
 });
 
 test('hashAppBuild: a file hashes its bytes; an .app directory hashes its files and their paths', async (t) => {

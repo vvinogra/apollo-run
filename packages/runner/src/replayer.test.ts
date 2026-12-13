@@ -396,11 +396,14 @@ test('refind: hidden and off-screen duplicates are never candidates', () => {
   // The visible one present: it is the only candidate, so it wins even with another stored index.
   const hit = refind({ id: 'pay', text: 'Pay', index: 1 }, [hidden, offScreen, visible, zero], { screen });
   assert.equal(hit.ok && hit.node.index, 3);
-  // The visible one gone: the hidden, off-screen, zero-size and centre-off-screen duplicates are a miss, never tapped.
-  for (const dup of [hidden, offScreen, zero, halfOff]) {
+  // The visible one gone: the hidden, off-screen and zero-size duplicates are a miss, never tapped.
+  for (const dup of [hidden, offScreen, zero]) {
     const r = refind({ id: 'pay', text: 'Pay', index: dup.index }, [dup], { screen, point: { x: 100, y: dup.bounds.y + 50 }, sameScreen: true });
     assert.equal(r.ok, false, `node ${dup.index}`);
   }
+  // One whose centre is off the screen but which partly shows is a candidate, at its visible part's centre.
+  const partly = refind({ id: 'pay', text: 'Pay', index: 5 }, [halfOff], { screen });
+  assert.deepEqual(partly.ok && partly.point, { x: 100, y: 2390 });
 });
 
 test('refind: a selector with no text and no label needs the recorded point inside the match', () => {
@@ -421,10 +424,11 @@ test('refind: a selector with no text and no label needs the recorded point insi
 const nextTapAction = () => ({ action: { type: 'tap' as const, target: probe.centre('next') }, selector: { id: 'next', text: 'Next', role: 'button', index: NEXT }, before: 'a', after: 'b' });
 
 /** A driver whose screen is `hierarchy` (stable unless told otherwise); records what it performs. */
-function stubDriver(hierarchy: UiNode[], opts: { stable?: boolean; app?: string } = {}) {
+function stubDriver(hierarchy: UiNode[] | ((call: number) => UiNode[]), opts: { stable?: boolean; app?: string } = {}) {
   const performed: DriverAction[] = [];
+  let calls = 0;
   const obs = (): StableObservation => ({
-    screenshot: new Uint8Array([1, 2, 3]), hierarchy, foregroundApp: opts.app ?? SHOP_APP, takenAt: 1, screen: { width: 1080, height: 2400 },
+    screenshot: new Uint8Array([1, 2, 3]), hierarchy: typeof hierarchy === 'function' ? hierarchy(calls++) : hierarchy, foregroundApp: opts.app ?? SHOP_APP, takenAt: 1, screen: { width: 1080, height: 2400 },
     stable: opts.stable ?? true, waitedMs: 0, polls: 1,
   });
   const driver: Driver = {
@@ -475,7 +479,7 @@ test('cachedActionProblem: only what the live planner could emit, under the live
     [{ type: 'launch_app', appId: SHOP_APP, args: { debug: '1' } }, /launch_app with args/],
     [{ type: 'launch_app', appId: SHOP_APP, clearState: true }, /refused by policy: launch_app with clearState is not allowed/],
     [{ type: 'wait', ms: 60_000 }, /wait of 60000 ms/],
-    [{ type: 'wait', ms: 0 }, /wait of 0 ms/],
+    [{ type: 'wait', ms: -1 }, /wait of -1 ms/],
     [{ type: 'tap', target: { x: 1, y: 1 }, repeat: 50 }, /repeat 50/],
     [{ type: 'long_press', target: { x: 1, y: 1 }, durationMs: 60_000 }, /durationMs/],
     [{ type: 'erase_text', count: 10_000 }, /count 10000/],
@@ -487,7 +491,7 @@ test('cachedActionProblem: only what the live planner could emit, under the live
     [{ type: 'teleport' }, /cannot emit "teleport"/],
   ];
   for (const [action, why] of bad) assert.match(cachedActionProblem(action as StepAction, policy) ?? '', why, JSON.stringify(action));
-  for (const ok of [{ type: 'launch_app', appId: SHOP_APP }, { type: 'wait', ms: 30_000 }, { type: 'tap', target: { x: 1, y: 1 }, repeat: 3 }, { type: 'input_text', text: 'x' }, { type: 'back' }]) {
+  for (const ok of [{ type: 'launch_app', appId: SHOP_APP }, { type: 'wait', ms: 30_000 }, { type: 'wait', ms: 0 }, { type: 'tap', target: { x: 1, y: 1 }, repeat: 3 }, { type: 'input_text', text: 'x' }, { type: 'back' }]) {
     assert.equal(cachedActionProblem(ok as StepAction, policy), undefined, JSON.stringify(ok));
   }
   assert.equal(cachedActionProblem({ type: 'launch_app', appId: SHOP_APP, clearState: true }, { ...policy, allowClearState: true }), undefined);
@@ -502,7 +506,7 @@ test('a cached launch_app with permissions is a miss and is never sent', async (
   assert.ok(!r.app.performed.some((a) => a.type === 'launch_app'));
 });
 
-test('an unsettled screen before a selector action is a miss; the step\'s stable options reach every waitForStable', async () => {
+test('a screen that never settles but holds the target still replays; the step\'s stable options reach every waitForStable', async () => {
   class Unsettled extends FakeApp {
     readonly opts: unknown[] = [];
     override async waitForStable(o?: { signal?: AbortSignal }): Promise<StableObservation> {
@@ -515,8 +519,9 @@ test('an unsettled screen before a selector action is a miss; the step\'s stable
   const app = new Unsettled(counterApp());
   const stable = { pollMs: 7, capMs: 70 };
   const r = await run(compiled([step('Tap Next')]), [tapNext(), done()], { cache: { store, appVersion: '1' }, stable }, app);
-  assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 0, reason: 'action 1 (tap): the screen did not settle before the action' });
-  assert.equal(r.app.data.count, 1, 'one tap: the live one');
+  assert.equal(r.res.steps[0]!.replay!.status, 'hit', JSON.stringify(r.res.steps[0]!.replay));
+  assert.equal(r.calls, 0, 'no model call');
+  assert.equal(r.app.data.count, 1, 'one tap: the replayed one');
   assert.ok(app.opts.length > 1);
   for (const o of app.opts) assert.deepEqual({ pollMs: (o as typeof stable).pollMs, capMs: (o as typeof stable).capMs }, stable);
 });
@@ -620,4 +625,52 @@ test('pro: the step carrying the expected-state check replays its actions, then 
   const failed = await run(tc, [done()], { cache, profile: 'pro', verifier: [fail, fail] });
   assert.equal(failed.res.status, 'failed');
   assert.match(failed.res.message, /replayed from the replay cache/);
+});
+
+// ---- Review fixes: clipped tap centres, swipe containers, animated screens ----
+
+test('a swipe in a tall list container running past the bottom of the screen replays', async () => {
+  const list: UiNode = { index: 2, role: 'list', id: 'feed', bounds: { x: 0, y: 300, width: 1080, height: 4000 }, enabled: true, children: [] };
+  const swipe = { action: { type: 'swipe' as const, from: { x: 540, y: 1800 }, to: { x: 540, y: 600 } }, selector: { id: 'feed', role: 'list', index: 2 }, before: 'a', after: 'b' };
+  const { driver, performed } = stubDriver([list]);
+  const out = await replayOn(driver, [swipe]);
+  assert.equal(out.kind, 'hit', out.kind === 'miss' ? out.reason : '');
+  assert.deepEqual(performed, [swipe.action]);
+});
+
+test('a partly visible row is tapped at the centre of its visible part', async () => {
+  // Full centre (540, 2400) is off the 1080x2400 screen; the visible part is y 2300-2400.
+  const row = button(5, { id: 'row', text: 'Row', bounds: { x: 0, y: 2300, width: 1080, height: 200 } });
+  const tap = { action: { type: 'tap' as const, target: { x: 540, y: 2350 } }, selector: { id: 'row', text: 'Row', role: 'button', index: 5 }, before: 'a', after: 'b' };
+  const { driver, performed } = stubDriver([row]);
+  const out = await replayOn(driver, [tap]);
+  assert.equal(out.kind, 'hit', out.kind === 'miss' ? out.reason : '');
+  assert.deepEqual(performed, [{ type: 'tap', target: { x: 540, y: 2350 } }]);
+  assert.deepEqual(refind({ id: 'row', text: 'Row' }, [row], { screen: { width: 1080, height: 2400 } }), { ok: true, node: row, point: { x: 540, y: 2350 } });
+});
+
+test('a perpetually animating screen: a static target replays, a moving one misses', async () => {
+  const tap = { action: { type: 'tap' as const, target: { x: 540, y: 670 } }, selector: { id: 'next', text: 'Next', role: 'button', index: 4 }, before: 'a', after: 'b' };
+  const spinner = (call: number): UiNode => ({ index: 9, role: 'progress', bounds: { x: 500 + (call % 3), y: 100, width: 80, height: 80 }, enabled: true, children: [] });
+  const still = stubDriver((call) => [spinner(call), button(4, {})], { stable: false });
+  const hit = await replayOn(still.driver, [tap]);
+  assert.equal(hit.kind, 'hit', hit.kind === 'miss' ? hit.reason : '');
+  assert.deepEqual(still.performed, [{ type: 'tap', target: { x: 540, y: 670 } }]);
+
+  const moving = stubDriver((call) => [spinner(call), button(4, { bounds: { x: 60, y: 600 + call * 40, width: 960, height: 140 } })], { stable: false });
+  const miss = await replayOn(moving.driver, [tap]);
+  assert.equal(miss.kind, 'miss');
+  assert.match(miss.kind === 'miss' ? miss.reason : '', /did not settle and the target moved/);
+  assert.deepEqual(moving.performed, [], 'nothing was tapped');
+
+  const gone = stubDriver((call) => (call === 0 ? [button(4, {})] : [spinner(call)]), { stable: false });
+  const lost = await replayOn(gone.driver, [tap]);
+  assert.match(lost.kind === 'miss' ? lost.reason : '', /no visible element matches .*second look/);
+  assert.deepEqual(gone.performed, []);
+
+  // A selector-less tap has nothing to compare: it needs the second look to have settled.
+  const raw = { action: { type: 'tap' as const, target: { x: 540, y: 670 } }, before: 'a', after: 'b' };
+  const unsettled = stubDriver([button(4, {})], { stable: false });
+  assert.match(((await replayOn(unsettled.driver, [raw])) as { reason: string }).reason, /no selector to check/);
+  assert.deepEqual(unsettled.performed, []);
 });

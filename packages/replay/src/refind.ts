@@ -1,4 +1,4 @@
-import { actionable } from '@appolo/agent';
+import { actionable, visibleCentre } from '@appolo/agent';
 import type { Point, UiNode } from '@appolo/devices';
 import type { CachedSelector } from './schema.js';
 
@@ -9,13 +9,19 @@ import type { CachedSelector } from './schema.js';
 
 export type Screen = { width: number; height: number };
 
-export type RefindResult = { ok: true; node: UiNode } | { ok: false; reason: string };
+/**
+ * `point`: where an action aimed at the node's centre (tap, long press, drag source, pinch) lands:
+ * the centre of the node's bounds clipped to the screen, as the live grounder taps (`visibleCentre`).
+ */
+export type RefindResult = { ok: true; node: UiNode; point: Point } | { ok: false; reason: string };
 
 export interface RefindOptions {
   /**
    * The live screen size (the driver's, else `screenSize` of the observation). Required: only nodes
    * the live agent could act on are candidates (`actionable`: shown to the user, non-zero size,
-   * overlapping the screen) whose centre, where replay taps, lies on the screen. Unknown: a miss.
+   * overlapping the screen). A tall container running past the screen edge still counts (a swipe in
+   * it needs only that), and a partly visible row is tapped at the centre of its visible part, which
+   * always lies on the screen. Unknown: a miss.
    */
   screen: Screen | undefined;
   /**
@@ -33,12 +39,6 @@ export interface RefindOptions {
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
 
-/** Whether the live agent could act on `n` and a tap on its centre lands on the screen. */
-function candidate(n: UiNode, screen: Screen): boolean {
-  const c = centreOf(n);
-  return actionable(n, screen) && c.x >= 0 && c.y >= 0 && c.x < screen.width && c.y < screen.height;
-}
-
 /**
  * Find the live node a cached selector names. Only candidates count: nodes the live agent could act
  * on (see `RefindOptions.screen`), so a hidden or off-screen duplicate is never tapped, and when the
@@ -53,7 +53,7 @@ function candidate(n: UiNode, screen: Screen): boolean {
 export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], options: RefindOptions): RefindResult {
   const { screen } = options;
   if (!screen || !(screen.width > 0 && screen.height > 0)) return { ok: false, reason: 'the live screen size is unknown' };
-  const live = hierarchy.filter((n) => candidate(n, screen));
+  const live = hierarchy.filter((n) => actionable(n, screen));
   const strong = selector.id !== undefined || selector.text !== undefined || selector.label !== undefined;
   const named = selector.text !== undefined || selector.label !== undefined;
   let found: UiNode | undefined;
@@ -82,7 +82,10 @@ export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], o
   }
   if (!found) return { ok: false, reason: `no visible element matches ${describe(selector)}` };
   if (!found.enabled) return { ok: false, reason: `the element matching ${describe(selector)} is disabled` };
-  return { ok: true, node: found };
+  const point = visibleCentre(found, screen);
+  // Unreachable for an actionable node (it overlaps the screen); kept so a point is never invented.
+  if (!point) return { ok: false, reason: `the element matching ${describe(selector)} is not on the screen` };
+  return { ok: true, node: found, point };
 }
 
 /** The selector's fields as text, for a miss reason (ids, roles and the stored, already-scrubbed text). */
@@ -97,7 +100,7 @@ function describe(s: CachedSelector): string {
   return parts.join(', ') || 'an empty selector';
 }
 
-/** The centre of a node's bounds, in whole pixels (where a tap on it lands). */
+/** The centre of a node's full bounds, in whole pixels (replay taps `visibleCentre` instead: see `RefindResult`). */
 export function centreOf(node: Pick<UiNode, 'bounds'>): Point {
   const b = node.bounds;
   return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };

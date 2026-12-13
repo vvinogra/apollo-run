@@ -3,7 +3,7 @@
 // Changes: compact one-line text instead of JSON, keeps each node's own index, size limits, secret scrubbing,
 // hidden and off-screen nodes dropped, screen-edge bars kept when the list is capped.
 import type { MessagePart } from '@appolo/providers';
-import type { Observation, Platform, UiNode } from '@appolo/devices';
+import type { Observation, Platform, Point, UiNode } from '@appolo/devices';
 
 /** Replaces secret values with their placeholders (e.g. SecretVault.scrub). Identity when absent. */
 export type Scrub = (text: string) => string;
@@ -112,6 +112,24 @@ export function screenSize(obs: Observation): { width: number; height: number } 
 export function onScreen(n: UiNode, screen: { width: number; height: number }): boolean {
   const b = n.bounds;
   return b.x < screen.width && b.y < screen.height && b.x + b.width > 0 && b.y + b.height > 0;
+}
+
+/**
+ * The centre of the part of `n`'s bounds that lies on the screen, in whole pixels kept within the
+ * last pixel row and column: where the live agent taps a node (the grounder's `toGrounding`, and
+ * replay). Undefined when no part of the bounds lies on the screen.
+ */
+export function visibleCentre(n: Pick<UiNode, 'bounds'>, screen: { width: number; height: number }): Point | undefined {
+  const b = n.bounds;
+  const left = Math.max(0, b.x);
+  const top = Math.max(0, b.y);
+  const right = Math.min(screen.width, b.x + b.width);
+  const bottom = Math.min(screen.height, b.y + b.height);
+  if (!(right > left && bottom > top)) return undefined;
+  return {
+    x: Math.min(screen.width - 1, Math.round((left + right) / 2)),
+    y: Math.min(screen.height - 1, Math.round((top + bottom) / 2)),
+  };
 }
 
 /**

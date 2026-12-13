@@ -140,16 +140,20 @@ Before each action the replayer checks four things:
 - *Outside-app rule.* The live agent's rule applies: while a non-test app is in front, only
   `launch_app` of a test app may follow.
 - *Settled screen.* An observation the driver reports as unsettled (`stable: false`) before an
-  action aimed at a point is a miss.
+  action aimed at a point is not a miss by itself (a spinner never settles): the replayer observes
+  once more and the re-found node's bounds must be unchanged between the two observations; a
+  target that moved or disappeared misses. A selector-less action has nothing to compare, so its
+  second observation must have settled.
 - *Re-find.* Only nodes the live agent could act on are candidates: `actionable`, the
   planner's, grounder's and validator's filter (`visibleToUser` not false, non-zero size,
-  overlapping the screen), with the centre on the screen. A hidden or off-screen duplicate is
+  overlapping the screen). A swipe container may run past the screen edge. A hidden or off-screen duplicate is
   never tapped, and when the visible target is gone the action misses. Every stored id, text and
   label must match, so a renamed element misses. Index, then the recorded point (scaled to the
   live screen), break ties. A disabled or ambiguous match misses. A single match needs context:
   for a selector with no text and no label (an id alone, which list rows share) the match must
-  contain the recorded point. The replayer then acts on the live node's centre, and every point
-  it sends lies on the live screen.
+  contain the recorded point. A tap, long press, drag source or pinch then acts on the centre
+  of the node's bounds clipped to the screen (`visibleCentre`, as the live grounder taps), and
+  every point it sends lies on the live screen.
 
 The cached `before` value is a hash of the screenshot bytes. It changes with every clock tick and
 cursor blink, and `screenFingerprint` keeps texts, so neither can serve as a pre-action check

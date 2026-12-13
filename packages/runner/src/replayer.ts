@@ -14,7 +14,7 @@ import {
   type StepAction,
 } from '@appolo/agent';
 import type { Driver, DriverAction, Observation, Point, StableObservation, UiNode } from '@appolo/devices';
-import { centreOf, refind, sameScreen, scalePoint, type CachedAction, type CachedStep, type Screen } from '@appolo/replay';
+import { refind, sameScreen, scalePoint, type CachedAction, type CachedStep, type Screen } from '@appolo/replay';
 import { containsSecretPlaceholder } from '@appolo/spec';
 
 /**
@@ -26,13 +26,17 @@ import { containsSecretPlaceholder } from '@appolo/spec';
  *     its type, the intents' value ranges, no `launch_app` permissions or args, nothing the live
  *     policy refuses such as `clearState`), or it is a miss before anything is sent;
  *   - an observation the driver did not see settle (`stable: false`) before an action that targets
- *     a point is a miss: the screen may still be moving under the recorded target;
+ *     a point is not a miss by itself (a spinner or an animation elsewhere never settles): the screen
+ *     is observed once more and the action is rebuilt on both observations. One with a selector
+ *     needs the re-found node's bounds unchanged between the two (moved or gone: a miss); one with
+ *     no selector has nothing to check, so the second observation must have settled;
  *   - an action with a selector (tap, long press, the tap that focuses a field, drag source, pinch
  *     centre, swipe container) re-finds its target among the live nodes the live agent could act on
- *     (`refind`: visible, non-zero size, centre on screen; id, text and label must all match; index,
- *     then the recorded point, break a tie; an id-only selector must contain the recorded point) and
- *     acts on the live node's centre; a swipe in a container keeps its scaled points and must start
- *     inside it;
+ *     (`refind`: visible, non-zero size, overlapping the screen; id, text and label must all match;
+ *     index, then the recorded point, break a tie; an id-only selector must contain the recorded
+ *     point). A tap, long press, drag source or pinch acts on the centre of the node's bounds clipped
+ *     to the screen (`visibleCentre`, as the live grounder taps); a swipe in a container (which may
+ *     run past the screen edge) keeps its scaled points and must start inside it;
  *   - a selector-less tap, long press, drag or pinch replays at its raw coordinates only when the
  *     entry's stored screen equals the live one (both known); every point sent lies on the live screen;
  *   - a swipe is scaled from the stored screen to the live one (both must be known);
@@ -137,7 +141,7 @@ export function cachedActionProblem(action: StepAction, policy: ActionPolicy): s
       if (!filled(action.appId) || Object.keys(action.permissions).length === 0) return 'set_permissions with no app id or no permissions';
       break;
     case 'wait':
-      return action.ms > 0 && action.ms <= MAX_WAIT_MS ? undefined : `wait of ${action.ms} ms is outside (0, ${MAX_WAIT_MS}]`;
+      return action.ms >= 0 && action.ms <= MAX_WAIT_MS ? undefined : `wait of ${action.ms} ms is outside 0-${MAX_WAIT_MS}`;
     case 'input_text':
     case 'back':
     case 'home':
@@ -153,8 +157,11 @@ export function cachedActionProblem(action: StepAction, policy: ActionPolicy): s
   return violation ? `refused by policy: ${violation}` : undefined;
 }
 
-/** Actions aimed at a point on the screen (they need a settled screen and an on-screen point). */
+/** Actions aimed at a point on the screen: on an unsettled screen their target must hold still between two observations. */
 const POINTED = new Set<StepAction['type']>(['tap', 'long_press', 'swipe', 'drag', 'pinch']);
+
+const unsettled = (obs: Observation): boolean => (obs as Partial<StableObservation>).stable === false;
+const sameRect = (a: UiNode['bounds'], b: UiNode['bounds']): boolean => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 
 const textOf = (a: StepAction): string | undefined => (a.type === 'input_text' ? a.text : a.type === 'deep_link' ? a.url : undefined);
 
@@ -189,10 +196,29 @@ export async function replayStep(input: ReplayStepInput): Promise<ReplayStepOutc
       }
       const problem = cachedActionProblem(cached.action, policy);
       if (problem) throw new Miss(`${what}: ${problem}`);
-      if (POINTED.has(cached.action.type) && (obs as Partial<StableObservation>).stable === false) {
-        throw new Miss(`${what}: the screen did not settle before the action`);
+      let rebuilt = rebuild(cached, entry, obs, what);
+      if (POINTED.has(cached.action.type) && unsettled(obs)) {
+        // Not settled: look again; the target must hold still between the two observations.
+        const again = await stable();
+        input.onEvent({ type: 'observe', observation: again, hash: screenshotHash(again) });
+        let second: ReturnType<typeof rebuild>;
+        try {
+          second = rebuild(cached, entry, again, what);
+        } catch (err) {
+          if (err instanceof Miss) throw new Miss(`${err.message} (on a second look at a screen that did not settle)`);
+          throw err;
+        }
+        if (rebuilt.node) {
+          if (!second.node || !sameRect(rebuilt.node.bounds, second.node.bounds)) {
+            throw new Miss(`${what}: the screen did not settle and the target moved between two observations`);
+          }
+        } else if (unsettled(again)) {
+          throw new Miss(`${what}: the screen did not settle before the action and the action has no selector to check it against`);
+        }
+        obs = again;
+        rebuilt = second;
       }
-      const { action, node } = rebuild(cached, entry, obs, what);
+      const { action, node } = rebuilt;
       let sent: DriverAction | undefined;
       const text = textOf(action);
       if (text !== undefined && action.type !== 'wait') {
@@ -274,10 +300,11 @@ function rebuildPoints(cached: CachedAction, entry: CachedStep, obs: Observation
     if (!entry.screen || !live) throw new Miss(`${what}: the recorded or live screen size is unknown`);
     return scalePoint(p, entry.screen, live);
   };
-  const find = (point?: Point): UiNode => {
+  /** The re-found node and where an action aimed at it lands (its bounds' centre clipped to the screen). */
+  const find = (point?: Point): { node: UiNode; at: Point } => {
     const found = refind(cached.selector!, obs.hierarchy, { screen: size, ...(point ? { point } : {}), sameScreen: same });
     if (!found.ok) throw new Miss(`${what}: ${found.reason}`);
-    return found.node;
+    return { node: found.node, at: found.point };
   };
   const rawOnly = (): void => {
     if (!same) throw new Miss(`${what} has no selector and the screen differs from the recorded one (or is unknown)`);
@@ -290,29 +317,29 @@ function rebuildPoints(cached: CachedAction, entry: CachedStep, obs: Observation
         return { action: a };
       }
       // No known screens: no recorded point, so an id-only selector misses (it needs that context).
-      const node = find(entry.screen && live ? scalePoint(a.target, entry.screen, live) : undefined);
-      return { action: { ...a, target: centreOf(node) }, node };
+      const { node, at } = find(entry.screen && live ? scalePoint(a.target, entry.screen, live) : undefined);
+      return { action: { ...a, target: at }, node };
     }
     case 'drag': {
       if (!cached.selector) {
         rawOnly();
         return { action: a };
       }
-      const node = find(scaled(a.from));
-      return { action: { ...a, from: centreOf(node), to: scaled(a.to) }, node };
+      const { node, at } = find(scaled(a.from));
+      return { action: { ...a, from: at, to: scaled(a.to) }, node };
     }
     case 'pinch': {
       if (!cached.selector) {
         rawOnly();
         return { action: a };
       }
-      const node = find(scaled(a.center));
-      return { action: { ...a, center: centreOf(node) }, node };
+      const { node, at } = find(scaled(a.center));
+      return { action: { ...a, center: at }, node };
     }
     case 'swipe': {
       const action = { ...a, from: scaled(a.from), to: scaled(a.to) };
       if (!cached.selector) return { action };
-      const node = find(action.from);
+      const { node } = find(action.from);
       const b = node.bounds;
       const p = action.from;
       if (!(p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height)) {

@@ -382,32 +382,39 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     // Both the store's and the recorder's warnings go to stderr, scrubbed.
     const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
     // The app version is unknown here, so the cache is read only for a platform whose build file
-    // (the env's app_file) was hashed: its sha256 is in every key, so a new build misses.
+    // (the env's app_file) was hashed: its sha256 is in every key, so a new build misses. Each
+    // platform's build is hashed on first use (when a test leases a device of that platform, before
+    // its budget starts), once: a platform no test runs on is never hashed nor warned about.
     const appBinaryHash: Partial<Record<'android' | 'ios', string>> = {};
-    if (workspace && opts.cache !== 'off' && plan) {
-      const appFile = plan.env.appFile ?? {};
-      const platforms = opts.platform ? [opts.platform] : (['android', 'ios'] as const).filter((p) => app[p] || appFile[p]);
-      const unpinned: string[] = [];
-      for (const p of platforms.length ? platforms : (['android', 'ios'] as const)) {
-        const file = appFile[p];
-        if (!file) {
-          unpinned.push(`${p} (no app_file.${p})`);
-          continue;
-        }
-        try {
-          appBinaryHash[p] = await hashAppBuild(file);
-        } catch (err) {
-          unpinned.push(`${p} (app_file.${p} could not be read: ${messageOf(err)})`);
-        }
+    const pinned = new Map<'android' | 'ios', Promise<void>>();
+    const pinBuild = (p: 'android' | 'ios'): Promise<void> => {
+      let pending = pinned.get(p);
+      if (!pending) {
+        pending = (async () => {
+          const file = plan?.env.appFile?.[p];
+          let why: string | undefined;
+          if (!file) why = `no app_file.${p}`;
+          else {
+            try {
+              appBinaryHash[p] = await hashAppBuild(file);
+            } catch (err) {
+              why = `app_file.${p} could not be read: ${messageOf(err)}`;
+            }
+          }
+          if (why !== undefined && opts.cache === 'replay') {
+            cacheWarn(`replay cache: not read for ${p} (${why}); steps are still recorded, but steps recorded without app_file`
+              + ` are not reused once app_file.${p} is set. Set app_file.${p} in the env file to the app build under test`
+              + ' (.apk, .ipa or .app) so cached steps replay only on the build they were recorded on.');
+          }
+        })();
+        pinned.set(p, pending);
       }
-      if (opts.cache === 'replay' && unpinned.length) {
-        cacheWarn(`replay cache: not read for ${unpinned.join(', ')}; steps are still recorded. Set app_file.<platform> in the env file`
-          + ' to the app build under test (.apk, .ipa or .app) so cached steps replay only on the build they were recorded on.');
-      }
-    }
+      return pending;
+    };
     const cache = workspace && opts.cache !== 'off'
       ? {
-        store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn }),
+        // Entries with no build hash are never read (requireAppBinaryHash): no "unversioned" warning.
+        store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn, warnUnversioned: false }),
         mode: opts.cache,
         warn: cacheWarn,
         appBinaryHash,
@@ -424,6 +431,8 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
         pool ??= deps.createPool();
         const p = pool;
         const driver = await p.acquire(filter, signal);
+        // Hash this platform's build before the test (and its budget) starts; never rejects.
+        if (cache) await pinBuild(driver.device.platform);
         return {
           driver,
           platform: driver.device.platform,

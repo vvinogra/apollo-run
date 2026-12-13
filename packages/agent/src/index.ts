@@ -85,3 +85,19 @@ export {
 export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';
 export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';
+export {
+  checkContextOptions,
+  compactHistory,
+  estimatePrompt,
+  fitPlannerPrompt,
+  fitVerifierPrompt,
+  DEFAULT_KEEP_RECENT,
+  DEFAULT_MAX_PROMPT_TOKENS,
+  MIN_ELEMENTS,
+  MIN_KEEP_RECENT,
+  type CompactedHistory,
+  type ContextOptions,
+  type ContextReduction,
+  type Fit,
+  type HistoryTurn,
+} from './context.js';

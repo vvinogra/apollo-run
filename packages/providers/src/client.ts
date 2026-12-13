@@ -12,6 +12,7 @@ import { CostMeter, type CallOutcome, type CallRecord, type Reservation, type Sp
 import { MAX_TIMEOUT_MS, configTrust, loadProvidersConfig, resolveProvider, resolveRoleModel, type ConfigTrustOptions, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
 import { defaultModelFactory, type AdapterWarn, type CacheStyle, type ModelFactory, type ResolvedModel } from './adapters.js';
 import { createDeadline } from './deadline.js';
+import { estimateTokens } from './estimate.js';
 import { ConfigError, LlmAbortedError, LlmError, LlmProviderError, LlmTimeoutError, StructuredOutputError, type BudgetExceeded } from './errors.js';
 import { modelQuirks } from './models.js';
 import { costOf, lookupPrice, toUsage, type PriceLookup } from './pricing.js';
@@ -103,21 +104,6 @@ interface SendSettings {
 
 /** Output tokens assumed for the budget estimate when no maxOutputTokens is set. */
 const DEFAULT_OUTPUT_ESTIMATE = 1024;
-/** Rough token cost of one image in the budget estimate. */
-const IMAGE_TOKEN_ESTIMATE = 1600;
-
-function estimateInputTokens(system: string, messages: ChatMessage[]): number {
-  let chars = system.length;
-  let images = 0;
-  for (const m of messages) {
-    if (typeof m.content === 'string') chars += m.content.length;
-    else for (const p of m.content) {
-      if (p.type === 'text') chars += p.text.length;
-      else images++;
-    }
-  }
-  return Math.ceil(chars / 4) + images * IMAGE_TOKEN_ESTIMATE;
-}
 
 function cacheOptions(style: CacheStyle): Record<string, Record<string, unknown>> | undefined {
   if (style === 'anthropic') return { anthropic: { cacheControl: { type: 'ephemeral' } } };
@@ -305,7 +291,8 @@ export class LlmClient implements ModelRouter {
     if (ref.kind === 'openai-compatible' || ref.kind === 'ollama') providerOptions.openaiCompatible = { strictJsonSchema: false };
 
     // Hold the estimated cost while the call is in flight, so parallel calls cannot overspend.
-    const inputTokens = estimateInputTokens(system, messages);
+    // chars/4 (not the context budget's safer 3.5): this estimate only reserves spend.
+    const inputTokens = estimateTokens(system, messages, { charsPerToken: 4 });
     const outputTokens = maxOutputTokens ?? DEFAULT_OUTPUT_ESTIMATE;
     const estimate: SpendEstimate = {
       tokens: inputTokens + outputTokens,

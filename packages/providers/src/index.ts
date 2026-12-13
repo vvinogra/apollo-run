@@ -20,6 +20,7 @@ export {
   type Env,
 } from './config.js';
 export { CostMeter, type BudgetLimits, type CallRecord, type CallOutcome, type CostSummary, type Reservation, type SpendEstimate } from './budget.js';
+export { estimateTokens, CHARS_PER_TOKEN, IMAGE_TOKENS, type TokenEstimateOptions } from './estimate.js';
 export { modelQuirks, type ModelQuirks } from './models.js';
 export { DEFAULT_PRICING, lookupPrice, costOf, type PriceLookup } from './pricing.js';
 export { toProviderJsonSchema, extractJson, validateOutput } from './schema.js';

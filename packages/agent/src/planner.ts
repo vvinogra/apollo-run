@@ -109,6 +109,10 @@ export interface PlanInput {
   goal: string;
   /** One line per earlier action of this step, oldest first, including any error. */
   history?: readonly string[];
+  /** The number of the first `history` line (default 1): older lines were collapsed into `historySummary`. */
+  historyStart?: number;
+  /** One line standing for the earlier actions left out of `history` (see compactHistory). */
+  historySummary?: string;
   observation: Observation;
   /** The screen before the last action, so the model can judge whether it registered. */
   previousObservation?: Observation;
@@ -152,7 +156,12 @@ export function plannerSystemPrompt(platform?: Platform): string {
 /** The user message: goal, history, previous and current screens. */
 export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): MessagePart[] {
   const scrub = input.scrub ?? ((t: string) => t);
-  const history = input.history?.length ? input.history.map((h, i) => `${i + 1}. ${scrub(h)}`).join('\n') : '(none: this is the first turn)';
+  const start = input.historyStart ?? 1;
+  const lines = [
+    ...(input.historySummary ? [scrub(input.historySummary)] : []),
+    ...(input.history ?? []).map((h, i) => `${start + i}. ${scrub(h)}`),
+  ];
+  const history = lines.length ? lines.join('\n') : '(none: this is the first turn)';
   const current = formatObservation(input.observation, {
     mode: 'planner',
     ...(input.scrub ? { scrub: input.scrub } : {}),

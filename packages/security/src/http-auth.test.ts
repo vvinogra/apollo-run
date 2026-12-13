@@ -74,6 +74,28 @@ test('?token= on first load sets an HttpOnly SameSite=Strict cookie and strips t
   assert.equal(auth.urlFor(`http://127.0.0.1:${port}/`), `http://127.0.0.1:${port}/?token=${auth.token}`);
 }));
 
+test('requests are refused until the port is known; then only that port passes', async () => {
+  const auth = createLocalAuth();
+  const server: Server = createServer((req, res) => {
+    if (!auth.guard(req, res)) return;
+    res.end('secret page');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r)); // not listenLocal: port never set
+  const port = (server.address() as { port: number }).port;
+  try {
+    const bearer = { authorization: `Bearer ${auth.token}` };
+    assert.equal((await get(port, '/', { ...bearer, host: `127.0.0.1:${port}` })).status, 403);
+    assert.equal((await get(port, '/', { ...bearer, host: '127.0.0.1:1' })).status, 403, 'any localhost port used to pass');
+    auth.setPort(port);
+    assert.equal((await get(port, '/', { ...bearer, host: `127.0.0.1:${port}` })).status, 200);
+    assert.equal((await get(port, '/', { ...bearer, host: '127.0.0.1:1' })).status, 403);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+  assert.throws(() => createLocalAuth({ port: 0 }), /1-65535/);
+  assert.throws(() => auth.setPort(70000), /1-65535/);
+});
+
 test('tokens are random per session', () => {
   assert.notEqual(createLocalAuth().token, createLocalAuth().token);
   assert.ok(createLocalAuth().token.length >= 40);

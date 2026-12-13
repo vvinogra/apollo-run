@@ -109,7 +109,9 @@ const { url } = await listenLocal(server, { auth }); // 127.0.0.1, random port
 console.log(auth.urlFor(url)); // http://127.0.0.1:PORT/?token=...
 ```
 
-`guard` answers 403 on a Host or Origin that is not this loopback server
+`guard` answers 403 to every request until the auth knows the server's port
+(`listenLocal` sets it; pass `port` or call `setPort` when listening yourself),
+403 on a Host or Origin that is not this loopback server
 (DNS rebinding), or on a `Sec-Fetch-Site` other than `same-origin`/`none`
 (another localhost port is `same-site`, and is refused); 401 without a valid
 token. The first `GET ?token=` sets an `HttpOnly; SameSite=Strict` cookie

@@ -14,7 +14,12 @@ import type { AddressInfo } from 'node:net';
 export interface LocalAuthOptions {
   /** Defaults to 32 random bytes, base64url. */
   token?: string;
-  /** Port the server listens on; set later with `setPort` when listening on port 0. */
+  /**
+   * Port the server listens on. When listening on port 0, leave it out and let
+   * `listenLocal` (or `setPort`) set the real port: until a port is known every
+   * request is refused, since Host/Origin cannot be checked against it and any
+   * other local port would pass.
+   */
   port?: number;
   /** Extra Host names to accept besides 127.0.0.1, localhost and ::1. */
   allowedHosts?: string[];
@@ -76,7 +81,11 @@ function readCookie(header: string | undefined, name: string): string | undefine
 export function createLocalAuth(opts: LocalAuthOptions = {}): LocalAuth {
   const token = opts.token ?? randomBytes(32).toString('base64url');
   if (token.length < 16 || /[^A-Za-z0-9_-]/.test(token)) throw new Error('local auth token must be >= 16 url-safe characters');
-  let port = opts.port;
+  const checkPort = (p: number): number => {
+    if (!Number.isInteger(p) || p < 1 || p > 65535) throw new Error(`local auth port must be 1-65535, got ${p}`);
+    return p;
+  };
+  let port = opts.port === undefined ? undefined : checkPort(opts.port);
   const browserSessions = opts.browserSessions !== false;
   // Cookie values are separate random session ids, never the master token:
   // a cookie is sent to every port on localhost, so another local server the
@@ -96,18 +105,20 @@ export function createLocalAuth(opts: LocalAuthOptions = {}): LocalAuth {
   const names = new Set([...LOOPBACK_NAMES, ...(opts.allowedHosts ?? []).map((h) => h.toLowerCase())]);
 
   const hostOk = (name: string, p: number | undefined): boolean =>
-    names.has(name) && (port === undefined || (p ?? 80) === port);
+    port !== undefined && names.has(name) && (p ?? 80) === port;
 
   const auth: LocalAuth = {
     token,
     get cookieName() { return `appolo_session${port ? `_${port}` : ''}`; },
-    setPort(p: number) { port = p; },
+    setPort(p: number) { port = checkPort(p); },
     urlFor(base: string, pathname = '/') {
       const u = new URL(pathname, base);
       u.searchParams.set('token', token);
       return u.toString();
     },
     check(req: IncomingMessage): AuthDecision {
+      // Without the real port, Host/Origin would accept any localhost port.
+      if (port === undefined) return { ok: false, status: 403, reason: 'server port not set (use listenLocal or setPort)' };
       // DNS rebinding: a hostile page resolves its own name to 127.0.0.1, so
       // the Host header names that page, not us.
       const host = parseHost(req.headers.host ?? '');

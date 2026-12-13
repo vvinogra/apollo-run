@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pollUntilStable, DEFAULT_STABLE_CAP_MS, DEFAULT_STABLE_POLL_MS } from '../core/stable.js';
+import { FakeClock } from '../testing/fakes.js';
 import { makeAndroid } from './helpers.js';
 
 test('defaults: 300 ms poll, 5 s cap', () => {
@@ -8,13 +9,15 @@ test('defaults: 300 ms poll, 5 s cap', () => {
   assert.equal(DEFAULT_STABLE_CAP_MS, 5_000);
 });
 
+// Virtual time: on the wall clock a stall under load overshot the last 10 ms
+// poll, and waitedMs came back above the cap.
 test('animation never stops: returns at the cap with stable=false', async () => {
+  const clock = new FakeClock();
   let n = 0;
-  const started = Date.now();
-  const r = await pollUntilStable(async () => new Uint8Array([n++]), { pollMs: 10, capMs: 100 });
-  assert.equal(r.stable, false);
-  assert.ok(r.waitedMs <= 100 && Date.now() - started < 1_000);
-  assert.ok(r.polls >= 5);
+  const started = clock.now();
+  const r = await pollUntilStable(async () => new Uint8Array([n++]), { pollMs: 10, capMs: 100 }, clock);
+  assert.deepEqual(r, { stable: false, waitedMs: 100, polls: 11 }, 'one capture every 10 ms from 0 to 100 ms');
+  assert.equal(clock.now() - started, 100, 'stopped at the cap');
 });
 
 test('two consecutive equal hashes: stable=true', async () => {

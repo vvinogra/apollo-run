@@ -14,9 +14,9 @@ export interface Clock {
   timeout(ms: number): AbortSignal;
 }
 
-/** Wall-clock time and real timers. */
-export const systemClock: Clock = {
+/** Wall-clock time and real timers. Frozen: it is shared, so no caller can replace a method for everyone else. */
+export const systemClock: Clock = Object.freeze<Clock>({
   now: () => Date.now(),
   sleep: (ms, signal) => sleep(ms, signal),
   timeout: (ms) => AbortSignal.timeout(Math.max(0, ms)),
-};
+});

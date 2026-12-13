@@ -6,7 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { RunOptions, RunResult } from '@appolo/security';
-import { throwIfAborted, type ChildHandle, type Runner } from '../core/process.js';
+import { abortError, type ChildHandle, type Runner } from '../core/process.js';
 import type { Clock } from '../core/clock.js';
 import type { CallOptions, DriverConnectOptions, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
 import { SignalCleanup } from '../core/cleanup.js';
@@ -213,45 +213,99 @@ export function testPorts(): PortAllocator {
   return new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true });
 }
 
+/** A pending wake-up on a `FakeClock` timeline: a sleep, or the signal of a `timeout()`. */
+interface VirtualTimer { at: number; sleep: boolean; fire: () => void }
+
 /**
- * Virtual time for deadline logic. `now()` moves only when code sleeps on this
- * clock (`sleep(ms)` adds `ms`, then resolves on the next turn of the event
- * loop) or the test calls `advance`. A readiness budget therefore plays out
- * the same way however slow or loaded the machine is. Meant for code that
- * sleeps on one path at a time: concurrent sleeps each move the clock.
+ * Virtual time for deadline logic: one timeline with a queue of timers (sleeps
+ * and `timeout()` signals). Time moves only while code sleeps on this clock, or
+ * when the test calls `advance`. While a sleep is pending, the clock lets the
+ * event loop turn once, then jumps to the earliest timer and fires it (with any
+ * others due at the same time), and repeats. It never jumps past a timer, so a
+ * sleep aborted by a `timeout()` signal ends at that timeout, not at its own
+ * end, and concurrent sleeps share the timeline instead of adding up. A
+ * `timeout()` alone does not move time. A readiness budget therefore plays out
+ * the same way however slow or loaded the machine is.
+ *
+ * Meant for code whose work between sleeps settles within a turn of the event
+ * loop (promises, the fakes in this file). Code that waits on real I/O while
+ * another path sleeps sees time jump past it.
  */
 export class FakeClock implements Clock {
   private t: number;
-  private readonly timers = new Set<{ at: number; controller: AbortController }>();
+  private readonly queue: VirtualTimer[] = [];
+  private stepScheduled = false;
 
   constructor(start = 1_700_000_000_000) { this.t = start; }
 
   now(): number { return this.t; }
 
-  async sleep(ms: number, signal?: AbortSignal): Promise<void> {
-    throwIfAborted(signal);
-    this.advance(ms);
-    await new Promise<void>((r) => setImmediate(r));
-    throwIfAborted(signal);
+  /** Timers (sleeps and timeouts) neither fired nor cancelled yet. */
+  get pending(): number { return this.queue.length; }
+
+  sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(abortError(signal));
+    return new Promise<void>((resolve, reject) => {
+      const timer = this.add(ms, true, () => { signal?.removeEventListener('abort', onAbort); resolve(); });
+      const onAbort = (): void => { this.remove(timer); reject(abortError(signal)); };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.scheduleStep();
+    });
   }
 
   timeout(ms: number): AbortSignal {
     const controller = new AbortController();
-    this.timers.add({ at: this.t + Math.max(0, ms), controller });
-    this.fire();
+    this.add(ms, false, () => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')));
+    this.fireDue();
     return controller.signal;
   }
 
+  /** Move time forward by `ms`, firing every timer due on the way in time order, each at its own time. */
   advance(ms: number): void {
-    this.t += Math.max(0, ms);
-    this.fire();
+    const target = this.t + Math.max(0, ms);
+    for (let next = this.earliest(); next && next.at <= target; next = this.earliest()) {
+      this.t = Math.max(this.t, next.at);
+      this.fireDue();
+    }
+    this.t = target;
   }
 
-  private fire(): void {
-    for (const timer of [...this.timers]) {
-      if (timer.at > this.t) continue;
-      this.timers.delete(timer);
-      timer.controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  private add(ms: number, sleep: boolean, fire: () => void): VirtualTimer {
+    const timer: VirtualTimer = { at: this.t + Math.max(0, ms), sleep, fire };
+    this.queue.push(timer);
+    return timer;
+  }
+
+  private remove(timer: VirtualTimer): void {
+    const i = this.queue.indexOf(timer);
+    if (i >= 0) this.queue.splice(i, 1);
+  }
+
+  /** Earliest timer; of timers due at the same time, the one added first. */
+  private earliest(): VirtualTimer | undefined {
+    let best: VirtualTimer | undefined;
+    for (const timer of this.queue) if (!best || timer.at < best.at) best = timer;
+    return best;
+  }
+
+  /** Fire every timer due now. Firing can cancel others (an aborted sleep) or add new ones. */
+  private fireDue(): void {
+    for (let next = this.earliest(); next && next.at <= this.t; next = this.earliest()) {
+      this.remove(next);
+      next.fire();
     }
+  }
+
+  /** While a sleep is pending: after one turn of the event loop, jump to the earliest timer and fire it. */
+  private scheduleStep(): void {
+    if (this.stepScheduled) return;
+    this.stepScheduled = true;
+    setImmediate(() => {
+      this.stepScheduled = false;
+      if (!this.queue.some((timer) => timer.sleep)) return;
+      this.t = Math.max(this.t, this.earliest()!.at);
+      this.fireDue();
+      if (this.queue.some((timer) => timer.sleep)) this.scheduleStep();
+    });
   }
 }

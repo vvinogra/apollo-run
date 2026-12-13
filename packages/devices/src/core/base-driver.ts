@@ -28,7 +28,7 @@ export interface BaseDriverOptions {
    * restart happens and every later call fails: another runner owns the device.
    */
   leaseSignal?: AbortSignal;
-  /** Time source for readiness deadlines and process-gone polling. Default: wall clock. */
+  /** Time source for readiness deadlines, process-gone polling and the waitForStable poll. Default: wall clock. */
   clock?: Clock;
 }
 
@@ -184,7 +184,7 @@ export abstract class GrpcDriverBase implements Driver {
         throw new DriverActionError('waitForStable', raw.message ?? 'driver returned no screenshot');
       }
       return raw.screenshot;
-    }, opts);
+    }, opts, this.clock);
     const obs = await this.observe(opts.signal);
     return { ...obs, ...result };
   }

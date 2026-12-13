@@ -1,3 +1,5 @@
+import type { Usage } from './types.js';
+
 /** Machine-readable reason, so callers (agent, runner) can mark a step as error without string matching. */
 export type LlmErrorCode =
   | 'timeout'
@@ -39,12 +41,18 @@ export class LlmProviderError extends LlmError {
   readonly statusCode?: number;
   readonly attempts: number;
   readonly transient: boolean;
-  constructor(message: string, opts: { cause?: unknown; statusCode?: number; attempts: number; transient: boolean }) {
+  /**
+   * Usage of the earlier requests of the same call that were answered and charged (a structured
+   * call that failed on its repair retry). Undefined when nothing was charged.
+   */
+  usage?: Usage;
+  constructor(message: string, opts: { cause?: unknown; statusCode?: number; attempts: number; transient: boolean; usage?: Usage }) {
     super('provider', message, { cause: opts.cause });
     this.name = 'LlmProviderError';
     this.statusCode = opts.statusCode;
     this.attempts = opts.attempts;
     this.transient = opts.transient;
+    if (opts.usage) this.usage = opts.usage;
   }
 }
 
@@ -54,11 +62,14 @@ export class StructuredOutputError extends LlmError {
   readonly validationErrors: string[];
   /** Raw text of the last attempt. */
   readonly lastText: string;
-  constructor(validationErrors: string[], lastText: string) {
+  /** Usage of every attempt: the replies were paid for and charged even though they were invalid. */
+  readonly usage?: Usage;
+  constructor(validationErrors: string[], lastText: string, usage?: Usage) {
     super('invalid-output', `Model output failed schema validation after ${validationErrors.length} attempt(s): ${validationErrors.at(-1) ?? ''}`);
     this.name = 'StructuredOutputError';
     this.validationErrors = validationErrors;
     this.lastText = lastText;
+    if (usage) this.usage = usage;
   }
 }
 

@@ -195,6 +195,9 @@ test('a planner error (no usable action or verdict) ends the step with status er
   assert.notEqual(res.reason, 'aborted');
   assert.deepEqual(driver.performed, []);
   assert.ok(calls.length <= 3, `plan() was called again after failing (${calls.length} model calls)`);
+  // Both invalid replies were paid for, and the step reports them.
+  assert.equal(res.usage.inputTokens, 100 * calls.length);
+  assert.equal(res.usage.costUsd, llm.total().costUsd);
 });
 
 test('a failed device action is recorded in the history and counts toward the cap', async () => {
@@ -293,12 +296,141 @@ test('leaving the app under test fails the step after the action, unless allowLe
     assert.equal(res.status, 'passed', res.reason);
   }
   {
-    // An unknown foreground app (empty) is not judged.
-    const { llm } = fakeLlm({ planner: [tapTerms, done('ok')] });
+    // An unknown foreground app (empty: iOS for any app it was not told about) fails the step too.
+    const { llm, calls } = fakeLlm({ planner: [tapTerms, done('ok')] });
     const driver = new FakeDriver([login(), { ...browser(), foregroundApp: '' }]);
     const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3, appIds: ['com.example.app'] });
+    assert.equal(res.status, 'failed');
+    assert.match(res.reason, /foreground app unknown after tap/);
+    assert.equal(calls.length, 1);
+  }
+  {
+    // Without app ids nothing is judged.
+    const { llm } = fakeLlm({ planner: [tapTerms, done('ok')] });
+    const driver = new FakeDriver([login(), { ...browser(), foregroundApp: '' }]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
     assert.equal(res.status, 'passed', res.reason);
   }
+});
+
+test('the first observation is checked against the app ids before any planning', async () => {
+  for (const foregroundApp of ['com.android.chrome', '']) {
+    const { llm, calls } = fakeLlm({ planner: [done('ok')] });
+    const driver = new FakeDriver([{ ...login(), foregroundApp }]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3, appIds: ['com.example.app'] });
+    assert.equal(res.status, 'failed', foregroundApp);
+    assert.match(res.reason, /at the start of the step/);
+    assert.equal(calls.length, 0);
+  }
+  const { llm } = fakeLlm({ planner: [done('ok')] });
+  const res = await runFlashStep({
+    goal: 'x', driver: new FakeDriver([{ ...login(), foregroundApp: 'com.android.chrome' }]), llm, signal: new AbortController().signal,
+    maxActions: 3, appIds: ['com.example.app'], allow: { allowLeaveApp: true },
+  });
+  assert.equal(res.status, 'passed', res.reason);
+});
+
+test('secret placeholders are resolved only in what the driver receives', async () => {
+  const { llm, calls } = fakeLlm({
+    planner: [
+      act({ type: 'input_text', text: '${secrets.password}', target: { description: 'Password', index: 7 } }),
+      act({ type: 'deep_link', url: 'app://login?token=${secrets.token}' }),
+      done('ok'),
+    ],
+  });
+  const driver = new FakeDriver([login(), typed(), home()]);
+  const events: FlashEvent[] = [];
+  const secrets: Record<string, string> = { password: 'hunter2', token: 'tok-123' };
+  const res = await runFlashStep({
+    goal: 'Sign in', driver, llm, signal: new AbortController().signal, maxActions: 5,
+    appIds: ['com.example.app'], allow: { allowDeepLinks: true },
+    resolve: (t) => t.replace(/\$\{secrets\.(\w+)\}/g, (_, k: string) => secrets[k] ?? ''),
+    onEvent: (e) => events.push(e),
+  });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed.slice(1), [{ type: 'input_text', text: 'hunter2' }, { type: 'deep_link', url: 'app://login?token=tok-123' }]);
+  const kept = JSON.stringify([res.actions, events.filter((e) => e.type !== 'observe'), calls.map((c) => c.options.prompt)]);
+  assert.ok(!kept.includes('hunter2') && !kept.includes('tok-123'), 'a resolved secret leaked into the result, events or prompts');
+  assert.match(kept, /\$\{secrets\.password\}/);
+  assert.deepEqual(res.actions[1]!.action, { type: 'input_text', text: '${secrets.password}' });
+});
+
+test('a grounder call that ends in a GroundingError is still charged to the step', async () => {
+  const { llm } = fakeLlm({
+    planner: [act({ type: 'tap', target: { description: 'the avatar' } }), done('ok')],
+    grounder: [reply({ reason: 'avatar', result: { status: 'point', x: 500, y: 500 } })],
+  });
+  // No screen size: the visual answer cannot be converted after the model was paid.
+  const driver = new FakeDriver([{ ...observation([signInButton], null), screenshot: shot(1) }]);
+  const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed, []);
+  assert.equal(res.usage.inputTokens, 300);
+  assert.equal(res.usage.costUsd, llm.total().costUsd);
+});
+
+test('a swipe in a container that is not found fails; a visual point centres the swipe on it', async () => {
+  const { llm, calls } = fakeLlm({
+    planner: [act({ type: 'swipe', direction: 'up', target: { description: 'the comments list' } }), done('gave up')],
+    grounder: [reply({ reason: 'no list', result: { status: 'not_found' } })],
+  });
+  const driver = new FakeDriver([login()]);
+  const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed, []);
+  assert.match(JSON.stringify(calls[2]!.options.prompt), /swipe up on the comments list -> FAILED: target not found: no list/);
+
+  const swipe = { type: 'swipe' as const, direction: 'left' as const, target: { description: 'the carousel', index: null } };
+  const at = { kind: 'point' as const, point: { x: 540, y: 600 }, normalized: { x: 500, y: 250 }, reason: '' };
+  assert.deepEqual(intentToAction(swipe, [at], observation([])), [{ type: 'swipe', from: { x: 864, y: 600 }, to: { x: 216, y: 600 } }]);
+  assert.throws(() => intentToAction(swipe, [{ kind: 'not_found', reason: 'gone' }], observation([])), (e: unknown) => e instanceof GroundingError && e.code === 'not-found');
+});
+
+test('max actions counts device actions: the tap before typing and repeated taps count', async () => {
+  {
+    const { llm, calls } = fakeLlm({
+      planner: [
+        act({ type: 'input_text', text: 'ana', target: { description: 'Email', index: 7 } }),
+        act({ type: 'tap', target: { description: 'Sign in', index: 4 }, repeat: 2 }),
+      ],
+    });
+    const driver = new FakeDriver([login(), typed()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
+    assert.equal(res.status, 'failed');
+    assert.match(res.reason, /max actions \(3\) reached: tap needs 2 device action\(s\) and 1 are left/);
+    assert.equal(driver.performed.length, 2);
+    assert.equal(calls.length, 2);
+  }
+  {
+    const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: 'ana', target: { description: 'Email', index: 7 } })] });
+    const driver = new FakeDriver([login()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 1 });
+    assert.equal(res.status, 'failed');
+    assert.match(res.reason, /input_text needs 2/);
+    assert.deepEqual(driver.performed, []);
+  }
+});
+
+test('a driver that ignores the abort signal does not hold the step', async () => {
+  class Hanging extends FakeDriver {
+    override perform(): Promise<void> { return new Promise<void>(() => {}); }
+  }
+  const controller = new AbortController();
+  const { llm } = fakeLlm({ planner: [act({ type: 'back' })] });
+  const res = await runFlashStep({
+    goal: 'x', driver: new Hanging([login()]), llm, signal: controller.signal, maxActions: 3,
+    onEvent: (e) => { if (e.type === 'act') setImmediate(() => controller.abort()); },
+  });
+  assert.deepEqual([res.status, res.reason], ['error', 'aborted']);
+});
+
+test('the selector of a grounded element is scrubbed', async () => {
+  const code = node({ index: 3, role: 'android.widget.Button', text: 'Copy 482913', label: 'code 482913', bounds: { x: 0, y: 0, width: 200, height: 100 } });
+  const { llm } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Copy', index: 3 } }), done('ok')] });
+  const driver = new FakeDriver([{ ...observation([code]), screenshot: shot(5) }, home()]);
+  const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3, scrub: (t) => t.replaceAll('482913', '***') });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(res.actions[0]!.selector, { text: 'Copy ***', label: 'code ***', role: 'android.widget.Button', index: 3 });
 });
 
 test('a planner index for an element partly off screen taps the centre of its visible part', async () => {

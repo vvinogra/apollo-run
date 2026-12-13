@@ -226,6 +226,32 @@ test('schema mismatch twice: exactly one repair retry, then the step fails', asy
   assert.match(promptText(fake.calls[1]!), /act/);
 });
 
+test('structured call errors carry the usage of the replies that were paid for', async () => {
+  {
+    const fake = fakeFactory({ 'anthropic/m': [{ text: '{"act":"swipe","x":1,"y":2}', inputTokens: 10, outputTokens: 3 }, { text: '{"act":"tap"}', inputTokens: 20, outputTokens: 4 }] });
+    const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+    const err = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() }).catch((e: unknown) => e);
+    assert.ok(err instanceof StructuredOutputError);
+    assert.deepEqual([err.usage?.inputTokens, err.usage?.outputTokens], [30, 7]);
+  }
+  {
+    // The repair retry fails at the provider: the first (invalid) reply is still reported.
+    const fake = fakeFactory({ 'anthropic/m': [{ text: '{"act":"swipe","x":1,"y":2}', inputTokens: 10, outputTokens: 3 }, apiError(400)] });
+    const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+    const err = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() }).catch((e: unknown) => e);
+    assert.ok(err instanceof LlmProviderError);
+    assert.deepEqual([err.usage?.inputTokens, err.usage?.outputTokens], [10, 3]);
+  }
+  {
+    // Nothing was answered: no usage.
+    const fake = fakeFactory({ 'anthropic/m': [apiError(400)] });
+    const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+    const err = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() }).catch((e: unknown) => e);
+    assert.ok(err instanceof LlmProviderError);
+    assert.equal(err.usage, undefined);
+  }
+});
+
 test('providers without native structured output get the schema in the instructions', async () => {
   const fake = fakeFactory({ 'ollama/llama3': [{ text: '```json\n{"act":"type","x":0,"y":0}\n```' }] }, { structuredOutputs: false });
   const client = new LlmClient({ config: { default: 'ollama/llama3' }, env: {}, modelFactory: fake.factory });

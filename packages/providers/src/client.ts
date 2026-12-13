@@ -245,7 +245,14 @@ export class LlmClient implements ModelRouter {
     const errors: string[] = [];
     let messages = opts.messages;
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const out = await this.request(opts, messages, { output, providerSchema }, attempt, calls);
+      let out: RawOutcome;
+      try {
+        out = await this.request(opts, messages, { output, providerSchema }, attempt, calls);
+      } catch (err) {
+        // The repair retry failed: the first reply was still paid for; report it with the error.
+        if (err instanceof LlmProviderError && calls.length > 0 && !err.usage) err.usage = sum(calls);
+        throw err;
+      }
       // Prefer the SDK's structured output text (the final answer) over all text parts, which
       // may include commentary or drafts with braces in them.
       const jsonText = out.structuredText ?? out.text;
@@ -256,7 +263,7 @@ export class LlmClient implements ModelRouter {
       const truncated = out.finishReason === 'length';
       const error = truncated ? `${result.error}\nThe reply was cut off at the output token limit; answer more concisely.` : result.error;
       errors.push(error);
-      if (attempt === 2) throw new StructuredOutputError(errors, out.text);
+      if (attempt === 2) throw new StructuredOutputError(errors, out.text, sum(calls));
       messages = [
         ...opts.messages,
         { role: 'assistant', content: out.text || '(empty reply)' },

@@ -8,7 +8,7 @@
 // policy built from the test's app ids is enforced on every planner turn, and leaving the app fails the step.
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Usage } from '@appolo/providers';
+import { LlmProviderError, StructuredOutputError, type Usage } from '@appolo/providers';
 import type { Driver, DriverAction, Observation, PermissionState, Platform, Point, UiNode } from '@appolo/devices';
 import type { ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
@@ -66,6 +66,11 @@ export function swipePoints(direction: 'up' | 'down' | 'left' | 'right', screen:
   return { from: clampToScreen(pair.from, screen), to: clampToScreen(pair.to, screen) };
 }
 
+/** A screen-sized region centred on `p`: a swipe through a visually grounded point (no bounds known). */
+export function regionAround(p: Point, screen: ScreenSize): UiNode['bounds'] {
+  return { x: p.x - screen.width / 2, y: p.y - screen.height / 2, width: screen.width, height: screen.height };
+}
+
 type PermissionsIntent = Extract<ActionIntent, { type: 'set_permissions' }>;
 type PermissionsAction = Extract<DriverAction, { type: 'set_permissions' }>;
 
@@ -107,7 +112,11 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
     case 'erase_text': return [{ type: 'erase_text', ...(intent.count !== undefined ? { count: intent.count } : {}) }];
     case 'swipe': {
       const screen = requireScreen(observation);
-      const region = nodeOf(grounding[0])?.bounds;
+      if (!intent.target) return [{ type: 'swipe', ...swipePoints(intent.direction, screen) }];
+      // A named container that was not found is a failure, not a swipe of the whole screen.
+      const at = point(0);
+      const bounds = nodeOf(grounding[0])?.bounds;
+      const region = bounds && bounds.width > 0 && bounds.height > 0 ? bounds : regionAround(at, screen);
       return [{ type: 'swipe', ...swipePoints(intent.direction, screen, region) }];
     }
     case 'drag': return [{ type: 'drag', from: point(0), to: point(1) }];
@@ -125,12 +134,17 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
   }
 }
 
-/** Selector that lets replay find the grounded element again. */
-export function selectorOf(node: UiNode): Selector {
+/**
+ * Selector that lets replay find the grounded element again. Its text and label pass through
+ * `scrub`, like everything else the step keeps, so a secret shown on screen is not stored.
+ */
+export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
+  const text = node.text ? scrub(node.text) : undefined;
+  const label = node.label ? scrub(node.label) : undefined;
   return {
     ...(node.id ? { id: node.id } : {}),
-    ...(node.text ? { text: node.text } : {}),
-    ...(node.label ? { label: node.label } : {}),
+    ...(text ? { text } : {}),
+    ...(label ? { label } : {}),
     role: node.role,
     index: node.index,
   };
@@ -138,6 +152,11 @@ export function selectorOf(node: UiNode): Selector {
 
 export const screenshotHash = (obs: Observation): string => createHash('sha256').update(obs.screenshot).digest('hex');
 
+/**
+ * Progress events. `observe` carries the raw observation (screenshot and hierarchy, not scrubbed):
+ * a consumer that stores or shows it must scrub it itself. Actions in `act` events still hold
+ * `${secrets.*}` placeholders, never the resolved values.
+ */
 export type FlashEvent =
   | { type: 'observe'; observation: Observation; hash: string }
   | { type: 'plan'; decision: PlannerDecision; modelId: string }
@@ -151,7 +170,11 @@ export interface FlashStepInput {
   driver: Driver;
   llm: StructuredLlm;
   signal: AbortSignal;
-  /** Most device actions in this step. Required: there is no unlimited default. */
+  /**
+   * Most device actions in this step. Required: there is no unlimited default. Every action sent
+   * to the device counts (the tap that focuses a field before typing, each tap of a `repeat`, a
+   * wait), and so does a planned action whose target could not be located.
+   */
   maxActions: number;
   /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
@@ -162,6 +185,12 @@ export interface FlashStepInput {
   /** Opt-ins beyond the app under test; everything here defaults to denied. See ActionPolicy. */
   allow?: Omit<ActionPolicy, 'appIds'>;
   scrub?: Scrub;
+  /**
+   * Resolves placeholders such as `${secrets.password}` in the text of `input_text` and the url of
+   * `deep_link`. Applied only to the action handed to `driver.perform`: events, history and
+   * `ResolvedAction`s keep the placeholder.
+   */
+  resolve?: (text: string) => string;
   platform?: Platform;
   limits?: ObservationLimits;
   testId?: string;
@@ -187,6 +216,43 @@ const add = (total: StepResult['usage'], u: Usage): void => {
 };
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Device actions one step action stands for: each tap of a repeat counts. */
+export const deviceActionCount = (a: StepAction): number => (a.type === 'tap' ? Math.max(1, a.repeat ?? 1) : 1);
+
+/** The action as the driver must receive it: placeholders resolved. */
+export function resolvedForDevice(action: DriverAction, resolve?: (text: string) => string): DriverAction {
+  if (!resolve) return action;
+  if (action.type === 'input_text') return { ...action, text: resolve(action.text) };
+  if (action.type === 'deep_link') return { ...action, url: resolve(action.url) };
+  return action;
+}
+
+/**
+ * `promise`, or a rejection with the signal's reason as soon as it aborts: a driver that ignores
+ * the signal must not hold the step after an abort.
+ */
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => {}); // settles later, unobserved
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e: unknown) => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
+
+/** Usage a model error reports for calls that were charged before it failed. */
+const usageOfError = (err: unknown): Usage | undefined =>
+  err instanceof StructuredOutputError || err instanceof LlmProviderError || err instanceof GroundingError ? err.usage : undefined;
 
 /** One compact history line for the planner: what was done and how it went. */
 function historyLine(intent: ActionIntent, result: string): string {
@@ -241,12 +307,18 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
 
 /**
  * The Flash profile: observe, plan, ground if needed, act, until the planner gives a verdict or
- * `maxActions` actions were performed. After the last allowed action the planner still gets one
- * turn to judge the final screen; if it wants to act again the step fails with `max actions`.
+ * `maxActions` device actions were used. After the last allowed action the planner still gets one
+ * turn to judge the final screen; if it wants to act again, or its action needs more device
+ * actions than are left (a tap and the typing, a repeated tap), the step fails with `max actions`.
  *
  * A planner or model error ends the step with status `error` (never retried here: plan() already
- * ran the providers repair retry). A target that cannot be located or a device action that fails
- * is recorded in the history and counts as an action, so the planner can try something else.
+ * ran the providers repair retry); the usage the error reports is kept. A target that cannot be
+ * located or a device action that fails is recorded in the history and counts against the cap,
+ * so the planner can try something else.
+ *
+ * When the test has app ids (and `allow.leaveApp` is not set), the foreground app is checked on
+ * the first observation and after every action: an app outside the list, or an unknown (empty)
+ * foreground app, fails the step.
  */
 export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const { goal, driver, llm, signal, maxActions } = input;
@@ -257,13 +329,28 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const actions: ResolvedAction[] = [];
   const history: string[] = [];
   const result = (status: StepResult['status'], reason: string): StepResult => ({ status, reason, actions, usage });
+  const scrub = input.scrub ?? ((t: string) => t);
+  /** Why the observation is outside the app under test, or undefined when it is fine or not judged. */
+  const outsideApp = (obs: Observation, when: string): string | undefined => {
+    if (policy.allowLeaveApp || allowedApps.length === 0) return undefined;
+    // iOS reports "" for any app it was not told about, Android when it cannot tell: not a pass.
+    if (!obs.foregroundApp) return `foreground app unknown ${when} (allowed: ${allowedApps.join(', ')})`;
+    if (allowedApps.includes(obs.foregroundApp)) return undefined;
+    return `left the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
+  };
+  const stable = (): Promise<Observation> => untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
   // TODO(add-agent-loop 1.6): no-progress guard (same hash or identical action N times -> stuck).
   // TODO(add-agent-loop 1.5): compress history once prompts approach the token budget.
-  let attempted = 0;
+  let used = 0;
   let previous: Observation | undefined;
   try {
     signal.throwIfAborted();
-    let current: Observation = await driver.waitForStable({ ...input.stable, signal });
+    let current: Observation = await stable();
+    const atStart = outsideApp(current, 'at the start of the step');
+    if (atStart) {
+      input.onEvent?.({ type: 'observe', observation: current, hash: screenshotHash(current) });
+      return result('failed', atStart);
+    }
     for (;;) {
       const before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
@@ -291,8 +378,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // TODO(add-agent-loop 1.4): in pro, the verdict comes from the verifier, not the planner.
       if (d.status === 'done') return result('passed', d.reason);
       if (d.status === 'failed') return result('failed', d.reason);
-      if (attempted >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);
-      attempted++;
+      if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);
       signal.throwIfAborted();
 
       const intent = d.action;
@@ -304,41 +390,50 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         steps = intentToAction(intent, groundings, current);
       } catch (err) {
         if (!(err instanceof GroundingError)) throw err;
+        if (err.usage) add(usage, err.usage);
+        used++; // nothing reached the device, but the attempt is bounded like an action
         history.push(historyLine(intent, `FAILED: ${err.message}`));
         input.onEvent?.({ type: 'action-failed', intent, error: err.message });
         continue; // same screen: plan again
+      }
+      const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
+      if (used + needed > maxActions) {
+        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} device action(s) and ${maxActions - used} are left`);
       }
       const node = nodeOf(groundings[0]);
       const done: StepAction[] = [];
       let failure: string | undefined;
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
+        used += deviceActionCount(action);
         try {
           if (action.type === 'wait') await sleep(action.ms, undefined, { signal });
-          else await driver.perform(action, signal);
+          else await untilAborted(driver.perform(resolvedForDevice(action, input.resolve), signal), signal);
           done.push(action);
         } catch (err) {
           if (signal.aborted) throw err;
-          failure = message(err);
+          // A driver error may echo what it was sent, resolved secrets included.
+          failure = scrub(message(err));
           input.onEvent?.({ type: 'action-failed', intent, error: failure });
           break;
         }
       }
       previous = current;
-      current = await driver.waitForStable({ ...input.stable, signal });
+      current = await stable();
       const after = screenshotHash(current);
       for (const action of done) {
         // The grounded node is the target of the first action (the tap that focuses a field, the drag source...).
-        const selector = node && action === done[0] && action.type !== 'input_text' ? selectorOf(node) : undefined;
+        const selector = node && action === done[0] && action.type !== 'input_text' ? selectorOf(node, scrub) : undefined;
         actions.push({ action, ...(selector ? { selector } : {}), before, after });
       }
       history.push(historyLine(intent, failure ? `FAILED: ${failure}` : before === after ? 'done, screen unchanged' : 'done'));
       // A hostile screen or a wrong tap can leave the app under test; the step must not go on elsewhere.
-      if (!policy.allowLeaveApp && allowedApps.length > 0 && current.foregroundApp && !allowedApps.includes(current.foregroundApp)) {
-        return result('failed', `left the app under test: ${JSON.stringify(current.foregroundApp)} is in the foreground after ${intent.type} (allowed: ${allowedApps.join(', ')})`);
-      }
+      const left = outsideApp(current, `after ${intent.type}`);
+      if (left) return result('failed', left);
     }
   } catch (err) {
+    const charged = usageOfError(err);
+    if (charged) add(usage, charged);
     if (signal.aborted) return result('error', 'aborted');
     return result('error', message(err));
   }

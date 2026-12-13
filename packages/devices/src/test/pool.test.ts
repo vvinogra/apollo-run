@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFi
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo, Driver } from '../types.js';
-import { DeviceLock, LocalDevicePool, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
+import { DeviceLock, LocalDevicePool, PoolClosedError, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
 
 const devices: DeviceInfo[] = [
   { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'a', osVersion: '14', state: 'ready' },
@@ -299,6 +299,8 @@ function gatedPool() {
   const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
   let calls = 0;
   let gate: Promise<void> | undefined;
+  /** Per device id: createDriver waits for this before it returns. */
+  const driverGates = new Map<string, Promise<void>>();
   const pool = new LocalDevicePool({
     lockDir, pollMs: 60_000,
     discover: async () => {
@@ -306,9 +308,19 @@ function gatedPool() {
       if (gate) await gate;
       return devices;
     },
-    createDriver: async (d) => fakeDriver(d, []),
+    createDriver: async (d) => {
+      await driverGates.get(d.id);
+      return fakeDriver(d, []);
+    },
   });
-  return { pool, calls: () => calls, setGate: (g: Promise<void> | undefined) => { gate = g; } };
+  return { pool, lockDir, driverGates, calls: () => calls, setGate: (g: Promise<void> | undefined) => { gate = g; } };
+}
+
+/** Resolves to `p`'s value, or rejects if it takes longer than `ms`. */
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took over ${ms} ms`)), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
 }
 
 const tick = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -376,5 +388,85 @@ test('a waiting acquire aborted after a device was handed to it passes the devic
   assert.equal(d.device.id, held[0]!.device.id);
   await pool.release(d);
   await pool.release(held[1]!);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('an acquire creating a driver is out of the queue: a device freed meanwhile goes to the next waiter', async () => {
+  const { pool, driverGates } = gatedPool();
+  const [a, b] = await Promise.all(android.map(() => pool.acquire({ platform: 'android' })));
+  const got: string[] = [];
+  const w = pool.acquire({ platform: 'android' }).then((d) => { got.push(`w ${d.device.id}`); return d; });
+  await tick();
+  const w2 = pool.acquire({ platform: 'android' }).then((d) => { got.push(`w2 ${d.device.id}`); return d; });
+  await tick();
+  let open!: () => void;
+  driverGates.set(b!.device.id, new Promise<void>((r) => { open = r; }));
+  await pool.release(b!); // w takes b; its createDriver hangs
+  await tick();
+  await pool.release(a!); // a must go to w2 now, not be held for w
+  const d2 = await within(w2, 1_000, 'w2 getting the freed device');
+  assert.equal(d2.device.id, a!.device.id);
+  assert.deepEqual(got, [`w2 ${a!.device.id}`]);
+  open();
+  const d1 = await w;
+  assert.equal(d1.device.id, b!.device.id);
+  await pool.release(d1);
+  await pool.release(d2);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('a waiter that cannot take the device handed to it passes it on to the next waiter at once', async () => {
+  const { pool, lockDir, setGate } = gatedPool();
+  const [a, b] = await Promise.all(android.map(() => pool.acquire({ platform: 'android' })));
+  const w1 = pool.acquire({ platform: 'android' });
+  await tick();
+  const w2 = pool.acquire({ platform: 'android' });
+  await tick();
+  const id = a!.device.id;
+  let open1!: () => void;
+  setGate(new Promise<void>((r) => { open1 = r; }));
+  await pool.release(a!); // handed to w1, which re-discovers (gated)
+  await tick();
+  // Another process locks the device before w1 gets to it.
+  const other = new DeviceLock(id, lockDir);
+  assert.ok(other.tryAcquire());
+  let open2!: () => void;
+  setGate(new Promise<void>((r) => { open2 = r; }));
+  open1();
+  await tick(); // w1 fails to lock it and passes it to w2, which re-discovers (gated)
+  other.release(); // the other process lets go (no in-process handoff)
+  open2();
+  setGate(undefined);
+  const d = await within(w2, 1_000, 'w2 getting the passed-on device');
+  assert.equal(d.device.id, id);
+  await pool.release(b!); // w1 is still waiting; it gets b
+  const d1 = await w1;
+  assert.equal(d1.device.id, b!.device.id);
+  await pool.release(d);
+  await pool.release(d1);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('releaseAll shuts the pool: waiting and new acquires fail and freed devices are not handed out', async () => {
+  const { pool } = gatedPool();
+  await Promise.all(android.map(() => pool.acquire({ platform: 'android' })));
+  const w = pool.acquire({ platform: 'android' });
+  await tick();
+  await pool.releaseAll();
+  await assert.rejects(w, PoolClosedError);
+  assert.deepEqual(pool.leased(), []);
+  await assert.rejects(pool.acquire({ platform: 'android' }), /shutting down/);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('an acquire creating its driver when the pool shuts down gives the device back', async () => {
+  const { pool, driverGates } = gatedPool();
+  let open!: () => void;
+  driverGates.set('SIM-1', new Promise<void>((r) => { open = r; }));
+  const w = pool.acquire({ id: 'SIM-1' });
+  await tick();
+  await pool.releaseAll();
+  open();
+  await assert.rejects(w, PoolClosedError);
   assert.deepEqual(pool.leased(), []);
 });

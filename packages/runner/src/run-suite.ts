@@ -228,10 +228,8 @@ const retryable = (r: TestResult): boolean => testExitCode(r) === EXIT_FAILED;
 async function settleLateReleases(releases: readonly Promise<unknown>[]): Promise<void> {
   if (!releases.length) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const cap = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, LATE_LEASE_WAIT_MS);
-    timer.unref?.();
-  });
+  // Not unref'd: the finally below always clears it, and the run must not end while it waits.
+  const cap = new Promise<void>((resolve) => { timer = setTimeout(resolve, LATE_LEASE_WAIT_MS); });
   try {
     await Promise.race([Promise.allSettled(releases), cap]);
   } finally {

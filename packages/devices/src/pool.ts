@@ -388,6 +388,8 @@ export class LocalDevicePool implements DevicePool {
   /** Devices freed in this process and held for the waiter they were handed to. */
   private readonly reserved = new Map<string, Waiter>();
   /** The discover() call in flight, shared by every acquire that needs a device list now. */
+  /** Set by releaseAll (shutdown): no more leases or handoffs. */
+  private closing = false;
   private discovering: { promise: Promise<DeviceInfo[]>; controller: AbortController; users: number } | undefined;
 
   constructor(private readonly opts: LocalDevicePoolOptions) {}
@@ -419,7 +421,9 @@ export class LocalDevicePool implements DevicePool {
     try {
       for (;;) {
         throwIfAborted(signal);
+        this.throwIfClosing();
         const devices = (await this.discover(signal)).filter((d) => matches(d, filter));
+        this.throwIfClosing();
         if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
         const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready');
         if (devices.length === 0) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
@@ -445,30 +449,46 @@ export class LocalDevicePool implements DevicePool {
           if (holder && holder !== waiter) continue;
           const lock = new DeviceLock(device.id, this.opts.lockDir, this.opts.lock);
           if (!lock.tryAcquire()) continue;
-          if (holder) this.unreserve(waiter!);
           const lease: { lock: DeviceLock; driver?: Driver } = { lock };
           this.leases.set(device.id, lease);
           leasedId = device.id;
+          if (waiter) {
+            // This acquire stops waiting before it creates the driver (which can take minutes), so
+            // a device freed meanwhile goes to the next waiter, and one handed to it is passed on.
+            this.dequeue(waiter);
+            const handed = this.unreserve(waiter);
+            if (handed !== undefined && handed !== device.id && !this.leases.has(handed)) this.handOff(handed);
+            waiter = undefined;
+          }
+          let driver: Driver;
           try {
-            const driver = await this.opts.createDriver(device, signal, { deviceId: device.id, signal: lock.lost });
-            lease.driver = driver;
-            this.byDriver.set(driver, device.id);
-            return driver;
+            driver = await this.opts.createDriver(device, signal, { deviceId: device.id, signal: lock.lost });
           } catch (e) {
             leasedId = undefined;
             this.free(device.id);
             throw e;
           }
+          lease.driver = driver;
+          this.byDriver.set(driver, device.id);
+          if (this.closing) {
+            // The pool shut down while the driver was being created: give the device back.
+            await this.release(driver);
+            throw new PoolClosedError();
+          }
+          return driver;
         }
-        // The device handed to this acquire could not be taken (gone, or locked by another process).
-        if (waiter) this.unreserve(waiter);
+        if (waiter) {
+          // The device handed to this acquire could not be taken (not ready, missing from a stale
+          // device list, or locked by another process): pass it on to a later waiter at once.
+          const handed = this.unreserve(waiter);
+          if (handed !== undefined && !this.leases.has(handed)) this.handOff(handed, waiter);
+        }
         waiter ??= this.enqueue(filter);
         await this.waitForRelease(waiter, signal);
       }
     } finally {
       if (waiter) {
-        const i = this.waiters.indexOf(waiter);
-        if (i >= 0) this.waiters.splice(i, 1);
+        this.dequeue(waiter);
         // A device handed to this acquire that it did not take goes to the next waiter.
         const handed = this.unreserve(waiter);
         if (handed !== undefined && handed !== leasedId && !this.leases.has(handed)) this.handOff(handed);
@@ -497,8 +517,13 @@ export class LocalDevicePool implements DevicePool {
     }
   }
 
-  /** Release every lease (for shutdown paths). */
+  /**
+   * Shut the pool down: release every lease. From then on, waiting and new acquires fail with
+   * `PoolClosedError`, and freed devices are not handed to anyone.
+   */
   async releaseAll(): Promise<void> {
+    this.closing = true;
+    for (const w of [...this.waiters]) w.wake();
     await Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d)));
   }
 
@@ -508,10 +533,15 @@ export class LocalDevicePool implements DevicePool {
     this.handOff(id);
   }
 
-  /** Hand the free device `id` to the oldest waiting acquire that matches it and holds none yet. */
-  private handOff(id: string): void {
-    if (this.reserved.has(id)) return;
-    const w = this.waiters.find((x) => x.reservation === undefined && x.matches(id));
+  /**
+   * Hand the free device `id` to the oldest waiting acquire that matches it and holds none yet;
+   * with `after`, only to one queued behind `after` (so a device nobody can take is passed down
+   * the queue once, not back and forth).
+   */
+  private handOff(id: string, after?: Waiter): void {
+    if (this.closing || this.reserved.has(id)) return;
+    const from = after === undefined ? 0 : this.waiters.indexOf(after) + 1;
+    const w = this.waiters.slice(from).find((x) => x.reservation === undefined && x.matches(id));
     if (!w) return;
     w.reservation = id;
     this.reserved.set(id, w);
@@ -525,6 +555,15 @@ export class LocalDevicePool implements DevicePool {
     w.reservation = undefined;
     if (this.reserved.get(id) === w) this.reserved.delete(id);
     return id;
+  }
+
+  private dequeue(w: Waiter): void {
+    const i = this.waiters.indexOf(w);
+    if (i >= 0) this.waiters.splice(i, 1);
+  }
+
+  private throwIfClosing(): void {
+    if (this.closing) throw new PoolClosedError();
   }
 
   private enqueue(filter: DeviceFilter): Waiter {
@@ -600,6 +639,14 @@ export class LocalDevicePool implements DevicePool {
       controller.abort();
     }
     throwIfAborted(signal);
+  }
+}
+
+/** An acquire on a pool that is shutting down (`releaseAll` was called). */
+export class PoolClosedError extends Error {
+  constructor() {
+    super('device pool is shutting down (all devices are being released)');
+    this.name = 'PoolClosedError';
   }
 }
 

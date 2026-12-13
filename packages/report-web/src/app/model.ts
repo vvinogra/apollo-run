@@ -164,6 +164,13 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // ---- Attempts ----
 
+/**
+ * The most attempts runSuite makes of a test: the first run and up to MAX_RETRIES retries
+ * (packages/spec/src/schema.ts). A copy, because the browser loads this module as is, with no
+ * bundler to resolve `@appolo/spec`; model.test.ts checks that the two agree.
+ */
+export const MAX_ATTEMPTS = 11;
+
 /** One run of a test that left an events.jsonl. */
 export interface Attempt {
   /** 1 for the first run (`tests/<id>`), n for retry dir `attempts/<n>/<id>` (n = 2, 3, ...). */
@@ -175,8 +182,9 @@ export interface Attempt {
 /**
  * The test's attempts, in order, from the events files in its artifacts. runSuite writes a test's
  * artifacts under `tests/<id>` and a retry's under `attempts/<n>/<id>`; the summary lists them
- * relative to the CLI's working dir (or absolute), so the run-relative tail is matched. Empty when
- * the test lists no events file.
+ * relative to the CLI's working dir (or absolute), so the run-relative tail is matched. An attempt
+ * number above MAX_ATTEMPTS is not one runSuite writes and is ignored, so a summary cannot make the
+ * view list more attempts than that. Empty when the test lists no events file.
  */
 export function testAttempts(test: Pick<SummaryTest, 'id' | 'artifacts'>): Attempt[] {
   const id = escapeRe(test.id);
@@ -186,6 +194,7 @@ export function testAttempts(test: Pick<SummaryTest, 'id' | 'artifacts'>): Attem
     const m = tail.exec(a.replace(/\\/g, '/'));
     if (!m) continue;
     const n = m[2] === undefined ? 1 : Number(m[2]);
+    if (n > MAX_ATTEMPTS) continue;
     if (!byN.has(n)) byN.set(n, { n, events: m[1]! });
   }
   return [...byN.values()].sort((a, b) => a.n - b.n);

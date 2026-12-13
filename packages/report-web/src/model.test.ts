@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
+import { MAX_RETRIES } from '@appolo/spec';
 import {
+  MAX_ATTEMPTS,
   buildTimeline,
   compareRuns,
   defaultStep,
@@ -90,6 +92,22 @@ test('testAttempts lists the run-relative events file of each attempt, in order'
   // Another test's file, a lookalike id, a regex-looking id or attempt 0 do not match.
   assert.deepEqual(testAttempts({ id: 'a', artifacts: ['out/tests/ab/events.jsonl', 'out/tests/x/a/events.jsonl.bak', 'out/attempts/0/a/events.jsonl', 'out/attempts/02/a/events.jsonl'] }), []);
   assert.deepEqual(testAttempts({ id: 'a.b', artifacts: ['out/tests/axb/events.jsonl'] }), []);
+});
+
+test('MAX_ATTEMPTS is the first run plus MAX_RETRIES', () => {
+  assert.equal(MAX_ATTEMPTS, 1 + MAX_RETRIES);
+});
+
+test('testAttempts ignores attempt numbers runSuite never writes, above MAX_ATTEMPTS', () => {
+  const artifacts = ['out/tests/a/events.jsonl'];
+  for (let n = 2; n <= 5000; n++) artifacts.push(`out/attempts/${n}/a/events.jsonl`);
+  artifacts.push('out/attempts/999999999/a/events.jsonl');
+  const attempts = testAttempts({ id: 'a', artifacts });
+  assert.equal(attempts.length, MAX_ATTEMPTS);
+  assert.deepEqual(attempts.map((a) => a.n), Array.from({ length: MAX_ATTEMPTS }, (_, i) => i + 1));
+  assert.equal(attempts.at(-1)!.events, `attempts/${MAX_ATTEMPTS}/a/events.jsonl`);
+  // Only out-of-range attempts: none left.
+  assert.deepEqual(testAttempts({ id: 'a', artifacts: [`out/attempts/${MAX_ATTEMPTS + 1}/a/events.jsonl`] }), []);
 });
 
 test('reportedResultStatus: the result line the kept attempt ends with', () => {

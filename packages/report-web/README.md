@@ -18,8 +18,10 @@ await report.close();
   subdirectory whose name is a valid run id, so several runs can be kept side by side.
 - `tests/<id>/events.jsonl` and, for a retried test, `attempts/<n>/<id>/events.jsonl` (the CLI
   sink), found through the test's `artifacts` in the summary, and the `screenshot-NNNN.png` files
-  next to each. A retried test gets one tab per attempt; it opens on the attempt the summary's result
-  comes from (the last one whose `result` line has the summary's status, else the last).
+  next to each. A retried test gets one tab per attempt (at most 11: the first run and
+  `MAX_RETRIES` retries; higher attempt numbers are ignored); it opens on the attempt the
+  summary's result comes from (the last one whose `result` line has the summary's status, else the
+  last).
   When an events file cannot be loaded, the test view says so and still shows the test's result.
 
 ## Layout

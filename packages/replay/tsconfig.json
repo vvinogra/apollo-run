@@ -9,7 +9,13 @@
   ],
   "references": [
     {
+      "path": "../agent"
+    },
+    {
       "path": "../devices"
+    },
+    {
+      "path": "../security"
     },
     {
       "path": "../spec"

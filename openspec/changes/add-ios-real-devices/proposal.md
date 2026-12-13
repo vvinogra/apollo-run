@@ -11,14 +11,18 @@ metadata before installing it; both were closed without merging.
   started with `xcodebuild test-without-building`, reached through an `iproxy` loopback forward, managed with
   `devicectl`.
 - Discover paired iOS devices with `devicectl` and report them as `kind: 'physical'`.
-- Add an `IosDeviceDriver` adapter that implements the `Driver` contract for real devices.
+- Add an `IosDeviceDriver` adapter that implements the `Driver` contract for real devices, with device log capture
+  through `idevicesyslog` and a defined device behaviour for every host-side simulator action.
 - Validate `.ipa` and `.app` metadata (bundle id, device or simulator build, minimum OS) before installing, and add an
   app install entry point to the iOS adapters.
-- Document signing, provisioning and a manual real-device checklist.
+- Document signing, provisioning and a manual real-device checklist, and fail CI on committed signing material.
+
+Requires Xcode 15+ and devices on iOS/iPadOS 17+, connected by cable.
 
 ## Out of scope
 
-- Video recording on real devices (no supported capture path).
+- Video recording and simulated location on real devices (no supported path yet).
+- Devices below iOS 17 and Wi-Fi-only devices.
 - Android APK metadata validation (follow-up bead).
 - Starting XCTest without Xcode (private testmanagerd protocol), Wi-Fi-only devices without usbmux, and cloud device
   farms.
@@ -34,4 +38,5 @@ metadata before installing it; both were closed without merging.
 
 `packages/devices` (new `ios/devicectl.ts`, `ios/IosDeviceDriver.ts`, `ios/app-metadata.ts`, discovery and default
 pool), `drivers/ios` (runner reports the device id it was started for), `scripts/build-drivers-ios.sh` (device build),
-`docs/`. Tracked in beads under epic `appolo-a2g`.
+`docs/`. Tracked in beads under epic `appolo-a2g`: `appolo-a2g.1` (transport, adapter), `appolo-a2g.2` (signing
+docs), `appolo-a2g.3` (app metadata).

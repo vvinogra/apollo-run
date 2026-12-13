@@ -2,7 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-13
-- Bead: `appolo-a2g.1` (epic `appolo-a2g`), OpenSpec change `add-ios-real-devices`
+- Beads: `appolo-a2g.1` (this decision), `appolo-a2g.2` (signing docs), `appolo-a2g.3` (app metadata); epic `appolo-a2g`
+- OpenSpec change: `add-ios-real-devices` (details in its `design.md`)
+- Versions: Xcode 15+ (devicectl), iOS/iPadOS 17+ devices (CoreDevice), libimobiledevice 1.3.0+
 - Upstream reference: google/artemis PR #175 (native iOS through simctl, WebDriverAgent and devicectl; not merged)
 
 ## Context
@@ -45,9 +47,11 @@ Build the same `appolo-ios-test` runner for `iphoneos`, sign it with the user's 
 - `xcrun devicectl device uninstall app --device <udid> <bundle id>` and `device info apps`: clear state by reinstall,
   and list installed apps for the runner's foreground detection.
 - `xcodebuild test-without-building -xctestrun <file> -destination id=<udid>`: start the runner in an XCTest session.
-  `TEST_RUNNER_<name>` variables reach the runner as `<name>`, so the port and session token stay out of `argv`.
-- `iproxy <host port>:<device port> -u <udid>` (libimobiledevice, over usbmux): forward a Mac loopback port to the
-  runner's loopback port on the device. The runner keeps binding `127.0.0.1` only.
+  The port and session token go into a per-session copy of the `.xctestrun` (its `EnvironmentVariables`), so they
+  stay out of `argv`. `TEST_RUNNER_<name>` variables would also work in principle, but their forwarding has been
+  unreliable in some Xcode versions, and Appium's prebuilt-WDA flow edits the `.xctestrun` for the same reason.
+- `iproxy -s 127.0.0.1 <host port>:<device port> -u <udid>` (libimobiledevice, over usbmux): forward a Mac loopback
+  port to the runner's loopback port on the device. The runner keeps binding `127.0.0.1` only.
 
 - For: one native runner and one protocol for simulator and device; the agent, selectors, replay and reports work
   unchanged; devicectl and xcodebuild are Apple's supported tools; the security properties we already have (loopback
@@ -73,11 +77,18 @@ Details that follow from it:
 
 - A new host adapter, `IosDeviceDriver`, implements the `Driver` contract beside `IosSimulatorDriver`. Discovery
   reports physical iOS devices with `kind: 'physical'`, and the default pool picks the adapter by `kind`.
-- The runner reports the device id it was started for (`TEST_RUNNER_appoloDeviceId`), and the host still checks the
-  session token and the id after readiness. The forward is bound to one UDID, so a mismatch means a stale forward.
+- The device id everywhere is the hardware UDID that devicectl reports (`hardwareProperties.udid`), because that is
+  what `iproxy -u`, `xcodebuild -destination id=` and devicectl all accept.
+- The runner reports the device id it was started for (`appoloDeviceId`), and the host checks the session token and
+  that id after readiness. The id comes from the host, so this proves which session started the runner, not which
+  hardware it runs on; the per-UDID forward ties the port to the device, and the token rejects other sessions.
+- The device port is chosen per session, and runner processes left from earlier sessions are terminated with
+  devicectl before a start and on cleanup, because ending `xcodebuild` does not always end the runner.
 - Every command is an argument array through the existing runner (`Runner`/`Spawner`); no shell strings.
-- Actions that have no device equivalent fail with a named `DriverActionError` (for example simulator-only
-  `set_location`, `simctl privacy` permissions and video recording); they never report a fake success.
+- Each host-side simulator action has a defined device behaviour (a table in the change's `design.md`): deep links,
+  appearance, locale and app termination go through the runner; actions with no device equivalent (`simctl privacy`
+  permissions, `set_location` for now, video recording) fail with a named `DriverActionError` and never report a fake
+  success.
 - `launch_app` with `clearState` uninstalls and reinstalls the app when the driver installed it from a known file,
   and fails clearly otherwise; there is no data container to empty on a device.
 - Before any install, the app file's metadata is checked against the target (finalrun-agent #103/#112): bundle id,
@@ -91,4 +102,5 @@ Details that follow from it:
   the macOS CI job compiles the device build of the runner without signing, and a manual real-device checklist in
   `docs/ios-real-devices.md` is run before a release.
 - `iproxy` and `idevicesyslog` (libimobiledevice) become documented requirements for real devices only.
+- Devices must be connected by cable (usbmux); Wi-Fi-only devices are listed but never ready.
 - Video recording on real devices is out of scope until there is a supported capture path.

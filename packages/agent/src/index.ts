@@ -27,17 +27,30 @@ export interface Agent {
   runStep(goal: string, driver: Driver, opts: { profile: Profile; signal: AbortSignal; maxActions: number }): Promise<StepResult>;
 }
 
-export { ActionIntent, ACTION_VARIANTS, TargetRef, actionCatalog, targetsOf, type ActionIntentType } from './intents.js';
+export { ActionIntent, ACTION_VARIANTS, TargetRef, actionCatalog, orNull, targetsOf, type ActionIntentType } from './intents.js';
 export {
   formatObservation,
   formatNode,
   keepNode,
+  listPriority,
+  onScreen,
   screenSize,
   type FormattedObservation,
   type ObservationLimits,
   type ObservationMode,
   type Scrub,
 } from './observation.js';
-export { plan, plannerMessage, plannerSystemPrompt, PlannerDecision, type PlanInput, type PlanResult, type StructuredLlm } from './planner.js';
-export { ground, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
+export {
+  plan,
+  plannerMessage,
+  plannerSystemPrompt,
+  policyViolation,
+  PlannerDecision,
+  PolicyViolationError,
+  type ActionPolicy,
+  type PlanInput,
+  type PlanResult,
+  type StructuredLlm,
+} from './planner.js';
+export { ground, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';

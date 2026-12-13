@@ -63,8 +63,58 @@ test('newlines and quotes in element text cannot forge element lines', () => {
   assert.match(out.text, /"OK\\" \[99\] Button \\"Pay now"/);
 });
 
-test('screen size falls back to the hierarchy extent', () => {
-  const root = node({ index: 0, role: 'FrameLayout', bounds: { x: 0, y: 0, width: 1170, height: 2532 } });
-  assert.deepEqual(screenSize(observation([root], null)), { width: 1170, height: 2532 });
+test('screen size falls back to the root node bounds, not the extent of off-screen content', () => {
+  const below = node({ index: 1, role: 'TextView', text: 'Below fold', bounds: { x: 0, y: 5000, width: 1170, height: 100 } });
+  const root = node({ index: 0, role: 'FrameLayout', bounds: { x: 0, y: 0, width: 1170, height: 2532 }, children: [1, 2] });
+  // A tall scroll content node at the origin is a child, so the root wins over it.
+  const content = node({ index: 2, role: 'LinearLayout', bounds: { x: 0, y: 0, width: 1170, height: 6000 } });
+  assert.deepEqual(screenSize(observation([root, content, below], null)), { width: 1170, height: 2532 });
+  // No root at the origin: the largest node there.
+  const card = node({ index: 3, role: 'View', bounds: { x: 0, y: 0, width: 400, height: 300 }, children: [4] });
+  const inner = node({ index: 4, role: 'View', bounds: { x: 0, y: 0, width: 200, height: 100 } });
+  const offset = node({ index: 5, role: 'View', bounds: { x: 10, y: 10, width: 2000, height: 4000 }, children: [3] });
+  assert.deepEqual(screenSize(observation([offset, card, inner], null)), { width: 400, height: 300 });
   assert.equal(screenSize(observation([], null)), undefined);
+});
+
+test('a short numeric secret is scrubbed from values only, never from indices or bounds', () => {
+  // Like SecretVault.scrub with a PIN of "120": every occurrence in the text it is given.
+  const scrub = (t: string) => t.replaceAll('120', '${secrets.pin}');
+  const pay = node({ index: 120, role: 'Button', text: 'Pay', bounds: { x: 0, y: 1200, width: 1080, height: 120 } });
+  const order = node({ index: 5, role: 'TextView', text: 'Order 1203', label: 'PIN 120', bounds: { x: 120, y: 1320, width: 960, height: 120 } });
+  const obs = { ...observation([pay, order]), foregroundApp: 'com.bank120' };
+  const out = formatObservation(obs, { mode: 'grounder', scrub });
+  assert.match(out.text, /^\[120\] Button "Pay" @\(0,1200,1080,120\)$/m);
+  assert.match(out.text, /^\[5\] TextView "Order \$\{secrets\.pin\}3" label="PIN \$\{secrets\.pin\}" @\(120,1320,960,120\)$/m);
+  assert.match(out.text, /App in foreground: com\.bank\$\{secrets\.pin\}/);
+  assert.deepEqual([...out.listed.keys()], [120, 5]);
+});
+
+test('hidden (visibleToUser false) and off-screen elements are not listed', () => {
+  const shown = node({ index: 1, role: 'Button', text: 'Shown', visibleToUser: true });
+  const ghost = node({ index: 2, role: 'Button', text: 'Hidden', visibleToUser: false });
+  const below = node({ index: 3, role: 'Button', text: 'Below fold', bounds: { x: 0, y: 2400, width: 1080, height: 100 } });
+  const left = node({ index: 4, role: 'Button', text: 'Off left', bounds: { x: -300, y: 10, width: 300, height: 100 } });
+  const partly = node({ index: 5, role: 'Button', text: 'Half shown', bounds: { x: 0, y: 2350, width: 1080, height: 100 } });
+  for (const mode of ['planner', 'grounder'] as const) {
+    const out = formatObservation(observation([shown, ghost, below, left, partly]), { mode });
+    assert.deepEqual([...out.listed.keys()], [1, 5], mode);
+    assert.equal(out.omitted, 0);
+  }
+  // Without any screen size (no driver size, nothing at the origin) nothing can be called off-screen; hidden still is.
+  const away = { ...shown, bounds: { x: 10, y: 10, width: 100, height: 50 } };
+  const unknown = formatObservation(observation([away, ghost, below], null), { mode: 'grounder' });
+  assert.deepEqual([...unknown.listed.keys()], [1, 3]);
+});
+
+test('capped list keeps the bottom tab bar and toolbar ahead of a long list, in reading order', () => {
+  const toolbar = node({ index: 1, role: 'ImageButton', label: 'Search', bounds: { x: 960, y: 60, width: 100, height: 100 } });
+  const rows = Array.from({ length: 30 }, (_, i) => node({ index: 10 + i, role: 'Button', text: `Row ${i}`, bounds: { x: 0, y: 300 + i * 60, width: 1080, height: 60 } }));
+  const tabs = ['Home', 'Search', 'Settings'].map((t, i) => node({ index: 100 + i, role: 'Tab', text: t, bounds: { x: i * 360, y: 2250, width: 360, height: 150 } }));
+  const title = node({ index: 2, role: 'TextView', text: 'Inbox', bounds: { x: 0, y: 60, width: 600, height: 100 } }); // not interactive: no priority
+  const out = formatObservation(observation([toolbar, title, ...rows, ...tabs]), { mode: 'grounder', limits: { maxElements: 8 } });
+  assert.deepEqual([...out.listed.keys()], [1, 2, 10, 11, 12, 100, 101, 102]);
+  assert.equal(out.omitted, 27);
+  const lines = out.text.split('\n').filter((l) => l.startsWith('['));
+  assert.deepEqual(lines.map((l) => l.slice(0, l.indexOf(']') + 1)), ['[1]', '[2]', '[10]', '[11]', '[12]', '[100]', '[101]', '[102]']);
 });

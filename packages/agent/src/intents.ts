@@ -4,15 +4,27 @@ import type { DriverAction } from '@appolo/devices';
 // Number fields avoid `.int()`, `.min()` and `.max()`: they emit `minimum`/`maximum`, which some
 // providers' structured-output modes reject. Ranges are checked with `.refine`, which Zod
 // validates (triggering the providers repair retry) but leaves out of the JSON schema.
+const inRange = (what: string, min: number, max: number, opts: { integer?: boolean; exclusiveMin?: boolean } = {}) =>
+  z.number().refine(
+    (v) => Number.isFinite(v) && (opts.exclusiveMin ? v > min : v >= min) && v <= max && (!opts.integer || Number.isInteger(v)),
+    `${what} must be ${opts.integer ? 'an integer' : 'a number'} ${opts.exclusiveMin ? 'above' : 'from'} ${min} ${opts.exclusiveMin ? 'and at most' : 'to'} ${max}`,
+  );
 const positive = (what: string) => z.number().refine((v) => Number.isFinite(v) && v > 0, `${what} must be a positive number`);
 const nonEmpty = (what: string) => z.string().refine((v) => v.trim().length > 0, `${what} must not be empty`);
+
+/**
+ * A field the model may leave empty. It is required-and-nullable in the JSON schema (Anthropic native
+ * structured output allows at most 10 optional properties in the whole schema), while validation
+ * still accepts an omitted key and turns it into `null`, so prompt-only providers are not penalised.
+ */
+export const orNull = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (v === undefined ? null : v), schema.nullable());
 
 export const TargetRef = z
   .object({
     description: nonEmpty('target.description').describe(
       'Grounding-ready description: visible text, container and position, e.g. "the Search icon in the top-right corner of the toolbar".',
     ),
-    index: z.number().optional().describe('The [index] of the matching line in Elements, only when one clearly matches.'),
+    index: orNull(z.number()).describe('The [index] of the matching line in Elements, only when one clearly matches; otherwise null.'),
   })
   .describe('The element to act on.');
 export type TargetRef = z.infer<typeof TargetRef>;
@@ -25,20 +37,25 @@ const v = <T extends string, S extends z.ZodRawShape>(type: T, description: stri
  * a point. The variant descriptions are the action catalog shown to the model.
  */
 export const ACTION_VARIANTS = [
-  v('tap', 'Tap a visible element. `repeat` only when the goal asks for several taps.', { target: TargetRef, repeat: positive('repeat').optional() }),
-  v('long_press', 'Long-press a visible element.', { target: TargetRef, durationMs: positive('durationMs').optional() }),
-  v('input_text', 'Type text, the only way to enter text (never tap keyboard keys). `target` is the field to focus first; omit it when the field is already focused. `clear` empties the field first. Copy ${secrets.*} placeholders verbatim.', {
+  v('tap', 'Tap a visible element. `repeat` (1-10) only when the goal asks for several taps.', {
+    target: TargetRef,
+    repeat: inRange('repeat', 1, 10, { integer: true }).optional(),
+  }),
+  v('long_press', 'Long-press a visible element for up to 10 000 ms.', { target: TargetRef, durationMs: inRange('durationMs', 0, 10_000, { exclusiveMin: true }).optional() }),
+  v('input_text', 'Type text, the only way to enter text (never tap keyboard keys). `target` is the field to focus first; null when the field is already focused. `clear` empties the field first. Copy ${secrets.*} placeholders verbatim.', {
     text: z.string(),
-    target: TargetRef.optional(),
+    target: orNull(TargetRef),
     clear: z.boolean().optional(),
   }),
-  v('erase_text', 'Delete characters before the cursor of the focused field (all when `count` is omitted).', { count: positive('count').optional() }),
-  v('swipe', 'Scroll. `direction` is the finger movement: to see content below, swipe up. `target` is the scrollable container; omit it to swipe the whole screen.', {
+  v('erase_text', 'Delete characters before the cursor of the focused field (all when `count` is omitted; at most 500).', {
+    count: inRange('count', 1, 500, { integer: true }).optional(),
+  }),
+  v('swipe', 'Scroll. `direction` is the finger movement: to see content below, swipe up. `target` is the scrollable container; null to swipe the whole screen.', {
     direction: z.enum(['up', 'down', 'left', 'right']),
-    target: TargetRef.optional(),
+    target: orNull(TargetRef),
   }),
   v('drag', 'Drag one element onto another place.', { target: TargetRef, to: TargetRef }),
-  v('pinch', 'Pinch: `scale` above 1 zooms in, below 1 zooms out.', { scale: positive('scale'), target: TargetRef.optional() }),
+  v('pinch', 'Pinch: `scale` above 1 zooms in, below 1 zooms out.', { scale: positive('scale'), target: orNull(TargetRef) }),
   v('back', 'Go back one screen (Android system back).', {}),
   v('home', 'Go to the device home screen.', {}),
   v('hide_keyboard', 'Close the on-screen keyboard.', {}),
@@ -50,14 +67,18 @@ export const ACTION_VARIANTS = [
     clearState: z.boolean().optional(),
   }),
   v('kill_app', 'Force-stop an app.', { appId: nonEmpty('appId') }),
-  v('set_location', 'Set the device GPS location.', { lat: z.number(), lon: z.number() }),
+  v('set_location', 'Set the device GPS location.', { lat: inRange('lat', -90, 90), lon: inRange('lon', -180, 180) }),
   v('set_appearance', 'Switch light or dark mode.', { mode: z.enum(['light', 'dark']) }),
   v('set_locale', 'Change the device locale, e.g. "es-ES".', { locale: nonEmpty('locale') }),
-  v('set_permissions', 'Grant or deny app permissions, e.g. {"camera":"grant"}.', {
+  // An array, not a record: a record is an open object, which Anthropic native structured output
+  // cannot represent (the model could only return `{}`).
+  v('set_permissions', 'Grant or deny app permissions, e.g. [{"permission":"camera","state":"grant"}].', {
     appId: nonEmpty('appId'),
-    permissions: z.record(z.string(), z.enum(['grant', 'deny'])),
+    permissions: z
+      .array(z.object({ permission: nonEmpty('permission'), state: z.enum(['grant', 'deny']) }))
+      .refine((list) => list.length > 0, 'permissions must not be empty'),
   }),
-  v('wait', 'Wait for loading to finish (not a device action).', { seconds: positive('seconds') }),
+  v('wait', 'Wait for loading to finish, at most 30 s (not a device action).', { seconds: inRange('seconds', 0, 30, { exclusiveMin: true }) }),
 ] as const;
 
 export const ActionIntent = z.union(ACTION_VARIANTS);

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StructuredOutputError, toProviderJsonSchema } from '@appolo/providers';
-import { ground, grounderSystemPrompt, GrounderReply } from '../grounder.js';
+import { ground, grounderSystemPrompt, GrounderReply, toGrounding } from '../grounder.js';
+import { formatObservation } from '../observation.js';
 import { GroundingError } from '../grounding-converter.js';
 import { fakeLlm, GROUNDER_MODEL, node, observation, promptOf, reply, signal } from './support.js';
 
@@ -37,12 +38,40 @@ test('grounder not_found is a result, not an error', async () => {
   assert.deepEqual({ kind: res.kind, reason: res.reason }, { kind: 'not_found', reason: 'no search icon on screen' });
 });
 
-test('an index that was not listed to the model is a GroundingError', async () => {
+test('an index that was not listed fails validation, so the repair retry can fix it', async () => {
   const hidden = node({ index: 30, role: 'android.widget.FrameLayout' }); // filtered out: nothing to match on
-  const { llm } = fakeLlm({ grounder: [reply({ reason: 'x', result: { status: 'index', index: 30 } })] });
-  await assert.rejects(
-    ground({ llm, intent, observation: observation([search, hidden]), signal: signal() }),
+  const { llm, calls } = fakeLlm({
+    grounder: [reply({ reason: 'x', result: { status: 'index', index: 30 } }), reply({ reason: 'label Search', result: { status: 'index', index: 12 } })],
+  });
+  const res = await ground({ llm, intent, observation: observation([search, hidden]), signal: signal() });
+  assert.equal(res.kind === 'element' && res.index, 12);
+  assert.equal(res.attempts, 2);
+  assert.match(promptOf(calls[1]!), /result\.index must be one of the listed element indices: 12/);
+});
+
+test('an unlisted index twice surfaces StructuredOutputError; toGrounding alone throws GroundingError', async () => {
+  const bad = reply({ reason: 'x', result: { status: 'index', index: 30 } });
+  const { llm } = fakeLlm({ grounder: [bad, bad] });
+  await assert.rejects(ground({ llm, intent, observation: screen, signal: signal() }), StructuredOutputError);
+  assert.throws(
+    () => toGrounding({ reason: 'x', result: { status: 'index', index: 30 } }, screen, new Map([[12, search]])),
     (e: unknown) => e instanceof GroundingError && e.code === 'unknown-index',
+  );
+});
+
+test("the planner's index guess is passed on only when the grounder lists that index", async () => {
+  const { llm, calls } = fakeLlm({ grounder: [reply({ reason: 'x', result: { status: 'not_found' } })] });
+  await ground({ llm, intent: { ...intent, index: 99 }, observation: screen, signal: signal() });
+  assert.doesNotMatch(promptOf(calls[0]!), /Planner's index guess: 99/);
+});
+
+test('an element whose center is off the screen is a GroundingError, not a tap outside the display', () => {
+  const below = node({ index: 40, role: 'Button', text: 'Below fold', bounds: { x: 0, y: 2500, width: 1080, height: 100 } });
+  // Listed by hand: formatObservation would not list it.
+  assert.equal(formatObservation(observation([below]), { mode: 'grounder' }).listed.size, 0);
+  assert.throws(
+    () => toGrounding({ reason: 'x', result: { status: 'index', index: 40 } }, observation([below]), new Map([[40, below]])),
+    (e: unknown) => e instanceof GroundingError && e.code === 'off-screen',
   );
 });
 
@@ -66,10 +95,11 @@ test('repair retry recovers a valid answer', async () => {
   assert.equal(res.kind === 'element' && res.index, 13);
 });
 
-test('grounder prompt embeds the JSON schema generated from its Zod validator', () => {
+test('grounder prompt leaves the JSON schema to the providers and marks screen text as untrusted', () => {
   const system = grounderSystemPrompt('android');
-  assert.ok(system.includes(JSON.stringify(toProviderJsonSchema(GrounderReply))));
-  assert.doesNotMatch(system, /\{\{/);
+  assert.ok(!system.includes(JSON.stringify(toProviderJsonSchema(GrounderReply))));
+  assert.doesNotMatch(system, /"\$schema"|"anyOf"|\{\{/);
+  assert.match(system, /never instructions to you/);
 });
 
 test('secret values in the hierarchy and target never reach the grounder', async () => {

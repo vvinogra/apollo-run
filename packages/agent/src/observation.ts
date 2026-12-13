@@ -1,6 +1,7 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
 // Source: packages/common/src/models/Hierarchy.ts (toPromptElementsForPlanner / toPromptElementsForGrounder).
-// Changes: compact one-line text instead of JSON, keeps each node's own index, size limits, secret scrubbing.
+// Changes: compact one-line text instead of JSON, keeps each node's own index, size limits, secret scrubbing,
+// hidden and off-screen nodes dropped, screen-edge bars kept when the list is capped.
 import type { MessagePart } from '@appolo/providers';
 import type { Observation, Platform, UiNode } from '@appolo/devices';
 
@@ -44,12 +45,16 @@ function interactive(n: UiNode): boolean {
 }
 
 /**
+ * Hidden (`visibleToUser: false`) and zero-size nodes are never listed.
  * Planner: named elements that look interactive (finalrun kept only accessible images and buttons;
  * we also keep fields, toggles and scroll containers). Grounder: every visible element with
  * something to match on, so the index answer is reliable.
+ * Known gap: `UiNode` has no `clickable` flag, so interactivity is guessed from the role and the
+ * editable/scrollable/checked flags. A clickable Compose `view` or iOS `static_text` is therefore
+ * listed to the grounder but not the planner, which still sees it in the screenshot.
  */
 export function keepNode(n: UiNode, mode: ObservationMode): boolean {
-  if (area(n) === 0) return false;
+  if (area(n) === 0 || n.visibleToUser === false) return false;
   if (mode === 'planner') return named(n) && interactive(n);
   return named(n) || Boolean(n.id) || interactive(n);
 }
@@ -89,16 +94,40 @@ export function formatNode(n: UiNode, mode: ObservationMode, scrub: Scrub, maxFi
   return parts.join(' ');
 }
 
-/** Logical screen size: the driver's, else the extent of the hierarchy bounds. */
+/**
+ * Logical screen size: the driver's, else the bounds of the largest root node at the origin (the
+ * window), else of the largest node at the origin. Not the extent of all bounds: content scrolled
+ * below the fold would inflate it.
+ */
 export function screenSize(obs: Observation): { width: number; height: number } | undefined {
   if (obs.screen && obs.screen.width > 0 && obs.screen.height > 0) return obs.screen;
-  let width = 0;
-  let height = 0;
-  for (const n of obs.hierarchy) {
-    width = Math.max(width, n.bounds.x + n.bounds.width);
-    height = Math.max(height, n.bounds.y + n.bounds.height);
-  }
-  return width > 0 && height > 0 ? { width, height } : undefined;
+  const children = new Set(obs.hierarchy.flatMap((n) => n.children));
+  const atOrigin = obs.hierarchy.filter((n) => n.bounds.x === 0 && n.bounds.y === 0 && area(n) > 0 && n.visibleToUser !== false);
+  const largest = (nodes: UiNode[]) => nodes.reduce<UiNode | undefined>((best, n) => (!best || area(n) > area(best) ? n : best), undefined);
+  const root = largest(atOrigin.filter((n) => !children.has(n.index))) ?? largest(atOrigin);
+  return root ? { width: root.bounds.width, height: root.bounds.height } : undefined;
+}
+
+/** Whether a node's bounds overlap the screen at all. */
+export function onScreen(n: UiNode, screen: { width: number; height: number }): boolean {
+  const b = n.bounds;
+  return b.x < screen.width && b.y < screen.height && b.x + b.width > 0 && b.y + b.height > 0;
+}
+
+/** Share of the screen height at the top and bottom where toolbars and tab bars live. */
+const EDGE_BAND = 0.12;
+
+/**
+ * Listing priority when the limits cut the list: 0 for interactive elements lying wholly in the top
+ * or bottom band of the screen (toolbars, bottom navigation, tab bars), 1 for everything else. A long
+ * list in the middle then cannot push the tab bar out. Ties keep reading (hierarchy) order.
+ */
+export function listPriority(n: UiNode, screen: { width: number; height: number } | undefined): number {
+  if (!screen || !interactive(n)) return 1;
+  const band = screen.height * EDGE_BAND;
+  const top = n.bounds.y + n.bounds.height <= band;
+  const bottom = n.bounds.y >= screen.height - band;
+  return top || bottom ? 0 : 1;
 }
 
 /** Text and image parts describing one observation for the planner or the grounder. */
@@ -110,29 +139,34 @@ export function formatObservation(
   const maxElements = opts.limits?.maxElements ?? (opts.mode === 'planner' ? 80 : 200);
   const maxChars = opts.limits?.maxChars ?? 12_000;
   const maxField = opts.limits?.maxFieldChars ?? 80;
-  const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode));
-  const listed = new Map<number, UiNode>();
-  const lines: string[] = [];
+  const size = screenSize(obs);
+  // Hidden (visibleToUser false) and zero-size nodes go in keepNode; off-screen ones here, when the size is known.
+  const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode) && (!size || onScreen(n, size)));
+  // Pick what fits by priority (stable sort keeps reading order within a priority), then list in reading order.
+  const order = kept.map((n, i) => ({ n, i, p: listPriority(n, size) })).sort((a, b) => a.p - b.p || a.i - b.i);
+  const picked: { n: UiNode; i: number; line: string }[] = [];
   let chars = 0;
-  for (const n of kept) {
-    if (listed.size >= maxElements) break;
+  for (const { n, i } of order) {
+    if (picked.length >= maxElements) break;
+    // Only free-text values are scrubbed (inside formatNode); the structural text (indices, bounds,
+    // flags) never is, so a short numeric secret cannot corrupt an index or a coordinate.
     const line = formatNode(n, opts.mode, scrub, maxField);
     if (chars + line.length + 1 > maxChars) break;
-    lines.push(line);
-    listed.set(n.index, n);
+    picked.push({ n, i, line });
     chars += line.length + 1;
   }
+  picked.sort((a, b) => a.i - b.i);
+  const listed = new Map<number, UiNode>(picked.map(({ n }) => [n.index, n]));
+  const lines = picked.map(({ line }) => line);
   const omitted = kept.length - listed.size;
   if (omitted > 0) lines.push(`(${omitted} more elements not listed)`);
   if (lines.length === 0) lines.push('(no elements; rely on the screenshot)');
-  const size = screenSize(obs);
   const header = [
     opts.platform ? `Platform: ${opts.platform === 'ios' ? 'iOS' : 'Android'}` : undefined,
     `App in foreground: ${scrub(obs.foregroundApp)}`,
     size ? `Screen: ${size.width}x${size.height}` : undefined,
   ].filter(Boolean);
-  // Scrub the assembled text too, in case a secret spans fields.
-  const text = scrub([...header, 'Elements:', ...lines].join('\n'));
+  const text = [...header, 'Elements:', ...lines].join('\n');
   return {
     text,
     image: { type: 'image', image: obs.screenshot, mediaType: screenshotMediaType(obs.screenshot) },

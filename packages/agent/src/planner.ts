@@ -1,11 +1,12 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
 // Source: packages/goal-executor/src/ai/AIAgent.ts (planner call) and src/ai/schemas.ts (PLANNER_SCHEMA).
-// Changes: one Zod schema produces both the validator and the JSON schema in the prompt (finalrun kept the
-// prompt and schema in sync by hand); calls go through LlmClient with role `planner` and an AbortSignal.
+// Changes: one Zod schema produces the validator, the JSON schema the providers send and the action catalog
+// in the prompt (finalrun kept the prompt and schema in sync by hand); calls go through LlmClient with role
+// `planner` and an AbortSignal; an optional action policy limits device-wide actions.
 import { z } from 'zod';
-import { toProviderJsonSchema, type LlmClient, type MessagePart, type Usage } from '@appolo/providers';
+import type { LlmClient, MessagePart, Usage } from '@appolo/providers';
 import type { Observation, Platform } from '@appolo/devices';
-import { ActionIntent, actionCatalog } from './intents.js';
+import { ActionIntent, actionCatalog, orNull, type ActionIntentType } from './intents.js';
 import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
 import { renderPrompt } from './prompts.js';
 
@@ -24,12 +25,60 @@ export const PlannerDecision = z.object({
       .object({
         status: z.literal('failed'),
         reason: reason.describe('Expected: ... Actual: ...'),
-        severity: z.enum(['critical', 'major', 'minor']).optional(),
+        severity: orNull(z.enum(['critical', 'major', 'minor'])),
       })
       .describe('Goal cannot be achieved, or a bug was found.'),
   ]),
 });
 export type PlannerDecision = z.infer<typeof PlannerDecision>;
+
+/**
+ * Limits on what the planner may do beyond the app under test. Model output is shaped by untrusted
+ * on-screen text, so a hostile screen could steer it to launch another app or open a URL; the policy
+ * is checked on every decision, after validation.
+ *
+ * When a policy is given, everything it does not allow is refused:
+ * - `launch_app`, `kill_app` and `set_permissions` only for an id in `appIds` (none when empty or absent);
+ * - `deep_link` only with `allowDeepLinks`, `set_permissions` only with `allowSetPermissions`,
+ *   `launch_app` with `clearState: true` only with `allowClearState`;
+ * - with `allowedActions`, only those action types at all.
+ * Without a policy nothing is checked.
+ */
+export interface ActionPolicy {
+  appIds?: readonly string[];
+  allowDeepLinks?: boolean;
+  allowSetPermissions?: boolean;
+  allowClearState?: boolean;
+  allowedActions?: readonly ActionIntentType[];
+}
+
+/** Why the policy refuses this action, or undefined when it is allowed. */
+export function policyViolation(action: ActionIntent, policy: ActionPolicy): string | undefined {
+  if (policy.allowedActions && !policy.allowedActions.includes(action.type)) return `action ${action.type} is not allowed in this step`;
+  const apps = policy.appIds ?? [];
+  if ((action.type === 'launch_app' || action.type === 'kill_app' || action.type === 'set_permissions') && !apps.includes(action.appId)) {
+    return `${action.type} on ${JSON.stringify(action.appId)} is not allowed: only ${apps.length ? apps.join(', ') : 'no apps'}`;
+  }
+  if (action.type === 'deep_link' && !policy.allowDeepLinks) return 'deep_link is not allowed';
+  if (action.type === 'set_permissions' && !policy.allowSetPermissions) return 'set_permissions is not allowed';
+  if (action.type === 'launch_app' && action.clearState && !policy.allowClearState) return 'launch_app with clearState is not allowed';
+  return undefined;
+}
+
+/**
+ * The planner chose an action the policy refuses. Not a model-format error, so there is no repair
+ * retry: the caller decides (typically fail the step). Carries the call's usage for cost accounting.
+ */
+export class PolicyViolationError extends Error {
+  override readonly name = 'PolicyViolationError';
+  constructor(
+    readonly violation: string,
+    readonly decision: PlannerDecision,
+    readonly result: Omit<PlanResult, 'decision'>,
+  ) {
+    super(`planner action refused by policy: ${violation}`);
+  }
+}
 
 export interface PlanInput {
   llm: StructuredLlm;
@@ -46,6 +95,8 @@ export interface PlanInput {
   limits?: ObservationLimits;
   testId?: string;
   step?: string;
+  /** Restricts device-wide actions; see ActionPolicy. Absent: no restriction. */
+  policy?: ActionPolicy;
 }
 
 export interface PlanResult {
@@ -57,7 +108,10 @@ export interface PlanResult {
 
 const systemPrompts = new Map<string, string>();
 
-/** System prompt: the ported planner prompt with the action catalog and JSON schema generated from Zod. */
+/**
+ * System prompt: the ported planner prompt with the action catalog generated from Zod. The JSON schema
+ * is not repeated here: the providers send it (natively or appended to the system prompt).
+ */
 export function plannerSystemPrompt(platform?: Platform): string {
   const name = platform === 'ios' ? 'iOS' : platform === 'android' ? 'Android' : 'mobile';
   let prompt = systemPrompts.get(name);
@@ -65,7 +119,6 @@ export function plannerSystemPrompt(platform?: Platform): string {
     prompt = renderPrompt('planner', {
       platform: name,
       actions: actionCatalog(),
-      output_schema: JSON.stringify(toProviderJsonSchema(PlannerDecision)),
     });
     systemPrompts.set(name, prompt);
   }
@@ -82,7 +135,8 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   });
-  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}` }];
+  const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy)}` : '';
+  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}` }];
   if (input.previousObservation) {
     parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
     parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);
@@ -92,7 +146,21 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
   return parts;
 }
 
-/** Ask the planner for the next action, or a done/failed verdict. Invalid output throws (after the providers repair retry). */
+function describePolicy(p: ActionPolicy): string {
+  const apps = p.appIds?.length ? p.appIds.join(', ') : 'none';
+  return [
+    `launch_app / kill_app / set_permissions: ${apps}`,
+    `deep_link: ${p.allowDeepLinks ? 'yes' : 'no'}`,
+    `set_permissions: ${p.allowSetPermissions ? 'yes' : 'no'}`,
+    `clearState: ${p.allowClearState ? 'yes' : 'no'}`,
+    p.allowedActions ? `actions: ${p.allowedActions.join(', ')}` : undefined,
+  ].filter(Boolean).map((l) => `* ${l}`).join('\n');
+}
+
+/**
+ * Ask the planner for the next action, or a done/failed verdict. Invalid output throws (after the
+ * providers repair retry); an action the policy refuses throws PolicyViolationError.
+ */
 export async function plan(input: PlanInput): Promise<PlanResult> {
   const res = await input.llm.generateStructured({
     role: 'planner',
@@ -104,5 +172,9 @@ export async function plan(input: PlanInput): Promise<PlanResult> {
     ...(input.testId !== undefined ? { testId: input.testId } : {}),
     ...(input.step !== undefined ? { step: input.step } : {}),
   });
-  return { decision: res.value, modelId: res.modelId, usage: res.usage, attempts: res.attempts };
+  const result: PlanResult = { decision: res.value, modelId: res.modelId, usage: res.usage, attempts: res.attempts };
+  const d = res.value.decision;
+  const violation = input.policy && d.status === 'act' ? policyViolation(d.action, input.policy) : undefined;
+  if (violation) throw new PolicyViolationError(violation, res.value, { modelId: res.modelId, usage: res.usage, attempts: res.attempts });
+  return result;
 }

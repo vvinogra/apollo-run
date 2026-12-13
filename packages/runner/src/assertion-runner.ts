@@ -6,7 +6,7 @@
 import { SelectorSyntaxError, findNodes, shownText, waitForAssertion } from '@appolo/assertions';
 import type { Driver, Observation, UiNode } from '@appolo/devices';
 import type { Assertion, SourceRef } from '@appolo/spec';
-import { systemClock, type Clock } from './budget.js';
+import type { Clock } from './budget.js';
 
 /** What an assertion wanted and what the screen showed. Strings only, so they can be scrubbed. */
 export interface AssertionDiff {
@@ -49,22 +49,31 @@ export interface AssertionContext {
 export type AssertionRunner = (assertion: Assertion, ctx: AssertionContext) => Promise<AssertionOutcome>;
 
 export interface AssertionRunnerOptions {
-  /** How long an assertion may wait for the screen to satisfy it. Default 5000 ms. */
+  /** How long an assertion may wait for the screen to satisfy it; must be > 0. Default 5000 ms. */
   timeoutMs?: number;
   /** Delay between observations. Default 300 ms. */
   pollMs?: number;
-  /** `capMs` given to each `waitForStable`. Default 1000 ms. */
+  /** Most `capMs` given to a `waitForStable`. Default 1000 ms. */
   stableCapMs?: number;
+  /**
+   * Time kept back from each observation's budget for the observe that ends `waitForStable`
+   * (screenshot and hierarchy), so the driver returns its latest frame before the deadline
+   * instead of being aborted. Default 250 ms.
+   */
+  stableMarginMs?: number;
 }
 
 export const DEFAULT_ASSERTION_TIMEOUT_MS = 5_000;
+export const DEFAULT_STABLE_MARGIN_MS = 250;
 
 const q = (s: string): string => JSON.stringify(s);
 const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-/** Throws a RangeError unless `v` is a finite number >= 0. */
-export function checkAssertionDuration(name: string, v: number): void {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new RangeError(`${name} must be a finite number >= 0, got ${String(v)}`);
+/** Throws a RangeError unless `v` is a finite number >= 0 (> 0 with `positive`). */
+export function checkAssertionDuration(name: string, v: number, positive = false): void {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (positive && v === 0)) {
+    throw new RangeError(`${name} must be a finite number ${positive ? '> 0' : '>= 0'}, got ${String(v)}`);
+  }
 }
 
 /** One node's state, or why there is no single node. */
@@ -104,33 +113,57 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
 /**
  * The default AssertionRunner. Each observation is a `waitForStable` (so the check reads a settled
  * screen); polling, the timeout, the observe deadline and the poll sleep run on the budget's clock
- * and stop on its signal. A reading is an observation with a non-empty hierarchy (any observation
- * for `app_in_foreground`). A pass on a frame that was not stable counts only once the next reading
- * confirms it. A failure whose final attempt was a reading is `failed` with a diff from that
- * reading. It is `error` when no reading ever came back (driver errors, observes that time out, a
- * screen that never loads), when the final attempt was no reading (the message says how many
- * earlier readings succeeded), or when a selector is malformed. Abort rejects with the signal's
- * reason. With the real clock, whose timers are unref'd, a ref'd handle keeps the process alive
- * while an assertion waits. Throws a RangeError for a bad option.
+ * and stop on its signal. Each `waitForStable` gets `capMs = max(0, min(stableCapMs, timeLeft -
+ * stableMarginMs))`, where timeLeft is the time before the observation's deadline, so on a screen
+ * that keeps animating the driver hands back its latest frame (`stable: false`) in time rather than
+ * being aborted. A reading is an observation with a non-empty hierarchy (any observation for
+ * `app_in_foreground`). A pass on a frame that was not stable counts only once the next reading
+ * confirms it; the wait may run up to one poll interval past the timeout for that reading. A
+ * failure whose final attempt was a reading is `failed` with a diff from that reading. It is
+ * `error` when no reading ever came back (driver errors, observes that time out, a screen that
+ * never loads), when the final attempt was no reading (the message says how many earlier readings
+ * succeeded), when the final reading passed but could not be confirmed in time, or when a selector
+ * is malformed. Abort rejects with the signal's reason. With a real clock (`clock.real`), whose
+ * timers are unref'd, a ref'd handle keeps the process alive while an assertion waits. Throws a
+ * RangeError for a bad option.
+ *
+ * Minimum useful timeout: a `waitForStable` can report `stable: true` only when its `capMs` covers
+ * two screenshots one driver poll apart (300 ms by default), so `timeoutMs` must exceed
+ * `stableMarginMs` + that poll + two captures, roughly 1000 ms with the defaults. Below that every
+ * frame comes back `stable: false`, so a pass needs a second, confirming reading (one more poll
+ * interval, possibly past the timeout); with `timeoutMs <= stableMarginMs` each observation is a
+ * single frame (`capMs: 0`). Assertions still work there, but cannot wait for a screen to settle.
  */
 export function createAssertionRunner(opts: AssertionRunnerOptions = {}): AssertionRunner {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_ASSERTION_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? 300;
   const stableCapMs = opts.stableCapMs ?? 1_000;
-  checkAssertionDuration('timeoutMs', timeoutMs);
+  const marginMs = opts.stableMarginMs ?? DEFAULT_STABLE_MARGIN_MS;
+  checkAssertionDuration('timeoutMs', timeoutMs, true);
   checkAssertionDuration('pollMs', pollMs);
   checkAssertionDuration('stableCapMs', stableCapMs);
+  checkAssertionDuration('stableMarginMs', marginMs);
   return async (assertion, { driver, signal, clock, scrub }) => {
     const observer = {
-      observe: (s?: AbortSignal): Promise<Observation> => driver.waitForStable({ capMs: stableCapMs, ...(s ? { signal: s } : {}) }),
+      // budgetMs is the time left before this observation's deadline (waitForAssertion tracks it,
+      // including the extra poll interval it allows for a confirming reading).
+      observe: (s?: AbortSignal, budgetMs = timeoutMs): Promise<Observation> => driver.waitForStable({
+        capMs: Math.max(0, Math.min(stableCapMs, budgetMs - marginMs)), ...(s ? { signal: s } : {}),
+      }),
     };
-    // The real clock's timers are unref'd: without this the process could exit mid-wait.
-    const keepAlive = clock === systemClock ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
+    // A real clock's timers are unref'd: without this the process could exit mid-wait.
+    const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
     try {
       const r = await waitForAssertion(observer, assertion, {
         timeoutMs, pollMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}),
       });
       if (r.passed) return { passed: true, message: r.reason, attempts: r.attempts };
+      if (r.unconfirmed) {
+        // The screen satisfied the assertion but never on a confirmed reading: no verdict, and no
+        // diff (it would contradict the message).
+        const why = 'not_visible' in assertion ? 'could not confirm with a second reading' : 'could not confirm on a stable frame';
+        return { passed: false, error: true, message: `assertion could not be evaluated: ${why}: ${r.reason}`, attempts: r.attempts };
+      }
       if (!r.readings) return { passed: false, error: true, message: `assertion could not be evaluated: ${r.reason}`, attempts: r.attempts };
       if (!r.lastWasReading) {
         return {

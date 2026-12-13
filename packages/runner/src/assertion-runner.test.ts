@@ -46,8 +46,7 @@ function fakeDriver(screen: (n: number) => StableObservation): { driver: Driver;
 }
 
 /** Run one assertion on a fake clock that advances 100 ms whenever the runner is idle. */
-async function check(a: Assertion, driver: Driver, opts: AssertionRunnerOptions = {}): Promise<AssertionOutcome> {
-  const clock = new FakeClock();
+async function check(a: Assertion, driver: Driver, opts: AssertionRunnerOptions = {}, clock = new FakeClock()): Promise<AssertionOutcome> {
   const pending = createAssertionRunner({ timeoutMs: 1_000, ...opts })(a, {
     driver, clock, signal: new AbortController().signal, source: { file: 't.yaml', flows: [] },
   });
@@ -109,25 +108,80 @@ test('quoted node text in diffs is clipped to 200 characters with "…"', async 
 });
 
 test('createAssertionRunner rejects bad durations with a RangeError', () => {
-  for (const o of [{ timeoutMs: -1 }, { timeoutMs: NaN }, { pollMs: Infinity }, { stableCapMs: -5 }]) {
+  for (const o of [{ timeoutMs: 0 }, { timeoutMs: -1 }, { timeoutMs: NaN }, { pollMs: Infinity }, { stableCapMs: -5 }, { stableMarginMs: -1 }]) {
     assert.throws(() => createAssertionRunner(o), RangeError, JSON.stringify(o));
   }
+  assert.doesNotThrow(() => createAssertionRunner({ timeoutMs: 1, pollMs: 0, stableCapMs: 0, stableMarginMs: 0 }));
 });
 
-test('with the real clock, a ref\'d handle keeps the process alive while an assertion waits', () => {
+test('a pass still unconfirmed at the deadline is error, not a failure with a contradictory diff', async () => {
+  // Loading until the last reading, which shows Home on a frame that was not stable.
+  const d = fakeDriver((n) => (n < 5 ? frame(['Loading']) : frame(['Home'], false)));
+  const r = await check({ visible: 'Home' }, d.driver);
+  assert.equal(d.calls(), 5); // at 0, 300, 600, 900 and 1000
+  assert.deepEqual([r.passed, r.error, r.diff], [false, true, undefined]);
+  assert.match(r.message, /^assertion could not be evaluated: could not confirm on a stable frame: "Home" is visible \(1 match\) once on a frame that was not stable, not yet confirmed after 1000 ms/);
+  // not_visible: absent only on the reading at the deadline.
+  const d2 = fakeDriver((n) => frame(n < 5 ? ['Error'] : ['Home']));
+  const r2 = await check({ not_visible: 'Error' }, d2.driver);
+  assert.deepEqual([r2.passed, r2.error, r2.diff], [false, true, undefined]);
+  assert.match(r2.message, /^assertion could not be evaluated: could not confirm with a second reading: "Error" is not visible once, not yet confirmed/);
+});
+
+/**
+ * A screen that never stops animating: `waitForStable` takes its whole `capMs` on the clock and
+ * returns stable:false (aborted only by its signal, like a real driver).
+ */
+function animatingDriver(clock: FakeClock, texts: string[]): { driver: Driver; caps: number[] } {
+  const caps: number[] = [];
+  const driver = {
+    waitForStable: ({ capMs = 5_000, signal }: { capMs?: number; signal?: AbortSignal } = {}) => new Promise<StableObservation>((resolve, reject) => {
+      caps.push(capMs);
+      const done = (): void => resolve({ ...frame(texts, false), waitedMs: capMs });
+      if (capMs === 0) return done();
+      const h = clock.setTimeout(() => { signal?.removeEventListener('abort', onAbort); done(); }, capMs);
+      const onAbort = (): void => { clock.clearTimeout(h); reject(signal!.reason); };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }),
+  } as unknown as Driver;
+  return { driver, caps };
+}
+
+test('an animating screen whose assertion holds passes on a short timeout: waitForStable is capped to the time left', async () => {
+  for (const timeoutMs of [1_000, 2_300]) {
+    const clock = new FakeClock();
+    const { driver, caps } = animatingDriver(clock, ['Home']);
+    const r = await check({ visible: 'Home' }, driver, { timeoutMs }, clock);
+    assert.equal(r.error, undefined, `${timeoutMs}: ${r.message}`);
+    assert.equal(r.passed, true, `${timeoutMs}: ${r.message}`);
+    assert.equal(r.attempts, 2);
+    // capMs = max(0, min(1000, time left - 250 ms margin)); never more than the time left.
+    assert.deepEqual(caps, timeoutMs === 1_000 ? [750, 0] : [1_000, 750], String(timeoutMs));
+    assert.ok(clock.t <= timeoutMs + 300, `${timeoutMs}: done at ${clock.t}`);
+  }
+  // And one where it does not hold is a plain failure with a diff, not an error.
+  const clock = new FakeClock();
+  const r = await check({ visible: 'Home' }, animatingDriver(clock, ['Loading']).driver, { timeoutMs: 2_300 }, clock);
+  assert.deepEqual([r.passed, r.error, r.diff?.actual], [false, undefined, 'not visible']);
+});
+
+test('with a real clock, a ref\'d handle keeps the process alive while an assertion waits', () => {
   // A child process whose only pending work is the assertion's poll sleep on the (unref'd) real
-  // clock and a driver that holds no handles. Without the keep-alive it would exit mid-wait.
+  // clock and a driver that holds no handles. Without the keep-alive it would exit mid-wait. The
+  // clock is a wrapper around systemClock, not systemClock itself: the `real` marker decides.
   const runner = new URL('./assertion-runner.js', import.meta.url).href;
   const budget = new URL('./budget.js', import.meta.url).href;
   const script = `
     const { createAssertionRunner } = await import(${JSON.stringify(runner)});
     const { systemClock } = await import(${JSON.stringify(budget)});
+    const clock = { ...systemClock, now: () => systemClock.now() };
+    if (clock === systemClock || clock.real !== true) throw new Error('expected a distinct real clock');
     const frame = { screenshot: new Uint8Array(), foregroundApp: 'a', takenAt: 0, stable: true, waitedMs: 0, polls: 1,
       hierarchy: [{ index: 0, role: 'text', text: 'Loading', bounds: { x: 0, y: 0, width: 10, height: 10 }, enabled: true, children: [] }] };
     let calls = 0;
     const driver = { waitForStable: async () => { calls++; return frame; } };
     const r = await createAssertionRunner({ timeoutMs: 400, pollMs: 100 })({ visible: 'Home' },
-      { driver, clock: systemClock, signal: new AbortController().signal, source: { file: 't', flows: [] } });
+      { driver, clock, signal: new AbortController().signal, source: { file: 't', flows: [] } });
     console.log(JSON.stringify({ passed: r.passed, calls, active: process.getActiveResourcesInfo().filter((x) => x === 'Timeout').length }));
   `;
   const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 10_000 });

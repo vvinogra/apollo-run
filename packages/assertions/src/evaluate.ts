@@ -3,7 +3,7 @@
  * `Observation` (or polls a driver for one) and nothing else: there is no model
  * client in any signature, so an assertion cannot cost a model call.
  */
-import type { Driver, Observation, StableObservation, UiNode } from '@appolo/devices';
+import type { Observation, StableObservation, UiNode } from '@appolo/devices';
 import type { Assertion } from '@appolo/spec';
 import { findNodes, norm, parseSelector } from './selector.js';
 
@@ -26,6 +26,21 @@ export interface WaitResult extends AssertionResult {
   lastWasReading: boolean;
   /** The last reading, if any. */
   last?: Observation;
+  /**
+   * The final reading passed but still needed confirming (a `not_visible` without its second
+   * reading, or a pass on a frame with `stable: false`) when time ran out. `passed` is false, but
+   * the screen did satisfy the assertion once: this is no verdict, not a failure.
+   */
+  unconfirmed?: boolean;
+}
+
+/**
+ * What `waitForAssertion` observes. `budgetMs` is how long the observation may take before it is
+ * abandoned (the time left before the deadline); an observer that waits for the screen to settle
+ * can use it to return early instead of being aborted. `Driver` fits (it ignores the budget).
+ */
+export interface Observer {
+  observe(signal?: AbortSignal, budgetMs?: number): Promise<Observation>;
 }
 
 /** Timers for the observe deadline and the default poll sleep. */
@@ -44,7 +59,7 @@ export interface EvaluateOptions {
 }
 
 export interface WaitOptions extends EvaluateOptions {
-  /** Give up after this long. Default 5000 ms. */
+  /** Give up after this long; must be > 0. Default 5000 ms. */
   timeoutMs?: number;
   /** Delay between observations. Default 300 ms. */
   pollMs?: number;
@@ -153,8 +168,10 @@ function sleepOn(timers: Timers): (ms: number, signal?: AbortSignal) => Promise<
   });
 }
 
-function checkDuration(name: string, v: number): void {
-  if (!Number.isFinite(v) || v < 0) throw new RangeError(`${name} must be a finite number >= 0, got ${v}`);
+function checkDuration(name: string, v: number, positive = false): void {
+  if (!Number.isFinite(v) || v < 0 || (positive && v === 0)) {
+    throw new RangeError(`${name} must be a finite number ${positive ? '> 0' : '>= 0'}, got ${v}`);
+  }
 }
 
 type ObserveOutcome = { obs: Observation } | { timedOut: true } | { error: string };
@@ -164,17 +181,18 @@ type ObserveOutcome = { obs: Observation } | { timedOut: true } | { error: strin
  * observe is abandoned (its signal aborts) rather than awaited. Caller abort
  * rethrows; any other failure is returned so polling can go on.
  */
-async function observeWithin(driver: Pick<Driver, 'observe'>, ms: number, timers: Timers, signal?: AbortSignal): Promise<ObserveOutcome> {
+async function observeWithin(driver: Observer, ms: number, timers: Timers, signal?: AbortSignal): Promise<ObserveOutcome> {
   const ac = new AbortController();
   let timedOut = false;
-  const timer = timers.setTimeout(() => { timedOut = true; ac.abort(new Error('observe timed out')); }, Math.max(0, ms));
+  ms = Math.max(0, ms);
+  const timer = timers.setTimeout(() => { timedOut = true; ac.abort(new Error('observe timed out')); }, ms);
   const onAbort = (): void => ac.abort(signal!.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
   const aborted = new Promise<never>((_, reject) => {
     ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true });
   });
   try {
-    return { obs: await Promise.race([driver.observe(ac.signal), aborted]) };
+    return { obs: await Promise.race([driver.observe(ac.signal, ms), aborted]) };
   } catch (e) {
     if (signal?.aborted) throw signal.reason;
     if (timedOut) return { timedOut: true };
@@ -189,24 +207,30 @@ async function observeWithin(driver: Pick<Driver, 'observe'>, ms: number, timers
  * Observe and evaluate until the assertion passes or `timeoutMs` runs out. The
  * last sleep is shortened so one observation lands on the deadline, so a screen
  * that settles within the timeout passes. Each observe gets only the time left
- * before the deadline; one that does not return in time fails with "timed out".
+ * before the deadline (passed to it as `budgetMs`); one that does not return in
+ * time fails with "timed out".
  * A failing observe or an empty hierarchy is not a reading: polling goes on
  * (`app_in_foreground` reads only the foreground app, so for it any observation is
  * a reading). A `not_visible` passes only after two consecutive readings at least
  * `pollMs` apart both lack the element; any other assertion that passes on a frame
- * with `stable: false` passes only once the next reading passes too. The observe
+ * with `stable: false` passes only once the next reading passes too. While a pass is
+ * waiting for its confirming reading the sleep is never shortened, so when the pass
+ * comes less than `pollMs` before the deadline the wait may run past it, by at most
+ * one poll interval: the confirming observation must be done by `timeoutMs + pollMs`.
+ * A pass that is still unconfirmed when time runs out returns `passed: false` with
+ * `unconfirmed: true` (no verdict). The observe
  * deadline and the default sleep run on `timers`. Abort rejects with the signal's reason;
- * a malformed selector or a bad `timeoutMs`/`pollMs` throws before the device is
- * touched.
+ * a malformed selector, a `timeoutMs` that is not > 0 or a `pollMs` that is not >= 0
+ * throws before the device is touched.
  */
 export async function waitForAssertion(
-  driver: Pick<Driver, 'observe'>,
+  driver: Observer,
   assertion: Assertion,
   opts: WaitOptions = {},
 ): Promise<WaitResult> {
   const { timeoutMs = 5000, pollMs = 300, signal, now = Date.now, timers = globalTimers } = opts;
   const sleep = opts.sleep ?? sleepOn(timers);
-  checkDuration('timeoutMs', timeoutMs);
+  checkDuration('timeoutMs', timeoutMs, true);
   checkDuration('pollMs', pollMs);
   for (const s of selectorsOf(assertion)) parseSelector(s);
   const needsConfirm = 'not_visible' in assertion;
@@ -217,6 +241,8 @@ export async function waitForAssertion(
   let last: Observation | undefined;
   /** When the current run of passing readings that still needs confirming began. */
   let passSince: number | undefined;
+  /** Time (since start) the current observation must be done by: the timeout, or one poll later while confirming. */
+  let deadline = timeoutMs;
   const progress = (elapsedMs: number): Omit<WaitResult, 'passed' | 'reason'> => ({
     attempts, elapsedMs, readings, lastWasReading, ...(last ? { last } : {}),
   });
@@ -224,13 +250,15 @@ export async function waitForAssertion(
   for (;;) {
     signal?.throwIfAborted();
     attempts++;
-    const out = await observeWithin(driver, timeoutMs - (now() - start), timers, signal);
+    const out = await observeWithin(driver, deadline - (now() - start), timers, signal);
     let elapsedMs = now() - start;
     if ('timedOut' in out) {
       lastWasReading = false;
-      return { passed: false, reason: `observe timed out ${after(Math.max(elapsedMs, timeoutMs))}`, ...progress(elapsedMs) };
+      return { passed: false, reason: `observe timed out ${after(Math.max(elapsedMs, deadline))}`, ...progress(elapsedMs) };
     }
     let r: AssertionResult;
+    /** This reading passed but still needs confirming. */
+    let pending = false;
     if ('error' in out) {
       r = { passed: false, reason: out.error };
       lastWasReading = false;
@@ -249,6 +277,7 @@ export async function waitForAssertion(
         const confirmed = passSince !== undefined && t - passSince >= (needsConfirm ? pollMs : 0);
         if ((needsConfirm || unstable) && !confirmed) {
           passSince ??= t;
+          pending = true;
           r = { passed: false, reason: `${r.reason} once${unstable ? ' on a frame that was not stable' : ''}, not yet confirmed` };
         }
       } else {
@@ -258,7 +287,17 @@ export async function waitForAssertion(
     elapsedMs = now() - start;
     if (r.passed) return { ...r, ...progress(elapsedMs) };
     const remaining = timeoutMs - elapsedMs;
-    if (remaining <= 0) return { passed: false, reason: `${r.reason} ${after(elapsedMs)}`, ...progress(elapsedMs) };
+    const stop = (): WaitResult => ({
+      passed: false, reason: `${r.reason} ${after(elapsedMs)}`, ...progress(elapsedMs), ...(pending ? { unconfirmed: true } : {}),
+    });
+    if (remaining <= 0) return stop();
+    if (pending && remaining < pollMs) {
+      // Do not shorten the sleep: a confirming reading must come a full poll later (for
+      // not_visible) and still fit. It gets until one poll interval past the deadline.
+      deadline = timeoutMs + pollMs;
+      await sleep(pollMs, signal);
+      continue;
+    }
     await sleep(Math.min(pollMs, remaining), signal);
   }
 }

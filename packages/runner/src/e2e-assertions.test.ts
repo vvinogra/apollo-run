@@ -243,6 +243,20 @@ test('assertion messages and diffs are scrubbed with the vault', async () => {
   assert.match(res.message, /expected "\$\{secrets\.pw\}"/);
 });
 
+test('an assertion without placeholders runs as is, even when a declared secret has no value', async () => {
+  // resolveAssertion scopes the vault only for an assertion that uses a placeholder.
+  const vault = new SecretVault({ pw: 'hunter2-secret' }, { unavailable: { token: 'APP_TOKEN is not set' } });
+  const t = compiled([check({ visible: 'Next' })], { secrets: ['token'] });
+  const { res } = await run(t, {}, { input: { vault } });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(res.assertions.map((a) => a.status), ['passed']);
+  // One that does use a placeholder still scopes the vault, so the missing secret is an error.
+  const t2 = compiled([check({ visible: 'text:${secrets.token}' })], { secrets: ['token'] });
+  const { res: res2 } = await run(t2, {}, { input: { vault } });
+  assert.deepEqual([res2.status, res2.cause], ['error', 'assertion']);
+  assert.match(res2.message, /secret "token" has no value: APP_TOKEN is not set/);
+});
+
 /** A profile screen that shows `name` in id:user. */
 function profileApp(name: string): FakeApp {
   return new FakeApp({
@@ -335,7 +349,7 @@ test('teardown asserts never change the verdict', async () => {
 });
 
 test('a bad assertionTimeoutMs is a RangeError before anything runs', async () => {
-  for (const assertionTimeoutMs of [-1, NaN, Infinity]) {
+  for (const assertionTimeoutMs of [0, -1, NaN, Infinity]) {
     const clock = new FakeClock();
     const t = compiled([check({ visible: 'Next' })]);
     const budget = new RunBudget({ clock }).startTest(t);

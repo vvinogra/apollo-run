@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseHierarchy, type Driver, type Observation, type UiNode } from '@appolo/devices';
 import type { Assertion } from '@appolo/spec';
-import { evaluateAssertion, waitForAssertion } from './evaluate.js';
+import { evaluateAssertion, waitForAssertion, type Observer } from './evaluate.js';
 import { SelectorSyntaxError } from './selector.js';
 import { node } from './test-helpers.js';
 
@@ -53,6 +53,8 @@ function fakeDevice(screenAt: (t: number) => Observation) {
   const driver: Pick<Driver, 'observe'> = { observe: async () => { observed.push(t); return screenAt(t); } };
   return { driver, observed, now: () => t, sleep: async (ms: number) => { t += ms; } };
 }
+
+const unstable = (o: Observation): Observation => ({ ...o, stable: false } as Observation);
 
 test('Slow screen: element that appears after 2 s passes within the 5 s default', async () => {
   const d = fakeDevice((t) => obs(t >= 2000 ? [node({ text: 'Home' })] : [node({ text: 'Loading' })]));
@@ -137,11 +139,36 @@ test('not_visible: needs two consecutive non-empty readings without it, pollMs a
   const r = await waitForAssertion(d.driver, { not_visible: 'Error' }, { now: d.now, sleep: d.sleep });
   assert.equal(r.passed, true);
   assert.deepEqual(d.observed, [0, 300, 600, 900, 1200]);
-  // A single absent reading right before the deadline is not enough.
-  const d2 = fakeDevice((t) => obs(t < 900 ? [node({ text: 'Error' })] : [node({ text: 'Home' })]));
+  // A single absent reading at the deadline is not enough, and is no verdict.
+  const d2 = fakeDevice((t) => obs(t < 1000 ? [node({ text: 'Error' })] : [node({ text: 'Home' })]));
   const r2 = await waitForAssertion(d2.driver, { not_visible: 'Error' }, { timeoutMs: 1000, now: d2.now, sleep: d2.sleep });
-  assert.equal(r2.passed, false);
+  assert.deepEqual([r2.passed, r2.unconfirmed], [false, true]);
   assert.match(r2.reason, /not yet confirmed after 1000 ms/);
+});
+
+test('a pass pending confirmation near the deadline gets one full poll interval past it', async () => {
+  // not_visible: absent at 900 of 1000; the sleep is not cut to 100 ms, so the reading at 1200 is
+  // pollMs later and confirms it.
+  const d = fakeDevice((t) => obs(t < 900 ? [node({ text: 'Error' })] : [node({ text: 'Home' })]));
+  const r = await waitForAssertion(d.driver, { not_visible: 'Error' }, { timeoutMs: 1000, now: d.now, sleep: d.sleep });
+  assert.deepEqual([r.passed, r.unconfirmed, r.elapsedMs], [true, undefined, 1200]);
+  assert.deepEqual(d.observed, [0, 300, 600, 900, 1200]);
+  // The error is back at 1200: a plain failure on that reading, not an unconfirmed pass.
+  const d2 = fakeDevice((t) => obs(t === 900 ? [node({ text: 'Home' })] : [node({ text: 'Error' })]));
+  const r2 = await waitForAssertion(d2.driver, { not_visible: 'Error' }, { timeoutMs: 1000, now: d2.now, sleep: d2.sleep });
+  assert.deepEqual([r2.passed, r2.unconfirmed, r2.last?.hierarchy[0]?.text], [false, undefined, 'Error']);
+  assert.match(r2.reason, /^"Error" is visible \(1 match\) after 1200 ms/);
+  // An unstable pass at 900 is confirmed by the reading at 1200.
+  const d3 = fakeDevice((t) => (t < 900 ? obs([node({ text: 'Loading' })]) : unstable(obs([node({ text: 'Home' })]))));
+  const r3 = await waitForAssertion(d3.driver, { visible: 'Home' }, { timeoutMs: 1000, now: d3.now, sleep: d3.sleep });
+  assert.deepEqual([r3.passed, r3.elapsedMs], [true, 1200]);
+  // The confirming observe is given the time to the extended deadline (timeoutMs + pollMs).
+  const budgets: Array<number | undefined> = [];
+  let t = 0;
+  const seen: Observer = { observe: async (_s, budgetMs) => { budgets.push(budgetMs); return obs([node({ text: t < 900 ? 'Error' : 'Home' })]); } };
+  const r4 = await waitForAssertion(seen, { not_visible: 'Error' }, { timeoutMs: 1000, now: () => t, sleep: async (ms) => { t += ms; } });
+  assert.equal(r4.passed, true);
+  assert.deepEqual(budgets, [1000, 700, 400, 100, 100]);
 });
 
 test('transient observe errors are retried until the deadline; only abort rethrows', async () => {
@@ -173,12 +200,14 @@ test('a hung observe is cut off at timeoutMs and fails with "timed out"', async 
   await assert.rejects(waitForAssertion(hung, { visible: 'X' }, { timeoutMs: 5000, signal: ac.signal }), /stop/);
 });
 
-test('timeoutMs and pollMs must be finite and >= 0', async () => {
+test('timeoutMs must be finite and > 0, pollMs finite and >= 0', async () => {
   const d = fakeDevice(() => obs([]));
-  for (const opts of [{ timeoutMs: NaN }, { timeoutMs: -1 }, { timeoutMs: Infinity }, { pollMs: NaN }, { pollMs: -5 }]) {
+  for (const opts of [{ timeoutMs: 0 }, { timeoutMs: NaN }, { timeoutMs: -1 }, { timeoutMs: Infinity }, { pollMs: NaN }, { pollMs: -5 }]) {
     await assert.rejects(waitForAssertion(d.driver, { visible: 'X' }, opts), RangeError, JSON.stringify(opts));
   }
   assert.deepEqual(d.observed, []);
+  const ok = fakeDevice(() => obs([node({ text: 'X' })]));
+  assert.equal((await waitForAssertion(ok.driver, { visible: 'X' }, { timeoutMs: 1, pollMs: 0, now: ok.now, sleep: ok.sleep })).passed, true);
 });
 
 test('checked and text_equals fail on an ambiguous selector, listing up to 3 matches', () => {
@@ -206,8 +235,6 @@ test('text_equals compares NFC-normalized text', () => {
   assert.equal(evaluateAssertion({ text_equals: { target: 'id:name', value: 'Jos\u00e9' } }, o).passed, true);
 });
 
-const unstable = (o: Observation): Observation => ({ ...o, stable: false } as Observation);
-
 test('a pass on a frame that was not stable needs a confirming second reading', async () => {
   // Unstable Home at 0, Loading at 300 (stable), Home at 600 (stable): passes at 600, not 0.
   const d = fakeDevice((t) => (t === 0 ? unstable(obs([node({ text: 'Home' })])) : obs([node({ text: t === 300 ? 'Loading' : 'Home' })])));
@@ -217,10 +244,10 @@ test('a pass on a frame that was not stable needs a confirming second reading', 
   const d2 = fakeDevice(() => unstable(obs([node({ text: 'Home' })])));
   const r2 = await waitForAssertion(d2.driver, { visible: 'Home' }, { now: d2.now, sleep: d2.sleep });
   assert.deepEqual([r2.passed, r2.attempts], [true, 2]);
-  // A lone unstable pass at the deadline is not enough.
+  // A lone unstable pass at the deadline is not enough: unconfirmed, not failed.
   const d3 = fakeDevice((t) => (t < 1000 ? obs([node({ text: 'Loading' })]) : unstable(obs([node({ text: 'Home' })]))));
   const r3 = await waitForAssertion(d3.driver, { visible: 'Home' }, { timeoutMs: 1000, now: d3.now, sleep: d3.sleep });
-  assert.equal(r3.passed, false);
+  assert.deepEqual([r3.passed, r3.unconfirmed], [false, true]);
   assert.match(r3.reason, /once on a frame that was not stable, not yet confirmed after 1000 ms/);
 });
 

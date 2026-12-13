@@ -1,7 +1,7 @@
 import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
-import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
+import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 
@@ -249,7 +249,7 @@ export interface RunTestInput {
   vault?: SecretVault;
   /** Evaluates `assert:` entries. Default: `createAssertionRunner({ timeoutMs: assertionTimeoutMs })`. */
   assertions?: AssertionRunner;
-  /** How long the default assertion runner waits for an assertion to hold. Default 5000 ms. */
+  /** How long the default assertion runner waits for an assertion to hold; must be > 0. Default 5000 ms. */
   assertionTimeoutMs?: number;
   /** How long to wait for an aborted step to settle before giving up on it. Default 2000 ms. */
   graceMs?: number;
@@ -271,6 +271,13 @@ const addUsage = (to: Usage, u: Usage): void => {
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** A copy of `value` with every string passed through `f`. */
+function someString(value: unknown, f: (s: string) => boolean): boolean {
+  if (typeof value === 'string') return f(value);
+  if (Array.isArray(value)) return value.some((v: unknown) => someString(v, f));
+  if (value && typeof value === 'object') return Object.values(value).some((v: unknown) => someString(v, f));
+  return false;
+}
+
 function mapStrings<T>(value: T, f: (s: string) => string): T {
   if (typeof value === 'string') return f(value) as T;
   if (Array.isArray(value)) return value.map((v: unknown) => mapStrings(v, f)) as T;
@@ -381,7 +388,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const { test, budget, sink } = input;
   if (input.assertionTimeoutMs !== undefined) {
     try {
-      checkAssertionDuration('assertionTimeoutMs', input.assertionTimeoutMs);
+      checkAssertionDuration('assertionTimeoutMs', input.assertionTimeoutMs, true);
     } catch (err) {
       // A caller error, not a test outcome: nothing runs and the sink is not called.
       budget.dispose();
@@ -396,9 +403,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const assertionRunner = input.assertions
     ?? createAssertionRunner(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
   const scrub = (text: string): string => (input.vault ? input.vault.scrub(text) : text);
-  /** The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown). */
+  /**
+   * The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown).
+   * One without placeholders is used as is: the vault is not scoped, so a declared secret it lacks
+   * does not turn a plain assertion into an error.
+   */
   const resolveAssertion = (a: Assertion): Assertion => {
-    if (!input.vault) return a;
+    if (!input.vault || !someString(a, containsSecretPlaceholder)) return a;
     const scoped = input.vault.forTest(test.secrets);
     return mapStrings(a, (s) => scoped.resolve(s));
   };

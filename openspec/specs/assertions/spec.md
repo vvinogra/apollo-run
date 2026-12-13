@@ -14,7 +14,7 @@ An `assert:` step SHALL be evaluated against the hierarchy without calling a mod
 - **THEN** the run makes zero model calls
 
 ### Requirement: Wait before failing
-An assertion SHALL retry until it passes or its timeout expires. The timeout SHALL be a runner option (`assertionTimeoutMs`), default 5 s; a value that is not a finite number >= 0 SHALL be rejected with a RangeError before the test runs.
+An assertion SHALL retry until it passes or its timeout expires. The timeout SHALL be a runner option (`assertionTimeoutMs`), default 5 s; a value that is not a finite number > 0 SHALL be rejected with a RangeError before the test runs.
 
 #### Scenario: Slow screen
 - **WHEN** the element appears after 2 seconds
@@ -25,7 +25,7 @@ An assertion SHALL retry until it passes or its timeout expires. The timeout SHA
 - **THEN** the assertion fails after 5 seconds
 
 #### Scenario: Bad timeout
-- **WHEN** `assertionTimeoutMs` is negative, NaN or infinite
+- **WHEN** `assertionTimeoutMs` is zero, negative, NaN or infinite
 - **THEN** the run rejects with a RangeError and no step or device call runs
 
 ### Requirement: Assertions win
@@ -36,7 +36,7 @@ If an assertion fails, the test SHALL fail regardless of any model verdict.
 - **THEN** the test is failed
 
 ### Requirement: Failed versus error
-An assertion that read the screen and did not hold SHALL make the test `failed` with cause `assertion` and a diff. An assertion that could not be evaluated SHALL make the test `error` with cause `assertion` and no verdict: a malformed selector, a runner that throws, no reading before the timeout, or a final attempt that was no reading (the message says how many earlier readings succeeded).
+An assertion that read the screen and did not hold SHALL make the test `failed` with cause `assertion` and a diff. An assertion that could not be evaluated SHALL make the test `error` with cause `assertion` and no verdict: a malformed selector, a runner that throws, no reading before the timeout, a final attempt that was no reading (the message says how many earlier readings succeeded), or a final reading that passed but could not be confirmed in time (see Stable readings).
 
 #### Scenario: Element missing
 - **WHEN** every reading shows a screen without the asserted element
@@ -56,6 +56,20 @@ A pass SHALL rest on more than one frame when one frame could mislead. A `not_vi
 #### Scenario: Unstable frame
 - **WHEN** a visible assertion matches on a frame with `stable: false` and the next reading lacks the element
 - **THEN** the assertion does not pass on that frame
+
+### Requirement: Confirmation near the deadline
+While a pass waits for its confirming reading the poll interval SHALL NOT be shortened, so the wait MAY run past the timeout by at most one poll interval to take that reading. A pass still unconfirmed when time runs out SHALL be an error ("could not confirm"), not a failure.
+
+#### Scenario: Pass at the deadline
+- **WHEN** an assertion first passes on its last reading before the timeout and cannot be confirmed
+- **THEN** the test is error with cause assertion and no diff
+
+### Requirement: Settle waits fit the timeout
+Each settle wait (`waitForStable`) SHALL be capped to the time left before the observation's deadline, less a margin for the final observe, so a screen that keeps animating yields its latest frame (`stable: false`) instead of an aborted observation.
+
+#### Scenario: Screen keeps animating
+- **WHEN** every frame is `stable: false` and shows the asserted element, with a 1 s timeout
+- **THEN** the assertion passes
 
 ### Requirement: Empty hierarchy is no reading
 An observation with an empty hierarchy SHALL NOT count as a reading, except for `app_in_foreground`, which does not read the hierarchy. A screen that never yields a reading before the timeout SHALL make the assertion an error, not a failure.

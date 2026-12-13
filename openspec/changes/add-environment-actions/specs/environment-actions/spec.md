@@ -1,0 +1,75 @@
+## ADDED Requirements
+
+### Requirement: Biometric simulation
+The driver SHALL simulate a biometric match or non-match on Android emulators and iOS simulators, and enroll biometrics on iOS simulators. Where a platform cannot do it the action SHALL fail with `DriverActionError` naming the reason.
+
+#### Scenario: Face ID match on the simulator
+- **WHEN** a test runs `device: { biometric: match }` on an iOS simulator
+- **THEN** the match notification is posted through `simctl spawn <udid> notifyutil` with an argument array
+
+#### Scenario: No finger enrolled on the emulator
+- **WHEN** a test runs `biometric: match`, `no_match` or `enroll` on an Android emulator with no enrolled finger
+- **THEN** the step fails with an error saying how to enroll a finger in the AVD
+
+#### Scenario: Enroll on an emulator that has a finger
+- **WHEN** a test runs `biometric: enroll` on an Android emulator whose finger 1 is enrolled
+- **THEN** the step passes without sending a command
+
+#### Scenario: Fingerprint on a physical Android device
+- **WHEN** the device is not an emulator
+- **THEN** the step fails with an error saying biometrics need an emulator
+
+### Requirement: Push notifications
+The driver SHALL deliver a push notification with a title and body: on iOS simulators to the app under test with `simctl push` and the payload (at most 4 KB) on stdin; on Android either as a notification posted by the shell (notification UI only, no `data`) or, with `android_action`, as a broadcast with title, body and string data to the locked app's exported receiver.
+
+#### Scenario: Simulator push
+- **WHEN** a test runs `device: { push: { title: Hi, body: Sale } }` on iOS
+- **THEN** `simctl push <udid> <bundle id> -` receives `{"aps":{"alert":{"title":"Hi","body":"Sale"}}}` on stdin
+
+#### Scenario: Broadcast outside the app
+- **WHEN** an Android push names a broadcast action and the driver is locked to another app
+- **THEN** the allowlist refuses it
+
+### Requirement: Network conditions
+The driver SHALL switch an Android device offline and back online, and apply emulator speed and latency presets. On iOS simulators it SHALL fail with an unsupported error.
+
+#### Scenario: Offline banner
+- **WHEN** a test runs `device: { network: offline }` then checks an offline banner
+- **THEN** wifi and mobile data are disabled and the banner assertion runs on the new screen
+
+#### Scenario: Offline while network capture is on
+- **WHEN** capture is on and a test runs `network: offline`
+- **THEN** the device proxy is cleared too, so requests fail instead of reaching the host through the adb tunnel
+
+#### Scenario: Model asks to go offline without permission
+- **WHEN** the planner picks `set_network` and the policy does not allow device settings
+- **THEN** the action is refused and nothing reaches the device
+
+### Requirement: One-time codes
+The runner SHALL obtain a one-time code from a TOTP seed or an email inbox and store it as a runtime secret named by `save_as`, visible only to that test run. The code, the seed and inbox API keys SHALL never appear in prompts, logs, events or reports.
+
+#### Scenario: TOTP login
+- **WHEN** a test runs `device: { otp: { totp: mfa_seed, save_as: code } }` and then types `${secrets.code}`
+- **THEN** the device receives the current RFC 6238 code and every report shows `${secrets.code}`
+
+#### Scenario: Email never arrives
+- **WHEN** no matching email arrives before `timeout_s`
+- **THEN** the step fails with a timeout that names the inbox but not its key
+
+### Requirement: Camera and gallery images
+The driver SHALL put a PNG or JPEG image in front of the Android emulator's virtual scene camera, and into the photo library on both platforms. Paths SHALL be validated before any command runs.
+
+#### Scenario: QR code on the emulator camera
+- **WHEN** a test runs `device: { image: { file: qr.png, to: camera } }` on an Android emulator
+- **THEN** `adb emu virtualscene-image wall <absolute path>` runs with that file
+
+#### Scenario: Camera on the iOS simulator
+- **WHEN** the target is `camera` on iOS
+- **THEN** the step fails and suggests `to: gallery`
+
+### Requirement: Deterministic device steps
+A `device:` step SHALL run without a model call and SHALL accept exactly one action key. Schema errors SHALL name the file and line.
+
+#### Scenario: Two keys in one step
+- **WHEN** a step is `{ device: { biometric: match, network: offline } }`
+- **THEN** loading the test fails with an error naming the step

@@ -1,40 +1,51 @@
 import { randomBytes } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { constants as fsConstants, type BigIntStats, type Stats } from 'node:fs';
+import { lstat, mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { openInside, safeJoin } from '@appolo/security';
-import { CACHE_SCHEMA_VERSION, cacheFileName, type CacheScope } from './key.js';
+import { openInside } from '@appolo/security';
+import { CACHE_SCHEMA_VERSION, cacheFileName, isUnversioned, type CacheScope } from './key.js';
 import { CachedStepSchema, parseCacheFile, type CacheFile, type CachedStep, type StepEntryInput } from './schema.js';
 
-/** Why `put` did not store a step. Its previous entry is removed, so the step runs live next time. */
-export type SkipReason = 'not-replayable' | 'secret' | 'invalid';
+/**
+ * Why `put` did not store a step. For the first three its previous entry under the same key is
+ * removed, so it runs live next time. `write-failed`: the cache could not be written (a bad cache
+ * never fails a test).
+ */
+export type SkipReason = 'not-replayable' | 'secret' | 'invalid' | 'write-failed';
 
 export interface PutResult {
+  /** False when the file could not be written; every step is then in `skipped`. */
+  written: boolean;
   stored: number[];
   skipped: { index: number; reason: SkipReason }[];
 }
 
+/** Entries kept per step index (variants from env files, devices, params); the least recently put is evicted. */
+export const MAX_VARIANTS_PER_INDEX = 4;
+
 /**
  * Per-test step cache. Keys come from `stepKeys`; a miss is `undefined`, never an error (a corrupt
- * or unknown-version file reads as a miss and is overwritten by the next `put`).
+ * or unknown-version file reads as a miss and is overwritten by the next `put`). `put` and
+ * `invalidateFrom` never throw on filesystem errors: they warn once and report it.
  */
 export interface ReplayCache {
   /** The entry for the step whose chained key is `key`, if cached for this scope. */
   get(scope: CacheScope, key: string): Promise<CachedStep | undefined>;
   /**
-   * Store steps (one entry per index; an existing entry at that index is replaced). Steps with a
-   * `replayable: false` action, or with a string the redactor would change, are not stored.
-   * Entries for another app version are dropped.
+   * Store steps by key (several keys may share an index, up to `MAX_VARIANTS_PER_INDEX`, the least
+   * recently put evicted first; putting an existing key replaces it). Steps with a
+   * `replayable: false` action, or with a string the redactor would change, are not stored and
+   * their old entry under that key is removed. Entries for another app version are dropped.
    */
   put(scope: CacheScope, steps: readonly StepEntryInput[]): Promise<PutResult>;
-  /** Drop the entries at `index` and later (all of them for 0). */
-  invalidateFrom(scope: CacheScope, index: number): Promise<void>;
+  /** Drop every entry at `index` and later, all variants (all of them for 0). False if the file could not be changed. */
+  invalidateFrom(scope: CacheScope, index: number): Promise<boolean>;
 }
 
 export interface CacheOptions {
   /** The run's secret redactor: an entry with any string it would change is not stored. */
   redact?: (text: string) => string;
-  /** Called once per file per store when a file is unreadable (it then reads as a miss). Default: `process.emitWarning`. */
+  /** Called once per file and kind of problem (and once for a refused cache dir). Default: `process.emitWarning`. */
   warn?: (message: string) => void;
 }
 
@@ -46,7 +57,7 @@ function hasSecret(value: unknown, redact: (t: string) => string): boolean {
 }
 
 /** The step as it may be written, or why it may not. Drops `replayable` and any unknown field. */
-export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => string): CachedStep | SkipReason {
+export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => string): CachedStep | Exclude<SkipReason, 'write-failed'> {
   if (entry.actions.some((a) => a.replayable === false)) return 'not-replayable';
   const parsed = CachedStepSchema.safeParse(entry);
   if (!parsed.success) return 'invalid';
@@ -55,25 +66,67 @@ export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => stri
   return step;
 }
 
-/** Shared logic: per-file queue, parsing, merging. Subclasses only move bytes. */
+/** The cache directory (or one of its parents) is a symlink or not a directory: the cache is off. */
+export class CacheDirRefused extends Error {
+  override readonly name = 'CacheDirRefused';
+}
+
+/** A file's text plus a stamp that changes whenever the file does. */
+export interface RawFile {
+  text: string;
+  stamp: string;
+}
+
+/** Keep the last `max` entries of each index (entries are in put order), sorted by index. */
+function capVariants(steps: CachedStep[], max: number): CachedStep[] {
+  const count = new Map<number, number>();
+  const kept: CachedStep[] = [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i]!;
+    const n = count.get(s.index) ?? 0;
+    if (n >= max) continue;
+    count.set(s.index, n + 1);
+    kept.push(s);
+  }
+  // `sort` is stable, so within an index the put order (oldest first) survives.
+  return kept.reverse().sort((a, b) => a.index - b.index);
+}
+
+/** Shared logic: per-file queue, parsing, merging, parsed-file memo. Subclasses only move bytes. */
 abstract class BaseCache implements ReplayCache {
   readonly #queues = new Map<string, Promise<unknown>>();
   readonly #warned = new Set<string>();
+  /** Parsed file per name with the stamp it was read at (undefined file: unreadable or invalid). */
+  readonly #parsed = new Map<string, { stamp: string; file: CacheFile | undefined }>();
   protected readonly options: CacheOptions;
 
   constructor(options: CacheOptions = {}) {
     this.options = options;
   }
 
-  protected abstract readRaw(name: string): Promise<string | undefined>;
+  /** The file's text and stamp, or undefined when it does not exist. */
+  protected abstract readRaw(name: string): Promise<RawFile | undefined>;
+  /** The file's current stamp without reading it, or undefined when it does not exist. */
+  protected abstract stampRaw(name: string): Promise<string | undefined>;
   protected abstract writeRaw(name: string, data: string): Promise<void>;
   protected abstract removeRaw(name: string): Promise<void>;
 
-  protected warnOnce(name: string, message: string): void {
-    if (this.#warned.has(name)) return;
-    this.#warned.add(name);
+  protected warnOnce(id: string, message: string): void {
+    if (this.#warned.has(id)) return;
+    this.#warned.add(id);
     const warn = this.options.warn ?? ((m: string) => process.emitWarning(m, 'AppoloReplayCache'));
     warn(message);
+  }
+
+  #warnError(name: string, op: string, err: unknown): void {
+    if (err instanceof CacheDirRefused) this.warnOnce('dir', `replay cache disabled: ${err.message}`);
+    else this.warnOnce(`${name}:${op}`, `replay cache ${name}: ${op} failed (${(err as Error).message}); continuing without it`);
+  }
+
+  #warnUnversioned(scope: CacheScope): void {
+    if (isUnversioned(scope)) {
+      this.warnOnce('app-version', 'replay cache is not tied to an app version (version unknown, no binary hash); a new build may replay stale actions');
+    }
   }
 
   /** Runs `fn` after every earlier operation on the same file, so read-modify-write never interleaves. */
@@ -88,34 +141,62 @@ abstract class BaseCache implements ReplayCache {
     return next;
   }
 
-  /** The file for `scope` when it is valid and belongs to it (any app version), else undefined. */
-  async #load(scope: CacheScope, name: string): Promise<CacheFile | undefined> {
-    let raw: string | undefined;
+  /** The parsed file (any test, platform or version), re-read only when its stamp changed. */
+  async #parse(name: string): Promise<CacheFile | undefined> {
+    let stamp: string | undefined;
+    try {
+      stamp = await this.stampRaw(name);
+    } catch (err) {
+      this.#warnError(name, 'read', err);
+      return undefined;
+    }
+    if (stamp === undefined) {
+      this.#parsed.delete(name);
+      return undefined;
+    }
+    const memo = this.#parsed.get(name);
+    if (memo && memo.stamp === stamp) return memo.file;
+    let raw: RawFile | undefined;
     try {
       raw = await this.readRaw(name);
     } catch (err) {
-      this.warnOnce(name, `replay cache ${name} unreadable (${(err as Error).message}); treating as a miss`);
+      if (err instanceof CacheDirRefused) this.#warnError(name, 'read', err);
+      else this.warnOnce(name, `replay cache ${name} unreadable (${(err as Error).message}); treating as a miss`);
+      this.#parsed.set(name, { stamp, file: undefined });
       return undefined;
     }
-    if (raw === undefined) return undefined;
-    const parsed = parseCacheFile(raw);
-    if (!parsed.ok) {
-      this.warnOnce(name, `replay cache ${name}: ${parsed.reason}; treating as a miss`);
+    if (raw === undefined) {
+      this.#parsed.delete(name);
       return undefined;
     }
-    if (parsed.file.testId !== scope.testId || parsed.file.platform !== scope.platform) {
+    const parsed = parseCacheFile(raw.text);
+    if (!parsed.ok) this.warnOnce(name, `replay cache ${name}: ${parsed.reason}; treating as a miss`);
+    const file = parsed.ok ? parsed.file : undefined;
+    this.#parsed.set(name, { stamp: raw.stamp, file });
+    return file;
+  }
+
+  /** The file for `scope` when it is valid and belongs to it (any app version), else undefined. */
+  async #load(scope: CacheScope, name: string): Promise<CacheFile | undefined> {
+    const file = await this.#parse(name);
+    if (file && (file.testId !== scope.testId || file.platform !== scope.platform)) {
       this.warnOnce(name, `replay cache ${name} belongs to another test or platform; treating as a miss`);
       return undefined;
     }
-    return parsed.file;
+    return file;
   }
 
   async #save(name: string, file: CacheFile): Promise<void> {
-    if (file.steps.length === 0) await this.removeRaw(name);
-    else await this.writeRaw(name, `${JSON.stringify(file, null, 2)}\n`);
+    try {
+      if (file.steps.length === 0) await this.removeRaw(name);
+      else await this.writeRaw(name, `${JSON.stringify(file, null, 2)}\n`);
+    } finally {
+      this.#parsed.delete(name);
+    }
   }
 
   get(scope: CacheScope, key: string): Promise<CachedStep | undefined> {
+    this.#warnUnversioned(scope);
     const name = cacheFileName(scope.testId, scope.platform);
     return this.#serial(name, async () => {
       const file = await this.#load(scope, name);
@@ -125,51 +206,71 @@ abstract class BaseCache implements ReplayCache {
   }
 
   put(scope: CacheScope, steps: readonly StepEntryInput[]): Promise<PutResult> {
+    this.#warnUnversioned(scope);
     const name = cacheFileName(scope.testId, scope.platform);
     return this.#serial(name, async () => {
-      const result: PutResult = { stored: [], skipped: [] };
-      const byIndex = new Map<number, CachedStep | undefined>();
+      const result: PutResult = { written: true, stored: [], skipped: [] };
+      const byKey = new Map<string, CachedStep | undefined>();
       for (const entry of steps) {
         const cached = toCachedStep(entry, this.options.redact);
         if (typeof cached === 'string') {
           result.skipped.push({ index: entry.index, reason: cached });
-          byIndex.set(entry.index, undefined);
+          byKey.set(entry.key, undefined);
         } else {
           result.stored.push(entry.index);
-          byIndex.set(entry.index, cached);
+          byKey.delete(entry.key); // a later duplicate counts as the most recent put
+          byKey.set(entry.key, cached);
         }
       }
-      const old = await this.#load(scope, name);
-      const kept = old && old.appVersion === scope.appVersion ? old.steps.filter((s) => !byIndex.has(s.index)) : [];
-      const added = [...byIndex.values()].filter((s): s is CachedStep => s !== undefined);
-      const file: CacheFile = {
-        schema: CACHE_SCHEMA_VERSION,
-        testId: scope.testId,
-        platform: scope.platform,
-        appVersion: scope.appVersion,
-        steps: [...kept, ...added].sort((a, b) => a.index - b.index),
-      };
-      await this.#save(name, file);
+      try {
+        const old = await this.#load(scope, name);
+        const kept = old && old.appVersion === scope.appVersion ? old.steps.filter((s) => !byKey.has(s.key)) : [];
+        const added = [...byKey.values()].filter((s): s is CachedStep => s !== undefined);
+        const file: CacheFile = {
+          schema: CACHE_SCHEMA_VERSION,
+          testId: scope.testId,
+          platform: scope.platform,
+          appVersion: scope.appVersion,
+          steps: capVariants([...kept, ...added], MAX_VARIANTS_PER_INDEX),
+        };
+        await this.#save(name, file);
+      } catch (err) {
+        this.#warnError(name, 'write', err);
+        return {
+          written: false,
+          stored: [],
+          skipped: [...result.skipped, ...result.stored.map((index) => ({ index, reason: 'write-failed' as const }))],
+        };
+      }
       return result;
     });
   }
 
-  invalidateFrom(scope: CacheScope, index: number): Promise<void> {
+  invalidateFrom(scope: CacheScope, index: number): Promise<boolean> {
     const name = cacheFileName(scope.testId, scope.platform);
     return this.#serial(name, async () => {
-      const old = await this.#load(scope, name);
-      if (!old) {
-        if (index <= 0) await this.removeRaw(name);
-        return;
+      try {
+        const old = await this.#load(scope, name);
+        if (!old) {
+          if (index <= 0) await this.#save(name, { schema: CACHE_SCHEMA_VERSION, testId: scope.testId, platform: scope.platform, appVersion: scope.appVersion, steps: [] });
+          return true;
+        }
+        const steps = old.appVersion === scope.appVersion ? old.steps.filter((s) => s.index < index) : [];
+        if (steps.length !== old.steps.length) await this.#save(name, { ...old, steps });
+        return true;
+      } catch (err) {
+        this.#warnError(name, 'write', err);
+        return false;
       }
-      const steps = old.appVersion === scope.appVersion ? old.steps.filter((s) => s.index < index) : [];
-      if (steps.length !== old.steps.length) await this.#save(name, { ...old, steps });
     });
   }
 }
 
 /** Cache files larger than this read as a miss. */
 export const MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024;
+
+/** Where the cache lives under the workspace. */
+export const CACHE_DIR_PARTS: readonly string[] = ['.appolo', 'cache'];
 
 const IGNORED_DIR_SYNC = new Set(['EINVAL', 'EISDIR', 'EPERM', 'EBADF', 'ENOTSUP']);
 
@@ -185,41 +286,106 @@ async function syncDir(dir: string): Promise<void> {
   }
 }
 
+async function lstatOrUndefined(p: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+}
+
+const stampOf = (st: BigIntStats): string => `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+
+export interface FileCacheOptions extends CacheOptions {
+  /** Required for the file store: the run's secret redactor. */
+  redact: (text: string) => string;
+  /** Directories under the root that hold the cache. Default `CACHE_DIR_PARTS` (`.appolo/cache`). */
+  dirParts?: readonly string[];
+}
+
 /**
- * File-backed cache: one JSON file per test and platform under `dir` (normally
- * `<workspace>/.appolo/cache`). Writes are atomic (temp file, fsync, rename, dir fsync); a symlink
- * at a cache file is never followed (reads fail and count as a miss, writes replace the link).
+ * File-backed cache: one JSON file per test and platform under `<root>/.appolo/cache` (`root` is the
+ * workspace, trusted). The directories below the root are checked (and created) one level at a time
+ * with `lstat`: a symlink or non-directory there disables the cache (one warning; reads miss, writes
+ * are skipped). The cache file is opened with `O_NOFOLLOW`. Writes are atomic (temp file, fsync,
+ * rename, dir fsync) in the same checked directory.
  */
 export class FileReplayCache extends BaseCache {
-  readonly dir: string;
+  readonly root: string;
+  readonly #parts: readonly string[];
 
-  constructor(dir: string, options: CacheOptions = {}) {
+  constructor(root: string, options: FileCacheOptions) {
+    if (typeof options?.redact !== 'function') throw new TypeError('FileReplayCache needs a redact function');
     super(options);
-    this.dir = dir;
+    const parts = options.dirParts ?? CACHE_DIR_PARTS;
+    for (const p of parts) {
+      if (!p || p === '.' || p === '..' || /[/\\\0]/.test(p)) throw new TypeError(`invalid cache dir part ${JSON.stringify(p)}`);
+    }
+    this.root = path.resolve(root);
+    this.#parts = [...parts];
   }
 
-  protected async readRaw(name: string): Promise<string | undefined> {
+  /** The cache directory path (not checked). */
+  get dir(): string {
+    return path.join(this.root, ...this.#parts);
+  }
+
+  /** Walk the cache dir below the root with `lstat`, refusing symlinks; create missing levels when asked. */
+  async #checkedDir(create: boolean): Promise<string | undefined> {
+    let cur = this.root;
+    for (const part of this.#parts) {
+      cur = path.join(cur, part);
+      let st = await lstatOrUndefined(cur);
+      if (!st) {
+        if (!create) return undefined;
+        try {
+          await mkdir(cur, { mode: 0o755 });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        }
+        st = await lstat(cur);
+      }
+      if (st.isSymbolicLink()) throw new CacheDirRefused(`${cur} is a symlink`);
+      if (!st.isDirectory()) throw new CacheDirRefused(`${cur} is not a directory`);
+    }
+    return cur;
+  }
+
+  protected async stampRaw(name: string): Promise<string | undefined> {
+    const dir = await this.#checkedDir(false);
+    if (!dir) return undefined;
+    try {
+      return stampOf(await lstat(path.join(dir, name), { bigint: true }));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw err;
+    }
+  }
+
+  protected async readRaw(name: string): Promise<RawFile | undefined> {
+    const dir = await this.#checkedDir(false);
+    if (!dir) return undefined;
     let fh;
     try {
-      fh = await openInside(this.dir, [name], fsConstants.O_RDONLY);
+      fh = await openInside(dir, [name], fsConstants.O_RDONLY);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw err;
     }
     try {
-      const { size } = await fh.stat();
-      if (size > MAX_CACHE_FILE_BYTES) throw new Error(`larger than ${MAX_CACHE_FILE_BYTES} bytes`);
-      return await fh.readFile('utf8');
+      const st = await fh.stat({ bigint: true });
+      if (st.size > BigInt(MAX_CACHE_FILE_BYTES)) throw new Error(`larger than ${MAX_CACHE_FILE_BYTES} bytes`);
+      return { text: await fh.readFile('utf8'), stamp: stampOf(st) };
     } finally {
       await fh.close();
     }
   }
 
   protected async writeRaw(name: string, data: string): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    const realDir = safeJoin(this.dir, '.');
+    const dir = (await this.#checkedDir(true))!;
     const tmp = `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-    const fh = await openInside(this.dir, [tmp], fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
+    const fh = await openInside(dir, [tmp], fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
     try {
       try {
         await fh.writeFile(data, 'utf8');
@@ -227,31 +393,45 @@ export class FileReplayCache extends BaseCache {
       } finally {
         await fh.close();
       }
-      await rename(path.join(realDir, tmp), path.join(realDir, name));
+      await rename(path.join(dir, tmp), path.join(dir, name));
     } catch (err) {
-      await rm(path.join(realDir, tmp), { force: true });
+      await rm(path.join(dir, tmp), { force: true });
       throw err;
     }
-    await syncDir(realDir);
+    await syncDir(dir);
   }
 
   protected async removeRaw(name: string): Promise<void> {
-    let realDir: string;
-    try {
-      realDir = safeJoin(this.dir, '.');
-    } catch {
-      return;
-    }
-    await rm(path.join(realDir, name), { force: true });
+    const dir = await this.#checkedDir(false);
+    if (!dir) return;
+    await rm(path.join(dir, name), { force: true });
   }
 }
 
 /** In-memory cache with the same parsing and secret rules, for tests. `raw` exposes the stored file text. */
 export class MemoryReplayCache extends BaseCache {
   readonly raw = new Map<string, string>();
+  #seq = 0;
+  readonly #written = new Map<string, { text: string; stamp: string }>();
 
-  protected readRaw(name: string): Promise<string | undefined> {
-    return Promise.resolve(this.raw.get(name));
+  /** Stamp changes when `raw` is edited directly or through the cache. */
+  #stamp(name: string): string | undefined {
+    const text = this.raw.get(name);
+    if (text === undefined) return undefined;
+    const last = this.#written.get(name);
+    if (last && last.text === text) return last.stamp;
+    const stamp = String(++this.#seq);
+    this.#written.set(name, { text, stamp });
+    return stamp;
+  }
+
+  protected stampRaw(name: string): Promise<string | undefined> {
+    return Promise.resolve(this.#stamp(name));
+  }
+
+  protected readRaw(name: string): Promise<RawFile | undefined> {
+    const stamp = this.#stamp(name);
+    return Promise.resolve(stamp === undefined ? undefined : { text: this.raw.get(name)!, stamp });
   }
 
   protected writeRaw(name: string, data: string): Promise<void> {

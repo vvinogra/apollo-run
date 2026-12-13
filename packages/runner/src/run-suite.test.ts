@@ -408,30 +408,61 @@ test('a cancel during runTest: that test is cancelled, later tests do not start'
   assert.equal(out.exitCode, 2);
 });
 
-test('acquireDriver is raced against the run signal; a lease that arrives late is released', async (t) => {
+test('acquireDriver is raced against the run signal; a lease that arrives late is released before runSuite resolves', async (t) => {
   const cancel = new AbortController();
   const sinks = sinkLog();
-  const h = await harness(['a', 'b'], {}, { signal: cancel.signal, sink: sinks.factory });
+  const h = await harness(['a', 'b', 'c'], {}, { shards: 2, signal: cancel.signal, sink: sinks.factory });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
-  let deliver!: () => void;
-  const released: boolean[] = [];
+  const released: string[] = [];
   h.input.acquireDriver = (test) => {
     h.acquired.push(test.id);
+    // Ignores its signal, like a slow pool: the lease arrives well after the cancel.
     return new Promise<DriverLease>((resolve) => {
-      // Ignores its signal, like a slow pool.
-      deliver = () => resolve({ driver: new FakeApp(counterApp()), release: ({ reset }) => { released.push(reset); } });
+      cancel.signal.addEventListener('abort', () => {
+        setTimeout(() => resolve({ driver: new FakeApp(counterApp()), release: async ({ reset }) => {
+          await sleepMs(5);
+          released.push(`${test.id}:${String(reset)}`);
+        } }), 30);
+      }, { once: true });
     });
   };
   setImmediate(() => cancel.abort());
   const out = await runSuite(h.input);
-  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled'], ['b', 'cancelled']]);
-  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled'], ['b', 'cancelled'], ['c', 'cancelled']]);
+  assert.deepEqual(h.acquired, ['a', 'b']);
   assert.deepEqual(sinks.opened, []);
   assert.equal(abortListeners(cancel.signal), 0);
-  assert.deepEqual(released, [], 'nothing to release yet');
-  deliver();
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(released, [false], 'the late lease was given back');
+  assert.deepEqual(released.sort(), ['a:false', 'b:false'], 'both late leases were given back before the run ended');
+});
+
+test('problems are in a fixed order with shards: the run\'s own first, then per test in suite order', async (t) => {
+  // a ends last, so its release problem happens last, but it is still listed first among the tests.
+  const dev = devices(['d1', 'd2'], async (id, run) => {
+    if (id === 'a') await sleepMs(40);
+    await run();
+  });
+  const h = await harness(['a', 'b', 'c', 'd'], {}, {
+    shards: 2,
+    problems: [{ kind: 'spec', message: 'tests/bad.yaml:3: steps: required' }],
+    acquireDriver: async (test, signal) => {
+      const lease = await dev.acquireDriver(test, signal);
+      return { ...lease, release: async (o) => { await lease.release(o); throw new Error('adb gone'); } };
+    },
+  });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.ok(dev.log.indexOf('end a') > dev.log.indexOf('end b'), 'a ended after b');
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['spec', undefined], ['device', 'a'], ['device', 'b'], ['device', 'c'], ['device', 'd']]);
+});
+
+test('the caller signal listener is removed even when runSuite throws', async (t) => {
+  const cancel = new AbortController();
+  const h = await harness(['a'], {}, { signal: cancel.signal });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // A run budget config whose getter throws something that is not a BudgetConfigError.
+  h.input.budget = { get maxCostUsdPerRun(): number { throw new TypeError('boom'); } };
+  await assert.rejects(runSuite(h.input), /boom/);
+  assert.equal(abortListeners(cancel.signal), 0);
 });
 
 test('deviceSettled: false on a normal test releases the device with reset: true', async (t) => {

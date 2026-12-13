@@ -38,7 +38,9 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  *   2. Resolve the test's budget (a BudgetConfigError makes the test an `infra` error).
  *   3. `acquireDriver(test, signal)`, raced against the run signal: a cancel while it is pending
  *      makes the test not started (`cancelled`) at once, and a lease that still arrives later is
- *      released with `{ reset: false }` (a late release failure is ignored: the reports are done).
+ *      released with `{ reset: false }`. Before it writes the reports, runSuite waits up to
+ *      LATE_LEASE_WAIT_MS for those acquires to settle and their leases to be released (so the
+ *      caller can shut the pool down after it); a late release failure is ignored.
  *   4. `RunBudget.startTest`, then the sink (`sink(test, dir)`), then `runTest`. The sink is created
  *      only once the test will run, so every sink that is created gets `finish` exactly once.
  *   5. Release the device with `{ reset: true }` when the result says `deviceSettled: false`
@@ -74,7 +76,9 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
  * that fails because the run was cancelled makes it not started. A SinkError keeps the test's
  * result and adds a `sink` problem; a failing `release` adds a `device` problem; a failing report
- * write adds a `reports` problem. Each problem is exit 2. An invalid run budget config adds a
+ * write adds a `reports` problem. Each problem is exit 2. `problems` lists the run's own (the
+ * caller's `problems`, then `config`) first, then each test's in suite order (also with shards),
+ * then `reports`. An invalid run budget config adds a
  * `config` problem and runs nothing (every test is `infra`).
  *
  * Only a programmer error (runTest rejecting with anything but a SinkError, for example a bad
@@ -152,6 +156,9 @@ export interface RunSuiteResult {
   exitCode: ExitCode;
 }
 
+/** How long runSuite waits, before writing the reports, for leases that arrived after a cancel to be released. */
+export const LATE_LEASE_WAIT_MS = 5_000;
+
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** What the meter already charged an attempt that ended in a runner error. */
@@ -217,15 +224,33 @@ type Attempt =
  */
 const retryable = (r: TestResult): boolean => testExitCode(r) === EXIT_FAILED;
 
+/** Wait for `releases` to settle, at most LATE_LEASE_WAIT_MS (a hung acquire must not hold up the reports). */
+async function settleLateReleases(releases: readonly Promise<unknown>[]): Promise<void> {
+  if (!releases.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cap = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, LATE_LEASE_WAIT_MS);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([Promise.allSettled(releases), cap]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Run `input.tests` (in `shards` parallel workers) and write the run's reports. See the top of this file. */
 export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   const clock = input.clock ?? systemClock;
   const startedAt = clock.now();
   const { signal, testOptions = {} } = input;
   const scrub = (text: string): string => (testOptions.vault ? testOptions.vault.scrub(text) : text);
-  const problems: RunProblem[] = [...(input.problems ?? [])];
+  /** The run's own problems (the caller's, config); each test's go in its slot. */
+  const suiteProblems: RunProblem[] = [...(input.problems ?? [])];
   /** Per test, in suite order: what it reported. Workers fill their own slots, so order holds. */
-  const slots = input.tests.map(() => ({ entries: [] as Entry[], notStarted: [] as ReportNotStarted[] }));
+  const slots = input.tests.map(() => ({ entries: [] as Entry[], notStarted: [] as ReportNotStarted[], problems: [] as RunProblem[] }));
+  /** Releases of leases that arrived after a cancel; awaited (capped) before the reports. */
+  const lateReleases: Promise<unknown>[] = [];
   let programmerError: { error: unknown } | undefined;
 
   /**
@@ -236,308 +261,313 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   const onCallerAbort = (): void => runController.abort(signal?.reason);
   if (signal?.aborted) runController.abort(signal.reason);
   else signal?.addEventListener('abort', onCallerAbort, { once: true });
-  const runSignal = runController.signal;
-  const recordProgrammerError = (error: unknown): void => {
-    programmerError ??= { error };
-    runController.abort(new Error('run aborted: runner error in another test'));
-  };
-
-  const addInfra = (i: number, test: CompiledTest, message: string, limits?: EffectiveBudget): TestResult => {
-    const result = infraResult(test, scrub(message));
-    slots[i]!.entries.push({ test, result, ...(limits ? { limits } : {}) });
-    return result;
-  };
-  const skip = (i: number, test: CompiledTest, why: NotStartedTest['notStarted']): void => {
-    slots[i]!.notStarted.push({ testId: test.id, notStarted: programmerError ? 'aborted' : why, ...where(test) });
-  };
-  const sinkProblem = (test: CompiledTest, err: unknown): void => {
-    problems.push({ kind: 'sink', testId: test.id, message: scrub(`artifact sink failed for test ${test.id}: ${messageOf(err)}`) });
-  };
-
-  /** `acquireDriver`, raced against the run signal; a lease that arrives after a cancel is released. */
-  const acquire = async (test: CompiledTest): Promise<Acquired> => {
-    if (runSignal.aborted) return { cancelled: true };
-    const pending: Promise<Acquired> = (async () => ({ lease: await input.acquireDriver(test, runSignal) }))()
-      .catch((error: unknown) => ({ error }));
-    let onAbort!: () => void;
-    const aborted = new Promise<Acquired>((resolve) => {
-      onAbort = () => resolve({ cancelled: true });
-      runSignal.addEventListener('abort', onAbort, { once: true });
-    });
-    try {
-      const first = await Promise.race([pending, aborted]);
-      if ('cancelled' in first) {
-        // Nobody will use this lease: give it back when (if) it arrives.
-        void pending.then((a) => ('lease' in a ? a.lease.release({ reset: false }) : undefined)).catch(() => {});
-      }
-      return first;
-    } finally {
-      runSignal.removeEventListener('abort', onAbort);
-    }
-  };
-
-  const shards = input.shards ?? 1;
-  let run: RunBudget | undefined;
-  let configError: string | undefined;
-  if (!Number.isSafeInteger(shards) || shards < 1) {
-    configError = `shards must be a positive integer, got ${String(shards)}`;
-  } else {
-    try {
-      run = new RunBudget({ ...(input.budget ? { config: input.budget } : {}), signal: runSignal, clock });
-    } catch (err) {
-      if (!(err instanceof BudgetConfigError)) throw err;
-      configError = err.message;
-    }
-  }
-  if (configError !== undefined) {
-    problems.push({ kind: 'config', message: configError });
-    for (const [i, test] of input.tests.entries()) addInfra(i, test, `not run: ${configError}`);
-  }
-
-  /**
-   * One attempt at `test`: lease a device, start a fresh test budget (under `budgetId`), open the
-   * sink in `dir`, run it, release the device. Never throws: a programmer error is recorded in
-   * `programmerError` and returned as `runner-error`.
-   */
-  const runAttempt = async (rb: RunBudget, test: CompiledTest, budgetId: string, dir: () => string): Promise<Attempt> => {
-    const acquired = await acquire(test);
-    if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
-    if ('error' in acquired) {
-      if (runSignal.aborted) return { kind: 'not-started', why: 'cancelled' };
-      return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
-    }
-    const { lease } = acquired;
-    let reset = false;
-    try {
-      let budget: TestBudget;
-      try {
-        budget = rb.startTest({ ...test, id: budgetId });
-      } catch (err) {
-        if (err instanceof RunBudgetExhaustedError) return { kind: 'not-started', why: err.reason };
-        return { kind: 'not-run', problem: 'config', message: `not run: ${messageOf(err)}` };
-      }
-      let sink: ArtifactSink | undefined;
-      try {
-        sink = input.sink?.(test, dir());
-      } catch (err) {
-        budget.dispose();
-        return { kind: 'not-run', problem: 'sink', message: `not run: artifact sink could not be created: ${messageOf(err)}` };
-      }
-      // Tracks whether runTest got as far as `finish`, so a programmer error finishes the sink only if it did not.
-      let finishCalled = false;
-      const tracked: ArtifactSink = {
-        ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
-        finish: (r) => {
-          finishCalled = true;
-          return sink?.finish(r);
-        },
-      };
-      let result: TestResult;
-      try {
-        result = await runTest({
-          ...testOptions,
-          test,
-          driver: lease.driver,
-          llm: (meter) => input.llm(meter, test),
-          budget,
-          sink: tracked,
-          ...(lease.platform ? { platform: lease.platform } : {}),
-        });
-      } catch (err) {
-        if (!(err instanceof SinkError)) {
-          reset = true;
-          // The meter has already charged this attempt (and its teardown, under `<id>#teardown`):
-          // keep that spend on the result so the reports' cost matches the run meter.
-          const spent: Spent = {
-            meteredCostUsd: budget.spentUsd(),
-            teardownCostUsd: rb.meter.total(`${budget.testId}#teardown`).costUsd,
-            durationMs: budget.elapsedMs(),
-          };
-          try {
-            budget.dispose();
-          } catch {
-            // The programmer error is what gets rethrown.
-          }
-          recordProgrammerError(err);
-          const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`), spent);
-          if (sink && !finishCalled) {
-            try {
-              await sink.finish(infra);
-            } catch (finishErr) {
-              sinkProblem(test, finishErr);
-            }
-          }
-          return { kind: 'runner-error', result: infra };
-        }
-        result = err.result;
-        problems.push({ kind: 'sink', testId: test.id, message: scrub(err.message) });
-      }
-      let artifacts: readonly string[] | undefined;
-      try {
-        artifacts = sink?.artifacts?.();
-      } catch (err) {
-        sinkProblem(test, err);
-      }
-      reset = !result.deviceSettled;
-      return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };
-    } finally {
-      try {
-        await lease.release({ reset });
-      } catch (err) {
-        problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
-      }
-    }
-  };
-
-  const seen = new Set<string>();
-  const duplicate = input.tests.map((t) => {
-    const dup = seen.has(t.id);
-    seen.add(t.id);
-    return dup;
-  });
-
-  /** Test `i` with its retries; its outcome goes in `slots[i]`. Never throws (see runAttempt). */
-  const runOne = async (run: RunBudget, i: number, test: CompiledTest): Promise<void> => {
-    if (duplicate[i]) {
-      addInfra(i, test, `not run: duplicate test id ${test.id} (ids must be unique in a run)`);
-      return;
-    }
-    if (!run.canStartTest()) {
-      skip(i, test, runSignal.aborted ? 'cancelled' : 'budget');
-      return;
-    }
-    let limits: EffectiveBudget;
-    try {
-      limits = run.resolve(test);
-    } catch (err) {
-      addInfra(i, test, `not run: ${messageOf(err)}`);
-      return;
-    }
-    const retries = input.retries ?? test.retries;
-    const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? Math.min(retries, MAX_RETRIES) : 0);
-    /** Every attempt that ran, in order; `kept` indexes the one that is reported. */
-    const ran: TestResult[] = [];
-    const artifacts: string[] = [];
-    let kept = -1;
-    /** Set when a retry ran but ended in an exit-2 result: why its failed predecessor stands. */
-    let retryStop: { message: string; runLimit: boolean } | undefined;
-    /** Earlier attempts' messages, spend, actions and time, merged into the reported result. */
-    const merged = (result: TestResult, attempts: number, others: readonly TestResult[], before: readonly TestResult[]): TestResult => {
-      if (!others.length) return result;
-      return {
-        ...result,
-        attempts,
-        ...(result.status === 'passed' && before.length ? { flaky: true } : {}),
-        flakyFailures: [...before.map((r) => scrub(r.message)), ...(retryStop ? [retryStop.message] : [])],
-        retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
-        retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
-        retriedActions: others.reduce((sum, r) => sum + r.actionsUsed + (r.teardown?.steps.reduce((n, s) => n + s.actionsUsed, 0) ?? 0), 0),
-        ...(retryStop?.runLimit ? { retryStoppedByRunLimit: true } : {}),
-      };
+  try {
+    const runSignal = runController.signal;
+    const recordProgrammerError = (error: unknown): void => {
+      programmerError ??= { error };
+      runController.abort(new Error('run aborted: runner error in another test'));
     };
-    for (let n = 1; n <= maxAttempts; n++) {
-      // A retry starts only when the run could start a new test: not after a cancel or once the
-      // run's cost limit is reached. The failed attempt's result then stands.
-      if (n > 1 && !run.canStartTest()) break;
-      const segments = test.id.split('/');
-      const dir = (): string =>
-        n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
-      const attempt = await runAttempt(run, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
-      if (attempt.kind === 'runner-error') {
-        // Earlier attempts' messages, spend and artifacts stay with the test; the workers stop
-        // taking tests and the ones not reached are recorded as `aborted` below.
-        slots[i]!.entries.push({ test, result: merged(attempt.result, n, ran, ran), limits, ...(artifacts.length ? { artifacts } : {}) });
+
+    const addInfra = (i: number, test: CompiledTest, message: string, limits?: EffectiveBudget): TestResult => {
+      const result = infraResult(test, scrub(message));
+      slots[i]!.entries.push({ test, result, ...(limits ? { limits } : {}) });
+      return result;
+    };
+    const skip = (i: number, test: CompiledTest, why: NotStartedTest['notStarted']): void => {
+      slots[i]!.notStarted.push({ testId: test.id, notStarted: programmerError ? 'aborted' : why, ...where(test) });
+    };
+    const sinkProblem = (i: number, test: CompiledTest, err: unknown): void => {
+      slots[i]!.problems.push({ kind: 'sink', testId: test.id, message: scrub(`artifact sink failed for test ${test.id}: ${messageOf(err)}`) });
+    };
+
+    /** `acquireDriver`, raced against the run signal; a lease that arrives after a cancel is released. */
+    const acquire = async (test: CompiledTest): Promise<Acquired> => {
+      if (runSignal.aborted) return { cancelled: true };
+      const pending: Promise<Acquired> = (async () => ({ lease: await input.acquireDriver(test, runSignal) }))()
+        .catch((error: unknown) => ({ error }));
+      let onAbort!: () => void;
+      const aborted = new Promise<Acquired>((resolve) => {
+        onAbort = () => resolve({ cancelled: true });
+        runSignal.addEventListener('abort', onAbort, { once: true });
+      });
+      try {
+        const first = await Promise.race([pending, aborted]);
+        if ('cancelled' in first) {
+          // Nobody will use this lease: give it back when (if) it arrives.
+          lateReleases.push(pending.then((a) => ('lease' in a ? a.lease.release({ reset: false }) : undefined)).catch(() => {}));
+        }
+        return first;
+      } finally {
+        runSignal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const shards = input.shards ?? 1;
+    let run: RunBudget | undefined;
+    let configError: string | undefined;
+    if (!Number.isSafeInteger(shards) || shards < 1) {
+      configError = `shards must be a positive integer, got ${String(shards)}`;
+    } else {
+      try {
+        run = new RunBudget({ ...(input.budget ? { config: input.budget } : {}), signal: runSignal, clock });
+      } catch (err) {
+        if (!(err instanceof BudgetConfigError)) throw err;
+        configError = err.message;
+      }
+    }
+    if (configError !== undefined) {
+      suiteProblems.push({ kind: 'config', message: configError });
+      for (const [i, test] of input.tests.entries()) addInfra(i, test, `not run: ${configError}`);
+    }
+
+    /**
+     * One attempt at `test`: lease a device, start a fresh test budget (under `budgetId`), open the
+     * sink in `dir`, run it, release the device. Never throws: a programmer error is recorded in
+     * `programmerError` and returned as `runner-error`.
+     */
+    const runAttempt = async (rb: RunBudget, i: number, test: CompiledTest, budgetId: string, dir: () => string): Promise<Attempt> => {
+      const acquired = await acquire(test);
+      if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
+      if ('error' in acquired) {
+        if (runSignal.aborted) return { kind: 'not-started', why: 'cancelled' };
+        return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
+      }
+      const { lease } = acquired;
+      let reset = false;
+      try {
+        let budget: TestBudget;
+        try {
+          budget = rb.startTest({ ...test, id: budgetId });
+        } catch (err) {
+          if (err instanceof RunBudgetExhaustedError) return { kind: 'not-started', why: err.reason };
+          return { kind: 'not-run', problem: 'config', message: `not run: ${messageOf(err)}` };
+        }
+        let sink: ArtifactSink | undefined;
+        try {
+          sink = input.sink?.(test, dir());
+        } catch (err) {
+          budget.dispose();
+          return { kind: 'not-run', problem: 'sink', message: `not run: artifact sink could not be created: ${messageOf(err)}` };
+        }
+        // Tracks whether runTest got as far as `finish`, so a programmer error finishes the sink only if it did not.
+        let finishCalled = false;
+        const tracked: ArtifactSink = {
+          ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
+          finish: (r) => {
+            finishCalled = true;
+            return sink?.finish(r);
+          },
+        };
+        let result: TestResult;
+        try {
+          result = await runTest({
+            ...testOptions,
+            test,
+            driver: lease.driver,
+            llm: (meter) => input.llm(meter, test),
+            budget,
+            sink: tracked,
+            ...(lease.platform ? { platform: lease.platform } : {}),
+          });
+        } catch (err) {
+          if (!(err instanceof SinkError)) {
+            reset = true;
+            // The meter has already charged this attempt (and its teardown, under `<id>#teardown`):
+            // keep that spend on the result so the reports' cost matches the run meter.
+            const spent: Spent = {
+              meteredCostUsd: budget.spentUsd(),
+              teardownCostUsd: rb.meter.total(`${budget.testId}#teardown`).costUsd,
+              durationMs: budget.elapsedMs(),
+            };
+            try {
+              budget.dispose();
+            } catch {
+              // The programmer error is what gets rethrown.
+            }
+            recordProgrammerError(err);
+            const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`), spent);
+            if (sink && !finishCalled) {
+              try {
+                await sink.finish(infra);
+              } catch (finishErr) {
+                sinkProblem(i, test, finishErr);
+              }
+            }
+            return { kind: 'runner-error', result: infra };
+          }
+          result = err.result;
+          slots[i]!.problems.push({ kind: 'sink', testId: test.id, message: scrub(err.message) });
+        }
+        let artifacts: readonly string[] | undefined;
+        try {
+          artifacts = sink?.artifacts?.();
+        } catch (err) {
+          sinkProblem(i, test, err);
+        }
+        reset = !result.deviceSettled;
+        return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };
+      } finally {
+        try {
+          await lease.release({ reset });
+        } catch (err) {
+          slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
+        }
+      }
+    };
+
+    const seen = new Set<string>();
+    const duplicate = input.tests.map((t) => {
+      const dup = seen.has(t.id);
+      seen.add(t.id);
+      return dup;
+    });
+
+    /** Test `i` with its retries; its outcome goes in `slots[i]`. Never throws (see runAttempt). */
+    const runOne = async (run: RunBudget, i: number, test: CompiledTest): Promise<void> => {
+      if (duplicate[i]) {
+        addInfra(i, test, `not run: duplicate test id ${test.id} (ids must be unique in a run)`);
         return;
       }
-      if (attempt.kind !== 'ran') {
-        if (n === 1) {
-          if (attempt.kind === 'not-started') skip(i, test, attempt.why);
-          else addInfra(i, test, attempt.message, limits);
+      if (!run.canStartTest()) {
+        skip(i, test, runSignal.aborted ? 'cancelled' : 'budget');
+        return;
+      }
+      let limits: EffectiveBudget;
+      try {
+        limits = run.resolve(test);
+      } catch (err) {
+        addInfra(i, test, `not run: ${messageOf(err)}`);
+        return;
+      }
+      const retries = input.retries ?? test.retries;
+      const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? Math.min(retries, MAX_RETRIES) : 0);
+      /** Every attempt that ran, in order; `kept` indexes the one that is reported. */
+      const ran: TestResult[] = [];
+      const artifacts: string[] = [];
+      let kept = -1;
+      /** Set when a retry ran but ended in an exit-2 result: why its failed predecessor stands. */
+      let retryStop: { message: string; runLimit: boolean } | undefined;
+      /** Earlier attempts' messages, spend, actions and time, merged into the reported result. */
+      const merged = (result: TestResult, attempts: number, others: readonly TestResult[], before: readonly TestResult[]): TestResult => {
+        if (!others.length) return result;
+        return {
+          ...result,
+          attempts,
+          ...(result.status === 'passed' && before.length ? { flaky: true } : {}),
+          flakyFailures: [...before.map((r) => scrub(r.message)), ...(retryStop ? [retryStop.message] : [])],
+          retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
+          retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
+          retriedActions: others.reduce((sum, r) => sum + r.actionsUsed + (r.teardown?.steps.reduce((n, s) => n + s.actionsUsed, 0) ?? 0), 0),
+          ...(retryStop?.runLimit ? { retryStoppedByRunLimit: true } : {}),
+        };
+      };
+      for (let n = 1; n <= maxAttempts; n++) {
+        // A retry starts only when the run could start a new test: not after a cancel or once the
+        // run's cost limit is reached. The failed attempt's result then stands.
+        if (n > 1 && !run.canStartTest()) break;
+        const segments = test.id.split('/');
+        const dir = (): string =>
+          n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
+        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
+        if (attempt.kind === 'runner-error') {
+          // Earlier attempts' messages, spend and artifacts stay with the test; the workers stop
+          // taking tests and the ones not reached are recorded as `aborted` below.
+          slots[i]!.entries.push({ test, result: merged(attempt.result, n, ran, ran), limits, ...(artifacts.length ? { artifacts } : {}) });
           return;
         }
-        // A retry that could not start keeps the last attempt's result. Cancel and the run's
-        // cost limit are already in the report; an infrastructure failure is a run problem.
-        if (attempt.kind === 'not-run') {
-          problems.push({ kind: attempt.problem, testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
+        if (attempt.kind !== 'ran') {
+          if (n === 1) {
+            if (attempt.kind === 'not-started') skip(i, test, attempt.why);
+            else addInfra(i, test, attempt.message, limits);
+            return;
+          }
+          // A retry that could not start keeps the last attempt's result. Cancel and the run's
+          // cost limit are already in the report; an infrastructure failure is a run problem.
+          if (attempt.kind === 'not-run') {
+            slots[i]!.problems.push({ kind: attempt.problem, testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
+          }
+          break;
         }
-        break;
-      }
-      ran.push(attempt.result);
-      artifacts.push(...attempt.artifacts);
-      if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
-        // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
-        // result stands, like a retry that could not start, and the run is incomplete. The
-        // problem's message also goes in the test's rerun failures, so the reports say why the
-        // last attempt does not count.
-        const r = attempt.result;
-        const runLimit = r.reason === 'budget' && r.budgetScope === 'run';
-        const what = r.reason === 'cancelled'
-          ? 'was cancelled, the failed result stands'
-          : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
-        retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
-        problems.push({ kind: 'retry', testId: test.id, message: retryStop.message });
-        break;
-      }
-      kept = ran.length - 1;
-      if (!retryable(attempt.result)) break;
-      if (n < maxAttempts && !attempt.result.deviceSettled) {
-        // A driver call may still land on the device and pools may not reset it yet (bead
-        // appolo-gmd.2): a retry on it would not tell anything.
-        ran[kept] = { ...attempt.result, message: `${attempt.result.message} (not retried: device still busy)` };
-        break;
-      }
-    }
-    if (kept < 0) return;
-    const result = merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept));
-    slots[i]!.entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
-  };
-
-  if (run) {
-    const rb = run;
-    let next = 0;
-    // Each worker takes the next test in suite order until the list is done or a programmer error
-    // stops the run. A worker never throws: anything runOne lets escape is a programmer error too.
-    const worker = async (): Promise<void> => {
-      while (!programmerError && next < input.tests.length) {
-        const i = next++;
-        try {
-          await runOne(rb, i, input.tests[i]!);
-        } catch (err) {
-          recordProgrammerError(err);
+        ran.push(attempt.result);
+        artifacts.push(...attempt.artifacts);
+        if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
+          // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
+          // result stands, like a retry that could not start, and the run is incomplete. The
+          // problem's message also goes in the test's rerun failures, so the reports say why the
+          // last attempt does not count.
+          const r = attempt.result;
+          const runLimit = r.reason === 'budget' && r.budgetScope === 'run';
+          const what = r.reason === 'cancelled'
+            ? 'was cancelled, the failed result stands'
+            : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
+          retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
+          slots[i]!.problems.push({ kind: 'retry', testId: test.id, message: retryStop.message });
+          break;
+        }
+        kept = ran.length - 1;
+        if (!retryable(attempt.result)) break;
+        if (n < maxAttempts && !attempt.result.deviceSettled) {
+          // A driver call may still land on the device and pools may not reset it yet (bead
+          // appolo-gmd.2): a retry on it would not tell anything.
+          ran[kept] = { ...attempt.result, message: `${attempt.result.message} (not retried: device still busy)` };
+          break;
         }
       }
+      if (kept < 0) return;
+      const result = merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept));
+      slots[i]!.entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
     };
-    await Promise.all(Array.from({ length: Math.min(shards, input.tests.length) }, worker));
-    for (let i = next; i < input.tests.length; i++) skip(i, input.tests[i]!, 'aborted');
+
+    if (run) {
+      const rb = run;
+      let next = 0;
+      // Each worker takes the next test in suite order until the list is done or a programmer error
+      // stops the run. A worker never throws: anything runOne lets escape is a programmer error too.
+      const worker = async (): Promise<void> => {
+        while (!programmerError && next < input.tests.length) {
+          const i = next++;
+          try {
+            await runOne(rb, i, input.tests[i]!);
+          } catch (err) {
+            recordProgrammerError(err);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(shards, input.tests.length) }, worker));
+      for (let i = next; i < input.tests.length; i++) skip(i, input.tests[i]!, 'aborted');
+    }
+    await settleLateReleases(lateReleases);
+
+    const problems: RunProblem[] = [...suiteProblems, ...slots.flatMap((s) => s.problems)];
+    const entries = slots.flatMap((s) => s.entries);
+    const notStarted = slots.flatMap((s) => s.notStarted);
+    const results = entries.map((e) => e.result);
+    const cancelled = signal?.aborted ?? false;
+    const budgetEntries: (TestBudgetReport | NotStartedTest)[] = [
+      ...entries.flatMap((e) => (e.limits ? [testBudgetReport(e.result, e.limits)] : [])),
+      ...notStarted,
+    ];
+    const budget = runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity });
+
+    let reports: RunSuiteResult['reports'];
+    try {
+      reports = await writeReports(input.artifactsDir, {
+        suiteName: input.suiteName,
+        tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
+        notStarted,
+        startedAt,
+        durationMs: clock.now() - startedAt,
+        ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
+        budget,
+      }, input.reportOptions);
+    } catch (err) {
+      problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
+    }
+
+    if (programmerError) throw programmerError.error;
+    const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
+    return { results, notStarted, problems, ...(reports ? { reports } : {}), budget, cancelled, exitCode };
+  } finally {
+    signal?.removeEventListener('abort', onCallerAbort);
   }
-  signal?.removeEventListener('abort', onCallerAbort);
-
-  const entries = slots.flatMap((s) => s.entries);
-  const notStarted = slots.flatMap((s) => s.notStarted);
-  const results = entries.map((e) => e.result);
-  const cancelled = signal?.aborted ?? false;
-  const budgetEntries: (TestBudgetReport | NotStartedTest)[] = [
-    ...entries.flatMap((e) => (e.limits ? [testBudgetReport(e.result, e.limits)] : [])),
-    ...notStarted,
-  ];
-  const budget = runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity });
-
-  let reports: RunSuiteResult['reports'];
-  try {
-    reports = await writeReports(input.artifactsDir, {
-      suiteName: input.suiteName,
-      tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
-      notStarted,
-      startedAt,
-      durationMs: clock.now() - startedAt,
-      ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
-      budget,
-    }, input.reportOptions);
-  } catch (err) {
-    problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
-  }
-
-  if (programmerError) throw programmerError.error;
-  const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
-  return { results, notStarted, problems, ...(reports ? { reports } : {}), budget, cancelled, exitCode };
 }

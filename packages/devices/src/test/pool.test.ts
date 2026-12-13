@@ -291,3 +291,90 @@ test('a stale takeover guard is removed only if it is still the guard judged sta
   assert.ok(!existsSync(guard));
   assert.deepEqual(readdirSync(lockDir).filter((f) => f.endsWith('.rm')), [], 'no leftovers');
 });
+
+const android = devices.filter((d) => d.platform === 'android');
+
+/** A pool whose waiters only wake on a release in this process (polling is effectively off). */
+function gatedPool() {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  let calls = 0;
+  let gate: Promise<void> | undefined;
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 60_000,
+    discover: async () => {
+      calls++;
+      if (gate) await gate;
+      return devices;
+    },
+    createDriver: async (d) => fakeDriver(d, []),
+  });
+  return { pool, calls: () => calls, setGate: (g: Promise<void> | undefined) => { gate = g; } };
+}
+
+const tick = (ms = 20): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+test('waiting acquires get released devices oldest first, and a releasing worker cannot jump the queue', async () => {
+  const { pool } = gatedPool();
+  const a = await pool.acquire({ platform: 'android' });
+  const b = await pool.acquire({ platform: 'android' });
+  const order: string[] = [];
+  const w1 = pool.acquire({ platform: 'android' }).then((d) => { order.push('w1'); return d; });
+  await tick();
+  const w2 = pool.acquire({ platform: 'android' }).then((d) => { order.push('w2'); return d; });
+  await tick();
+  await pool.release(a);
+  const d1 = await w1;
+  assert.equal(d1.device.id, a.device.id);
+  assert.deepEqual(order, ['w1']);
+  // The worker that held b releases it and asks again at once: w2 was waiting first.
+  await pool.release(b);
+  const again = pool.acquire({ platform: 'android' }).then((d) => { order.push('again'); return d; });
+  const d2 = await w2;
+  assert.equal(d2.device.id, b.device.id);
+  await tick();
+  assert.deepEqual(order, ['w1', 'w2'], 'the new acquire still waits');
+  await pool.release(d1);
+  const d3 = await again;
+  assert.deepEqual(order, ['w1', 'w2', 'again']);
+  await pool.release(d2);
+  await pool.release(d3);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('acquires share one discover() call in flight', async () => {
+  const { pool, calls, setGate } = gatedPool();
+  let open!: () => void;
+  setGate(new Promise<void>((r) => { open = r; }));
+  const all = Promise.all([pool.acquire({ platform: 'android' }), pool.acquire({ platform: 'android' }), pool.acquire({ id: 'SIM-1' })]);
+  await tick();
+  assert.equal(calls(), 1);
+  setGate(undefined);
+  open();
+  const drivers = await all;
+  assert.equal(new Set(drivers.map((d) => d.device.id)).size, 3);
+  for (const d of drivers) await pool.release(d);
+});
+
+test('a waiting acquire aborted after a device was handed to it passes the device to the next waiter', async () => {
+  const { pool, setGate } = gatedPool();
+  const held = await Promise.all(android.map(() => pool.acquire({ platform: 'android' })));
+  const ac = new AbortController();
+  const w1 = pool.acquire({ platform: 'android' }, ac.signal);
+  await tick();
+  const w2 = pool.acquire({ platform: 'android' });
+  await tick();
+  // w1 is handed the device but is aborted while it re-discovers.
+  let open!: () => void;
+  setGate(new Promise<void>((r) => { open = r; }));
+  await pool.release(held[0]!);
+  await tick();
+  ac.abort(new Error('run cancelled'));
+  await assert.rejects(w1, /run cancelled/);
+  setGate(undefined);
+  open();
+  const d = await w2;
+  assert.equal(d.device.id, held[0]!.device.id);
+  await pool.release(d);
+  await pool.release(held[1]!);
+  assert.deepEqual(pool.leased(), []);
+});

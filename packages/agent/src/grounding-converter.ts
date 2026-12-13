@@ -10,7 +10,13 @@ export const NORMALIZED_MAX = 1000;
 export class GroundingError extends Error {
   override readonly name = 'GroundingError';
   constructor(
-    readonly code: 'unknown-index' | 'no-bounds' | 'out-of-range' | 'no-screen-size' | 'off-screen',
+    readonly code:
+      | 'unknown-index'
+      | 'no-bounds'
+      | 'out-of-range'
+      | 'no-screen-size'
+      | 'off-screen'
+      | 'not-found',
     message: string,
   ) {
     super(message);

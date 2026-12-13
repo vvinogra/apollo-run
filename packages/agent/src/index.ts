@@ -4,16 +4,24 @@ import type { Driver, DriverAction, Observation } from '@appolo/devices';
 export type Profile = 'flash' | 'pro';
 
 export interface StepResult {
-  status: 'passed' | 'failed' | 'inconclusive';
+  /** `error`: the step could not run to a verdict (aborted, model or device error); not a product failure. */
+  status: 'passed' | 'failed' | 'inconclusive' | 'error';
   actions: ResolvedAction[];
   reason: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
 }
 
+/** `wait` is not a device action: the loop sleeps (abortably) instead of calling the driver. */
+export type WaitAction = { type: 'wait'; ms: number };
+/** What a step performs: a device action or a wait. */
+export type StepAction = DriverAction | WaitAction;
+
+export interface Selector { id?: string; text?: string; label?: string; role?: string; index?: number }
+
 /** An action plus the selector that found its target, so replay can re-find it. */
 export interface ResolvedAction {
-  action: DriverAction;
-  selector?: { id?: string; text?: string; label?: string; role?: string; index?: number };
+  action: StepAction;
+  selector?: Selector;
   before: string; // screenshot hash
   after: string;
 }
@@ -56,3 +64,17 @@ export {
 } from './planner.js';
 export { ground, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
+export {
+  flashPolicy,
+  intentToAction,
+  permissionsAction,
+  runFlashStep,
+  screenshotHash,
+  selectorOf,
+  swipePoints,
+  EDGE_INSET,
+  SWIPE_MARGIN,
+  type FlashEvent,
+  type FlashStepInput,
+  type TargetGrounding,
+} from './flash.js';

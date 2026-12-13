@@ -3,17 +3,19 @@ import type { TestCase } from '@appolo/spec';
 
 /**
  * Budget model for a run and the tests in it: how long a test may run, how much it may spend and
- * how many device actions a step may take, plus the run-wide spend limit.
+ * how many device actions it may take, plus the run-wide spend limit. Actions have two limits:
+ * `maxActionsPerStep` (each step's own cap, Flash `maxActions`) and `maxActionsPerTest` (a running
+ * total across the test's steps); runTest gives each step `min(perStep, what the test has left)`.
  *
  * Precedence for each per-test value (`resolveTestBudget`):
  *
- *   1. the test file (`timeout_s`, `max_cost_usd`), else
+ *   1. the test file (`timeout_s`, `max_cost_usd`, `max_actions` for the per-test action total), else
  *   2. the run's defaults (`RunBudgetConfig.defaults`, from `appolo.config.yaml`), else
  *   3. the built-in `DEFAULT_BUDGETS`;
  *
  * then clamped down to the run's caps (`RunBudgetConfig.caps`, from CLI flags), so a cap can only
- * tighten a value, never loosen it. Tests have no `max_actions` key: `maxActions` comes from
- * defaults then built-ins, clamped by the cap. Every value is validated (positive, finite, actions
+ * tighten a value, never loosen it. `maxActionsPerStep` has no test-file key: it comes from defaults
+ * then built-ins, clamped by the cap. Every value is validated (positive, finite, actions
  * an integer, timeouts within what a timer can hold); invalid input throws BudgetConfigError rather
  * than being clamped, so a typo fails loudly.
  */
@@ -24,6 +26,7 @@ export interface Budgets {
   testTimeoutS: number;
   runTimeoutS: number;
   maxActionsPerStep: number;
+  maxActionsPerTest: number;
   maxCostUsdPerTest: number;
   maxCostUsdPerRun: number;
 }
@@ -33,6 +36,7 @@ export const DEFAULT_BUDGETS: Budgets = {
   testTimeoutS: 600,
   runTimeoutS: 3_600,
   maxActionsPerStep: 25,
+  maxActionsPerTest: 200,
   maxCostUsdPerTest: 1,
   maxCostUsdPerRun: 20,
 };
@@ -44,8 +48,10 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 export interface BudgetValues {
   timeoutS?: number;
   maxCostUsd?: number;
-  /** Device actions per step (Flash `maxActions`). */
-  maxActions?: number;
+  /** Device actions one step may take (Flash `maxActions`). */
+  maxActionsPerStep?: number;
+  /** Device actions the whole test may take, a running total across its steps (test file: `max_actions`). */
+  maxActionsPerTest?: number;
 }
 
 export interface RunBudgetConfig {
@@ -58,13 +64,14 @@ export interface RunBudgetConfig {
 }
 
 /** The budget fields of a test file. */
-export type TestBudgetSpec = Partial<Pick<TestCase, 'timeout_s' | 'max_cost_usd'>>;
+export type TestBudgetSpec = Partial<Pick<TestCase, 'timeout_s' | 'max_cost_usd' | 'max_actions'>>;
 
 /** A test's budget after precedence and caps. */
 export interface EffectiveBudget {
   timeoutMs: number;
   maxCostUsd: number;
-  maxActions: number;
+  maxActionsPerStep: number;
+  maxActionsPerTest: number;
 }
 
 export class BudgetConfigError extends Error {
@@ -92,7 +99,8 @@ const checkActions: Check = (path, v, issues) => {
 function checkValues(path: string, v: BudgetValues | undefined, issues: string[]): void {
   checkTimeoutS(`${path}.timeoutS`, v?.timeoutS, issues);
   checkUsd(`${path}.maxCostUsd`, v?.maxCostUsd, issues);
-  checkActions(`${path}.maxActions`, v?.maxActions, issues);
+  checkActions(`${path}.maxActionsPerStep`, v?.maxActionsPerStep, issues);
+  checkActions(`${path}.maxActionsPerTest`, v?.maxActionsPerTest, issues);
 }
 
 /** Throws BudgetConfigError listing every invalid value. */
@@ -111,6 +119,7 @@ export function resolveTestBudget(test: TestBudgetSpec, config: RunBudgetConfig 
   const issues: string[] = [];
   checkTimeoutS('test.timeout_s', test.timeout_s, issues);
   checkUsd('test.max_cost_usd', test.max_cost_usd, issues);
+  checkActions('test.max_actions', test.max_actions, issues);
   if (issues.length) throw new BudgetConfigError(issues);
   validateRunBudgetConfig(config);
   const { defaults = {}, caps = {} } = config;
@@ -118,7 +127,8 @@ export function resolveTestBudget(test: TestBudgetSpec, config: RunBudgetConfig 
   return {
     timeoutMs: Math.max(1, Math.round(timeoutS * 1000)),
     maxCostUsd: clamp(test.max_cost_usd ?? defaults.maxCostUsd ?? DEFAULT_BUDGETS.maxCostUsdPerTest, caps.maxCostUsd),
-    maxActions: clamp(defaults.maxActions ?? DEFAULT_BUDGETS.maxActionsPerStep, caps.maxActions),
+    maxActionsPerStep: clamp(defaults.maxActionsPerStep ?? DEFAULT_BUDGETS.maxActionsPerStep, caps.maxActionsPerStep),
+    maxActionsPerTest: clamp(test.max_actions ?? defaults.maxActionsPerTest ?? DEFAULT_BUDGETS.maxActionsPerTest, caps.maxActionsPerTest),
   };
 }
 
@@ -198,6 +208,8 @@ export interface TestBudget {
   readonly budgetScope: BudgetAbortScope | undefined;
   /** The run's meter. Charge this test's calls with `testId` set; its limit is already registered. */
   readonly meter: CostMeter;
+  /** The run's time source and timers (unref'd in the real clock); use it for any timer tied to this test. */
+  readonly clock: Clock;
   spentUsd(): number;
   elapsedMs(): number;
   /** Clear the timer and listeners. Does not abort. Safe to call twice. */
@@ -218,7 +230,7 @@ class ActiveTest implements TestBudget {
     readonly testId: string,
     readonly limits: EffectiveBudget,
     private readonly run: RunBudget,
-    private readonly clock: Clock,
+    readonly clock: Clock,
     private readonly runSignal: AbortSignal | undefined,
     private readonly onDispose: () => void,
   ) {

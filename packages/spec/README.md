@@ -43,6 +43,7 @@ tags: [smoke, auth]                      # used by --tag / --exclude-tag and sui
 platforms: [android, ios]                # omit for both; non-matching devices skip the test
 timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # LLM budget for one attempt
+max_actions: 60                          # device actions for the whole test (clamped by the runner's cap)
 retries: 1                               # extra attempts after a failure (integer >= 0)
 params:                                  # optional: one test case per row
   - { user: ann }
@@ -266,7 +267,7 @@ validation), and the Zod schemas `TestCase`, `Step`, `Assertion`, `FlowFile`, `E
 `SuiteFile`.
 
 A `CompiledTest` has `id`, `name`, `file`, `relativePath`, `tags`, `platforms`, `timeout_s`,
-`max_cost_usd`, `retries`, `params`/`paramsRow`, the referenced `secrets` names, and
+`max_cost_usd`, `max_actions`, `retries`, `params`/`paramsRow`, the referenced `secrets` names, and
 `setup` / `steps` / `expected_state` / `teardown` as resolved steps:
 `{ kind: 'action', text, source }` or `{ kind: 'assert', assert, source }`, with flows inlined.
 

@@ -12,9 +12,16 @@ export interface StepResult {
    * Why a `failed` step failed, when it was not the planner's verdict. `stuck`: the no-progress
    * guard stopped the step (actions stopped changing the screen) and the planner still wanted to act.
    * `verifier`: in pro, the planner said done and the independent verifier judged the final screen a fail.
+   * `max-actions`: the step used its `maxActions` and the planner still wanted to act (or the next
+   * action needed more than were left); the runner uses it to tell a step's own cap from the test's.
    */
-  cause?: 'stuck' | 'verifier';
+  cause?: 'stuck' | 'verifier' | 'max-actions';
   actions: ResolvedAction[];
+  /**
+   * Device actions the step used, counted as for `maxActions` (each tap of a repeat, waits, and
+   * attempts whose target could not be located). Optional so other Agent implementations need not set it.
+   */
+  actionsUsed?: number;
   reason: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
 }
@@ -74,6 +81,7 @@ export {
 export { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
 export {
+  deviceActionCount,
   flashPolicy,
   intentToAction,
   permissionsAction,
@@ -81,6 +89,7 @@ export {
   screenshotHash,
   selectorOf,
   swipePoints,
+  untilAborted,
   EDGE_INSET,
   SWIPE_MARGIN,
   type FlashEvent,

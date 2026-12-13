@@ -712,7 +712,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * only, so replay can resolve them again; see keptAction for text another scrub would change.
    */
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, usage });
   const userScrub = input.scrub ?? identity;
   /** The values `resolve` put into what the driver received (see SecretRedactor). */
   const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });
@@ -734,7 +734,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     return `outside the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
   };
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
-  const stable = (): Promise<Observation> => untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
+  // Every driver call checks the signal first: after an abort no new call reaches the device, even
+  // when the abort fired during a model call whose reply the loop is still acting on.
+  const stable = async (): Promise<Observation> => {
+    signal.throwIfAborted();
+    return untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
+  };
   const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   checkContextOptions(input.context);
   let used = 0;
@@ -843,7 +848,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // overruling a failed verdict from one screenshot would turn real bugs into passes.
       if (d.status === 'failed') return result('failed', d.reason);
       if (stuck) return result('failed', stuck.reason, 'stuck');
-      if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);
+      if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
       signal.throwIfAborted();
 
       const intent = d.action;
@@ -862,6 +867,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         if (pro && needsValidation(groundings)) {
           // One full observe (the Driver has no hierarchy-only call), no stability polling, shared by every target.
           try {
+            signal.throwIfAborted();
             fresh = await untilAborted(driver.observe(signal), signal);
           } catch (err) {
             if (signal.aborted) throw err;
@@ -928,7 +934,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       }
       const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
       if (used + needed > maxActions) {
-        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} device action(s) and ${maxActions - used} are left`);
+        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} device action(s) and ${maxActions - used} are left`, 'max-actions');
       }
       const node = nodeOf(groundings[0]);
       const done: StepAction[] = [];
@@ -945,6 +951,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
             secrets.noteAction(action, sent);
             const text = literals && textOf(action);
             if (text) for (const secret of literals!(text)) input.onEvent?.({ type: 'secret-literal', secret });
+            signal.throwIfAborted();
             await untilAborted(driver.perform(sent, signal), signal);
           }
           done.push(action);

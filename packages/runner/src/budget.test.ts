@@ -50,40 +50,42 @@ test('precedence: test beats run defaults beats built-ins; caps clamp all', () =
   assert.deepEqual(resolveTestBudget({}), {
     timeoutMs: DEFAULT_BUDGETS.testTimeoutS * 1000,
     maxCostUsd: DEFAULT_BUDGETS.maxCostUsdPerTest,
-    maxActions: DEFAULT_BUDGETS.maxActionsPerStep,
+    maxActionsPerStep: 25,
+    maxActionsPerTest: 200,
   });
-  const defaults = { timeoutS: 120, maxCostUsd: 0.5, maxActions: 10 };
-  assert.deepEqual(resolveTestBudget({}, { defaults }), { timeoutMs: 120_000, maxCostUsd: 0.5, maxActions: 10 });
+  const defaults = { timeoutS: 120, maxCostUsd: 0.5, maxActionsPerStep: 10, maxActionsPerTest: 50 };
+  assert.deepEqual(resolveTestBudget({}, { defaults }), { timeoutMs: 120_000, maxCostUsd: 0.5, maxActionsPerStep: 10, maxActionsPerTest: 50 });
   assert.deepEqual(
-    resolveTestBudget({ timeout_s: 30, max_cost_usd: 2 }, { defaults }),
-    { timeoutMs: 30_000, maxCostUsd: 2, maxActions: 10 },
+    resolveTestBudget({ timeout_s: 30, max_cost_usd: 2, max_actions: 80 }, { defaults }),
+    { timeoutMs: 30_000, maxCostUsd: 2, maxActionsPerStep: 10, maxActionsPerTest: 80 },
   );
   // Caps clamp test and default values down, never up.
-  const caps = { timeoutS: 60, maxCostUsd: 1, maxActions: 5 };
+  const caps = { timeoutS: 60, maxCostUsd: 1, maxActionsPerStep: 5, maxActionsPerTest: 40 };
   assert.deepEqual(
-    resolveTestBudget({ timeout_s: 300, max_cost_usd: 2 }, { defaults, caps }),
-    { timeoutMs: 60_000, maxCostUsd: 1, maxActions: 5 },
+    resolveTestBudget({ timeout_s: 300, max_cost_usd: 2, max_actions: 80 }, { defaults, caps }),
+    { timeoutMs: 60_000, maxCostUsd: 1, maxActionsPerStep: 5, maxActionsPerTest: 40 },
   );
   assert.deepEqual(
-    resolveTestBudget({ timeout_s: 10, max_cost_usd: 0.1 }, { defaults, caps }),
-    { timeoutMs: 10_000, maxCostUsd: 0.1, maxActions: 5 },
+    resolveTestBudget({ timeout_s: 10, max_cost_usd: 0.1, max_actions: 12 }, { defaults, caps }),
+    { timeoutMs: 10_000, maxCostUsd: 0.1, maxActionsPerStep: 5, maxActionsPerTest: 12 },
   );
 });
 
 test('invalid config and test values are rejected, listing every issue', () => {
   assert.throws(() => resolveTestBudget({ timeout_s: -1 }), BudgetConfigError);
   assert.throws(() => resolveTestBudget({ max_cost_usd: Number.NaN }), BudgetConfigError);
+  assert.throws(() => resolveTestBudget({ max_actions: 0 }), /test\.max_actions/);
   assert.throws(() => resolveTestBudget({ timeout_s: 1e9 }), /at most/);
   const err = (() => {
     try {
-      new RunBudget({ config: { defaults: { maxActions: 2.5 }, caps: { timeoutS: 0 }, maxCostUsdPerRun: -3 } });
+      new RunBudget({ config: { defaults: { maxActionsPerStep: 2.5 }, caps: { timeoutS: 0, maxActionsPerTest: -1 }, maxCostUsdPerRun: -3 } });
     } catch (e) {
       return e;
     }
     return undefined;
   })();
   assert.ok(err instanceof BudgetConfigError);
-  assert.deepEqual(err.issues.map((i) => i.split(' ')[0]), ['defaults.maxActions', 'caps.timeoutS', 'maxCostUsdPerRun']);
+  assert.deepEqual(err.issues.map((i) => i.split(' ')[0]), ['defaults.maxActionsPerStep', 'caps.timeoutS', 'caps.maxActionsPerTest', 'maxCostUsdPerRun']);
 });
 
 test('timeout trips the signal with reason timeout', () => {

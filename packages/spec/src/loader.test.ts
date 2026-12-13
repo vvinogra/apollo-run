@@ -26,6 +26,13 @@ test('retries: -1 is rejected with the field and its line', async () => {
   assert.match(err.message, /t\.yaml:4:\d+: retries: /);
 });
 
+test('max_actions must be a positive integer', async () => {
+  for (const bad of ['0', '2.5', '-1']) {
+    const err = await loadError(yaml('name: Bad actions', 'steps:', '  - Tap "OK"', `max_actions: ${bad}`));
+    assert.ok(err.issues.some((i) => i.field === 'max_actions' && i.line === 4), err.message);
+  }
+});
+
 test('unknown top-level field names the key and its line', async () => {
   const err = await loadError(yaml('name: Typo', 'retry: 2', 'steps:', '  - Tap'));
   assert.equal(err.issues.length, 1);
@@ -97,6 +104,7 @@ test('compiled steps carry source lines and kinds', async () => {
       'platforms: [android]',
       'timeout_s: 60',
       'max_cost_usd: 0.5',
+      'max_actions: 40',
       'retries: 2',
       'setup: [Launch the app]',
       'steps:',
@@ -115,7 +123,8 @@ test('compiled steps carry source lines and kinds', async () => {
   assert.equal(tc.retries, 2);
   assert.equal(tc.timeout_s, 60);
   assert.equal(tc.max_cost_usd, 0.5);
-  assert.deepEqual(tc.steps.map((s) => [s.kind, s.source.line]), [['action', 9], ['assert', 10]]);
+  assert.equal(tc.max_actions, 40);
+  assert.deepEqual(tc.steps.map((s) => [s.kind, s.source.line]), [['action', 10], ['assert', 11]]);
   assert.deepEqual(tc.steps[1], { kind: 'assert', assert: { visible: 'Home' }, source: tc.steps[1]!.source });
   assert.equal(tc.setup[0]!.kind === 'action' && tc.setup[0]!.text, 'Launch the app');
   assert.equal(tc.expected_state.length, 1);

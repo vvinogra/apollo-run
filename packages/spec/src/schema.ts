@@ -54,6 +54,8 @@ export const TestCase = z.strictObject({
   params: z.array(ParamsRow).min(1).optional().describe('Data-driven: one run per row'),
   timeout_s: z.number().positive().optional(),
   max_cost_usd: z.number().positive().optional(),
+  /** Device actions for the whole test (a running total across its steps); the runner clamps it by its cap. */
+  max_actions: z.number().int().positive().optional(),
   retries: z.number().int().min(0).default(0),
   setup: z.array(Step).default([]),
   steps: z.array(Step).min(1),

@@ -35,6 +35,8 @@ export interface CompiledTest {
   platforms?: Platform[];
   timeout_s?: number;
   max_cost_usd?: number;
+  /** Device actions for the whole test; the runner clamps it by its cap. */
+  max_actions?: number;
   retries: number;
   /** The params row this case runs with, and its index in the file. */
   params?: Record<string, string>;
@@ -119,6 +121,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       platforms: test.platforms ? [...test.platforms] : undefined,
       timeout_s: test.timeout_s,
       max_cost_usd: test.max_cost_usd,
+      max_actions: test.max_actions,
       retries: test.retries,
       params: row,
       paramsRow: row ? index : undefined,

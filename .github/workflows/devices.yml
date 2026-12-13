@@ -115,7 +115,7 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
-            node --test --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt || true; exit $status
+            node --test --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; fi; exit $status
       - name: Upload device logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -524,9 +524,21 @@ object DeviceActions {
         }
     }
 
-    fun goToHomeScreen() = uiDevice.pressHome()
+    /**
+     * UiDevice.pressHome()/pressBack() return true only when a window-content event follows the
+     * key, so pressing Home on the home screen (or Back with nothing to close) reported failure.
+     * The key press itself is what we promise: success is a delivered key event, and for Home
+     * the launcher must then be in front (checked when the launcher is known).
+     */
+    fun goToHomeScreen(): Boolean {
+        if (!uiDevice.pressKeyCode(android.view.KeyEvent.KEYCODE_HOME)) return false
+        val launcher = uiDevice.launcherPackageName ?: return true
+        return uiDevice.wait(Until.hasObject(By.pkg(launcher).depth(0)), HOME_TIMEOUT_MS) == true
+    }
 
-    fun pressBackButton() = uiDevice.pressBack()
+    fun pressBackButton(): Boolean = uiDevice.pressKeyCode(android.view.KeyEvent.KEYCODE_BACK)
+
+    private const val HOME_TIMEOUT_MS = 3_000L
 
     fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean {
         return uiDevice.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), timeoutMs)

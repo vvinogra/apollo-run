@@ -23,7 +23,7 @@ A step SHALL be able to name its role with `on:` beside `do`, `assert`, `flow` o
 - **THEN** compiling the test fails with an error naming alice and bob
 
 ### Requirement: Shared memory
-A `remember` step SHALL read the text of the one element its selector matches on its device and store it under its `as` name for the rest of the test attempt. `${memory.name}` in step text, flow `with:` values and assertion fields SHALL be replaced with the stored value when the step starts. Using a name that no earlier `remember` step stores SHALL be a compile error. A `remember` step whose selector matches no element or several elements SHALL fail.
+A `remember` step SHALL read the text of the one element its selector matches on its device and store it under its `as` name for the rest of the test attempt. `${memory.name}` in step text, flow `with:` values, params rows and assertion fields SHALL be replaced with the stored value when the step starts. Using a name that no earlier `remember` step stores SHALL be a compile error. A `remember` step whose selector matches no element or several elements SHALL fail.
 
 #### Scenario: Code shown on one device, typed on the other
 - **WHEN** alice remembers `code` from a pairing screen and a later step on bob says `Type ${memory.code} into the pairing field`
@@ -47,6 +47,73 @@ The device pool SHALL lease all of a test's devices or none. Multi-device leases
 - **WHEN** two multi-device tests each need two devices and only two are connected
 - **THEN** one test gets both devices and the other waits until they are released, with no deadlock
 
+#### Scenario: Not enough devices connected
+- **WHEN** a test needs two Android devices and one is connected
+- **THEN** the acquire fails at once saying two are needed and one is connected
+
+#### Scenario: Unpinned role would take the only matching device
+- **WHEN** roles alice (any platform) and bob (android) need devices and one Android and one iOS device are connected
+- **THEN** bob gets the Android device and alice the iOS device
+
 #### Scenario: Lease fails part-way
 - **WHEN** the second of two devices cannot be leased (no match, or the signal aborts)
 - **THEN** the first device is released before the acquire rejects
+
+### Requirement: Remember step reads exactly one value
+A `remember` step SHALL wait for exactly one element matching its selector with a non-empty value (its normalized text, else its label), up to the assertion timeout, and SHALL fail with a message naming what it saw otherwise. A value containing `${` SHALL fail the step, so screen text never becomes a placeholder. `remember` SHALL only be allowed in `setup` and `steps`.
+
+#### Scenario: Ambiguous selector
+- **WHEN** a `remember` selector matches two elements until the timeout
+- **THEN** the step fails with a message listing the matches
+
+#### Scenario: Screen shows a placeholder
+- **WHEN** the remembered element's text is `${secrets.api_key}`
+- **THEN** the step fails and no later step types the secret
+
+#### Scenario: Retry starts empty
+- **WHEN** a test that remembered `code` fails and is retried
+- **THEN** the retry's memory is empty until its own `remember` step runs
+
+#### Scenario: Teardown after an early stop
+- **WHEN** a test stops before its `remember` step and a teardown step uses `${memory.code}`
+- **THEN** that teardown step fails saying `code` was not set, and the test's verdict is unchanged
+
+### Requirement: Targeting through flows and expected state
+Steps of a flow called with `on:` SHALL run on that role unless they name their own. Text entries of `expected_state` SHALL be judged on the role of the last action step of `steps`, or the default role when there is none; `expected_state` asserts SHALL accept `on:`.
+
+#### Scenario: Flow on a role
+- **WHEN** `{on: bob, flow: login}` calls a flow whose steps have no `on:`
+- **THEN** every step of the flow runs on bob
+
+#### Scenario: Step overrides the flow's role
+- **WHEN** a step inside that flow says `on: alice`
+- **THEN** that step runs on alice and the others on bob
+
+#### Scenario: on without devices
+- **WHEN** a test without `devices:` has a step with `on: bob`
+- **THEN** compiling the test fails
+
+### Requirement: Platforms of roles
+A role's `platform` SHALL be one of the test's `platforms:` when both are set. A role without a platform SHALL take the run's platform. A run limited to one platform SHALL skip a test with a role pinned to another platform and say which role.
+
+#### Scenario: Role platform not allowed
+- **WHEN** `platforms: [android]` and role bob says `platform: ios`
+- **THEN** compiling the test fails
+
+#### Scenario: Run limited to Android
+- **WHEN** `appolo run --platform android` selects a test whose role bob is pinned to ios
+- **THEN** the test is skipped with a reason naming bob
+
+### Requirement: Replay cache off for multi-device and memory tests
+The runner SHALL NOT read or write the replay cache for a test with more than one role, or for a test that remembers or uses memory values.
+
+#### Scenario: Memory in a one-device test
+- **WHEN** a one-device test types `${memory.code}` and the cache is on
+- **THEN** no step of it is replayed or recorded
+
+### Requirement: Releasing every device
+When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
+
+#### Scenario: Device still busy after an abort
+- **WHEN** a step on bob is still running after the grace period of a timeout
+- **THEN** both alice's and bob's devices are released with `reset: true`

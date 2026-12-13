@@ -81,6 +81,7 @@ Run options:
   --profile flash|pro      Agent profile (default flash)
   --strict                 Flaky tests count as failed
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's retries; 0 disables)
+  --shards <n>             Run up to n tests at once, each on its own device, 1 to 32 (default 1); one merged report
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --env <name>             Env name or file (default: dev, or the only env)
   --max-cost-usd <usd>     Cap on each test's cost
@@ -100,6 +101,8 @@ export interface RunOptions {
   strict: boolean;
   /** `--retries`: overrides every test's own `retries`. */
   retries?: number;
+  /** `--shards`: tests run at once, each on its own leased device. */
+  shards?: number;
   artifacts: string;
   env?: string;
   maxCostUsd?: number;
@@ -133,6 +136,18 @@ function retryCount(flag: string, raw: string | undefined): number | undefined {
   return n;
 }
 
+/** Most tests one run drives at once (`--shards`). */
+export const MAX_SHARDS = 32;
+
+function shardCount(flag: string, raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!INTEGER.test(raw) || !Number.isSafeInteger(n) || n < 1 || n > MAX_SHARDS) {
+    throw new UsageError(`--${flag} must be an integer from 1 to ${MAX_SHARDS}, got "${raw}"`);
+  }
+  return n;
+}
+
 function oneOf<T extends string>(flag: string, raw: string | undefined, allowed: readonly T[]): T | undefined {
   if (raw === undefined) return undefined;
   if (!(allowed as readonly string[]).includes(raw)) throw new UsageError(`--${flag} must be one of ${allowed.join(', ')}, got "${raw}"`);
@@ -152,6 +167,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         profile: { type: 'string' },
         strict: { type: 'boolean' },
         retries: { type: 'string' },
+        shards: { type: 'string' },
         artifacts: { type: 'string' },
         env: { type: 'string' },
         'max-cost-usd': { type: 'string' },
@@ -182,6 +198,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   const timeoutS = positiveNumber('timeout-s', values['timeout-s']);
   const maxActions = positiveNumber('max-actions', values['max-actions'], true);
   const retries = retryCount('retries', values.retries);
+  const shards = shardCount('shards', values.shards);
   const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
   const device = nonEmpty('device', values.device);
   const models = nonEmpty('models', values.models);
@@ -192,6 +209,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...(timeoutS !== undefined ? { timeoutS } : {}),
     ...(maxActions !== undefined ? { maxActions } : {}),
     ...(retries !== undefined ? { retries } : {}),
+    ...(shards !== undefined ? { shards } : {}),
     ...(platform ? { platform } : {}),
     ...(device !== undefined ? { device } : {}),
     ...(models !== undefined ? { models } : {}),
@@ -359,6 +377,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       sink: (_test, dir) => jsonlSink(dir, { scrub, relativeTo: cwd }),
       strict: opts.strict,
       ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
+      ...(opts.shards !== undefined ? { shards: opts.shards } : {}),
       problems,
       ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
       testOptions: {

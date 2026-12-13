@@ -12,7 +12,7 @@ export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, resolveIosArtifacts } 
 export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
 export { Simctl, parseSimctlList } from './ios/simctl.js';
 export { discoverDevices, discoverAndroid, discoverIos } from './discovery.js';
-export { LocalDevicePool, DeviceLock, DeviceLockLostError, defaultLockDir, processStartTime } from './pool.js';
+export { LocalDevicePool, DeviceLock, DeviceLockLostError, PoolClosedError, defaultLockDir, processStartTime } from './pool.js';
 export type { LocalDevicePoolOptions, DeviceLockOptions, DeviceLease } from './pool.js';
 export { GrpcDriverBase } from './core/base-driver.js';
 export { CleanupStack, SignalCleanup, sharedSignalCleanup } from './core/cleanup.js';

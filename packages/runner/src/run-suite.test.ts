@@ -1,10 +1,10 @@
-// runSuite end to end: compiled tests run sequentially on fake devices (@appolo/agent/testing) with
+// runSuite end to end: compiled tests run (sequentially, or in shards) on fake devices (@appolo/agent/testing) with
 // a scripted fake planner, reports are written to a temp dir, and the exit code follows the table
 // in exit-codes.ts (openspec/changes/add-ci-reporting, "Exit codes").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { CompiledTest } from '@appolo/spec';
@@ -408,30 +408,61 @@ test('a cancel during runTest: that test is cancelled, later tests do not start'
   assert.equal(out.exitCode, 2);
 });
 
-test('acquireDriver is raced against the run signal; a lease that arrives late is released', async (t) => {
+test('acquireDriver is raced against the run signal; a lease that arrives late is released before runSuite resolves', async (t) => {
   const cancel = new AbortController();
   const sinks = sinkLog();
-  const h = await harness(['a', 'b'], {}, { signal: cancel.signal, sink: sinks.factory });
+  const h = await harness(['a', 'b', 'c'], {}, { shards: 2, signal: cancel.signal, sink: sinks.factory });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
-  let deliver!: () => void;
-  const released: boolean[] = [];
+  const released: string[] = [];
   h.input.acquireDriver = (test) => {
     h.acquired.push(test.id);
+    // Ignores its signal, like a slow pool: the lease arrives well after the cancel.
     return new Promise<DriverLease>((resolve) => {
-      // Ignores its signal, like a slow pool.
-      deliver = () => resolve({ driver: new FakeApp(counterApp()), release: ({ reset }) => { released.push(reset); } });
+      cancel.signal.addEventListener('abort', () => {
+        setTimeout(() => resolve({ driver: new FakeApp(counterApp()), release: async ({ reset }) => {
+          await sleepMs(5);
+          released.push(`${test.id}:${String(reset)}`);
+        } }), 30);
+      }, { once: true });
     });
   };
   setImmediate(() => cancel.abort());
   const out = await runSuite(h.input);
-  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled'], ['b', 'cancelled']]);
-  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled'], ['b', 'cancelled'], ['c', 'cancelled']]);
+  assert.deepEqual(h.acquired, ['a', 'b']);
   assert.deepEqual(sinks.opened, []);
   assert.equal(abortListeners(cancel.signal), 0);
-  assert.deepEqual(released, [], 'nothing to release yet');
-  deliver();
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(released, [false], 'the late lease was given back');
+  assert.deepEqual(released.sort(), ['a:false', 'b:false'], 'both late leases were given back before the run ended');
+});
+
+test('problems are in a fixed order with shards: the run\'s own first, then per test in suite order', async (t) => {
+  // a ends last, so its release problem happens last, but it is still listed first among the tests.
+  const dev = devices(['d1', 'd2'], async (id, run) => {
+    if (id === 'a') await sleepMs(40);
+    await run();
+  });
+  const h = await harness(['a', 'b', 'c', 'd'], {}, {
+    shards: 2,
+    problems: [{ kind: 'spec', message: 'tests/bad.yaml:3: steps: required' }],
+    acquireDriver: async (test, signal) => {
+      const lease = await dev.acquireDriver(test, signal);
+      return { ...lease, release: async (o) => { await lease.release(o); throw new Error('adb gone'); } };
+    },
+  });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.ok(dev.log.indexOf('end a') > dev.log.indexOf('end b'), 'a ended after b');
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['spec', undefined], ['device', 'a'], ['device', 'b'], ['device', 'c'], ['device', 'd']]);
+});
+
+test('the caller signal listener is removed even when runSuite throws', async (t) => {
+  const cancel = new AbortController();
+  const h = await harness(['a'], {}, { signal: cancel.signal });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // A run budget config whose getter throws something that is not a BudgetConfigError.
+  h.input.budget = { get maxCostUsdPerRun(): number { throw new TypeError('boom'); } };
+  await assert.rejects(runSuite(h.input), /boom/);
+  assert.equal(abortListeners(cancel.signal), 0);
 });
 
 test('deviceSettled: false on a normal test releases the device with reset: true', async (t) => {
@@ -888,4 +919,226 @@ test('a runner error after the meter charged the attempt keeps that spend, teard
   close(json.tests[0]!.costUsd!, m.total('a').costUsd + m.total('a#teardown').costUsd, "the test's cost is what the meter charged");
   close(json.costUsd, json.budget!.costUsd, 'summary cost equals the run meter');
   close(json.budget!.costUsd, m.total().costUsd, 'budget cost is the run meter');
+});
+
+// ---- sharding (openspec/changes/add-ci-reporting, "Sharding") ----
+
+interface Devices {
+  acquireDriver: RunSuiteInput['acquireDriver'];
+  /** `start <test>` / `end <test>` in the order they happened. */
+  log: string[];
+  /** The most leases held at once. */
+  maxLeased: number;
+  /** Set if a device was leased twice at once (must never happen). */
+  doubleLease: boolean;
+  released: { testId: string; reset: boolean }[];
+}
+
+/**
+ * A pool of named fake devices: a test leases a free one, or waits for a release (like
+ * LocalDevicePool). `perform(test, action, signal)` replaces the driver's perform when given.
+ */
+function devices(names: string[], perform?: (test: string, run: () => Promise<void>, signal?: AbortSignal) => Promise<void>): Devices {
+  const free = [...names];
+  const busy = new Set<string>();
+  const waiting: (() => void)[] = [];
+  const d: Devices = {
+    log: [], maxLeased: 0, doubleLease: false, released: [],
+    acquireDriver: async (test, signal) => {
+      while (!free.length) {
+        signal?.throwIfAborted();
+        await new Promise<void>((r) => waiting.push(r));
+      }
+      const name = free.shift()!;
+      if (busy.has(name)) d.doubleLease = true;
+      busy.add(name);
+      d.maxLeased = Math.max(d.maxLeased, busy.size);
+      d.log.push(`start ${test.id}`);
+      const driver = new FakeApp(counterApp());
+      if (perform) {
+        const own = driver.perform.bind(driver);
+        driver.perform = (a: DriverAction, s?: AbortSignal) => perform(test.id, () => own(a, s), s);
+      }
+      return {
+        driver, platform: 'android',
+        release: ({ reset }) => {
+          d.log.push(`end ${test.id}`);
+          d.released.push({ testId: test.id, reset });
+          busy.delete(name);
+          free.push(name);
+          waiting.shift()?.();
+        },
+      };
+    },
+  };
+  return d;
+}
+
+/** Resolves once `n` callers are waiting (or after 2 s, so a sequential run fails instead of hanging). */
+function barrier(n: number): { wait(): Promise<void>; met: boolean } {
+  let open!: () => void;
+  const opened = new Promise<void>((r) => { open = r; });
+  let count = 0;
+  const b = {
+    met: false,
+    wait: async (): Promise<void> => {
+      if (++count >= n) {
+        b.met = true;
+        open();
+      }
+      const timer = setTimeout(open, 2_000);
+      await opened;
+      clearTimeout(timer);
+    },
+  };
+  return b;
+}
+
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+test('two shards, two devices: tests run in parallel, results and reports keep suite order, one JUnit file', async (t) => {
+  const both = barrier(2);
+  // a waits for b to be running too, then is the slowest: b ends first.
+  const dev = devices(['emulator-5554', 'emulator-5556'], async (id, run) => {
+    if (id === 'a' || id === 'b') await both.wait();
+    if (id === 'a') await sleepMs(30);
+    await run();
+  });
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+  const h = await harness(ids, { c: [failed()] }, { shards: 2, acquireDriver: dev.acquireDriver });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.ok(both.met, 'a and b were both running at once');
+  assert.deepEqual(dev.log.slice(0, 2), ['start a', 'start b'], 'both started before either ended');
+  assert.ok(dev.log.indexOf('end b') < dev.log.indexOf('end a'), 'b ended first');
+  assert.equal(dev.maxLeased, 2);
+  assert.equal(dev.doubleLease, false, 'no device ran two tests at once');
+  assert.deepEqual(out.results.map((r) => r.testId), ids, 'suite order, not completion order');
+  assert.deepEqual(out.results.map((r) => r.status), ['passed', 'passed', 'failed', 'passed', 'passed']);
+  assert.equal(out.exitCode, 1);
+  const json = await summary(out);
+  assert.deepEqual(json.tests.map((x) => x.id), ids);
+  const junit = await readFile(out.reports!.junit, 'utf8');
+  assert.match(junit, /<testsuites name="smoke" tests="5" failures="1" errors="0" skipped="0"/);
+  assert.deepEqual([...junit.matchAll(/<testcase name="([^"]+)"/g)].map((m) => m[1]), ids);
+  const xml = (await readdir(h.input.artifactsDir)).filter((f) => f.endsWith('.xml'));
+  assert.deepEqual(xml, ['junit.xml'], 'one merged JUnit file');
+});
+
+test('more shards than devices: workers wait for a device, every test still runs', async (t) => {
+  const dev = devices(['only'], async (_id, run) => { await sleepMs(5); await run(); });
+  const ids = ['a', 'b', 'c'];
+  const h = await harness(ids, {}, { shards: 3, acquireDriver: dev.acquireDriver });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status]), ids.map((id) => [id, 'passed']));
+  assert.equal(dev.maxLeased, 1);
+  assert.equal(dev.doubleLease, false);
+});
+
+test('a test with no device does not stop the other shards', async (t) => {
+  const dev = devices(['d1', 'd2']);
+  const h = await harness(['a', 'b', 'c', 'd'], {}, {
+    shards: 2,
+    acquireDriver: async (test, signal) => {
+      if (test.id === 'b') throw new Error('no emulator matched');
+      return dev.acquireDriver(test, signal);
+    },
+  });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status]), [['a', 'passed'], ['b', 'error'], ['c', 'passed'], ['d', 'passed']]);
+  assert.equal(out.exitCode, 2);
+});
+
+test('a cancel with two shards in flight: both stop, no worker starts another test', async (t) => {
+  const cancel = new AbortController();
+  const both = barrier(2);
+  const dev = devices(['d1', 'd2'], async (id, run) => {
+    await both.wait();
+    if (id === 'a') cancel.abort();
+    await run();
+  });
+  const h = await harness(['a', 'b', 'c', 'd'], { a: [tap(), tap(), done()], b: [tap(), tap(), done()] }, { shards: 2, signal: cancel.signal, acquireDriver: dev.acquireDriver });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.ok(both.met);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.reason]), [['a', 'cancelled'], ['b', 'cancelled']]);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['c', 'cancelled'], ['d', 'cancelled']]);
+  assert.deepEqual(dev.log.filter((l) => l.startsWith('start')), ['start a', 'start b']);
+  assert.deepEqual(dev.released.map((r) => r.testId).sort(), ['a', 'b']);
+  assert.equal(out.cancelled, true);
+  assert.equal(out.exitCode, 2);
+  assert.equal(abortListeners(cancel.signal), 0, 'runSuite left no listener on the caller signal');
+});
+
+test('the run cost limit holds across shards: in-flight tests stop, no worker starts another', async (t) => {
+  // $0.01 per test, $0.015 for the run: a and b start together, b's spend reaches the limit.
+  const dev = devices(['d1', 'd2'], async (_id, run) => { await sleepMs(20); await run(); });
+  const h = await harness(['a', 'b', 'c', 'd'], { a: [tap(0.01), done()], b: [tap(0.01), done()] }, {
+    shards: 2, budget: { maxCostUsdPerRun: 0.015 }, acquireDriver: dev.acquireDriver,
+  });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
+  const llm = h.input.llm;
+  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  const out = await runSuite(h.input);
+  assert.deepEqual(dev.log.filter((l) => l.startsWith('start')), ['start a', 'start b']);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.reason, r.budgetScope]), [['a', 'budget', 'run'], ['b', 'budget', 'run']]);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['c', 'budget'], ['d', 'budget']]);
+  close(out.budget.cost.used, meter!.total().costUsd, 'the report charges both shards');
+  close(out.budget.cost.used, 0.02, 'both tests were charged');
+  assert.equal(out.exitCode, 2);
+});
+
+test('a runner error on one shard cancels the test in flight on the other, releases its device, then rethrows', async (t) => {
+  let slowRunning!: () => void;
+  const running = new Promise<void>((r) => { slowRunning = r; });
+  const dev = devices(['d1', 'd2'], async (id, _run, signal) => {
+    if (id !== 'slow') return;
+    slowRunning();
+    // Honours its signal only.
+    await new Promise<void>((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true }));
+  });
+  const sinks = sinkLog();
+  const h = await harness([], {}, {
+    shards: 2,
+    sink: sinks.factory,
+    acquireDriver: async (test, signal) => {
+      if (test.id === 'boom') await running;
+      return dev.acquireDriver(test, signal);
+    },
+  });
+  h.input = { ...h.input, tests: [{ ...compiled('boom'), steps: undefined as unknown as CompiledTest['steps'] }, compiled('slow'), compiled('c')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  await assert.rejects(runSuite(h.input), TypeError);
+  assert.deepEqual(dev.released.map((r) => r.testId).sort(), ['boom', 'slow'], 'both devices were released before the rethrow');
+  assert.equal(dev.released.find((r) => r.testId === 'boom')!.reset, true);
+  assert.deepEqual(sinks.finished.sort(), ['boom', 'slow']);
+  const json = JSON.parse(await readFile(path.join(h.input.artifactsDir, 'summary.json'), 'utf8')) as RunSummaryJson;
+  assert.deepEqual(json.tests.map((x) => [x.id, x.status, x.type]), [['boom', 'error', 'infra'], ['slow', 'error', 'cancelled'], ['c', 'skipped', 'aborted']]);
+});
+
+test('retries work under sharding: each attempt leases a device, the flaky test keeps its place', async (t) => {
+  const dev = devices(['d1', 'd2']);
+  const h = await harness([], {}, { shards: 2, acquireDriver: dev.acquireDriver });
+  h.input = { ...h.input, tests: [withRetries('a', 2), compiled('b'), compiled('c')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.flaky, r.attempts]), [['a', 'passed', true, 2], ['b', 'passed', undefined, undefined], ['c', 'passed', undefined, undefined]]);
+  assert.equal(dev.log.filter((l) => l === 'start a').length, 2);
+  assert.equal(dev.doubleLease, false);
+});
+
+test('an invalid shards value is a config problem and runs nothing', async (t) => {
+  const h = await harness(['a'], {}, { shards: 0 });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.problems.map((p) => p.kind), ['config']);
+  assert.match(out.results[0]!.message, /shards must be a positive integer/);
+  assert.deepEqual(h.acquired, []);
+  assert.equal(out.exitCode, 2);
 });

@@ -340,7 +340,10 @@ export interface LocalDevicePoolOptions {
    */
   createDriver: (device: DeviceInfo, signal: AbortSignal | undefined, lease: DeviceLease) => Promise<Driver>;
   lockDir?: string;
-  /** How often to re-check for a free device while waiting. Default 500 ms. */
+  /**
+   * How often a waiting acquire re-checks for a device freed by another process. Default 500 ms.
+   * A device released in this process is handed to the oldest waiting acquire at once.
+   */
   pollMs?: number;
   /**
    * How long to wait for a matching device that is still booting or offline
@@ -350,6 +353,11 @@ export interface LocalDevicePoolOptions {
   notReadyTimeoutMs?: number;
   /** Options for the per-device lock files. */
   lock?: DeviceLockOptions;
+  /**
+   * How long `releaseAll` waits for drivers still being created (their `signal` is aborted at
+   * shutdown) to finish and give their device back. Default 5 s.
+   */
+  closeTimeoutMs?: number;
 }
 
 /** A device lease handed to `createDriver`. */
@@ -376,11 +384,25 @@ function notReadyReason(d: DeviceInfo): string {
  * Device pool with per-device leases: at most one test per device at a time,
  * across processes, and the lease is released whatever way the test ends
  * (use `withDevice`, or call `release` in a finally).
+ *
+ * Single-use: after `releaseAll` the pool stays closed and every acquire fails with
+ * `PoolClosedError`; create a new pool to lease devices again.
  */
 export class LocalDevicePool implements DevicePool {
   private readonly leases = new Map<string, { lock: DeviceLock; driver?: Driver }>();
   private readonly byDriver = new Map<Driver, string>();
-  private readonly waiters = new Set<() => void>();
+  /** Acquires waiting for a device, oldest first. */
+  private readonly waiters: Waiter[] = [];
+  /** Devices freed in this process and held for the waiter they were handed to. */
+  private readonly reserved = new Map<string, Waiter>();
+  /** The discover() call in flight, shared by every acquire that needs a device list now. */
+  /** Set by releaseAll (shutdown): no more leases or handoffs. */
+  private closing = false;
+  /** Aborted by releaseAll: cancels drivers still being created. */
+  private readonly shutdown = new AbortController();
+  /** Driver creations in flight; releaseAll waits for them (bounded by closeTimeoutMs). */
+  private readonly creating = new Set<Promise<unknown>>();
+  private discovering: { promise: Promise<DeviceInfo[]>; controller: AbortController; users: number } | undefined;
 
   constructor(private readonly opts: LocalDevicePoolOptions) {}
 
@@ -397,46 +419,112 @@ export class LocalDevicePool implements DevicePool {
     return id === undefined ? undefined : this.leases.get(id)?.lock.lost;
   }
 
+  /**
+   * Lease a matching device. When none is free, the acquire waits in a FIFO queue: a device
+   * released in this process goes to the oldest waiting acquire it matches (a later acquire,
+   * also one from the worker that just released it, cannot take it first); devices released by
+   * other processes are found by polling (`pollMs`). Waiting acquires share one discover() call.
+   */
   async acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver> {
     let notReadySince: number | null = null;
     const notReadyTimeoutMs = this.opts.notReadyTimeoutMs ?? 120_000;
-    for (;;) {
-      throwIfAborted(signal);
-      const devices = (await this.opts.discover(signal)).filter((d) => matches(d, filter));
-      if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
-      const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready');
-      if (devices.length === 0) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
-      if (usable.length === 0) {
-        // Waiting only makes sense for a device that may become ready by itself.
-        const reasons = devices.map(notReadyReason).join('; ');
-        if (!devices.some((d) => TRANSIENT_STATES.has(d.state))) {
-          throw new Error(`no usable ${filter.platform ?? 'matching'} device: ${reasons}`);
+    let waiter: Waiter | undefined;
+    let leasedId: string | undefined;
+    try {
+      for (;;) {
+        throwIfAborted(signal);
+        this.throwIfClosing();
+        const devices = (await this.discover(signal)).filter((d) => matches(d, filter));
+        this.throwIfClosing();
+        if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
+        const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready');
+        if (devices.length === 0) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
+        if (usable.length === 0) {
+          // Waiting only makes sense for a device that may become ready by itself.
+          const reasons = devices.map(notReadyReason).join('; ');
+          if (!devices.some((d) => TRANSIENT_STATES.has(d.state))) {
+            throw new Error(`no usable ${filter.platform ?? 'matching'} device: ${reasons}`);
+          }
+          notReadySince ??= Date.now();
+          if (Date.now() - notReadySince >= notReadyTimeoutMs) {
+            throw new Error(`no ${filter.platform ?? 'matching'} device became ready within ${Math.round(notReadyTimeoutMs / 1000)}s: ${reasons}`);
+          }
+        } else {
+          notReadySince = null;
         }
-        notReadySince ??= Date.now();
-        if (Date.now() - notReadySince >= notReadyTimeoutMs) {
-          throw new Error(`no ${filter.platform ?? 'matching'} device became ready within ${Math.round(notReadyTimeoutMs / 1000)}s: ${reasons}`);
+        // The device handed to this acquire first, then the others in discovery order.
+        const mine = waiter?.reservation;
+        const ordered = mine === undefined ? usable : [...usable.filter((d) => d.id === mine), ...usable.filter((d) => d.id !== mine)];
+        for (const device of ordered) {
+          if (this.leases.has(device.id)) continue;
+          const holder = this.reserved.get(device.id);
+          if (holder && holder !== waiter) continue;
+          const lock = new DeviceLock(device.id, this.opts.lockDir, this.opts.lock);
+          if (!lock.tryAcquire()) continue;
+          const lease: { lock: DeviceLock; driver?: Driver } = { lock };
+          this.leases.set(device.id, lease);
+          leasedId = device.id;
+          if (waiter) {
+            // This acquire stops waiting before it creates the driver (which can take minutes), so
+            // a device freed meanwhile goes to the next waiter, and one handed to it is passed on.
+            this.dequeue(waiter);
+            const handed = this.unreserve(waiter);
+            if (handed !== undefined && handed !== device.id && !this.leases.has(handed)) this.handOff(handed);
+            waiter = undefined;
+          }
+          const creation = this.createLeased(device, lease, signal);
+          this.creating.add(creation);
+          try {
+            return await creation;
+          } catch (e) {
+            leasedId = undefined;
+            throw e;
+          } finally {
+            this.creating.delete(creation);
+          }
         }
-      } else {
-        notReadySince = null;
+        if (waiter) {
+          // The device handed to this acquire could not be taken (not ready, missing from a stale
+          // device list, or locked by another process): pass it on to a later waiter at once.
+          const handed = this.unreserve(waiter);
+          if (handed !== undefined && !this.leases.has(handed)) this.handOff(handed, waiter);
+        }
+        waiter ??= this.enqueue(filter);
+        await this.waitForRelease(waiter, signal);
       }
-      for (const device of usable) {
-        if (this.leases.has(device.id)) continue;
-        const lock = new DeviceLock(device.id, this.opts.lockDir, this.opts.lock);
-        if (!lock.tryAcquire()) continue;
-        const lease: { lock: DeviceLock; driver?: Driver } = { lock };
-        this.leases.set(device.id, lease);
-        try {
-          const driver = await this.opts.createDriver(device, signal, { deviceId: device.id, signal: lock.lost });
-          lease.driver = driver;
-          this.byDriver.set(driver, device.id);
-          return driver;
-        } catch (e) {
-          this.free(device.id);
-          throw e;
-        }
+    } finally {
+      if (waiter) {
+        this.dequeue(waiter);
+        // A device handed to this acquire that it did not take goes to the next waiter.
+        const handed = this.unreserve(waiter);
+        if (handed !== undefined && handed !== leasedId && !this.leases.has(handed)) this.handOff(handed);
       }
-      await this.waitForRelease(signal);
     }
+  }
+
+  /**
+   * Create the driver for a device this acquire just leased. Creation is cancelled when the
+   * caller's signal or the pool's shutdown aborts; on failure or shutdown the device and its lock
+   * are freed before this rejects (with `PoolClosedError` if the pool shut down meanwhile).
+   */
+  private async createLeased(device: DeviceInfo, lease: { lock: DeviceLock; driver?: Driver }, signal?: AbortSignal): Promise<Driver> {
+    const createSignal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+    let driver: Driver;
+    try {
+      driver = await this.opts.createDriver(device, createSignal, { deviceId: device.id, signal: lease.lock.lost });
+    } catch (e) {
+      this.free(device.id);
+      throw this.closing ? new PoolClosedError() : e;
+    }
+    lease.driver = driver;
+    this.byDriver.set(driver, device.id);
+    if (this.closing) {
+      // The pool shut down while the driver was being created: give the device back. A dispose
+      // error must not hide why this acquire failed (release frees the lease either way).
+      try { await this.release(driver); } catch { /* the device is freed regardless */ }
+      throw new PoolClosedError();
+    }
+    return driver;
   }
 
   async release(driver: Driver): Promise<void> {
@@ -460,33 +548,160 @@ export class LocalDevicePool implements DevicePool {
     }
   }
 
-  /** Release every lease (for shutdown paths). */
+  /**
+   * Shut the pool down: release every lease. From then on, waiting and new acquires fail with
+   * `PoolClosedError`, and freed devices are not handed to anyone. Drivers still being created
+   * are cancelled (their signal aborts) and awaited, up to `closeTimeoutMs`, so they give their
+   * device and lock back before this returns. The pool cannot be reopened.
+   */
   async releaseAll(): Promise<void> {
-    await Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d)));
+    this.closing = true;
+    this.shutdown.abort(new PoolClosedError());
+    for (const w of [...this.waiters]) w.wake();
+    const inFlight = Promise.allSettled([...this.creating]);
+    let timer: NodeJS.Timeout | undefined;
+    const cap = new Promise<void>((r) => { timer = setTimeout(r, this.opts.closeTimeoutMs ?? 5_000); });
+    try {
+      await Promise.all([
+        Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d))),
+        Promise.race([inFlight, cap]),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private free(id: string): void {
     this.leases.get(id)?.lock.release();
     this.leases.delete(id);
-    for (const w of [...this.waiters]) w();
+    this.handOff(id);
   }
 
-  private async waitForRelease(signal?: AbortSignal): Promise<void> {
-    let wake!: () => void;
-    const woken = new Promise<void>((r) => { wake = r; });
-    this.waiters.add(wake);
+  /**
+   * Hand the free device `id` to the oldest waiting acquire that matches it and holds none yet;
+   * with `after`, only to one queued behind `after` (so a device nobody can take is passed down
+   * the queue once, not back and forth).
+   */
+  private handOff(id: string, after?: Waiter): void {
+    if (this.closing || this.reserved.has(id)) return;
+    const from = after === undefined ? 0 : this.waiters.indexOf(after) + 1;
+    const w = this.waiters.slice(from).find((x) => x.reservation === undefined && x.matches(id));
+    if (!w) return;
+    w.reservation = id;
+    this.reserved.set(id, w);
+    w.wake();
+  }
+
+  /** Drop the device held for `w`; returns its id. */
+  private unreserve(w: Waiter): string | undefined {
+    const id = w.reservation;
+    if (id === undefined) return undefined;
+    w.reservation = undefined;
+    if (this.reserved.get(id) === w) this.reserved.delete(id);
+    return id;
+  }
+
+  private dequeue(w: Waiter): void {
+    const i = this.waiters.indexOf(w);
+    if (i >= 0) this.waiters.splice(i, 1);
+  }
+
+  private throwIfClosing(): void {
+    if (this.closing) throw new PoolClosedError();
+  }
+
+  private enqueue(filter: DeviceFilter): Waiter {
+    const w: Waiter = {
+      wake: () => undefined,
+      // Known devices are matched by their last discovered info; an id never seen matches by filter id only.
+      matches: (id) => {
+        const d = this.lastSeen.get(id);
+        return d ? matches(d, filter) : !filter.platform && (!filter.id || filter.id === id);
+      },
+    };
+    this.waiters.push(w);
+    return w;
+  }
+
+  /** The last discovered info per device id, so a freed device can be matched to a waiter's filter. */
+  private readonly lastSeen = new Map<string, DeviceInfo>();
+
+  /**
+   * `opts.discover`, shared: an acquire joins the call in flight if there is one. The call is
+   * aborted only when every acquire waiting on it was aborted.
+   */
+  private discover(signal?: AbortSignal): Promise<DeviceInfo[]> {
+    throwIfAborted(signal);
+    let shared = this.discovering;
+    if (!shared) {
+      const controller = new AbortController();
+      const promise = this.opts.discover(controller.signal).then((list) => {
+        for (const d of list) this.lastSeen.set(d.id, d);
+        return list;
+      });
+      const entry = { promise, controller, users: 0 };
+      const clear = (): void => { if (this.discovering === entry) this.discovering = undefined; };
+      promise.then(clear, clear);
+      this.discovering = shared = entry;
+    }
+    const entry = shared;
+    entry.users++;
+    return new Promise<DeviceInfo[]>((resolve, reject) => {
+      let left = false;
+      const leave = (): void => {
+        if (left) return;
+        left = true;
+        entry.users--;
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        leave();
+        if (entry.users === 0) {
+          if (this.discovering === entry) this.discovering = undefined;
+          entry.controller.abort(signal?.reason);
+        }
+        try { throwIfAborted(signal); } catch (e) { reject(e); }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      entry.promise.then(
+        (list) => { leave(); resolve(list); },
+        (e: unknown) => { leave(); reject(e); },
+      );
+    });
+  }
+
+  private async waitForRelease(waiter: Waiter, signal?: AbortSignal): Promise<void> {
+    const woken = new Promise<void>((r) => { waiter.wake = r; });
     const controller = new AbortController();
     const onAbort = (): void => controller.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await Promise.race([woken, sleep(this.opts.pollMs ?? 500, controller.signal).catch(() => undefined)]);
     } finally {
-      this.waiters.delete(wake);
+      waiter.wake = () => undefined;
       signal?.removeEventListener('abort', onAbort);
       controller.abort();
     }
     throwIfAborted(signal);
   }
+}
+
+/** An acquire on a pool that is shutting down (`releaseAll` was called). */
+export class PoolClosedError extends Error {
+  constructor() {
+    super('device pool is shutting down (all devices are being released)');
+    this.name = 'PoolClosedError';
+  }
+}
+
+/** An acquire waiting for a device. */
+interface Waiter {
+  /** Ends the current wait (a device was handed to it). */
+  wake: () => void;
+  /** Whether the device `id` matches this acquire's filter. */
+  matches: (id: string) => boolean;
+  /** The device handed to this acquire, held for it until it tries it. */
+  reservation?: string;
 }
 
 function matches(d: DeviceInfo, f: DeviceFilter): boolean {

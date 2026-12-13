@@ -12,7 +12,7 @@ export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, resolveIosArtifacts } 
 export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
 export { Simctl, parseSimctlList } from './ios/simctl.js';
 export { discoverDevices, discoverAndroid, discoverIos, discoverIosDevices } from './discovery.js';
-export { Devicectl, DevicectlError, MIN_IOS_DEVICE_MAJOR, deviceStateOf, notReadyReason, isDevicectlMissing, parseDevicectlDevices, parseDeviceApps, parseDeviceProcesses } from './ios/devicectl.js';
+export { Devicectl, DevicectlError, MIN_IOS_DEVICE_MAJOR, assertUdid, deviceStateOf, notReadyReason, isDevicectlMissing, parseDevicectlDevices, parseDeviceApps, parseDeviceProcesses } from './ios/devicectl.js';
 export type { CoreDevice, DeviceApp, DeviceProcess, DevicectlOptions } from './ios/devicectl.js';
 export { LocalDevicePool, DeviceLock, DeviceLockLostError, PoolClosedError, defaultLockDir, processStartTime } from './pool.js';
 export type { LocalDevicePoolOptions, DeviceLockOptions, DeviceLease } from './pool.js';

@@ -1,10 +1,10 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { RunOptions, RunResult } from '@appolo/security';
-import { Devicectl, DevicectlError, deviceStateOf, isDevicectlMissing, notReadyReason, parseDevicectlDevices, type CoreDevice } from '../ios/devicectl.js';
+import { Devicectl, DevicectlError, assertUdid, deviceStateOf, isDevicectlMissing, notReadyReason, parseDevicectlDevices, type CoreDevice } from '../ios/devicectl.js';
 import { discoverDevices, discoverIosDevices } from '../discovery.js';
 import { Simctl } from '../ios/simctl.js';
 
@@ -16,15 +16,17 @@ interface Call { file: string; args: string[]; opts?: RunOptions }
 /** A fake runner that writes `json` to the `--json-output` path, like devicectl. */
 function fakeDevicectl(respond: (args: string[]) => { code?: number; json?: unknown; stderr?: string; noFile?: boolean }) {
   const calls: Call[] = [];
+  const modes: number[] = [];
   const run = async (file: string, args: readonly string[], opts?: RunOptions): Promise<RunResult> => {
     calls.push({ file, args: [...args], opts });
     const out = args[args.indexOf('--json-output') + 1]!;
+    modes.push(statSync(dirname(out)).mode & 0o777);
     const r = respond([...args]);
     if (!r.noFile) writeFileSync(out, JSON.stringify(r.json ?? { info: {}, result: {} }));
     return { code: r.code ?? 0, stdout: 'human text', stderr: r.stderr ?? '' };
   };
   const tempRoot = mkdtempSync(join(root, 'run-'));
-  return { calls, tempRoot, devicectl: new Devicectl({ run, tempRoot }) };
+  return { calls, modes, tempRoot, devicectl: new Devicectl({ run, tempRoot }) };
 }
 
 function device(over: { udid?: string; identifier?: string; name?: string; os?: string; reality?: string; platform?: string; pairing?: string; transport?: string | null; tunnel?: string; devMode?: string | null }): Record<string, unknown> {
@@ -41,8 +43,12 @@ function device(over: { udid?: string; identifier?: string; name?: string; os?: 
 }
 
 test('list devices: JSON goes through a private temp file that is removed afterwards', async () => {
-  const { calls, tempRoot, devicectl } = fakeDevicectl(() => ({ json: { result: { devices: [device({})] } } }));
+  const { calls, modes, tempRoot, devicectl } = fakeDevicectl(() => ({ json: { result: { devices: [device({})] } } }));
   const devices = await devicectl.listDevices();
+  assert.deepEqual(modes, [0o700]);
+  assert.equal(calls[0]!.opts?.timeoutMs, 30_000);
+  await devicectl.listDevices({ timeoutMs: undefined });
+  assert.equal(calls[1]!.opts?.timeoutMs, 30_000, 'an explicit undefined keeps the default timeout');
   assert.equal(calls[0]!.file, 'xcrun');
   assert.deepEqual(calls[0]!.args.slice(0, 3), ['devicectl', 'list', 'devices']);
   assert.ok(calls[0]!.args.includes('--quiet'));
@@ -69,7 +75,7 @@ test('readiness: paired, wired, Developer Mode on, iOS 18+', () => {
   assert.equal(state({ transport: null }), 'offline', 'not connected');
   assert.equal(state({ pairing: 'unpaired' }), 'unauthorized');
   assert.equal(state({ devMode: 'disabled' }), 'offline');
-  assert.equal(state({ devMode: null }), 'offline', 'unknown Developer Mode');
+  assert.equal(state({ devMode: null, tunnel: 'disconnected' }), 'ready', 'Developer Mode not reported while the tunnel is down');
   assert.equal(state({ os: '17.5' }), 'offline', 'older than the runner');
   assert.equal(state({ os: '' }), 'offline');
   assert.equal(state({ os: '26.1' }), 'ready');
@@ -100,8 +106,13 @@ test('discovery lists only physical iOS devices with their state', async () => {
 });
 
 test('missing devicectl (no Xcode, or Xcode < 15) means no devices', async () => {
-  const enoent = new Devicectl({ run: async () => { throw Object.assign(new Error('spawn xcrun ENOENT'), { code: 'ENOENT' }); }, tempRoot: root });
+  const enoentRoot = mkdtempSync(join(root, 'enoent-'));
+  const enoent = new Devicectl({ run: async () => { throw Object.assign(new Error('spawn xcrun ENOENT'), { code: 'ENOENT' }); }, tempRoot: enoentRoot });
   assert.deepEqual(await discoverIosDevices(enoent), []);
+  assert.deepEqual(readdirSync(enoentRoot), [], 'temp dir removed when the runner throws');
+  const clt = fakeDevicectl(() => ({ code: 1, noFile: true, stderr: 'xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)' }));
+  assert.deepEqual(await discoverIosDevices(clt.devicectl), []);
+  assert.ok(isDevicectlMissing(new DevicectlError('list devices', 'xcrun: error: unable to find utility "devicectl"', 1)));
   const old = fakeDevicectl(() => ({ code: 72, noFile: true, stderr: 'xcrun: error: unable to find utility "devicectl", not a developer tool or in PATH' }));
   assert.deepEqual(await discoverIosDevices(old.devicectl), []);
   assert.ok(isDevicectlMissing(new DevicectlError('list devices', 'x', 72)));
@@ -160,6 +171,29 @@ test('apps, processes, install, uninstall and terminate use argument arrays', as
   await assert.rejects(devicectl.uninstall(u, 'com.x;rm'), /invalid app id/);
   await assert.rejects(devicectl.terminate(u, 0), /invalid pid/);
   await assert.rejects(devicectl.terminate(u, 1.5), /invalid pid/);
+  // Values that devicectl could read as options are refused or made harmless.
+  for (const bad of ['--timeout', '-q', '', 'a b', 'x;y']) {
+    assert.throws(() => assertUdid(bad), /invalid device id/);
+    await assert.rejects(devicectl.listApps(bad), /invalid device id/);
+  }
+  const before = calls.length;
+  await devicectl.install(u, '-x.ipa');
+  const installArgs = calls[before]!.args;
+  const pathArg = installArgs[installArgs.indexOf('--json-output') - 1]!;
+  assert.ok(pathArg.startsWith('/') && pathArg.endsWith('/-x.ipa'), pathArg);
+});
+
+test('an aborted call still removes its temp dir', async () => {
+  const abortRoot = mkdtempSync(join(root, 'abort-'));
+  const ac = new AbortController();
+  const run = async (): Promise<RunResult> => { ac.abort(); throw Object.assign(new Error('aborted'), { name: 'AbortError' }); };
+  await assert.rejects(new Devicectl({ run, tempRoot: abortRoot }).listApps('U1', ac.signal), /aborted/);
+  assert.deepEqual(readdirSync(abortRoot), []);
+});
+
+test('devices with an id devicectl could misread are left out of discovery', async () => {
+  const { devicectl } = fakeDevicectl(() => ({ json: { result: { devices: [device({ udid: '--evil' }), device({ udid: 'U-OK' })] } } }));
+  assert.deepEqual((await discoverIosDevices(devicectl)).map((d) => d.id), ['U-OK']);
 });
 
 test('a timeout is a failure even if a result file exists', async () => {

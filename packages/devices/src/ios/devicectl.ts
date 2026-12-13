@@ -10,7 +10,7 @@
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { RunOptions } from '@appolo/security';
 import type { DeviceInfo } from '../types.js';
 import { defaultRunner, type Runner } from '../core/process.js';
@@ -48,10 +48,20 @@ export class DevicectlError extends Error {
   }
 }
 
-/** xcrun exists but has no devicectl (Xcode older than 15): exit 72 "unable to find utility". */
+/**
+ * No usable devicectl: no xcrun (ENOENT), xcrun without devicectl (Xcode older
+ * than 15: exit 72 "unable to find utility"), or no active developer directory
+ * (Command Line Tools only).
+ */
 export function isDevicectlMissing(e: unknown): boolean {
   if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return true;
-  return e instanceof DevicectlError && (e.code === 72 || /unable to find utility/i.test(e.message));
+  return e instanceof DevicectlError && (e.code === 72 || /unable to find utility|invalid active developer path/i.test(e.message));
+}
+
+/** Hardware UDIDs and CoreDevice identifiers: letters, digits and dashes. Refuses anything devicectl could read as an option. */
+export function assertUdid(udid: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(udid)) throw new TypeError(`invalid device id: ${JSON.stringify(udid)}`);
+  return udid;
 }
 
 export interface DevicectlOptions {
@@ -78,7 +88,7 @@ export class Devicectl {
     const out = join(dir, 'result.json');
     const command = args.slice(0, 3).join(' ');
     try {
-      const r = await this.runFn(this.xcrun, ['devicectl', ...args, '--json-output', out, '--quiet'], { timeoutMs: 60_000, ...opts });
+      const r = await this.runFn(this.xcrun, ['devicectl', ...args, '--json-output', out, '--quiet'], { ...opts, timeoutMs: opts?.timeoutMs ?? 60_000 });
       let parsed: Record<string, unknown> | undefined;
       try { parsed = JSON.parse(readFileSync(out, 'utf8')) as Record<string, unknown>; } catch { parsed = undefined; }
       if (r.code !== 0 || r.timedOut) {
@@ -94,33 +104,34 @@ export class Devicectl {
   }
 
   async listDevices(opts?: RunOptions): Promise<CoreDevice[]> {
-    return parseDevicectlDevices(await this.json(['list', 'devices'], { timeoutMs: 30_000, ...opts }));
+    return parseDevicectlDevices(await this.json(['list', 'devices'], { ...opts, timeoutMs: opts?.timeoutMs ?? 30_000 }));
   }
 
   /** Install an `.app` or `.ipa`. Returns the bundle ids devicectl reports as installed. */
   async install(udid: string, appPath: string, signal?: AbortSignal): Promise<string[]> {
-    const result = await this.json(['device', 'install', 'app', '--device', udid, appPath], { signal, timeoutMs: 300_000 });
+    // An absolute path can never start with "-", so devicectl cannot read it as an option.
+    const result = await this.json(['device', 'install', 'app', '--device', assertUdid(udid), resolve(appPath)], { signal, timeoutMs: 300_000 });
     return arrayOf(result['installedApplications']).map((a) => str(a['bundleID'])).filter((s): s is string => !!s);
   }
 
   async uninstall(udid: string, bundleId: string, signal?: AbortSignal): Promise<void> {
     assertAppId(bundleId);
-    await this.json(['device', 'uninstall', 'app', '--device', udid, bundleId], { signal, timeoutMs: 120_000 });
+    await this.json(['device', 'uninstall', 'app', '--device', assertUdid(udid), bundleId], { signal, timeoutMs: 120_000 });
   }
 
   async listApps(udid: string, signal?: AbortSignal): Promise<DeviceApp[]> {
-    const result = await this.json(['device', 'info', 'apps', '--device', udid], { signal, timeoutMs: 60_000 });
+    const result = await this.json(['device', 'info', 'apps', '--device', assertUdid(udid)], { signal, timeoutMs: 60_000 });
     return parseDeviceApps(result);
   }
 
   async listProcesses(udid: string, signal?: AbortSignal): Promise<DeviceProcess[]> {
-    const result = await this.json(['device', 'info', 'processes', '--device', udid], { signal, timeoutMs: 60_000 });
+    const result = await this.json(['device', 'info', 'processes', '--device', assertUdid(udid)], { signal, timeoutMs: 60_000 });
     return parseDeviceProcesses(result);
   }
 
   async terminate(udid: string, pid: number, signal?: AbortSignal): Promise<void> {
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new TypeError(`invalid pid: ${pid}`);
-    await this.json(['device', 'process', 'terminate', '--device', udid, '--pid', String(pid)], { signal, timeoutMs: 30_000 });
+    await this.json(['device', 'process', 'terminate', '--device', assertUdid(udid), '--pid', String(pid)], { signal, timeoutMs: 30_000 });
   }
 }
 
@@ -188,14 +199,16 @@ export function parseDeviceProcesses(result: Record<string, unknown>): DevicePro
 
 /**
  * Pool state of a physical device: `ready` only when paired, on a cable
- * (usbmux: iproxy cannot reach a Wi-Fi-only device), Developer Mode on and the
- * OS new enough for the runner. The tunnel state does not matter: devicectl
- * brings the tunnel up on demand.
+ * (usbmux: iproxy cannot reach a Wi-Fi-only device), Developer Mode not off and
+ * the OS new enough for the runner. The tunnel state does not matter: devicectl
+ * brings the tunnel up on demand. devicectl may leave Developer Mode out while
+ * the tunnel is down, so only an explicit `disabled` makes a device offline; if
+ * it is really off, xcodebuild fails at start with a hint.
  */
 export function deviceStateOf(d: CoreDevice): NonNullable<DeviceInfo['state']> {
   if (d.pairingState !== 'paired') return 'unauthorized';
   if (d.transportType !== 'wired') return 'offline';
-  if (d.developerModeStatus !== 'enabled') return 'offline';
+  if (d.developerModeStatus === 'disabled') return 'offline';
   const major = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
   if (!Number.isFinite(major) || major < MIN_IOS_DEVICE_MAJOR) return 'offline';
   return 'ready';
@@ -205,7 +218,7 @@ export function deviceStateOf(d: CoreDevice): NonNullable<DeviceInfo['state']> {
 export function notReadyReason(d: CoreDevice): string | undefined {
   if (d.pairingState !== 'paired') return 'not paired: unlock the device and tap Trust';
   if (d.transportType !== 'wired') return d.transportType ? `connected over ${d.transportType}; connect it with a cable` : 'not connected; connect it with a cable';
-  if (d.developerModeStatus !== 'enabled') return 'Developer Mode is off (Settings > Privacy & Security > Developer Mode)';
+  if (d.developerModeStatus === 'disabled') return 'Developer Mode is off (Settings > Privacy & Security > Developer Mode)';
   const major = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
   if (!Number.isFinite(major) || major < MIN_IOS_DEVICE_MAJOR) return `iOS ${d.osVersion || 'unknown'} is older than the runner's minimum, iOS ${MIN_IOS_DEVICE_MAJOR}`;
   return undefined;

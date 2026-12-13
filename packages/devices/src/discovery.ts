@@ -100,6 +100,6 @@ export async function discoverIosDevices(devicectl: Devicectl, signal?: AbortSig
     throw e;
   }
   return devices
-    .filter((d) => d.reality === 'physical' && d.platform === 'iOS')
+    .filter((d) => d.reality === 'physical' && d.platform === 'iOS' && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(d.udid))
     .map((d) => ({ id: d.udid, platform: 'ios' as const, kind: 'physical' as const, name: d.name, osVersion: d.osVersion, state: deviceStateOf(d) }));
 }

@@ -139,3 +139,21 @@ test('filterTests and planRun skip a test with a role pinned to another platform
   ]);
   assert.deepEqual(plan.skipped.find((s) => s.test.id === 'broken')!.test.devices, [{ role: 'a', platform: 'ios' }]);
 });
+
+test('an unknown role inside a flow called on: a role names the call site and the roles', async () => {
+  const msg = await compileError({
+    '.appolo/flows/f.yaml': yaml('steps: [{ on: carol, do: Tap }]'),
+    '.appolo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: bob, flow: f }]'),
+  });
+  assert.match(msg, /unknown device role "carol"; the test declares alice, bob \(in flow "f" called at .*t\.yaml:\d+\)/);
+});
+
+test('planRun: a role without a platform does not skip; a malformed devices: still lets platforms: skip', async () => {
+  const root = await makeTree({
+    '.appolo/tests/open.yaml': yaml('name: Open', 'devices: { a: {}, b: { platform: android } }', 'steps: [Tap]'),
+    '.appolo/tests/bad.yaml': yaml('name: Bad', 'platforms: [ios]', 'devices: { Alice: {} }', 'steps: [Tap]'),
+  });
+  const plan = await planRun({ workspace: workspaceAt(root), platform: 'android', processEnv: {} });
+  assert.deepEqual(plan.selected.map((t) => t.id), ['open']);
+  assert.deepEqual(plan.skipped.map((s) => s.test.id), ['bad']);
+});

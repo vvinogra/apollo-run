@@ -872,3 +872,20 @@ test('runBudgetReport with a real RunBudget: the run meter is the run spend, tea
   assert.deepEqual(run.topSpenders.map((x) => x.testId), ['t']);
   assert.equal(formatBudgetSummary(run).split('\n').at(-2), 'run  $0.30 / $1.00 (30%)  0 actions  1 started  1 not started (run limit)');
 });
+
+test('a multi-device test is an infra error until lockstep lands: nothing runs on the one driver, teardown included', async () => {
+  const t = compiled(['Send hi'], {
+    devices: [{ role: 'alice' }, { role: 'bob' }],
+    teardown: [{ kind: 'action', text: 'Log out', source, device: 'bob' }],
+  });
+  const { budget, factory, calls, driver, sink, finished } = setup([tap(), done()], { test: t });
+  const r = await runTest({ test: t, driver, llm: factory, budget, sink });
+  assert.equal(r.status, 'error');
+  assert.equal(r.reason, 'infra');
+  assert.match(r.message, /declares devices: \(alice, bob\); multi-device tests are not supported/);
+  assert.equal(r.steps.length, 0);
+  assert.equal(r.teardown, undefined);
+  assert.equal(driver.performed.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(finished.length, 1);
+});

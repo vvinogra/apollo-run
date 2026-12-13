@@ -5,7 +5,7 @@ import { compileTestSource, type CompiledTest } from './compile.js';
 import { requireSecrets, resolveEnv, type EnvLoadOptions, type LoadedEnv } from './env.js';
 import { SpecError, type SpecIssue } from './errors.js';
 import { FlowLibrary } from './flows.js';
-import { SuiteFile, TestCase, type Platform } from './schema.js';
+import { Platform, SuiteFile, TestCase } from './schema.js';
 import { selectTestFiles } from './selection.js';
 import { assertRealWithin, isYamlFile, testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
@@ -120,7 +120,13 @@ export interface RunPlan extends FilterResult {
 }
 
 /** The fields planRun reads before compiling a file, to filter without compiling. */
-const TestHeader = z.object({ tags: TestCase.shape.tags, platforms: TestCase.shape.platforms, devices: TestCase.shape.devices });
+const TestHeader = z.object({
+  tags: TestCase.shape.tags,
+  platforms: TestCase.shape.platforms,
+  // Lenient: a malformed `devices:` is reported when the file compiles; it must not stop a
+  // platform skip that `platforms:` alone decides.
+  devices: z.record(z.string(), z.looseObject({ platform: Platform.optional() })).optional().catch(undefined),
+});
 
 /**
  * Select, load and filter the tests for a run.

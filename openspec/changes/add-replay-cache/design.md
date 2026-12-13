@@ -29,8 +29,11 @@ check and the open (TOCTOU) is not caught; the workspace is the user's.
 **Keys.** `base = sha256(JSON[schema, testId, platform, appVersion, appBinaryHash?, [width, height]?])`;
 `k[0] = sha256(base ‖ 0 ‖ step0)`, `k[i] = sha256(k[i-1] ‖ 0 ‖ step_i)`. A step's key covers every
 earlier step, so editing step *i* changes `k[i..]` and nothing before it. The recorder chains over
-the executed sequence (setup, steps, expected) using the goal it actually sends (`action:<goal>`,
-or `assert:<canonical JSON>` so an edited assertion also invalidates later steps). Keys are built
+the executed sequence (setup, steps, expected) using the compiled step text, not the goal a profile
+sends: `action:<step text>`, plus `\0expected:<expected>` for the step that carries the
+expected-state check (in both profiles; flash appends the check to its goal, pro hands it to the
+verifier), or `assert:<canonical JSON>` so an edited assertion also invalidates later steps. Flash
+and pro therefore give the same keys. Keys are built
 from the compiled step texts (env and params substituted, flows inlined), so editing a flow file
 changes the keys of the steps it expands to; a recorder test proves it (tah.2). Step text still
 holds `${secrets.x}` placeholders, never values. App version and platform are in the base: a new
@@ -40,8 +43,12 @@ a build, and the store warns once unless the scope carries `appBinaryHash` (sha2
 installed binary; the CLI does not pass it yet).
 
 **Screen.** Selector-less actions (swipes, coordinate taps) replay at raw coordinates, so the
-base key includes the logical screen size from `Observation.screen` (width and height, which also
-fix orientation). The driver reports no density, font scale or locale today (`DeviceInfo` has id,
+base key includes the logical screen size the driver reports with the observation
+(`Observation.screen`, the gRPC `screenWidth`/`screenHeight`; width and height also fix
+orientation), taken from the first observation of the test. Never a size guessed from the
+hierarchy: when the driver reports none, nothing is recorded (one warning per store). The replayer
+uses the same source (the reported `Observation.screen` of its first observation) to build the
+scope, so a guess on either side can never produce a matching key. The driver reports no density, font scale or locale today (`DeviceInfo` has id,
 platform, kind, name, osVersion); they join the base key, with a schema bump, once it does. The
 replayer also treats any selector-less coordinate action as a miss when the entry's stored
 `screen` differs from the live one (or either is unknown).
@@ -55,6 +62,27 @@ the end, and the oldest variant past the cap is evicted (reads never write). `in
 drops every variant at *i* and later. A file whose `appVersion` differs is discarded on the next
 `put`.
 
+**Steps not cached.** Every cacheable step of a green test goes to `put`, so a step that is not
+stored also loses its old entry under the same key (a stale entry must never be replayed for a step
+whose latest green run is not cached). `put` skips, and removes the key's entry for: a step with no
+actions (`no-actions`: it only looked), a step marked `detoured`, a step with a `replayable: false`
+action (`not-replayable`), a step with a secret value (`secret`), and an invalid one.
+
+**Detours.** The runner marks a step `detoured` when its run went through a recovery that replay
+should not repeat, from the agent's events: an `action-failed` whose `cause` says something may
+have reached the device or the screen left the app (`driver`: refused, failed or timed out;
+`foreground`: not performed because another app came in front), and a `launch_app` of a test app
+while the last observed foreground app is outside the test's app ids after the step had been
+inside them (a relaunch after leaving the app; a step that starts outside, e.g. after `kill_app`,
+and launches the app is its own path and is stored). An `action-failed` for an action that never
+reached the device (`grounding`, `validation`: the target could not be verified, `policy`: its
+text could not be resolved) is not a detour: the actions that did run are the step's path. With a
+vault, the foreground app in the events is scrubbed, so the app ids are scrubbed the same way
+before they are compared. Nothing is recorded when the budget's `dispose()` throws. There
+is no signal for an action that succeeded but landed somewhere unexpected and was corrected by later
+actions (a wrong tap followed by `back`): such a step's full path is stored and replayed, and the
+replayer's selector re-find (a re-found target or a miss and self-heal) guards each action.
+
 **Secrets.** A step with any `replayable: false` action is not cached and its old entry is
 removed, so it runs live. The file store requires the run's redactor: an entry whose JSON the
 redactor would change is refused the same way. Selectors already drop scrubbed text
@@ -67,7 +95,10 @@ name and re-read only when its stamp (inode, size, mtime, ctime) changes; `put` 
 `invalidateFrom` drop it.
 
 **Writes.** Temp file in the cache dir (`O_EXCL|O_NOFOLLOW`), fsync, rename over the target,
-fsync the dir (same as `writeAtomic` in reports). A failed write removes the temp file. Readers
+fsync the dir (same as `writeAtomic` in reports). A failed write removes the temp file; a temp
+file a crashed writer left behind (`.<name>.<pid>.<hex>.tmp`) is swept on the store's first write
+to the directory when its pid is not this process and is not alive or the file is over 10 minutes
+old (regular files matching the pattern only, never through a link). Readers
 see the old file or the new one. `put` and `invalidateFrom` never throw on a filesystem error:
 they warn once per file and report it (`written: false`, steps skipped as `write-failed`). A bad
 cache never fails a test.
@@ -80,7 +111,10 @@ the same test is last-writer-wins on whole files; never a torn file.
 every step runs live and, on a green test, its entries are rewritten and entries past the last
 step dropped (`invalidateFrom`).
 
-**Use.** Recorder (1.2): on a passed test, `put` every action step's actions in one batch.
+**Use.** Recorder (1.2): on a passed test, `put` every action step in one batch, after the result
+went to `sink.finish` and the budget was released; the write is bounded (`writeTimeoutMs`, 5 s by
+default: past it the test goes on and the write may still land). A slow or failed write never
+changes or delays the reported result.
 Replayer (1.3): for step *i*, `get(scope, k[i])`; re-find each selector in the live hierarchy
 (id, then text/label+role, bounds as tie-break), tap the re-found centre; swipes scale by stored
 `screen`. Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the

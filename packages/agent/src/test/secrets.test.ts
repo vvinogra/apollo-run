@@ -137,6 +137,7 @@ test('with secrets, a secret the test did not declare is never typed', async () 
   const failed = events.find((e) => e.type === 'action-failed');
   assert.ok(failed && failed.type === 'action-failed');
   assert.match(failed.error, /secret "other" is not referenced by this test/);
+  assert.equal(failed.cause, 'policy', 'resolving failed before the driver saw the action');
   assert.ok(!JSON.stringify([res, events]).includes(OTHER));
 });
 
@@ -206,6 +207,7 @@ test('vault values become their placeholders, not ***, in text the step keeps', 
   const failed = events.find((e) => e.type === 'action-failed');
   assert.ok(failed && failed.type === 'action-failed');
   assert.equal(failed.error, 'refused user ${secrets.pin}');
+  assert.equal(failed.cause, 'driver');
   assert.equal(res.reason, 'shows user ${secrets.pin}');
 
   // The redactor maps a value resolved from a single placeholder back to it, whatever the caller's scrub does.

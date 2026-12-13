@@ -1,17 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import { constants as fsConstants, type BigIntStats, type Stats } from 'node:fs';
-import { lstat, mkdir, open, rename, rm, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rm, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { PathEscapeError, openInside } from '@appolo/security';
 import { CACHE_SCHEMA_VERSION, cacheFileName, isUnversioned, type CacheScope } from './key.js';
 import { CachedStepSchema, parseCacheFile, type CacheFile, type CachedStep, type StepEntryInput } from './schema.js';
 
 /**
- * Why `put` did not store a step. For the first three its previous entry under the same key is
- * removed, so it runs live next time. `write-failed`: the cache could not be written (a bad cache
- * never fails a test).
+ * Why `put` did not store a step. For all but `write-failed` its previous entry under the same key is
+ * removed, so it runs live next time (an older entry must never be replayed for a step whose latest
+ * green run is not cached). `no-actions`: the step performed no device action (it only looked), so
+ * there is nothing to replay. `detoured`: the step's run went through a recovery (a driver-refused,
+ * failed or timed-out action, or a relaunch from outside the app), so its path is not one to repeat.
+ * `write-failed`: the cache could not be written (a bad cache never fails a test).
  */
-export type SkipReason = 'not-replayable' | 'secret' | 'invalid' | 'write-failed';
+export type SkipReason = 'no-actions' | 'detoured' | 'not-replayable' | 'secret' | 'invalid' | 'write-failed';
 
 export interface PutResult {
   /** False when the file could not be written; every step is then in `skipped`. */
@@ -34,9 +37,9 @@ export interface ReplayCache {
   get(scope: CacheScope, key: string): Promise<CachedStep | undefined>;
   /**
    * Store steps by key (several keys may share an index, up to `MAX_VARIANTS_PER_INDEX`, the least
-   * recently put evicted first; putting an existing key replaces it). Steps with a
-   * `replayable: false` action, or with a string the redactor would change, are not stored and
-   * their old entry under that key is removed. Entries for another app version are dropped.
+   * recently put evicted first; putting an existing key replaces it). Steps with no actions, marked
+   * `detoured`, with a `replayable: false` action, or with a string the redactor would change, are
+   * not stored and their old entry under that key is removed. Entries for another app version are dropped.
    */
   put(scope: CacheScope, steps: readonly StepEntryInput[]): Promise<PutResult>;
   /** Drop every entry at `index` and later, all variants (all of them for 0). False if the file could not be changed. */
@@ -57,8 +60,10 @@ function hasSecret(value: unknown, redact: (t: string) => string): boolean {
   return false;
 }
 
-/** The step as it may be written, or why it may not. Drops `replayable` and any unknown field. */
+/** The step as it may be written, or why it may not. Drops `replayable`, `detoured` and any unknown field. */
 export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => string): CachedStep | Exclude<SkipReason, 'write-failed'> {
+  if (entry.actions.length === 0) return 'no-actions';
+  if (entry.detoured) return 'detoured';
   if (entry.actions.some((a) => a.replayable === false)) return 'not-replayable';
   const parsed = CachedStepSchema.safeParse(entry);
   if (!parsed.success) return 'invalid';
@@ -359,9 +364,27 @@ export interface FileCacheOptions extends CacheOptions {
  * fsync, the directory is reopened with `O_DIRECTORY | O_NOFOLLOW` and must have the dev and inode
  * the walk saw, else the cache is refused.
  */
+/** A temp file `writeRaw` creates: `.<name>.<pid>.<12 hex>.tmp`. */
+const TEMP_FILE = /^\..+\.(\d+)\.[0-9a-f]{12}\.tmp$/;
+
+/** A temp file older than this is stale even when its pid is alive (the pid may have been reused). */
+export const STALE_TEMP_MS = 10 * 60_000;
+
+/** Whether process `pid` exists (EPERM: it does, owned by someone else). */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
 export class FileReplayCache extends BaseCache {
   readonly root: string;
   readonly #parts: readonly string[];
+  /** Set by the first write: stale temp files are swept once per store. */
+  #swept = false;
 
   constructor(root: string, options: FileCacheOptions) {
     if (typeof options?.redact !== 'function') throw new TypeError('FileReplayCache needs a redact function');
@@ -450,9 +473,39 @@ export class FileReplayCache extends BaseCache {
     }
   }
 
+  /**
+   * Remove temp files a crashed writer left behind: regular files (never links or directories)
+   * named like `writeRaw`'s temp files, of another process that is gone or older than
+   * STALE_TEMP_MS. Best effort: an error stops the sweep and never fails the write.
+   */
+  async #sweepStale(checked: { dir: string; id: DirIdentity }): Promise<void> {
+    const { dir } = checked;
+    try {
+      const now = Date.now();
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const m = TEMP_FILE.exec(entry.name);
+        if (!m || !entry.isFile()) continue;
+        const pid = Number(m[1]);
+        // pid 0 or below would address a process group in process.kill.
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue;
+        const st = await lstatOrUndefined(path.join(dir, entry.name));
+        if (!st || !st.isFile()) continue;
+        if (pidAlive(pid) && now - st.mtimeMs <= STALE_TEMP_MS) continue;
+        // rm never follows a link: a file swapped for one after the lstat loses the link only.
+        await this.#pinned(checked, () => rm(path.join(dir, entry.name), { force: true }));
+      }
+    } catch {
+      // Best effort: a sweep that fails leaves the files for the next run.
+    }
+  }
+
   protected async writeRaw(name: string, data: string): Promise<void> {
     const checked = (await this.#checkedDir(true))!;
     const { dir } = checked;
+    if (!this.#swept) {
+      this.#swept = true;
+      await this.#sweepStale(checked);
+    }
     const tmp = `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     const fh = await openInside(dir, [tmp], fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
     try {

@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ResolvedAction } from '@appolo/agent';
 import { CACHE_SCHEMA_VERSION, baseKey, cacheFileName, stepKeys, type CacheScope } from './key.js';
-import { CacheDirRefused, FileReplayCache, MAX_VARIANTS_PER_INDEX, MemoryReplayCache, openPinnedDir, type RawFile, type ReplayCache } from './store.js';
+import { CacheDirRefused, FileReplayCache, MAX_VARIANTS_PER_INDEX, MemoryReplayCache, STALE_TEMP_MS, openPinnedDir, type RawFile, type ReplayCache } from './store.js';
 import type { StepEntryInput } from './schema.js';
 
 const scope: CacheScope = { testId: 'auth/login', platform: 'android', appVersion: '1.2.3' };
@@ -140,6 +140,28 @@ for (const [kind, make] of [
       : readdirSync((cache as FileReplayCache).dir).map((f) => readFileSync(path.join((cache as FileReplayCache).dir, f), 'utf8')).join('');
     assert.ok(!stored.includes('hunter2!'));
     assert.ok(!stored.includes('replayable'));
+  });
+
+  test(`${kind}: a step with no actions or marked detoured removes its old entry and is reported skipped`, async (t) => {
+    const cache: ReplayCache = make(tempDir(t));
+    const keys = stepKeys(scope, ['a', 'b', 'c']);
+    await cache.put(scope, entries(scope, ['a', 'b', 'c']));
+    const res = await cache.put(scope, [
+      { index: 0, key: keys[0]!, actions: [] },
+      { index: 1, key: keys[1]!, actions: [tap('b2')], detoured: true },
+    ]);
+    assert.deepEqual(res, { written: true, stored: [], skipped: [{ index: 0, reason: 'no-actions' }, { index: 1, reason: 'detoured' }] });
+    // The stale entries are gone, so the steps run live; the untouched one stays.
+    assert.equal(await cache.get(scope, keys[0]!), undefined);
+    assert.equal(await cache.get(scope, keys[1]!), undefined);
+    assert.ok(await cache.get(scope, keys[2]!));
+    // A stored entry never carries the detour flag.
+    await cache.put(scope, [{ index: 1, key: keys[1]!, actions: [tap('b3')], detoured: false }]);
+    assert.equal(Object.hasOwn((await cache.get(scope, keys[1]!))!, 'detoured'), false);
+    // Removing the last entries removes the file.
+    await cache.put(scope, [{ index: 1, key: keys[1]!, actions: [] }, { index: 2, key: keys[2]!, actions: [] }]);
+    if (cache instanceof MemoryReplayCache) assert.equal(cache.raw.size, 0);
+    else assert.deepEqual(readdirSync((cache as FileReplayCache).dir), []);
   });
 }
 
@@ -467,4 +489,47 @@ test('file: concurrent puts to different tests and to one test all land', async 
   await Promise.all(keys.map((key, index) => cache.put(scope, [{ index, key, actions: [tap(String(index))] }])));
   for (const key of keys) assert.ok(await cache.get(scope, key));
   assert.ok(readdirSync(cache.dir).every((f) => !f.endsWith('.tmp')));
+});
+
+test('file: the first write sweeps stale temp files of dead or old writers, nothing else', { skip: process.platform === 'win32' }, async (t) => {
+  const root = tempDir(t);
+  const cache = new FileReplayCache(root, silent);
+  const dir = cache.dir;
+  mkdirSync(dir, { recursive: true });
+  const name = cacheFileName('auth/login', 'android');
+  const hex = 'a1b2c3d4e5f6';
+  // Above Linux's pid_max (and macOS's): no such process.
+  const deadPid = 2_000_000_000;
+  const alivePid = process.ppid;
+  const old = new Date(Date.now() - STALE_TEMP_MS - 60_000);
+  const at = (f: string): string => path.join(dir, f);
+  const dead = `.${name}.${deadPid}.${hex}.tmp`;
+  const aliveFresh = `.${name}.${alivePid}.${hex}.tmp`;
+  const aliveOld = `.other.json.${alivePid}.${hex}.tmp`;
+  const own = `.${name}.${process.pid}.${hex}.tmp`;
+  const ownOld = `.x.json.${process.pid}.${hex}.tmp`;
+  const notTemp = `.${name}.${deadPid}.nothex00000.tmp`;
+  const linked = `.l.json.${deadPid}.${hex}.tmp`;
+  const folder = `.d.json.${deadPid}.${hex}.tmp`;
+  for (const f of [dead, aliveFresh, aliveOld, own, ownOld, notTemp]) writeFileSync(at(f), 'partial');
+  utimesSync(at(aliveOld), old, old);
+  utimesSync(at(ownOld), old, old);
+  const target = path.join(root, 'outside.txt');
+  writeFileSync(target, 'keep me');
+  symlinkSync(target, at(linked));
+  mkdirSync(at(folder));
+
+  await cache.put(scope, entries(scope, ['a']));
+  const left = new Set(readdirSync(dir));
+  assert.ok(!left.has(dead), 'a dead writer\'s temp file is removed');
+  assert.ok(!left.has(aliveOld), 'an old temp file is removed even when its pid is alive');
+  for (const f of [aliveFresh, own, ownOld, notTemp, linked, folder, name]) assert.ok(left.has(f), `${f} kept`);
+  assert.equal(readFileSync(target, 'utf8'), 'keep me');
+
+  // Once per store: a stale file that appears later stays until another store writes.
+  writeFileSync(at(dead), 'partial');
+  await cache.put(scope, entries(scope, ['b']));
+  assert.ok(existsSync(at(dead)));
+  await new FileReplayCache(root, silent).put(scope, entries(scope, ['c']));
+  assert.ok(!existsSync(at(dead)));
 });

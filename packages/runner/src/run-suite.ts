@@ -103,7 +103,7 @@ export interface DriverLease {
 /** The runTest options that apply to every test of the suite. */
 export type SuiteTestOptions = Pick<
   RunTestInput,
-  'profile' | 'appIds' | 'vault' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd'
+  'profile' | 'appIds' | 'vault' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd' | 'cache'
 >;
 
 export interface RunSuiteInput {

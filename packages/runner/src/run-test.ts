@@ -4,6 +4,7 @@ import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/provider
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
+import { cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptions } from './recorder.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -74,6 +75,18 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
  * `${secrets.x}` placeholders in an assertion are resolved with `vault.forTest(test.secrets)` just
  * before it is evaluated (a placeholder the test may not use is an assertion error); the runner
  * gets `scrub` too, so it can mask screen text before normalizing it.
+ *
+ * Replay cache: with `cache`, a test that passed has its action steps' resolved actions stored
+ * (see recorder.ts) after `sink.finish` (and only when it succeeded), the write bounded by
+ * `cache.writeTimeoutMs`; a test that did not pass stores nothing. Recording never changes the
+ * result. A step whose run took a detour (an `action-failed` event whose cause says something may
+ * have reached the device or the screen left the app: `driver` (refused, failed or timed-out
+ * action) or `foreground` (not performed because another app came in front); or a `launch_app` of a
+ * test app after the step had been in the app and left it) is not stored and its old entry is
+ * removed. An action that was never sent (`grounding`, `validation`, `policy`) is not a detour.
+ * Nothing is recorded when `budget.dispose()` threw. The screen in the key is the one the
+ * driver reports with the observation (`Observation.screen`); without one nothing is recorded.
+ * Replay itself is not implemented yet.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -291,6 +304,8 @@ export interface RunTestInput {
   teardownTimeoutMs?: number;
   /** Teardown's own dollar cap (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
   teardownMaxCostUsd?: number;
+  /** The replay cache. Omitted: nothing is recorded (`--no-cache`). */
+  cache?: TestCacheOptions;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -462,6 +477,41 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     emit({ type: 'assertion', assertion: a });
     return a;
   };
+  /** Screen size the driver reported with each step's first observation, for the replay cache. */
+  const screens = new Map<number, { width: number; height: number }>();
+  /** Steps whose run took a detour replay should not repeat (see the top of this file). */
+  const detoured = new Set<number>();
+  /** Per step: the last foreground app observed, and whether the step was ever seen inside a test app. */
+  const foreground = new Map<number, { app: string; wasInside: boolean }>();
+  /**
+   * With a vault, observation events reach the runner deep-scrubbed, foregroundApp included: an
+   * app id is compared in the same form, so a test app whose id holds a vault value still matches.
+   */
+  const testApps = new Set((input.appIds ?? []).map(scrub));
+  const isTestApp = (app: string): boolean => !!app && testApps.has(app);
+  /** Watch an agent event of step `index` for the replay cache. */
+  const noteForCache = (index: number, event: FlashEvent): void => {
+    if (event.type === 'observe') {
+      const reported = event.observation.screen;
+      if (!screens.has(index) && reported && reported.width > 0 && reported.height > 0) {
+        screens.set(index, { width: reported.width, height: reported.height });
+      }
+      const app = event.observation.foregroundApp;
+      const prev = foreground.get(index);
+      foreground.set(index, { app, wasInside: (prev?.wasInside ?? false) || isTestApp(app) });
+    } else if (event.type === 'action-failed') {
+      // Only when something may have reached the device or the screen left the app: an action that
+      // was never sent (grounding, validation, policy) leaves the step's path as it was.
+      if (event.cause === 'driver' || event.cause === 'foreground') detoured.add(index);
+    } else if (event.type === 'act' && event.action.type === 'launch_app' && input.appIds?.length) {
+      // A relaunch after the step had been in the app and left it is a recovery, not the step's path.
+      // (A step that starts outside the app, e.g. after kill_app, and launches it is its own path.)
+      const seen = foreground.get(index);
+      if (seen && seen.wasInside && !isTestApp(seen.app)) detoured.add(index);
+    }
+  };
+  /** The main sequence as the recorder sees it (teardown excluded). */
+  const recorded: RecordedStep[] = [];
   const usage = zero();
   let actionsUsed = 0;
   let deviceSettled = true;
@@ -559,7 +609,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(input.appIds ? { appIds: input.appIds } : {}),
         ...(input.platform ? { platform: input.platform } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
-        onEvent: (event) => emit({ type: 'agent', index, event }),
+        onEvent: (event) => {
+          noteForCache(index, event);
+          emit({ type: 'agent', index, event });
+        },
       }).then((result) => ({ status: result.status, message: result.reason, result }));
     }
 
@@ -634,6 +687,16 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       });
       if (!settled) deviceSettled = false;
       steps.push(record);
+      const screen = screens.get(index);
+      recorded.push({
+        index,
+        // The compiled step text, never the profile's goal: flash and pro share keys.
+        text: cacheStepText(planned.step, planned.expected),
+        cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
+        ...(record.result ? { actions: record.result.actions } : {}),
+        ...(screen ? { screen } : {}),
+        ...(detoured.has(index) ? { detoured: true } : {}),
+      });
       addUsage(usage, record.usage);
       actionsUsed += record.actionsUsed;
       emit({ type: 'step-end', step: record });
@@ -788,6 +851,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     await sink.finish(result);
   } catch (err) {
     throw new SinkError(result, err);
+  }
+  // After the result is reported and the budget released: a slow write (bounded by
+  // `cache.writeTimeoutMs`) delays nothing the test reports and never fails it.
+  const platform = input.platform ?? input.driver.device?.platform;
+  // A budget that could not be released (disposeError) leaves the run in doubt: nothing is recorded.
+  if (input.cache && result.status === 'passed' && platform && recorded.length === plan.length && disposeError === undefined) {
+    await recordPassedTest({ cache: input.cache, testId: test.id, platform, profile, steps: recorded });
   }
   if (disposeError !== undefined) throw disposeError;
   return result;

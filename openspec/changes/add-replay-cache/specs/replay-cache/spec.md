@@ -7,6 +7,17 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **WHEN** a test passed once and nothing changed
 - **THEN** the second run makes no model calls for its steps
 
+### Requirement: Record on green
+When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
+
+#### Scenario: Passing test
+- **WHEN** a test passes
+- **THEN** its cache file holds one entry per action step that acted, keyed over setup, steps and assertions
+
+#### Scenario: Failing test
+- **WHEN** a test fails
+- **THEN** nothing is written to the cache
+
 ### Requirement: Self-heal
 When a cached selector is missing, the agent SHALL run that step live and replace its cache entry only if the step passes.
 

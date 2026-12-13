@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
 import { main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
+import { jsonlSink } from './sink.js';
 
 function counterApp(): FakeAppSpec {
   return {
@@ -105,6 +106,21 @@ test('parseRunArgs: flags, defaults and validation', () => {
   }
 });
 
+test('parseRunArgs: numeric flags take plain decimals only; --max-actions takes integers only', () => {
+  assert.equal(parseRunArgs(['--max-cost-usd', '0.25']).maxCostUsd, 0.25);
+  assert.equal(parseRunArgs(['--timeout-s', '90']).timeoutS, 90);
+  assert.equal(parseRunArgs(['--timeout-s', '1.5']).timeoutS, 1.5);
+  assert.equal(parseRunArgs(['--max-actions', '007']).maxActions, 7);
+  for (const flag of ['--max-cost-usd', '--timeout-s', '--max-actions']) {
+    for (const raw of ['0x10', '1e-9', '1e3', '0b1', '0o7', ' 5', '5 ', '+5', '-5', '.5', '5.', 'Infinity', 'NaN', '0', '0.0', '']) {
+      assert.throws(() => parseRunArgs([flag, raw]), { name: 'UsageError' }, `${flag} "${raw}"`);
+    }
+  }
+  for (const raw of ['1.0', '2.5', '99999999999999999999']) {
+    assert.throws(() => parseRunArgs(['--max-actions', raw]), { name: 'UsageError' }, raw);
+  }
+});
+
 test('usage errors exit 2 with a message; --help exits 0', async () => {
   const out = new Capture();
   const err = new Capture();
@@ -152,6 +168,60 @@ test('secrets are scrubbed from the events file', async (t) => {
   const events = await readFile(path.join(w.root, 'artifacts', 'tests', 'a', 'events.jsonl'), 'utf8');
   assert.doesNotMatch(events, /hunter2-secret/);
   assert.match(events, /\$\{secrets\.password\}/, 'the value is replaced by its placeholder');
+});
+
+test('skipped-test lines on stdout are scrubbed', async (t) => {
+  const w = await world(t, {
+    '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    '.appolo/tests/hunter2-secret.yaml': 'name: S\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+  });
+  w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+  assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text);
+  assert.match(w.stdout.text, /^skipped \$\{secrets\.password\}: /m);
+  assert.doesNotMatch(w.stdout.text, /hunter2-secret/);
+});
+
+test('screenshots after a secret is referenced are omitted, not written', async (t) => {
+  const w = await world(t, {
+    '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n  - Type ${secrets.password} into the field\n',
+  }, { a: [tap(), done(), done()] });
+  w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const dir = path.join(w.root, 'artifacts', 'tests', 'a');
+  const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n')
+    .map((l) => JSON.parse(l) as { type: string; index?: number; event?: { type: string; observation?: { screenshot?: { file?: string; omitted?: string } } } });
+  const shots = lines.filter((l) => l.type === 'agent' && l.event?.type === 'observe').map((l) => ({ index: l.index, shot: l.event!.observation!.screenshot! }));
+  assert.ok(shots.some((s) => s.index === 0 && s.shot.file), 'the step before the secret keeps its screenshots');
+  const after = shots.filter((s) => s.index === 1);
+  assert.ok(after.length > 0);
+  for (const s of after) assert.deepEqual([s.shot.omitted, s.shot.file], ['secret', undefined]);
+  const files = (await readdir(dir)).filter((f) => f.endsWith('.png'));
+  assert.equal(files.length, shots.filter((s) => s.shot.file).length, 'no file for an omitted screenshot');
+});
+
+test('jsonlSink: a masked secret value also stops screenshots', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-sink-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sink = jsonlSink(dir, { scrub: (s) => s.replaceAll('hunter2', '${secrets.pw}') });
+  const observe = { type: 'agent', index: 0, event: { type: 'observe', observation: { screenshot: new Uint8Array([1, 2, 3]) }, hash: 'h' } };
+  sink.onEvent?.(observe as never);
+  sink.onEvent?.({ type: 'agent', index: 0, event: { type: 'plan', decision: { think: 'typing hunter2' } } } as never);
+  sink.onEvent?.(observe as never);
+  const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n');
+  assert.match(lines[0]!, /"screenshot":\{"file":"screenshot-0001\.png","bytes":3\}/);
+  assert.match(lines[2]!, /"screenshot":\{"omitted":"secret","bytes":3\}/);
+  assert.deepEqual((await readdir(dir)).sort(), ['events.jsonl', 'screenshot-0001.png']);
+});
+
+test('findWorkspace uses deps.home: a .appolo dir in the injected home is not a workspace', async (t) => {
+  const w = await world(t, {});
+  await mkdir(path.join(w.home, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(w.home, 'sub'), { recursive: true });
+  w.deps.cwd = path.join(w.home, 'sub');
+  assert.equal(await main(['run'], w.deps), 2);
+  assert.match(w.stderr.text, /No appolo workspace found/);
 });
 
 test('a spec load error is exit 2, nothing runs, reports are still written', async (t) => {
@@ -242,6 +312,7 @@ test('first SIGINT cancels gracefully: reports written, exit 2, no process exit'
   const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { notStarted?: unknown[] };
   assert.ok(summary);
   assert.equal(w.signals.listenerCount('SIGINT'), 0, 'handlers are removed after the run');
+  assert.equal(w.signals.listenerCount('SIGTERM'), 0, 'SIGTERM handler removed too');
 });
 
 test('second signal exits at once with 130', async (t) => {
@@ -252,6 +323,107 @@ test('second signal exits at once with 130', async (t) => {
   }));
   await main(['run'], w.deps);
   assert.deepEqual(w.exits, [130]);
+  assert.equal(w.signals.listenerCount('SIGINT'), 0);
+  assert.equal(w.signals.listenerCount('SIGTERM'), 0);
+});
+
+test('exit is called at most once across signals', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  w.deps.createPool = () => hangingPool(() => setImmediate(() => {
+    w.signals.emit('SIGINT');
+    w.signals.emit('SIGTERM');
+    w.signals.emit('SIGINT');
+    w.signals.emit('SIGTERM');
+  }));
+  await main(['run'], w.deps);
+  assert.deepEqual(w.exits, [130]);
+});
+
+test('second signal releases the pool (best effort) before exiting', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const events: string[] = [];
+  w.deps.exit = (code) => { events.push(`exit ${code}`); };
+  w.deps.createPool = () => ({
+    ...hangingPool(() => setImmediate(() => {
+      w.signals.emit('SIGINT');
+      w.signals.emit('SIGINT');
+    })),
+    releaseAll: async () => { events.push('releaseAll'); },
+  });
+  await main(['run'], w.deps);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(events[0], 'releaseAll');
+  assert.deepEqual(events.filter((e) => e.startsWith('exit')), ['exit 130']);
+});
+
+test('models config: no user-level config when HOME is empty or relative', async (t) => {
+  const w = await world(t, {});
+  assert.equal(defaultUserConfigPath({}, ''), undefined);
+  assert.equal(defaultUserConfigPath({}, 'rel/home'), undefined);
+  assert.equal(defaultUserConfigPath({ XDG_CONFIG_HOME: 'rel' }, ''), undefined);
+  assert.equal(defaultUserConfigPath({ XDG_CONFIG_HOME: '/x' }, ''), path.join('/x', 'appolo', 'config.yaml'));
+  // A relative home would resolve against the cwd (the workspace): `<root>/.config/appolo/config.yaml` must not be read.
+  await mkdir(path.join(w.root, 'rel', '.config', 'appolo'), { recursive: true });
+  await writeFile(path.join(w.root, 'rel', '.config', 'appolo', 'config.yaml'), 'default: openai/gpt-x\n');
+  for (const home of ['', 'rel']) {
+    const stdout = new Capture();
+    w.deps.home = home;
+    w.deps.stdout = stdout;
+    await main(['run'], w.deps);
+    assert.match(stdout.text, /^models: no config file$/m, `HOME="${home}"`);
+  }
+});
+
+test('models config: a user-level config inside the workspace (HOME in the checkout) is untrusted', async (t) => {
+  const w = await world(t, {});
+  const env = { OPENAI_API_KEY: 'sk-real' };
+  const workspace = workspaceAt(w.root, {});
+  const home = path.join(w.root, 'home');
+  const userConfigPath = defaultUserConfigPath({}, home)!;
+  await mkdir(path.dirname(userConfigPath), { recursive: true });
+  await writeFile(userConfigPath, 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+  await assert.rejects(loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root }), /untrusted/);
+  // Through main too: a harmless config loads, reported as untrusted.
+  await writeFile(userConfigPath, 'default: openai/gpt-x\n');
+  w.deps.home = home;
+  await main(['run'], w.deps);
+  assert.match(w.stdout.text, /\(user, untrusted\)/);
+  // A user config outside the workspace that symlinks into it is untrusted too.
+  const outsideHome = path.join(w.home, 'xdg');
+  await mkdir(path.join(outsideHome, 'appolo'), { recursive: true });
+  const link = path.join(outsideHome, 'appolo', 'config.yaml');
+  await symlink(userConfigPath, link);
+  const viaLink = await loadModelsConfig({ userConfigPath: link, workspace, env: {}, cwd: w.root });
+  assert.equal(viaLink.source.trusted, false);
+});
+
+test('models config: --models is untrusted when its path or realpath is in the workspace', async (t) => {
+  const w = await world(t, {});
+  const env = { OPENAI_API_KEY: 'sk-real' };
+  const body = 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n';
+  const outside = path.join(w.home, 'models.yaml');
+  await writeFile(outside, body);
+  // A workspace file that is a symlink to an outside file: the lexical path is in the workspace.
+  await symlink(outside, path.join(w.root, 'linked.yaml'));
+  const realRoot = workspaceAt(w.root, {});
+  await assert.rejects(loadModelsConfig({ flagPath: 'linked.yaml', workspace: realRoot, env, cwd: w.root }), /untrusted/);
+  // A workspace reached through a symlinked root: the file's realpath is in the real root.
+  const rootLink = path.join(w.home, 'proj-link');
+  await symlink(w.root, rootLink);
+  await writeFile(path.join(w.root, 'models.yaml'), body);
+  await assert.rejects(loadModelsConfig({ flagPath: path.join(w.root, 'models.yaml'), workspace: workspaceAt(rootLink, {}), env, cwd: w.home }), /untrusted/);
+  await assert.rejects(loadModelsConfig({ flagPath: path.join(rootLink, 'models.yaml'), workspace: realRoot, env, cwd: w.home }), /untrusted/);
+  // `..models.yaml` is a file inside the workspace, not outside it.
+  await writeFile(path.join(w.root, '..models.yaml'), body);
+  await assert.rejects(loadModelsConfig({ flagPath: '..models.yaml', workspace: realRoot, env, cwd: w.root }), /untrusted/);
+  // The outside file itself stays trusted.
+  assert.equal((await loadModelsConfig({ flagPath: outside, workspace: realRoot, env, cwd: w.root })).source.trusted, true);
+});
+
+test('bin: dist/bin.js runs directly through its shebang (built executable)', { skip: process.platform === 'win32' }, () => {
+  const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bin.js');
+  const out = execFileSync(bin, ['--help'], { encoding: 'utf8' });
+  assert.match(out, /Usage: appolo/);
 });
 
 test('bin: node dist/bin.js --help exits 0', () => {

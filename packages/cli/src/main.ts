@@ -19,6 +19,8 @@ import { jsonlSink } from './sink.js';
 export const EXIT_USAGE = 2;
 /** The second Ctrl-C: 128 + SIGINT. */
 export const EXIT_INTERRUPTED = 130;
+/** On the second signal, how long the device pool gets to release its devices before the process exits. */
+export const RELEASE_ON_EXIT_MS = 2_000;
 
 export interface Output {
   write(text: string): unknown;
@@ -36,14 +38,14 @@ export type CliPool = DevicePool & { releaseAll?(): Promise<void> };
 export interface CliDeps {
   cwd: string;
   env: Env;
-  /** Home directory, for the user-level config path. */
+  /** Home directory, for the user-level config path and workspace discovery. Empty or relative: no user-level config. */
   home: string;
   /** The user-level models config. Default: `$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`. */
   userConfigPath?: string;
   stdout: Output;
   stderr: Output;
   signals: SignalSource;
-  /** Called on the second Ctrl-C only. */
+  /** Called on the second Ctrl-C only, and at most once. */
   exit(code: number): void;
   /** Called once, when the first test needs a device. */
   createPool(): CliPool;
@@ -106,10 +108,14 @@ export interface RunOptions {
   help: boolean;
 }
 
+/** Plain decimals only: Number() would also take `0x10`, `1e-9`, `0b1`, ` 5 ` and `Infinity`. */
+const DECIMAL = /^\d+(\.\d+)?$/;
+const INTEGER = /^\d+$/;
+
 function positiveNumber(flag: string, raw: string | undefined, integer = false): number | undefined {
   if (raw === undefined) return undefined;
   const n = Number(raw);
-  if (raw.trim() === '' || !Number.isFinite(n) || n <= 0 || (integer && !Number.isInteger(n))) {
+  if (!(integer ? INTEGER : DECIMAL).test(raw) || !Number.isFinite(n) || n <= 0 || (integer && !Number.isSafeInteger(n))) {
     throw new UsageError(`--${flag} must be a positive ${integer ? 'integer' : 'number'}, got "${raw}"`);
   }
   return n;
@@ -212,28 +218,44 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   const problems: RunProblem[] = [];
   const controller = new AbortController();
 
+  let pool: CliPool | undefined;
   let interrupts = 0;
+  let exited = false;
+  const exitOnce = (): void => {
+    if (exited) return;
+    exited = true;
+    deps.exit(EXIT_INTERRUPTED);
+  };
   const onSignal = (): void => {
     interrupts++;
     if (interrupts === 1) {
       stderr.write('\nappolo: cancelling the run (finishing the current step, writing reports); press Ctrl-C again to exit now\n');
       controller.abort(new Error('cancelled by signal'));
-    } else {
+    } else if (interrupts === 2) {
       stderr.write('\nappolo: exiting now\n');
-      deps.exit(EXIT_INTERRUPTED);
+      // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
+      // A further signal exits at once; exitOnce keeps deps.exit to a single call.
+      const releasing = pool?.releaseAll?.();
+      if (!releasing) return exitOnce();
+      const timer = setTimeout(exitOnce, RELEASE_ON_EXIT_MS);
+      void releasing.catch(() => {}).then(() => {
+        clearTimeout(timer);
+        exitOnce();
+      });
+    } else {
+      exitOnce();
     }
   };
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
-  let pool: CliPool | undefined;
 
   try {
     let workspace: Workspace | undefined;
     let plan: RunPlan | undefined;
     try {
-      workspace = await findWorkspace(cwd);
+      workspace = await findWorkspace(cwd, { home: deps.home });
       plan = await planRun({
         workspace,
         selectors: opts.paths,
@@ -248,9 +270,10 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
 
     let models: ProvidersConfig | undefined;
     try {
+      const userConfigPath = deps.userConfigPath ?? defaultUserConfigPath(env, deps.home);
       const loaded = await loadModelsConfig({
         ...(opts.models !== undefined ? { flagPath: opts.models } : {}),
-        userConfigPath: deps.userConfigPath ?? defaultUserConfigPath(env, deps.home),
+        ...(userConfigPath !== undefined ? { userConfigPath } : {}),
         ...(workspace ? { workspace } : {}),
         env,
         cwd,
@@ -266,7 +289,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
 
     const vault = plan?.env.vault;
     const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
-    for (const s of plan?.skipped ?? []) stdout.write(`skipped ${s.test.id}: ${s.reason}\n`);
+    for (const s of plan?.skipped ?? []) stdout.write(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 
     const app = plan?.env.app ?? {};
     const appIds = opts.platform ? [app[opts.platform]] : [app.android, app.ios];

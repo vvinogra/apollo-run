@@ -11,7 +11,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "pretest": "tsc -b tsconfig.json",
+    "postbuild": "node scripts/chmod-bin.mjs",
+    "pretest": "tsc -b tsconfig.json && node scripts/chmod-bin.mjs",
     "test": "node --test 'dist/**/*.test.js'",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

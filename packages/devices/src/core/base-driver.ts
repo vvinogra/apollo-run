@@ -81,7 +81,9 @@ export abstract class GrpcDriverBase implements Driver {
       if (this.lifetime.signal.aborted) throw abortError(this.lifetime.signal);
       return this;
     } catch (e) {
-      await this.dispose();
+      // Cleanup errors must not hide why setup failed; they are attached as the cause chain instead.
+      const cleanupError = await this.dispose().then(() => undefined, (err: unknown) => err);
+      if (cleanupError && e instanceof Error && e.cause === undefined) (e as { cause?: unknown }).cause = cleanupError;
       if (this.lifetime.signal.aborted && !(e instanceof DriverNotReadyError)) {
         throw new DriverNotReadyError('aborted', 'setup was cancelled', { cause: e });
       }

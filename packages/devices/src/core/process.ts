@@ -20,6 +20,8 @@ export interface ChildHandle {
   /** null while running. */
   exitCode(): number | null | undefined;
   hasExited(): boolean;
+  /** Why the process could not be started (e.g. ENOENT for a missing tool), if it could not. */
+  spawnError?(): Error | undefined;
   kill(signal?: NodeJS.Signals): boolean;
 }
 
@@ -37,8 +39,9 @@ export const defaultSpawner: Spawner = (file, args, opts = {}) => {
   const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let exited = false;
   let code: number | null | undefined;
+  let startError: Error | undefined;
   const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once('error', () => { exited = true; code = -1; resolve({ code: -1, signal: null }); });
+    child.once('error', (err) => { startError = err; exited = true; code = -1; resolve({ code: -1, signal: null }); });
     child.once('exit', (c, s) => { exited = true; code = c; resolve({ code: c, signal: s }); });
   });
   return {
@@ -48,6 +51,7 @@ export const defaultSpawner: Spawner = (file, args, opts = {}) => {
     exited: done,
     exitCode: () => code,
     hasExited: () => exited,
+    spawnError: () => startError,
     kill: (sig) => (exited ? false : child.kill(sig)),
   };
 };

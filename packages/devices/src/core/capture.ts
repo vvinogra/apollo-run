@@ -41,7 +41,7 @@ export class CaptureProcess {
     ]);
     clearTimeout(timer);
     if (early) {
-      const detail = this.diagnostics.recent(5).join(' | ') || `exit code ${String(child.exitCode())}`;
+      const detail = child.spawnError?.()?.message ?? (this.diagnostics.recent(5).join(' | ') || `exit code ${String(child.exitCode())}`);
       await this.finishOutput();
       this.child = null;
       throw new Error(`${this.label} exited during startup: ${detail}`);

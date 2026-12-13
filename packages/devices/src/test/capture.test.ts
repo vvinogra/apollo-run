@@ -54,3 +54,9 @@ test('iOS recording and log capture use simctl and stop on dispose', async () =>
   await driver.dispose();
   assert.ok(host.spawned.every((c) => c.hasExited()));
 });
+
+test('a missing recorder tool is reported by name, not as a silent no-op', async () => {
+  const { defaultSpawner } = await import('../core/process.js');
+  const cap = new CaptureProcess(defaultSpawner, 'scrcpy recording');
+  await assert.rejects(cap.start('appolo-no-such-tool-xyz', ['--record', 'x.mp4'], { settleMs: 2_000 }), /exited during startup: .*ENOENT/);
+});

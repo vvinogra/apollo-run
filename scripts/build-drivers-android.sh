@@ -49,11 +49,13 @@ fi
 cd "$ANDROID_ROOT"
 GRADLE=./gradlew
 [[ -x "$GRADLE" ]] || GRADLE=gradle
-"$GRADLE" --no-daemon app:assembleDebug app:assembleDebugAndroidTest
+"$GRADLE" --no-daemon app:assembleDebug app:assembleDebugAndroidTest sample:assembleDebug
 
 mkdir -p "$OUTPUT_ROOT"
 cp -f "$ANDROID_ROOT/app/build/outputs/apk/debug/app-debug.apk" "$OUTPUT_ROOT/app-debug.apk"
 cp -f "$ANDROID_ROOT/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" "$OUTPUT_ROOT/app-debug-androidTest.apk"
+# The sample app under test used by the on-device CI jobs; it is not a driver helper.
+cp -f "$ANDROID_ROOT/sample/build/outputs/apk/debug/sample-debug.apk" "$OUTPUT_ROOT/sample-debug.apk"
 
 # Pin the checksums next to every copy the host may install from.
 APK_OUT="$ANDROID_ROOT/app/build/outputs/apk"

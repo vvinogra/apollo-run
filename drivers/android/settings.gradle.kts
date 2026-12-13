@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "appolo-android"
 include(":app")
+include(":sample")

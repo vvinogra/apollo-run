@@ -1,0 +1,83 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { AndroidDriver } from '../android/AndroidDriver.js';
+import type { Driver, Observation, UiNode } from '../types.js';
+
+/**
+ * On-device tests against the sample app (drivers/android/sample). Skipped unless both are set:
+ *   APPOLO_SMOKE_ANDROID=<serial>   the emulator (consent to install the driver helpers)
+ *   APPOLO_SAMPLE_APK=<path>        the sample APK, installed on that device by this test
+ * CI sets both in .github/workflows/devices.yml.
+ */
+const SAMPLE = 'app.appolo.sample';
+const serial = process.env['APPOLO_SMOKE_ANDROID'];
+const sampleApk = process.env['APPOLO_SAMPLE_APK'];
+const skip = !(serial && sampleApk) && 'set APPOLO_SMOKE_ANDROID=<serial> and APPOLO_SAMPLE_APK=<path>';
+
+const run = promisify(execFile);
+
+/** The node with this resource id (the driver strips the `package:id/` prefix). */
+function byId(obs: Observation, id: string): UiNode {
+  const node = obs.hierarchy.find((n) => n.id === id);
+  assert.ok(node, `no node with id ${id}; ids on screen: ${obs.hierarchy.map((n) => n.id).filter(Boolean).join(', ')}`);
+  return node;
+}
+
+function centre(n: UiNode): { x: number; y: number } {
+  return { x: n.bounds.x + n.bounds.width / 2, y: n.bounds.y + n.bounds.height / 2 };
+}
+
+/** Observe until `check` passes or the time runs out; returns the last observation. */
+async function observeUntil(driver: Driver, check: (obs: Observation) => boolean, timeoutMs = 10_000): Promise<Observation> {
+  const end = Date.now() + timeoutMs;
+  let obs = await driver.observe();
+  while (!check(obs) && Date.now() < end) {
+    await new Promise((r) => setTimeout(r, 300));
+    obs = await driver.observe();
+  }
+  return obs;
+}
+
+test('sample app on Android: launch, read the screen, type and tap', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!]);
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'sign_in'));
+    assert.equal(obs.foregroundApp, SAMPLE);
+    assert.ok(obs.screenshot.length > 1000, 'real screenshot');
+
+    const signIn = byId(obs, 'sign_in');
+    assert.equal(signIn.text?.toLowerCase(), 'sign in');
+    assert.equal(signIn.enabled, true);
+    assert.equal(byId(obs, 'status').text, 'Signed out');
+    assert.equal(byId(obs, 'remember').text, 'Remember me');
+
+    // Empty email: the app says so.
+    await driver.perform({ type: 'tap', target: centre(signIn) });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text === 'Email is required'));
+    assert.equal(byId(obs, 'status').text, 'Email is required');
+
+    // Type an email and sign in.
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: 'qa@example.com' });
+    await driver.perform({ type: 'hide_keyboard' }).catch(() => undefined);
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    assert.equal(byId(obs, 'email').text, 'qa@example.com');
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'sign_in')) });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text?.startsWith('Welcome') === true));
+    assert.equal(byId(obs, 'status').text, 'Welcome, qa@example.com');
+
+    // Back leaves the app.
+    await driver.perform({ type: 'back' });
+    obs = await observeUntil(driver, (o) => o.foregroundApp !== SAMPLE);
+    assert.notEqual(obs.foregroundApp, SAMPLE);
+  } finally {
+    await driver.dispose();
+  }
+});

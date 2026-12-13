@@ -20,7 +20,7 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on confi
 | error: `setup`, that step errored or was inconclusive | 2 |
 | error: `budget` with scope `run`, `cancelled`, `infra`, or no reason | 2 |
 | error: an assertion that could not be evaluated | 2 |
-| not started (run cost limit or cancel); run cancelled | 2 |
+| not started (run cost limit, cancel, or an earlier runner error); run cancelled | 2 |
 | spec load, config, no device, device release, sink or report write error | 2 |
 | no tests | 2 |
 

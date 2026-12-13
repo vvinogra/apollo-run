@@ -60,10 +60,13 @@ export interface TestBudgetReport {
   teardown?: TeardownBudgetEntry;
 }
 
-/** A test the run did not start: its cost limit was reached (`budget`) or it was cancelled. */
+/**
+ * A test the run did not start: its cost limit was reached (`budget`), it was cancelled, or the
+ * runner stopped on an earlier programmer error before reaching it (`aborted`).
+ */
 export interface NotStartedTest {
   testId: string;
-  notStarted: 'budget' | 'cancelled';
+  notStarted: 'budget' | 'cancelled' | 'aborted';
 }
 
 export interface Spender {
@@ -258,7 +261,8 @@ export function formatBudgetSummary(report: TestBudgetReport | RunBudgetReport):
   if (!('tests' in report)) return testLines(report, width(oneLine(report.testId))).join('\n');
   const idWidth = Math.max(0, ...report.tests.map((t) => width(oneLine(t.testId))));
   const lines = report.tests.flatMap((t) => testLines(t, idWidth));
-  const cancelled = report.notStarted.length - report.notStartedByRunLimit;
+  const cancelled = report.notStarted.filter((t) => t.notStarted === 'cancelled').length;
+  const aborted = report.notStarted.filter((t) => t.notStarted === 'aborted').length;
   lines.push([
     `run  ${formatUsdAgainst(report.cost)}${percent(report.cost)}`,
     `${report.actionsUsed} actions`,
@@ -266,6 +270,7 @@ export function formatBudgetSummary(report: TestBudgetReport | RunBudgetReport):
     ...(report.stoppedByRunLimit ? [`${report.stoppedByRunLimit} stopped by run limit`] : []),
     ...(report.notStartedByRunLimit ? [`${report.notStartedByRunLimit} not started (run limit)`] : []),
     ...(cancelled ? [`${cancelled} not started (cancelled)`] : []),
+    ...(aborted ? [`${aborted} not started (runner error)`] : []),
   ].join('  '));
   if (report.topSpenders.length) {
     lines.push(`top spenders  ${report.topSpenders.map((s) => `${oneLine(s.testId)} ${formatUsd(s.costUsd)}`).join('  ')}`);

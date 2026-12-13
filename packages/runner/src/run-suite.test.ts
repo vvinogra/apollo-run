@@ -3,13 +3,15 @@
 // in exit-codes.ts (openspec/changes/add-ci-reporting, "Exit codes").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { getEventListeners } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { CompiledTest } from '@appolo/spec';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import { runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
 import type { ArtifactSink, TestResult } from './run-test.js';
+import type { DriverAction } from '@appolo/devices';
 import type { RunSummaryJson } from './reports.js';
 
 function counterApp(): FakeAppSpec {
@@ -125,7 +127,7 @@ test('acquireDriver fails: that test is an infra error, the rest still run, repo
   assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'passed', undefined], ['b', 'error', 'infra'], ['c', 'passed', undefined]]);
   assert.match(out.results[1]!.message, /no device: no emulator matched/);
   assert.deepEqual(h.released.map((r) => r.testId), ['a', 'c'], 'nothing to release for b');
-  assert.deepEqual(h.finished.map((r) => r.testId), ['a', 'b', 'c'], "b's sink still got its result");
+  assert.deepEqual(h.finished.map((r) => r.testId), ['a', 'c'], 'no sink is created for a test that gets no device');
   const json = await summary(out);
   assert.equal(json.tests[1]!.status, 'error');
   assert.equal(json.tests[1]!.type, 'infra');
@@ -211,11 +213,297 @@ test('a release that fails is a device problem: exit 2', async (t) => {
   assert.equal(out.exitCode, 2);
 });
 
-test('a programmer error is rethrown after the device is reset and the reports are written', async (t) => {
-  const h = await harness(['a', 'b'], {}, { testOptions: { appIds: [SHOP_APP], assertionTimeoutMs: -1 } });
+test('a programmer error is rethrown after the device is reset and the reports are written; unreached tests are aborted', async (t) => {
+  const h = await harness(['a', 'b', 'c'], {}, { testOptions: { appIds: [SHOP_APP], assertionTimeoutMs: -1 } });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   await assert.rejects(runSuite(h.input), RangeError);
   assert.deepEqual(h.released, [{ testId: 'a', reset: true }]);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual(h.finished.map((r) => [r.testId, r.status, r.reason]), [['a', 'error', 'infra']], "a's sink got the runner error once");
+  assert.match(h.finished[0]!.message, /^runner error: assertionTimeoutMs/);
   const json = JSON.parse(await readFile(path.join(h.input.artifactsDir, 'summary.json'), 'utf8')) as RunSummaryJson;
-  assert.deepEqual(json.tests.map((x) => [x.id, x.status, x.type]), [['a', 'error', 'infra'], ['b', 'error', 'infra']]);
+  assert.deepEqual(json.tests.map((x) => [x.id, x.status, x.type, x.message]), [
+    ['a', 'error', 'infra', 'runner error: assertionTimeoutMs must be a finite number > 0, got -1'],
+    ['b', 'skipped', 'aborted', 'not started: the runner stopped on an earlier error'],
+    ['c', 'skipped', 'aborted', 'not started: the runner stopped on an earlier error'],
+  ]);
+  assert.deepEqual(json.totals, { tests: 3, passed: 0, flaky: 0, failed: 0, errors: 1, skipped: 2 });
+  const md = await readFile(path.join(h.input.artifactsDir, 'summary.md'), 'utf8');
+  assert.match(md, /2 not started \(runner error\)/);
+  assert.doesNotMatch(md, /not started \(cancelled\)/);
+});
+
+// ---- sinks: opened only for tests that run, finished exactly once ----
+
+interface SinkLog {
+  factory: (test: CompiledTest, dir: string) => ArtifactSink;
+  opened: string[];
+  finished: string[];
+  dirs: string[];
+}
+function sinkLog(extra: (test: CompiledTest, dir: string) => Partial<ArtifactSink> = () => ({})): SinkLog {
+  const log: SinkLog = { opened: [], finished: [], dirs: [], factory: (test, dir) => {
+    log.opened.push(test.id);
+    log.dirs.push(dir);
+    return { finish: (r) => { log.finished.push(r.testId); }, ...extra(test, dir) };
+  } };
+  return log;
+}
+const abortListeners = (signal: AbortSignal): number => getEventListeners(signal, 'abort').length;
+
+test('every sink that is opened is finished exactly once, on every path', async (t) => {
+  // ok: runs normally; nodev: acquire fails; reused: startTest throws after acquire; sinkfail:
+  // the factory throws; boom: the programmer error (runTest rejects before finishing the sink).
+  const cancel = new AbortController();
+  const ids = ['ok', 'nodev', 'reused', 'sinkfail'];
+  const sinks = sinkLog();
+  const h = await harness(ids, {}, { signal: cancel.signal });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.sink = (test, dir) => {
+    if (test.id === 'sinkfail') throw new Error('no space');
+    return sinks.factory(test, dir);
+  };
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    if (test.id === 'nodev') throw new Error('no emulator');
+    return acquire(test, signal);
+  };
+  h.input.llm = (meter, test) => {
+    // Spend charged under `reused` makes its startTest throw TestIdReusedError.
+    if (test.id === 'ok') meter.charge({ role: 'planner', modelId: PLANNER_MODEL, testId: 'reused', attempt: 1, usage: { inputTokens: 1, outputTokens: 0, cachedInputTokens: 0, costUsd: 0 }, priceSource: 'free', durationMs: 0, startedAt: '' });
+    return fakeLlm({ planner: [tap(), done()] }, { meter, pricing: PRICING }).llm;
+  };
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [
+    ['ok', 'passed', undefined], ['nodev', 'error', 'infra'], ['reused', 'error', 'infra'], ['sinkfail', 'error', 'infra'],
+  ]);
+  assert.match(out.results[2]!.message, /already has recorded spend/);
+  assert.match(out.results[3]!.message, /artifact sink could not be created: no space/);
+  assert.deepEqual(sinks.opened, ['ok']);
+  assert.deepEqual(sinks.finished, sinks.opened);
+  assert.deepEqual(h.acquired, ['ok', 'reused', 'sinkfail']);
+  assert.deepEqual(h.released, [{ testId: 'ok', reset: false }, { testId: 'reused', reset: false }, { testId: 'sinkfail', reset: false }],
+    'the lease is released when startTest or the sink factory throws');
+  assert.equal(abortListeners(cancel.signal), 0, "sinkfail's started budget was disposed");
+  assert.equal(out.exitCode, 2);
+
+  // The programmer error, and a cancel that lands while acquire is in flight.
+  const boom = sinkLog();
+  const p = await harness(['a', 'b'], {}, { sink: boom.factory, testOptions: { appIds: [SHOP_APP], assertionTimeoutMs: -1 } });
+  t.after(() => rm(p.dir, { recursive: true, force: true }));
+  await assert.rejects(runSuite(p.input), RangeError);
+  assert.deepEqual(boom.opened, ['a']);
+  assert.deepEqual(boom.finished, ['a']);
+
+  const c = new AbortController();
+  const late = sinkLog();
+  const q = await harness(['a', 'b'], {}, { sink: late.factory, signal: c.signal });
+  t.after(() => rm(q.dir, { recursive: true, force: true }));
+  const acq = q.input.acquireDriver;
+  q.input.acquireDriver = async (test, signal) => { const lease = await acq(test, signal); c.abort(); return lease; };
+  const qo = await runSuite(q.input);
+  assert.deepEqual(qo.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled'], ['b', 'cancelled']]);
+  assert.deepEqual(late.opened, [], 'cancel between acquire and startTest: no sink');
+  assert.deepEqual(q.released, [{ testId: 'a', reset: false }]);
+});
+
+test('acquire that rejects because of a cancel: not started, no sink', async (t) => {
+  const cancel = new AbortController();
+  const sinks = sinkLog();
+  const h = await harness(['a'], {}, { signal: cancel.signal, sink: sinks.factory });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.acquireDriver = async () => { cancel.abort(); throw new Error('aborted'); };
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled']]);
+  assert.deepEqual(out.results, []);
+  assert.deepEqual(sinks.opened, []);
+  assert.equal(out.exitCode, 2);
+});
+
+// ---- duplicate ids ----
+
+const at = (id: string, file: string): CompiledTest => ({ ...compiled(id), file: `tests/${file}.yaml`, relativePath: `${file}.yaml` });
+
+test('duplicate test ids: the second is an infra error with no device or sink, and keeps its own file', async (t) => {
+  const sinks = sinkLog();
+  const h = await harness([], {}, { sink: sinks.factory });
+  h.input = { ...h.input, tests: [at('a', 'a'), at('a', 'a2')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'passed', undefined], ['a', 'error', 'infra']]);
+  assert.match(out.results[1]!.message, /duplicate test id a/);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual(sinks.opened, ['a']);
+  assert.deepEqual(sinks.finished, ['a']);
+  assert.equal(out.exitCode, 2);
+  const json = await summary(out);
+  assert.deepEqual(json.tests.map((x) => [x.id, x.file, x.status, x.type]), [['a', 'a.yaml', 'passed', null], ['a', 'a2.yaml', 'error', 'infra']]);
+  assert.equal(out.budget.tests.length, 1, 'only the test that resolved its budget is in the budget report');
+});
+
+test('duplicate test ids where the first gets no device: the duplicate still does not run (P3b)', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [at('a', 'a'), at('a', 'a2')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.acquireDriver = async (test) => { h.acquired.push(test.id); throw new Error('no dev'); };
+  const out = await runSuite(h.input);
+  assert.deepEqual(h.acquired, ['a'], 'the duplicate never asks for a device');
+  assert.deepEqual(out.results.map((r) => [r.testId, r.reason, r.message]), [
+    ['a', 'infra', 'not run: no device: no dev'],
+    ['a', 'infra', 'not run: duplicate test id a (ids must be unique in a run)'],
+  ]);
+  const json = await summary(out);
+  assert.deepEqual(json.tests.map((x) => [x.id, x.file, x.status, x.type]), [['a', 'a.yaml', 'error', 'infra'], ['a', 'a2.yaml', 'error', 'infra']]);
+});
+
+// ---- budgets ----
+
+test('a non-SinkError rejection from runTest disposes the test budget (no listener left on the run signal)', async (t) => {
+  // runTest throws a TypeError before its own try/finally (a test with no steps array).
+  const cancel = new AbortController();
+  const sinks = sinkLog();
+  const h = await harness([], {}, { signal: cancel.signal, sink: sinks.factory });
+  h.input = { ...h.input, tests: [{ ...compiled('a'), steps: undefined as unknown as CompiledTest['steps'] }] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  await assert.rejects(runSuite(h.input), TypeError);
+  assert.equal(abortListeners(cancel.signal), 0);
+  assert.deepEqual(h.released, [{ testId: 'a', reset: true }]);
+  assert.deepEqual(sinks.finished, ['a']);
+});
+
+test('an invalid test budget is an infra error for that test only; it gets no device and no sink', async (t) => {
+  const sinks = sinkLog();
+  const h = await harness([], {}, { sink: sinks.factory });
+  h.input = { ...h.input, tests: [compiled('a'), { ...compiled('b'), timeout_s: -1 }, compiled('c')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status]), [['a', 'passed'], ['b', 'error'], ['c', 'passed']]);
+  assert.equal(out.results[1]!.reason, 'infra');
+  assert.match(out.results[1]!.message, /^not run: .*timeout_s/);
+  assert.deepEqual(h.acquired, ['a', 'c']);
+  assert.deepEqual(sinks.opened, ['a', 'c']);
+  assert.equal(out.exitCode, 2);
+});
+
+// ---- cancel and device release ----
+
+test('a cancel during runTest: that test is cancelled, later tests do not start', async (t) => {
+  const cancel = new AbortController();
+  const h = await harness(['a', 'b', 'c'], { a: [tap(), tap(), done()] }, { signal: cancel.signal });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.acquireDriver = async (test) => {
+    h.acquired.push(test.id);
+    const driver = new FakeApp(counterApp());
+    const perform = driver.perform.bind(driver);
+    driver.perform = async (a: DriverAction, s?: AbortSignal) => { await perform(a, s); cancel.abort(); };
+    return { driver, release: ({ reset }) => { h.released.push({ testId: test.id, reset }); } };
+  };
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'error', 'cancelled']]);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['b', 'cancelled'], ['c', 'cancelled']]);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.equal(h.finished.length, 1);
+  assert.equal(out.cancelled, true);
+  assert.equal(out.exitCode, 2);
+});
+
+test('acquireDriver is raced against the run signal; a lease that arrives late is released', async (t) => {
+  const cancel = new AbortController();
+  const sinks = sinkLog();
+  const h = await harness(['a', 'b'], {}, { signal: cancel.signal, sink: sinks.factory });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let deliver!: () => void;
+  const released: boolean[] = [];
+  h.input.acquireDriver = (test) => {
+    h.acquired.push(test.id);
+    return new Promise<DriverLease>((resolve) => {
+      // Ignores its signal, like a slow pool.
+      deliver = () => resolve({ driver: new FakeApp(counterApp()), release: ({ reset }) => { released.push(reset); } });
+    });
+  };
+  setImmediate(() => cancel.abort());
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled'], ['b', 'cancelled']]);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual(sinks.opened, []);
+  assert.equal(abortListeners(cancel.signal), 0);
+  assert.deepEqual(released, [], 'nothing to release yet');
+  deliver();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(released, [false], 'the late lease was given back');
+});
+
+test('deviceSettled: false on a normal test releases the device with reset: true', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [{ ...compiled('a'), timeout_s: 0.05 }, compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    const lease = await acquire(test, signal);
+    // a's tap ignores its signal and outlives the grace period.
+    if (test.id === 'a') lease.driver.perform = async () => { await gate; };
+    return lease;
+  };
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const out = await runSuite(h.input).finally(() => clearTimeout(keepAlive));
+  open();
+  assert.equal(out.results[0]!.reason, 'timeout');
+  assert.equal(out.results[0]!.deviceSettled, false);
+  assert.deepEqual(h.released, [{ testId: 'a', reset: true }, { testId: 'b', reset: false }]);
+});
+
+// ---- per-test artifacts ----
+
+test('per-test artifacts go under <artifactsDir>/tests/<id>, so an id like junit.xml cannot collide with a report', async (t) => {
+  const h = await harness(['junit.xml', 'flows/login'], {});
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const sinks = sinkLog((test, dir) => ({
+    finish: async () => {
+      sinks.finished.push(test.id);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'log.txt'), 'x');
+    },
+  }));
+  h.input.sink = sinks.factory;
+  const out = await runSuite(h.input);
+  const root = h.input.artifactsDir;
+  assert.deepEqual(sinks.dirs, [path.join(root, 'tests', 'junit.xml'), path.join(root, 'tests', 'flows', 'login')]);
+  assert.deepEqual(out.problems, []);
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.reports!.junit, path.join(root, 'junit.xml'));
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<testsuites /);
+  assert.equal(await readFile(path.join(root, 'tests', 'junit.xml', 'log.txt'), 'utf8'), 'x');
+});
+
+test('a test id that would leave <artifactsDir>/tests is an infra error; its lease is released', async (t) => {
+  const sinks = sinkLog();
+  const h = await harness(['../junit.xml'], {}, { sink: sinks.factory });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.equal(out.results[0]!.reason, 'infra');
+  assert.match(out.results[0]!.message, /artifact sink could not be created/);
+  assert.deepEqual(sinks.opened, []);
+  assert.deepEqual(h.released, [{ testId: '../junit.xml', reset: false }]);
+});
+
+test("a sink's artifact paths reach JUnit attachments and summary.json", async (t) => {
+  const h = await harness(['a', 'b'], { b: [failed()] });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const sinks = sinkLog((test) => ({
+    artifacts: () => {
+      if (test.id === 'b') throw new Error('index lost');
+      return [`tests/${test.id}/screen-1.png`, `tests/${test.id}/log.txt`];
+    },
+  }));
+  h.input.sink = sinks.factory;
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => r.status), ['passed', 'failed'], 'a failing artifacts() keeps the result');
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['sink', 'b']]);
+  const junit = await readFile(out.reports!.junit, 'utf8');
+  assert.match(junit, /\[\[ATTACHMENT\|tests\/a\/screen-1\.png\]\]/);
+  assert.match(junit, /<property name="artifact" value="tests\/a\/log\.txt"\/>/);
+  const json = await summary(out);
+  assert.deepEqual(json.tests.map((x) => x.artifacts), [['tests/a/screen-1.png', 'tests/a/log.txt'], []]);
 });

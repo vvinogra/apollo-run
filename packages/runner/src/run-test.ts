@@ -222,6 +222,12 @@ export interface ArtifactSink {
   onEvent?(event: TestEvent): void;
   /** Called exactly once, also after an abort or an unexpected error. A throw becomes a SinkError. */
   finish(result: TestResult): void | Promise<void>;
+  /**
+   * The files this sink wrote for the test (screenshots, logs, video), as CI should resolve them.
+   * runSuite reads it once, after `finish`, and puts the paths in the test's report entry (JUnit
+   * attachments, `summary.json`). A throw is a sink problem; the test keeps its result.
+   */
+  artifacts?(): readonly string[];
 }
 
 /** `sink.finish` threw: the test's result is kept on the error. */

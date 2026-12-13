@@ -907,7 +907,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // ---- Main sequence ----
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
-  try {
+  // A multi-device test (one that declares `devices:`) must not run its steps on one device.
+  // TODO(appolo-ins.3): run it in lockstep with a driver per role.
+  const unsupported = !!test.devices;
+  if (unsupported) {
+    outcome = { status: 'error', reason: 'infra', message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}); multi-device tests are not supported by this runner yet` };
+  }
+  if (!unsupported) try {
     llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
     for (const [index, planned] of plan.entries()) {
       if (signal.aborted) {
@@ -988,7 +994,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const costByRole: Partial<Record<Role, number>> = {};
   for (const [role, u] of Object.entries(budget.meter.summary(budget.testId).byRole) as [Role, { costUsd: number }][]) costByRole[role] = u.costUsd;
   let teardown: TeardownResult | undefined;
-  if (test.teardown.length) {
+  if (test.teardown.length && !unsupported) {
     const runSignal = budget.runSignal;
     const skipped = (message: string, reason?: AbortReason): TeardownResult => ({
       status: 'error', skipped: true, message, ...(reason ? { reason } : {}), steps: [], costUsd: 0, usage: zero(), durationMs: 0,

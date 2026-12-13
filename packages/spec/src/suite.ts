@@ -5,7 +5,7 @@ import { compileTestSource, type CompiledTest } from './compile.js';
 import { requireSecrets, resolveEnv, type EnvLoadOptions, type LoadedEnv } from './env.js';
 import { SpecError, type SpecIssue } from './errors.js';
 import { FlowLibrary } from './flows.js';
-import { SuiteFile, TestCase, type Platform } from './schema.js';
+import { Platform, SuiteFile, TestCase } from './schema.js';
 import { selectTestFiles } from './selection.js';
 import { assertRealWithin, isYamlFile, testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
@@ -40,15 +40,29 @@ export function tagsMatch(tags: readonly string[], filter: Pick<TestFilter, 'tag
   return include.length === 0 || tags.some((t) => include.includes(t));
 }
 
-function platformSkipReason(platforms: readonly Platform[] | undefined, platform: Platform | undefined): string | undefined {
-  if (!platform || !platforms || platforms.includes(platform)) return undefined;
-  return `test runs on ${platforms.join(', ')} only; the device is ${platform}`;
+/** Device roles as the skip check needs them: name and pinned platform. */
+type Roles = readonly { role: string; platform?: Platform }[] | undefined;
+
+/**
+ * Why a test is skipped on a run limited to `platform`: its `platforms:` exclude it, or one of its
+ * device roles is pinned to another platform.
+ */
+function platformSkipReason(platforms: readonly Platform[] | undefined, platform: Platform | undefined, roles?: Roles): string | undefined {
+  if (!platform) return undefined;
+  if (platforms && !platforms.includes(platform)) return `test runs on ${platforms.join(', ')} only; the device is ${platform}`;
+  const pinned = roles?.find((r) => r.platform && r.platform !== platform);
+  if (pinned) return `device role "${pinned.role}" runs on ${pinned.platform}; the run is limited to ${platform}`;
+  return undefined;
+}
+
+function rolesOf(devices: Record<string, { platform?: Platform }> | undefined): Roles {
+  return devices ? Object.entries(devices).map(([role, d]) => ({ role, ...(d.platform ? { platform: d.platform } : {}) })) : undefined;
 }
 
 export function filterTests(tests: readonly CompiledTest[], filter: TestFilter = {}): FilterResult {
   const result: FilterResult = { selected: [], skipped: [], excluded: [] };
   for (const test of tests) {
-    const reason = platformSkipReason(test.platforms, filter.platform);
+    const reason = platformSkipReason(test.platforms, filter.platform, test.devices);
     if (!tagsMatch(test.tags, filter)) {
       result.excluded.push(test);
     } else if (reason) {
@@ -106,7 +120,13 @@ export interface RunPlan extends FilterResult {
 }
 
 /** The fields planRun reads before compiling a file, to filter without compiling. */
-const TestHeader = z.object({ tags: TestCase.shape.tags, platforms: TestCase.shape.platforms });
+const TestHeader = z.object({
+  tags: TestCase.shape.tags,
+  platforms: TestCase.shape.platforms,
+  // Lenient: a malformed `devices:` is reported when the file compiles; it must not stop a
+  // platform skip that `platforms:` alone decides.
+  devices: z.record(z.string(), z.looseObject({ platform: Platform.optional() })).optional().catch(undefined),
+});
 
 /**
  * Select, load and filter the tests for a run.
@@ -148,17 +168,17 @@ export async function planRun(options: PlanOptions): Promise<RunPlan> {
     }
     const header = TestHeader.safeParse(source.data);
     if (header.success) {
-      const { tags, platforms } = header.data;
+      const { tags, platforms, devices } = header.data;
       if (!tagsMatch(tags, suiteFilter) || !tagsMatch(tags, cliFilter)) {
         // Not reported; compiled only to keep `excluded` informative. Its errors do not count.
         const compiled = await compile(source);
         if (!(compiled instanceof SpecError)) result.excluded.push(...compiled);
         continue;
       }
-      const reason = platformSkipReason(platforms, options.platform);
+      const reason = platformSkipReason(platforms, options.platform, rolesOf(devices));
       if (reason) {
         const compiled = await compile(source);
-        const tests = compiled instanceof SpecError ? [stubTest(source, workspace, tags, platforms)] : compiled;
+        const tests = compiled instanceof SpecError ? [stubTest(source, workspace, tags, platforms, rolesOf(devices))] : compiled;
         result.skipped.push(...tests.map((test) => ({ test, reason })));
         continue;
       }
@@ -205,7 +225,7 @@ function assertUniqueIds(tests: readonly CompiledTest[]): void {
 }
 
 /** A placeholder for a platform-skipped test that does not compile: enough to report the skip. */
-function stubTest(source: YamlSource, workspace: Workspace, tags: string[], platforms: Platform[] | undefined): CompiledTest {
+function stubTest(source: YamlSource, workspace: Workspace, tags: string[], platforms: Platform[] | undefined, roles: Roles): CompiledTest {
   const relativePath = toPosix(path.relative(workspace.testsDir, source.file));
   const data = source.data as { name?: unknown };
   return {
@@ -215,6 +235,7 @@ function stubTest(source: YamlSource, workspace: Workspace, tags: string[], plat
     relativePath,
     tags: [...tags],
     platforms: platforms ? [...platforms] : undefined,
+    ...(roles ? { devices: roles.map((r) => ({ ...r })) } : {}),
     retries: 0,
     setup: [],
     steps: [],

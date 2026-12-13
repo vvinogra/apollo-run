@@ -397,7 +397,8 @@ test('a resolved secret echoed by a driver error is redacted even when scrub doe
   assert.equal(res.status, 'passed', res.reason);
   const kept = JSON.stringify([res, events.filter((e) => e.type !== 'observe'), calls.map((c) => c.options.prompt)]);
   assert.ok(!kept.includes('hunter2'), 'a resolved secret leaked through the driver error');
-  assert.match(kept, /cannot type \\"\*\*\*\\": field gone \(last value \*\*\*\)/);
+  // The value came from a single placeholder: it reads as that placeholder.
+  assert.match(kept, /cannot type \\"pw=\$\{secrets\.password\}\\": field gone \(last value \$\{secrets\.password\}\)/);
 });
 
 test('secret placeholders are resolved only in what the driver receives', async () => {

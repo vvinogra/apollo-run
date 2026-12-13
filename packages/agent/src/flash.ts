@@ -21,6 +21,8 @@ import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@appolo/spec';
+import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
 export { deviceActionCount };
 
@@ -148,18 +150,20 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
 }
 
 /**
- * Selector that lets replay find the grounded element again. A text or label that `scrub` changes
- * holds a secret: it is left out (a scrubbed text would not match the screen on replay anyway).
+ * Selector that lets replay find the grounded element again. An id, text, label or role that `scrub`
+ * changes holds a secret: it is left out (a scrubbed value would not match the screen on replay anyway).
  */
 export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
   const keep = (t: string | undefined) => (t && scrub(t) === t ? t : undefined);
+  const id = keep(node.id);
   const text = keep(node.text);
   const label = keep(node.label);
+  const role = keep(node.role);
   return {
-    ...(node.id ? { id: node.id } : {}),
+    ...(id ? { id } : {}),
     ...(text ? { text } : {}),
     ...(label ? { label } : {}),
-    role: node.role,
+    ...(role ? { role } : {}),
     index: node.index,
   };
 }
@@ -172,7 +176,8 @@ export const screenshotHash = (obs: Observation): string => createHash('sha256')
  * `validate` groundings are raw hierarchy nodes; only the reasons in `validate` events (its
  * `reason` and `grounding.reason`) go through the step's scrub. In pro, the fresh observation
  * that validation took gets its own `observe` event when the action is computed on it. Actions
- * in `act` events still hold `${secrets.*}` placeholders, never the resolved values.
+ * in `act` events still hold `${secrets.*}` placeholders, never the resolved values. Wrap a log or
+ * report sink with scrubEvents (or pass FlashStepInput.secrets) to get every event deep-scrubbed.
  */
 export type FlashEvent =
   | { type: 'observe'; observation: Observation; hash: string }
@@ -186,6 +191,17 @@ export type FlashEvent =
   | { type: 'stuck'; reason: string; noChange: number; repeats: number }
   /** Pro only: the independent verifier's verdict after the planner said done; reason and evidence scrubbed. */
   | { type: 'verify'; verdict: 'pass' | 'fail'; reason: string; evidence: string; modelId: string }
+  /**
+   * With `secrets`: an action typed text holding the value (or an encoded form) of a vault secret
+   * the test does not declare, which `resolve` allowed (see secretsForStep). Names the secret, never the value.
+   */
+  | { type: 'secret-literal'; secret: string }
+  /**
+   * Once per value: `resolve` put a value shorter than MIN_SCRUBBABLE_SECRET_LENGTH into an
+   * action, and it is not redacted from anything the step keeps or shows (see SecretRedactor).
+   * Names the secret when the value came from a single `${secrets.x}` token, else only its length.
+   */
+  | ({ type: 'secret-too-short' } & ShortSecretInfo)
   /** A prompt was made smaller to fit the context budget (see FlashStepInput.context) before it was sent. */
   | ({ type: 'context'; role: 'planner' | 'grounder' | 'verifier' } & ContextReduction);
 
@@ -218,6 +234,17 @@ export interface FlashStepInput {
    * `ResolvedAction`s keep the placeholder, and the resolved values are redacted from driver errors.
    */
   resolve?: (text: string) => string;
+  /**
+   * The env vault and the test's declared secrets (`CompiledTest.secrets`), so the caller does not
+   * wire `resolve` and `scrub` by hand (see secretsForStep): `resolve` types only the declared
+   * secrets, `scrub` masks every vault value. A `scrub` given here too runs after the vault's; a
+   * `resolve` given here too is a RangeError (the vault must decide what is typed). With
+   * `secrets`, `onEvent` also receives every event deep-scrubbed with the step's scrub (see
+   * scrubEvents; screenshots pass through unless `secrets.dropScreenshots`). A declared secret that
+   * is unknown or has no value rejects `runFlashStep` before the step starts. Without `secrets`
+   * nothing changes: events stay raw as described on FlashEvent.
+   */
+  secrets?: StepSecretsSource & ScrubEventsOptions;
   platform?: Platform;
   limits?: ObservationLimits;
   testId?: string;
@@ -307,6 +334,40 @@ function isTimeout(err: unknown): boolean {
 }
 
 
+/** A `${variables.x}`, `${secrets.x}` or `${params.x}` token, captured so `split` keeps it. */
+const PLACEHOLDER_TOKEN = /(\$\{(?:variables|secrets|params)\.[A-Za-z0-9_-]+\})/;
+
+/** The text of `input_text` or the url of `deep_link`, the fields `resolve` applies to. */
+function textOf(action: StepAction): string | undefined {
+  if (action.type === 'input_text') return action.text;
+  if (action.type === 'deep_link') return action.url;
+  return undefined;
+}
+
+/** The action with its `textOf` field replaced. */
+function withText(action: StepAction, text: string): StepAction {
+  if (action.type === 'input_text') return { ...action, text };
+  if (action.type === 'deep_link') return { ...action, url: text };
+  return action;
+}
+
+/**
+ * The action as StepResult keeps it, for replay. Only `vaultScrub` maps values back to
+ * placeholders (replay resolves them to the same values). When the step's other scrubs would still
+ * change that text (the caller's scrub, or the redactor for a value resolved outside the vault),
+ * the action is not replayable as stored: `replayable: false`, and its text is `***` when the
+ * redactor finds a resolved value in it, else the text through the caller's scrub.
+ */
+function keptAction(a: ResolvedAction, vaultScrub: Scrub, callerScrub: Scrub, redactor: SecretRedactor): ResolvedAction {
+  const text = textOf(a.action);
+  if (text === undefined) return a;
+  const kept = vaultScrub(text);
+  if (redactor.redact(kept) !== kept) return { ...a, action: withText(a.action, '***'), replayable: false };
+  const scrubbed = callerScrub(kept);
+  if (scrubbed !== kept) return { ...a, action: withText(a.action, scrubbed), replayable: false };
+  return { ...a, action: withText(a.action, kept) };
+}
+
 /** The action as the driver must receive it: placeholders resolved. */
 export function resolvedForDevice(action: DriverAction, resolve?: (text: string) => string): DriverAction {
   if (!resolve) return action;
@@ -315,24 +376,77 @@ export function resolvedForDevice(action: DriverAction, resolve?: (text: string)
   return action;
 }
 
+/** What SecretRedactor reports about a resolved value too short to redact: the secret's name or the value's length, never the value. */
+export interface ShortSecretInfo { secret?: string; length: number }
+
+/** A placeholder token alone, capturing the secret's name. */
+const SINGLE_SECRET_TOKEN = /^\$\{secrets\.([A-Za-z0-9_-]+)\}$/;
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
- * Remembers the values `resolve` put into what the driver received, and redacts them (as `***`,
- * longest first) from device-side text: a driver error may echo what it was sent, and the screen
- * may show what was typed, and the caller's scrub may not know these values.
+ * Remembers the values `resolve` put into what the driver received, and redacts them from
+ * device-side text: a driver error may echo what it was sent, the screen may show what was typed,
+ * and the caller's scrub may not know these values (or match them only as whole strings or words).
+ *
+ * Each value is stored with its replacement: the template it was resolved from when that template
+ * is a single `${secrets.x}` token (so a vault-resolved PIN reads `${secrets.pin}`, saying which
+ * secret it was), otherwise `***`. Text is redacted in one pass over one regex alternation (values
+ * escaped, longest first), so a value never corrupts a token another value was replaced with, and
+ * placeholder tokens already in the text are kept whole. Values shorter than
+ * MIN_SCRUBBABLE_SECRET_LENGTH are not redacted: they collide with ordinary text (the vault
+ * refuses to scrub them for the same reason); `onTooShort` hears of each such value once.
  */
 export class SecretRedactor {
-  private readonly values = new Set<string>();
+  /** Value to replacement. */
+  private readonly values = new Map<string, string>();
+  /** Short values already reported (kept only to report once; never redacted or shown). */
+  private readonly short = new Set<string>();
+  /** The alternation of `values`, longest first, after a placeholder token; rebuilt on the next redact after a note. */
+  private pattern: RegExp | undefined;
 
-  /** Record what resolving `sent` changed compared to `template`: the whole value and the substituted middle. */
+  constructor(private readonly options: { onTooShort?: (info: ShortSecretInfo) => void } = {}) {}
+
+  /**
+   * Record what resolving `sent` changed compared to `template`. When the part that differs is a
+   * single placeholder token in the template, that token's value is all there is to hide and is
+   * recorded alone; otherwise both the whole value and the substituted middle are, as `***`.
+   */
   note(template: string, sent: string): void {
     if (template === sent) return;
-    this.values.add(sent);
     let start = 0;
     while (start < template.length && start < sent.length && template[start] === sent[start]) start++;
     let end = 0;
     while (end < template.length - start && end < sent.length - start && template[template.length - 1 - end] === sent[sent.length - 1 - end]) end++;
-    const middle = sent.slice(start, sent.length - end);
-    if (middle) this.values.add(middle);
+    const middle = template.slice(start, template.length - end);
+    const value = sent.slice(start, sent.length - end);
+    if (SINGLE_SECRET_TOKEN.test(middle)) {
+      this.add(middle, value);
+      return;
+    }
+    // A shorter middle of a short value is short too: one report is enough.
+    if (this.add(template, sent)) this.add(middle, value);
+  }
+
+  /** Store `value` with its replacement; false when it is too short to redact. */
+  private add(template: string, value: string): boolean {
+    const name = SINGLE_SECRET_TOKEN.exec(template)?.[1];
+    if (value.length < MIN_SCRUBBABLE_SECRET_LENGTH) {
+      if (value.length > 0 && !this.short.has(value)) {
+        this.short.add(value);
+        this.options.onTooShort?.(name ? { secret: name, length: value.length } : { length: value.length });
+      }
+      return false;
+    }
+    const replacement = name ? template : '***';
+    const had = this.values.get(value);
+    // Two templates for one value: say neither.
+    const next = had === undefined || had === replacement ? replacement : '***';
+    if (had !== next) {
+      this.values.set(value, next);
+      this.pattern = undefined;
+    }
+    return true;
   }
 
   /** Record the resolved fields of a driver action against the action with placeholders. */
@@ -341,10 +455,15 @@ export class SecretRedactor {
     if (original.type === 'deep_link' && sent.type === 'deep_link') this.note(original.url, sent.url);
   }
 
+  /** Redact the noted values outside placeholder tokens: a value such as `pin` never corrupts `${secrets.pin}`. */
   redact(text: string): string {
-    let out = text;
-    for (const v of [...this.values].sort((a, b) => b.length - a.length)) out = out.replaceAll(v, '***');
-    return out;
+    if (this.values.size === 0) return text;
+    this.pattern ??= new RegExp(
+      [PLACEHOLDER_TOKEN.source, ...[...this.values.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp)].join('|'),
+      'g',
+    );
+    // The token alternative is the capture group: a match there is kept as it is.
+    return text.replace(this.pattern, (match, token: string | undefined) => (token !== undefined ? match : this.values.get(match) ?? '***'));
   }
 }
 
@@ -559,9 +678,23 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
  * usage it reported. A planner `failed` is kept and not verified. Flash never calls the verifier.
  *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
- * keeps or shows the models, on top of `scrub`.
+ * keeps or shows the models, before and after `scrub` (see SecretRedactor for the values it skips).
  */
 export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
+  const identity: Scrub = (t) => t;
+  /** The caller's own scrub, without the vault's. */
+  const callerScrub: Scrub = input.scrub ?? identity;
+  let vaultScrub: Scrub = identity;
+  /** With secrets: the undeclared secrets whose values an action's text holds (see StepSecrets.literals). */
+  let literals: ((text: string) => string[]) | undefined;
+  if (input.secrets) {
+    if (input.resolve) throw new RangeError('give either secrets or resolve, not both: with secrets the vault resolves placeholders');
+    const fromVault = secretsForStep(input.secrets.vault, input.secrets.testSecrets);
+    vaultScrub = fromVault.scrub;
+    literals = fromVault.literals;
+    // The caller's scrub runs after the vault's, on text where the vault values are already placeholders.
+    input = { ...input, resolve: fromVault.resolve, scrub: input.scrub ? (t) => callerScrub(fromVault.scrub(t)) : fromVault.scrub };
+  }
   const { goal, driver, llm, signal, maxActions } = input;
   if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
@@ -573,12 +706,25 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const history: HistoryTurn[] = [];
   /** Pro: the verifier's own history, structured (see verifierAction), so no planner text reaches it. */
   const verified: VerifierAction[] = [];
+  /**
+   * The step's result. The reason goes through the step's scrub: a planner verdict may echo text
+   * it read off a screenshot. The typed text and urls of its actions go through the vault's scrub
+   * only, so replay can resolve them again; see keptAction for text another scrub would change.
+   */
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason, ...(cause ? { cause } : {}), actions, usage });
-  const secrets = new SecretRedactor();
-  const userScrub = input.scrub ?? ((t: string) => t);
-  /** The caller's scrub, after the resolved secrets this step sent are redacted. */
-  const scrub: Scrub = (t) => userScrub(secrets.redact(t));
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), usage });
+  const userScrub = input.scrub ?? identity;
+  /** The values `resolve` put into what the driver received (see SecretRedactor). */
+  const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });
+  /**
+   * The resolved values this step sent redacted (outside placeholder tokens) both before the
+   * caller's scrub, so a caller scrub that rewrites part of a value (digits to `#`) cannot hide it
+   * from the redactor, and after it, for a value the caller's scrub put back together.
+   */
+  const scrub: Scrub = (t) => secrets.redact(userScrub(secrets.redact(t)));
+  if (input.secrets && input.onEvent) {
+    input = { ...input, onEvent: scrubEvents(input.onEvent, scrub, { dropScreenshots: input.secrets.dropScreenshots ?? false }) };
+  }
   /** Why the observation is outside the app under test, or undefined when it is fine or not judged. */
   const outsideApp = (obs: Observation, when: string): string | undefined => {
     if (policy.allowLeaveApp || allowedApps.length === 0) return undefined;
@@ -797,6 +943,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           else {
             const sent = resolvedForDevice(action, input.resolve);
             secrets.noteAction(action, sent);
+            const text = literals && textOf(action);
+            if (text) for (const secret of literals!(text)) input.onEvent?.({ type: 'secret-literal', secret });
             await untilAborted(driver.perform(sent, signal), signal);
           }
           done.push(action);

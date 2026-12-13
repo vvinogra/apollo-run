@@ -74,3 +74,17 @@ test('containsSecretPlaceholder', () => {
 test('an empty vault scrubs nothing', () => {
   assert.equal(SecretVault.empty().scrub('anything'), 'anything');
 });
+
+test('scrub masks the NFC and NFD forms of a value, and their encodings', () => {
+  const composed = 'José-secret'; // é as one code point (NFC)
+  const decomposed = 'José-secret'; // e + combining acute (NFD)
+  for (const [stored, other] of [[composed, decomposed], [decomposed, composed]] as const) {
+    const v = new SecretVault({ name: stored });
+    assert.equal(v.scrub(`hi ${other}!`), 'hi ${secrets.name}!');
+    assert.equal(v.scrub(`hi ${stored}!`), 'hi ${secrets.name}!');
+    assert.equal(v.scrub(`q=${encodeURIComponent(other)}`), 'q=${secrets.name}');
+    assert.equal(v.scrub(`b=${Buffer.from(other, 'utf8').toString('base64')}`), 'b=${secrets.name}');
+    const bytes = Buffer.from(`log: ${other}\n`, 'utf8');
+    assert.equal(v.scrubBytes(bytes).toString('utf8'), 'log: ${secrets.name}\n');
+  }
+});

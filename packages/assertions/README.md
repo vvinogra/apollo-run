@@ -56,14 +56,22 @@ assertion except `app_in_foreground` fails with `hierarchy empty` on an observat
 hierarchy is empty: that is no reading, not an empty screen.
 
 `evaluateAssertion(assertion, observation)` checks one observation.
-`waitForAssertion(driver, assertion, { timeoutMs = 5000, pollMs = 300, signal })` observes,
-evaluates and polls until the assertion passes or the timeout runs out; the last poll lands on the
-deadline. It uses only `driver.observe`, and each observe gets a signal that aborts at the deadline;
-one that has not returned by then fails the wait with `observe timed out`. A failing observe is
+`waitForAssertion(driver, assertion, { timeoutMs = 5000, pollMs = 300, finalReadingMs = 1000, signal })`
+observes, evaluates and polls until the assertion passes or the timeout runs out; the last poll
+lands on the deadline. It uses only `driver.observe`, and each observe is told the time left before
+the deadline (a second `budgetMs` argument) but gets a signal that aborts only after
+`max(time left, finalReadingMs)`: the poll on the deadline has about 0 ms left, and a real capture
+needs time, so that last observe may end up to `finalReadingMs` past the timeout and a failing
+assertion still ends on a reading. An observe that has not returned by then fails the wait with
+`observe timed out`. (Starting the last poll `finalReadingMs` early instead would miss a screen
+that settles just before the deadline.) A failing observe is
 retried until the deadline (its error becomes the reason). `not_visible` passes only after two
 consecutive non-empty readings at least `pollMs` apart both lack the element, so a screen that has
-not rendered yet does not pass it. A malformed selector, or a `timeoutMs`/`pollMs` that is not a
-finite number >= 0 (`RangeError`), throws before the device is touched; abort rejects with the
-signal's reason.
+not rendered yet does not pass it; a pass on a frame with `stable: false` needs the next reading to
+pass too. While a pass waits for confirmation the sleep is not shortened, so the wait may run up to
+one `pollMs` past the timeout (plus `finalReadingMs` for that observe); a pass still unconfirmed then returns `passed: false` with
+`unconfirmed: true` (no verdict). A malformed selector, a `timeoutMs` that is not a finite number
+> 0 or a `pollMs` or `finalReadingMs` that is not a finite number >= 0 (`RangeError`), throws before the device is
+touched; abort rejects with the signal's reason.
 
 Making a failed assertion fail the test whatever the model says is the runner's job.

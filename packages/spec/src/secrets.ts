@@ -1,7 +1,7 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
 // Based on packages/common/src/repoPlaceholders.ts (secret placeholders and scrubbing, finalrun #175/#178).
 // Changes: one SecretVault object owns the values (private fields, no accidental JSON/inspect leaks),
-// unknown placeholders fail instead of being typed literally, encoded forms of a secret are scrubbed too,
+// unknown placeholders fail instead of being typed literally, encoded forms of a secret (and of its NFC and NFD forms) are scrubbed too,
 // objects (including buffers, errors, maps and sets) can be scrubbed deeply for artifacts, typing is
 // scoped to the secrets a test references (`forTest`), and secrets too short to scrub are refused
 // unless explicitly allowed.
@@ -307,9 +307,20 @@ export class SecretVault {
 
 /**
  * The raw value plus the forms it takes when it is embedded in JSON, URLs, HTML or base64, which
- * is how secrets usually leak into logs, hierarchy dumps and auth headers.
+ * is how secrets usually leak into logs, hierarchy dumps and auth headers. Each encoding is
+ * applied to the value as given and to its NFC and NFD forms, since a device or log may report
+ * the text in a different Unicode normalization than the env file holds (and assertion messages
+ * NFC-normalize screen text).
  */
 function encodedForms(value: string): string[] {
+  const forms = new Set<string>();
+  for (const v of new Set([value, value.normalize('NFC'), value.normalize('NFD')])) {
+    for (const form of encodedFormsOf(v)) forms.add(form);
+  }
+  return [...forms];
+}
+
+function encodedFormsOf(value: string): string[] {
   const forms = new Set<string>([value]);
   forms.add(JSON.stringify(value).slice(1, -1));
   // JSON written with ASCII-only escaping (\uXXXX for every non-ASCII character).

@@ -137,10 +137,16 @@ export interface Clock {
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
+  /**
+   * Set on a clock backed by real time with unref'd timers (like `systemClock`): code that waits
+   * on it must hold its own ref'd handle to keep the process alive. Fake clocks leave it unset.
+   */
+  readonly real?: boolean;
 }
 
 /** Real clock. Timers are unref'd so a pending test timeout never keeps the process alive. */
 export const systemClock: Clock = {
+  real: true,
   now: () => Date.now(),
   setTimeout(fn, ms) {
     const handle = setTimeout(fn, ms);

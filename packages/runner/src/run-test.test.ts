@@ -305,12 +305,12 @@ test('expected_state text entries reach the last step as `expected`; assert entr
   assert.deepEqual(res.steps.map((r) => r.kind), ['action', 'action', 'assert']);
 });
 
-test('without an assertion runner, a test with an assertion cannot pass', async () => {
-  const t = compiled(['one'], { expected_state: [{ kind: 'assert', assert: { visible: 'Checkout' }, source }] });
+test('without an assertion runner, runTest evaluates assertions with the default engine', async () => {
+  const t = compiled(['one'], { expected_state: [{ kind: 'assert', assert: { visible: 'Next' }, source }] });
   const s = setup([done()], { test: t });
   const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
-  assert.equal(res.status, 'error');
-  assert.match(res.message, /assertions are not run yet/);
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(res.assertions.map((a) => [a.index, a.phase, a.status]), [[1, 'expected', 'passed']]);
 });
 
 test('each step gets its own per-step cap; hitting it is a step failure', async () => {

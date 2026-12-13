@@ -20,9 +20,15 @@ import { writeReports, type ReportNotStarted, type ReportOptions, type ReportTes
 import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
- * Runs a compiled suite one test at a time (sharding comes later) and turns it into CI output:
- * results, `junit.xml` / `summary.md` / `summary.json` in the artifacts dir, and an exit code
- * (exitCodeFor, see exit-codes.ts for the table).
+ * Runs a compiled suite and turns it into CI output: results, `junit.xml` / `summary.md` /
+ * `summary.json` in the artifacts dir, and an exit code (exitCodeFor, see exit-codes.ts for the table).
+ *
+ * Sharding (`shards`, default 1): up to `shards` workers take the next test in suite order and run
+ * it as below, each test leasing its own device through `acquireDriver` (a pool with fewer free
+ * devices than shards makes the extra workers wait there; LocalDevicePool waits for a release). The
+ * run budget (cost limit, cancel) is shared, so once `canStartTest()` is false no worker starts a
+ * test. Results, not-started tests and the reports keep suite order whatever order the tests end
+ * in, and the reports are written once, at the end.
  *
  * Test ids must be unique: the second and later tests with an id already used are `infra` errors
  * ("duplicate test id") and get no device, budget or sink. Per test, in order:
@@ -74,7 +80,10 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  * Only a programmer error (runTest rejecting with anything but a SinkError, for example a bad
  * `assertionTimeoutMs`) is rethrown, after the test's budget is disposed, its sink (if runTest did
  * not finish it) gets an `infra` result, the device is released with `reset: true`, the tests not
- * reached are recorded as not started (`aborted`) and the reports are written. That result keeps
+ * reached are recorded as not started (`aborted`) and the reports are written. With shards, the
+ * error also cancels the tests other workers have in flight (they end `cancelled`, or not started
+ * `aborted` if still waiting for a device) and runSuite waits for them, and for their devices to be
+ * released, before it writes the reports and rethrows. That result keeps
  * what the meter already charged the attempt (its spend, teardown spend and time), so the reports'
  * cost matches the run meter.
  */
@@ -102,7 +111,7 @@ export interface RunSuiteInput {
   /** The model client for one test; its calls must be charged to `meter`. */
   llm(meter: CostMeter, test: CompiledTest): StructuredLlm;
   budget?: RunBudgetConfig;
-  /** Cancels the run: the test in flight stops with `cancelled`, later tests do not start. */
+  /** Cancels the run: the tests in flight stop with `cancelled`, later tests do not start (on any shard). */
   signal?: AbortSignal;
   clock?: Clock;
   /** Where junit.xml, summary.md and summary.json go (created if missing). */
@@ -124,10 +133,15 @@ export interface RunSuiteInput {
   filePathPrefix?: string;
   reportOptions?: ReportOptions;
   testOptions?: SuiteTestOptions;
+  /**
+   * `--shards`: how many tests run at once, each on its own leased device. Default 1 (sequential).
+   * Anything but a positive safe integer is a `config` problem and runs nothing.
+   */
+  shards?: number;
 }
 
 export interface RunSuiteResult {
-  /** One per started (or attempted) test, in suite order. Ids are unique except for duplicate-id `infra` results. */
+  /** One per started (or attempted) test, in suite order (also with shards). Ids are unique except for duplicate-id `infra` results. */
   results: TestResult[];
   notStarted: ReportNotStarted[];
   problems: RunProblem[];
@@ -203,24 +217,38 @@ type Attempt =
  */
 const retryable = (r: TestResult): boolean => testExitCode(r) === EXIT_FAILED;
 
-/** Run `input.tests` sequentially and write the run's reports. See the top of this file. */
+/** Run `input.tests` (in `shards` parallel workers) and write the run's reports. See the top of this file. */
 export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   const clock = input.clock ?? systemClock;
   const startedAt = clock.now();
   const { signal, testOptions = {} } = input;
   const scrub = (text: string): string => (testOptions.vault ? testOptions.vault.scrub(text) : text);
   const problems: RunProblem[] = [...(input.problems ?? [])];
-  const entries: Entry[] = [];
-  const notStarted: ReportNotStarted[] = [];
+  /** Per test, in suite order: what it reported. Workers fill their own slots, so order holds. */
+  const slots = input.tests.map(() => ({ entries: [] as Entry[], notStarted: [] as ReportNotStarted[] }));
   let programmerError: { error: unknown } | undefined;
 
-  const addInfra = (test: CompiledTest, message: string, limits?: EffectiveBudget): TestResult => {
+  /**
+   * What the run budget, acquires and tests watch: the caller's signal, plus an abort of the tests
+   * in flight on other shards when one of them hits a programmer error.
+   */
+  const runController = new AbortController();
+  const onCallerAbort = (): void => runController.abort(signal?.reason);
+  if (signal?.aborted) runController.abort(signal.reason);
+  else signal?.addEventListener('abort', onCallerAbort, { once: true });
+  const runSignal = runController.signal;
+  const recordProgrammerError = (error: unknown): void => {
+    programmerError ??= { error };
+    runController.abort(new Error('run aborted: runner error in another test'));
+  };
+
+  const addInfra = (i: number, test: CompiledTest, message: string, limits?: EffectiveBudget): TestResult => {
     const result = infraResult(test, scrub(message));
-    entries.push({ test, result, ...(limits ? { limits } : {}) });
+    slots[i]!.entries.push({ test, result, ...(limits ? { limits } : {}) });
     return result;
   };
-  const skip = (test: CompiledTest, why: NotStartedTest['notStarted']): void => {
-    notStarted.push({ testId: test.id, notStarted: why, ...where(test) });
+  const skip = (i: number, test: CompiledTest, why: NotStartedTest['notStarted']): void => {
+    slots[i]!.notStarted.push({ testId: test.id, notStarted: programmerError ? 'aborted' : why, ...where(test) });
   };
   const sinkProblem = (test: CompiledTest, err: unknown): void => {
     problems.push({ kind: 'sink', testId: test.id, message: scrub(`artifact sink failed for test ${test.id}: ${messageOf(err)}`) });
@@ -228,14 +256,13 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
 
   /** `acquireDriver`, raced against the run signal; a lease that arrives after a cancel is released. */
   const acquire = async (test: CompiledTest): Promise<Acquired> => {
-    if (signal?.aborted) return { cancelled: true };
-    const pending: Promise<Acquired> = (async () => ({ lease: await input.acquireDriver(test, signal) }))()
+    if (runSignal.aborted) return { cancelled: true };
+    const pending: Promise<Acquired> = (async () => ({ lease: await input.acquireDriver(test, runSignal) }))()
       .catch((error: unknown) => ({ error }));
-    if (!signal) return pending;
     let onAbort!: () => void;
     const aborted = new Promise<Acquired>((resolve) => {
       onAbort = () => resolve({ cancelled: true });
-      signal.addEventListener('abort', onAbort, { once: true });
+      runSignal.addEventListener('abort', onAbort, { once: true });
     });
     try {
       const first = await Promise.race([pending, aborted]);
@@ -245,17 +272,26 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       }
       return first;
     } finally {
-      signal.removeEventListener('abort', onAbort);
+      runSignal.removeEventListener('abort', onAbort);
     }
   };
 
+  const shards = input.shards ?? 1;
   let run: RunBudget | undefined;
-  try {
-    run = new RunBudget({ ...(input.budget ? { config: input.budget } : {}), ...(signal ? { signal } : {}), clock });
-  } catch (err) {
-    if (!(err instanceof BudgetConfigError)) throw err;
-    problems.push({ kind: 'config', message: err.message });
-    for (const test of input.tests) addInfra(test, `not run: ${err.message}`);
+  let configError: string | undefined;
+  if (!Number.isSafeInteger(shards) || shards < 1) {
+    configError = `shards must be a positive integer, got ${String(shards)}`;
+  } else {
+    try {
+      run = new RunBudget({ ...(input.budget ? { config: input.budget } : {}), signal: runSignal, clock });
+    } catch (err) {
+      if (!(err instanceof BudgetConfigError)) throw err;
+      configError = err.message;
+    }
+  }
+  if (configError !== undefined) {
+    problems.push({ kind: 'config', message: configError });
+    for (const [i, test] of input.tests.entries()) addInfra(i, test, `not run: ${configError}`);
   }
 
   /**
@@ -267,7 +303,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     const acquired = await acquire(test);
     if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
     if ('error' in acquired) {
-      if (signal?.aborted) return { kind: 'not-started', why: 'cancelled' };
+      if (runSignal.aborted) return { kind: 'not-started', why: 'cancelled' };
       return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
     }
     const { lease } = acquired;
@@ -322,7 +358,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           } catch {
             // The programmer error is what gets rethrown.
           }
-          programmerError = { error: err };
+          recordProgrammerError(err);
           const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`), spent);
           if (sink && !finishCalled) {
             try {
@@ -353,109 +389,131 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     }
   };
 
-  if (run) {
-    const seen = new Set<string>();
-    const duplicate = input.tests.map((t) => {
-      const dup = seen.has(t.id);
-      seen.add(t.id);
-      return dup;
-    });
-    tests: for (const [i, test] of input.tests.entries()) {
-      if (duplicate[i]) {
-        addInfra(test, `not run: duplicate test id ${test.id} (ids must be unique in a run)`);
-        continue;
-      }
-      if (!run.canStartTest()) {
-        skip(test, signal?.aborted ? 'cancelled' : 'budget');
-        continue;
-      }
-      let limits: EffectiveBudget;
-      try {
-        limits = run.resolve(test);
-      } catch (err) {
-        addInfra(test, `not run: ${messageOf(err)}`);
-        continue;
-      }
-      const retries = input.retries ?? test.retries;
-      const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? Math.min(retries, MAX_RETRIES) : 0);
-      /** Every attempt that ran, in order; `kept` indexes the one that is reported. */
-      const ran: TestResult[] = [];
-      const artifacts: string[] = [];
-      let kept = -1;
-      /** Set when a retry ran but ended in an exit-2 result: why its failed predecessor stands. */
-      let retryStop: { message: string; runLimit: boolean } | undefined;
-      /** Earlier attempts' messages, spend, actions and time, merged into the reported result. */
-      const merged = (result: TestResult, attempts: number, others: readonly TestResult[], before: readonly TestResult[]): TestResult => {
-        if (!others.length) return result;
-        return {
-          ...result,
-          attempts,
-          ...(result.status === 'passed' && before.length ? { flaky: true } : {}),
-          flakyFailures: [...before.map((r) => scrub(r.message)), ...(retryStop ? [retryStop.message] : [])],
-          retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
-          retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
-          retriedActions: others.reduce((sum, r) => sum + r.actionsUsed + (r.teardown?.steps.reduce((n, s) => n + s.actionsUsed, 0) ?? 0), 0),
-          ...(retryStop?.runLimit ? { retryStoppedByRunLimit: true } : {}),
-        };
-      };
-      for (let n = 1; n <= maxAttempts; n++) {
-        // A retry starts only when the run could start a new test: not after a cancel or once the
-        // run's cost limit is reached. The failed attempt's result then stands.
-        if (n > 1 && !run.canStartTest()) break;
-        const segments = test.id.split('/');
-        const dir = (): string =>
-          n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
-        const attempt = await runAttempt(run, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
-        if (attempt.kind === 'runner-error') {
-          // Earlier attempts' messages, spend and artifacts stay with the test.
-          entries.push({ test, result: merged(attempt.result, n, ran, ran), limits, ...(artifacts.length ? { artifacts } : {}) });
-          for (const rest of input.tests.slice(i + 1)) skip(rest, 'aborted');
-          break tests;
-        }
-        if (attempt.kind !== 'ran') {
-          if (n === 1) {
-            if (attempt.kind === 'not-started') skip(test, attempt.why);
-            else addInfra(test, attempt.message, limits);
-            continue tests;
-          }
-          // A retry that could not start keeps the last attempt's result. Cancel and the run's
-          // cost limit are already in the report; an infrastructure failure is a run problem.
-          if (attempt.kind === 'not-run') {
-            problems.push({ kind: attempt.problem, testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
-          }
-          break;
-        }
-        ran.push(attempt.result);
-        artifacts.push(...attempt.artifacts);
-        if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
-          // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
-          // result stands, like a retry that could not start, and the run is incomplete. The
-          // problem's message also goes in the test's rerun failures, so the reports say why the
-          // last attempt does not count.
-          const r = attempt.result;
-          const runLimit = r.reason === 'budget' && r.budgetScope === 'run';
-          const what = r.reason === 'cancelled'
-            ? 'was cancelled, the failed result stands'
-            : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
-          retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
-          problems.push({ kind: 'retry', testId: test.id, message: retryStop.message });
-          break;
-        }
-        kept = ran.length - 1;
-        if (!retryable(attempt.result)) break;
-        if (n < maxAttempts && !attempt.result.deviceSettled) {
-          // A driver call may still land on the device and pools may not reset it yet (bead
-          // appolo-gmd.2): a retry on it would not tell anything.
-          ran[kept] = { ...attempt.result, message: `${attempt.result.message} (not retried: device still busy)` };
-          break;
-        }
-      }
-      if (kept < 0) continue;
-      const result = merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept));
-      entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
-    }
-  }
+  const seen = new Set<string>();
+  const duplicate = input.tests.map((t) => {
+    const dup = seen.has(t.id);
+    seen.add(t.id);
+    return dup;
+  });
 
+  /** Test `i` with its retries; its outcome goes in `slots[i]`. Never throws (see runAttempt). */
+  const runOne = async (run: RunBudget, i: number, test: CompiledTest): Promise<void> => {
+    if (duplicate[i]) {
+      addInfra(i, test, `not run: duplicate test id ${test.id} (ids must be unique in a run)`);
+      return;
+    }
+    if (!run.canStartTest()) {
+      skip(i, test, runSignal.aborted ? 'cancelled' : 'budget');
+      return;
+    }
+    let limits: EffectiveBudget;
+    try {
+      limits = run.resolve(test);
+    } catch (err) {
+      addInfra(i, test, `not run: ${messageOf(err)}`);
+      return;
+    }
+    const retries = input.retries ?? test.retries;
+    const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? Math.min(retries, MAX_RETRIES) : 0);
+    /** Every attempt that ran, in order; `kept` indexes the one that is reported. */
+    const ran: TestResult[] = [];
+    const artifacts: string[] = [];
+    let kept = -1;
+    /** Set when a retry ran but ended in an exit-2 result: why its failed predecessor stands. */
+    let retryStop: { message: string; runLimit: boolean } | undefined;
+    /** Earlier attempts' messages, spend, actions and time, merged into the reported result. */
+    const merged = (result: TestResult, attempts: number, others: readonly TestResult[], before: readonly TestResult[]): TestResult => {
+      if (!others.length) return result;
+      return {
+        ...result,
+        attempts,
+        ...(result.status === 'passed' && before.length ? { flaky: true } : {}),
+        flakyFailures: [...before.map((r) => scrub(r.message)), ...(retryStop ? [retryStop.message] : [])],
+        retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
+        retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
+        retriedActions: others.reduce((sum, r) => sum + r.actionsUsed + (r.teardown?.steps.reduce((n, s) => n + s.actionsUsed, 0) ?? 0), 0),
+        ...(retryStop?.runLimit ? { retryStoppedByRunLimit: true } : {}),
+      };
+    };
+    for (let n = 1; n <= maxAttempts; n++) {
+      // A retry starts only when the run could start a new test: not after a cancel or once the
+      // run's cost limit is reached. The failed attempt's result then stands.
+      if (n > 1 && !run.canStartTest()) break;
+      const segments = test.id.split('/');
+      const dir = (): string =>
+        n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
+      const attempt = await runAttempt(run, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
+      if (attempt.kind === 'runner-error') {
+        // Earlier attempts' messages, spend and artifacts stay with the test; the workers stop
+        // taking tests and the ones not reached are recorded as `aborted` below.
+        slots[i]!.entries.push({ test, result: merged(attempt.result, n, ran, ran), limits, ...(artifacts.length ? { artifacts } : {}) });
+        return;
+      }
+      if (attempt.kind !== 'ran') {
+        if (n === 1) {
+          if (attempt.kind === 'not-started') skip(i, test, attempt.why);
+          else addInfra(i, test, attempt.message, limits);
+          return;
+        }
+        // A retry that could not start keeps the last attempt's result. Cancel and the run's
+        // cost limit are already in the report; an infrastructure failure is a run problem.
+        if (attempt.kind === 'not-run') {
+          problems.push({ kind: attempt.problem, testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
+        }
+        break;
+      }
+      ran.push(attempt.result);
+      artifacts.push(...attempt.artifacts);
+      if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
+        // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
+        // result stands, like a retry that could not start, and the run is incomplete. The
+        // problem's message also goes in the test's rerun failures, so the reports say why the
+        // last attempt does not count.
+        const r = attempt.result;
+        const runLimit = r.reason === 'budget' && r.budgetScope === 'run';
+        const what = r.reason === 'cancelled'
+          ? 'was cancelled, the failed result stands'
+          : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
+        retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
+        problems.push({ kind: 'retry', testId: test.id, message: retryStop.message });
+        break;
+      }
+      kept = ran.length - 1;
+      if (!retryable(attempt.result)) break;
+      if (n < maxAttempts && !attempt.result.deviceSettled) {
+        // A driver call may still land on the device and pools may not reset it yet (bead
+        // appolo-gmd.2): a retry on it would not tell anything.
+        ran[kept] = { ...attempt.result, message: `${attempt.result.message} (not retried: device still busy)` };
+        break;
+      }
+    }
+    if (kept < 0) return;
+    const result = merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept));
+    slots[i]!.entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
+  };
+
+  if (run) {
+    const rb = run;
+    let next = 0;
+    // Each worker takes the next test in suite order until the list is done or a programmer error
+    // stops the run. A worker never throws: anything runOne lets escape is a programmer error too.
+    const worker = async (): Promise<void> => {
+      while (!programmerError && next < input.tests.length) {
+        const i = next++;
+        try {
+          await runOne(rb, i, input.tests[i]!);
+        } catch (err) {
+          recordProgrammerError(err);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(shards, input.tests.length) }, worker));
+    for (let i = next; i < input.tests.length; i++) skip(i, input.tests[i]!, 'aborted');
+  }
+  signal?.removeEventListener('abort', onCallerAbort);
+
+  const entries = slots.flatMap((s) => s.entries);
+  const notStarted = slots.flatMap((s) => s.notStarted);
   const results = entries.map((e) => e.result);
   const cancelled = signal?.aborted ?? false;
   const budgetEntries: (TestBudgetReport | NotStartedTest)[] = [

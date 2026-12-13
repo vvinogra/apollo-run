@@ -80,8 +80,16 @@ A test that fails then passes on retry SHALL be reported as flaky, and `--strict
 - **THEN** the last attempt is reported as failed, with the earlier attempts' messages as rerun failures, and exit code is 1
 
 ### Requirement: Sharding
-`--shards N` SHALL split tests across N leased devices and merge results into one report.
+`--shards N` (1 to 32, default 1) SHALL run up to N tests at once, each on its own leased device, and merge results into one report in suite order. The run cost limit and cancel SHALL apply across shards: once either stops the run, no shard starts a test. With fewer free devices than shards, shards SHALL wait for a device.
 
 #### Scenario: Two emulators
-- **WHEN** two devices are free
-- **THEN** tests run in parallel and one JUnit file is written
+- **WHEN** two devices are free and the run uses `--shards 2`
+- **THEN** tests run in parallel and one JUnit file is written, listing tests in suite order
+
+#### Scenario: Cancel with shards in flight
+- **WHEN** the run is cancelled while two shards run tests
+- **THEN** both tests stop as cancelled and the remaining tests are reported as not started
+
+#### Scenario: One device, two shards
+- **WHEN** only one device is free and the run uses `--shards 2`
+- **THEN** every test still runs, one at a time

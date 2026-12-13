@@ -133,6 +133,42 @@ test('parseRunArgs: --retries takes a decimal integer from 0 to 10', () => {
   assert.match(USAGE, /--retries <n>/);
 });
 
+test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
+  assert.equal(parseRunArgs(['--shards', '2']).shards, 2);
+  assert.equal(parseRunArgs(['--shards', '1']).shards, 1);
+  assert.equal(parseRunArgs(['--shards', '032']).shards, 32);
+  assert.equal('shards' in parseRunArgs([]), false, 'absent unless given: runSuite defaults to 1');
+  for (const raw of ['0', '33', '0x2', '1e1', ' 2', '2 ', '+2', '-1', '1.5', '2.0', 'Infinity', 'NaN', '', '99999999999999999999', '1/2']) {
+    assert.throws(() => parseRunArgs([`--shards=${raw}`]), { name: 'UsageError', message: /--shards must be an integer from 1 to 32, got/ }, `"${raw}"`);
+  }
+  assert.match(USAGE, /--shards <n>/);
+});
+
+test('--shards 2: tests run at once on two leased devices, one merged report in suite order', async (t) => {
+  const files = { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B'), '.appolo/tests/c.yaml': TEST_YAML('C') };
+  const w = await world(t, files);
+  let leased = 0;
+  let maxLeased = 0;
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => {
+      maxLeased = Math.max(maxLeased, ++leased);
+      const app = new FakeApp(counterApp());
+      const perform = app.perform.bind(app);
+      // Slow enough that the second shard starts before the first ends.
+      app.perform = async (a, s) => { await new Promise((r) => setTimeout(r, 10)); await perform(a, s); };
+      return app;
+    },
+    release: async (d) => { leased--; w.released.push(d); },
+  });
+  assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(maxLeased, 2, 'two devices were leased at once');
+  assert.equal(w.released.length, 3);
+  const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.match(junit, /<testsuites name="proj" tests="3" failures="0"/);
+  assert.deepEqual([...junit.matchAll(/<testcase name="([^"]+)"/g)].map((m) => m[1]), ['a', 'b', 'c']);
+});
+
 test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0), --strict makes it 1, --retries 0 disables', async (t) => {
   // A fresh planner per attempt: the first attempt of each run fails, the later ones pass.
   const script = (w: World): void => {

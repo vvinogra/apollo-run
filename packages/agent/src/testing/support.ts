@@ -1,5 +1,5 @@
 import { LlmClient, type CostMeter } from '@appolo/providers';
-import { fakeFactory, type FakeStep } from '@appolo/providers/dist/test-support/fake.js';
+import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
 import type { Observation, UiNode } from '@appolo/devices';
 
 export const PLANNER_MODEL = 'anthropic/fake-planner';

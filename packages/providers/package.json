@@ -6,6 +6,17 @@
   "description": "Provider-neutral model routing (Anthropic, OpenAI and OpenAI-compatible, Google, Vertex, Bedrock, Ollama) with per-role model config, timeouts and cost accounting.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/test-support/fake.d.ts",
+      "default": "./dist/test-support/fake.js"
+    },
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test 'dist/**/*.test.js'",

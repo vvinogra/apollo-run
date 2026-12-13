@@ -93,6 +93,7 @@ interface Spec {
   /** Called after the n-th device action (counted from 1, teardown included) and its clock tick. */
   onAction?: (n: number, app: FakeApp) => void;
   teardownMaxCostUsd?: number;
+  teardownTimeoutMs?: number;
 }
 
 interface Ran {
@@ -148,6 +149,7 @@ class Run {
     const ran = runTest({
       test: spec.test, driver: app, llm, budget, sink, appIds: [SHOP_APP], platform: 'android',
       ...(spec.teardownMaxCostUsd !== undefined ? { teardownMaxCostUsd: spec.teardownMaxCostUsd } : {}),
+      ...(spec.teardownTimeoutMs !== undefined ? { teardownTimeoutMs: spec.teardownTimeoutMs } : {}),
     }).then((result) => {
       const report = testBudgetReport(result, budget.limits);
       this.entries[slot] = report;
@@ -399,6 +401,54 @@ test('teardown that reaches its own dollar cap stops with budget/test, and the t
   close(td.costUsd, 0.04, 'teardown spend');
   assert.equal(r.app.performed.length, 2, 'one test action and one teardown action');
   assert.equal(formatBudgetSummary(r.report).split('\n')[2], '  teardown  $0.04  1 actions  1s  STOPPED: budget (test)');
+});
+
+test('teardown that brings the run to its cost limit stops with budget/run, and the test verdict stands', async () => {
+  // The test spends $0.02 and passes; teardown's own cap is the test's $1, but its second planner
+  // call brings the run to its $0.10 limit.
+  const run = new Run({ maxCostUsdPerRun: 0.1 });
+  const ran = await run.sequence({
+    test: compiled('last-straw', ['Tap Next'], { teardownSteps: ['Reset the counter'] }),
+    planner: [tap(), done(), tap(0.04), tap(0.04), tap(), done()],
+  });
+  const r = ran.get('last-straw')!;
+  assert.equal(r.result.status, 'passed', r.result.message);
+  assert.equal(r.result.reason, undefined);
+  close(r.result.meteredCostUsd, 0.02, 'test spend');
+  const td = r.result.teardown!;
+  assert.equal(td.skipped, false);
+  assert.equal(td.status, 'error');
+  assert.equal(td.reason, 'budget');
+  assert.equal(td.budgetScope, 'run');
+  assert.match(td.message, /teardown of last-straw stopped: run reached its cost limit/);
+  close(td.costUsd, 0.08, 'teardown spend');
+  assert.equal(r.calls.length, 4, 'no planner call after the run limit');
+  assert.equal(r.app.performed.length, 2, 'one test action and one teardown action');
+  assert.equal(run.clock.pending, 0, 'teardown timer cleared');
+  close(run.report().cost.used, 0.1, 'run spend');
+  assert.equal(formatBudgetSummary(r.report).split('\n')[2], '  teardown  $0.08  1 actions  1s  STOPPED: budget (run)');
+});
+
+test('teardown that runs past teardownTimeoutMs stops with reason timeout, and the test verdict stands', async () => {
+  // Teardown starts at 1s with a 2s timer; its second action's tick reaches 3s and fires it.
+  const r = await runOne({
+    test: compiled('slow-teardown', ['Tap Next'], { teardownSteps: ['Reset the counter'] }),
+    planner: [tap(), done(), ...taps(4), done()],
+    teardownTimeoutMs: 2_000,
+  });
+  assert.equal(r.result.status, 'passed', r.result.message);
+  assert.equal(r.result.reason, undefined);
+  const td = r.result.teardown!;
+  assert.equal(td.skipped, false);
+  assert.equal(td.status, 'error');
+  assert.equal(td.reason, 'timeout');
+  assert.equal(td.budgetScope, undefined);
+  assert.match(td.message, /teardown of slow-teardown timed out after 2000 ms/);
+  assert.equal(td.steps[0]!.actionsUsed, 2);
+  assert.equal(r.app.performed.length, 3, 'no teardown action after the timer');
+  assert.equal(r.calls.length, 4, 'no planner call after the timer');
+  assert.equal(r.run.clock.pending, 0);
+  assert.equal(formatBudgetSummary(r.report).split('\n')[2], '  teardown  $0.02  2 actions  2s  STOPPED: timeout');
 });
 
 test('run cancelled while a test with teardown runs: error/cancelled, teardown skipped, later tests not started', async () => {

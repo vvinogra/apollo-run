@@ -5,4 +5,4 @@
  */
 export * from './fake-app.js';
 export * from './support.js';
-export type { FakeCall, FakeReply, FakeStep } from '@appolo/providers/dist/test-support/fake.js';
+export type { FakeCall, FakeReply, FakeStep } from '@appolo/providers/testing';

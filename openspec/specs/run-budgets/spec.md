@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Run budgets bound what a test run can cost: each test has a time limit, a dollar limit and device-action limits (per step and per test), and the run has a dollar limit after which no new test starts. A test stopped by its budget ends as `error` with a reason (`timeout`, `budget` with scope `test`, `run` or `actions`, or `cancelled`) and still writes its artifacts. Teardown runs under its own budget, and the runner reports each test's and the run's spend against its limits.
+Run budgets bound what a test run can cost: each test has a time limit, a dollar limit and device-action limits (per step and per test), and the run has a dollar limit: reaching it stops the tests still running (reason `budget`, scope `run`) and no new test starts. A test stopped by its budget ends as `error` with a reason (`timeout`, `budget` with scope `test`, `run` or `actions`, or `cancelled`) and still writes its artifacts; a test whose own verdict is `failed` keeps `failed` and also records the budget stop. Teardown runs under its own budget, and the runner reports each test's and the run's spend against its limits.
 
 ## Requirements
 
@@ -14,11 +14,15 @@ A test SHALL be aborted when it exceeds `timeout_s`, and its artifacts SHALL sti
 - **THEN** it is marked error with reason timeout and has a report
 
 ### Requirement: Cost limit
-A test SHALL stop when its spend reaches `max_cost_usd`, and a run SHALL stop starting new tests at the run limit.
+A test SHALL stop when its spend reaches `max_cost_usd`, and when the run's spend reaches its limit, tests already running SHALL stop with reason budget and scope run, and no new test SHALL start.
 
 #### Scenario: Expensive test
 - **WHEN** spend hits the limit
 - **THEN** the test stops with reason budget
+
+#### Scenario: Run limit reached mid-test
+- **WHEN** the run's spend reaches its limit while tests are still running
+- **THEN** each running test stops with reason budget and scope run, and the remaining tests are not started
 
 ### Requirement: Action limits
 Each step SHALL be limited to a per-step number of device actions, and a test SHALL be limited to a running total of device actions across its steps, set by `max_actions` in the test file. Each step SHALL get the smaller of the per-step limit and what the test has left. When the test's total runs out, the test SHALL end as error with reason budget and scope actions.

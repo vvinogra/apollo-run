@@ -29,12 +29,18 @@ export class PortAllocator {
     this.isBindable = params.isBindable ?? defaultIsBindable;
   }
 
-  allocate(key: string): Promise<number> {
+  /**
+   * A free port for `key` (the same one while it is held). `exclude` skips
+   * ports the caller already found taken, e.g. an adb forward another runner
+   * process created between our probe and our `forward --no-rebind`.
+   */
+  allocate(key: string, opts: { exclude?: ReadonlySet<number> } = {}): Promise<number> {
     return this.withLock(async () => {
       const existing = this.byKey.get(key);
-      if (existing !== undefined) return existing;
+      if (existing !== undefined && !opts.exclude?.has(existing)) return existing;
+      if (existing !== undefined) { this.byKey.delete(key); this.used.delete(existing); }
       for (let port = this.start; port < this.end; port++) {
-        if (this.used.has(port)) continue;
+        if (this.used.has(port) || opts.exclude?.has(port)) continue;
         if (!(await this.isBindable(port))) continue;
         this.used.add(port);
         this.byKey.set(key, port);

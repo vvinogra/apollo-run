@@ -9,7 +9,7 @@ import * as protoLoader from '@grpc/proto-loader';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CallOptions, DriverRpc, RpcMap, RpcMethod } from './messages.js';
+import { SESSION_TOKEN_METADATA_KEY, type CallOptions, type DriverConnectOptions, type DriverRpc, type RpcMap, type RpcMethod } from './messages.js';
 import { abortError } from '../core/process.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,9 +43,11 @@ type UnaryFn = (req: unknown, md: grpc.Metadata, opts: grpc.CallOptions, cb: (er
 /** gRPC client for the on-device driver. One channel per driver; `close` is idempotent. */
 export class GrpcDriverClient implements DriverRpc {
   private client: grpc.Client | null = null;
+  private token: string | undefined;
 
-  connect(host: string, port: number): void {
+  connect(host: string, port: number, opts: DriverConnectOptions = {}): void {
     this.close();
+    this.token = opts.token;
     const Ctor = driverServiceConstructor();
     this.client = new Ctor(`${host}:${port}`, grpc.credentials.createInsecure(), {
       'grpc.keepalive_time_ms': 10_000,
@@ -68,7 +70,9 @@ export class GrpcDriverClient implements DriverRpc {
       if (typeof fn !== 'function') { reject(new Error(`gRPC method ${method} is not in driver.proto`)); return; }
       const deadline = new Date(Date.now() + (opts.timeoutMs ?? 30_000));
       const onAbort = (): void => { call.cancel(); };
-      const call = fn.call(client, request, new grpc.Metadata(), { deadline }, (err, res) => {
+      const md = new grpc.Metadata();
+      if (this.token) md.set(SESSION_TOKEN_METADATA_KEY, this.token);
+      const call = fn.call(client, request, md, { deadline }, (err, res) => {
         opts.signal?.removeEventListener('abort', onAbort);
         if (opts.signal?.aborted) { reject(abortError(opts.signal)); return; }
         if (err) reject(err); else resolvePromise(res as RpcMap[M][1]);

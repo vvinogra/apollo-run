@@ -1,5 +1,7 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
+// Binds 127.0.0.1 only and rejects calls without the per-session token
+// (SessionTokenInterceptor); GetDriverInfo reports the simulator udid.
 
 // MARK: - GrpcDriverServer.swift
 // gRPC server for the iOS driver using grpc-swift v2.x
@@ -39,6 +41,42 @@ final class AtomicFlag: @unchecked Sendable {
     }
 }
 
+// MARK: - Session token
+
+/// Rejects every call whose `x-appolo-token` metadata is not this session's
+/// token. The simulator shares the host's loopback, so without it any local
+/// process could drive the simulator, and a host that reached another
+/// session's runner on a reused port would not notice.
+@available(iOS 18.0, *)
+struct SessionTokenInterceptor: ServerInterceptor {
+    let token: String
+
+    func intercept<Input: Sendable, Output: Sendable>(
+        request: StreamingServerRequest<Input>,
+        context: ServerContext,
+        next: @Sendable (StreamingServerRequest<Input>, ServerContext) async throws -> StreamingServerResponse<Output>
+    ) async throws -> StreamingServerResponse<Output> {
+        var provided: String? = nil
+        for value in request.metadata[stringValues: "x-appolo-token"] {
+            provided = value
+            break
+        }
+        guard let got = provided, SessionTokenInterceptor.constantTimeEquals(got, token) else {
+            throw RPCError(code: .unauthenticated, message: "missing or wrong appolo session token")
+        }
+        return try await next(request, context)
+    }
+
+    static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8)
+        let y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<x.count { diff |= x[i] ^ y[i] }
+        return diff == 0
+    }
+}
+
 // MARK: - gRPC Server
 
 /// gRPC Driver Server for iOS
@@ -50,19 +88,23 @@ final class AtomicFlag: @unchecked Sendable {
 @MainActor
 final class GrpcDriverServer {
     private let port: Int
+    private let token: String?
     private let testManager = XCTestManager()
     private let viewHierarchyManager = XCViewHierarchyManager()
     
-    init(port: Int) {
+    init(port: Int, token: String?) {
         self.port = port
+        self.token = token
         os_log("GrpcDriverServer: Initialized on port %d", log: serverLogger, type: .error, port)
     }
     
     func start() async throws {
         os_log("GrpcDriverServer: Creating transport on port %d...", log: serverLogger, type: .error, port)
         
+        // appolo-run: loopback only. The host connects to 127.0.0.1 and probes
+        // that same address when it picks the port.
         let transport = HTTP2ServerTransport.Posix(
-            address: .ipv4(host: "0.0.0.0", port: port),
+            address: .ipv4(host: "127.0.0.1", port: port),
             transportSecurity: .plaintext
         )
         
@@ -71,9 +113,17 @@ final class GrpcDriverServer {
             viewHierarchyManager: viewHierarchyManager
         )
         
+        var interceptors: [any ServerInterceptor] = []
+        if let token = token, !token.isEmpty {
+            interceptors.append(SessionTokenInterceptor(token: token))
+        } else {
+            // Development only: the host always passes a token.
+            os_log("GrpcDriverServer: no session token passed; accepting unauthenticated calls", log: serverLogger, type: .error)
+        }
         let server = GRPCServer(
             transport: transport,
-            services: [service]
+            services: [service],
+            interceptors: interceptors
         )
         
         os_log("GrpcDriverServer: Server created, calling serve()...", log: serverLogger, type: .error)
@@ -767,6 +817,8 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         response.platform = "ios"
         response.osVersion = await MainActor.run { UIDevice.current.systemVersion }
         response.hierarchyReady = AppoloActions.hierarchyReady.get()
+        // The simulator's own udid, so the host can tell it reached the runner it launched.
+        response.deviceID = ProcessInfo.processInfo.environment["SIMULATOR_UDID"] ?? ""
         response.capabilities = ["tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag",
                                  "pinch", "home", "back", "hide_keyboard", "press_key", "set_orientation",
                                  "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale"]

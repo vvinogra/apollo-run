@@ -108,8 +108,14 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     override fun enterText(request: EnterTextRequest, responseObserver: StreamObserver<ActionResponse>) {
         debugLog("gRPC: Processing EnterText: value=${request.value}, shouldErase=${request.shouldEraseText}")
         try {
-            val eraseCount = if (request.hasEraseCount()) request.eraseCount else 100
-            DeviceActions.enterText(request.value, request.shouldEraseText, eraseCount)
+            // appolo-run: clearing without a count empties the field with one
+            // ACTION_SET_TEXT instead of 100 `input keyevent 67` shell commands.
+            if (request.shouldEraseText && !(request.hasEraseCount() && request.eraseCount > 0)) {
+                AppoloActions.clearFocusedField()
+                DeviceActions.enterText(request.value, false, 0)
+            } else {
+                DeviceActions.enterText(request.value, request.shouldEraseText, request.eraseCount)
+            }
             sendSuccessResponse(responseObserver)
         } catch (e: Exception) {
             sendErrorResponse(responseObserver, "EnterText failed: ${e.message}")
@@ -271,6 +277,7 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             .setOsVersion(android.os.Build.VERSION.RELEASE ?: "")
             .setHierarchyReady(DriverState.hierarchyReady)
             .addAllCapabilities(DriverState.CAPABILITIES)
+            .setDeviceId(DriverState.deviceId)
             .build()
         responseObserver.onNext(response)
         responseObserver.onCompleted()
@@ -571,7 +578,8 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
                 if (hierarchy.length() == 0) throw IllegalStateException("UiAutomation returned no window roots (not connected?)")
                 val foreground = try { DeviceCache.uiAutomation.rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
 
-                val deviceTime = java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                // appolo-run: java.time needs API 26; minSdk is 23.
+                val deviceTime = isoOffsetNow()
                 val timezone = java.util.TimeZone.getDefault().id
 
                 val response = ScreenshotResponse.newBuilder()
@@ -728,4 +736,19 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         responseObserver.onNext(response)
         responseObserver.onCompleted()
     }
+}
+
+/**
+ * ISO-8601 local time with offset (e.g. 2026-01-02T03:04:05.678+01:00) using
+ * only APIs available since API 1, so the driver runs on its minSdk 23.
+ */
+internal fun isoOffsetNow(nowMillis: Long = System.currentTimeMillis()): String {
+    val tz = java.util.TimeZone.getDefault()
+    val format = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", java.util.Locale.US)
+    format.timeZone = tz
+    val offsetMinutes = tz.getOffset(nowMillis) / 60_000
+    val sign = if (offsetMinutes < 0) '-' else '+'
+    val abs = kotlin.math.abs(offsetMinutes)
+    return format.format(java.util.Date(nowMillis)) +
+        String.format(java.util.Locale.US, "%c%02d:%02d", sign, abs / 60, abs % 60)
 }

@@ -1,3 +1,4 @@
+import { assertDeepLink } from '@appolo/security';
 /**
  * `adb shell a b c` joins its arguments with spaces and hands the result to
  * the device's `sh -c`. Passing an argument array on the host is therefore not
@@ -25,9 +26,13 @@ export function assertLocale(locale: string): string {
   return locale;
 }
 
+/**
+ * Deep links go through @appolo/security's `assertDeepLink`: a scheme, no
+ * whitespace, quotes or shell metacharacters, and never `file:`, `content:`,
+ * `javascript:` or `data:`.
+ */
 export function assertUrl(url: string): string {
-  if (!/^[A-Za-z][A-Za-z0-9+.-]*:/.test(url) || /[\0\r\n]/.test(url)) throw new TypeError(`invalid deep link: ${JSON.stringify(url)}`);
-  return url;
+  return assertDeepLink(url);
 }
 
 export function assertFinite(name: string, ...values: number[]): void {

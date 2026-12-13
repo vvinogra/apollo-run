@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo, Driver } from '../types.js';
-import { DeviceLock, LocalDevicePool } from '../pool.js';
+import { DeviceLock, LocalDevicePool, processStartTime } from '../pool.js';
 
 const devices: DeviceInfo[] = [
   { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'a', osVersion: '14', state: 'ready' },
@@ -117,4 +118,108 @@ test('lock files: live owner blocks, dead owner is taken over, release only remo
   // Lock owned by a live process (our parent).
   writeFileSync(l1.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'other' }));
   assert.equal(new DeviceLock('emulator-5554', lockDir).tryAcquire(), false);
+});
+
+const POOL_URL = new URL('../pool.js', import.meta.url).href;
+
+/** Run `code` in a fresh node process (ESM); resolves to trimmed stdout. */
+function runChild(code: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code, ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+    child.on('error', reject);
+    child.on('close', () => resolve(out.trim()));
+  });
+}
+
+test('cross-process stale-lock takeover race: at most one process ever holds the device', { timeout: 60_000 }, async () => {
+  // Reviewer's lockrace: 12 processes see the same stale lock at the same moment.
+  const code = `
+    import { DeviceLock } from ${JSON.stringify(POOL_URL)};
+    const [dir, startAt] = process.argv.slice(1);
+    while (Date.now() < Number(startAt)) {}
+    const ok = new DeviceLock('emulator-5554', dir).tryAcquire();
+    console.log(ok ? 'GOT' : 'no');
+    await new Promise((r) => setTimeout(r, 1500));`;
+  for (let trial = 0; trial < 4; trial++) {
+    const dir = mkdtempSync(join(tmpdir(), 'appolo-lockrace-'));
+    writeFileSync(join(dir, 'emulator-5554.lock'), JSON.stringify({ pid: 2 ** 22 + 4242, host: hostname(), token: 'stale' }));
+    const startAt = String(Date.now() + 800);
+    const outs = await Promise.all(Array.from({ length: 12 }, () => runChild(code, [dir, startAt])));
+    const winners = outs.filter((o) => o === 'GOT').length;
+    assert.equal(winners, 1, `trial ${trial}: ${winners} processes held the lock`);
+  }
+});
+
+test('a crash before the lock content is written cannot leave an empty lock forever', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lock = new DeviceLock('emulator-5554', lockDir, { unreadableStaleMs: 5_000 });
+  // What the old openSync('wx') + crash left behind: an empty lock file.
+  writeFileSync(lock.path, '');
+  assert.equal(lock.tryAcquire(), false, 'a fresh empty lock may still be mid-write');
+  const old = new Date(Date.now() - 10_000);
+  utimesSync(lock.path, old, old);
+  assert.ok(lock.tryAcquire(), 'an empty lock older than 5 s is stale');
+  // Written atomically: the lock is never visible without its owner.
+  const owner = JSON.parse(readFileSync(lock.path, 'utf8')) as { pid: number; token: string };
+  assert.equal(owner.pid, process.pid);
+  assert.deepEqual(readdirSync(lockDir), ['emulator-5554.lock'], 'no temp or guard files left');
+  lock.release();
+});
+
+test('a lock whose pid was reused by another process is stale (start time or heartbeat)', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lock = new DeviceLock('emulator-5554', lockDir, { staleAfterMs: 1_000 });
+  // Our parent is alive but did not take this lock: its start time differs, or its heartbeat is old.
+  writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'reused', startTime: 'not-the-real-start', heartbeatMs: 100 }));
+  if (processStartTime(process.ppid) !== undefined) {
+    assert.ok(lock.tryAcquire(), 'start time mismatch: pid reused');
+    lock.release();
+    writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'reused', heartbeatMs: 100 }));
+  }
+  assert.equal(new DeviceLock('emulator-5554', lockDir, { staleAfterMs: 1_000 }).tryAcquire(), false, 'fresh heartbeat: still held');
+  const old = new Date(Date.now() - 5_000);
+  utimesSync(lock.path, old, old);
+  assert.ok(lock.tryAcquire(), 'heartbeat older than staleAfterMs: pid reused');
+  lock.release();
+});
+
+test('held locks are released when the process exits (Ctrl-C ends in process.exit)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-lockexit-'));
+  const code = `
+    import { DeviceLock } from ${JSON.stringify(POOL_URL)};
+    const l = new DeviceLock('emulator-5554', process.argv[1]);
+    console.log(l.tryAcquire() ? 'GOT' : 'no');
+    process.on('SIGINT', () => process.exit(130));
+    process.kill(process.pid, 'SIGINT');
+    await new Promise((r) => setTimeout(r, 5000));`;
+  assert.equal(await runChild(code, [dir]), 'GOT');
+  assert.deepEqual(readdirSync(dir), [], 'lock removed on exit');
+});
+
+function poolWith(list: DeviceInfo[], extra: Partial<ConstructorParameters<typeof LocalDevicePool>[0]> = {}) {
+  return new LocalDevicePool({
+    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10,
+    discover: async () => list, createDriver: async (d) => fakeDriver(d, []), ...extra,
+  });
+}
+
+test('acquire fails at once, with the reason, when matching devices exist but none can become usable', async () => {
+  const started = Date.now();
+  await assert.rejects(poolWith([{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'x', osVersion: '18', state: 'shutdown' }]).acquire({ platform: 'ios' }), /sim-1 is shut down/);
+  await assert.rejects(poolWith([{ id: 'R58M', platform: 'android', kind: 'physical', name: 'x', osVersion: '14', state: 'unauthorized' }]).acquire({ platform: 'android' }), /R58M is unauthorized/);
+  assert.ok(Date.now() - started < 500);
+});
+
+test('acquire waits for a booting device, but only up to notReadyTimeoutMs', async () => {
+  const booting: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'x', osVersion: '14', state: 'booting' };
+  const list = [booting];
+  const pool = poolWith(list, { notReadyTimeoutMs: 2_000 });
+  setTimeout(() => { list[0] = { ...booting, state: 'ready' }; }, 50);
+  const d = await pool.acquire({ platform: 'android' });
+  assert.equal(d.device.id, 'emulator-5554');
+  await pool.release(d);
+  const stuck = poolWith([booting], { notReadyTimeoutMs: 100 });
+  await assert.rejects(stuck.acquire({ platform: 'android' }), /did not|became ready within|still booting/);
 });

@@ -27,6 +27,8 @@ export interface DriverInfoResponse extends Ack {
   osVersion: string;
   hierarchyReady: boolean;
   capabilities: string[];
+  /** adb serial (Android, as passed at launch) or simulator udid (iOS, from SIMULATOR_UDID). */
+  deviceId?: string;
 }
 export interface AppListResponse extends Ack { apps: { packageName: string; name: string; version?: string }[] }
 
@@ -76,8 +78,16 @@ export interface CallOptions {
 }
 
 /** What the adapters need from a driver connection. Real: GrpcDriverClient. Tests: a fake. */
+export interface DriverConnectOptions {
+  /** Session token sent as `x-appolo-token` metadata on every call. */
+  token?: string;
+}
+
+/** Metadata key the on-device drivers check. */
+export const SESSION_TOKEN_METADATA_KEY = 'x-appolo-token';
+
 export interface DriverRpc {
-  connect(host: string, port: number): void;
+  connect(host: string, port: number, opts?: DriverConnectOptions): void;
   close(): void;
   call<M extends RpcMethod>(method: M, request: RpcMap[M][0], opts?: CallOptions): Promise<RpcMap[M][1]>;
 }

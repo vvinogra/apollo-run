@@ -1,11 +1,19 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
+// Every call must carry the session token from the host (SessionTokenInterceptor).
 
 package app.appolo.android.grpc
 
 import io.grpc.Grpc
 import io.grpc.InsecureServerCredentials
+import io.grpc.Metadata
 import io.grpc.Server
+import io.grpc.ServerCall
+import io.grpc.ServerCallHandler
+import io.grpc.ServerInterceptor
+import io.grpc.ServerInterceptors
+import io.grpc.Status
+import java.security.MessageDigest
 import app.appolo.android.debugLog
 import app.appolo.android.errorLog
 import java.util.concurrent.TimeUnit
@@ -16,7 +24,34 @@ import java.util.concurrent.TimeUnit
  * Starts a gRPC server on the specified port and handles incoming RPC calls
  * from the TypeScript client (packages/device-node).
  */
-class GrpcDriverServer(private val port: Int) {
+/**
+ * Rejects every call whose `x-appolo-token` metadata is not this session's
+ * token. The forwarded port is reachable by any process on the host (and the
+ * device port by any app on the device), so without this anyone could drive
+ * the device, and a host that reached another session's driver would not know.
+ */
+class SessionTokenInterceptor(token: String) : ServerInterceptor {
+    private val expected = token.toByteArray(Charsets.UTF_8)
+
+    override fun <ReqT, RespT> interceptCall(
+        call: ServerCall<ReqT, RespT>,
+        headers: Metadata,
+        next: ServerCallHandler<ReqT, RespT>,
+    ): ServerCall.Listener<ReqT> {
+        val got = headers.get(TOKEN_KEY)?.toByteArray(Charsets.UTF_8)
+        if (got == null || !MessageDigest.isEqual(got, expected)) {
+            call.close(Status.UNAUTHENTICATED.withDescription("missing or wrong appolo session token"), Metadata())
+            return object : ServerCall.Listener<ReqT>() {}
+        }
+        return next.startCall(call, headers)
+    }
+
+    companion object {
+        val TOKEN_KEY: Metadata.Key<String> = Metadata.Key.of("x-appolo-token", Metadata.ASCII_STRING_MARSHALLER)
+    }
+}
+
+class GrpcDriverServer(private val port: Int, private val token: String?) {
     private var server: Server? = null
     private var driverService: DriverServiceImpl? = null
 
@@ -24,9 +59,9 @@ class GrpcDriverServer(private val port: Int) {
         private var instance: GrpcDriverServer? = null
 
         @Synchronized
-        fun start(port: Int) {
+        fun start(port: Int, token: String?) {
             instance?.stop()
-            instance = GrpcDriverServer(port)
+            instance = GrpcDriverServer(port, token)
             instance?.start()
         }
 
@@ -42,11 +77,21 @@ class GrpcDriverServer(private val port: Int) {
     fun start() {
         try {
             // Create service instance so we can call cleanup() on shutdown
-            driverService = DriverServiceImpl()
-            
+            val service = DriverServiceImpl()
+            driverService = service
+
+            // appolo-run: the host always passes a token; a manual start without
+            // one (development only) runs unauthenticated and says so.
+            val definition = if (token.isNullOrEmpty()) {
+                errorLog("gRPC: no session token passed; the driver accepts unauthenticated calls")
+                service.bindService()
+            } else {
+                ServerInterceptors.intercept(service, SessionTokenInterceptor(token))
+            }
+
             // Use Grpc.newServerBuilderForPort for OkHttp provider compatibility
             server = Grpc.newServerBuilderForPort(port, InsecureServerCredentials.create())
-                .addService(driverService)
+                .addService(definition)
                 .build()
                 .start()
 

@@ -1,5 +1,6 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
+// Passes the per-session token from the environment to the server.
 
 import XCTest
 import os.log
@@ -40,7 +41,10 @@ class AppoloDriverTest: XCTestCase {
             os_log("=== testDriver: No port passed, using default 6100 ===", log: logger, type: .error)
         }
         
-        let server = GrpcDriverServer(port: port)
+        // SIMCTL_CHILD_appoloToken arrives as "appoloToken".
+        let token = ProcessInfo.processInfo.environment["appoloToken"]
+            ?? ProcessInfo.processInfo.environment["TEST_RUNNER_appoloToken"]
+        let server = GrpcDriverServer(port: port, token: token)
         
         do {
             os_log("=== testDriver: Calling server.start() ===", log: logger, type: .error)

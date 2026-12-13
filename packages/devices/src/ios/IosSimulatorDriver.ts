@@ -3,12 +3,17 @@
 // `Driver` adapter with the shared lifecycle (cleanup on success, failure and
 // SIGINT), real-hierarchy readiness, no replay of state-changing actions after
 // a driver restart (finalrun #167), honest launch results (artemis #234), and
-// appearance, locale and permission actions through simctl.
+// appearance, locale and permission actions through simctl. Since review: the
+// runner binds 127.0.0.1 and checks a per-session token, the host verifies the
+// driver's udid after readiness and moves to another port on a mismatch, one
+// shared readiness deadline, app ids re-sent after every (re)start and launch,
+// and the runner is installed only with consent and a pinned SHA-256.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { InstallPolicy, assertDeepLink } from '@appolo/security';
 import type { DriverAction } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
@@ -16,13 +21,23 @@ import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertAppId, assertLocale, assertUrl } from '../core/quote.js';
+import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
+import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.appolo.iosUITests.xctrunner';
 
-export interface IosDriverArtifacts { runnerApp: string }
+export interface IosDriverArtifacts {
+  runnerApp: string;
+  /** Pinned tree SHA-256 of the runner bundle. Default: `appolo-checksums.json` next to it, or APPOLO_IOS_RUNNER_SHA256. */
+  runnerSha256?: string;
+}
+
+/** Share of the readiness budget the first attempt may use; the restart gets the rest. */
+const FIRST_ATTEMPT_SHARE = 2 / 3;
+/** Ports tried when the one we picked turns out to serve another session's runner. */
+const PORT_ATTEMPTS = 3;
 
 export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
   rpc?: BaseDriverOptions['rpc'];
@@ -32,13 +47,14 @@ export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'
   artifacts?: IosDriverArtifacts;
   readinessTimeoutMs?: number;
   readinessPollMs?: number;
+  /** Consent and checksum rules for installing the runner. Default: from the environment. */
+  helperInstall?: HelperInstallOptions;
 }
 
 export function resolveIosArtifacts(env: NodeJS.ProcessEnv = process.env): IosDriverArtifacts {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-  return {
-    runnerApp: env['APPOLO_IOS_RUNNER_APP'] ?? join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/appolo-ios-test-Runner.app'),
-  };
+  const runnerApp = env['APPOLO_IOS_RUNNER_APP'] ?? join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/appolo-ios-test-Runner.app');
+  return { runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_RUNNER_SHA256']) };
 }
 
 export class IosSimulatorDriver extends GrpcDriverBase {
@@ -48,6 +64,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private readonly artifacts: IosDriverArtifacts;
   private readonly readinessTimeoutMs: number;
   private readonly readinessPollMs: number;
+  private readonly helperInstall: Required<HelperInstallOptions>;
   private runner: ChildHandle | null = null;
   private runnerLog = new LineRing(20);
   private port = 0;
@@ -64,6 +81,8 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.artifacts = opts.artifacts ?? resolveIosArtifacts();
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
     this.readinessPollMs = opts.readinessPollMs ?? 500;
+    const env = helperInstallFromEnv();
+    this.helperInstall = { consent: opts.helperInstall?.consent ?? env.consent, allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
   }
 
   private get udid(): string { return this.device.id; }
@@ -73,42 +92,87 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       throw new DriverNotReadyError('install_failed', `iOS runner app not found: ${this.artifacts.runnerApp} (run scripts/build-drivers-ios.sh or set APPOLO_IOS_RUNNER_APP)`);
     }
     try {
-      await this.simctl.install(this.udid, this.artifacts.runnerApp, signal);
+      const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID], cliFlag: this.helperInstall.consent });
+      await installHelper(installs, { packageId: IOS_DRIVER_RUNNER_BUNDLE_ID, file: this.artifacts.runnerApp, sha256: this.artifacts.runnerSha256 },
+        this.helperInstall.allowUnverified, async (f) => { await this.simctl.install(this.udid, f, signal); }, signal);
     } catch (e) {
       if (signal.aborted) throw e;
       throw new DriverNotReadyError('install_failed', e instanceof Error ? e.message : String(e), { cause: e });
     }
-    const port = await this.ports.allocate(this.udid);
-    this.port = port;
     this.cleanup.add('port', () => this.ports.release(this.udid));
     this.cleanup.add('runner', () => this.stopRunner());
     this.cleanup.add('rpc', () => this.rpc.close());
-    signal.throwIfAborted();
-    this.rpc.connect('127.0.0.1', port);
-    await this.startAndAwaitReady(signal);
-    // The driver needs the installed bundle ids to tell which app is in front.
-    const ids = await this.simctl.listAppIds(this.udid).catch(() => [] as string[]);
-    if (ids.length) await this.rpc.call('updateAppIds', { appIds: ids }, { signal });
-  }
-
-  private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
-    this.spawnRunner();
-    try {
-      await this.awaitReady(signal);
-    } catch (e) {
-      if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || signal.aborted) throw e;
-      await this.stopRunner();
+    // Simulators share the host's loopback, so another runner process may have
+    // probed the same free port at the same moment. Its runner then answers on
+    // that port and rejects our token: move to the next port.
+    const tried = new Set<number>();
+    for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
-      this.spawnRunner();
-      await this.awaitReady(signal);
+      const port = await this.ports.allocate(this.udid, { exclude: tried });
+      tried.add(port);
+      this.port = port;
+      this.assertAlive();
+      this.rpc.connect('127.0.0.1', port, { token: this.sessionToken });
+      try {
+        await this.startAndAwaitReady(signal);
+        return;
+      } catch (e) {
+        if (!(e instanceof DriverNotReadyError) || e.reason !== 'identity_mismatch' || attempt + 1 >= PORT_ATTEMPTS || signal.aborted) throw e;
+        await this.stopRunner();
+        await this.ports.release(this.udid);
+      }
     }
   }
 
-  private awaitReady(signal: AbortSignal): Promise<void> {
+  /**
+   * Launch the runner and wait for a real hierarchy read, with one restart on
+   * failure. Both attempts share one readiness deadline, so this fails within
+   * `readinessTimeoutMs` with a named cause. Then the runner's identity is
+   * checked and it is told the installed app ids.
+   */
+  private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
+    const deadline = Date.now() + this.readinessTimeoutMs;
+    await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
+    this.spawnRunner();
+    try {
+      await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
+    } catch (e) {
+      if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
+      if (deadline - Date.now() <= 0) throw e;
+      await this.stopRunner();
+      signal.throwIfAborted();
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw e;
+      this.spawnRunner();
+      await this.awaitReady(signal, remaining);
+    }
+    await this.verifyDriverIdentity(signal);
+    await this.syncAppIds(signal);
+  }
+
+  /** The runner needs the installed bundle ids to tell which app is in front; resent after every (re)start and launch. */
+  private async syncAppIds(signal?: AbortSignal): Promise<void> {
+    let ids: string[];
+    try {
+      ids = await this.simctl.listAppIds(this.udid);
+    } catch (e) {
+      throw new DriverActionError('updateAppIds', `listing installed apps failed: ${(e as Error).message}`, { cause: e });
+    }
+    if (ids.length === 0) return;
+    const res = await this.rpc.call('updateAppIds', { appIds: ids }, { signal, timeoutMs: 15_000 });
+    if (!res.success) throw new DriverActionError('updateAppIds', res.message ?? 'driver reported failure');
+  }
+
+  override async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
+    await super.perform(action, signal);
+    // A launch can install or reveal apps the runner has not been told about.
+    if (action.type === 'launch_app') await this.syncAppIds(signal);
+  }
+
+  private awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
     const child = this.runner;
     return awaitDriverReady(this.rpc, {
-      platform: 'ios', timeoutMs: this.readinessTimeoutMs, pollMs: this.readinessPollMs, signal,
+      platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
       processExited: () => (child && child.hasExited()
         ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
         : null),
@@ -116,9 +180,12 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   }
 
   private spawnRunner(): void {
+    this.assertAlive(); // never start a process once dispose began
     this.runnerLog = new LineRing(20);
+    // SIMCTL_CHILD_* reaches the runner without the prefix. The token is in the
+    // environment, not the command line, so other users cannot read it from ps.
     const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
-      env: { ...process.env, SIMCTL_CHILD_port: String(this.port) },
+      env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_appoloToken: this.sessionToken },
     });
     attachRing(child, this.runnerLog);
     this.runner = child;
@@ -131,27 +198,23 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
   }
 
-  protected async restartDriver(signal?: AbortSignal): Promise<void> {
-    const controller = new AbortController();
-    const onAbort = (): void => controller.abort(signal?.reason);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    try {
-      await this.stopRunner();
-      this.rpc.connect('127.0.0.1', this.port);
-      await this.startAndAwaitReady(controller.signal);
-    } finally {
-      signal?.removeEventListener('abort', onAbort);
-    }
+  protected async restartDriver(signal: AbortSignal): Promise<void> {
+    await this.stopRunner();
+    this.assertAlive();
+    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
+    await this.startAndAwaitReady(signal);
   }
 
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {
     const u = this.udid;
     switch (action.type) {
       case 'deep_link':
-        assertUrl(action.url);
+        assertDeepLink(action.url);
         await this.hostAction('deep_link', ['openurl', u, action.url], signal);
         return true;
       case 'set_location':
+        assertFinite('set_location', action.lat, action.lon);
+        if (Math.abs(action.lat) > 90 || Math.abs(action.lon) > 180) throw new DriverActionError('set_location', `coordinates out of range: ${action.lat},${action.lon}`);
         await this.hostAction('set_location', ['location', u, 'set', `${action.lat},${action.lon}`], signal);
         return true;
       case 'set_appearance':

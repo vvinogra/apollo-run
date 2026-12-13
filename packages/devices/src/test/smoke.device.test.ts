@@ -9,7 +9,9 @@ import type { Driver } from '../types.js';
  *   APPOLO_SMOKE_ANDROID=emulator-5554 npm test -w @appolo/devices
  *   APPOLO_SMOKE_IOS=<simulator udid>  npm test -w @appolo/devices
  * Driver artifacts come from APPOLO_ANDROID_DRIVER_APK / APPOLO_ANDROID_TEST_APK
- * / APPOLO_IOS_RUNNER_APP or the default build output paths.
+ * / APPOLO_IOS_RUNNER_APP or the default build output paths. Naming a device
+ * here is consent to install the driver helpers on it; a dev build without
+ * appolo-checksums.json also needs APPOLO_ALLOW_UNVERIFIED_HELPERS=1.
  */
 async function smoke(driver: Driver): Promise<void> {
   const obs = await driver.observe();
@@ -22,12 +24,12 @@ async function smoke(driver: Driver): Promise<void> {
 
 const android = process.env['APPOLO_SMOKE_ANDROID'];
 test('smoke: Android emulator', { skip: !android && 'set APPOLO_SMOKE_ANDROID=<serial>' }, async () => {
-  const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' } }).start();
+  const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: { consent: true } }).start();
   try { await smoke(driver); } finally { await driver.dispose(); }
 });
 
 const ios = process.env['APPOLO_SMOKE_IOS'];
 test('smoke: iOS simulator', { skip: !ios && 'set APPOLO_SMOKE_IOS=<udid>' }, async () => {
-  const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' } }).start();
+  const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: { consent: true } }).start();
   try { await smoke(driver); } finally { await driver.dispose(); }
 });

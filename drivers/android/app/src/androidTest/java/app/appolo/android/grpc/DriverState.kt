@@ -10,6 +10,10 @@ object DriverState {
     @Volatile
     var hierarchyReady: Boolean = false
 
+    /** The adb serial the host launched this driver for; echoed by GetDriverInfo so the host can verify it. */
+    @Volatile
+    var deviceId: String = ""
+
     val CAPABILITIES = listOf(
         "tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag", "pinch",
         "back", "home", "hide_keyboard", "press_key", "set_orientation", "open_deep_link",

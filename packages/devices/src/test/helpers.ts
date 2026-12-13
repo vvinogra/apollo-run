@@ -2,7 +2,10 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo } from '../types.js';
-import { AndroidDriver } from '../android/AndroidDriver.js';
+import { AndroidDriver, type AndroidDriverArtifacts } from '../android/AndroidDriver.js';
+import type { IosDriverArtifacts } from '../ios/IosSimulatorDriver.js';
+import type { HelperInstallOptions } from '../core/integrity.js';
+import type { PortAllocator } from '../core/ports.js';
 import { Adb } from '../android/adb.js';
 import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
 import { Simctl } from '../ios/simctl.js';
@@ -22,32 +25,44 @@ export function artifactsDir(): { dir: string; driverApk: string; testApk: strin
   return { dir, driverApk, testApk, runnerApp };
 }
 
-export function makeAndroid(opts: { host?: FakeHost; rpc?: FakeRpc; readinessTimeoutMs?: number; tempRoot?: string; adb?: Adb } = {}) {
+export interface MakeOptions {
+  host?: FakeHost; rpc?: FakeRpc; readinessTimeoutMs?: number; tempRoot?: string; adb?: Adb;
+  ports?: PortAllocator; device?: DeviceInfo; helperInstall?: HelperInstallOptions;
+  artifacts?: AndroidDriverArtifacts;
+}
+
+export function makeAndroid(opts: MakeOptions = {}) {
   const host = opts.host ?? new FakeHost();
   const rpc = opts.rpc ?? new FakeRpc(ANDROID_HIERARCHY);
   const sig = fakeSignals();
   const art = artifactsDir();
   const tempRoot = opts.tempRoot ?? mkdtempSync(join(tmpdir(), 'appolo-tmproot-'));
-  const ports = testPorts();
+  const ports = opts.ports ?? testPorts();
+  const device = opts.device ?? androidDevice;
+  rpc.deviceId ??= device.id;
   const driver = new AndroidDriver({
-    device: androidDevice, rpc, adb: opts.adb ?? new Adb({ adbPath: 'adb', run: host.run, env: {} }), spawn: host.spawn, ports,
-    artifacts: { driverApk: art.driverApk, testApk: art.testApk }, signals: sig.signals, tempRoot,
+    device, rpc, adb: opts.adb ?? new Adb({ adbPath: 'adb', run: host.run, env: {} }), spawn: host.spawn, ports,
+    artifacts: opts.artifacts ?? { driverApk: art.driverApk, testApk: art.testApk }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
+    helperInstall: opts.helperInstall ?? { consent: true, allowUnverified: true },
   });
   return { driver, host, rpc, sig, tempRoot, ports };
 }
 
-export function makeIos(opts: { host?: FakeHost; rpc?: FakeRpc; readinessTimeoutMs?: number; tempRoot?: string } = {}) {
+export function makeIos(opts: Omit<MakeOptions, 'artifacts'> & { artifacts?: IosDriverArtifacts } = {}) {
   const host = opts.host ?? new FakeHost();
   const rpc = opts.rpc ?? new FakeRpc(IOS_HIERARCHY);
   const sig = fakeSignals();
   const art = artifactsDir();
   const tempRoot = opts.tempRoot ?? mkdtempSync(join(tmpdir(), 'appolo-tmproot-'));
-  const ports = testPorts();
+  const ports = opts.ports ?? testPorts();
+  const device = opts.device ?? iosDevice;
+  rpc.deviceId ??= device.id;
   const driver = new IosSimulatorDriver({
-    device: iosDevice, rpc, simctl: new Simctl(host.run), spawn: host.spawn, ports,
-    artifacts: { runnerApp: art.runnerApp }, signals: sig.signals, tempRoot,
+    device, rpc, simctl: new Simctl(host.run), spawn: host.spawn, ports,
+    artifacts: opts.artifacts ?? { runnerApp: art.runnerApp }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
+    helperInstall: opts.helperInstall ?? { consent: true, allowUnverified: true },
   });
   return { driver, host, rpc, sig, tempRoot, ports };
 }

@@ -3,14 +3,23 @@
 // argument arrays, device-shell arguments are quoted (artemis #55), custom adb
 // server host/port and serial are always passed (artemis #122), forwards are
 // removed one by one instead of `--remove-all`, and command failures are
-// reported, never treated as success (artemis #234).
+// reported, never treated as success (artemis #234). Every `adb shell`
+// command goes through @appolo/security's AdbShellPolicy allowlist, forwards
+// can be created with --no-rebind so a port held by another runner is never
+// stolen.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { RunOptions, RunResult } from '@appolo/security';
+import { AdbShellPolicy, assertPackageName, type RunOptions, type RunResult } from '@appolo/security';
 import { defaultRunner, type Runner, sleep } from '../core/process.js';
-import { quoteDeviceArg } from '../core/quote.js';
+
+/** The driver app; the instrumentation runs in this package's process. */
+export const ANDROID_DRIVER_PACKAGE = 'app.appolo.android';
+/** The instrumentation (test) APK. */
+export const ANDROID_TEST_PACKAGE = 'app.appolo.android.test';
+/** Our own helpers: always allowed by the shell policy, even when a test locks another app. */
+export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE];
 
 export interface AdbOptions {
   /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
@@ -21,6 +30,8 @@ export interface AdbOptions {
   serverPort?: number;
   run?: Runner;
   env?: NodeJS.ProcessEnv;
+  /** Allowlist for `adb shell`. Default: unlocked, with appolo's helper packages. */
+  policy?: AdbShellPolicy;
 }
 
 export interface AdbDevice { serial: string; state: string; model?: string; product?: string; transportId?: string }
@@ -36,10 +47,12 @@ export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env): string {
 
 export class Adb {
   readonly path: string;
+  readonly policy: AdbShellPolicy;
   private readonly serverArgs: string[];
   private readonly runFn: Runner;
 
-  constructor(opts: AdbOptions = {}) {
+  constructor(private readonly opts: AdbOptions = {}) {
+    this.policy = opts.policy ?? new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES });
     const env = opts.env ?? process.env;
     this.path = opts.adbPath ?? resolveAdbPath(env);
     this.runFn = opts.run ?? defaultRunner;
@@ -49,6 +62,11 @@ export class Adb {
       throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
+  }
+
+  /** The same adb (path, server, runner) with another shell policy, e.g. one locked to the app under test. */
+  withPolicy(policy: AdbShellPolicy): Adb {
+    return new Adb({ ...this.opts, policy });
   }
 
   /** Arguments that prefix every command: server and, when given, the serial. */
@@ -66,9 +84,18 @@ export class Adb {
     return r.stdout;
   }
 
-  /** `adb shell` with each argument quoted for the device's sh. */
-  shell(serial: string, argv: readonly string[], opts?: RunOptions): Promise<RunResult> {
-    return this.run(serial, ['shell', ...argv.map(quoteDeviceArg)], opts);
+  /**
+   * `adb shell` after the policy allowlist; each argument is quoted for the
+   * device's sh. A command off the allowlist rejects with CommandNotAllowed
+   * before anything runs.
+   */
+  async shell(serial: string, argv: readonly string[], opts?: RunOptions): Promise<RunResult> {
+    return this.run(serial, this.policy.shellArgs(argv), opts);
+  }
+
+  /** Full argument list for spawning a long-lived `adb shell` command (checked by the policy). */
+  shellSpawnArgs(serial: string, argv: readonly string[]): string[] {
+    return [...this.prefix(serial), ...this.policy.shellArgs(argv)];
   }
 
   async shellChecked(serial: string, argv: readonly string[], opts?: RunOptions): Promise<string> {
@@ -85,8 +112,13 @@ export class Adb {
     return (await this.shellChecked(serial, ['getprop', key], { timeoutMs: 10_000 })).trim();
   }
 
-  async forward(serial: string, localPort: number, remotePort: number, signal?: AbortSignal): Promise<void> {
-    await this.checked(serial, ['forward', `tcp:${localPort}`, `tcp:${remotePort}`], { signal, timeoutMs: 15_000 });
+  /**
+   * Forward a host port to the device. With `noRebind`, adb refuses a local
+   * port that already has a forward (another runner's), instead of silently
+   * moving it to this device.
+   */
+  async forward(serial: string, localPort: number, remotePort: number, signal?: AbortSignal, opts: { noRebind?: boolean } = {}): Promise<void> {
+    await this.checked(serial, ['forward', ...(opts.noRebind ? ['--no-rebind'] : []), `tcp:${localPort}`, `tcp:${remotePort}`], { signal, timeoutMs: 15_000 });
   }
 
   /** Remove one forward. Missing forwards are fine; other failures are reported. */
@@ -112,27 +144,36 @@ export class Adb {
     }
   }
 
-  async forceStop(serial: string, pkg: string): Promise<void> {
-    await this.shellChecked(serial, ['am', 'force-stop', pkg], { timeoutMs: 15_000 });
+  async forceStop(serial: string, pkg: string, signal?: AbortSignal): Promise<void> {
+    assertPackageName(pkg);
+    await this.shellChecked(serial, ['am', 'force-stop', pkg], { timeoutMs: 15_000, signal });
   }
 
-  async clearData(serial: string, pkg: string): Promise<void> {
-    const out = await this.shellChecked(serial, ['pm', 'clear', pkg], { timeoutMs: 30_000 });
+  async clearData(serial: string, pkg: string, signal?: AbortSignal): Promise<void> {
+    assertPackageName(pkg);
+    const out = await this.shellChecked(serial, ['pm', 'clear', pkg], { timeoutMs: 30_000, signal });
     if (!/Success/.test(out)) throw new Error(`pm clear ${pkg} failed: ${out.trim()}`);
   }
 
-  async isRunning(serial: string, pkg: string): Promise<boolean> {
-    const r = await this.shell(serial, ['pidof', pkg], { timeoutMs: 10_000 });
+  async isRunning(serial: string, pkg: string, signal?: AbortSignal): Promise<boolean> {
+    assertPackageName(pkg);
+    const r = await this.shell(serial, ['pidof', pkg], { timeoutMs: 10_000, signal });
     return r.code === 0 && r.stdout.trim().length > 0;
   }
 
-  /** Poll until the package has no process (no blind sleep). Returns false at the cap. */
+  /** Poll until the package has no process (no blind sleep). Returns false at the cap or on abort. */
   async waitForProcessGone(serial: string, pkg: string, capMs = 5_000, pollMs = 250, signal?: AbortSignal): Promise<boolean> {
     const started = Date.now();
     for (;;) {
-      if (!(await this.isRunning(serial, pkg))) return true;
+      if (signal?.aborted) return false;
+      try {
+        if (!(await this.isRunning(serial, pkg, signal))) return true;
+      } catch (e) {
+        if (signal?.aborted) return false;
+        throw e;
+      }
       if (Date.now() - started >= capMs) return false;
-      await sleep(pollMs, signal);
+      await sleep(Math.min(pollMs, Math.max(0, capMs - (Date.now() - started))), signal).catch(() => undefined);
     }
   }
 }

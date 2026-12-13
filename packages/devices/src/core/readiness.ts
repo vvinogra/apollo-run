@@ -53,6 +53,9 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
     } catch (e) {
       if (opts.signal?.aborted) continue;
       const code = (e as { code?: number }).code;
+      // 16 UNAUTHENTICATED: a driver answers on this port but rejects our
+      // session token, so it belongs to another session. Waiting cannot help.
+      if (code === 16) throw new DriverNotReadyError('identity_mismatch', `the driver on this port rejected our session token: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
       // 14 UNAVAILABLE, 4 DEADLINE_EXCEEDED: the server is not up (yet).
       if (code === 14 || code === 4 || code === undefined) {
         if (cause !== 'hierarchy_unavailable') cause = 'grpc_unreachable';

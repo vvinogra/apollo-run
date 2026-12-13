@@ -32,18 +32,25 @@ export const VERIFIER_HISTORY_LINES = 10;
  */
 export interface VerifierAction {
   type: ActionIntentType;
-  /** The grounded element the action was performed on, when there was one. */
-  target?: { role: string; index: number };
+  /**
+   * The grounded element the action was performed on, when there was one. Its role only: an element
+   * index refers to the screen the action was grounded on, not to any screen the verifier is shown.
+   */
+  target?: { role: string };
   outcome: 'ok' | 'FAILED' | 'screen unchanged';
 }
 
-/** A device role reduced to a short class-like name: the app controls it, so nothing but name characters. */
-const safeRole = (role: string, scrub: Scrub): string => scrub(shortRole(role)).replace(/[^\w.$-]/g, '').slice(0, 40) || 'element';
+/**
+ * A device role reduced to a short class-like name: the app controls it, so nothing but name characters.
+ * Stripped and cut first, then scrubbed: stripping after the scrub could put a secret back together
+ * (`ab cd` -> `abcd`), and cutting after it could leave half a placeholder or half a secret.
+ */
+const safeRole = (role: string, scrub: Scrub): string => scrub(shortRole(role).replace(/[^\w.$-]/g, '').slice(0, 40)) || 'element';
 
-/** `tap on [4] Button -> ok`. */
+/** `tap on a Button -> ok`. */
 export function verifierActionLine(a: VerifierAction, scrub: Scrub = (t) => t): string {
-  const on = a.target ? ` on [${a.target.index}] ${safeRole(a.target.role, scrub)}` : '';
-  return `${a.type}${on} -> ${a.outcome}`;
+  const on = a.target ? ` on a ${safeRole(a.target.role, scrub)}` : '';
+  return scrub(`${a.type}${on} -> ${a.outcome}`);
 }
 
 export interface VerifyInput {
@@ -55,10 +62,17 @@ export interface VerifyInput {
   /** The screen now: the final screen, observed again after stabilisation. */
   observation: Observation;
   /**
-   * The screen the agent saw when it said done, when known. A short-lived message (a toast, a
-   * snackbar) may be visible there and gone from the screen now.
+   * The screen the step's last device action produced, given only when that action changed the screen
+   * and this screen differs from the screen now. A short-lived message (a toast, a snackbar) may be
+   * visible there and gone from the screen now.
    */
   finished?: Observation;
+  /**
+   * The screen just before the step's last device action, when an action ran. Sent as an element list
+   * only (no screenshot), so the verifier can tell which messages are new: a toast already there before
+   * the action is no evidence that the action worked.
+   */
+  before?: Observation;
   /** What was done in this step, oldest first. Structured: never planner-written text. */
   history?: readonly VerifierAction[];
   platform?: Platform;
@@ -95,8 +109,9 @@ export function verifierSystemPrompt(platform?: Platform): string {
 }
 
 /**
- * The user message: goal, expected outcome, the last actions and the screens: the one the agent saw
- * when it said done (when given) and the screen now, each with its screenshot, in that order. The
+ * The user message: goal, expected outcome, the last actions and the screens: the one before the last
+ * action (element list only, when given), the one that action produced (when given) and the screen now,
+ * the last two each with its screenshot, in that order. The
  * element lists use the grounder's filter (every visible element with text), not the planner's
  * (interactive only), so a plain error or success message on screen is listed too.
  */
@@ -106,7 +121,7 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const shown = lines.slice(-VERIFIER_HISTORY_LINES);
   const skipped = lines.length - shown.length;
   const history = shown.length
-    ? [...(skipped > 0 ? [`(${skipped} earlier actions not shown)`] : []), ...shown.map((h, i) => `${skipped + i + 1}. ${verifierActionLine(h, scrub)}`)].join('\n')
+    ? [...(skipped > 0 ? [`(${skipped} earlier actions not shown)`] : []), ...shown.map((h, i) => scrub(`${skipped + i + 1}. ${verifierActionLine(h, scrub)}`))].join('\n')
     : '(none)';
   const expected = input.expected?.trim() ? scrub(input.expected) : '(none given: judge the goal itself, including any "verify" conditions in it)';
   const format = (obs: Observation) => formatObservation(obs, {
@@ -116,7 +131,8 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     ...(input.platform ? { platform: input.platform } : {}),
   });
   const now = format(input.observation);
-  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}\n\nActions taken:\n${history}`;
+  const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before).text}` : '';
+  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}\n\nActions taken:\n${history}${before}`;
   if (!input.finished) {
     return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
   }

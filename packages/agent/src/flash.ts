@@ -351,17 +351,21 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
   });
 }
 
+/** Whether two screens differ, by screenshot or by fingerprint: when they do not, one is enough to show. */
+const differs = (a: Observation, b: Observation): boolean =>
+  a === b ? false : screenshotHash(a) !== screenshotHash(b) || screenFingerprint(a) !== screenFingerprint(b);
+
 /** Usage a model error reports for calls that were charged before it failed. */
 const usageOfError = (err: unknown): Usage | undefined =>
   err instanceof LlmError || err instanceof GroundingError ? err.usage : undefined;
 
 /**
- * One verifier history entry: the action type, the grounded node (role and index) and the outcome.
+ * One verifier history entry: the action type, the grounded node's role and the outcome.
  * Nothing the planner wrote (target descriptions, typed text) and none of the loop's hints to it.
  */
 function verifierAction(intent: ActionIntent, groundings: readonly TargetGrounding[], outcome: VerifierAction['outcome']): VerifierAction {
   const node = nodeOf(groundings[0]);
-  return { type: intent.type, ...(node ? { target: { role: node.role, index: node.index } } : {}), outcome };
+  return { type: intent.type, ...(node ? { target: { role: node.role } } : {}), outcome };
 }
 
 /** One compact history line for the planner: what was done and how it went. */
@@ -559,6 +563,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
   let stuck: Stuck | undefined;
   let previous: Observation | undefined;
+  /**
+   * Pro: the step's last device action, with the screen it was computed on and the screen it left
+   * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
+   */
+  let lastAct: { before: Observation; after: Observation; changed: boolean } | undefined;
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
@@ -596,8 +605,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
         // and judged by a verifier call that did not choose any action and never sees the planner's
         // reasoning or verdict. The outside-app rule applies to that screen too.
-        // The verifier gets both the screen the planner saw (a success toast may have gone since) and
-        // the screen now.
+        // The verifier gets the screen now and, when the step's last device action changed the screen,
+        // the screen that action produced (a success toast may have gone since) and, as text, the screen
+        // before it, so a message already on screen before the action (the start screen, a toast left
+        // from an earlier action) is not taken as its result. With no action in the step, only the
+        // screen now: whatever the planner saw then is the start screen, no evidence of this step.
         const final = await stable();
         input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
         const away = outsideApp(final, 'when verifying');
@@ -605,7 +617,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         let verdict: Awaited<ReturnType<typeof verify>>;
         try {
           verdict = await verify({
-            llm, goal, history: verified, finished: current, observation: final, signal, scrub,
+            llm, goal, history: verified, observation: final, signal, scrub,
+            ...(lastAct ? { before: lastAct.before } : {}),
+            ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
             ...(input.expected !== undefined ? { expected: input.expected } : {}),
             ...(input.platform ? { platform: input.platform } : {}),
             ...(input.limits ? { limits: input.limits } : {}),
@@ -756,6 +770,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const attempted = failed ? [...turn, { action: failed, ...(node && failed === steps[0] && failed.type !== 'input_text' ? { selector: selectorOf(node, scrub) } : {}) }] : turn;
       // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
       const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
+      lastAct = { before: actOn, after: current, changed };
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only

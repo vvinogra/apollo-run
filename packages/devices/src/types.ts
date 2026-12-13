@@ -1,0 +1,132 @@
+/**
+ * One driver contract for every platform. Android and iOS adapters implement it
+ * over the gRPC protocol in `proto/appolo/driver.proto`. The agent imports only
+ * these types, never platform code.
+ */
+export type Platform = 'android' | 'ios';
+
+export interface DeviceInfo {
+  id: string;
+  platform: Platform;
+  kind: 'emulator' | 'simulator' | 'physical';
+  name: string;
+  osVersion: string;
+  /** Discovery state; only `ready` devices are handed out by the pool. */
+  state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown';
+}
+
+export interface Point { x: number; y: number }
+
+/** Accessibility node, normalised across platforms. */
+export interface UiNode {
+  index: number;
+  id?: string;
+  text?: string;
+  label?: string;
+  role: string;
+  bounds: { x: number; y: number; width: number; height: number };
+  enabled: boolean;
+  checked?: boolean;
+  focused?: boolean;
+  /** Extra flags the grounder can use; absent means false. */
+  scrollable?: boolean;
+  editable?: boolean;
+  selected?: boolean;
+  hint?: string;
+  children: number[];
+}
+
+export interface Observation {
+  screenshot: Uint8Array;
+  hierarchy: UiNode[];
+  foregroundApp: string;
+  takenAt: number;
+  /** Logical screen size in the same coordinate space as `UiNode.bounds` and taps. */
+  screen?: { width: number; height: number };
+}
+
+/** Result of `waitForStable`: the last observation plus which way the wait ended. */
+export interface StableObservation extends Observation {
+  /** true when two consecutive screenshot hashes matched; false when the cap was hit. */
+  stable: boolean;
+  waitedMs: number;
+  polls: number;
+}
+
+export type PermissionState = 'grant' | 'deny';
+
+export type DriverAction =
+  | { type: 'tap'; target: Point; repeat?: number }
+  | { type: 'long_press'; target: Point; durationMs?: number }
+  | { type: 'input_text'; text: string; clear?: boolean }
+  | { type: 'erase_text'; count?: number }
+  | { type: 'swipe'; from: Point; to: Point; durationMs?: number }
+  | { type: 'drag'; from: Point; to: Point; durationMs?: number }
+  | { type: 'pinch'; center: Point; scale: number }
+  | { type: 'back' }
+  | { type: 'home' }
+  | { type: 'hide_keyboard' }
+  | { type: 'press_key'; key: string }
+  | { type: 'rotate'; orientation: 'portrait' | 'landscape' }
+  | { type: 'deep_link'; url: string }
+  | { type: 'launch_app'; appId: string; clearState?: boolean; permissions?: Record<string, PermissionState>; args?: Record<string, string> }
+  | { type: 'kill_app'; appId: string }
+  | { type: 'set_location'; lat: number; lon: number }
+  | { type: 'set_appearance'; mode: 'light' | 'dark' }
+  | { type: 'set_locale'; locale: string }
+  | { type: 'set_permissions'; appId: string; permissions: Record<string, PermissionState> };
+
+export interface WaitForStableOptions {
+  /** Poll interval. Default 300 ms. */
+  pollMs?: number;
+  /** Give up after this long and return `stable: false`. Default 5000 ms. */
+  capMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface Driver {
+  readonly device: DeviceInfo;
+  observe(signal?: AbortSignal): Promise<Observation>;
+  /** Wait until consecutive screenshots stop changing, or the cap is hit. */
+  waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
+  perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
+  startRecording(path: string): Promise<void>;
+  stopRecording(): Promise<void>;
+  /** Stream device logs (logcat / simulator log) to a file. Optional for fakes. */
+  startLogCapture?(path: string): Promise<void>;
+  stopLogCapture?(): Promise<void>;
+  dispose(): Promise<void>;
+}
+
+export interface DeviceFilter { platform?: Platform; id?: string }
+
+/** Hands out drivers; one lease per device at a time. */
+export interface DevicePool {
+  list(): Promise<DeviceInfo[]>;
+  acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver>;
+  release(driver: Driver): Promise<void>;
+}
+
+/** Why a driver failed to become ready. Always part of the error so reports can name it. */
+export type ReadinessCause =
+  | 'grpc_unreachable'
+  | 'hierarchy_unavailable'
+  | 'process_exited'
+  | 'install_failed'
+  | 'aborted'
+  | 'timeout';
+
+export class DriverNotReadyError extends Error {
+  override readonly name = 'DriverNotReadyError';
+  constructor(readonly reason: ReadinessCause, message: string, options?: { cause?: unknown }) {
+    super(`driver not ready (${reason}): ${message}`, options);
+  }
+}
+
+/** A driver RPC or host command reported failure. Never swallowed into a fake success (artemis #234). */
+export class DriverActionError extends Error {
+  override readonly name = 'DriverActionError';
+  constructor(readonly action: string, message: string, options?: { cause?: unknown }) {
+    super(`${action} failed: ${message}`, options);
+  }
+}

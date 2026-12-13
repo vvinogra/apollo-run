@@ -1,0 +1,121 @@
+/**
+ * Resource cleanup for drivers: port forwards, recordings, child processes,
+ * temp files. Every resource is registered the moment it exists, so success,
+ * failure and SIGINT all run the same disposers (finalrun #14, #52, #76, #86,
+ * #142, #155, #157). No blind sleeps: disposers wait on real conditions.
+ */
+export type Disposer = () => Promise<void> | void;
+
+export class CleanupStack {
+  private entries: { name: string; fn: Disposer }[] = [];
+  private running: Promise<Error[]> | null = null;
+
+  /** `abortOnRun` is aborted before any disposer runs, so in-flight setup stops creating resources. */
+  constructor(private readonly abortOnRun?: AbortController) {}
+
+  get size(): number { return this.entries.length; }
+  names(): string[] { return this.entries.map((e) => e.name); }
+
+  /** Register a disposer; returns a function that unregisters it without running it. */
+  add(name: string, fn: Disposer): () => void {
+    const entry = { name, fn };
+    this.entries.push(entry);
+    return () => { this.entries = this.entries.filter((e) => e !== entry); };
+  }
+
+  /** Run one named disposer now (if registered) and drop it. */
+  async runOne(name: string): Promise<void> {
+    const idx = this.entries.map((e) => e.name).lastIndexOf(name);
+    if (idx < 0) return;
+    const [entry] = this.entries.splice(idx, 1);
+    await entry?.fn();
+  }
+
+  /** Run all disposers in reverse order. Never throws; returns the errors. Concurrent calls share one run. */
+  runAll(): Promise<Error[]> {
+    if (this.running) return this.running;
+    if (this.abortOnRun && !this.abortOnRun.signal.aborted) this.abortOnRun.abort(new Error('cleanup started'));
+    this.running = (async () => {
+      const errors: Error[] = [];
+      while (this.entries.length > 0) {
+        const entry = this.entries.pop()!;
+        try {
+          await entry.fn();
+        } catch (e) {
+          errors.push(new Error(`cleanup ${entry.name}: ${e instanceof Error ? e.message : String(e)}`));
+        }
+      }
+      return errors;
+    })().finally(() => { this.running = null; });
+    return this.running;
+  }
+}
+
+interface SignalTarget {
+  on(event: 'SIGINT' | 'SIGTERM', fn: (signal: NodeJS.Signals) => void): unknown;
+  off(event: 'SIGINT' | 'SIGTERM', fn: (signal: NodeJS.Signals) => void): unknown;
+}
+
+/**
+ * Runs registered cleanup stacks on SIGINT/SIGTERM. A listener is installed
+ * only while something is registered, so an idle process keeps Node's default
+ * Ctrl-C behaviour. After cleanup, `onSignal` decides what happens next; the
+ * default exits with 130 (SIGINT) or 143 (SIGTERM).
+ */
+export class SignalCleanup {
+  private readonly stacks = new Set<CleanupStack>();
+  private installed = false;
+  private handling: Promise<void> | null = null;
+  private readonly listener = (signal: NodeJS.Signals): void => { void this.handle(signal); };
+
+  constructor(
+    private readonly target: SignalTarget = process,
+    private readonly onSignal: (signal: NodeJS.Signals) => void = (s) => process.exit(s === 'SIGINT' ? 130 : 143),
+    private readonly timeoutMs = 10_000,
+  ) {}
+
+  register(stack: CleanupStack): () => void {
+    this.stacks.add(stack);
+    this.install();
+    return () => {
+      this.stacks.delete(stack);
+      if (this.stacks.size === 0) this.uninstall();
+    };
+  }
+
+  /** Exposed for tests and for callers that want to trigger the same path. */
+  handle(signal: NodeJS.Signals): Promise<void> {
+    if (this.handling) return this.handling;
+    this.handling = (async () => {
+      const all = Promise.all([...this.stacks].map((s) => s.runAll()));
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([all, new Promise((r) => { timer = setTimeout(r, this.timeoutMs); })]);
+      clearTimeout(timer);
+      this.stacks.clear();
+      this.uninstall();
+      this.onSignal(signal);
+    })().finally(() => { this.handling = null; });
+    return this.handling;
+  }
+
+  private install(): void {
+    if (this.installed) return;
+    this.target.on('SIGINT', this.listener);
+    this.target.on('SIGTERM', this.listener);
+    this.installed = true;
+  }
+
+  private uninstall(): void {
+    if (!this.installed) return;
+    this.target.off('SIGINT', this.listener);
+    this.target.off('SIGTERM', this.listener);
+    this.installed = false;
+  }
+}
+
+let shared: SignalCleanup | undefined;
+/** Process-wide registry used by drivers unless one is injected. */
+export function sharedSignalCleanup(): SignalCleanup {
+  shared ??= new SignalCleanup();
+  return shared;
+}

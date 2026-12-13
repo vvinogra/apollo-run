@@ -1,0 +1,182 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by appolo-run: every call goes through an injected runner with
+// argument arrays, device-shell arguments are quoted (artemis #55), custom adb
+// server host/port and serial are always passed (artemis #122), forwards are
+// removed one by one instead of `--remove-all`, and command failures are
+// reported, never treated as success (artemis #234).
+//
+// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import type { RunOptions, RunResult } from '@appolo/security';
+import { defaultRunner, type Runner, sleep } from '../core/process.js';
+import { quoteDeviceArg } from '../core/quote.js';
+
+export interface AdbOptions {
+  /** Path to adb. Default: $ANDROID_HOME/platform-tools/adb, else `adb` on PATH. */
+  adbPath?: string;
+  /** adb server host (`-H`). Default: $ADB_SERVER_HOST, unset = local. */
+  serverHost?: string;
+  /** adb server port (`-P`). Default: $ANDROID_ADB_SERVER_PORT, unset = 5037. */
+  serverPort?: number;
+  run?: Runner;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface AdbDevice { serial: string; state: string; model?: string; product?: string; transportId?: string }
+
+export function resolveAdbPath(env: NodeJS.ProcessEnv = process.env): string {
+  for (const root of [env['ANDROID_HOME'], env['ANDROID_SDK_ROOT']]) {
+    if (!root) continue;
+    const p = join(root, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
+    if (existsSync(p)) return p;
+  }
+  return 'adb';
+}
+
+export class Adb {
+  readonly path: string;
+  private readonly serverArgs: string[];
+  private readonly runFn: Runner;
+
+  constructor(opts: AdbOptions = {}) {
+    const env = opts.env ?? process.env;
+    this.path = opts.adbPath ?? resolveAdbPath(env);
+    this.runFn = opts.run ?? defaultRunner;
+    const host = opts.serverHost ?? env['ADB_SERVER_HOST'];
+    const portRaw = opts.serverPort ?? (env['ANDROID_ADB_SERVER_PORT'] ? Number(env['ANDROID_ADB_SERVER_PORT']) : undefined);
+    if (portRaw !== undefined && (!Number.isInteger(portRaw) || portRaw <= 0 || portRaw > 65535)) {
+      throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
+    }
+    this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
+  }
+
+  /** Arguments that prefix every command: server and, when given, the serial. */
+  prefix(serial?: string): string[] {
+    return [...this.serverArgs, ...(serial ? ['-s', serial] : [])];
+  }
+
+  run(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<RunResult> {
+    return this.runFn(this.path, [...this.prefix(serial), ...args], { timeoutMs: 60_000, ...opts });
+  }
+
+  async checked(serial: string | undefined, args: readonly string[], opts?: RunOptions): Promise<string> {
+    const r = await this.run(serial, args, opts);
+    if (r.code !== 0) throw new Error(`adb ${args.slice(0, 3).join(' ')} failed (${r.code}): ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+    return r.stdout;
+  }
+
+  /** `adb shell` with each argument quoted for the device's sh. */
+  shell(serial: string, argv: readonly string[], opts?: RunOptions): Promise<RunResult> {
+    return this.run(serial, ['shell', ...argv.map(quoteDeviceArg)], opts);
+  }
+
+  async shellChecked(serial: string, argv: readonly string[], opts?: RunOptions): Promise<string> {
+    const r = await this.shell(serial, argv, opts);
+    if (r.code !== 0) throw new Error(`adb shell ${argv.slice(0, 3).join(' ')} failed (${r.code}): ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+    return r.stdout;
+  }
+
+  async devices(opts?: RunOptions): Promise<AdbDevice[]> {
+    return parseAdbDevices(await this.checked(undefined, ['devices', '-l'], opts));
+  }
+
+  async getprop(serial: string, key: string): Promise<string> {
+    return (await this.shellChecked(serial, ['getprop', key], { timeoutMs: 10_000 })).trim();
+  }
+
+  async forward(serial: string, localPort: number, remotePort: number, signal?: AbortSignal): Promise<void> {
+    await this.checked(serial, ['forward', `tcp:${localPort}`, `tcp:${remotePort}`], { signal, timeoutMs: 15_000 });
+  }
+
+  /** Remove one forward. Missing forwards are fine; other failures are reported. */
+  async removeForward(serial: string, localPort: number): Promise<void> {
+    const r = await this.run(serial, ['forward', '--remove', `tcp:${localPort}`], { timeoutMs: 15_000 });
+    if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
+      throw new Error(`adb forward --remove tcp:${localPort} failed: ${r.stderr.trim()}`);
+    }
+  }
+
+  async listForwards(serial?: string): Promise<{ serial: string; local: string; remote: string }[]> {
+    const out = await this.checked(serial, ['forward', '--list'], { timeoutMs: 15_000 });
+    return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 3)
+      .map(([s, local, remote]) => ({ serial: s!, local: local!, remote: remote! }))
+      .filter((f) => !serial || f.serial === serial);
+  }
+
+  async install(serial: string, apkPath: string, signal?: AbortSignal): Promise<void> {
+    const r = await this.run(serial, ['install', '-r', '-g', apkPath], { signal, timeoutMs: 180_000 });
+    // Old adb versions exit 0 on failure and print "Failure [...]".
+    if (r.code !== 0 || /Failure \[/.test(r.stdout)) {
+      throw new Error(`adb install ${apkPath} failed: ${(r.stdout + r.stderr).trim().slice(0, 500)}`);
+    }
+  }
+
+  async forceStop(serial: string, pkg: string): Promise<void> {
+    await this.shellChecked(serial, ['am', 'force-stop', pkg], { timeoutMs: 15_000 });
+  }
+
+  async clearData(serial: string, pkg: string): Promise<void> {
+    const out = await this.shellChecked(serial, ['pm', 'clear', pkg], { timeoutMs: 30_000 });
+    if (!/Success/.test(out)) throw new Error(`pm clear ${pkg} failed: ${out.trim()}`);
+  }
+
+  async isRunning(serial: string, pkg: string): Promise<boolean> {
+    const r = await this.shell(serial, ['pidof', pkg], { timeoutMs: 10_000 });
+    return r.code === 0 && r.stdout.trim().length > 0;
+  }
+
+  /** Poll until the package has no process (no blind sleep). Returns false at the cap. */
+  async waitForProcessGone(serial: string, pkg: string, capMs = 5_000, pollMs = 250, signal?: AbortSignal): Promise<boolean> {
+    const started = Date.now();
+    for (;;) {
+      if (!(await this.isRunning(serial, pkg))) return true;
+      if (Date.now() - started >= capMs) return false;
+      await sleep(pollMs, signal);
+    }
+  }
+}
+
+export function parseAdbDevices(out: string): AdbDevice[] {
+  const devices: AdbDevice[] = [];
+  for (const line of out.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('List of devices') || trimmed.startsWith('*')) continue;
+    const [serial, state, ...rest] = trimmed.split(/\s+/);
+    if (!serial || !state) continue;
+    const d: AdbDevice = { serial, state };
+    for (const kv of rest) {
+      const [k, v] = kv.split(':');
+      if (k === 'model' && v) d.model = v;
+      if (k === 'product' && v) d.product = v;
+      if (k === 'transport_id' && v) d.transportId = v;
+    }
+    devices.push(d);
+  }
+  return devices;
+}
+
+/** Portable permission names -> Android runtime permissions (from finalrun's table). */
+export const ANDROID_PERMISSIONS: Record<string, string[]> = {
+  location: ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_BACKGROUND_LOCATION'],
+  camera: ['android.permission.CAMERA'],
+  contacts: ['android.permission.READ_CONTACTS', 'android.permission.WRITE_CONTACTS'],
+  phone: ['android.permission.CALL_PHONE', 'android.permission.ANSWER_PHONE_CALLS'],
+  microphone: ['android.permission.RECORD_AUDIO'],
+  bluetooth: ['android.permission.BLUETOOTH_CONNECT', 'android.permission.BLUETOOTH_SCAN'],
+  storage: ['android.permission.WRITE_EXTERNAL_STORAGE', 'android.permission.READ_EXTERNAL_STORAGE'],
+  notifications: ['android.permission.POST_NOTIFICATIONS'],
+  medialibrary: ['android.permission.READ_MEDIA_AUDIO', 'android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_VIDEO'],
+  photos: ['android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_VIDEO'],
+  calendar: ['android.permission.WRITE_CALENDAR', 'android.permission.READ_CALENDAR'],
+  sms: ['android.permission.READ_SMS', 'android.permission.RECEIVE_SMS', 'android.permission.SEND_SMS'],
+};
+
+export const ANDROID_KEYCODES: Record<string, string> = {
+  enter: 'KEYCODE_ENTER', return: 'KEYCODE_ENTER', backspace: 'KEYCODE_DEL', delete: 'KEYCODE_DEL',
+  back: 'KEYCODE_BACK', home: 'KEYCODE_HOME', lock: 'KEYCODE_POWER', power: 'KEYCODE_POWER',
+  volume_up: 'KEYCODE_VOLUME_UP', volume_down: 'KEYCODE_VOLUME_DOWN', escape: 'KEYCODE_ESCAPE',
+  tab: 'KEYCODE_TAB', up: 'KEYCODE_DPAD_UP', down: 'KEYCODE_DPAD_DOWN', left: 'KEYCODE_DPAD_LEFT',
+  right: 'KEYCODE_DPAD_RIGHT', center: 'KEYCODE_DPAD_CENTER', menu: 'KEYCODE_MENU', search: 'KEYCODE_SEARCH',
+  play_pause: 'KEYCODE_MEDIA_PLAY_PAUSE', app_switch: 'KEYCODE_APP_SWITCH',
+};

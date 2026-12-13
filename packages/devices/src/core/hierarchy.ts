@@ -1,0 +1,124 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by appolo-run: parses both drivers' flat payloads straight into the
+// platform-neutral `UiNode[]` (children as indices, bounds as x/y/width/height)
+// and validates field types instead of casting (finalrun Hierarchy._pick note).
+//
+// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+import type { Platform, UiNode } from '../types.js';
+
+type Json = Record<string, unknown>;
+
+const IOS_ELEMENT_TYPES: Record<number, string> = {
+  1: 'other', 2: 'application', 3: 'group', 4: 'window', 7: 'alert', 8: 'dialog', 9: 'button',
+  10: 'radio', 12: 'checkbox', 14: 'popup_button', 15: 'combobox', 19: 'keyboard', 20: 'key',
+  21: 'navigation_bar', 22: 'tab_bar', 24: 'toolbar', 26: 'table', 27: 'table_row', 32: 'collection',
+  33: 'slider', 34: 'page_indicator', 35: 'progress', 36: 'activity_indicator', 37: 'segmented',
+  38: 'picker', 39: 'picker_wheel', 40: 'switch', 41: 'toggle', 42: 'link', 43: 'image', 44: 'icon',
+  45: 'search_field', 46: 'scroll_view', 48: 'text', 49: 'text_field', 50: 'secure_text_field',
+  51: 'date_picker', 52: 'text_view', 53: 'menu', 54: 'menu_item', 57: 'map', 58: 'web_view', 75: 'cell',
+};
+
+function str(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+function bool(v: unknown): boolean | undefined {
+  return typeof v === 'boolean' ? v : undefined;
+}
+function first(json: Json, keys: string[], pick: (v: unknown) => string | undefined): string | undefined {
+  for (const k of keys) { const v = pick(json[k]); if (v !== undefined) return v; }
+  return undefined;
+}
+function firstBool(json: Json, keys: string[]): boolean | undefined {
+  for (const k of keys) { const v = bool(json[k]); if (v !== undefined) return v; }
+  return undefined;
+}
+
+function parseBounds(raw: unknown): UiNode['bounds'] {
+  let l = 0, t = 0, r = 0, b = 0;
+  if (Array.isArray(raw) && raw.length === 4) {
+    [l, t, r, b] = raw.map(Number) as [number, number, number, number];
+  } else if (raw && typeof raw === 'object') {
+    const o = raw as Json;
+    l = Number(o['left'] ?? 0); t = Number(o['top'] ?? 0); r = Number(o['right'] ?? 0); b = Number(o['bottom'] ?? 0);
+  }
+  const fix = (n: number): number => (Number.isFinite(n) ? Math.round(n) : 0);
+  return { x: fix(l), y: fix(t), width: Math.max(0, fix(r) - fix(l)), height: Math.max(0, fix(b) - fix(t)) };
+}
+
+function androidRole(clazz: string | undefined, json: Json): string {
+  if (bool(json['is_editable']) || bool(json['isEditable'])) return 'text_field';
+  if (!clazz) return 'view';
+  const short = clazz.split('.').at(-1) ?? clazz;
+  return short.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+function iosRole(json: Json): string {
+  const t = json['elementType'];
+  return typeof t === 'number' ? (IOS_ELEMENT_TYPES[t] ?? `element_${t}`) : 'other';
+}
+
+/**
+ * Parse the driver's hierarchy JSON (a flat array with uuid/parent_uuid/children
+ * on both platforms, or a nested tree from older drivers) into `UiNode[]`.
+ * Throws on malformed JSON: an unreadable hierarchy is a driver failure, not
+ * an empty screen.
+ */
+export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
+  const parsed: unknown = JSON.parse(payload);
+  const flat: Json[] = [];
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) if (item && typeof item === 'object') flat.push(item as Json);
+  } else if (parsed && typeof parsed === 'object') {
+    flattenTree(parsed as Json, undefined, flat);
+  } else {
+    throw new Error('hierarchy payload is neither an array nor an object');
+  }
+
+  const indexByUuid = new Map<string, number>();
+  flat.forEach((n, i) => { const u = str(n['uuid']); if (u) indexByUuid.set(u, i); });
+
+  return flat.map((json, index) => {
+    const clazz = first(json, ['class', 'clazz', 'className'], str);
+    let id = first(json, ['id', 'identifier', 'resource_id'], str);
+    if (id?.includes(':id/')) id = id.split(':id/').at(-1);
+    const text = platform === 'ios'
+      ? first(json, ['value', 'title', 'text'], str)
+      : first(json, ['text'], str);
+    const label = first(json, ['content_desc', 'contentDesc', 'label', 'accessibilityText'], str);
+    const childRefs = Array.isArray(json['children']) ? (json['children'] as unknown[]) : [];
+    const children = childRefs
+      .map((c) => (typeof c === 'number' ? c : typeof c === 'string' ? indexByUuid.get(c) : undefined))
+      .filter((c): c is number => typeof c === 'number' && c >= 0 && c < flat.length);
+    const node: UiNode = {
+      index,
+      role: platform === 'ios' ? iosRole(json) : androidRole(clazz, json),
+      bounds: parseBounds(json['bounds']),
+      enabled: firstBool(json, ['is_enabled', 'isEnabled', 'enabled']) ?? true,
+      children,
+    };
+    if (id) node.id = id;
+    if (text) node.text = text;
+    if (label) node.label = label;
+    const checked = firstBool(json, ['is_checked', 'isChecked']);
+    if (checked !== undefined) node.checked = checked;
+    const focused = firstBool(json, ['is_focused', 'isFocused']);
+    if (focused !== undefined) node.focused = focused;
+    if (firstBool(json, ['is_scrollable', 'isScrollable'])) node.scrollable = true;
+    if (firstBool(json, ['is_editable', 'isEditable']) || node.role === 'text_field' || node.role === 'secure_text_field') node.editable = true;
+    if (firstBool(json, ['is_selected', 'isSelected'])) node.selected = true;
+    const hint = first(json, ['hintText', 'placeholderValue', 'hint'], str);
+    if (hint) node.hint = hint;
+    return node;
+  });
+}
+
+function flattenTree(node: Json, parentUuid: string | undefined, out: Json[]): string {
+  const uuid = `n${out.length}`;
+  const copy: Json = { ...node, uuid, parent_uuid: parentUuid, children: [] as string[] };
+  out.push(copy);
+  const kids = Array.isArray(node['children']) ? (node['children'] as unknown[]) : [];
+  for (const kid of kids) {
+    if (kid && typeof kid === 'object') (copy['children'] as string[]).push(flattenTree(kid as Json, uuid, out));
+  }
+  return uuid;
+}

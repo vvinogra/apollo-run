@@ -65,8 +65,8 @@ test('listTestFiles finds YAML recursively, sorted, skipping hidden dirs', async
 });
 
 test('sanitizeId and assertWithin', () => {
-  assert.equal(sanitizeId('auth/login flow.yaml'), 'auth__login-flow');
-  assert.equal(sanitizeId('a.b/c.yml'), 'a-b__c');
+  assert.equal(sanitizeId('auth/login flow.yaml'), 'auth/login flow');
+  assert.equal(sanitizeId('a.b/c.yml'), 'a.b/c');
   assert.doesNotThrow(() => assertWithin('/a/b', '/a/b/c', 'x'));
   assert.throws(() => assertWithin('/a/b', '/a/bc', 'x'), /x must stay inside/);
   assert.throws(() => assertWithin('/a/b', '/a/b/../c', 'x'), /must stay inside/);

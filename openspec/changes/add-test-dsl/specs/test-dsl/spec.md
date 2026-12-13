@@ -28,9 +28,21 @@ Secrets SHALL be resolved only when text is typed on the device, and SHALL never
 - **WHEN** a step enters `${secrets.password}`
 - **THEN** the prompt shows the placeholder and the device receives the real value
 
+#### Scenario: Secret the test does not reference
+- **WHEN** text typed for a test contains `${secrets.other}` and the test never references `other`
+- **THEN** typing fails instead of resolving the secret
+
+#### Scenario: Unset secret not used by the run
+- **WHEN** an env declares a secret whose environment variable is unset and no selected test references it
+- **THEN** the run is not failed by that secret
+
 ### Requirement: Tag and platform filters
 The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip tests whose `platforms` exclude the device.
 
 #### Scenario: iOS-only test on Android
 - **WHEN** a test lists `platforms: [ios]` and the device is Android
 - **THEN** the test is reported as skipped
+
+#### Scenario: CLI tag with a suite
+- **WHEN** a suite selects tests tagged `smoke` and the run also passes `--tag fast`
+- **THEN** only tests tagged both `smoke` and `fast` run

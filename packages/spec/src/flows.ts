@@ -1,8 +1,7 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import { scalarToString } from './placeholders.js';
 import { FlowFile } from './schema.js';
-import { isWithin } from './workspace.js';
+import { isWithin, realpathOr } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
 const FLOW_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/;
@@ -11,6 +10,11 @@ export interface LoadedFlow {
   /** The name used in `flow:`, normalised (no extension). */
   name: string;
   file: string;
+  /**
+   * The file's real path (symlinks resolved). Two names for one file (`Login` and `login` on a
+   * case-insensitive file system, or a symlink) share it, so cycles are detected by this path.
+   */
+  realPath: string;
   source: YamlSource;
   flow: FlowFile;
   /** Declared params: name -> default (`undefined` = required). `undefined` when the flow declares none. */
@@ -54,17 +58,21 @@ export class FlowLibrary {
       }
     }
     if (!file) throw new Error(`flow "${name}" not found (looked for ${candidates[0]})`);
+    const realPath = await realpathOr(file);
+    if (!isWithin(await realpathOr(this.dir), realPath)) {
+      throw new Error(`flow "${name}" must stay inside ${this.dir} (it is a symlink to ${realPath})`);
+    }
     const source = await YamlSource.read(file);
     const flow = source.validate(FlowFile);
-    return { name, file, source, flow, params: declaredParams(flow) };
+    return { name, file, realPath, source, flow, params: declaredParams(flow, source) };
   }
 }
 
-function declaredParams(flow: FlowFile): Map<string, string | undefined> | undefined {
+function declaredParams(flow: FlowFile, source: YamlSource): Map<string, string | undefined> | undefined {
   if (!flow.params) return undefined;
   if (Array.isArray(flow.params)) return new Map(flow.params.map((p) => [p, undefined]));
   return new Map(
-    Object.entries(flow.params).map(([k, v]) => [k, v === null ? undefined : scalarToString(v)]),
+    Object.entries(flow.params).map(([k, v]) => [k, v === null ? undefined : source.scalarString(['params', k], v)]),
   );
 }
 
@@ -73,7 +81,7 @@ function declaredParams(flow: FlowFile): Map<string, string | undefined> | undef
  * flow body, or a list of problems (unknown or missing params).
  */
 export function bindFlowParams(
-  flow: LoadedFlow,
+  flow: Pick<LoadedFlow, 'name' | 'params'>,
   given: Readonly<Record<string, string>>,
 ): { params: Record<string, string>; problems: string[] } {
   if (!flow.params) return { params: { ...given }, problems: [] };

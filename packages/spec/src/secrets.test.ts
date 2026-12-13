@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
-import { SecretVault, containsSecretPlaceholder } from './secrets.js';
+import { SecretVault, ShortSecretError, containsSecretPlaceholder } from './secrets.js';
 
-const vault = new SecretVault({ password: 'hunter2!', email: 'qa@example.com', pin: '12' });
+const vault = new SecretVault({ password: 'hunter2!', email: 'qa@example.com', pin: '12' }, { allowShortSecrets: true });
 
 test('placeholderFor returns the placeholder and rejects unknown names', () => {
   assert.equal(vault.placeholderFor('password'), '${secrets.password}');
@@ -43,7 +43,8 @@ test('scrub catches JSON-escaped, URL-encoded and HTML-escaped forms', () => {
   assert.equal(v.scrub('<p>a&quot;b c&amp;d&lt;e</p>'), '<p>${secrets.token}</p>');
 });
 
-test('values shorter than 3 characters are not scrubbed and are reported', () => {
+test('values shorter than 3 characters are refused unless allowed; then not scrubbed and reported', () => {
+  assert.throws(() => new SecretVault({ pin: '12', ok: 'long enough' }), (e: unknown) => e instanceof ShortSecretError && /"pin"/.test(e.message));
   assert.equal(vault.scrub('pin 12'), 'pin 12');
   assert.deepEqual(vault.unscrubbableNames(), ['pin']);
 });

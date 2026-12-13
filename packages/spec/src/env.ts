@@ -1,14 +1,15 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
 // Based on packages/common/src/testLoader.ts (loadEnvironmentConfig) and workspace.ts (resolveEnvironmentFile).
 // Changes: Zod schema with line-numbered errors, all missing env vars reported at once, env names are
-// validated before they touch the file system (finalrun #129), and secrets live in a SecretVault.
+// validated before they touch the file system (finalrun #129), secrets live in a SecretVault, unset
+// secrets fail only when a selected test needs them, and variable values keep their source text.
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { SpecError, type SpecIssue } from './errors.js';
-import { scalarToString } from './placeholders.js';
+import { REFERENCE_PATTERN } from './placeholders.js';
 import { EnvFile } from './schema.js';
-import { MIN_SCRUBBABLE_SECRET_LENGTH, SecretVault } from './secrets.js';
-import { assertWithin, isYamlFile, type Workspace } from './workspace.js';
+import { MIN_SCRUBBABLE_SECRET_LENGTH, SecretVault, ShortSecretError } from './secrets.js';
+import { assertRealWithin, isYamlFile, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
 export interface LoadedEnv {
@@ -20,8 +21,16 @@ export interface LoadedEnv {
   variables: Record<string, string>;
   /** Secret name -> the environment variable it reads. Safe to log. */
   secretRefs: Record<string, string>;
-  /** Resolved secret values. Never log or serialise the values; use vault.scrub(). */
+  /**
+   * Resolved secret values. Never log or serialise the values; use vault.scrub(). To type a
+   * test's text, use `vault.forTest(test.secrets).resolve(text)`, never `vault.resolve` directly.
+   */
   vault: SecretVault;
+  /**
+   * Declared secrets whose environment variable is not set or empty, with the issue to report.
+   * They are an error only for tests that reference them (see requireSecrets / planRun).
+   */
+  missingSecrets: Record<string, SpecIssue>;
   warnings: string[];
 }
 
@@ -30,51 +39,96 @@ export interface EnvLoadOptions {
   processEnv?: Readonly<Record<string, string | undefined>>;
   /** Directory relative env paths are resolved from. Defaults to `process.cwd()`. */
   cwd?: string;
+  /**
+   * Accept secret values shorter than 3 characters. They cannot be scrubbed from logs and reports,
+   * so by default they are an error.
+   */
+  allowShortSecrets?: boolean;
 }
 
 const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /** An env with no variables, secrets or app ids. */
 export function emptyEnv(): LoadedEnv {
-  return { name: 'none', app: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), warnings: [] };
+  return { name: 'none', app: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, warnings: [] };
 }
 
-/** Load one env file and resolve its secrets from the process environment. */
+/**
+ * Load one env file and read its secrets from the process environment. An unset secret is not an
+ * error here: it is recorded in `missingSecrets` and fails only when a selected test uses it.
+ */
 export async function loadEnvFile(file: string, options: EnvLoadOptions & { name?: string } = {}): Promise<LoadedEnv> {
   const source = await YamlSource.read(file);
   const env = source.validate(EnvFile);
   const processEnv = options.processEnv ?? process.env;
 
   const issues: SpecIssue[] = [];
+  const variables: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env.variables)) {
+    const text = source.scalarString(['variables', key], value);
+    const refs = [...text.matchAll(REFERENCE_PATTERN)].map((m) => m[0]);
+    if (refs.length) {
+      issues.push(
+        source.issue(['variables', key], `variable values cannot reference ${refs.join(', ')}; use the reference in the test instead (secrets belong under secrets:)`),
+      );
+    }
+    variables[key] = text;
+  }
+
   const values: Record<string, string> = {};
   const secretRefs: Record<string, string> = {};
+  const missingSecrets: Record<string, SpecIssue> = {};
   for (const [key, ref] of Object.entries(env.secrets)) {
     const envVar = ref.slice(2, -1);
     secretRefs[key] = envVar;
     const value = processEnv[envVar];
     if (value === undefined || value === '') {
       const state = value === undefined ? 'is not set' : 'is empty';
-      issues.push(source.issue(['secrets', key], `environment variable ${envVar} ${state}; export it before running`));
+      missingSecrets[key] = source.issue(['secrets', key], `environment variable ${envVar} ${state}; export it before running`);
       continue;
     }
     values[key] = value;
+    if (value.length < MIN_SCRUBBABLE_SECRET_LENGTH && !options.allowShortSecrets) {
+      issues.push(
+        source.issue(
+          ['secrets', key],
+          `the value of ${envVar} is shorter than ${MIN_SCRUBBABLE_SECRET_LENGTH} characters and could not be scrubbed from logs; use a longer value or pass --allow-short-secrets`,
+        ),
+      );
+    }
   }
   if (issues.length) throw new SpecError(issues);
 
-  const vault = new SecretVault(values);
+  let vault: SecretVault;
+  try {
+    vault = new SecretVault(values, {
+      allowShortSecrets: options.allowShortSecrets,
+      unavailable: Object.fromEntries(Object.entries(missingSecrets).map(([k, i]) => [k, i.message])),
+    });
+  } catch (err) {
+    if (err instanceof ShortSecretError) throw new SpecError(err.secretNames.map((n) => source.issue(['secrets', n], err.message)));
+    throw err;
+  }
   const warnings = vault
     .unscrubbableNames()
     .map((n) => `${file}: secret "${n}" is shorter than ${MIN_SCRUBBABLE_SECRET_LENGTH} characters and cannot be scrubbed from logs`);
   const name = options.name ?? path.basename(file).replace(/\.ya?ml$/i, '');
-  return {
-    name,
-    file: path.resolve(file),
-    app: { ...env.app },
-    variables: Object.fromEntries(Object.entries(env.variables).map(([k, v]) => [k, scalarToString(v)])),
-    secretRefs,
-    vault,
-    warnings,
-  };
+  return { name, file: path.resolve(file), app: { ...env.app }, variables, secretRefs, vault, missingSecrets, warnings };
+}
+
+/**
+ * Throw one SpecError naming every secret in `names` whose environment variable is not set. Call
+ * it with the secrets of the tests that will run; `neededBy` maps a secret to the tests using it.
+ */
+export function requireSecrets(env: LoadedEnv, names: Iterable<string>, neededBy?: ReadonlyMap<string, readonly string[]>): void {
+  const issues: SpecIssue[] = [];
+  for (const name of [...new Set(names)].sort()) {
+    const issue = (env.missingSecrets as LoadedEnv['missingSecrets'] | undefined)?.[name];
+    if (!issue) continue;
+    const users = neededBy?.get(name);
+    issues.push(users?.length ? { ...issue, message: `${issue.message} (needed by ${users.join(', ')})` } : issue);
+  }
+  if (issues.length) throw new SpecError(issues);
 }
 
 /** Env files in the workspace env dir, by name. */
@@ -119,7 +173,7 @@ export async function resolveEnv(
           (names.length ? `; available: ${names.join(', ')}` : '; that directory has no env files'),
       );
     }
-    assertWithin(workspace.envDir, match.file, 'env file');
+    await assertRealWithin(workspace.envDir, match.file, 'env file');
     return loadEnvFile(match.file, { ...options, name: match.name });
   }
   if (available.length === 0) return emptyEnv();

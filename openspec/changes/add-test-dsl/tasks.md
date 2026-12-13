@@ -8,3 +8,7 @@
 - [x] 1.4 Sub-flows with cycle detection
 - [x] 1.5 Suites, tags, platform filters
 - [x] 1.6 Unit tests for every rule above
+
+Note: the unit-level secret handling (scoped `SecretVault.forTest`, scrubbing) is done here. Wiring
+the vault into driver typing and the log/report sinks is not part of this change; it is tracked in
+the agent-loop epic (runner and agent integration).

@@ -56,7 +56,7 @@ The device pool SHALL lease all of a test's devices or none. Multi-device leases
 - **THEN** bob gets the Android device and alice the iOS device
 
 #### Scenario: Lease fails part-way
-- **WHEN** the second of two devices cannot be leased (no match, or the signal aborts)
+- **WHEN** the second of two devices cannot be leased (its driver fails to start, or the signal aborts)
 - **THEN** the first device is released before the acquire rejects
 
 ### Requirement: Remember step reads exactly one value
@@ -69,6 +69,14 @@ A `remember` step SHALL wait for exactly one element matching its selector with 
 #### Scenario: Screen shows a placeholder
 - **WHEN** the remembered element's text is `${secrets.api_key}`
 - **THEN** the step fails and no later step types the secret
+
+#### Scenario: Value joins into a placeholder
+- **WHEN** a remembered value `$` is inserted right before the text `{secrets.api_key}`
+- **THEN** the step fails before the agent or the vault sees the text
+
+#### Scenario: Expected state uses a value remembered after the last action
+- **WHEN** `steps` ends with an action and then a `remember` of `code`, and `expected_state` text uses `${memory.code}`
+- **THEN** compiling the test fails, since that text is judged with the last action step
 
 #### Scenario: Retry starts empty
 - **WHEN** a test that remembered `code` fails and is retried
@@ -95,6 +103,10 @@ Steps of a flow called with `on:` SHALL run on that role unless they name their 
 
 ### Requirement: Platforms of roles
 A role's `platform` SHALL be one of the test's `platforms:` when both are set. A role without a platform SHALL take the run's platform. A run limited to one platform SHALL skip a test with a role pinned to another platform and say which role.
+
+#### Scenario: Role without a platform in a two-platform test
+- **WHEN** `platforms: [android, ios]` and role alice names no platform
+- **THEN** compiling the test fails
 
 #### Scenario: Role platform not allowed
 - **WHEN** `platforms: [android]` and role bob says `platform: ios`

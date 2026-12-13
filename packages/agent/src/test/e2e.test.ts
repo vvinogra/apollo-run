@@ -1,4 +1,4 @@
-// End-to-end tests of the agent loop (openspec/changes/add-agent-loop, every scenario): runFlashStep
+// End-to-end tests of the agent loop (openspec/specs/agent-loop/spec.md, every scenario): runFlashStep
 // drives a stateful fake app (fake-app.ts) with a scripted fake model per role (support.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,9 +9,10 @@ import { fitPlannerPrompt, MESSAGE_CHARS_PER_TOKEN, REPAIR_RESERVE } from '../co
 import { fakeLlm, promptOf, reply, GROUNDER_MODEL, PLANNER_MODEL, VERIFIER_MODEL } from './support.js';
 import { FakeApp, loginApp, notesApp, shopApp, SHOP_APP } from './fake-app.js';
 
-const base = { plan: '[→ step]', think: 'thinking' };
-const act = (action: unknown) => reply({ ...base, decision: { status: 'act', action } });
-const done = (reason: string) => reply({ ...base, decision: { status: 'done', reason } });
+type Thought = { plan: string; think: string };
+const base: Thought = { plan: '[→ step]', think: 'thinking' };
+const act = (action: unknown, thought: Thought = base) => reply({ ...thought, decision: { status: 'act', action } });
+const done = (reason: string, thought: Thought = base) => reply({ ...thought, decision: { status: 'done', reason } });
 const groundIndex = (index: number) => reply({ reason: 'matches the description', result: { status: 'index', index } });
 const verdict = (v: 'pass' | 'fail', reason: string, evidence: string) => reply({ evidence, verdict: v, reason });
 
@@ -33,19 +34,33 @@ async function runOn(app: FakeApp, script: Script, extra: Partial<FlashStepInput
   return { res, calls, events, planner: by(PLANNER_MODEL), grounder: by(GROUNDER_MODEL), verifier: by(VERIFIER_MODEL) };
 }
 
-/** The planner script of the login flow: the Email field by index, the Password field through the grounder, then Log in. */
-function loginScript(app: FakeApp, finalReason = `Home shows Welcome, ${EMAIL}`) {
+/**
+ * The planner script of the login flow: the Email field by index (cleared first: it may be
+ * pre-filled), the Password field through the grounder, then Log in.
+ */
+function loginScript(app: FakeApp, finalReason = `Home shows Welcome, ${EMAIL}`, thought: Thought = base) {
   return [
-    act({ type: 'input_text', text: '${secrets.email}', target: { description: 'the Email field', index: app.find('email').index } }),
-    act({ type: 'input_text', text: '${secrets.password}', target: { description: 'the Password field' } }),
-    act({ type: 'tap', target: { description: 'the Log in button', index: app.find('login').index } }),
-    done(finalReason),
+    act({ type: 'input_text', text: '${secrets.email}', clear: true, target: { description: 'the Email field', index: app.find('email').index } }, thought),
+    act({ type: 'input_text', text: '${secrets.password}', target: { description: 'the Password field' } }, thought),
+    act({ type: 'tap', target: { description: 'the Log in button', index: app.find('login').index } }, thought),
+    done(finalReason, thought),
   ];
 }
 
+/** The text of a request as the model reads it (system prompt and text parts, unescaped). */
+function textOf(call: { options: { prompt: unknown } }): string {
+  const prompt = call.options.prompt as { content: string | { type: string; text?: string }[] }[];
+  return prompt.map((m) => (typeof m.content === 'string' ? m.content : m.content.map((p) => p.text ?? '').join('\n'))).join('\n');
+}
+
+/** The `observe` events' hierarchies, in order. */
+const observed = (events: FlashEvent[]) => events.flatMap((e) => (e.type === 'observe' ? [e.observation.hierarchy] : []));
+
 for (const profile of ['flash', 'pro'] as const) {
   test(`${profile}: login flow types resolved secrets, reaches Home, records selectors, and leaks no secret`, async () => {
-    const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }));
+    // The Email field starts filled with the account (a value the screens show before anything is typed),
+    // and Home shows the vault's unused API token: neither may reach a model, event or result in clear.
+    const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }, { prefillEmail: EMAIL, apiToken: UNUSED }));
     const ids = { email: app.find('email').index, password: app.find('password').index, login: app.find('login').index };
     const centres = { email: app.centre('email'), password: app.centre('password'), login: app.centre('login') };
     const { res, events, calls, planner, grounder, verifier } = await runOn(app, {
@@ -60,18 +75,20 @@ for (const profile of ['flash', 'pro'] as const) {
     // The driver got the resolved values; the loop never did anything else.
     assert.deepEqual(app.performed, [
       { type: 'tap', target: centres.email },
-      { type: 'input_text', text: EMAIL },
+      { type: 'input_text', text: EMAIL, clear: true },
       { type: 'tap', target: centres.password },
       { type: 'input_text', text: PASSWORD },
       { type: 'tap', target: centres.login },
     ]);
-    // Actions are recorded with placeholders and with the selectors replay needs.
+    // Actions are recorded with placeholders and with the selectors replay needs: the resource id
+    // without its package, the parsed role, the text unless it holds a secret (the pre-filled Email
+    // field), the empty Password field's hint as its text, as the driver reports it.
     assert.deepEqual(res.actions.map((a) => [a.action.type, a.action.type === 'input_text' ? a.action.text : undefined, a.selector]), [
-      ['tap', undefined, { id: 'email', role: 'android.widget.EditText', index: ids.email }],
+      ['tap', undefined, { id: 'email', role: 'edit_text', index: ids.email }],
       ['input_text', '${secrets.email}', undefined],
-      ['tap', undefined, { id: 'password', role: 'android.widget.EditText', index: ids.password }],
+      ['tap', undefined, { id: 'password', text: 'Password', role: 'edit_text', index: ids.password }],
       ['input_text', '${secrets.password}', undefined],
-      ['tap', undefined, { id: 'login', text: 'Log in', role: 'android.widget.Button', index: ids.login }],
+      ['tap', undefined, { id: 'login', text: 'Log in', role: 'button', index: ids.login }],
     ]);
     assert.ok(res.actions.every((a) => a.before && a.after && a.replayable !== false));
     // The screenshots changed with the screen: the Log in tap left the sign-in screen.
@@ -80,7 +97,14 @@ for (const profile of ['flash', 'pro'] as const) {
     // No event, result or prompt carries a secret value; the scrubbed screens show the placeholder.
     const kept = JSON.stringify([res, events, calls.map((c) => c.options.prompt)]);
     for (const secret of [EMAIL, PASSWORD, UNUSED]) assert.ok(!kept.includes(secret), `a secret value leaked: ${secret.slice(0, 3)}...`);
-    assert.ok(events.some((e) => e.type === 'observe' && e.observation.hierarchy.some((n) => n.text === 'Welcome, ${secrets.email}')));
+    const screens = observed(events);
+    // Before anything was typed: the pre-filled field, masked on the first screen and in the first prompt.
+    assert.equal(screens[0]!.find((n) => n.id === 'email')?.text, '${secrets.email}');
+    assert.match(textOf(planner[0]!), /edit_text "\$\{secrets\.email\}" @\(60,500,/);
+    // Home: the account and the unused vault secret, both masked, and the planner saw them so.
+    assert.ok(screens.some((h) => h.some((n) => n.text === 'Welcome, ${secrets.email}')));
+    assert.ok(screens.some((h) => h.some((n) => n.text === 'API token: ${secrets.apiToken}')));
+    assert.match(promptOf(planner[3]!), /API token: \$\{secrets\.apiToken\}/);
 
     assert.equal(planner.length, 4);
     assert.equal(grounder.length, 1);
@@ -89,6 +113,7 @@ for (const profile of ['flash', 'pro'] as const) {
       assert.equal(verifier.length, 0);
       assert.ok(!events.some((e) => e.type === 'verify' || e.type === 'validate'));
       assert.equal(app.observes, 0);
+      assert.equal(app.stableCalls, 4);
       assert.equal(res.reason, 'Home shows Welcome, ${secrets.email}');
     } else {
       assert.equal(verifier.length, 1);
@@ -96,26 +121,43 @@ for (const profile of ['flash', 'pro'] as const) {
       assert.equal(events.filter((e) => e.type === 'verify').length, 1);
       assert.deepEqual(events.flatMap((e) => (e.type === 'validate' ? [e.outcome] : [])), ['ok', 'ok', 'ok']);
       assert.equal(app.observes, 3);
+      assert.equal(app.stableCalls, 5);
+      assert.match(promptOf(verifier[0]!), /API token: \$\{secrets\.apiToken\}/);
       assert.match(res.reason, /Home is shown/);
     }
   });
 }
 
 test('pro: the planner says done but the screen shows an error: the verifier fails the step', async () => {
-  const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }, { serverDown: true }));
-  const { res, verifier, events } = await runOn(app, {
-    planner: loginScript(app, 'Signed in'),
+  // Log in shows "Signing in…"; the error banner only appears on the next stable frame, the one the
+  // loop takes for the verifier after the planner said done (stable frames: the start, one per
+  // action, then that one). The planner never saw it.
+  const BANNER = 'Error: could not reach the server';
+  const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }, { serverDown: true }), {
+    onStable: (a, n) => { if (n === 5 && a.data.pending) a.data.error = BANNER; },
+  });
+  // Distinctive planner reasoning and verdict: none of it may reach the verifier.
+  const thought = { plan: '[→ PLAN-MARK-q7v2]', think: 'THINK-MARK-x9k4 the fields are filled' };
+  const { res, planner, verifier, events } = await runOn(app, {
+    planner: loginScript(app, 'VERDICT-MARK-m3p8 signed in', thought),
     grounder: [groundIndex(app.find('password').index)],
-    verifier: [verdict('fail', 'Expected: Home. Actual: an error banner on the sign-in screen.', '"Error: could not reach the server" is shown')],
+    verifier: [verdict('fail', 'Expected: Home. Actual: an error banner on the sign-in screen.', `"${BANNER}" is shown`)],
   }, { profile: 'pro', secrets: { vault: vault(), testSecrets: ['email', 'password'] } });
   assert.equal(app.screen, 'login');
+  assert.equal(app.stableCalls, 5);
   assert.equal(res.status, 'failed');
   assert.equal(res.cause, 'verifier');
   assert.match(res.reason, /^verifier: Expected: Home/);
-  assert.doesNotMatch(res.reason, /Signed in/);
+  assert.doesNotMatch(res.reason, /VERDICT-MARK/);
+  // The planner's last screen had no banner yet.
+  assert.equal(planner.length, 4);
+  assert.match(promptOf(planner[3]!), /Signing in…/);
+  for (const call of planner) assert.ok(!promptOf(call).includes(BANNER));
   assert.equal(verifier.length, 1);
-  // The verifier judged the real final screen, error banner included.
-  assert.match(promptOf(verifier[0]!), /Error: could not reach the server/);
+  // The verifier judged the real final screen, error banner included, and none of the planner's reasoning.
+  const seen = promptOf(verifier[0]!);
+  assert.ok(seen.includes(BANNER));
+  for (const mark of ['PLAN-MARK', 'THINK-MARK', 'VERDICT-MARK']) assert.ok(!seen.includes(mark), `the verifier saw the planner's ${mark}`);
   assert.deepEqual(events.slice(-3).map((e) => e.type), ['plan', 'observe', 'verify']);
 });
 
@@ -141,6 +183,9 @@ test('pro: element moved: a list scrolled between observe and act is tapped at t
   assert.notEqual(res.actions[0]!.selector?.index, milk);
 });
 
+// A control for the test above, not a check of flash's quality: flash acts on the point it planned on (no
+// fresh observation, no validation), so the tap opens Coffee, and the step still passes because flash
+// takes the planner's done without a verifier. Pro, on the same screen change, taps Milk.
 test('flash: the same scroll before the tap lands on the old point (no validation): the contrast pro avoids', async () => {
   const app = new FakeApp(shopApp(), { beforePerform: (a, action) => { if (action.type === 'tap') a.scrollBy('list', 400); } });
   const { res } = await runOn(app, {
@@ -166,8 +211,11 @@ test('pro: ambiguous target: a per-row Add button with another row in its place 
   assert.deepEqual(app.performed, [{ type: 'tap', target: peek.centre('add:Milk') }]);
   assert.deepEqual(events.flatMap((e) => (e.type === 'validate' ? [e.outcome] : [])), ['missing-regrounded']);
   assert.equal(grounder.length, 1);
-  // The re-ground saw the fresh screen (Milk's row moved up, Tea now in its place).
-  assert.match(promptOf(grounder[0]!), /Tea/);
+  // The re-ground saw the fresh screen: Bread scrolled out at the top, Beans scrolled in at the bottom,
+  // its row partly visible and listed with its clipped bounds.
+  const seen = promptOf(grounder[0]!);
+  assert.match(textOf(grounder[0]!), /"Beans" id="item_title" @\(0,1900,720,100\)/);
+  assert.doesNotMatch(seen, /Bread/);
 });
 
 test('pro: a missing target (gone from the fresh screen) is re-grounded once instead of tapped blind', async () => {
@@ -178,7 +226,10 @@ test('pro: a missing target (gone from the fresh screen) is re-grounded once ins
     grounder: [reply({ reason: 'no Bread row', result: { status: 'not_found' } })],
   }, { goal: 'Open Bread', profile: 'pro' });
   assert.equal(res.status, 'failed');
+  assert.equal(res.reason, 'Bread is no longer visible');
+  // Nothing was tapped: not Bread's old point (now the Eggs row), not anything else.
   assert.deepEqual(app.performed, []);
+  assert.equal(app.screen, 'list');
   assert.deepEqual(events.flatMap((e) => (e.type === 'validate' ? [e.outcome] : [])), ['missing-not-found']);
   assert.equal(grounder.length, 1);
   assert.match(promptOf(planner[1]!), /tap on Bread -> FAILED/);
@@ -195,6 +246,28 @@ test('tap loop: 4 taps with no screen change end the step failed with cause stuc
   assert.equal(app.performed.length, 4);
   assert.equal(app.screen, 'login');
   // One verdict-only turn after the guard tripped.
+  assert.equal(planner.length, 5);
+  assert.match(promptOf(planner[4]!), /no more actions are allowed: answer done or failed/);
+  assert.equal(events.filter((e) => e.type === 'stuck').length, 1);
+});
+
+test('no progress: 4 different actions that change nothing end the step failed with cause stuck', async () => {
+  const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }));
+  const { res, planner, events } = await runOn(app, {
+    planner: [
+      act({ type: 'tap', target: { description: 'the Sign in to Shop title', index: app.find('title').index } }),
+      act({ type: 'swipe', direction: 'up', target: null }),
+      act({ type: 'hide_keyboard' }),
+      act({ type: 'press_key', key: 'enter' }),
+      act({ type: 'back' }),
+    ],
+  });
+  assert.equal(res.status, 'failed');
+  assert.equal(res.cause, 'stuck');
+  assert.match(res.reason, /4 actions in a row with no screen change/);
+  assert.doesNotMatch(res.reason, /repeated/);
+  assert.deepEqual(app.performed.map((a) => a.type), ['tap', 'swipe', 'hide_keyboard', 'press_key']);
+  assert.equal(app.screen, 'login');
   assert.equal(planner.length, 5);
   assert.match(promptOf(planner[4]!), /no more actions are allowed: answer done or failed/);
   assert.equal(events.filter((e) => e.type === 'stuck').length, 1);
@@ -267,19 +340,30 @@ for (const [name, action] of [
   });
 }
 
-test('abort mid-step while the planner call is in flight ends the step as aborted', async () => {
+test('abort mid-step while the planner call is in flight ends the step as aborted', { timeout: 10_000 }, async () => {
   const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }));
   const ctrl = new AbortController();
   const { llm, calls } = fakeLlm({ planner: [loginScript(app)[0]!, 'hang'] });
   // Abort once the second planner call has started (the fake model hangs until the signal fires).
-  const tick = (): void => { if (calls.length >= 2) ctrl.abort(); else setImmediate(tick); };
+  // Polling stops once the step has settled, whatever ended it.
+  let settled = false;
+  const tick = (): void => {
+    if (settled) return;
+    if (calls.length >= 2) ctrl.abort();
+    else setImmediate(tick);
+  };
   tick();
-  const res = await runFlashStep({ goal: 'Sign in', driver: app, llm, signal: ctrl.signal, maxActions: 8, appIds: [SHOP_APP], resolve: (t) => t.replace('${secrets.email}', EMAIL) });
+  // A `resolve` without a vault: only the step's redactor keeps the typed value out of the next prompt.
+  const res = await runFlashStep({ goal: 'Sign in', driver: app, llm, signal: ctrl.signal, maxActions: 8, appIds: [SHOP_APP], resolve: (t) => t.replace('${secrets.email}', EMAIL) })
+    .finally(() => { settled = true; });
   assert.equal(res.status, 'error');
   assert.equal(res.reason, 'aborted');
   assert.deepEqual(app.performed.map((a) => a.type), ['tap', 'input_text']);
   assert.equal(app.fields.email, EMAIL);
   assert.equal(calls.length, 2);
+  const second = promptOf(calls[1]!);
+  assert.ok(!second.includes(EMAIL), 'the typed value reached the planner');
+  assert.match(textOf(calls[1]!), /edit_text "\$\{secrets\.email\}" @\(60,500,/);
 });
 
 test('abort mid-step from the device side (between two actions) stops before the next action', async () => {

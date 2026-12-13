@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The agent loop runs one test step on a device: it observes the screen, plans an action, grounds its target and acts, under two profiles (`flash` and `pro`), with pre-action validation, an independent verdict, a no-progress guard and a bounded prompt context.
+The agent loop runs one test step on a device: it observes the screen, plans an action, grounds its target and acts, under two profiles (`flash` and `pro`), with a no-progress guard and a bounded prompt context in both. Pre-action validation and the independent verdict are `pro` only: `flash` acts on the observation it planned on and takes the planner's verdict.
 
 ## Requirements
 

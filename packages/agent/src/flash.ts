@@ -219,6 +219,9 @@ export interface FlashStepInput {
    * out; the screenshot included when the hierarchy is opaque), and after `set_appearance` by the
    * screenshot too. Once it trips the planner gets one verdict-only turn, as after `maxActions`;
    * if it still wants to act the step fails with `cause: 'stuck'`. `false` turns it off.
+   * The options are validated before the step starts: an invalid value (not a positive integer, or
+   * `maxRepeats` above `maxNoChange` when both are given) rejects `runFlashStep` with a RangeError,
+   * before the device is observed or a model is called, rather than returning an `error` result.
    */
   progress?: ProgressOptions | false;
 }
@@ -381,7 +384,8 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
  * Every unchanged turn says so in the history with how close the guard is (`screen unchanged (3
  * of 4 actions before stuck)`). When it trips (a `stuck` event), the planner gets one more turn to
  * judge the screen, like the turn after the last allowed action: a `done` or `failed` verdict is
- * used, and an action ends the step as `failed` with `cause: 'stuck'`.
+ * used, and an action ends the step as `failed` with `cause: 'stuck'`. Invalid `progress`
+ * options, like an invalid `maxActions`, reject with a RangeError before the step starts.
  *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
  * keeps or shows the models, on top of `scrub`.
@@ -527,7 +531,13 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
       let outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
       if (stuck) outcome += `; ${stuck.reason}; no more actions are allowed: answer done or failed`;
-      history.push(historyLine(intent, outside ? `${outcome}; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}` : outcome));
+      // Once stuck no action may follow, so outside the app the planner is told that done cannot pass instead.
+      if (outside) {
+        outcome += stuck
+          ? `; ${outside}; a done verdict cannot pass outside the app under test`
+          : `; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`;
+      }
+      history.push(historyLine(intent, outcome));
     }
   } catch (err) {
     const charged = usageOfError(err);

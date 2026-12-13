@@ -20,13 +20,17 @@ const PROGRESS_ROLE = /progress|activity_?indicator/i;
 
 /**
  * A clock-like token: `9:41`, `09:41:05`, `09:41:05.123`, `9:41 PM`, `9:41 a.m.`. Whether it is
- * the clock is decided by `isWallClock`, not by the shape alone (a time picker looks the same).
+ * the clock is decided by where it is (the status bar band) or by `isWallClock`, not by the shape
+ * alone (a time picker looks the same).
  */
 const TIME_TOKEN = /\b(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,]\d+)?)?(?:\s?([AaPp])\.?[Mm]\.?)?(?![\d:])/g;
 /** How far from the observation time a token may be and still be the clock (a tick, a slow observe). */
 const CLOCK_TOLERANCE_MIN = 2;
 const DAY_MIN = 24 * 60;
-/** Fraction of the screen height at the top that is the status bar region. */
+/**
+ * Fraction of the screen's longer side, from the top, that is the status bar band. The longer
+ * side, so the band keeps its size in landscape (5% of 2400 px either way).
+ */
 export const STATUS_BAR_FRACTION = 0.05;
 
 /** Minutes of the day the token can stand for: 24h, or both halves of the day for a 12h token without AM/PM. */
@@ -49,27 +53,81 @@ function isWallClock(h: number, m: number, ampm: string | undefined, at: Date): 
   });
 }
 
-const normalizeClock = (t: string | undefined, at: Date): string | undefined =>
-  t?.replace(TIME_TOKEN, (token, h: string, m: string, _s: string | undefined, ampm: string | undefined) =>
-    isWallClock(Number(h), Number(m), ampm, at) ? '<clock>' : token);
+/**
+ * Replaces clock tokens with `<clock>`. With no `at`, every valid time token is the clock (the
+ * status bar band, where the device clock lives whatever its time zone); with `at`, only tokens
+ * that equal the host's wall-clock time are.
+ */
+const normalizeClock = (t: string | undefined, at?: Date): string | undefined =>
+  t?.replace(TIME_TOKEN, (token, h: string, m: string, _s: string | undefined, ampm: string | undefined) => {
+    const clock = at ? isWallClock(Number(h), Number(m), ampm, at) : tokenMinutes(Number(h), Number(m), ampm).length > 0;
+    return clock ? '<clock>' : token;
+  });
 
 /** Roles that only lay out other nodes: an id or label on them says nothing about the content. */
 const CONTAINER_ROLE = /^(\w*_layout|\w*view_group|view|other|group|window|application|\w*scroll_view|recycler_view|\w*compose_view|decor_view|content_frame|table|collection)$/i;
 /** Roles that draw their own pixels; childless, the hierarchy cannot see what they show. */
-const SURFACE_ROLE = /(surface_view|texture_view|web_view|flutter_view|player_view|video|video_view|map|map_view)$/i;
+const SURFACE_ROLE = /^(surface_view|texture_view|web_view|flutter_view|player_view|video|video_view|map|map_view)$/i;
+/** Surfaces that keep small overlays as children (a map's Legal link and logo, a WebView's scroll handle). */
+const OVERLAID_SURFACE_ROLE = /^(web_view|map|map_view)$/i;
+/** A surface smaller than this fraction of the screen (an ad, a thumbnail, a hidden 0x0 view) does not count. */
+const SURFACE_MIN_AREA = 0.1;
+/** Children of a map or WebView smaller than this fraction of the screen are overlays, not content. */
+const OVERLAY_MAX_AREA = 0.05;
+/** A childless node without text or label covering at least this fraction of the screen is a canvas. */
+const CANVAS_MIN_AREA = 0.5;
+
+/** Screen size: the reported one, or the hierarchy's extent where it is missing or 0. */
+function screenSize(hierarchy: readonly UiNode[], screen?: { width: number; height: number }): { width: number; height: number } {
+  return {
+    width: screen?.width || Math.max(0, ...hierarchy.map((n) => n.bounds.x + n.bounds.width)),
+    height: screen?.height || Math.max(0, ...hierarchy.map((n) => n.bounds.y + n.bounds.height)),
+  };
+}
+
+/** Bottom of the status bar band: `STATUS_BAR_FRACTION` of the screen's longer side. */
+const statusBarBottom = (size: { width: number; height: number }): number =>
+  STATUS_BAR_FRACTION * Math.max(size.width, size.height);
+
+const area = (n: UiNode): number => Math.max(0, n.bounds.width) * Math.max(0, n.bounds.height);
+const inBand = (n: UiNode, bottom: number): boolean => n.bounds.y + n.bounds.height <= bottom;
 
 /**
  * Whether the hierarchy cannot see what is on screen, so the screenshot must be compared too:
- * - no node other than a container has a text, label or id (a canvas, a game, a Flutter or
- *   React Native screen without semantics, a single surface); or
- * - some node is a childless surface (surface_view, texture_view, web_view, flutter_view, a map,
- *   a video or player view): a map pan, a video frame or a WebView without accessibility changes
- *   only pixels.
+ * - some visible surface (surface_view, texture_view, web_view, flutter_view, a map, a video or
+ *   player view; the role matched whole, so `heat_map` is not one) covers at least 10% of the
+ *   screen and has no children, or, for a map or WebView, only small ones (each under 5% of the
+ *   screen: the Legal link and logo of an iOS map): a map pan, a video frame or a WebView without
+ *   accessibility changes only pixels;
+ * - some visible childless node that is not a container covers at least 50% of the screen with no
+ *   text or label (a drawing view, a game canvas), even if it has an id; or
+ * - no node other than a container has a text, label or id, nodes in the status bar band left out
+ *   (a canvas, a game, a Flutter or React Native screen without semantics, under a status-bar clock).
+ *
+ * `screen` is the logical screen size; missing or 0, the hierarchy's extent stands for it.
  */
-export function isOpaqueHierarchy(hierarchy: readonly UiNode[]): boolean {
+export function isOpaqueHierarchy(hierarchy: readonly UiNode[], screen?: { width: number; height: number }): boolean {
   if (hierarchy.length === 0) return true;
-  if (hierarchy.some((n) => n.children.length === 0 && SURFACE_ROLE.test(n.role))) return true;
-  return !hierarchy.some((n) => !CONTAINER_ROLE.test(n.role) && Boolean(n.text || n.label || n.id));
+  const size = screenSize(hierarchy, screen);
+  const screenArea = size.width * size.height;
+  const byIndex = new Map(hierarchy.map((n) => [n.index, n]));
+  const visible = (n: UiNode) => n.visibleToUser !== false;
+  const opaqueSurface = (n: UiNode): boolean => {
+    if (!visible(n) || !SURFACE_ROLE.test(n.role) || area(n) < SURFACE_MIN_AREA * screenArea) return false;
+    if (n.children.length === 0) return true;
+    if (!OVERLAID_SURFACE_ROLE.test(n.role)) return false;
+    return n.children.every((i) => {
+      const child = byIndex.get(i);
+      return !child || area(child) < OVERLAY_MAX_AREA * screenArea;
+    });
+  };
+  if (hierarchy.some(opaqueSurface)) return true;
+  const canvas = (n: UiNode): boolean =>
+    visible(n) && n.children.length === 0 && !CONTAINER_ROLE.test(n.role) && !n.text && !n.label &&
+    area(n) >= CANVAS_MIN_AREA * screenArea;
+  if (screenArea > 0 && hierarchy.some(canvas)) return true;
+  const bottom = statusBarBottom(size);
+  return !hierarchy.some((n) => !CONTAINER_ROLE.test(n.role) && !inBand(n, bottom) && Boolean(n.text || n.label || n.id));
 }
 
 /**
@@ -79,12 +137,13 @@ export function isOpaqueHierarchy(hierarchy: readonly UiNode[]): boolean {
 export const changesOnlyPixels = (a: StepAction): boolean => a.type === 'set_appearance';
 
 /** The parts of a node that identify the screen, volatile content left out. */
-function stableNode(n: UiNode, clockAt: Date, statusBarBottom: number): unknown[] {
+function stableNode(n: UiNode, clockAt: Date | undefined, bandBottom: number): unknown[] {
   const progress = PROGRESS_ROLE.test(n.role);
   const b = n.bounds;
-  // The clock is only looked for where it lives: the status bar, or anywhere when the app is unknown.
-  const at = b.y + b.height <= statusBarBottom ? clockAt : undefined;
-  const norm = (t: string | undefined) => (at ? normalizeClock(t, at) : t);
+  // In the status bar band any time is the device clock (whatever its time zone). Elsewhere a time
+  // is content, unless the foreground app is unknown (`clockAt` set): then it is the clock when it
+  // is the host's wall-clock time.
+  const norm = (t: string | undefined) => (inBand(n, bandBottom) ? normalizeClock(t) : clockAt ? normalizeClock(t, clockAt) : t);
   return [
     n.role,
     n.id ?? null,
@@ -106,11 +165,13 @@ function stableNode(n: UiNode, clockAt: Date, statusBarBottom: number): unknown[
  *
  * It hashes the foreground app, the screen size and the hierarchy (role, id, text, label, hint,
  * bounds, enabled/checked/focused/selected and children of every node). Volatile content is left out:
- * - the clock: a time token (`9:41`, `21:41`, `09:41:05.2`, `9:41 PM`) that equals the wall-clock
- *   time at `obs.takenAt` (now when it is missing), in host local time, within ±2 minutes. Other
- *   times are content (a time picker, a media position) and count. When the foreground app is
- *   known, only nodes inside the status bar region (the top 5% of the screen) are looked at:
- *   `UiNode` carries no package, so "outside the app" is approximated by that region.
+ * - the clock: any time token (`9:41`, `21:41`, `09:41:05.2`, `9:41 PM`) in a node inside the
+ *   status bar band (the top 5% of the screen's longer side), with no comparison to the host's
+ *   clock, since the device's time zone may differ. `UiNode` carries no package, so "outside the
+ *   app" is approximated by that band. Times elsewhere are content (a time picker, a media
+ *   position) and count, except when the foreground app is unknown: then a token anywhere that
+ *   equals the wall-clock time at `obs.takenAt` (now when it is missing), in host local time,
+ *   within ±2 minutes, is the clock too.
  * - the text and label of progress indicators (normalised role matching
  *   `progress|activity_?indicator`), so a moving percentage alone is not progress.
  *
@@ -125,15 +186,14 @@ function stableNode(n: UiNode, clockAt: Date, statusBarBottom: number): unknown[
 export function screenFingerprint(obs: Observation): string {
   const h = createHash('sha256');
   const takenAt = Number.isFinite(obs.takenAt) && obs.takenAt > 0 ? obs.takenAt : Date.now();
-  const height = obs.screen?.height ?? Math.max(0, ...obs.hierarchy.map((n) => n.bounds.y + n.bounds.height));
-  const statusBarBottom = obs.foregroundApp ? height * STATUS_BAR_FRACTION : Infinity;
-  const clockAt = new Date(takenAt);
+  const bandBottom = statusBarBottom(screenSize(obs.hierarchy, obs.screen));
+  const clockAt = obs.foregroundApp ? undefined : new Date(takenAt);
   h.update(JSON.stringify([
     obs.foregroundApp,
     obs.screen ? [obs.screen.width, obs.screen.height] : null,
-    obs.hierarchy.map((n) => stableNode(n, clockAt, statusBarBottom)),
+    obs.hierarchy.map((n) => stableNode(n, clockAt, bandBottom)),
   ]));
-  if (isOpaqueHierarchy(obs.hierarchy)) h.update('\0screenshot:').update(obs.screenshot);
+  if (isOpaqueHierarchy(obs.hierarchy, obs.screen)) h.update('\0screenshot:').update(obs.screenshot);
   return h.digest('hex');
 }
 
@@ -148,7 +208,9 @@ export interface ProgressOptions {
   maxNoChange?: number;
   /**
    * Identical consecutive actions (waits excluded) on an unchanged screen after which the step is
-   * stuck. At most `maxNoChange`. Default 4.
+   * stuck. Default 4, or `maxNoChange` when that is lower. Giving both with `maxRepeats` above
+   * `maxNoChange` is a RangeError; given alone above the default `maxNoChange`, it never trips
+   * before `maxNoChange` does.
    */
   maxRepeats?: number;
 }
@@ -188,8 +250,8 @@ export class NoProgressGuard {
 
   constructor(opts: ProgressOptions = {}) {
     this.maxNoChange = threshold('maxNoChange', opts.maxNoChange, DEFAULT_MAX_NO_CHANGE);
-    this.maxRepeats = threshold('maxRepeats', opts.maxRepeats, DEFAULT_MAX_REPEATS);
-    if (this.maxRepeats > this.maxNoChange) {
+    this.maxRepeats = threshold('maxRepeats', opts.maxRepeats, Math.min(DEFAULT_MAX_REPEATS, this.maxNoChange));
+    if (opts.maxNoChange !== undefined && opts.maxRepeats !== undefined && this.maxRepeats > this.maxNoChange) {
       throw new RangeError(`progress.maxRepeats (${this.maxRepeats}) must not exceed progress.maxNoChange (${this.maxNoChange})`);
     }
   }

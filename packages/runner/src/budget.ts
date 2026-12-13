@@ -3,7 +3,7 @@ import type { TestCase } from '@appolo/spec';
 
 /**
  * Budget model for a run and the tests in it: how long a test may run, how much it may spend and
- * how many device actions a step may take, plus the run-wide spend limit.
+ * how many device actions a test may take (a running total across its steps, see run-test.ts), plus the run-wide spend limit.
  *
  * Precedence for each per-test value (`resolveTestBudget`):
  *
@@ -44,7 +44,7 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 export interface BudgetValues {
   timeoutS?: number;
   maxCostUsd?: number;
-  /** Device actions per step (Flash `maxActions`). */
+  /** Device actions for the whole test: runTest gives each step what the earlier steps left (Flash `maxActions`). */
   maxActions?: number;
 }
 

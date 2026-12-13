@@ -20,6 +20,17 @@ export {
   type TestBudget,
   type TestBudgetSpec,
 } from './budget.js';
+export {
+  expectedText,
+  runTest,
+  type ArtifactSink,
+  type AssertionOutcome,
+  type AssertionRunner,
+  type RunTestInput,
+  type StepRecord,
+  type TestEvent,
+  type TestResult,
+} from './run-test.js';
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 

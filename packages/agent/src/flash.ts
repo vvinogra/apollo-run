@@ -712,7 +712,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
    * only, so replay can resolve them again; see keptAction for text another scrub would change.
    */
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions: actions.map((a) => keptAction(a, vaultScrub, callerScrub, secrets)), actionsUsed: used, usage });
   const userScrub = input.scrub ?? identity;
   /** The values `resolve` put into what the driver received (see SecretRedactor). */
   const secrets = new SecretRedactor({ onTooShort: (info) => input.onEvent?.({ type: 'secret-too-short', ...info }) });

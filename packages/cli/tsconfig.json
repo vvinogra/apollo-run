@@ -9,7 +9,19 @@
   ],
   "references": [
     {
+      "path": "../agent"
+    },
+    {
+      "path": "../devices"
+    },
+    {
+      "path": "../providers"
+    },
+    {
       "path": "../runner"
+    },
+    {
+      "path": "../spec"
     },
     {
       "path": "../mcp"

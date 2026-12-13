@@ -1,0 +1,339 @@
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import type { Profile, StructuredLlm } from '@appolo/agent';
+import { createDevicePool, type DeviceFilter, type DevicePool } from '@appolo/devices';
+import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
+import {
+  formatBudgetSummary,
+  runSuite,
+  type DriverLease,
+  type RunBudgetConfig,
+  type RunProblem,
+  type SuiteTestOptions,
+} from '@appolo/runner';
+import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
+import { jsonlSink } from './sink.js';
+
+export const EXIT_USAGE = 2;
+/** The second Ctrl-C: 128 + SIGINT. */
+export const EXIT_INTERRUPTED = 130;
+
+export interface Output {
+  write(text: string): unknown;
+}
+
+/** Where SIGINT/SIGTERM come from (process by default). */
+export interface SignalSource {
+  on(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+  off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+}
+
+/** A device pool; `releaseAll` (LocalDevicePool) is called when the run ends. */
+export type CliPool = DevicePool & { releaseAll?(): Promise<void> };
+
+export interface CliDeps {
+  cwd: string;
+  env: Env;
+  /** Home directory, for the user-level config path. */
+  home: string;
+  /** The user-level models config. Default: `$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`. */
+  userConfigPath?: string;
+  stdout: Output;
+  stderr: Output;
+  signals: SignalSource;
+  /** Called on the second Ctrl-C only. */
+  exit(code: number): void;
+  /** Called once, when the first test needs a device. */
+  createPool(): CliPool;
+  /** The model client for one test, charged to `meter`. Default: a real LlmClient over `config`. */
+  llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
+  /** Extra runSuite test options (tests shorten grace periods). */
+  testOptions?: Partial<SuiteTestOptions>;
+}
+
+function defaultDeps(): CliDeps {
+  return {
+    cwd: process.cwd(),
+    env: process.env,
+    home: homedir(),
+    stdout: process.stdout,
+    stderr: process.stderr,
+    signals: process,
+    exit: (code) => process.exit(code),
+    createPool: () => createDevicePool(),
+  };
+}
+
+export class UsageError extends Error {
+  override readonly name = 'UsageError';
+}
+
+export const USAGE = `Usage: appolo <command> [options]
+
+Commands:
+  run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
+
+Run options:
+  --profile flash|pro      Agent profile (default flash)
+  --strict                 Flaky tests count as failed
+  --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
+  --env <name>             Env name or file (default: dev, or the only env)
+  --max-cost-usd <usd>     Cap on each test's cost
+  --timeout-s <s>          Cap on each test's time limit
+  --max-actions <n>        Cap on each test's device actions
+  --platform android|ios   Only use devices of this platform
+  --device <serial>        Use this device
+  --models <file>          Models config (trusted unless inside the workspace)
+  -h, --help               Show this help
+
+Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
+`;
+
+export interface RunOptions {
+  paths: string[];
+  profile: Profile;
+  strict: boolean;
+  artifacts: string;
+  env?: string;
+  maxCostUsd?: number;
+  timeoutS?: number;
+  maxActions?: number;
+  platform?: 'android' | 'ios';
+  device?: string;
+  models?: string;
+  help: boolean;
+}
+
+function positiveNumber(flag: string, raw: string | undefined, integer = false): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (raw.trim() === '' || !Number.isFinite(n) || n <= 0 || (integer && !Number.isInteger(n))) {
+    throw new UsageError(`--${flag} must be a positive ${integer ? 'integer' : 'number'}, got "${raw}"`);
+  }
+  return n;
+}
+
+function oneOf<T extends string>(flag: string, raw: string | undefined, allowed: readonly T[]): T | undefined {
+  if (raw === undefined) return undefined;
+  if (!(allowed as readonly string[]).includes(raw)) throw new UsageError(`--${flag} must be one of ${allowed.join(', ')}, got "${raw}"`);
+  return raw as T;
+}
+
+/** Parse `appolo run` arguments. Throws UsageError. */
+export function parseRunArgs(args: readonly string[]): RunOptions {
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      strict: true,
+      options: {
+        profile: { type: 'string' },
+        strict: { type: 'boolean' },
+        artifacts: { type: 'string' },
+        env: { type: 'string' },
+        'max-cost-usd': { type: 'string' },
+        'timeout-s': { type: 'string' },
+        'max-actions': { type: 'string' },
+        platform: { type: 'string' },
+        device: { type: 'string' },
+        models: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    }));
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
+  }
+  const nonEmpty = (flag: string, v: string | undefined): string | undefined => {
+    if (v !== undefined && v.trim() === '') throw new UsageError(`--${flag} must not be empty`);
+    return v;
+  };
+  const opts: RunOptions = {
+    paths: positionals,
+    profile: oneOf('profile', values.profile, ['flash', 'pro'] as const) ?? 'flash',
+    strict: values.strict ?? false,
+    artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
+    help: values.help ?? false,
+  };
+  const env = nonEmpty('env', values.env);
+  const maxCostUsd = positiveNumber('max-cost-usd', values['max-cost-usd']);
+  const timeoutS = positiveNumber('timeout-s', values['timeout-s']);
+  const maxActions = positiveNumber('max-actions', values['max-actions'], true);
+  const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
+  const device = nonEmpty('device', values.device);
+  const models = nonEmpty('models', values.models);
+  return {
+    ...opts,
+    ...(env !== undefined ? { env } : {}),
+    ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+    ...(timeoutS !== undefined ? { timeoutS } : {}),
+    ...(maxActions !== undefined ? { maxActions } : {}),
+    ...(platform ? { platform } : {}),
+    ...(device !== undefined ? { device } : {}),
+    ...(models !== undefined ? { models } : {}),
+  };
+}
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** The CLI entry: returns the exit code. Never calls process.exit, except through `deps.exit` on a second Ctrl-C. */
+export async function main(argv: readonly string[], overrides: Partial<CliDeps> = {}): Promise<number> {
+  const deps: CliDeps = { ...defaultDeps(), ...overrides };
+  const [command, ...rest] = argv;
+  if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
+    deps[command === undefined ? 'stderr' : 'stdout'].write(USAGE);
+    return command === undefined ? EXIT_USAGE : 0;
+  }
+  if (command !== 'run') {
+    deps.stderr.write(`appolo: unknown command "${command}"\n\n${USAGE}`);
+    return EXIT_USAGE;
+  }
+  let opts: RunOptions;
+  try {
+    opts = parseRunArgs(rest);
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    deps.stderr.write(`appolo run: ${err.message}\nRun "appolo --help" for usage.\n`);
+    return EXIT_USAGE;
+  }
+  if (opts.help) {
+    deps.stdout.write(USAGE);
+    return 0;
+  }
+  return runCommand(opts, deps);
+}
+
+async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
+  const { stdout, stderr, env, cwd } = deps;
+  const artifactsDir = path.resolve(cwd, opts.artifacts);
+  const problems: RunProblem[] = [];
+  const controller = new AbortController();
+
+  let interrupts = 0;
+  const onSignal = (): void => {
+    interrupts++;
+    if (interrupts === 1) {
+      stderr.write('\nappolo: cancelling the run (finishing the current step, writing reports); press Ctrl-C again to exit now\n');
+      controller.abort(new Error('cancelled by signal'));
+    } else {
+      stderr.write('\nappolo: exiting now\n');
+      deps.exit(EXIT_INTERRUPTED);
+    }
+  };
+  deps.signals.on('SIGINT', onSignal);
+  deps.signals.on('SIGTERM', onSignal);
+  // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
+  const keepAlive = setInterval(() => {}, 60_000);
+  let pool: CliPool | undefined;
+
+  try {
+    let workspace: Workspace | undefined;
+    let plan: RunPlan | undefined;
+    try {
+      workspace = await findWorkspace(cwd);
+      plan = await planRun({
+        workspace,
+        selectors: opts.paths,
+        ...(opts.env !== undefined ? { env: opts.env } : {}),
+        ...(opts.platform ? { platform: opts.platform } : {}),
+        cwd,
+        processEnv: env,
+      });
+    } catch (err) {
+      problems.push({ kind: 'spec', message: messageOf(err) });
+    }
+
+    let models: ProvidersConfig | undefined;
+    try {
+      const loaded = await loadModelsConfig({
+        ...(opts.models !== undefined ? { flagPath: opts.models } : {}),
+        userConfigPath: deps.userConfigPath ?? defaultUserConfigPath(env, deps.home),
+        ...(workspace ? { workspace } : {}),
+        env,
+        cwd,
+      });
+      models = loaded.config;
+      const { source } = loaded;
+      stdout.write(`models: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}\n`);
+      // Fail before any device work when the real client has no model to call.
+      if (!deps.llm) resolveRoleModel('planner', models, env);
+    } catch (err) {
+      problems.push({ kind: 'config', message: messageOf(err) });
+    }
+
+    const vault = plan?.env.vault;
+    const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
+    for (const s of plan?.skipped ?? []) stdout.write(`skipped ${s.test.id}: ${s.reason}\n`);
+
+    const app = plan?.env.app ?? {};
+    const appIds = opts.platform ? [app[opts.platform]] : [app.android, app.ios];
+    const ids = [...new Set(appIds.filter((a): a is string => !!a))];
+    const budget: RunBudgetConfig = {
+      caps: {
+        ...(opts.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
+        ...(opts.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}),
+        ...(opts.maxActions !== undefined ? { maxActionsPerTest: opts.maxActions } : {}),
+      },
+    };
+    const filter: DeviceFilter = {
+      ...(opts.platform ? { platform: opts.platform } : {}),
+      ...(opts.device !== undefined ? { id: opts.device } : {}),
+    };
+    const config = models;
+    const llm = (meter: CostMeter, test: CompiledTest): StructuredLlm =>
+      deps.llm ? deps.llm(config!, meter, test) : createLlmClient({ config: config!, env, meter });
+
+    // With a spec or config problem nothing runs; runSuite still writes the reports.
+    const tests = problems.length || !plan || !config ? [] : plan.selected;
+    const result = await runSuite({
+      suiteName: workspace ? path.basename(workspace.root) : 'appolo',
+      tests,
+      acquireDriver: async (_test, signal): Promise<DriverLease> => {
+        pool ??= deps.createPool();
+        const p = pool;
+        const driver = await p.acquire(filter, signal);
+        return {
+          driver,
+          platform: driver.device.platform,
+          // TODO(reset): DevicePool has no reset/discard yet. Releasing disposes the driver session
+          // (LocalDevicePool.release), so a stray call cannot reach the next test through it, but the
+          // device itself is not reset when `reset` is true.
+          release: async () => {
+            await p.release(driver);
+          },
+        };
+      },
+      llm,
+      budget,
+      signal: controller.signal,
+      artifactsDir,
+      sink: (_test, dir) => jsonlSink(dir, { scrub, relativeTo: cwd }),
+      strict: opts.strict,
+      problems,
+      ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
+      testOptions: {
+        profile: opts.profile,
+        ...(vault ? { vault } : {}),
+        ...(ids.length ? { appIds: ids } : {}),
+        ...deps.testOptions,
+      },
+    });
+
+    stdout.write(`${formatBudgetSummary(result.budget)}\n`);
+    for (const p of result.problems) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);
+    if (result.reports) {
+      stdout.write(`reports:\n  ${result.reports.junit}\n  ${result.reports.summary}\n  ${result.reports.json}\n`);
+    }
+    if (result.cancelled) stdout.write('run cancelled\n');
+    stdout.write(`exit code ${result.exitCode}\n`);
+    return result.exitCode;
+  } finally {
+    clearInterval(keepAlive);
+    deps.signals.off('SIGINT', onSignal);
+    deps.signals.off('SIGTERM', onSignal);
+    await pool?.releaseAll?.().catch(() => {});
+  }
+}

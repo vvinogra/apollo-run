@@ -131,17 +131,17 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * checked and it is told the installed app ids.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = Date.now() + this.readinessTimeoutMs;
+    const deadline = this.clock.now() + this.readinessTimeoutMs;
     await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
     this.spawnRunner();
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
     } catch (e) {
       if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
-      if (deadline - Date.now() <= 0) throw e;
+      if (deadline - this.clock.now() <= 0) throw e;
       await this.stopRunner();
       signal.throwIfAborted();
-      const remaining = deadline - Date.now();
+      const remaining = deadline - this.clock.now();
       if (remaining <= 0) throw e;
       this.spawnRunner();
       await this.awaitReady(signal, remaining);
@@ -173,6 +173,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     const child = this.runner;
     return awaitDriverReady(this.rpc, {
       platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
+      now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
       processExited: () => (child && child.hasExited()
         ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
         : null),

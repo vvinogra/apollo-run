@@ -201,18 +201,18 @@ export class AndroidDriver extends GrpcDriverBase {
    * identity.
    */
   private async startAndAwaitReady(signal: AbortSignal): Promise<void> {
-    const deadline = Date.now() + this.readinessTimeoutMs;
+    const deadline = this.clock.now() + this.readinessTimeoutMs;
     this.spawnInstrumentation();
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
     } catch (e) {
       if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
-      const left = deadline - Date.now();
+      const left = deadline - this.clock.now();
       if (left <= 0) throw e;
-      const gone = await this.stopInstrumentation(left, AbortSignal.any([signal, AbortSignal.timeout(left)]));
+      const gone = await this.stopInstrumentation(left, AbortSignal.any([signal, this.clock.timeout(left)]));
       if (!gone) throw e; // a live old host still holds the stale binding; a second start would race it
       signal.throwIfAborted();
-      const remaining = deadline - Date.now();
+      const remaining = deadline - this.clock.now();
       if (remaining <= 0) throw e;
       this.spawnInstrumentation();
       await this.awaitReady(signal, remaining);
@@ -227,6 +227,8 @@ export class AndroidDriver extends GrpcDriverBase {
       timeoutMs,
       pollMs: this.readinessPollMs,
       signal,
+      now: () => this.clock.now(),
+      sleep: (ms, s) => this.clock.sleep(ms, s),
       processExited: () => (child && child.hasExited()
         ? `instrumentation exited (code ${String(child.exitCode())}): ${this.instrumentationLog.recent(5).join(' | ') || 'no output'}`
         : null),
@@ -262,7 +264,7 @@ export class AndroidDriver extends GrpcDriverBase {
     // Clearing the test package drops an AccessibilityManager binding held by its UID (stale UiAutomation, #86).
     await this.adb.clearData(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
     // The instrumentation runs in the target package's process (app.appolo.android), not in the test package's.
-    return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal);
+    return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal, this.clock);
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {

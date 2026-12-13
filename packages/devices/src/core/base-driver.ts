@@ -12,6 +12,7 @@ import { parseHierarchy } from './hierarchy.js';
 import { assertFinite } from './quote.js';
 import { pollUntilStable } from './stable.js';
 import { abortError } from './process.js';
+import { systemClock, type Clock } from './clock.js';
 
 export interface BaseDriverOptions {
   device: DeviceInfo;
@@ -27,6 +28,8 @@ export interface BaseDriverOptions {
    * restart happens and every later call fails: another runner owns the device.
    */
   leaseSignal?: AbortSignal;
+  /** Time source for readiness deadlines, process-gone polling and the waitForStable poll. Default: wall clock. */
+  clock?: Clock;
 }
 
 /** gRPC status codes that mean the driver process is gone, not that the action failed. */
@@ -44,6 +47,7 @@ export abstract class GrpcDriverBase implements Driver {
   protected readonly cleanup: CleanupStack;
   protected readonly lifetime = new AbortController();
   protected tempDir: string | null = null;
+  protected readonly clock: Clock;
   private readonly signals: SignalCleanup;
   private unregisterSignals: (() => void) | null = null;
   private readonly tempRoot: string;
@@ -76,6 +80,7 @@ export abstract class GrpcDriverBase implements Driver {
     this.quality = opts.screenshotQuality ?? 80;
     this.cleanup = new CleanupStack(this.lifetime);
     this.leaseSignal = opts.leaseSignal;
+    this.clock = opts.clock ?? systemClock;
     const lease = opts.leaseSignal;
     if (lease) {
       const onLost = (): void => this.lifetime.abort(lease.reason);
@@ -179,7 +184,7 @@ export abstract class GrpcDriverBase implements Driver {
         throw new DriverActionError('waitForStable', raw.message ?? 'driver returned no screenshot');
       }
       return raw.screenshot;
-    }, opts);
+    }, opts, this.clock);
     const obs = await this.observe(opts.signal);
     return { ...obs, ...result };
   }

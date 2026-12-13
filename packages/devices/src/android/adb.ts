@@ -12,7 +12,8 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AdbShellPolicy, assertPackageName, type RunOptions, type RunResult } from '@appolo/security';
-import { defaultRunner, type Runner, sleep } from '../core/process.js';
+import { defaultRunner, type Runner } from '../core/process.js';
+import { systemClock, type Clock } from '../core/clock.js';
 
 /** The driver app; the instrumentation runs in this package's process. */
 export const ANDROID_DRIVER_PACKAGE = 'app.appolo.android';
@@ -162,8 +163,8 @@ export class Adb {
   }
 
   /** Poll until the package has no process (no blind sleep). Returns false at the cap or on abort. */
-  async waitForProcessGone(serial: string, pkg: string, capMs = 5_000, pollMs = 250, signal?: AbortSignal): Promise<boolean> {
-    const started = Date.now();
+  async waitForProcessGone(serial: string, pkg: string, capMs = 5_000, pollMs = 250, signal?: AbortSignal, clock: Clock = systemClock): Promise<boolean> {
+    const started = clock.now();
     for (;;) {
       if (signal?.aborted) return false;
       try {
@@ -172,8 +173,8 @@ export class Adb {
         if (signal?.aborted) return false;
         throw e;
       }
-      if (Date.now() - started >= capMs) return false;
-      await sleep(Math.min(pollMs, Math.max(0, capMs - (Date.now() - started))), signal).catch(() => undefined);
+      if (clock.now() - started >= capMs) return false;
+      await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
     }
   }
 }

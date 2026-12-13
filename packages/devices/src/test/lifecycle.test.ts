@@ -1,16 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DriverNotReadyError } from '../types.js';
 import { Adb } from '../android/adb.js';
 import { PortAllocator } from '../core/ports.js';
 import { CHECKSUM_MANIFEST, expectedChecksum, installHelper, sha256Artifact } from '../core/integrity.js';
 import { InstallPolicy } from '@appolo/security';
-import { ANDROID_HIERARCHY, FakeHost, FakeRpc, IOS_HIERARCHY } from '../testing/fakes.js';
-import { artifactsDir, makeAndroid, makeIos } from './helpers.js';
+import { ANDROID_HIERARCHY, FakeClock, FakeHost, FakeRpc, IOS_HIERARCHY } from '../testing/fakes.js';
+import { artifactsDir, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 const gone = (): Error => Object.assign(new Error('UNAVAILABLE'), { code: 14 });
 const instrumentations = (host: FakeHost) => host.spawned.filter((c) => c.args.includes('instrument'));
@@ -161,14 +160,27 @@ test('iOS: a port answered by another session (UNAUTHENTICATED) moves to the nex
 
 // D10 ------------------------------------------------------------------------
 
+// On virtual time: on the wall clock a stall under load used up the budget
+// before the restart, so the restart count depended on machine load.
 test('readiness: both attempts share one deadline, so start fails within readinessTimeoutMs', async () => {
-  const a = makeAndroid({ readinessTimeoutMs: 600 });
+  const clock = new FakeClock();
+  const a = makeAndroid({ readinessTimeoutMs: 600, clock });
+  a.rpc.on('getHierarchy', () => ({ success: false, message: 'UiAutomation not connected', screenWidth: 0, screenHeight: 0 }));
+  const started = clock.now();
+  await assert.rejects(a.driver.start(), { reason: 'hierarchy_unavailable' });
+  const took = clock.now() - started;
+  assert.equal(instrumentations(a.host).length, 2, 'still restarts once');
+  assert.ok(took <= 600, `failed after ${took} ms of virtual time, budget 600 ms (a fresh budget for the restart would take 1000 ms)`);
+});
+
+test('readiness on the wall clock: start still fails near readinessTimeoutMs', async () => {
+  // Only a loose bound: whether the restart fits on a loaded machine is not checked here.
+  const a = makeAndroid({ readinessTimeoutMs: 300 });
   a.rpc.on('getHierarchy', () => ({ success: false, message: 'UiAutomation not connected', screenWidth: 0, screenHeight: 0 }));
   const started = Date.now();
   await assert.rejects(a.driver.start(), { reason: 'hierarchy_unavailable' });
   const took = Date.now() - started;
-  assert.equal(instrumentations(a.host).length, 2, 'still restarts once');
-  assert.ok(took < 900, `failed after ${took} ms, budget 600 ms`);
+  assert.ok(took < 5_000, `failed after ${took} ms, budget 300 ms`);
 });
 
 // D9 / D17 -------------------------------------------------------------------
@@ -276,7 +288,7 @@ test('pinned hashes compiled into the package take precedence over the sidecar m
 });
 
 test('the helper installed is a private copy of what was hashed (no swap between check and install)', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-toctou-'));
+  const dir = testTempDir('appolo-toctou-');
   const apk = join(dir, 'driver.apk');
   writeFileSync(apk, 'apk');
   const policy = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], cliFlag: true });
@@ -303,7 +315,7 @@ test('the helper installed is a private copy of what was hashed (no swap between
 });
 
 test('iOS runner bundle is checked with the tree hash the build script writes', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-runner-'));
+  const dir = testTempDir('appolo-runner-');
   const app = join(dir, 'Runner.app');
   mkdirSync(join(app, 'Frameworks'), { recursive: true });
   writeFileSync(join(app, 'Info.plist'), 'plist');

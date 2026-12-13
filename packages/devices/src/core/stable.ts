@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { WaitForStableOptions } from '../types.js';
-import { sleep, throwIfAborted } from './process.js';
+import { throwIfAborted } from './process.js';
+import { systemClock, type Clock } from './clock.js';
 
 export const DEFAULT_STABLE_POLL_MS = 300;
 export const DEFAULT_STABLE_CAP_MS = 5_000;
@@ -19,12 +20,17 @@ export interface StableResult { stable: boolean; waitedMs: number; polls: number
  * cap with `stable: false` instead of hanging the test. Each capture gets at
  * most the time left before the cap (and never more than 10 s), so a slow or
  * hung screenshot cannot push the wait past the cap.
+ *
+ * `clock` supplies the time and the waits between polls (default: wall clock),
+ * so a test can play the cap out on virtual time. The per-capture budget stays
+ * a real timer, because it bounds a real screenshot call.
  */
 export async function pollUntilStable(
   capture: (signal: AbortSignal, timeoutMs: number) => Promise<Uint8Array>,
   opts: WaitForStableOptions = {},
-  now: () => number = Date.now,
+  clock: Pick<Clock, 'now' | 'sleep'> = systemClock,
 ): Promise<StableResult> {
+  const now = (): number => clock.now();
   const pollMs = Math.max(0, opts.pollMs ?? DEFAULT_STABLE_POLL_MS);
   const capMs = Math.max(0, opts.capMs ?? DEFAULT_STABLE_CAP_MS);
   const started = now();
@@ -41,7 +47,7 @@ export async function pollUntilStable(
     if (previous !== undefined && hash === previous) return { stable: true, waitedMs, polls };
     previous = hash;
     if (waitedMs + pollMs > capMs) return { stable: false, waitedMs, polls };
-    await sleep(pollMs, opts.signal);
+    await clock.sleep(pollMs, opts.signal);
   }
 }
 

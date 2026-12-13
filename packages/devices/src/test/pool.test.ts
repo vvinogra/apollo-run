@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { existsSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo, Driver } from '../types.js';
 import { DeviceLock, LocalDevicePool, PoolClosedError, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
+// Every lock dir comes from testTempDir: several tests leave lock files behind on
+// purpose (owned by a fake "other process", or by a child that was killed), so
+// the dirs are removed after the file rather than relying on release().
+import { testTempDir } from './helpers.js';
 
 const devices: DeviceInfo[] = [
   { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'a', osVersion: '14', state: 'ready' },
@@ -25,7 +29,7 @@ function fakeDriver(device: DeviceInfo, log: string[]): Driver {
   };
 }
 
-function makePool(lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'))) {
+function makePool(lockDir = testTempDir('appolo-locks-')) {
   const log: string[] = [];
   const pool = new LocalDevicePool({
     lockDir, pollMs: 10,
@@ -46,7 +50,7 @@ test('two shards ask for Android devices and two are free: each gets a different
 });
 
 test('two runner processes (two pools sharing the lock dir) never share a device', async () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   const p1 = makePool(lockDir).pool;
   const p2 = makePool(lockDir).pool;
   const a = await p1.acquire({ platform: 'android' });
@@ -86,7 +90,7 @@ test('lease is released when the test throws, and waiting can be aborted', async
 });
 
 test('driver creation failure releases the lease', async () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   let fail = true;
   const pool = new LocalDevicePool({
     lockDir, pollMs: 10, discover: async () => devices,
@@ -100,7 +104,7 @@ test('driver creation failure releases the lease', async () => {
 });
 
 test('lock files: live owner blocks, dead owner is taken over, release only removes our own lock', () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   const l1 = new DeviceLock('emulator-5554', lockDir);
   assert.ok(l1.tryAcquire());
   const l2 = new DeviceLock('emulator-5554', lockDir);
@@ -143,7 +147,7 @@ test('cross-process stale-lock takeover race: at most one process ever holds the
     console.log(ok ? 'GOT' : 'no');
     await new Promise((r) => setTimeout(r, 1500));`;
   for (let trial = 0; trial < 4; trial++) {
-    const dir = mkdtempSync(join(tmpdir(), 'appolo-lockrace-'));
+    const dir = testTempDir('appolo-lockrace-');
     writeFileSync(join(dir, 'emulator-5554.lock'), JSON.stringify({ pid: 2 ** 22 + 4242, host: hostname(), token: 'stale' }));
     const startAt = String(Date.now() + 800);
     const outs = await Promise.all(Array.from({ length: 12 }, () => runChild(code, [dir, startAt])));
@@ -153,7 +157,7 @@ test('cross-process stale-lock takeover race: at most one process ever holds the
 });
 
 test('a crash before the lock content is written cannot leave an empty lock forever', () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   const lock = new DeviceLock('emulator-5554', lockDir, { unreadableStaleMs: 5_000 });
   // What the old openSync('wx') + crash left behind: an empty lock file.
   writeFileSync(lock.path, '');
@@ -169,7 +173,7 @@ test('a crash before the lock content is written cannot leave an empty lock fore
 });
 
 test('a lock whose pid was reused by another process is stale (start time or heartbeat)', () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   const lock = new DeviceLock('emulator-5554', lockDir, { staleAfterMs: 1_000 });
   // Our parent is alive but did not take this lock: its start time differs, or its heartbeat is old.
   writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'reused', startTime: 'not-the-real-start', heartbeatMs: 100 }));
@@ -186,7 +190,7 @@ test('a lock whose pid was reused by another process is stale (start time or hea
 });
 
 test('held locks are released when the process exits (Ctrl-C ends in process.exit)', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-lockexit-'));
+  const dir = testTempDir('appolo-lockexit-');
   const code = `
     import { DeviceLock } from ${JSON.stringify(POOL_URL)};
     const l = new DeviceLock('emulator-5554', process.argv[1]);
@@ -200,7 +204,7 @@ test('held locks are released when the process exits (Ctrl-C ends in process.exi
 
 function poolWith(list: DeviceInfo[], extra: Partial<ConstructorParameters<typeof LocalDevicePool>[0]> = {}) {
   return new LocalDevicePool({
-    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10,
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10,
     discover: async () => list, createDriver: async (d) => fakeDriver(d, []), ...extra,
   });
 }
@@ -225,7 +229,7 @@ test('acquire waits for a booting device, but only up to notReadyTimeoutMs', asy
 });
 
 test('a live owner with the same start time keeps the lock while stopped (SIGSTOP), however old its heartbeat', { skip: process.platform !== 'linux' }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-lockstop-'));
+  const dir = testTempDir('appolo-lockstop-');
   const code = `
     import { DeviceLock } from ${JSON.stringify(POOL_URL)};
     const l = new DeviceLock('emulator-5554', process.argv[1], { heartbeatMs: 50 });
@@ -249,7 +253,7 @@ test('a live owner with the same start time keeps the lock while stopped (SIGSTO
 });
 
 test('the holder notices a lost lock on its next heartbeat and aborts the lease', async () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   let lease: AbortSignal | undefined;
   const pool = new LocalDevicePool({
     lockDir, pollMs: 10, lock: { heartbeatMs: 20 },
@@ -270,7 +274,7 @@ test('the holder notices a lost lock on its next heartbeat and aborts the lease'
 });
 
 test('a stale takeover guard is removed only if it is still the guard judged stale', () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   const lock = new DeviceLock('emulator-5554', lockDir, { takeoverStaleMs: 1_000 });
   writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'live' }));
   const guard = `${lock.path}.takeover`;
@@ -296,7 +300,7 @@ const android = devices.filter((d) => d.platform === 'android');
 
 /** A pool whose waiters only wake on a release in this process (polling is effectively off). */
 function gatedPool() {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   let calls = 0;
   let gate: Promise<void> | undefined;
   /** Per device id: createDriver waits for this before it returns. */
@@ -460,7 +464,7 @@ test('releaseAll shuts the pool: waiting and new acquires fail and freed devices
 });
 
 test('releaseAll aborts a driver being created and waits for it to give the device back', async () => {
-  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lockDir = testTempDir('appolo-locks-');
   const log: string[] = [];
   let started!: () => void;
   const creating = new Promise<void>((r) => { started = r; });
@@ -486,7 +490,7 @@ test('releaseAll turns a driver creation that rejects on abort into PoolClosedEr
   let started!: () => void;
   const creating = new Promise<void>((r) => { started = r; });
   const pool = new LocalDevicePool({
-    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10, discover: async () => devices,
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10, discover: async () => devices,
     createDriver: (_d, signal) => new Promise<Driver>((_resolve, reject) => {
       started();
       signal?.addEventListener('abort', () => reject(new Error('handshake cancelled')), { once: true });
@@ -506,7 +510,7 @@ test('releaseAll waits only up to closeTimeoutMs for a driver creation that igno
   let started!: () => void;
   const creating = new Promise<void>((r) => { started = r; });
   const pool = new LocalDevicePool({
-    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10, discover: async () => devices,
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10, discover: async () => devices,
     closeTimeoutMs: 50,
     createDriver: async (d) => { started(); await gate; return fakeDriver(d, log); },
   });
@@ -528,7 +532,7 @@ test('a dispose error while giving back a driver created during shutdown does no
   let started!: () => void;
   const creating = new Promise<void>((r) => { started = r; });
   const pool = new LocalDevicePool({
-    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10, discover: async () => devices,
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10, discover: async () => devices,
     createDriver: (d, signal) => new Promise<Driver>((resolve) => {
       started();
       signal?.addEventListener('abort', () => resolve({

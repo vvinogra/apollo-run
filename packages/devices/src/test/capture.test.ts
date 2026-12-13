@@ -1,16 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CaptureProcess } from '../core/capture.js';
 import { LineRing } from '../core/process.js';
 import { FakeHost } from '../testing/fakes.js';
-import { makeIos } from './helpers.js';
+import { makeIos, testTempDir } from './helpers.js';
 
 test('log capture: stop resolves only after the file is fully written (finalrun #177)', async () => {
   const host = new FakeHost();
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-logs-'));
+  const dir = testTempDir('appolo-logs-');
   const file = join(dir, 'device.log');
   const cap = new CaptureProcess(host.spawn, 'logcat');
   await cap.start('adb', ['logcat'], { pipeStdoutTo: file, settleMs: 5 });
@@ -44,7 +43,7 @@ test('output ring is bounded (finalrun #158)', () => {
 test('iOS recording and log capture use simctl and stop on dispose', async () => {
   const { driver, host } = makeIos();
   await driver.start();
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-ioslog-'));
+  const dir = testTempDir('appolo-ioslog-');
   await driver.startRecording(join(dir, 'v.mp4'));
   await driver.startLogCapture(join(dir, 'sim.log'));
   await assert.rejects(driver.startRecording(join(dir, 'w.mp4')), /already running/);

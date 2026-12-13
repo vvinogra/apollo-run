@@ -6,6 +6,7 @@ import { fakeFactory, promptText, type FakeStep } from '@appolo/providers/dist/t
 import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { SinkError, expectedText, runTest, type ArtifactSink, type TestEvent, type TestResult } from './run-test.js';
+import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget-report.js';
 
 const PLANNER = 'anthropic/fake-planner';
 const GROUNDER = 'google/fake-grounder';
@@ -690,4 +691,184 @@ test('a throwing sink.onEvent does not break the test; the errors are counted', 
   assert.equal(res.status, 'passed', res.message);
   assert.ok((res.eventErrors ?? 0) > 0);
   assert.deepEqual(finished, [res]);
+});
+
+test('runTest records per-step metered cost and duration, cost by role, and teardown time apart', async () => {
+  const clock = new FakeClock();
+  const t = compiled(['one', 'two'], { teardown: [action('Log out')] });
+  // 'one': tap (1 call) then done; 'two': done; teardown: tap then done. Each planner call is 100 tokens = $0.0001.
+  const s = setup([tap(), done(), done(), tap(), done()], { test: t, clock });
+  // Each device action takes 1 s on the fake clock.
+  const perform = s.driver.perform.bind(s.driver);
+  s.driver.perform = async (a) => { await perform(a); clock.advance(1_000); };
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(res.steps.map((r) => Math.round(r.meteredCostUsd * 1e6)), [200, 100]);
+  assert.deepEqual(res.steps.map((r) => r.durationMs), [1_000, 0]);
+  assert.ok(Math.abs(res.meteredCostUsd - 0.0003) < 1e-12);
+  assert.deepEqual(Object.keys(res.costByRole), ['planner']);
+  assert.ok(Math.abs(res.costByRole.planner! - 0.0003) < 1e-12, 'teardown spend is not in costByRole');
+  assert.equal(res.teardown?.durationMs, 1_000);
+  assert.equal(res.durationMs, 2_000, 'durationMs includes teardown');
+});
+
+// ---- Review fixes: action-limit tie, teardown budget, report integration ----
+
+test('tie: a step that uses its whole cap when the cap equals what the test has left is error/budget/actions', async () => {
+  // Per step 2, total 2: the step's own cap and the test's remainder are equal, and the test has none left after.
+  const s = setup([tap(), tap(), tap()], { test: compiled(['one'], { max_actions: 2 }), config: { caps: { maxActionsPerStep: 2 } } });
+  const res = await runTest({ test: s.t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'error');
+  assert.equal(res.reason, 'budget');
+  assert.equal(res.budgetScope, 'actions');
+  assert.match(res.message, /action budget of 2 ran out/);
+  assert.equal(s.driver.performed.length, 2);
+});
+
+test('teardown after a normal finish runs under its own id and cap: it cannot trip or inflate the test', async () => {
+  // Test cap $0.5: the test spends $0.4 and passes; teardown spends $0.3 (would be $0.7 on the test's id).
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown: [action('Log out')] });
+  const s = setup([done(400_000), done(300_000)], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
+  assert.equal(res.teardown?.skipped, false);
+  assert.equal(res.teardown?.reason, undefined);
+  assert.equal(s.run.meter.calls('t').length, 1, 'only the test\'s own call is on its id');
+  assert.equal(s.run.meter.calls('t#teardown').length, 1);
+  assert.ok(Math.abs(res.meteredCostUsd - 0.4) < 1e-9);
+  assert.ok(Math.abs(res.teardown!.costUsd - 0.3) < 1e-9);
+  const report = testBudgetReport(res, s.budget.limits);
+  assert.equal(report.cost.exceeded, false);
+  assert.ok(Math.abs(report.cost.used - 0.4) < 1e-9, 'the test\'s report uses its own id only');
+  assert.equal(report.stop, undefined);
+  assert.equal(report.teardown?.stop, undefined);
+});
+
+test('teardown after a normal finish is cut off by its own cap, reported on the teardown entry', async () => {
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown: [action('Log out')] });
+  const s = setup([done(), tap(600_000), done()], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed');
+  assert.equal(res.reason, undefined, 'teardown\'s stop never touches the test');
+  assert.equal(res.teardown?.status, 'error');
+  assert.equal(res.teardown?.reason, 'budget');
+  assert.equal(res.teardown?.budgetScope, 'test');
+  const report = testBudgetReport(res, s.budget.limits);
+  assert.equal(report.cost.exceeded, false);
+  assert.deepEqual(report.teardown?.stop, { reason: 'budget', scope: 'test' });
+  assert.match(formatBudgetSummary(report), /\n {2}teardown {2}\$0\.60 {2}0 actions {2}\S+ {2}STOPPED: budget \(test\)$/);
+});
+
+test('teardown after a normal finish has its own timer (teardownTimeoutMs), not the test\'s', async () => {
+  const clock = new FakeClock();
+  const t = compiled(['one'], { timeout_s: 600, teardown: [action('Log out')] });
+  const s = setup([done(), tap()], { test: t, clock });
+  const orig = s.driver.observe.bind(s.driver);
+  let teardownStarted = false;
+  s.driver.waitForStable = async () => {
+    if (teardownStarted) return new Promise<never>(() => {});
+    return { ...(await orig()), stable: true, waitedMs: 0, polls: 1 };
+  };
+  const sink: ArtifactSink = { onEvent: (e) => { if (e.type === 'step-start' && e.text === 'Log out') teardownStarted = true; }, finish: () => {} };
+  const pending = runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, teardownTimeoutMs: 3_000, graceMs: 20 });
+  const res = await driveClock(clock, pending, 500);
+  assert.equal(res.status, 'passed');
+  assert.equal(res.teardown?.reason, 'timeout');
+  assert.match(res.teardown!.message, /timed out after 3000 ms/);
+  assert.ok(clock.t < 600_000, 'the test\'s own 600 s timer did not cut teardown');
+  const report = testBudgetReport(res, s.budget.limits);
+  assert.equal(report.time.exceeded, false);
+  assert.deepEqual(report.teardown?.stop, { reason: 'timeout' });
+});
+
+test('a run cancel arriving after a timeout, during teardown, stops teardown with reason cancelled', async () => {
+  const clock = new FakeClock();
+  const runCtl = new AbortController();
+  const t = compiled(['one'], { timeout_s: 5, teardown: [action('Log out'), action('Clear data')] });
+  const s = setup([tap(), tap(), tap(), tap()], { test: t, clock, signal: runCtl.signal });
+  const sink: ArtifactSink = {
+    onEvent: (e) => {
+      if (e.type !== 'step-start') return;
+      if (e.text === 'one') clock.advance(5_000); // the test times out as its step starts
+      if (e.text === 'Log out') runCtl.abort(new Error('ctrl-c')); // then the run is cancelled mid-teardown
+    },
+    finish: () => {},
+  };
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, graceMs: 20 });
+  assert.equal(res.status, 'error');
+  assert.equal(res.reason, 'timeout', 'the test keeps its own reason');
+  assert.equal(res.deviceSettled, true);
+  assert.equal(res.teardown?.skipped, false);
+  assert.equal(res.teardown?.status, 'error');
+  assert.equal(res.teardown?.reason, 'cancelled');
+  assert.match(res.teardown!.message, /teardown of t cancelled/);
+  assert.equal(res.teardown?.steps.length, 1, 'the second teardown step never started');
+  assert.equal(s.driver.performed.length, 0);
+});
+
+test('teardown: the first stop wins; a cancel after teardown\'s own timeout keeps reason timeout', async () => {
+  const clock = new FakeClock();
+  const runCtl = new AbortController();
+  const t = compiled(['one'], { teardown: [action('Log out')] });
+  const s = setup([done(), tap()], { test: t, clock, signal: runCtl.signal });
+  const orig = s.driver.observe.bind(s.driver);
+  let teardownStarted = false;
+  s.driver.waitForStable = async () => {
+    if (teardownStarted) {
+      clock.advance(1_000); // teardown's timer fires...
+      runCtl.abort(new Error('ctrl-c')); // ...then the run is cancelled
+      return new Promise<never>(() => {});
+    }
+    return { ...(await orig()), stable: true, waitedMs: 0, polls: 1 };
+  };
+  const sink: ArtifactSink = { onEvent: (e) => { if (e.type === 'step-start' && e.text === 'Log out') teardownStarted = true; }, finish: () => {} };
+  const pending = runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, teardownTimeoutMs: 1_000, graceMs: 20 });
+  const res = await driveClock(clock, pending, 20);
+  assert.equal(res.status, 'passed');
+  assert.equal(res.teardown?.reason, 'timeout');
+});
+
+test('a run cancelled after the test finished but before teardown skips teardown', async () => {
+  const runCtl = new AbortController();
+  const t = compiled(['one'], { teardown: [action('Log out')] });
+  const s = setup([done(), done()], { test: t, signal: runCtl.signal });
+  const sink: ArtifactSink = { onEvent: (e) => { if (e.type === 'step-end' && e.step.text === 'one') runCtl.abort(); }, finish: () => {} };
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink });
+  assert.equal(res.teardown?.skipped, true);
+  assert.equal(res.teardown?.reason, 'cancelled');
+  assert.equal(s.run.meter.calls('t#teardown').length, 0);
+  assert.equal(formatBudgetSummary(testBudgetReport(res, s.budget.limits)).split('\n').at(-1), '  teardown  skipped (cancelled)');
+});
+
+test('spec scenario: a real cost stop at max_cost_usd 1 after 31 of 200 actions prints the spec line', async () => {
+  const clock = new FakeClock();
+  // Ten steps of 3 taps, then one more tap: 31 taps at $0.01 each (done calls are free). The next
+  // call, $0.69, brings the test to exactly $1.00.
+  const script: FakeStep[] = [];
+  for (let i = 0; i < 10; i++) script.push(tap(10_000), tap(10_000), tap(10_000), done(0));
+  script.push(tap(10_000), tap(690_000), done(0));
+  const t = compiled(Array.from({ length: 11 }, (_, i) => `step ${i}`), { max_cost_usd: 1 });
+  const s = setup(script, { test: t, clock });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, graceMs: 20 });
+  assert.equal(res.status, 'error', res.message);
+  assert.equal(res.reason, 'budget');
+  assert.equal(res.budgetScope, 'test');
+  assert.equal(res.actionsUsed, 31);
+  const line = formatBudgetSummary(testBudgetReport(res, s.budget.limits)).split('\n')[0];
+  assert.equal(line, 't  $1.00 / $1.00 (100%)  31/200 actions  0ms / 10m  STOPPED: budget (test)');
+});
+
+test('runBudgetReport with a real RunBudget: the run meter is the run spend, teardown included', async () => {
+  const t = compiled(['one'], { teardown: [action('Log out')] });
+  const s = setup([done(200_000), done(100_000)], { test: t, config: { maxCostUsdPerRun: 1 } });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  const run = runBudgetReport([testBudgetReport(res, s.budget.limits), { testId: 'u', notStarted: 'budget' }], s.run);
+  assert.ok(Math.abs(run.cost.used - 0.3) < 1e-9);
+  assert.equal(run.cost.limit, 1);
+  assert.equal(run.cost.exceeded, false);
+  assert.ok(Math.abs(run.cost.fraction - 0.3) < 1e-9);
+  assert.equal(run.notStartedByRunLimit, 1);
+  assert.deepEqual(run.topSpenders.map((x) => x.testId), ['t']);
+  assert.equal(formatBudgetSummary(run).split('\n').at(-2), 'run  $0.30 / $1.00 (30%)  0 actions  1 started  1 not started (run limit)');
 });

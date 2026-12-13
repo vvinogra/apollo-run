@@ -206,6 +206,11 @@ export interface TestBudget {
   readonly reason: AbortReason | undefined;
   /** Set when `reason` is `budget`: whether the test's own limit or the run's limit was reached. */
   readonly budgetScope: BudgetAbortScope | undefined;
+  /**
+   * The run's cancel signal, if the run has one. Teardown links to it directly, since it runs
+   * after the test's own signal may already have fired (or been disposed).
+   */
+  readonly runSignal: AbortSignal | undefined;
   /** The run's meter. Charge this test's calls with `testId` set; its limit is already registered. */
   readonly meter: CostMeter;
   /** The run's time source and timers (unref'd in the real clock); use it for any timer tied to this test. */
@@ -231,7 +236,7 @@ class ActiveTest implements TestBudget {
     readonly limits: EffectiveBudget,
     private readonly run: RunBudget,
     readonly clock: Clock,
-    private readonly runSignal: AbortSignal | undefined,
+    readonly runSignal: AbortSignal | undefined,
     private readonly onDispose: () => void,
   ) {
     this.signal = this.controller.signal;

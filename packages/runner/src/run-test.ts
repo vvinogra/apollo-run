@@ -1,6 +1,6 @@
 import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
-import { usdOver, usdReached, type CostMeter } from '@appolo/providers';
+import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
 import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 
@@ -12,8 +12,8 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
  * Action budget: each step gets `min(maxActionsPerStep, what the test has left of
  * maxActionsPerTest)`. A step that uses up its own per-step cap is a step failure, as before. When
  * the test's total is what ran out (a step would start with none left, or Flash stopped a step at
- * `max-actions` while the test's remainder was the smaller cap) the test ends as `error` with
- * reason `budget` and scope `actions`: it was stopped by its budget, not judged.
+ * `max-actions` while the test's remainder was no larger than the per-step cap) the test ends as
+ * `error` with reason `budget` and scope `actions`: it was stopped by its budget, not judged.
  *
  * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
  * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the
@@ -35,13 +35,15 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
  * in tests).
  *
  * Teardown runs after the main sequence whatever the outcome (pass, fail, setup error, timeout or
- * cost abort), except after a run cancel: then it is skipped (`error`, "skipped: run cancelled"),
- * since the run is shutting down. It runs under the test's own signal when the test was not
- * aborted; after an abort it gets a fresh signal of `teardownTimeoutMs` (default 30 s), charged to
- * the meter under `<testId>#teardown` with its own dollar cap, `teardownMaxCostUsd` (default: the
- * test's `maxCostUsd`); reaching that cap aborts the fresh signal. So a test stopped at its cost
- * limit can still clean up, but teardown cannot spend without bound (the run limit still applies
- * too). Each teardown step gets the per-step action cap. Teardown actions, usage and spend are
+ * cost abort), except after a run cancel: then it is skipped (`error`, `skipped: true`, reason
+ * `cancelled`), since the run is shutting down. It always runs under its own budget, never the
+ * test's: charged to the meter under `<testId>#teardown` with its own dollar cap,
+ * `teardownMaxCostUsd` (default: the test's `maxCostUsd`), its own timer, `teardownTimeoutMs`
+ * (default 30 s), and the run's cancel signal (`budget.runSignal`). Whichever fires first stops
+ * teardown and is its `reason` (`timeout`, `budget`, `cancelled`), so a run cancel mid-teardown
+ * stops it too. A test stopped at its cost limit can still clean up, teardown cannot spend without
+ * bound, and a test that finished normally never has teardown's spend counted against its own
+ * limit. Each teardown step gets the per-step action cap. Teardown actions, usage and spend are
  * reported in `teardown` (`steps`, `usage`, `costUsd`) and are not part of the test's own
  * `actionsUsed`, `usage` or `meteredCostUsd`. Teardown stops at its first non-passing step; it
  * never changes the test's verdict.
@@ -108,16 +110,27 @@ export type TestBudgetScope = BudgetAbortScope | 'actions';
 
 export interface TeardownResult {
   status: 'passed' | 'failed' | 'error';
+  /** Teardown did not run: the run was cancelled, or a step was still running on the device. */
+  skipped: boolean;
+  /**
+   * Why teardown's own signal fired, when it did: its timer (`timeout`), its dollar cap or the
+   * run's (`budget`, with `budgetScope` `test` for teardown's own cap, `run` for the run's), or a
+   * run cancel (`cancelled`, also set when teardown was skipped because of one).
+   */
+  reason?: AbortReason;
+  budgetScope?: BudgetAbortScope;
   message: string;
   /** Teardown's steps, with their actions. These actions are not in `TestResult.actionsUsed`. */
   steps: StepRecord[];
   /**
-   * What the meter charged while teardown ran: under `<testId>#teardown` after an abort, else under
-   * the test's own id (and so against its cost limit). Not part of `TestResult.meteredCostUsd`.
+   * What the meter charged while teardown ran, under `<testId>#teardown` (never the test's own id,
+   * so never against the test's cost limit). Not part of `TestResult.meteredCostUsd`.
    */
   costUsd: number;
   /** Sum of what the teardown steps reported. Not part of `TestResult.usage`. */
   usage: Usage;
+  /** How long teardown ran (0 when skipped). Included in `TestResult.durationMs`. */
+  durationMs: number;
 }
 
 export interface TestResult {
@@ -139,8 +152,14 @@ export interface TestResult {
    * Teardown spend is in `teardown.costUsd`.
    */
   meteredCostUsd: number;
+  /**
+   * `meteredCostUsd` split by model role (planner, grounder, verifier, ...), from the meter's
+   * per-role summary for this test before teardown. Roles with no calls are omitted.
+   */
+  costByRole: Partial<Record<Role, number>>;
   /** Device actions of the test's own steps. Teardown actions are in `teardown.steps`, not here. */
   actionsUsed: number;
+  /** Wall time from the budget's start to the end of teardown. The test's own time is `durationMs - (teardown?.durationMs ?? 0)`. */
   durationMs: number;
   /**
    * False when a step (or teardown step) was still running when runTest gave up on it after the
@@ -200,9 +219,9 @@ export interface RunTestInput {
   assertions?: AssertionRunner;
   /** How long to wait for an aborted step to settle before giving up on it. Default 2000 ms. */
   graceMs?: number;
-  /** Teardown's own time limit after an abort. Default 30000 ms. */
+  /** Teardown's own time limit. Default 30000 ms. */
   teardownTimeoutMs?: number;
-  /** Teardown's own dollar cap after an abort (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
+  /** Teardown's own dollar cap (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
   teardownMaxCostUsd?: number;
 }
 
@@ -488,7 +507,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         signal,
         testId: budget.testId,
         maxActions: Math.min(perStep, remaining),
-        testCapBinding: remaining < perStep,
+        // Equal limits: a step that uses its whole cap has also used up the test's total.
+        testCapBinding: remaining <= perStep,
         spent: () => budget.spentUsd(),
       });
       if (!settled) deviceSettled = false;
@@ -520,47 +540,68 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   }
 
   // ---- Teardown ----
-  // The test's own spend, before teardown (which may still charge the test's id when not aborted).
+  // The test's own spend, before teardown. Teardown is charged to `<testId>#teardown`, never to the test's id.
   const meteredCostUsd = budget.spentUsd();
+  const costByRole: Partial<Record<Role, number>> = {};
+  for (const [role, u] of Object.entries(budget.meter.summary(budget.testId).byRole) as [Role, { costUsd: number }][]) costByRole[role] = u.costUsd;
   let teardown: TeardownResult | undefined;
   if (test.teardown.length) {
-    const skipped = (message: string): TeardownResult => ({ status: 'error', message, steps: [], costUsd: 0, usage: zero() });
-    if (budget.reason === 'cancelled') {
-      teardown = skipped('skipped: run cancelled');
+    const runSignal = budget.runSignal;
+    const skipped = (message: string, reason?: AbortReason): TeardownResult => ({
+      status: 'error', skipped: true, message, ...(reason ? { reason } : {}), steps: [], costUsd: 0, usage: zero(), durationMs: 0,
+    });
+    if (budget.reason === 'cancelled' || runSignal?.aborted) {
+      teardown = skipped('skipped: run cancelled', 'cancelled');
     } else if (!deviceSettled) {
       teardown = skipped('skipped: a step was still running on the device');
     } else {
-      teardown = { status: 'passed', message: 'teardown passed', steps: [], costUsd: 0, usage: zero() };
-      const fresh = signal.aborted;
-      const controller = new AbortController();
-      const tdTestId = fresh ? `${budget.testId}#teardown` : budget.testId;
-      let timer: unknown;
-      let offRecord: (() => void) | undefined;
-      if (fresh) {
-        const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
-        budget.meter.setTestLimits(tdTestId, { usd: capUsd });
-        offRecord = budget.meter.onRecord((r) => {
-          if (r.testId !== tdTestId || controller.signal.aborted) return;
-          const spent = budget.meter.total(tdTestId).costUsd;
-          if (usdReached(spent, capUsd)) {
-            controller.abort(new Error(`teardown of ${test.id} reached its cost limit: $${spent.toFixed(4)} of $${capUsd.toFixed(4)}`));
-          }
-        });
-        timer = budget.clock.setTimeout(
-          () => controller.abort(new Error(`teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`)),
-          teardownTimeoutMs,
-        );
-      }
-      const tdSignal = fresh ? controller.signal : signal;
+      const tdStartedAt = budget.elapsedMs();
+      teardown = { status: 'passed', skipped: false, message: 'teardown passed', steps: [], costUsd: 0, usage: zero(), durationMs: 0 };
+      // Teardown always runs under its own budget: its own id, dollar cap and timer, plus the run's
+      // cancel signal. Whichever fires first is teardown's stop reason.
+      const tdTestId = `${budget.testId}#teardown`;
+      const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
+      const timerCtrl = new AbortController();
+      const costCtrl = new AbortController();
+      const tdSignal = AbortSignal.any([...(runSignal ? [runSignal] : []), timerCtrl.signal, costCtrl.signal]);
+      type TeardownStop = { reason: AbortReason; scope?: BudgetAbortScope; message: string };
+      let tdStop: TeardownStop | undefined;
+      const stopTeardown = (ctrl: AbortController, reason: AbortReason, message: string, scope?: BudgetAbortScope): void => {
+        if (tdSignal.aborted) return;
+        tdStop = { reason, message, ...(scope ? { scope } : {}) };
+        ctrl.abort(new TestAbortedError(tdTestId, reason, message, scope ? { scope } : {}));
+      };
+      /** Why teardown's signal fired: its timer or a cost limit (recorded), else the run's cancel. */
+      const tdStopped = (): TeardownStop => tdStop ?? { reason: 'cancelled', message: `teardown of ${test.id} cancelled` };
+      budget.meter.setTestLimits(tdTestId, { usd: capUsd });
+      const offRecord = budget.meter.onRecord((r) => {
+        if (r.testId !== tdTestId || tdSignal.aborted) return;
+        const spent = budget.meter.total(tdTestId).costUsd;
+        const runUsd = budget.meter.getRunLimits().usd ?? Infinity;
+        if (usdReached(spent, capUsd)) {
+          stopTeardown(costCtrl, 'budget', `teardown of ${test.id} reached its cost limit: $${spent.toFixed(4)} of $${capUsd.toFixed(4)}`, 'test');
+        } else if (usdReached(budget.meter.total().costUsd, runUsd)) {
+          stopTeardown(costCtrl, 'budget', `teardown of ${test.id} stopped: run reached its cost limit of $${runUsd.toFixed(4)}`, 'run');
+        }
+      });
+      const timer = budget.clock.setTimeout(
+        () => stopTeardown(timerCtrl, 'timeout', `teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`),
+        teardownTimeoutMs,
+      );
       const tdSpent = (): number => budget.meter.total(tdTestId).costUsd;
       const spentBefore = tdSpent();
       const tdUsage = zero();
+      const withStop = (t: TeardownResult): TeardownResult => {
+        if (!tdSignal.aborted) return t;
+        const stop = tdStopped();
+        return { ...t, reason: stop.reason, ...(stop.scope ? { budgetScope: stop.scope } : {}) };
+      };
       try {
         llm ??= typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
         for (const [i, step] of test.teardown.entries()) {
           const index = plan.length + i;
           if (tdSignal.aborted) {
-            teardown = { ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${messageOf(tdSignal.reason)}`) };
+            teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${tdStopped().message}`) });
             break;
           }
           const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
@@ -575,22 +616,22 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           addUsage(tdUsage, record.usage);
           emit({ type: 'step-end', step: record });
           if (record.status !== 'passed') {
-            const why = fresh && tdSignal.aborted ? `${messageOf(tdSignal.reason)}; ` : '';
-            teardown = {
+            const why = tdSignal.aborted ? `${tdStopped().message}; ` : '';
+            teardown = withStop({
               ...teardown,
               status: record.status === 'failed' ? 'failed' : 'error',
               message: scrub(`${why}teardown step ${i + 1} (${record.text}): ${record.message}`),
-            };
+            });
             break;
           }
         }
       } catch (err) {
-        teardown = { ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) };
+        teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) });
       } finally {
-        if (timer !== undefined) budget.clock.clearTimeout(timer);
-        offRecord?.();
+        budget.clock.clearTimeout(timer);
+        offRecord();
       }
-      teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage };
+      teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage, durationMs: budget.elapsedMs() - tdStartedAt };
     }
   }
 
@@ -600,6 +641,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     steps,
     usage,
     meteredCostUsd,
+    costByRole,
     actionsUsed,
     durationMs: budget.elapsedMs(),
     deviceSettled,

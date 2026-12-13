@@ -21,6 +21,21 @@ export {
   type TestBudgetSpec,
 } from './budget.js';
 export {
+  formatBudgetSummary,
+  formatDuration,
+  formatUsd,
+  formatUsdAgainst,
+  runBudgetReport,
+  testBudgetReport,
+  type BudgetUsage,
+  type NotStartedTest,
+  type RunBudgetReport,
+  type Spender,
+  type StepBudgetEntry,
+  type TeardownBudgetEntry,
+  type TestBudgetReport,
+} from './budget-report.js';
+export {
   DEFAULT_GRACE_MS,
   DEFAULT_TEARDOWN_TIMEOUT_MS,
   SinkError,

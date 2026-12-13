@@ -4,7 +4,7 @@
 
 - [x] 1.1 Flash loop
 - [x] 1.2 Planner and grounder (from finalrun)
-- [ ] 1.3 Validator
+- [x] 1.3 Validator
 - [ ] 1.4 Verifier
 - [ ] 1.5 Context compression
 - [x] 1.6 No-progress guard

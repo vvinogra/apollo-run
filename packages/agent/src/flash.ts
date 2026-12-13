@@ -11,12 +11,13 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LlmError, type Usage } from '@appolo/providers';
 import type { Driver, DriverAction, Observation, PermissionState, Platform, Point, UiNode } from '@appolo/devices';
-import type { ResolvedAction, Selector, StepResult, StepAction } from './index.js';
+import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
 import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
+import { validateTarget } from './validator.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 
 export { deviceActionCount };
@@ -172,6 +173,8 @@ export type FlashEvent =
   | { type: 'observe'; observation: Observation; hash: string }
   | { type: 'plan'; decision: PlannerDecision; modelId: string }
   | { type: 'ground'; target: TargetRef; grounding: TargetGrounding }
+  /** Pro only: the pre-action check of a grounded element against a fresh observation. */
+  | { type: 'validate'; target: TargetRef; outcome: ValidateOutcome; reason?: string; grounding: TargetGrounding }
   | { type: 'act'; action: StepAction }
   | { type: 'action-failed'; intent: ActionIntent; error: string }
   | { type: 'policy-violation'; decision: PlannerDecision; violation: string }
@@ -224,6 +227,14 @@ export interface FlashStepInput {
    * before the device is observed or a model is called, rather than returning an `error` result.
    */
   progress?: ProgressOptions | false;
+  /**
+   * `flash` (default) or `pro`. In pro, before a device action on a grounded element (tap, long
+   * press, the tap that focuses a field, a swipe in a container, a drag, a pinch on a target), the
+   * element is checked against a fresh observation and re-grounded once when it is gone (see
+   * validateTargets); flash makes no extra driver or model call. The profile, not a `validate`
+   * flag, because later pro behaviour (the verifier, 1.4) keys on the same choice.
+   */
+  profile?: Profile;
 }
 
 /**
@@ -342,24 +353,89 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
       if (el.kind !== 'element') throw new GroundingError('not-found', `element [${listed.index}] could not be resolved`);
       g = { kind: 'planner-index', point: el.point, index: el.index, node: el.node };
     } else {
-      const res = await ground({
-        llm: input.llm,
-        intent: { ...target, action: intent.type },
-        observation,
-        signal: input.signal,
-        ...(input.platform ? { platform: input.platform } : {}),
-        scrub,
-        ...(input.limits ? { limits: input.limits } : {}),
-        ...(input.testId !== undefined ? { testId: input.testId } : {}),
-        ...(input.step !== undefined ? { step: input.step } : {}),
-      });
-      add(usage, res.usage);
-      g = res;
+      g = await groundWithModel(target, intent, observation, input, scrub, usage);
     }
     input.onEvent?.({ type: 'ground', target, grounding: g });
     out.push(g);
   }
   return out;
+}
+
+/** One grounder call for one target, charged to `usage`. */
+async function groundWithModel(target: TargetRef, intent: ActionIntent, observation: Observation, input: FlashStepInput, scrub: Scrub, usage: StepResult['usage']): Promise<Grounding> {
+  const res = await ground({
+    llm: input.llm,
+    intent: { ...target, action: intent.type },
+    observation,
+    signal: input.signal,
+    ...(input.platform ? { platform: input.platform } : {}),
+    scrub,
+    ...(input.limits ? { limits: input.limits } : {}),
+    ...(input.testId !== undefined ? { testId: input.testId } : {}),
+    ...(input.step !== undefined ? { step: input.step } : {}),
+  });
+  add(usage, res.usage);
+  return res;
+}
+
+/** The validated outcome for one target: what the validator decided and the grounding acted on. */
+export type ValidateOutcome = 'ok' | 'moved' | 'missing-regrounded' | 'missing-not-found';
+
+/**
+ * Pro pre-action validation (spec: Pre-action validation). Every grounding that carries a node is
+ * looked up in one fresh observation: `ok` keeps the grounding, `moved` to one unambiguous node
+ * acts on that node's centre (toGrounding's clipping to the visible part, so an element partly
+ * scrolled off is tapped on screen), and `missing` (or ambiguous) re-grounds that target once with
+ * the grounder on the fresh observation, charged to `usage`. A re-ground that finds nothing yields
+ * a `not_found` grounding, which intentToAction turns into the usual not-found GroundingError.
+ *
+ * Visual groundings (a point, no node) and not-found groundings are not validated: there is no
+ * element to look up, and re-checking a point would need another model call. When no grounding has
+ * a node, the driver is not called at all.
+ *
+ * The fresh observation is `driver.observe(signal)`: the Driver has no hierarchy-only call and no
+ * way to skip the screenshot, so this is a full observe, but a single one (no stability polling as
+ * in waitForStable), shared by every target of the intent. Returns the groundings and that
+ * observation (or the original one when nothing was validated), which the action is computed on.
+ */
+async function validateTargets(
+  intent: ActionIntent,
+  groundings: TargetGrounding[],
+  observation: Observation,
+  input: FlashStepInput,
+  scrub: Scrub,
+  usage: StepResult['usage'],
+): Promise<{ groundings: TargetGrounding[]; observation: Observation }> {
+  if (!groundings.some((g) => nodeOf(g))) return { groundings, observation };
+  const fresh = await untilAborted(input.driver.observe(input.signal), input.signal);
+  const targets = targetsOf(intent);
+  const out: TargetGrounding[] = [];
+  for (const [i, g] of groundings.entries()) {
+    const old = nodeOf(g);
+    const target = targets[i];
+    if (!old || !target) {
+      out.push(g);
+      continue;
+    }
+    const v = validateTarget(old, fresh);
+    let next: TargetGrounding;
+    let outcome: ValidateOutcome;
+    if (v.status === 'ok') {
+      next = g;
+      outcome = 'ok';
+    } else if (v.status === 'moved') {
+      const reply = { reason: `validator: moved from (${old.bounds.x},${old.bounds.y}) to (${v.node.bounds.x},${v.node.bounds.y})`, result: { status: 'index' as const, index: v.node.index } };
+      next = toGrounding(reply, fresh, new Map([[v.node.index, v.node]]));
+      outcome = 'moved';
+    } else {
+      next = await groundWithModel(target, intent, fresh, input, scrub, usage);
+      outcome = next.kind === 'not_found' ? 'missing-not-found' : 'missing-regrounded';
+      if (next.kind === 'not_found') next = { ...next, reason: `${v.reason}; re-ground: ${next.reason}` };
+    }
+    input.onEvent?.({ type: 'validate', target, outcome, ...(v.status === 'missing' ? { reason: v.reason } : {}), grounding: next });
+    out.push(next);
+  }
+  return { groundings: out, observation: fresh };
 }
 
 /**
@@ -395,6 +471,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
   const allowedApps = policy.appIds ?? [];
+  const pro = (input.profile ?? 'flash') === 'pro';
   const usage = zeroUsage();
   const actions: ResolvedAction[] = [];
   const history: string[] = [];
@@ -468,9 +545,10 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let steps: StepAction[];
       let groundings: TargetGrounding[];
       try {
-        // TODO(add-agent-loop 1.3): in pro, validate the target still exists before acting.
         groundings = await groundTargets(intent, current, input, scrub, usage);
-        steps = intentToAction(intent, groundings, current);
+        let actOn = current;
+        if (pro) ({ groundings, observation: actOn } = await validateTargets(intent, groundings, current, input, scrub, usage));
+        steps = intentToAction(intent, groundings, actOn);
       } catch (err) {
         if (!(err instanceof GroundingError)) throw err;
         if (err.usage) add(usage, err.usage);

@@ -14,6 +14,10 @@ An OpenAI-compatible model SHALL accept `baseUrl` and extra headers from config 
 - **WHEN** baseUrl points to a local Ollama server
 - **THEN** calls go there with no API key
 
+#### Scenario: Key stays with its host
+- **WHEN** `OPENAI_API_KEY` is set and a model uses an OpenAI-compatible endpoint or a named endpoint without `apiKeyEnv`
+- **THEN** the request carries no `OPENAI_API_KEY`
+
 ### Requirement: Bounded calls
 Every call SHALL have a timeout and SHALL be cancelled when the test is aborted.
 
@@ -27,6 +31,10 @@ Each call's tokens and dollar cost SHALL be added to the test and run totals and
 #### Scenario: Report shows cost
 - **WHEN** a test finishes
 - **THEN** its report lists tokens and cost per step
+
+#### Scenario: Parallel calls near the limit
+- **WHEN** several calls start at once and their estimated costs together exceed the remaining budget
+- **THEN** only the calls that fit start, and the others fail with a budget error before reaching the provider
 
 ### Requirement: Schema-checked output
 Every structured response SHALL be validated against its Zod schema; an invalid response SHALL be retried once with the validation error, then fail the step.

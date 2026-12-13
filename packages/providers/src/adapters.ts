@@ -30,10 +30,16 @@ export interface ResolvedModel {
 }
 
 /** Builds a language model for a resolved ref. Inject a fake in tests. */
-export type ModelFactory = (ref: ModelRef, settings: ProviderSettings, env: Env) => ResolvedModel;
+export type ModelFactory = (ref: ModelRef, settings: ProviderSettings, env: Env, warn?: AdapterWarn) => ResolvedModel;
 
-function apiKey(settings: ProviderSettings, env: Env, ...fallbacks: string[]): string | undefined {
-  const names = settings.apiKeyEnv ? [settings.apiKeyEnv] : fallbacks;
+/**
+ * Read the API key for a provider. `apiKeyEnv` always wins. The built-in env var names
+ * (`fallbacks`) are used only for the built-in provider itself (`openai/...`), never for a
+ * named endpoint (`my-gateway/...`), so a key is only sent to the host it belongs to.
+ */
+function apiKey(ref: ModelRef, settings: ProviderSettings, env: Env, ...fallbacks: string[]): string | undefined {
+  const builtIn = ref.provider === ref.kind;
+  const names = settings.apiKeyEnv ? [settings.apiKeyEnv] : builtIn ? fallbacks : [];
   for (const n of names) {
     const v = env[n];
     if (v) return v;
@@ -41,11 +47,19 @@ function apiKey(settings: ProviderSettings, env: Env, ...fallbacks: string[]): s
   return undefined;
 }
 
-function requireKey(kind: string, settings: ProviderSettings, env: Env, ...names: string[]): string {
-  const key = apiKey(settings, env, ...names);
-  if (!key) throw new ConfigError(`${kind}: missing API key; set ${settings.apiKeyEnv ?? names.join(' or ')}`);
+function requireKey(ref: ModelRef, settings: ProviderSettings, env: Env, ...names: string[]): string {
+  const key = apiKey(ref, settings, env, ...names);
+  if (!key) {
+    const hint = settings.apiKeyEnv ?? (ref.provider === ref.kind ? names.join(' or ') : `models.providers.${ref.provider}.apiKeyEnv`);
+    throw new ConfigError(`${ref.provider}: missing API key; set ${hint}`);
+  }
   return key;
 }
+
+/** Called once per model when a setting is ignored (e.g. GOOGLE_VERTEX_API_KEY). */
+export type AdapterWarn = (message: string) => void;
+
+const defaultWarn: AdapterWarn = (m) => process.emitWarning(m, 'AppoloProviderWarning');
 
 export function capabilitiesFor(kind: ProviderKind, ref: ModelRef, settings: ProviderSettings): ProviderCapabilities {
   const cacheOn = settings.promptCache !== false;
@@ -59,17 +73,17 @@ export function capabilitiesFor(kind: ProviderKind, ref: ModelRef, settings: Pro
 }
 
 /** Default factory: real vendor clients from the AI SDK. */
-export const defaultModelFactory: ModelFactory = (ref, settings, env) => {
+export const defaultModelFactory: ModelFactory = (ref, settings, env, warn = defaultWarn) => {
   const capabilities = capabilitiesFor(ref.kind, ref, settings);
   const headers = ref.headers;
   const baseURL = ref.baseUrl;
   let model: LanguageModel;
   switch (ref.kind) {
     case 'anthropic':
-      model = createAnthropic({ apiKey: requireKey('anthropic', settings, env, 'ANTHROPIC_API_KEY'), baseURL, headers })(ref.model);
+      model = createAnthropic({ apiKey: requireKey(ref, settings, env, 'ANTHROPIC_API_KEY'), baseURL, headers })(ref.model);
       break;
     case 'openai': {
-      const p = createOpenAI({ apiKey: requireKey('openai', settings, env, 'OPENAI_API_KEY'), baseURL, headers });
+      const p = createOpenAI({ apiKey: requireKey(ref, settings, env, 'OPENAI_API_KEY'), baseURL, headers });
       const api = settings.api ?? (baseURL ? 'chat' : 'responses');
       model = api === 'chat' ? p.chat(ref.model) : p.responses(ref.model);
       break;
@@ -78,9 +92,11 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env) => {
     case 'ollama': {
       if (!baseURL) throw new ConfigError(`${ref.provider}: baseUrl is required`);
       // Local servers (Ollama, vLLM) need no key; a key is sent only when one is configured.
+      // Never OPENAI_API_KEY: that key belongs to api.openai.com (or the proxy in OPENAI_BASE_URL
+      // used by `openai/...`), not to whatever gateway this base URL points at.
       const key = ref.kind === 'ollama'
-        ? apiKey(settings, env, 'OLLAMA_API_KEY')
-        : apiKey(settings, env, 'OPENAI_COMPATIBLE_API_KEY', 'OPENAI_API_KEY');
+        ? apiKey(ref, settings, env, 'OLLAMA_API_KEY')
+        : apiKey(ref, settings, env, 'OPENAI_COMPATIBLE_API_KEY');
       model = createOpenAICompatible({
         name: ref.provider,
         baseURL,
@@ -93,7 +109,7 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env) => {
     }
     case 'google':
       model = createGoogleGenerativeAI({
-        apiKey: requireKey('google', settings, env, 'GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY'),
+        apiKey: requireKey(ref, settings, env, 'GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY'),
         baseURL,
         headers,
       })(ref.model);
@@ -104,15 +120,39 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env) => {
       const project = settings.project ?? env.GOOGLE_VERTEX_PROJECT ?? env.GOOGLE_CLOUD_PROJECT;
       const location = settings.location ?? env.GOOGLE_VERTEX_LOCATION ?? env.GOOGLE_CLOUD_LOCATION ?? 'global';
       if (!project) throw new ConfigError('google-vertex: set models.providers.google-vertex.project or GOOGLE_VERTEX_PROJECT');
-      const common = { project, location, baseURL, headers, googleAuthOptions: {} };
-      model = /claude/i.test(ref.model) ? createVertexAnthropic(common)(ref.model) : createVertex(common)(ref.model);
+      if (env.GOOGLE_VERTEX_API_KEY) {
+        warn('google-vertex: GOOGLE_VERTEX_API_KEY is ignored; appolo-run uses Application Default Credentials for Vertex AI (express-mode API keys are not supported).');
+      }
+      const keyFilename = env.GOOGLE_APPLICATION_CREDENTIALS;
+      const googleAuthOptions = keyFilename ? { keyFilename } : {};
+      const common = { project, location, baseURL, headers, googleAuthOptions };
+      // apiKey: '' stops the SDK from reading GOOGLE_VERTEX_API_KEY from process.env and switching to express mode.
+      model = /claude/i.test(ref.model) ? createVertexAnthropic(common)(ref.model) : createVertex({ ...common, apiKey: '' })(ref.model);
       break;
     }
     case 'amazon-bedrock': {
       const region = settings.region ?? env.AWS_REGION ?? env.AWS_DEFAULT_REGION;
       if (!region) throw new ConfigError('amazon-bedrock: set models.providers.amazon-bedrock.region or AWS_REGION');
-      // Credentials: AWS_BEARER_TOKEN_BEDROCK or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY[/AWS_SESSION_TOKEN].
-      model = createAmazonBedrock({ region, baseURL, headers })(ref.model);
+      // Credentials: AWS_BEARER_TOKEN_BEDROCK or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY[/AWS_SESSION_TOKEN],
+      // read from the injected env (not process.env) and passed explicitly.
+      const bearer = apiKey(ref, settings, env, 'AWS_BEARER_TOKEN_BEDROCK');
+      const accessKeyId = env.AWS_ACCESS_KEY_ID;
+      const secretAccessKey = env.AWS_SECRET_ACCESS_KEY;
+      const sessionToken = env.AWS_SESSION_TOKEN;
+      const endpoint = baseURL ?? (env.AWS_ENDPOINT_URL_BEDROCK_RUNTIME || env.AWS_ENDPOINT_URL || undefined);
+      model = createAmazonBedrock({
+        region,
+        ...(endpoint ? { baseURL: endpoint } : {}),
+        headers,
+        // '' (not undefined) so the SDK does not read AWS_BEARER_TOKEN_BEDROCK from process.env.
+        apiKey: bearer ?? '',
+        credentialProvider: async () => {
+          if (!accessKeyId || !secretAccessKey) {
+            throw new Error('set AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY');
+          }
+          return { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
+        },
+      })(ref.model);
       break;
     }
     default: {

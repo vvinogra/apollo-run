@@ -20,7 +20,12 @@ export const DEFAULT_PRICING: Readonly<Record<string, ModelPrice>> = {
   'claude-sonnet-5-5': { input: 2, output: 10, cachedInput: 0.1, cacheWrite: 2.5 },
   'claude-sonnet-5': { input: 2, output: 10, cachedInput: 0.2, cacheWrite: 2.5 },
   'claude-sonnet-4-6': { input: 3, output: 15, cachedInput: 0.3, cacheWrite: 3.75 },
-  'claude-haiku-5-5': { input: 0.1, output: 0.5, cachedInput: 0.01, cacheWrite: 0.125 },
+  // Two rate cards split at a 100K-token prompt; cache reads 0.1x input, 5-min cache writes 1.25x
+  // (verified against the Claude API model reference, 2026-12).
+  'claude-haiku-5-5': {
+    input: 0.1, output: 0.5, cachedInput: 0.01, cacheWrite: 0.125,
+    longContext: { aboveInputTokens: 100_000, input: 0.5, output: 2.5, cachedInput: 0.05, cacheWrite: 0.625 },
+  },
   'claude-haiku-4-5': { input: 1, output: 5, cachedInput: 0.1, cacheWrite: 1.25 },
   // OpenAI
   'gpt-5': { input: 1.25, output: 10, cachedInput: 0.125 },
@@ -31,7 +36,11 @@ export const DEFAULT_PRICING: Readonly<Record<string, ModelPrice>> = {
   'gpt-4o': { input: 2.5, output: 10, cachedInput: 1.25 },
   'gpt-4o-mini': { input: 0.15, output: 0.6, cachedInput: 0.075 },
   // Google
-  'gemini-2.5-pro': { input: 1.25, output: 10, cachedInput: 0.31 },
+  // Prompts above 200K tokens bill at the higher card. Unverified best-known list prices.
+  'gemini-2.5-pro': {
+    input: 1.25, output: 10, cachedInput: 0.31,
+    longContext: { aboveInputTokens: 200_000, input: 2.5, output: 15, cachedInput: 0.625 },
+  },
   'gemini-2.5-flash': { input: 0.3, output: 2.5, cachedInput: 0.075 },
   'gemini-2.5-flash-lite': { input: 0.1, output: 0.4, cachedInput: 0.025 },
 };
@@ -79,8 +88,10 @@ export interface TokenCounts {
 }
 
 /** Dollar cost of one call. Cached reads and cache writes are billed at their own rates. */
-export function costOf(tokens: TokenCounts, price: ModelPrice | undefined): number {
-  if (!price) return 0;
+export function costOf(tokens: TokenCounts, modelPrice: ModelPrice | undefined): number {
+  if (!modelPrice) return 0;
+  const long = modelPrice.longContext;
+  const price = long && tokens.inputTokens > long.aboveInputTokens ? long : modelPrice;
   const cached = Math.min(tokens.cachedInputTokens, tokens.inputTokens);
   const writes = Math.min(tokens.cacheWriteTokens, tokens.inputTokens - cached);
   const plain = tokens.inputTokens - cached - writes;

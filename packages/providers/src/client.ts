@@ -8,15 +8,16 @@ import {
   type SystemModelMessage,
 } from 'ai';
 import type { z } from 'zod';
-import { CostMeter, type CallRecord } from './budget.js';
-import { loadProvidersConfig, resolveProvider, resolveRoleModel, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
-import { defaultModelFactory, type CacheStyle, type ModelFactory, type ResolvedModel } from './adapters.js';
+import { CostMeter, type CallOutcome, type CallRecord, type Reservation, type SpendEstimate } from './budget.js';
+import { MAX_TIMEOUT_MS, loadProvidersConfig, resolveProvider, resolveRoleModel, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
+import { defaultModelFactory, type AdapterWarn, type CacheStyle, type ModelFactory, type ResolvedModel } from './adapters.js';
 import { createDeadline } from './deadline.js';
-import { LlmError, LlmProviderError, StructuredOutputError } from './errors.js';
-import { lookupPrice, toUsage, type PriceLookup } from './pricing.js';
+import { ConfigError, LlmAbortedError, LlmError, LlmProviderError, LlmTimeoutError, StructuredOutputError, type BudgetExceeded } from './errors.js';
+import { modelQuirks } from './models.js';
+import { costOf, lookupPrice, toUsage, type PriceLookup } from './pricing.js';
 import { backoffDelay, classifyError, sleep } from './retry.js';
 import { jsonInstruction, toProviderJsonSchema, validateOutput } from './schema.js';
-import { addUsage, emptyUsage, type ChatMessage, type ModelRef, type ModelRouter, type Role, type Usage } from './types.js';
+import { addUsage, emptyUsage, type ChatMessage, type ModelRef, type ModelRouter, type ReasoningEffort, type Role, type Usage } from './types.js';
 
 export interface CallOptions {
   role: Role;
@@ -47,6 +48,11 @@ export interface TextResult {
   /** Sum over every request made for this call. */
   usage: Usage;
   calls: CallRecord[];
+  /**
+   * Set when this call took the test or run over its budget. The reply was paid for, so it is
+   * returned; the next call for the same test or run throws BudgetExceeded before spending.
+   */
+  budgetExceeded?: BudgetExceeded;
 }
 
 export interface StructuredResult<T> extends TextResult {
@@ -60,6 +66,8 @@ export interface ClientRuntime {
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   random?: () => number;
   now?: () => number;
+  /** Receives warnings about settings that were dropped (default: process.emitWarning). */
+  warn?: (message: string) => void;
 }
 
 export interface LlmClientOptions {
@@ -74,8 +82,35 @@ export interface LlmClientOptions {
 
 interface RawOutcome {
   text: string;
+  /** For structured calls: the JSON text the SDK parsed (its structured output), when it differs from `text`. */
+  structuredText?: string;
   finishReason: string;
   usage: LanguageModelUsage | undefined;
+  budgetExceeded?: BudgetExceeded;
+}
+
+/** Settings actually sent for a role, after dropping what the model rejects. */
+interface SendSettings {
+  reasoningEffort?: ReasoningEffort;
+  temperature?: number;
+}
+
+/** Output tokens assumed for the budget estimate when no maxOutputTokens is set. */
+const DEFAULT_OUTPUT_ESTIMATE = 1024;
+/** Rough token cost of one image in the budget estimate. */
+const IMAGE_TOKEN_ESTIMATE = 1600;
+
+function estimateInputTokens(system: string, messages: ChatMessage[]): number {
+  let chars = system.length;
+  let images = 0;
+  for (const m of messages) {
+    if (typeof m.content === 'string') chars += m.content.length;
+    else for (const p of m.content) {
+      if (p.type === 'text') chars += p.text.length;
+      else images++;
+    }
+  }
+  return Math.ceil(chars / 4) + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 function cacheOptions(style: CacheStyle): Record<string, Record<string, unknown>> | undefined {
@@ -116,7 +151,7 @@ export class LlmClient implements ModelRouter {
   private readonly env: Env;
   private readonly factory: ModelFactory;
   private readonly runtime: Required<ClientRuntime>;
-  private readonly resolved = new Map<Role, { ref: ModelRef; model: ResolvedModel; price: PriceLookup }>();
+  private readonly resolved = new Map<Role, { ref: ModelRef; model: ResolvedModel; price: PriceLookup; send: SendSettings }>();
 
   constructor(opts: LlmClientOptions = {}) {
     this.env = opts.env ?? process.env;
@@ -127,6 +162,7 @@ export class LlmClient implements ModelRouter {
       sleep: opts.runtime?.sleep ?? sleep,
       random: opts.runtime?.random ?? Math.random,
       now: opts.runtime?.now ?? Date.now,
+      warn: opts.runtime?.warn ?? ((m: string) => process.emitWarning(m, 'AppoloProviderWarning')),
     };
   }
 
@@ -154,13 +190,26 @@ export class LlmClient implements ModelRouter {
     return this.meter.total();
   }
 
-  private resolve(role: Role): { ref: ModelRef; model: ResolvedModel; price: PriceLookup } {
+  private resolve(role: Role): { ref: ModelRef; model: ResolvedModel; price: PriceLookup; send: SendSettings } {
     let r = this.resolved.get(role);
     if (!r) {
       const ref = resolveRoleModel(role, this.config, this.env);
       const { settings } = resolveProvider(ref.provider, this.config, this.env);
-      const model = this.factory(ref, settings, this.env);
-      r = { ref, model, price: lookupPrice(ref.id, ref.kind, this.config.pricing) };
+      const warn: AdapterWarn = this.runtime.warn;
+      const model = this.factory(ref, settings, this.env, warn);
+      const quirks = modelQuirks(ref.model);
+      const send: SendSettings = {};
+      if (ref.reasoningEffort === 'none' && quirks.rejectsDisabledReasoning) {
+        warn(`${ref.id}: reasoningEffort "none" is not supported (thinking cannot be disabled on this model); using the model default for role ${role}. Use "low" instead.`);
+      } else if (ref.reasoningEffort) {
+        send.reasoningEffort = ref.reasoningEffort;
+      }
+      if (ref.temperature !== undefined && quirks.rejectsSampling) {
+        warn(`${ref.id}: temperature is not supported on this model and is not sent (role ${role}).`);
+      } else if (ref.temperature !== undefined) {
+        send.temperature = ref.temperature;
+      }
+      r = { ref, model, price: lookupPrice(ref.id, ref.kind, this.config.pricing), send };
       this.resolved.set(role, r);
     }
     return r;
@@ -170,7 +219,7 @@ export class LlmClient implements ModelRouter {
     const calls: CallRecord[] = [];
     const { ref } = this.resolve(opts.role);
     const out = await this.request(opts, opts.messages, undefined, 1, calls);
-    return { text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls };
+    return { text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls, ...flag(out) };
   }
 
   /**
@@ -191,9 +240,12 @@ export class LlmClient implements ModelRouter {
     let messages = opts.messages;
     for (let attempt = 1; attempt <= 2; attempt++) {
       const out = await this.request(opts, messages, { output, providerSchema }, attempt, calls);
-      const result = validateOutput(opts.schema, out.text);
+      // Prefer the SDK's structured output text (the final answer) over all text parts, which
+      // may include commentary or drafts with braces in them.
+      const jsonText = out.structuredText ?? out.text;
+      const result = validateOutput(opts.schema, jsonText);
       if (result.ok) {
-        return { value: result.value, text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls, attempts: attempt };
+        return { value: result.value, text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls, attempts: attempt, ...flag(out) };
       }
       const truncated = out.finishReason === 'length';
       const error = truncated ? `${result.error}\nThe reply was cut off at the output token limit; answer more concisely.` : result.error;
@@ -216,11 +268,13 @@ export class LlmClient implements ModelRouter {
     attempt: number,
     calls: CallRecord[],
   ): Promise<RawOutcome> {
-    this.meter.check(opts.testId);
-    const { ref, model, price } = this.resolve(opts.role);
+    const { ref, model, price, send } = this.resolve(opts.role);
     const { capabilities } = model;
     const timeoutMs = opts.timeoutMs ?? ref.timeoutMs;
-    const deadline = createDeadline(timeoutMs, opts.signal, `${opts.role} call to ${ref.id}`);
+    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
+      throw new ConfigError(`timeoutMs must be a positive integer of at most ${MAX_TIMEOUT_MS} ms (30 min), got ${timeoutMs}`);
+    }
+    const maxOutputTokens = opts.maxOutputTokens ?? ref.maxOutputTokens;
 
     let system = opts.system ?? '';
     if (structured && !capabilities.structuredOutputs) {
@@ -231,15 +285,30 @@ export class LlmClient implements ModelRouter {
       ? [{ role: 'system', content: system, ...(sysCache ? { providerOptions: sysCache as never } : {}) }]
       : undefined;
     const providerOptions: Record<string, Record<string, unknown>> = {};
-    // We validate with Zod ourselves; OpenAI strict mode would reject optional fields.
+    // We validate with Zod ourselves; strict JSON-schema mode would reject optional fields.
     if (ref.kind === 'openai') providerOptions.openai = { strictJsonSchema: false };
+    // @ai-sdk/openai-compatible reads `openaiCompatible` for every endpoint name.
+    if (ref.kind === 'openai-compatible' || ref.kind === 'ollama') providerOptions.openaiCompatible = { strictJsonSchema: false };
+
+    // Hold the estimated cost while the call is in flight, so parallel calls cannot overspend.
+    const inputTokens = estimateInputTokens(system, messages);
+    const outputTokens = maxOutputTokens ?? DEFAULT_OUTPUT_ESTIMATE;
+    const estimate: SpendEstimate = {
+      tokens: inputTokens + outputTokens,
+      costUsd: costOf({ inputTokens, outputTokens, cachedInputTokens: 0, cacheWriteTokens: 0 }, price.price),
+    };
+    const reservation = this.meter.reserve(opts.testId, estimate);
+    const deadline = createDeadline(timeoutMs, opts.signal, `${opts.role} call to ${ref.id}`);
+    let settled = false;
 
     const maxAttempts = this.config.retry.maxAttempts;
     try {
       for (let tryNo = 1; ; tryNo++) {
         const started = this.runtime.now();
+        let requested = false;
         try {
-          const raw = await deadline.run(async (signal) => {
+          const raw: RawOutcome = await deadline.run(async (signal) => {
+            requested = true;
             try {
               const res = await sdkGenerateText({
                 model: model.model,
@@ -247,13 +316,22 @@ export class LlmClient implements ModelRouter {
                 messages: toModelMessages(messages, capabilities.cacheStyle),
                 abortSignal: signal,
                 maxRetries: 0,
-                ...(ref.reasoningEffort ? { reasoning: ref.reasoningEffort } : {}),
-                ...((opts.maxOutputTokens ?? ref.maxOutputTokens) ? { maxOutputTokens: opts.maxOutputTokens ?? ref.maxOutputTokens } : {}),
-                ...(ref.temperature !== undefined ? { temperature: ref.temperature } : {}),
+                ...(send.reasoningEffort ? { reasoning: send.reasoningEffort } : {}),
+                ...(maxOutputTokens ? { maxOutputTokens } : {}),
+                ...(send.temperature !== undefined ? { temperature: send.temperature } : {}),
                 ...(Object.keys(providerOptions).length ? { providerOptions: providerOptions as never } : {}),
                 ...(structured ? { output: structured.output } : {}),
               });
-              return { text: res.text, finishReason: res.finishReason, usage: res.usage } satisfies RawOutcome;
+              let structuredText: string | undefined;
+              if (structured) {
+                // ai@7 parses `output` from the provider's structured output text when there is one,
+                // falling back to the concatenated text. Use what it parsed.
+                try {
+                  const parsed: unknown = res.output;
+                  if (parsed !== undefined) structuredText = JSON.stringify(parsed);
+                } catch { /* no output parsed: validate res.text below */ }
+              }
+              return { text: res.text, ...(structuredText !== undefined ? { structuredText } : {}), finishReason: res.finishReason, usage: res.usage } satisfies RawOutcome;
             } catch (e) {
               // Output parsing failed inside the SDK (e.g. truncated JSON): keep the text for our own repair.
               if (structured && NoObjectGeneratedError.isInstance(e)) {
@@ -262,9 +340,16 @@ export class LlmClient implements ModelRouter {
               throw e;
             }
           });
-          calls.push(this.chargeCall(opts, ref.id, price, raw.usage, attempt, started));
-          return raw;
+          settled = true;
+          const { record, exceeded } = this.chargeCall(opts, ref.id, price, raw.usage, attempt, started, reservation);
+          calls.push(record);
+          return exceeded ? { ...raw, budgetExceeded: exceeded } : raw;
         } catch (err) {
+          if (requested && !settled && (err instanceof LlmTimeoutError || err instanceof LlmAbortedError)) {
+            // The request was cut off: record it so reports show the attempt (no usage is known).
+            settled = true;
+            this.chargeCall(opts, ref.id, price, undefined, attempt, started, reservation, err instanceof LlmTimeoutError ? 'timeout' : 'aborted');
+          }
           if (err instanceof LlmError) throw err;
           const info = classifyError(err);
           if (!info.transient || tryNo >= maxAttempts) {
@@ -285,10 +370,20 @@ export class LlmClient implements ModelRouter {
       }
     } finally {
       deadline.dispose();
+      reservation.release();
     }
   }
 
-  private chargeCall(opts: CallOptions, modelId: string, price: PriceLookup, u: LanguageModelUsage | undefined, attempt: number, started: number): CallRecord {
+  private chargeCall(
+    opts: CallOptions,
+    modelId: string,
+    price: PriceLookup,
+    u: LanguageModelUsage | undefined,
+    attempt: number,
+    started: number,
+    reservation: Reservation,
+    outcome?: CallOutcome,
+  ): { record: CallRecord; exceeded?: BudgetExceeded } {
     const cachedInputTokens = u?.inputTokenDetails?.cacheReadTokens ?? 0;
     const cacheWriteTokens = u?.inputTokenDetails?.cacheWriteTokens ?? 0;
     const usage = toUsage({ inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0, cachedInputTokens, cacheWriteTokens }, price.price);
@@ -302,10 +397,15 @@ export class LlmClient implements ModelRouter {
       priceSource: price.source,
       durationMs: this.runtime.now() - started,
       startedAt: new Date(started).toISOString(),
+      ...(outcome ? { outcome } : {}),
     };
-    // Records the call even when it takes the budget over, then throws BudgetExceeded.
-    return this.meter.charge(record);
+    // Never throws: a reply that was paid for is returned, and the next call is refused.
+    return this.meter.settle(reservation, record);
   }
+}
+
+function flag(out: RawOutcome): { budgetExceeded?: BudgetExceeded } {
+  return out.budgetExceeded ? { budgetExceeded: out.budgetExceeded } : {};
 }
 
 function sum(calls: CallRecord[]): Usage {

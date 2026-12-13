@@ -97,10 +97,10 @@ const TEST_YAML = (name: string) => `name: ${name}\nsteps:\n  - Tap Next\n`;
 test('parseRunArgs: flags, defaults and validation', () => {
   const o = parseRunArgs(['a.yaml', 'dir', '--profile', 'pro', '--strict', '--max-cost-usd', '0.5', '--timeout-s', '30', '--max-actions', '12', '--platform', 'ios', '--device', 'X1', '--models', 'm.yaml', '--env', 'ci']);
   assert.deepEqual(o, {
-    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'record', help: false, env: 'ci',
+    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', help: false, env: 'ci',
     maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', device: 'X1', models: 'm.yaml',
   });
-  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'record', help: false });
+  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', help: false });
   assert.equal(parseRunArgs(['--no-cache']).cache, 'off');
   assert.equal(parseRunArgs(['--update-cache']).cache, 'update');
   assert.throws(() => parseRunArgs(['--no-cache', '--update-cache']), { name: 'UsageError', message: /cannot be used together/ });
@@ -414,6 +414,28 @@ test('replay cache: a passing test is recorded under .appolo/cache; --no-cache w
   assert.match(w.stderr.text, /warning: replay cache is not tied to an app version/);
   assert.equal(await main(['run', '--update-cache'], w.deps), 1, w.stderr.text + w.stdout.text);
   assert.deepEqual(await readdir(cacheDir), files);
+});
+
+test('replay cache: a second run replays the passing test with no model calls and prints the counts', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  let calls = 0;
+  w.deps.llm = (_config, meter) => {
+    const fake = fakeLlm({ planner: [tap(), done()] }, { meter });
+    const generateStructured: typeof fake.llm.generateStructured = (...args) => { calls++; return fake.llm.generateStructured(...args); };
+    return { generateStructured };
+  };
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.ok(calls > 0);
+  assert.match(w.stdout.text, /^ {2}cache {2}0 replayed {2}1 live$/m);
+  calls = 0;
+  w.stdout.text = '';
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(calls, 0, 'the second run makes no model call');
+  assert.match(w.stdout.text, /^ {2}cache {2}1 replayed {2}0 live$/m);
+  assert.match(w.stdout.text, /^cache {2}1 steps replayed {2}0 live$/m);
+  // --update-cache never reads: the step runs live again.
+  assert.equal(await main(['run', '--update-cache'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.ok(calls > 0);
 });
 
 test('replay cache: the recorder\'s warnings reach stderr (a device that reports no screen size records nothing)', async (t) => {

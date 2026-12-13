@@ -304,7 +304,10 @@ test('a cache that cannot be written never fails the test', async (t) => {
   assert.deepEqual(thrown, ['replay cache: recording test t failed (boom); continuing without it']);
 });
 
-/** A file cache already holding an entry (one `back`) under the keys of `texts` at the given indexes. */
+/**
+ * A file cache already holding an entry (one `back`) under the keys of `texts` at the given indexes.
+ * The tests that use it run in `record` mode (no replay), so the stale entry is never replayed.
+ */
 async function seeded(root: string, texts: string[], indexes: number[]): Promise<{ store: FileReplayCache; warnings: string[]; keys: string[] }> {
   const { store, warnings } = fileCache(root);
   const scope = { ...SCOPE, appVersion: '1' };
@@ -316,7 +319,7 @@ async function seeded(root: string, texts: string[], indexes: number[]): Promise
 test('a step that performed no action removes the stale entry under its key (it is not replayed)', async (t) => {
   const root = await tempRoot(t);
   const { store, keys } = await seeded(root, ['action:Look at the counter', 'action:Tap Next'], [0]);
-  const res = await run(compiled([step('Look at the counter'), step('Tap Next')]), [done(), tap(), done()], { cache: { store, appVersion: '1' } });
+  const res = await run(compiled([step('Look at the counter'), step('Tap Next')]), [done(), tap(), done()], { cache: { store, mode: 'record', appVersion: '1' } });
   assert.equal(res.status, 'passed', res.message);
   const file = (await readCache(root))!;
   assert.deepEqual(file.steps.map((s) => [s.index, s.key]), [[1, keys[1]]], 'the old entry for step 0 is gone');
@@ -341,7 +344,7 @@ for (const [what, error] of [
         if (!thrown) { thrown = true; throw error(); }
       },
     });
-    const res = await run(compiled([step('Tap Next'), step('Tap Next again')]), [tap(), tap(), done(), tap(), done()], { cache: { store, appVersion: '1' } }, app);
+    const res = await run(compiled([step('Tap Next'), step('Tap Next again')]), [tap(), tap(), done(), tap(), done()], { cache: { store, mode: 'record', appVersion: '1' } }, app);
     assert.equal(res.status, 'passed', res.message);
     const file = (await readCache(root))!;
     assert.deepEqual(file.steps.map((s) => [s.index, s.key]), [[1, keys[1]]], 'step 0 detoured: neither stored nor its old entry kept');
@@ -359,7 +362,7 @@ test('a launch_app recovery after the step left the app is not stored; a step th
       if (action.type === 'tap' && ++taps === 1) a.foreground = 'com.other.app';
     },
   });
-  const res = await run(compiled([step('Tap Next')]), [tap(), launch(), tap(), done()], { cache: { store, appVersion: '1' } }, app);
+  const res = await run(compiled([step('Tap Next')]), [tap(), launch(), tap(), done()], { cache: { store, mode: 'record', appVersion: '1' } }, app);
   assert.equal(res.status, 'passed', res.message);
   assert.equal(await readCache(root), undefined, 'the detoured step is not stored and its old entry is removed (file now empty)');
 
@@ -398,7 +401,7 @@ test('with a vault, a relaunch is still seen when the app id holds a vault value
     },
   });
   const launch = act({ type: 'launch_app', appId: SHOP_APP });
-  const res = await run(compiled([step('Tap Next')]), [tap(), launch, tap(), done()], { vault, cache: { store, appVersion: '1' } }, app);
+  const res = await run(compiled([step('Tap Next')]), [tap(), launch, tap(), done()], { vault, cache: { store, mode: 'record', appVersion: '1' } }, app);
   assert.equal(res.status, 'passed', res.message);
   assert.equal(await readCache(root), undefined, 'the detoured step is not stored and its old entry is removed');
 });

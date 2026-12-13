@@ -93,7 +93,8 @@ Run options:
   --device <serial>        Use this device
   --models <file>          Models config (trusted unless inside the workspace)
   --no-cache               Do not read or write the replay cache (.appolo/cache)
-  --update-cache           Rewrite the replay cache of passing tests, dropping entries past their last step
+  --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
+                           dropping entries past their last step
   -h, --help               Show this help
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
@@ -122,7 +123,7 @@ export interface RunOptions {
    * also drops entries past a test's last step, `off` (`--no-cache`) neither reads nor writes.
    * Replay itself is not implemented yet, so nothing is read in any mode.
    */
-  cache: 'record' | 'update' | 'off';
+  cache: 'replay' | 'update' | 'off';
   help: boolean;
 }
 
@@ -207,7 +208,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     profile: oneOf('profile', values.profile, ['flash', 'pro'] as const) ?? 'flash',
     strict: values.strict ?? false,
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
-    cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'record',
+    cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);

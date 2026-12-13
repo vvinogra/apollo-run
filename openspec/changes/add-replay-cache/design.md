@@ -115,9 +115,19 @@ step dropped (`invalidateFrom`).
 went to `sink.finish` and the budget was released; the write is bounded (`writeTimeoutMs`, 5 s by
 default: past it the test goes on and the write may still land). A slow or failed write never
 changes or delays the reported result.
-Replayer (1.3): for step *i*, `get(scope, k[i])`; re-find each selector in the live hierarchy
-(id, then text/label+role, bounds as tie-break), tap the re-found centre; swipes scale by stored
-`screen`. Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the
+Replayer (1.3): in default mode only, for each setup or step action step *i*, `get(scope, k[i])`
+with the recorder's scope (screen: an earlier step's reported screen, else a stable observation
+at step *i*'s start). Before each action: observe; apply the live agent's policy and outside-app
+rule; re-find the selector (every stored id, text and label must match, so a renamed element
+misses; index, then the recorded point, break ties; disabled or ambiguous misses) and act on the
+live node's centre. Selector-less taps, long presses, drags and pinches need the stored `screen`
+to equal the live one; swipes scale by it. `input_text` resolves `${secrets.x}` through the vault
+only for the driver. Events are tagged `source: 'cache'`, scrubbed like live ones. Any miss stops
+the replay and the step runs live from the current screen with the rest of its action cap (the
+planner sees that screen, not the replayed actions); its result holds both parts. A driver failure
+marks the step detoured. The step carrying the expected-state check replays its actions, then runs
+the check live (check-only goal; pro adds the verifier); if the check acts, it is not recorded.
+Replayed actions count toward action budgets; `TestResult.cache` counts hits and misses. Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the
 step passes; later keys are unaffected because keys chain step text, not actions.
 
 ## Risks / Trade-offs

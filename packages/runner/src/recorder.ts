@@ -18,14 +18,15 @@ import type { ResolvedStep } from '@appolo/spec';
  */
 
 /**
- * `record`: store the steps of a passing test (replay comes with task 1.3). `update` (`--update-cache`):
- * the same, then drop the entries past the test's last step. Leave `cache` out for `--no-cache`.
+ * `replay` (the default): replay cached steps (see replayer.ts) and store the steps of a passing
+ * test. `record`: store only, never read. `update` (`--update-cache`): never read; store, then drop
+ * the entries past the test's last step. Leave `cache` out for `--no-cache`.
  */
-export type CacheMode = 'record' | 'update';
+export type CacheMode = 'replay' | 'record' | 'update';
 
 export interface TestCacheOptions {
   store: ReplayCache;
-  /** Default `record`. */
+  /** Default `replay`. */
   mode?: CacheMode;
   /** The app build's version. Default `unknown` (the store warns once). */
   appVersion?: string;

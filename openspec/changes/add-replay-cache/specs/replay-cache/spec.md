@@ -1,11 +1,19 @@
 ## ADDED Requirements
 
 ### Requirement: Replay without LLM
-A step with a valid cache entry SHALL replay its actions with no model call when every selector is found.
+A step with a valid cache entry SHALL replay its actions with no model call when every selector is re-found in the live hierarchy and every action passes the agent's action policy. A miss at any action SHALL run the step live from the current screen. Typed secrets SHALL be resolved only for the driver; events and the cache keep placeholders.
 
 #### Scenario: Second run
 - **WHEN** a test passed once and nothing changed
 - **THEN** the second run makes no model calls for its steps
+
+#### Scenario: Selector not found
+- **WHEN** a cached action's element is no longer on screen
+- **THEN** the replay stops there and that step runs live
+
+#### Scenario: Secret replayed
+- **WHEN** a replayed step types `${secrets.x}`
+- **THEN** the device gets the value and events show only the placeholder
 
 ### Requirement: Record on green
 When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.

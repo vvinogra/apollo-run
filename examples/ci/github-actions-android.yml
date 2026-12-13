@@ -4,8 +4,11 @@
 # It is not run in the appolo-run repository itself. See examples/ci/README.md for exit codes,
 # artifacts, flaky tests and sharding.
 #
+# The appolo CLI is not published to npm yet, so the job checks out appolo-run at a pinned commit
+# into ./appolo, builds it, and runs `node appolo/packages/cli/dist/bin.js` from your repository's
+# root. Once a package is published, a devDependency and `npx appolo run ...` will do instead.
+#
 # Assumes your repository:
-#   - lists the appolo CLI as a devDependency, so `npx appolo` runs the version in package-lock.json;
 #   - has an appolo workspace (appolo.config.yaml or .appolo/) whose `models:` section names a
 #     vendor model, e.g. `models: { default: anthropic/<model> }`;
 #   - has a repository secret ANTHROPIC_API_KEY (or the key for the provider you use).
@@ -15,18 +18,21 @@ name: appolo-android
 on:
   push:
     branches: [main]
-  # Pull requests from forks get no secrets, so their runs cannot call the model and fail.
+  # Pull requests from forks get no secrets; the job's `if:` skips them.
   # Never use pull_request_target here: it would run untrusted test specs with your secrets.
   pull_request:
   workflow_dispatch:
 # Least privilege: the job only reads the repository and uploads artifacts.
 permissions:
   contents: read
+# A new push to a pull request cancels its older run; runs on main always finish.
 concurrency:
   group: appolo-android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   e2e:
+    # Skip pull requests from forks: they get no secrets, so the model calls would fail.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -35,11 +41,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The appolo CLI, pinned to a commit of appolo-run (adjust: a full commit SHA you have reviewed;
+      # --max-run-cost-usd below needs a commit that includes it).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: vvinogra/appolo-run
+          ref: bb890fb07c65f87a161b39617ec6d8b26d61c71f
+          path: appolo
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+          cache-dependency-path: appolo/package-lock.json
+      - name: Build the appolo CLI
+        working-directory: appolo
+        run: npm ci && npm run build
       # Build or download the APK under test here (adjust).
       # - run: ./gradlew assembleDebug
       # Hardware acceleration for the emulator on Linux runners.
@@ -61,14 +78,16 @@ jobs:
           disable-animations: true
           # Each line runs in its own `sh -c`. The appolo line records its exit code instead of
           # failing here, so the reports are still summarised and the last step fails the job.
-          #   --max-cost-usd  caps each test's model spend (a test over it fails)
-          #   --retries 1     reruns a failed test once; a pass on the rerun is reported as flaky
-          #   --strict        (add it) to fail the job on flaky tests too
-          #   --shards N      runs N tests at once, one device each. This job starts one emulator,
-          #                   so keep the default of 1; use N with N emulators or devices attached.
+          #   --max-cost-usd      caps each test's model spend (a test over it fails)
+          #   --max-run-cost-usd  caps the whole run's spend (default 20); reaching it stops the run
+          #                       and the tests not yet started (exit 2)
+          #   --retries 1         reruns a failed test once; a pass on the rerun is reported as flaky
+          #   --strict            (add it) to fail the job on flaky tests too
+          #   --shards N          runs N tests at once, one device each. This job starts one
+          #                       emulator, so keep the default of 1; use N with N emulators or devices attached.
           script: |
             adb install -r app/build/outputs/apk/debug/app-debug.apk
-            npx appolo run --profile flash --max-cost-usd 0.50 --retries 1 --artifacts artifacts; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+            node appolo/packages/cli/dist/bin.js run --profile flash --max-cost-usd 0.50 --max-run-cost-usd 5 --retries 1 --artifacts artifacts; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
       - name: Job summary
         if: ${{ always() && hashFiles('artifacts/summary.md') != '' }}
         run: cat artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -80,7 +99,9 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
-      # 0 passed, 1 a test failed, 2 config or infrastructure error (no device, bad config, ...).
+      # 0 passed, 1 a test failed, 2 config or infrastructure error (no device, bad config, the run's
+      # cost limit, ...), 130 interrupted (a second SIGINT/SIGTERM
+      # while cancelling; the first one writes the reports and exits 2).
       - name: Fail the job on the appolo exit code
         if: ${{ always() }}
         env:
@@ -90,5 +111,6 @@ jobs:
             0) echo "appolo: all tests passed" ;;
             1) echo "::error::appolo: a test failed (exit code 1)"; exit 1 ;;
             2) echo "::error::appolo: config or infrastructure error (exit code 2)"; exit 2 ;;
+            130) echo "::error::appolo: interrupted or cancelled (exit code 130)"; exit 130 ;;
             *) echo "::error::appolo did not report an exit code (the emulator step failed before it ran)"; exit 2 ;;
           esac

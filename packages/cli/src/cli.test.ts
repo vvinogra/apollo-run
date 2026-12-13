@@ -111,7 +111,10 @@ test('parseRunArgs: numeric flags take plain decimals only; --max-actions takes 
   assert.equal(parseRunArgs(['--timeout-s', '90']).timeoutS, 90);
   assert.equal(parseRunArgs(['--timeout-s', '1.5']).timeoutS, 1.5);
   assert.equal(parseRunArgs(['--max-actions', '007']).maxActions, 7);
-  for (const flag of ['--max-cost-usd', '--timeout-s', '--max-actions']) {
+  assert.equal(parseRunArgs(['--max-run-cost-usd', '5']).maxRunCostUsd, 5);
+  assert.equal(parseRunArgs(['--max-run-cost-usd', '0.75']).maxRunCostUsd, 0.75);
+  assert.equal(parseRunArgs([]).maxRunCostUsd, undefined);
+  for (const flag of ['--max-cost-usd', '--max-run-cost-usd', '--timeout-s', '--max-actions']) {
     for (const raw of ['0x10', '1e-9', '1e3', '0b1', '0o7', ' 5', '5 ', '+5', '-5', '.5', '5.', 'Infinity', 'NaN', '0', '0.0', '']) {
       assert.throws(() => parseRunArgs([flag, raw]), { name: 'UsageError' }, `${flag} "${raw}"`);
     }
@@ -271,6 +274,27 @@ test('exit code: a test stopped by its own cost limit (--max-cost-usd) is a test
   assert.equal(await main(['run', '--max-cost-usd', '0.01'], w.deps), 1, w.stderr.text + w.stdout.text);
   const summary = await readSummary(w);
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'error', 'budget', 'test'], ['b', 'passed', null, null]]);
+});
+
+test('exit code: --max-run-cost-usd stops the run once spend reaches it; later tests do not start, 2', async (t) => {
+  const files: Record<string, string> = {};
+  for (const id of ['a', 'b', 'c']) files[`.appolo/tests/${id}.yaml`] = TEST_YAML(id.toUpperCase());
+  const w = await world(t, files);
+  // $1 per million input tokens: each planner call costs $0.02. a spends $0.04 and passes; the
+  // first call of b takes the run to $0.06, over the $0.05 run limit, so b stops and c never starts.
+  const tapDecision = { ...base, decision: { status: 'act', action: { type: 'tap', target: { description: 'the Next button', index: NEXT } } } };
+  const pricey: FakeStep = { text: JSON.stringify(tapDecision), inputTokens: 20_000 };
+  w.deps.llm = (_config, meter) => fakeLlm(
+    { planner: [pricey, pricey, done()] },
+    { meter, pricing: { [PLANNER_MODEL]: { input: 1, output: 0 } } },
+  ).llm;
+  assert.equal(await main(['run', '--max-run-cost-usd', '0.05'], w.deps), 2, w.stderr.text + w.stdout.text);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'passed', null, null], ['b', 'error', 'budget', 'run'], ['c', 'skipped', null, null]]);
+  // Without the flag the default $20 run limit lets all three pass.
+  const w2 = await world(t, files);
+  w2.deps.llm = w.deps.llm;
+  assert.equal(await main(['run'], w2.deps), 0, w2.stderr.text + w2.stdout.text);
 });
 
 test('exit code: a test stopped by its action total (--max-actions) is 1', async (t) => {

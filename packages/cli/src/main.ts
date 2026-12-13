@@ -85,6 +85,7 @@ Run options:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --env <name>             Env name or file (default: dev, or the only env)
   --max-cost-usd <usd>     Cap on each test's cost
+  --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 2)
   --timeout-s <s>          Cap on each test's time limit
   --max-actions <n>        Cap on each test's device actions
   --platform android|ios   Only use devices of this platform
@@ -106,6 +107,8 @@ export interface RunOptions {
   artifacts: string;
   env?: string;
   maxCostUsd?: number;
+  /** `--max-run-cost-usd`: the run's cost limit (default `DEFAULT_BUDGETS.maxCostUsdPerRun`). */
+  maxRunCostUsd?: number;
   timeoutS?: number;
   maxActions?: number;
   platform?: 'android' | 'ios';
@@ -171,6 +174,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         artifacts: { type: 'string' },
         env: { type: 'string' },
         'max-cost-usd': { type: 'string' },
+        'max-run-cost-usd': { type: 'string' },
         'timeout-s': { type: 'string' },
         'max-actions': { type: 'string' },
         platform: { type: 'string' },
@@ -195,6 +199,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   };
   const env = nonEmpty('env', values.env);
   const maxCostUsd = positiveNumber('max-cost-usd', values['max-cost-usd']);
+  const maxRunCostUsd = positiveNumber('max-run-cost-usd', values['max-run-cost-usd']);
   const timeoutS = positiveNumber('timeout-s', values['timeout-s']);
   const maxActions = positiveNumber('max-actions', values['max-actions'], true);
   const retries = retryCount('retries', values.retries);
@@ -206,6 +211,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...opts,
     ...(env !== undefined ? { env } : {}),
     ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+    ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
     ...(timeoutS !== undefined ? { timeoutS } : {}),
     ...(maxActions !== undefined ? { maxActions } : {}),
     ...(retries !== undefined ? { retries } : {}),
@@ -341,6 +347,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
         ...(opts.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}),
         ...(opts.maxActions !== undefined ? { maxActionsPerTest: opts.maxActions } : {}),
       },
+      ...(opts.maxRunCostUsd !== undefined ? { maxCostUsdPerRun: opts.maxRunCostUsd } : {}),
     };
     const filter: DeviceFilter = {
       ...(opts.platform ? { platform: opts.platform } : {}),

@@ -1,4 +1,4 @@
-# appolo-mobile
+# appolo-run
 
 AI agentic QA testing for Android and iOS apps. Write tests in plain language, let an LLM agent drive real devices, and get results you can trust in CI.
 
@@ -6,7 +6,7 @@ AI agentic QA testing for Android and iOS apps. Write tests in plain language, l
 
 ## Why another tool
 
-appolo-mobile combines the best of two Apache-2.0 projects and fixes what both are missing:
+appolo-run combines the best of two Apache-2.0 projects and fixes what both are missing:
 
 - From **finalrun-agent**: YAML tests, native Android and iOS gRPC drivers, video-synced reports, secret placeholders, coding-agent skills.
 - From **google/artemis**: Flash and Pro agent profiles, pre-action validation, an independent verdict, context compression, an MCP server, a device pool.

@@ -1,6 +1,6 @@
 # Agent Instructions
 
-appolo-mobile: AI agentic QA testing for Android and iOS apps. See README.md and docs/plan.md.
+appolo-run: AI agentic QA testing for Android and iOS apps. See README.md and docs/plan.md.
 
 ## How work flows in this repo
 
@@ -37,7 +37,7 @@ npm run spec:validate
 
 - Every LLM call takes an `AbortSignal` and is charged to a budget.
 - Never build shell strings. Spawn processes with argument arrays; device commands go through the allowlist.
-- Code copied from finalrun-agent or google/artemis (both Apache-2.0) keeps its copyright header and adds `Modified by appolo-mobile`. Do not copy from artemis `third_party/mobile_use`.
+- Code copied from finalrun-agent or google/artemis (both Apache-2.0) keeps its copyright header and adds `Modified by appolo-run`. Do not copy from artemis `third_party/mobile_use`.
 - Assertions beat model verdicts: if an `assert:` fails, the test fails.
 
 

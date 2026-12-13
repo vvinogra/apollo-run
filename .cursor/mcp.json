@@ -7,7 +7,7 @@
         "serve",
         "--mcp",
         "--path",
-        "/home/claude/appolo-mobile"
+        "${workspaceFolder}"
       ]
     }
   }

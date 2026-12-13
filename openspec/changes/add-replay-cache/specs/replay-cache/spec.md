@@ -28,7 +28,7 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **THEN** the cache is written but not read, and one warning says how to enable replay
 
 ### Requirement: Record on green
-When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
+When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
 
 #### Scenario: Passing test
 - **WHEN** a test passes
@@ -36,14 +36,22 @@ When a test passes, the runner SHALL store each action step's resolved actions u
 
 #### Scenario: Failing test
 - **WHEN** a test fails
-- **THEN** nothing is written to the cache
+- **THEN** nothing is written to the cache, except entries of steps that self-healed before the failure
 
 ### Requirement: Self-heal
-When a cached selector is missing, the agent SHALL run that step live and replace its cache entry only if the step passes.
+When a cached step misses, the agent SHALL run that step live and, as soon as the step passes, replace only that step's entry under the same key with its replayed and live actions, even if a later step fails. A step that fails, is cancelled, or takes a detour SHALL leave the old entry. The result SHALL count healed steps.
 
 #### Scenario: Button renamed
 - **WHEN** a cached button text changed
-- **THEN** only that step calls the model and the cache is updated
+- **THEN** only that step calls the model, its entry is replaced, and the next run replays every step
+
+#### Scenario: Later step fails
+- **WHEN** a healed step passes and a later step fails
+- **THEN** the healed entry is kept and nothing else is written
+
+#### Scenario: Healed step fails live
+- **WHEN** a step misses and then fails live
+- **THEN** its old entry is kept
 
 ### Requirement: Invalidation
 Editing a step's text SHALL invalidate that step's cache entry and the entries after it.

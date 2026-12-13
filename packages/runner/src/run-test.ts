@@ -5,7 +5,7 @@ import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/provider
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
-import { appBinaryHashFor, cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptions } from './recorder.js';
+import { appBinaryHashFor, cacheStepText, healStep, recordPassedTest, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
 
 /**
@@ -117,6 +117,20 @@ import { replayStep } from './replayer.js';
  * not replayed (`misses`: run live, or aborted during the lookup or the replay). Every text a
  * replay puts in a reason, miss reason or message goes through the vault's scrub.
  *
+ * Self-heal: a step whose cached entry was found but missed (at the first action or part-way) and
+ * that then passed live has that one entry replaced right away, after its `step-end` and before
+ * the next step, under the same scope and chained key the lookup used, with the step's whole
+ * result (replayed actions, then live ones). So a later step failing keeps the healed entry. Only
+ * a step the recorder would store heals (it acted, took no detour, every action replayable; see
+ * `healStep`); otherwise nothing is written and the old entry stays. A step that does not pass, or
+ * passes only after the budget signal fired, writes nothing: the old entry stays (the spec says
+ * replace only on a pass; a step that misses and then fails live is likely a broken test, so its
+ * last good path is kept). A step with no entry is not healed: it is stored only by a green run.
+ * A healed step gets `replay.healed`, a `replay` `healed` event after its `step-end`, and counts in
+ * `TestResult.cache.healed`. A failed check after a replay hit is not retried live: it fails the
+ * step with the `--update-cache` hint (re-running the step's actions from a screen they already
+ * changed is not safe).
+ *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
  * that carries the result and the cause.
@@ -166,7 +180,7 @@ export interface StepRecord {
    * Set when the replay cache was read for this step: `hit` (its actions were replayed, no model
    * call for them) or `miss` (it ran live; `reason` says why, scrubbed), with how many actions were replayed.
    */
-  replay?: { status: 'hit' | 'miss'; actions: number; reason?: string };
+  replay?: { status: 'hit' | 'miss'; actions: number; reason?: string; healed?: boolean };
   /** What the run's meter charged this test while the step ran (includes calls the step could not report, e.g. after an abort). */
   meteredCostUsd: number;
   actionsUsed: number;
@@ -252,8 +266,11 @@ export interface TestResult {
   teardown?: TeardownResult;
   /** How many `sink.onEvent` calls threw (they are swallowed). Omitted when none did. */
   eventErrors?: number;
-  /** Set when the replay cache was read: action steps replayed from it (`hits`) and run live (`misses`). */
-  cache?: { hits: number; misses: number };
+  /**
+   * Set when the replay cache was read: action steps replayed from it (`hits`), run live
+   * (`misses`), and of those, steps whose missed entry was replaced after they passed live (`healed`).
+   */
+  cache?: { hits: number; misses: number; healed: number };
   /**
    * Set by runSuite when the test was retried: how many attempts ran. This result is the last,
    * unless the last retry ended in an error (then the failed attempt before it stands; see the run's `retry` problem).
@@ -292,6 +309,8 @@ export type TestEvent =
    */
   | { type: 'replay'; index: number; status: 'attempt' }
   | { type: 'replay'; index: number; status: 'hit' | 'miss'; actions: number; reason?: string }
+  /** Self-heal: the step missed, passed live, and its cache entry was replaced (after its `step-end`). */
+  | { type: 'replay'; index: number; status: 'healed'; actions: number }
   | { type: 'step-end'; step: StepRecord }
   | { type: 'assertion'; assertion: AssertionRecord };
 
@@ -563,7 +582,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const cachePlatform = input.platform ?? input.driver.device?.platform;
   const cacheReads = !!input.cache && (input.cache.mode ?? 'replay') === 'replay'
     && (!input.cache.requireAppBinaryHash || (!!cachePlatform && !!appBinaryHashFor(input.cache, cachePlatform)));
-  const cacheCount = { hits: 0, misses: 0 };
+  const cacheCount = { hits: 0, misses: 0, healed: 0 };
+  /** Steps whose cached entry was found (a replay was attempted): only those self-heal. */
+  const attempted = new Set<number>();
   /** The scope and the plan's chained keys, once known; null when they cannot be (no reported screen): no replay. */
   let replayScope: { scope: CacheScope; keys: string[] } | null | undefined;
   const usage = zero();
@@ -684,6 +705,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     };
     const checks = planned.expected !== undefined;
     emit({ type: 'replay', index, status: 'attempt' });
+    attempted.add(index);
     const outcome = await replayStep({
       entry,
       driver,
@@ -888,6 +910,17 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       emit({ type: 'step-end', step: record });
       const noted = noteAssertion(record, planned.phase);
       if (noted) assertions.push(noted);
+      if (record.status === 'passed' && record.replay?.status === 'miss' && attempted.has(index) && replayScope && !signal.aborted) {
+        // Self-heal: replace this step's entry now, under the key the lookup used.
+        const healed = await healStep({
+          cache: input.cache!, testId: test.id, profile, scope: replayScope.scope, key: replayScope.keys[index]!, step: recorded[recorded.length - 1]!,
+        });
+        if (healed) {
+          cacheCount.healed++;
+          record.replay.healed = true;
+          emit({ type: 'replay', index, status: 'healed', actions: record.result?.actions.length ?? 0 });
+        }
+      }
       if (record.status === 'passed') continue;
       const where = `step ${index + 1} (${record.text}): ${record.message}`;
       // An assert decided the outcome (unless the budget stopped it): it failed or could not be evaluated.

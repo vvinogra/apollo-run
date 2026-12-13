@@ -434,13 +434,13 @@ test('replay cache: a second run replays the passing test with no model calls an
   };
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.ok(calls > 0);
-  assert.match(w.stdout.text, /^ {2}cache {2}0 replayed {2}1 live$/m);
+  assert.match(w.stdout.text, /^ {2}cache {2}0 replayed {2}1 live {2}0 healed$/m);
   calls = 0;
   w.stdout.text = '';
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.equal(calls, 0, 'the second run makes no model call');
-  assert.match(w.stdout.text, /^ {2}cache {2}1 replayed {2}0 live$/m);
-  assert.match(w.stdout.text, /^cache {2}1 steps replayed {2}0 live$/m);
+  assert.match(w.stdout.text, /^ {2}cache {2}1 replayed {2}0 live {2}0 healed$/m);
+  assert.match(w.stdout.text, /^cache {2}1 steps replayed {2}0 live {2}0 healed$/m);
   assert.doesNotMatch(w.stderr.text, /not read for/);
   // --update-cache never reads: the step runs live again.
   assert.equal(await main(['run', '--update-cache'], w.deps), 0, w.stderr.text + w.stdout.text);
@@ -451,7 +451,7 @@ test('replay cache: a second run replays the passing test with no model calls an
   w.stdout.text = '';
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.ok(calls > 0, 'the new build ran live');
-  assert.match(w.stdout.text, /^ {2}cache {2}0 replayed {2}1 live$/m);
+  assert.match(w.stdout.text, /^ {2}cache {2}0 replayed {2}1 live {2}0 healed$/m);
 });
 
 test('replay cache: with no app_file the cache is written but never read, with one warning saying how to enable it', async (t) => {

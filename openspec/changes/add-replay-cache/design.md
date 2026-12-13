@@ -172,11 +172,43 @@ Events: a `replay` `attempt` event before an entry's replayed actions, then exac
 (`hit` or `miss`) per looked-up step, before any live events of that step. Every reason, miss
 reason and message a replay produces is scrubbed with the vault.
 
-Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the
-step passes; later keys are unaffected because keys chain step text, not actions.
+Self-heal (1.4): per step, not per test. A step whose entry was found but missed (at its first
+action or part-way) and that then passed live has that one entry replaced right away: after its
+`step-end`, before the next step starts, with a `put` of only that step under the same scope and
+chained key the lookup used (`healStep`). Its actions are the step's whole result, the replayed
+part then the live part, so a partial replay heals to the combined path. Later keys are unaffected
+because keys chain step text, not actions. Decisions:
+
+- *Write at step pass, not at test end.* The spec's "replace only if the step passes" is about the
+  step: a later failing step must not throw the heal away, or a test with a broken later step would
+  pay a replay attempt plus a live run on the healed step every time. The write waits for the
+  step's verdict (`passed`) and is skipped once the budget signal has fired, so a cancel, timeout
+  or cost stop mid-step writes nothing. It is awaited (bounded by `writeTimeoutMs`) so the healed
+  count and event are exact; a heal costs one small file write between steps. On a green test the
+  recorder later puts the same entry again (idempotent).
+- *Same rules as the recorder.* Only a step that acted, took no detour and has only replayable
+  actions heals; otherwise nothing is written and the old entry stays (unlike the recorder, which
+  removes it on a green run). The store's secret check still applies.
+- *Failure keeps the old entry.* A step that misses and then fails (or errors) live writes
+  nothing. A stale entry costs a replay attempt per run, but a step that fails live too most
+  likely means the app or test is broken, and the last good path is the better thing to keep. The
+  next green run (or `--update-cache`) replaces it.
+- *Only steps with an entry heal.* A step with no entry (new or edited) is stored only by a green
+  run, as before; self-heal is the narrow exception to "a failing test stores nothing".
+- *No live retry of a failed check.* When the live expected-state check after a replay hit fails,
+  the step fails with the `--update-cache` hint; re-running the step from a screen the replayed
+  actions already changed is not safe.
+
+Reporting: `StepRecord.replay.healed`, a `replay` event with status `healed` after the step's
+`step-end`, and `TestResult.cache.healed`; the budget summary prints `N healed` next to the
+replayed and live counts. `--update-cache` and `--no-cache` never read, so never heal. Writes go
+through the store's per-file queue; shards run different tests, so different files.
 
 ## Risks / Trade-offs
 
 - Alternating app versions rewrite the file each time. Acceptable; per-version files would grow without bound.
 - Replaying a stale but matching entry can act on the wrong element; the validator re-check and
   self-heal on miss limit this, and assertions still decide the verdict.
+- A heal is written before the test's verdict: a step that passed live on a screen a later step
+  shows to be wrong keeps its healed entry. Assertions still decide every later run, and
+  `--update-cache` rewrites it.

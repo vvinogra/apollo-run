@@ -7,7 +7,9 @@ import type { ResolvedStep } from '@appolo/spec';
  * Recorder for the replay cache (openspec/changes/add-replay-cache, task 1.2). runTest notes every
  * step of the test's own sequence (setup, steps, the check-only step, expected_state assertions;
  * never teardown) as it runs; when the test passes, `recordPassedTest` stores the action steps'
- * resolved actions in one `put`. A test that does not pass records nothing.
+ * resolved actions in one `put`. A test that does not pass records nothing through it; the one
+ * exception is self-heal (`healStep`): a step whose cached entry missed and that then passed live
+ * replaces its own entry as soon as it passes, whatever happens later in the test.
  *
  * Keys chain over the whole executed sequence: `action:<compiled step text>` (plus
  * `\0expected:<expected>` for the step that carries the expected-state check) for an agent step,
@@ -170,6 +172,11 @@ export async function recordPassedTest(input: RecordInput): Promise<PutResult | 
       return undefined;
     }
   };
+  return bounded(cache, input.testId, write);
+}
+
+/** Wait for `write` up to `cache.writeTimeoutMs`; past it warn and resolve undefined (the write may still land). */
+async function bounded<T>(cache: TestCacheOptions, testId: string, write: () => Promise<T | undefined>): Promise<T | undefined> {
   const timeoutMs = cache.writeTimeoutMs ?? DEFAULT_CACHE_WRITE_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => {
@@ -179,9 +186,45 @@ export async function recordPassedTest(input: RecordInput): Promise<PutResult | 
   try {
     const outcome = await Promise.race([write(), timedOut]);
     if (outcome !== 'timeout') return outcome;
-    warn(`replay cache: recording test ${input.testId} took longer than ${timeoutMs} ms; continuing without waiting for it`);
+    warnerOf(cache)(`replay cache: recording test ${testId} took longer than ${timeoutMs} ms; continuing without waiting for it`);
     return undefined;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export interface HealInput {
+  cache: TestCacheOptions;
+  testId: string;
+  profile: 'flash' | 'pro';
+  /** The scope and chained key the replayer looked the step up with (so the healed entry replaces that one). */
+  scope: CacheScope;
+  key: string;
+  /** The step as it ran: replayed actions (if any) followed by the live ones. */
+  step: RecordedStep;
+}
+
+/**
+ * Self-heal (task 1.4): a step whose cached entry missed and that then passed live replaces that
+ * one entry right away, even if a later step fails. Only a step the recorder would store is
+ * written (it has actions, no detour, every action replayable); otherwise nothing is written and
+ * the old entry stays (a green run's recorder still applies its own rules). The store's secret
+ * check still applies: a step it refuses as `secret` loses its entry. True when the step was
+ * stored. Never throws; bounded by `cache.writeTimeoutMs` like the recorder.
+ */
+export async function healStep(input: HealInput): Promise<boolean> {
+  const { cache, step } = input;
+  const actions = step.actions ?? [];
+  if (!step.cacheable || step.detoured || actions.length === 0 || actions.some((a) => a.replayable === false)) return false;
+  const result = await bounded(cache, input.testId, async () => {
+    try {
+      return await cache.store.put(input.scope, [{
+        index: step.index, key: input.key, profile: input.profile, ...(step.screen ? { screen: step.screen } : {}), actions,
+      }]);
+    } catch (err) {
+      warnerOf(cache)(`replay cache: healing step ${step.index + 1} of test ${input.testId} failed (${err instanceof Error ? err.message : String(err)}); continuing without it`);
+      return undefined;
+    }
+  });
+  return !!result?.stored.includes(step.index);
 }

@@ -8,6 +8,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "pretest": "tsc -b tsconfig.json",
     "test": "node --test 'dist/**/*.test.js'",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

@@ -6,6 +6,7 @@ import {
   RunBudget,
   RunBudgetExhaustedError,
   TestAbortedError,
+  TestIdReusedError,
   resolveTestBudget,
   systemClock,
   type Clock,
@@ -186,4 +187,123 @@ test('the system clock unrefs its timers', () => {
   const handle = systemClock.setTimeout(() => assert.fail('must not fire'), 60_000) as ReturnType<typeof setTimeout>;
   assert.equal(handle.hasRef(), false);
   systemClock.clearTimeout(handle);
+});
+
+test('budget aborts say whether the test or the run limit was hit', () => {
+  const run = new RunBudget({ clock: new FakeClock(), config: { maxCostUsdPerRun: 1 } });
+  const a = run.startTest({ id: 'a', max_cost_usd: 0.5 });
+  const b = run.startTest({ id: 'b', max_cost_usd: 5 });
+  run.meter.settle(undefined, call(0.5, 'a'));
+  assert.equal(a.budgetScope, 'test');
+  assert.equal((a.signal.reason as TestAbortedError).scope, 'test');
+  assert.equal(b.signal.aborted, false);
+  run.meter.settle(undefined, call(0.5, 'b'));
+  assert.equal(b.reason, 'budget');
+  assert.equal(b.budgetScope, 'run');
+  assert.equal((b.signal.reason as TestAbortedError).scope, 'run');
+  a.dispose();
+  b.dispose();
+});
+
+test('non-budget aborts have no budget scope', () => {
+  const clock = new FakeClock();
+  const run = new RunBudget({ clock });
+  const t = run.startTest({ id: 'a', timeout_s: 1 });
+  clock.advance(1_000);
+  assert.equal(t.reason, 'timeout');
+  assert.equal(t.budgetScope, undefined);
+  assert.equal((t.signal.reason as TestAbortedError).scope, undefined);
+  t.dispose();
+});
+
+test('a charge with no testId can reach the run limit and stops every active test', () => {
+  const run = new RunBudget({ clock: new FakeClock(), config: { maxCostUsdPerRun: 1 } });
+  const a = run.startTest({ id: 'a' });
+  const b = run.startTest({ id: 'b' });
+  run.meter.charge(call(0.6)); // no testId: counts only against the run
+  assert.equal(a.signal.aborted, false);
+  run.meter.charge(call(0.4)); // reaches (not exceeds) the run limit, so charge does not throw
+  assert.equal(a.spentUsd(), 0);
+  assert.equal(a.budgetScope, 'run');
+  assert.equal(b.budgetScope, 'run');
+  assert.equal(run.canStartTest(), false);
+  a.dispose();
+  b.dispose();
+});
+
+test('ten $0.10 charges trip a $1 limit despite float error', () => {
+  const run = new RunBudget({ clock: new FakeClock(), config: { maxCostUsdPerRun: 1 } });
+  const t = run.startTest({ id: 'a', max_cost_usd: 1 });
+  for (let i = 0; i < 10; i++) run.meter.settle(undefined, call(0.1, 'a'));
+  assert.notEqual(t.spentUsd(), 1, 'the float sum really is short of 1');
+  assert.equal(t.signal.aborted, true);
+  assert.equal(t.budgetScope, 'test');
+  assert.throws(() => run.meter.check('a'), /budget exceeded/);
+  assert.equal(run.runLimitReached(), true);
+  assert.equal(run.canStartTest(), false);
+  t.dispose();
+});
+
+test('setMaxCostUsdPerRun updates the meter and re-checks active tests', () => {
+  const run = new RunBudget({ clock: new FakeClock(), config: { maxCostUsdPerRun: 10 } });
+  const t = run.startTest({ id: 'a', max_cost_usd: 5 });
+  run.meter.settle(undefined, call(1, 'a'));
+  assert.equal(t.signal.aborted, false);
+  run.setMaxCostUsdPerRun(1);
+  assert.equal(run.maxCostUsd, 1);
+  assert.equal(run.meter.getRunLimits().usd, 1);
+  assert.equal(t.budgetScope, 'run', 'lowering the limit below spend stops active tests');
+  assert.equal(run.canStartTest(), false);
+  run.setMaxCostUsdPerRun(3);
+  assert.equal(run.canStartTest(), true);
+  assert.doesNotThrow(() => run.meter.check());
+  assert.throws(() => run.setMaxCostUsdPerRun(0), BudgetConfigError);
+  assert.throws(() => run.setMaxCostUsdPerRun(Number.NaN), BudgetConfigError);
+  assert.equal(run.maxCostUsd, 3);
+  t.dispose();
+});
+
+test('maxCostUsd is read from the meter, so the run and meter never disagree', () => {
+  const run = new RunBudget({ clock: new FakeClock(), config: { maxCostUsdPerRun: 1 } });
+  run.meter.setRunLimits({ usd: 10 }); // discouraged, but must not leave two different limits
+  run.meter.settle(undefined, call(1));
+  assert.equal(run.maxCostUsd, 10);
+  assert.equal(run.canStartTest(), true);
+  assert.doesNotThrow(() => run.meter.check());
+});
+
+test('startTest refuses an id that already has recorded spend', () => {
+  const run = new RunBudget({ clock: new FakeClock() });
+  const t = run.startTest({ id: 'a', max_cost_usd: 0.5 });
+  run.meter.settle(undefined, call(0.1, 'a'));
+  t.dispose();
+  assert.throws(
+    () => run.startTest({ id: 'a', max_cost_usd: 0.5 }),
+    (e: unknown) => e instanceof TestIdReusedError && e.testId === 'a',
+  );
+  // A fresh id per attempt works.
+  run.startTest({ id: 'a#2', max_cost_usd: 0.5 }).dispose();
+});
+
+test('an abort handler may dispose tests while the meter is notifying', () => {
+  const run = new RunBudget({ clock: new FakeClock(), config: { maxCostUsdPerRun: 1 } });
+  const a = run.startTest({ id: 'a' });
+  const b = run.startTest({ id: 'b' });
+  const c = run.startTest({ id: 'c' });
+  // a's handler disposes itself and b before b is checked in the same onRecord pass.
+  a.signal.addEventListener('abort', () => {
+    a.dispose();
+    b.dispose();
+  });
+  const later: number[] = [];
+  run.meter.onRecord((r) => later.push(r.seq));
+  run.meter.settle(undefined, call(1));
+  assert.equal(a.reason, 'budget');
+  assert.equal(b.signal.aborted, false, 'b was disposed before its check, so it does not abort');
+  assert.equal(c.budgetScope, 'run', 'tests after the disposed one are still checked');
+  assert.deepEqual(later, [1], 'later meter listeners still run');
+  // Disposed ids can be checked again without error, and a and b are no longer active.
+  run.setMaxCostUsdPerRun(5);
+  run.startTest({ id: 'd' }).dispose();
+  c.dispose();
 });

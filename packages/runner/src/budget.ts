@@ -1,4 +1,4 @@
-import { CostMeter } from '@appolo/providers';
+import { CostMeter, usdReached } from '@appolo/providers';
 import type { TestCase } from '@appolo/spec';
 
 /**
@@ -145,15 +145,35 @@ export const systemClock: Clock = {
 /** Why a test's signal fired. `cancelled` means the run's own signal aborted. */
 export type AbortReason = 'timeout' | 'budget' | 'cancelled';
 
+/** Which cost limit a `budget` abort hit: the test's own, or the run's. */
+export type BudgetAbortScope = 'test' | 'run';
+
 /** The `reason` of an aborted test signal. */
 export class TestAbortedError extends Error {
   readonly reason: AbortReason;
   readonly testId: string;
-  constructor(testId: string, reason: AbortReason, message: string, cause?: unknown) {
-    super(message, cause === undefined ? undefined : { cause });
+  /** Set when `reason` is `budget`: `test` if this test overspent, `run` if the run limit stopped it. */
+  readonly scope: BudgetAbortScope | undefined;
+  constructor(testId: string, reason: AbortReason, message: string, options: { cause?: unknown; scope?: BudgetAbortScope } = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'TestAbortedError';
     this.testId = testId;
     this.reason = reason;
+    this.scope = options.scope;
+  }
+}
+
+/**
+ * startTest was given an id the run's meter already has calls for. Spend is tracked per id, so
+ * reusing one would count the earlier attempt's spend against the new test. Use a distinct id
+ * per retry (e.g. `login#2`).
+ */
+export class TestIdReusedError extends Error {
+  readonly testId: string;
+  constructor(testId: string) {
+    super(`test id ${testId} already has recorded spend; use a distinct id per attempt`);
+    this.name = 'TestIdReusedError';
+    this.testId = testId;
   }
 }
 
@@ -174,6 +194,8 @@ export interface TestBudget {
   readonly signal: AbortSignal;
   /** Set once `signal` has fired. */
   readonly reason: AbortReason | undefined;
+  /** Set when `reason` is `budget`: whether the test's own limit or the run's limit was reached. */
+  readonly budgetScope: BudgetAbortScope | undefined;
   /** The run's meter. Charge this test's calls with `testId` set; its limit is already registered. */
   readonly meter: CostMeter;
   spentUsd(): number;
@@ -185,6 +207,7 @@ export interface TestBudget {
 class ActiveTest implements TestBudget {
   readonly signal: AbortSignal;
   reason: AbortReason | undefined;
+  budgetScope: BudgetAbortScope | undefined;
   private readonly controller = new AbortController();
   private readonly startedAt: number;
   private timer: unknown;
@@ -206,7 +229,7 @@ class ActiveTest implements TestBudget {
       limits.timeoutMs,
     );
     if (runSignal) {
-      this.onRunAbort = (): void => this.trip('cancelled', `test ${testId} cancelled`, runSignal.reason);
+      this.onRunAbort = (): void => this.trip('cancelled', `test ${testId} cancelled`, { cause: runSignal.reason });
       runSignal.addEventListener('abort', this.onRunAbort, { once: true });
     }
   }
@@ -226,18 +249,19 @@ class ActiveTest implements TestBudget {
   /** Trip with `budget` if this test or the run has reached its cost limit. */
   checkCost(): void {
     const spent = this.spentUsd();
-    if (spent >= this.limits.maxCostUsd) {
-      this.trip('budget', `test ${this.testId} reached its cost limit: $${spent.toFixed(4)} of $${this.limits.maxCostUsd.toFixed(4)}`);
+    if (usdReached(spent, this.limits.maxCostUsd)) {
+      this.trip('budget', `test ${this.testId} reached its cost limit: $${spent.toFixed(4)} of $${this.limits.maxCostUsd.toFixed(4)}`, { scope: 'test' });
     } else if (this.run.runLimitReached()) {
-      this.trip('budget', `test ${this.testId} stopped: run reached its cost limit of $${this.run.maxCostUsd.toFixed(4)}`);
+      this.trip('budget', `test ${this.testId} stopped: run reached its cost limit of $${this.run.maxCostUsd.toFixed(4)}`, { scope: 'run' });
     }
   }
 
-  private trip(reason: AbortReason, message: string, cause?: unknown): void {
+  private trip(reason: AbortReason, message: string, options: { cause?: unknown; scope?: BudgetAbortScope } = {}): void {
     if (this.disposed || this.signal.aborted) return;
     this.reason = reason;
+    this.budgetScope = options.scope;
     this.release();
-    this.controller.abort(new TestAbortedError(this.testId, reason, message, cause));
+    this.controller.abort(new TestAbortedError(this.testId, reason, message, options));
   }
 
   private release(): void {
@@ -262,10 +286,15 @@ export interface RunBudgetOptions {
   clock?: Clock;
 }
 
-/** Owns the run's CostMeter and hands out a TestBudget per test. */
+/**
+ * Owns the run's CostMeter and hands out a TestBudget per test.
+ *
+ * The meter's limits are owned by RunBudget: callers must not change them directly
+ * (`meter.setRunLimits`, `setTestLimits`, `setDefaultTestLimits`), because active tests are only
+ * re-checked when a call is recorded. Change the run limit with `setMaxCostUsdPerRun`.
+ */
 export class RunBudget {
   readonly meter: CostMeter;
-  readonly maxCostUsd: number;
   private readonly config: RunBudgetConfig;
   private readonly signal: AbortSignal | undefined;
   private readonly clock: Clock;
@@ -276,11 +305,31 @@ export class RunBudget {
     validateRunBudgetConfig(this.config);
     this.signal = options.signal;
     this.clock = options.clock ?? systemClock;
-    this.maxCostUsd = this.config.maxCostUsdPerRun ?? DEFAULT_BUDGETS.maxCostUsdPerRun;
-    this.meter = new CostMeter({ run: { usd: this.maxCostUsd } });
-    this.meter.onRecord(() => {
-      for (const t of [...this.active.values()]) t.checkCost();
-    });
+    this.meter = new CostMeter({ run: { usd: this.config.maxCostUsdPerRun ?? DEFAULT_BUDGETS.maxCostUsdPerRun } });
+    this.meter.onRecord(() => this.checkActive());
+  }
+
+  /** The run's cost limit, read from the meter so the two cannot disagree. */
+  get maxCostUsd(): number {
+    return this.meter.getRunLimits().usd ?? Infinity;
+  }
+
+  /**
+   * Change the run's cost limit (on the meter, which also re-admits or fails queued calls), then
+   * re-check active tests: lowering it to or below current spend stops them with scope `run`.
+   * Raising it does not revive tests that already stopped. Throws BudgetConfigError if invalid.
+   */
+  setMaxCostUsdPerRun(usd: number): void {
+    const issues: string[] = [];
+    checkUsd('maxCostUsdPerRun', usd, issues);
+    if (issues.length) throw new BudgetConfigError(issues);
+    this.meter.setRunLimits({ ...this.meter.getRunLimits(), usd });
+    this.checkActive();
+  }
+
+  private checkActive(): void {
+    // Snapshot: an abort handler may dispose tests while we iterate.
+    for (const t of [...this.active.values()]) t.checkCost();
   }
 
   /** The effective budget a test would get. */
@@ -289,7 +338,7 @@ export class RunBudget {
   }
 
   runLimitReached(): boolean {
-    return this.meter.total().costUsd >= this.maxCostUsd;
+    return usdReached(this.meter.total().costUsd, this.maxCostUsd);
   }
 
   /** False once run spend reaches the run limit, or the run signal has aborted. */
@@ -298,7 +347,8 @@ export class RunBudget {
   }
 
   /**
-   * Start a test's budget. `id` must be unique among active tests (use a distinct id per retry).
+   * Start a test's budget. `id` must be new to the run: an active id throws, and an id the meter
+   * already has calls for throws TestIdReusedError (use a distinct id per retry).
    * Throws RunBudgetExhaustedError when `canStartTest()` is false, BudgetConfigError on invalid values.
    */
   startTest(test: TestBudgetSpec & { id: string }): TestBudget {
@@ -307,13 +357,13 @@ export class RunBudget {
       throw new RunBudgetExhaustedError('budget', `run reached its cost limit of $${this.maxCostUsd.toFixed(4)}; not starting test ${test.id}`);
     }
     if (this.active.has(test.id)) throw new Error(`test ${test.id} already has an active budget`);
+    if (this.meter.calls(test.id).length > 0) throw new TestIdReusedError(test.id);
     const limits = this.resolve(test);
     this.meter.setTestLimits(test.id, { usd: limits.maxCostUsd });
     const t = new ActiveTest(test.id, limits, this, this.clock, this.signal, () => {
       if (this.active.get(test.id) === t) this.active.delete(test.id);
     });
     this.active.set(test.id, t);
-    t.checkCost(); // a retry reusing an id may already be at its limit
     return t;
   }
 }

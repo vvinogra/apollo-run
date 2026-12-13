@@ -21,6 +21,7 @@ import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
 export { deviceActionCount };
 
@@ -148,15 +149,16 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
 }
 
 /**
- * Selector that lets replay find the grounded element again. A text or label that `scrub` changes
- * holds a secret: it is left out (a scrubbed text would not match the screen on replay anyway).
+ * Selector that lets replay find the grounded element again. An id, text or label that `scrub`
+ * changes holds a secret: it is left out (a scrubbed value would not match the screen on replay anyway).
  */
 export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
   const keep = (t: string | undefined) => (t && scrub(t) === t ? t : undefined);
+  const id = keep(node.id);
   const text = keep(node.text);
   const label = keep(node.label);
   return {
-    ...(node.id ? { id: node.id } : {}),
+    ...(id ? { id } : {}),
     ...(text ? { text } : {}),
     ...(label ? { label } : {}),
     role: node.role,
@@ -172,7 +174,8 @@ export const screenshotHash = (obs: Observation): string => createHash('sha256')
  * `validate` groundings are raw hierarchy nodes; only the reasons in `validate` events (its
  * `reason` and `grounding.reason`) go through the step's scrub. In pro, the fresh observation
  * that validation took gets its own `observe` event when the action is computed on it. Actions
- * in `act` events still hold `${secrets.*}` placeholders, never the resolved values.
+ * in `act` events still hold `${secrets.*}` placeholders, never the resolved values. Wrap a log or
+ * report sink with scrubEvents (or pass FlashStepInput.secrets) to get every event deep-scrubbed.
  */
 export type FlashEvent =
   | { type: 'observe'; observation: Observation; hash: string }
@@ -218,6 +221,16 @@ export interface FlashStepInput {
    * `ResolvedAction`s keep the placeholder, and the resolved values are redacted from driver errors.
    */
   resolve?: (text: string) => string;
+  /**
+   * The env vault and the test's declared secrets (`CompiledTest.secrets`), so the caller does not
+   * wire `resolve` and `scrub` by hand (see secretsForStep): `resolve` types only the declared
+   * secrets, `scrub` masks every vault value. A `resolve` or `scrub` given here too wins. With
+   * `secrets`, `onEvent` also receives every event deep-scrubbed with the step's scrub (see
+   * scrubEvents; screenshots pass through unless `secrets.dropScreenshots`). A declared secret that
+   * is unknown or has no value rejects `runFlashStep` before the step starts. Without `secrets`
+   * nothing changes: events stay raw as described on FlashEvent.
+   */
+  secrets?: StepSecretsSource & ScrubEventsOptions;
   platform?: Platform;
   limits?: ObservationLimits;
   testId?: string;
@@ -307,6 +320,9 @@ function isTimeout(err: unknown): boolean {
 }
 
 
+/** A `${variables.x}`, `${secrets.x}` or `${params.x}` token, captured so `split` keeps it. */
+const PLACEHOLDER_TOKEN = /(\$\{(?:variables|secrets|params)\.[A-Za-z0-9_-]+\})/;
+
 /** The action as the driver must receive it: placeholders resolved. */
 export function resolvedForDevice(action: DriverAction, resolve?: (text: string) => string): DriverAction {
   if (!resolve) return action;
@@ -341,10 +357,17 @@ export class SecretRedactor {
     if (original.type === 'deep_link' && sent.type === 'deep_link') this.note(original.url, sent.url);
   }
 
+  /** Redact the noted values outside placeholder tokens: a value such as `pin` never corrupts `${secrets.pin}`. */
   redact(text: string): string {
-    let out = text;
-    for (const v of [...this.values].sort((a, b) => b.length - a.length)) out = out.replaceAll(v, '***');
-    return out;
+    if (this.values.size === 0) return text;
+    const values = [...this.values].sort((a, b) => b.length - a.length);
+    return text.split(PLACEHOLDER_TOKEN).map((part, i) => {
+      // Odd parts are the captured placeholder tokens.
+      if (i % 2 === 1) return part;
+      let out = part;
+      for (const v of values) out = out.replaceAll(v, '***');
+      return out;
+    }).join('');
   }
 }
 
@@ -559,9 +582,11 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
  * usage it reported. A planner `failed` is kept and not verified. Flash never calls the verifier.
  *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
- * keeps or shows the models, on top of `scrub`.
+ * keeps or shows the models, after `scrub`.
  */
 export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
+  const fromVault = input.secrets ? secretsForStep(input.secrets.vault, input.secrets.testSecrets) : undefined;
+  if (fromVault) input = { ...input, resolve: input.resolve ?? fromVault.resolve, scrub: input.scrub ?? fromVault.scrub };
   const { goal, driver, llm, signal, maxActions } = input;
   if (!Number.isInteger(maxActions) || maxActions < 1) throw new RangeError(`maxActions must be a positive integer, got ${maxActions}`);
   const policy = flashPolicy(input);
@@ -573,12 +598,19 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const history: HistoryTurn[] = [];
   /** Pro: the verifier's own history, structured (see verifierAction), so no planner text reaches it. */
   const verified: VerifierAction[] = [];
+  /** The step's result. The reason goes through the step's scrub: a planner verdict may echo text it read off a screenshot. */
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
-    ({ status, reason, ...(cause ? { cause } : {}), actions, usage });
+    ({ status, reason: scrub(reason), ...(cause ? { cause } : {}), actions, usage });
   const secrets = new SecretRedactor();
   const userScrub = input.scrub ?? ((t: string) => t);
-  /** The caller's scrub, after the resolved secrets this step sent are redacted. */
-  const scrub: Scrub = (t) => userScrub(secrets.redact(t));
+  /**
+   * The caller's scrub (a vault scrub turns values into their placeholders), then the resolved
+   * values this step sent that it did not know redacted as `***`, outside placeholder tokens.
+   */
+  const scrub: Scrub = (t) => secrets.redact(userScrub(t));
+  if (input.secrets && input.onEvent) {
+    input = { ...input, onEvent: scrubEvents(input.onEvent, scrub, { dropScreenshots: input.secrets.dropScreenshots ?? false }) };
+  }
   /** Why the observation is outside the app under test, or undefined when it is fine or not judged. */
   const outsideApp = (obs: Observation, when: string): string | undefined => {
     if (policy.allowLeaveApp || allowedApps.length === 0) return undefined;

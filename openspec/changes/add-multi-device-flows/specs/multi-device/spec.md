@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Device roles
-A test file MAY declare `devices:`, a map of role names to an optional platform. A test without `devices:` SHALL run on one device exactly as before. The first declared role SHALL be the default for steps that do not name one.
+A test file MAY declare `devices:`, a map of role names to an optional platform; such a test is a multi-device test, even with one role. A test without `devices:` SHALL run on one device exactly as before. The first declared role SHALL be the default for steps that do not name one.
 
 #### Scenario: Two roles
 - **WHEN** a test declares `devices: {alice: {platform: android}, bob: {platform: android}}`
@@ -34,11 +34,11 @@ A `remember` step SHALL read the text of the one element its selector matches on
 - **THEN** compiling the test fails
 
 ### Requirement: Lockstep execution
-The runner SHALL run a multi-device test's steps one at a time in file order, each on its role's device, under one test budget. Verdicts, assertions, teardown and reports SHALL behave as for a one-device test. When any device may still have a driver call running after an abort, every device of the test SHALL be released for reset. The replay cache SHALL NOT be read or written for a test with more than one role.
+The runner SHALL run a multi-device test's steps one at a time in file order, each on its role's device, under one test budget. Verdicts, assertions, teardown and reports SHALL behave as for a one-device test. When any device may still have a driver call running after an abort, every device of the test SHALL be released for reset. The replay cache SHALL NOT be read or written for a multi-device test.
 
 #### Scenario: Failure on one device
 - **WHEN** an assertion on bob fails in a two-device test
-- **THEN** the test fails with the assertion's message and later steps on either device do not run
+- **THEN** the test fails with the assertion's message, later setup, steps and expected_state entries on either device do not run, and teardown still runs
 
 ### Requirement: Leasing several devices
 The device pool SHALL lease all of a test's devices or none. Multi-device leases in one process SHALL NOT each hold part of the devices another needs while waiting.
@@ -102,7 +102,7 @@ Steps of a flow called with `on:` SHALL run on that role unless they name their 
 - **THEN** compiling the test fails
 
 ### Requirement: Platforms of roles
-A role's `platform` SHALL be one of the test's `platforms:` when both are set. A role without a platform SHALL take the run's platform. A run limited to one platform SHALL skip a test with a role pinned to another platform and say which role.
+A role's `platform` SHALL be one of the test's `platforms:` when both are set. When `platforms:` lists more than one platform, every role SHALL name its platform. A role without a platform SHALL take the run's platform; without one, the test's single `platforms:` entry; without that, any platform. A run limited to one platform SHALL skip a test with a role pinned to another platform and say which role.
 
 #### Scenario: Role without a platform in a two-platform test
 - **WHEN** `platforms: [android, ios]` and role alice names no platform
@@ -117,15 +117,19 @@ A role's `platform` SHALL be one of the test's `platforms:` when both are set. A
 - **THEN** the test is skipped with a reason naming bob
 
 ### Requirement: Replay cache off for multi-device and memory tests
-The runner SHALL NOT read or write the replay cache for a test with more than one role, or for a test that remembers or uses memory values.
+The runner SHALL NOT read or write the replay cache for a multi-device test, or for a test that remembers or uses memory values.
 
 #### Scenario: Memory in a one-device test
 - **WHEN** a one-device test types `${memory.code}` and the cache is on
 - **THEN** no step of it is replayed or recorded
 
 ### Requirement: Releasing every device
-When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
+The CLI SHALL reject `--device` for a multi-device test (the test errors with reason infra), since it selects one device. When a multi-device test ends, the suite runner SHALL release every device of the test, even if releasing one fails, and SHALL release all of them with reset when any device may still have a driver call running.
 
 #### Scenario: Device still busy after an abort
 - **WHEN** a step on bob is still running after the grace period of a timeout
 - **THEN** both alice's and bob's devices are released with `reset: true`
+
+#### Scenario: --device with a multi-device test
+- **WHEN** `appolo run --device emulator-5554` selects a test that declares `devices:`
+- **THEN** that test errors with reason infra and a message saying `--device` selects one device

@@ -16,6 +16,8 @@ finalrun #90 and #128 tried multi-device runs: two devices of one platform, a pl
 ## Decisions
 
 ### Roles, declared in the test
+A *multi-device test* is any test that declares `devices:`, even with a single role; every rule below about multi-device tests applies to it.
+
 `devices:` maps role names to `{platform?: android | ios}`. Role names match `^[a-z][a-z0-9_-]*$`. The first role is the default for steps without `on:`. A test without `devices:` is a one-device test with a single implicit role, `default`, and compiles exactly as before (no `device` on its steps). Alternative considered: device in the step text (`"@bob: open chat"`). Rejected: easy to misspell, and the text reaches the model.
 
 ### Step targeting with `on:`
@@ -39,7 +41,7 @@ Alternative considered: letting the model write memory through a planner tool (f
 ### Lockstep orchestration
 `RunTestInput` gains `devices?: Record<role, { driver, platform?, appIds? }>`; without it `driver`, `platform` and `appIds` work as today. With it, `driver` is the default role's driver (so `input.driver.device?.platform` stays meaningful), and a test that declares `devices:` always runs with the map, even with one role. The runner keeps its single sequence and gives each step its role's driver, platform and app ids (for `runFlashStep`, the foreground check and assertions). Every per-step mechanism (budgets, grace on abort, assertions, events) is unchanged. Each role's driver is wrapped by the same in-flight tracker, so the grace wait and `deviceSettled` cover every device; `deviceSettled` is false when any device may still have a call running, and the suite then releases every device of the test with `reset: true`. Step records and events carry `device`.
 
-The replay cache is not read or written for a test with more than one role, nor for a test that has a `remember` step or uses `${memory.x}`: cache keys hold the compiled text, and the cached actions would hold the values of an earlier run.
+The replay cache is not read or written for a multi-device test, nor for a test that has a `remember` step or uses `${memory.x}`: cache keys hold the compiled text, and the cached actions would hold the values of an earlier run.
 
 ### Leasing several devices
 `LocalDevicePool.acquireMany(filters, signal)` returns drivers in filter order:
@@ -51,7 +53,7 @@ The replay cache is not read or written for a test with more than one role, nor 
 
 The pool has no overall acquire timeout: the caller's signal bounds the wait. Across processes the device lock files still guarantee one test per device, but two processes each leasing part of one set can wait for each other until a signal stops them; the docs say to run one multi-device process per set of devices.
 
-`DriverLease` in the suite runner gets an optional `devices` map (its `driver` is the default role's); its `release` releases every device (all settled; a failure is a `device` problem). The CLI fills it for tests with `devices:`. `--device <id>` selects one device, so it is rejected for a multi-device test (that test errors with reason infra and a message saying so).
+`DriverLease` in the suite runner gets an optional `devices?: Record<role, { driver, platform?, appIds? }>` (its `driver` is the default role's). runSuite passes it to `runTest` as `devices`, a role's lease `appIds` overriding `testOptions.appIds`; its `release` releases every device (all settled; a failure is a `device` problem). The CLI fills it for multi-device tests, with each role's app ids, and hashes the app build (`pinBuild`) for every role's platform. `--device <id>` selects one device, so it is rejected for a multi-device test (that test errors with reason infra and a message saying so).
 
 ## Risks / Trade-offs
 

@@ -183,3 +183,18 @@ test('top is clamped to a whole number, at least 0', () => {
   assert.equal(runBudgetReport(reports(), { maxCostUsd: 1 }, { top: 1.9 }).topSpenders.length, 1);
   assert.equal(runBudgetReport(reports(), { maxCostUsd: 1 }, { top: 0 }).topSpenders.length, 0);
 });
+
+test("a retried test: per-test values are the last attempt's; run actions count every attempt; a retry stopped by the run limit counts", () => {
+  const retried = testBudgetReport(result({
+    testId: 'r.yaml', status: 'failed', attempts: 2, retriedCostUsd: 0.05, retriedActions: 7, retriedDurationMs: 3_000, retryStoppedByRunLimit: true,
+  }), limits);
+  assert.deepEqual([retried.actions.used, retried.time.used, retried.cost.used], [31, 72_000, 0.42], 'last attempt, against its own limits');
+  assert.deepEqual([retried.retriedCostUsd, retried.retriedActions, retried.retriedDurationMs, retried.retryStoppedByRunLimit], [0.05, 7, 3_000, true]);
+  const run = runBudgetReport([retried, testBudgetReport(result({ testId: 'p.yaml' }), limits)], { maxCostUsd: 20 });
+  assert.equal(run.actionsUsed, 31 + 7 + 31);
+  assert.equal(run.stoppedByRunLimit, 1);
+  const text = formatBudgetSummary(run);
+  assert.match(text, /^ {2}other attempts {2}\$0\.05 {2}7 actions {2}3s$/m);
+  assert.match(text, /^ {2}last retry {2}STOPPED: budget \(run\)$/m);
+  assert.match(text, / {2}69 actions {2}2 started {2}1 stopped by run limit/);
+});

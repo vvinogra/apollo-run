@@ -222,6 +222,13 @@ export interface TestResult {
   retriedCostUsd?: number;
   /** Set by runSuite when the test was retried: the other attempts' `durationMs` (teardown included). Not part of `durationMs`. */
   retriedDurationMs?: number;
+  /**
+   * Set by runSuite when the test was retried: the other attempts' device actions (teardown
+   * included). Not part of `actionsUsed`, which stays this attempt's count against its own limit.
+   */
+  retriedActions?: number;
+  /** Set by runSuite when the test's last retry was stopped by the run's cost limit (the failed result before it stands). */
+  retryStoppedByRunLimit?: boolean;
 }
 
 export type TestEvent =

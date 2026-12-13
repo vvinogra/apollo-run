@@ -45,11 +45,14 @@ export interface TeardownBudgetEntry {
 export interface TestBudgetReport {
   testId: string;
   status: TestResult['status'];
-  /** The test's own time in ms (teardown excluded) against its timeout. */
+  /**
+   * The test's own time in ms (teardown excluded) against its timeout. For a retried test, the
+   * last attempt's (each attempt has its own limits); the others' are in `retriedDurationMs`.
+   */
   time: BudgetUsage;
-  /** The test's metered spend (teardown excluded) against `maxCostUsd`. */
+  /** The test's metered spend (teardown excluded) against `maxCostUsd`. For a retried test, the last attempt's. */
   cost: BudgetUsage;
-  /** The test's device actions (teardown excluded) against `maxActionsPerTest`. */
+  /** The test's device actions (teardown excluded) against `maxActionsPerTest`. For a retried test, the last attempt's. */
   actions: BudgetUsage;
   /** Why the test ended without a verdict, when it did. */
   stop?: { reason: TestResultReason; scope?: TestBudgetScope };
@@ -60,6 +63,12 @@ export interface TestBudgetReport {
   teardown?: TeardownBudgetEntry;
   /** When the test was retried: the other attempts' spend (teardown included). Not part of `cost`; counted in the run's top spenders. */
   retriedCostUsd?: number;
+  /** When the test was retried: the other attempts' device actions (teardown included). Not part of `actions`; counted in the run's `actionsUsed`. */
+  retriedActions?: number;
+  /** When the test was retried: the other attempts' time (teardown included). Not part of `time`. */
+  retriedDurationMs?: number;
+  /** The test's last retry was stopped by the run's cost limit (its failed result before that stands). Counted in `stoppedByRunLimit`. */
+  retryStoppedByRunLimit?: boolean;
 }
 
 /**
@@ -80,13 +89,16 @@ export interface Spender {
 export interface RunBudgetReport {
   /** Run spend (teardown included) against the run's cost limit. */
   cost: BudgetUsage;
-  /** Device actions of all tests, teardown included. */
+  /** Device actions of all tests, teardown and every attempt of a retried test included. */
   actionsUsed: number;
   tests: TestBudgetReport[];
   notStarted: NotStartedTest[];
   /** Tests not started because the run reached its cost limit. */
   notStartedByRunLimit: number;
-  /** Tests stopped mid-way by the run's cost limit (status `error`, `budget`, scope `run`). A `failed` verdict is not counted. */
+  /**
+   * Tests stopped mid-way by the run's cost limit (status `error`, `budget`, scope `run`), or whose
+   * last retry was (`retryStoppedByRunLimit`). A `failed` verdict on its own is not counted.
+   */
   stoppedByRunLimit: number;
   /** Highest spend first, ties by test id. */
   topSpenders: Spender[];
@@ -121,6 +133,9 @@ export function testBudgetReport(result: TestResult, limits: EffectiveBudget): T
     steps: result.steps.map(stepEntry),
   };
   if (result.retriedCostUsd) report.retriedCostUsd = result.retriedCostUsd;
+  if (result.retriedActions) report.retriedActions = result.retriedActions;
+  if (result.retriedDurationMs) report.retriedDurationMs = result.retriedDurationMs;
+  if (result.retryStoppedByRunLimit) report.retryStoppedByRunLimit = true;
   if (result.reason) report.stop = { reason: result.reason, ...(result.budgetScope ? { scope: result.budgetScope } : {}) };
   if (td) {
     report.teardown = {
@@ -160,11 +175,11 @@ export function runBudgetReport(
     .slice(0, Math.max(0, Math.floor(options.top ?? 3)));
   return {
     cost: usage(spent, run.maxCostUsd, usdReached),
-    actionsUsed: tests.reduce((n, t) => n + t.actions.used + (t.teardown?.actionsUsed ?? 0), 0),
+    actionsUsed: tests.reduce((n, t) => n + t.actions.used + (t.teardown?.actionsUsed ?? 0) + (t.retriedActions ?? 0), 0),
     tests,
     notStarted,
     notStartedByRunLimit: notStarted.filter((t) => t.notStarted === 'budget').length,
-    stoppedByRunLimit: tests.filter((t) => t.status === 'error' && t.stop?.reason === 'budget' && t.stop.scope === 'run').length,
+    stoppedByRunLimit: tests.filter((t) => (t.status === 'error' && t.stop?.reason === 'budget' && t.stop.scope === 'run') || t.retryStoppedByRunLimit).length,
     topSpenders,
   };
 }
@@ -252,7 +267,10 @@ function testLines(t: TestBudgetReport, idWidth: number): string[] {
       ? `  teardown  skipped${td.stop ? ` (${td.stop.reason})` : ''}`
       : `  teardown  ${formatUsd(td.costUsd)}  ${td.actionsUsed} actions  ${formatDuration(td.durationMs)}  ${verdict(td.status, td.stop)}`);
   }
-  if (t.retriedCostUsd) lines.push(`  other attempts  ${formatUsd(t.retriedCostUsd)}`);
+  if (t.retriedCostUsd || t.retriedActions || t.retriedDurationMs) {
+    lines.push(`  other attempts  ${formatUsd(t.retriedCostUsd ?? 0)}  ${t.retriedActions ?? 0} actions  ${formatDuration(t.retriedDurationMs ?? 0)}`);
+  }
+  if (t.retryStoppedByRunLimit) lines.push('  last retry  STOPPED: budget (run)');
   return lines;
 }
 

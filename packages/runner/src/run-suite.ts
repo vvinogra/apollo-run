@@ -44,13 +44,16 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  *      own device lease, a fresh test budget under the meter id `<id>#<n>` (the spec loader rejects
  *      `#` in ids, so this cannot be another test's; the run budget is charged for all of them) and
  *      its own sink. The reported result is the last attempt's, with `attempts`, `flakyFailures`
- *      (the earlier attempts' scrubbed messages, oldest first), `retriedCostUsd` and
- *      `retriedDurationMs` (the other attempts' spend and time, so the reports count every
- *      attempt) and, when it passed, `flaky: true`. Not retried, keeping the failed result:
+ *      (the earlier attempts' scrubbed messages, oldest first), `retriedCostUsd`,
+ *      `retriedDurationMs` and `retriedActions` (the other attempts' spend, time and device
+ *      actions, so the reports count every attempt) and, when it passed, `flaky: true`. Not retried, keeping the failed result:
  *      - a retry that cannot start because of a cancel or the run cost limit; one that cannot start
  *        because of infrastructure (no device, sink) also adds a run problem;
  *      - a retry that ends in an exit-2 result (cancel, run cost limit, an error): a `retry`
- *        problem, and the failed result stands (the retry's spend and artifacts are still counted);
+ *        problem whose message is also appended to `flakyFailures`, and the failed result stands
+ *        (the retry's spend, actions and artifacts are still counted); a retry stopped by the run
+ *        cost limit also sets `retryStoppedByRunLimit` (counted in the budget report's
+ *        `stoppedByRunLimit`);
  *      - an attempt that left the device unsettled (`deviceSettled: false`): its message gets
  *        "(not retried: device still busy)", since pools may not reset the device yet.
  *      A programmer error on a retry keeps the earlier attempts' messages, spend and artifacts.
@@ -71,7 +74,9 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  * Only a programmer error (runTest rejecting with anything but a SinkError, for example a bad
  * `assertionTimeoutMs`) is rethrown, after the test's budget is disposed, its sink (if runTest did
  * not finish it) gets an `infra` result, the device is released with `reset: true`, the tests not
- * reached are recorded as not started (`aborted`) and the reports are written.
+ * reached are recorded as not started (`aborted`) and the reports are written. That result keeps
+ * what the meter already charged the attempt (its spend, teardown spend and time), so the reports'
+ * cost matches the run meter.
  */
 
 /** A leased device for one test. */
@@ -135,7 +140,15 @@ export interface RunSuiteResult {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-function infraResult(test: CompiledTest, message: string): TestResult {
+/** What the meter already charged an attempt that ended in a runner error. */
+interface Spent {
+  meteredCostUsd: number;
+  teardownCostUsd: number;
+  durationMs: number;
+}
+
+function infraResult(test: CompiledTest, message: string, spent?: Spent): TestResult {
+  const zero = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   return {
     testId: test.id,
     status: 'error',
@@ -143,12 +156,16 @@ function infraResult(test: CompiledTest, message: string): TestResult {
     message,
     assertions: [],
     steps: [],
-    usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
-    meteredCostUsd: 0,
+    usage: zero,
+    meteredCostUsd: spent?.meteredCostUsd ?? 0,
     costByRole: {},
     actionsUsed: 0,
-    durationMs: 0,
+    durationMs: spent?.durationMs ?? 0,
     deviceSettled: true,
+    // Teardown's result is lost with the runner error; only its spend is known.
+    ...(spent?.teardownCostUsd
+      ? { teardown: { status: 'error' as const, skipped: false, message: '', steps: [], costUsd: spent.teardownCostUsd, usage: zero, durationMs: 0 } }
+      : {}),
   };
 }
 
@@ -293,9 +310,20 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       } catch (err) {
         if (!(err instanceof SinkError)) {
           reset = true;
-          budget.dispose();
+          // The meter has already charged this attempt (and its teardown, under `<id>#teardown`):
+          // keep that spend on the result so the reports' cost matches the run meter.
+          const spent: Spent = {
+            meteredCostUsd: budget.spentUsd(),
+            teardownCostUsd: rb.meter.total(`${budget.testId}#teardown`).costUsd,
+            durationMs: budget.elapsedMs(),
+          };
+          try {
+            budget.dispose();
+          } catch {
+            // The programmer error is what gets rethrown.
+          }
           programmerError = { error: err };
-          const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`));
+          const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`), spent);
           if (sink && !finishCalled) {
             try {
               await sink.finish(infra);
@@ -354,16 +382,20 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       const ran: TestResult[] = [];
       const artifacts: string[] = [];
       let kept = -1;
-      /** Earlier attempts' messages, spend and time, merged into the reported result. */
+      /** Set when a retry ran but ended in an exit-2 result: why its failed predecessor stands. */
+      let retryStop: { message: string; runLimit: boolean } | undefined;
+      /** Earlier attempts' messages, spend, actions and time, merged into the reported result. */
       const merged = (result: TestResult, attempts: number, others: readonly TestResult[], before: readonly TestResult[]): TestResult => {
         if (!others.length) return result;
         return {
           ...result,
           attempts,
           ...(result.status === 'passed' && before.length ? { flaky: true } : {}),
-          flakyFailures: before.map((r) => scrub(r.message)),
+          flakyFailures: [...before.map((r) => scrub(r.message)), ...(retryStop ? [retryStop.message] : [])],
           retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
           retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
+          retriedActions: others.reduce((sum, r) => sum + r.actionsUsed + (r.teardown?.steps.reduce((n, s) => n + s.actionsUsed, 0) ?? 0), 0),
+          ...(retryStop?.runLimit ? { retryStoppedByRunLimit: true } : {}),
         };
       };
       for (let n = 1; n <= maxAttempts; n++) {
@@ -397,8 +429,16 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         artifacts.push(...attempt.artifacts);
         if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
           // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
-          // result stands, like a retry that could not start, and the run is incomplete.
-          problems.push({ kind: 'retry', testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ended in an error, the failed result stands: ${attempt.result.message}`) });
+          // result stands, like a retry that could not start, and the run is incomplete. The
+          // problem's message also goes in the test's rerun failures, so the reports say why the
+          // last attempt does not count.
+          const r = attempt.result;
+          const runLimit = r.reason === 'budget' && r.budgetScope === 'run';
+          const what = r.reason === 'cancelled'
+            ? 'was cancelled, the failed result stands'
+            : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
+          retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
+          problems.push({ kind: 'retry', testId: test.id, message: retryStop.message });
           break;
         }
         kept = ran.length - 1;

@@ -780,7 +780,8 @@ test('a retry that ends in an error keeps the failed result and its earlier reru
   const a = out.results[0]!;
   assert.deepEqual([a.status, a.reason, a.attempts], ['failed', undefined, 3]);
   assert.match(a.message, /error banner shown/);
-  assert.equal(a.flakyFailures?.length, 1, "attempt 1's message: attempt 2 is the result");
+  assert.equal(a.flakyFailures?.length, 2, "attempt 1's message, then why attempt 3 does not count: attempt 2 is the result");
+  assert.match(a.flakyFailures![1]!, /^retry 2 of test a ended in an error, the failed result stands: /);
   close(a.retriedCostUsd!, 0.01, "attempts 1 and 3's spend");
   assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['retry', 'a']]);
   assert.match(out.problems[0]!.message, /^retry 2 of test a ended in an error, the failed result stands: /);
@@ -788,6 +789,8 @@ test('a retry that ends in an error keeps the failed result and its earlier reru
   const json = await summary(out);
   assert.equal(json.tests[0]!.status, 'failed');
   assert.equal(json.tests[0]!.artifacts.length, 3, "every attempt's artifacts are listed");
+  assert.deepEqual(json.tests[0]!.flakyFailures, a.flakyFailures);
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<rerunFailure message="retry 2 of test a ended in an error/);
   close(json.costUsd, json.budget!.costUsd, 'summary cost equals the run meter');
 });
 
@@ -812,4 +815,77 @@ test('a programmer error on a retry keeps the earlier attempts\' messages, spend
   assert.deepEqual(a.artifacts, ['tests/a/log.txt']);
   close(a.costUsd!, 0.01, "attempt 1's spend");
   assert.deepEqual(json.tests[1]!.type, 'aborted');
+});
+
+test('a retry stopped by the run cost limit keeps the failed result, says why in its rerun failures and counts as stopped by the run limit', async (t) => {
+  // Attempt 1 fails ($0.01); attempt 2's first reply ($0.025) takes the run past its $0.03 limit.
+  const h = await harness([], {}, { budget: { maxCostUsdPerRun: 0.03 } });
+  h.input = { ...h.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed(0.01)], [tap(0.025), done()]] });
+  const out = await runSuite(h.input);
+  assert.equal(h.acquired.length, 2);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.reason, a.attempts, a.retryStoppedByRunLimit], ['failed', undefined, 2, true]);
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.message]), [['retry', 'retry 1 of test a was stopped by the run cost limit, the failed result stands']]);
+  assert.deepEqual(a.flakyFailures, ['retry 1 of test a was stopped by the run cost limit, the failed result stands']);
+  assert.equal(out.budget.stoppedByRunLimit, 1);
+  assert.equal(out.budget.tests[0]!.retryStoppedByRunLimit, true);
+  assert.equal(out.exitCode, 2);
+  const json = await summary(out);
+  assert.deepEqual(json.tests[0]!.flakyFailures, a.flakyFailures);
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<rerunFailure message="retry 1 of test a was stopped by the run cost limit/);
+});
+
+test("a retried test's other attempts' device actions and time count in the run totals; per-test values are the last attempt's", async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [withRetries('a', 1)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[tap(), tap(), failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.flaky, a.actionsUsed, a.retriedActions], ['passed', true, 1, 2]);
+  const b = out.budget.tests[0]!;
+  assert.equal(b.actions.used, 1, 'per-test actions are the last attempt, against its own limit');
+  assert.equal(b.retriedActions, 2);
+  assert.equal(b.retriedDurationMs, a.retriedDurationMs || undefined);
+  assert.equal(out.budget.actionsUsed, 3, 'run actions count every attempt');
+  assert.equal((await summary(out)).budget!.actionsUsed, 3);
+});
+
+test('a runner error after the meter charged the attempt keeps that spend, teardown included: summary cost equals the run meter', async (t) => {
+  // A clock whose clearTimeout fails for the test's own timer (timeout_s 123): runTest's
+  // budget.dispose() then throws after the steps and teardown were charged, a programmer error.
+  const clock = {
+    now: () => Date.now(),
+    setTimeout: (fn: () => void, ms: number): unknown => {
+      const handle = setTimeout(fn, ms);
+      handle.unref();
+      return ms === 123_000 ? { broken: handle } : handle;
+    },
+    clearTimeout: (handle: unknown): void => {
+      if (typeof handle === 'object' && handle !== null && 'broken' in handle) {
+        clearTimeout(handle.broken as ReturnType<typeof setTimeout>);
+        throw new Error('clock broke');
+      }
+      clearTimeout(handle as ReturnType<typeof setTimeout>);
+    },
+  };
+  const h = await harness([], {}, { clock });
+  const teardownTest: CompiledTest = { ...compiled('a'), timeout_s: 123, teardown: [{ kind: 'action', text: 'Tap Next', source }] };
+  h.input = { ...h.input, tests: [teardownTest, compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
+  perAttempt(h, { a: [[tap(0.01), done(), tap(0.002), done()]] });
+  const llm = h.input.llm;
+  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  await assert.rejects(runSuite(h.input), /clock broke/);
+  const json = JSON.parse(await readFile(path.join(h.input.artifactsDir, 'summary.json'), 'utf8')) as RunSummaryJson;
+  assert.deepEqual([json.tests[0]!.status, json.tests[0]!.type], ['error', 'infra']);
+  assert.match(json.tests[0]!.message!, /^runner error: clock broke$/);
+  const m = meter!;
+  assert.ok(m.total('a').costUsd >= 0.01 && m.total('a#teardown').costUsd >= 0.002, 'the attempt and its teardown were charged');
+  close(json.tests[0]!.costUsd!, m.total('a').costUsd + m.total('a#teardown').costUsd, "the test's cost is what the meter charged");
+  close(json.costUsd, json.budget!.costUsd, 'summary cost equals the run meter');
+  close(json.budget!.costUsd, m.total().costUsd, 'budget cost is the run meter');
 });

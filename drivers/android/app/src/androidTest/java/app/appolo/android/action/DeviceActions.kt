@@ -242,7 +242,11 @@ object DeviceActions {
         // "input keyevent 279".
         val shellMetachars = setOf('&', '|', ';', '<', '>', '$', '`', '\\', '"', '\'', '(', ')', '{', '}', '!', '#', '~', '*', '?', '[', ']')
         // appolo-run: control characters (newline, CR, tab) also take the paste path.
-        val isSafeForShell = text.all { it.code in 32..127 && it !in shellMetachars }
+        // So does text starting with '-' ("-5", "--help"), which `input` may parse
+        // as an option, and text with '%', which `input text` decodes ("%s" is a
+        // space) and so would not be typed literally.
+        val isSafeForShell = text.isNotEmpty() && !text.startsWith("-") && '%' !in text &&
+            text.all { it.code in 32..126 && it !in shellMetachars }
         if (isSafeForShell) {
             val escaped = text.replace(" ", "%s")
             uiDevice.executeShellCommand("input text $escaped")

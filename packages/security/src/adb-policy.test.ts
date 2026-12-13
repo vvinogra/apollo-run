@@ -179,3 +179,17 @@ test('the exact appops and am instrument shapes the Android driver uses are allo
   ];
   for (const v of variants) assert.throws(() => assertAllowedAdbShell(v), CommandNotAllowed, v.join(' '));
 });
+
+test('input text: text starting with "-" is refused so `input` cannot read it as an option (appolo-hs2.9)', () => {
+  for (const t of ['-5', '--help', '-h', '- x']) {
+    assert.throws(() => assertAllowedAdbShell(['input', 'text', t]), (e: unknown) =>
+      e instanceof CommandNotAllowed && /EnterText/.test(e.message), t);
+  }
+  assert.doesNotThrow(() => assertAllowedAdbShell(['input', 'text', 'hello']));
+  assert.doesNotThrow(() => assertAllowedAdbShell(['input', 'text', 'a-5']));
+});
+
+test('input text: spaces are quoted once for the device shell, never re-encoded as %s', () => {
+  assert.deepEqual(adbShellArgs(['input', 'text', 'hello world']), ['shell', 'input', 'text', `'hello world'`]);
+  assert.deepEqual(adbShellArgs(['input', 'text', 'hello%sworld']), ['shell', 'input', 'text', 'hello%sworld']);
+});

@@ -1,0 +1,22 @@
+<!-- Beads epic: appolo-ins (`bd show appolo-ins`); each task group below names its child bead. -->
+
+## 1. Design (appolo-ins.1)
+
+- [x] 1.1 Proposal, design and spec for multi-device flows
+- [x] 1.2 Test: `npm run spec:validate` passes
+
+## 2. DSL per-step device targeting (appolo-ins.2)
+
+- [ ] 2.1 Schema: `devices:`, `on:` on steps, `{on, do}` steps, `remember` steps
+- [ ] 2.2 Compiler: `ResolvedStep.device`, `CompiledTest.devices`, `on:` through flows, errors for unknown roles
+- [ ] 2.3 `${memory.x}` placeholders checked at compile time against earlier `remember` steps
+- [ ] 2.4 Suite selection: `--platform` skips a test with a role pinned to another platform (`suite.ts`)
+- [ ] 2.5 Tests: schema, compiler and placeholder unit tests
+
+## 3. Lockstep orchestration (appolo-ins.3)
+
+- [ ] 3.1 Devices: `LocalDevicePool.acquireMany`, all or nothing, serialized in-process
+- [ ] 3.2 Runner: `runTest` takes a driver per role, runs `remember` steps and fills `${memory.x}`
+- [ ] 3.3 Runner: `runSuite` leases with several drivers, released together
+- [ ] 3.4 CLI: `appolo run` leases every role of a multi-device test, with per-role app ids; `--device` rejected for them
+- [ ] 3.5 Tests: pool unit tests, runner unit tests, end-to-end test with two FakeApps, on-device case with two emulators in CI when the runner can host them

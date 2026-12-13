@@ -98,7 +98,10 @@ export interface StepEntryInput {
   key: string;
   profile?: 'flash' | 'pro';
   screen?: { width: number; height: number };
+  /** Empty: the step only looked; `put` removes the key's old entry (`no-actions`). */
   actions: ReadonlyArray<ResolvedAction & { selector?: CachedSelector }>;
+  /** The step's run took a detour (recovery, refused or timed-out action): `put` removes the key's old entry (`detoured`). */
+  detoured?: boolean;
 }
 
 export interface CacheFile {

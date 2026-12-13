@@ -141,6 +141,28 @@ for (const [kind, make] of [
     assert.ok(!stored.includes('hunter2!'));
     assert.ok(!stored.includes('replayable'));
   });
+
+  test(`${kind}: a step with no actions or marked detoured removes its old entry and is reported skipped`, async (t) => {
+    const cache: ReplayCache = make(tempDir(t));
+    const keys = stepKeys(scope, ['a', 'b', 'c']);
+    await cache.put(scope, entries(scope, ['a', 'b', 'c']));
+    const res = await cache.put(scope, [
+      { index: 0, key: keys[0]!, actions: [] },
+      { index: 1, key: keys[1]!, actions: [tap('b2')], detoured: true },
+    ]);
+    assert.deepEqual(res, { written: true, stored: [], skipped: [{ index: 0, reason: 'no-actions' }, { index: 1, reason: 'detoured' }] });
+    // The stale entries are gone, so the steps run live; the untouched one stays.
+    assert.equal(await cache.get(scope, keys[0]!), undefined);
+    assert.equal(await cache.get(scope, keys[1]!), undefined);
+    assert.ok(await cache.get(scope, keys[2]!));
+    // A stored entry never carries the detour flag.
+    await cache.put(scope, [{ index: 1, key: keys[1]!, actions: [tap('b3')], detoured: false }]);
+    assert.equal(Object.hasOwn((await cache.get(scope, keys[1]!))!, 'detoured'), false);
+    // Removing the last entries removes the file.
+    await cache.put(scope, [{ index: 1, key: keys[1]!, actions: [] }, { index: 2, key: keys[2]!, actions: [] }]);
+    if (cache instanceof MemoryReplayCache) assert.equal(cache.raw.size, 0);
+    else assert.deepEqual(readdirSync((cache as FileReplayCache).dir), []);
+  });
 }
 
 for (const [kind, make] of [

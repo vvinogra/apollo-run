@@ -371,10 +371,13 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       deps.llm ? deps.llm(config!, meter, test) : createLlmClient({ config: config!, env, meter });
 
     // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
+    // Both the store's and the recorder's warnings go to stderr, scrubbed.
+    const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
     const cache = workspace && opts.cache !== 'off'
       ? {
-        store: new FileReplayCache(workspace.root, { redact: scrub, warn: (m: string) => { stderr.write(`warning: ${scrub(m)}\n`); } }),
+        store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn }),
         mode: opts.cache,
+        warn: cacheWarn,
       }
       : undefined;
 

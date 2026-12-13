@@ -134,11 +134,28 @@ test('a passing test writes one entry per action step, keyed by the chain over s
   assert.deepEqual(warnings, []);
 });
 
-test('the key text is the goal actually sent; an assertion is canonical JSON', () => {
+test('the key text is the compiled step text (plus expected); an assertion is canonical JSON', () => {
   assert.equal(canonicalJson({ b: [{ d: 1, c: 2 }], a: 'x' }), '{"a":"x","b":[{"c":2,"d":1}]}');
   assert.equal(cacheStepText(check({ visible: 'X' })), 'assert:{"visible":"X"}');
-  assert.equal(cacheStepText(step('Tap'), 'Tap\nThen verify: ok'), 'action:Tap\nThen verify: ok');
-  assert.equal(cacheStepText(step('Tap'), undefined, 'ok'), 'action:Tap\0expected:ok');
+  assert.equal(cacheStepText(step('Tap')), 'action:Tap');
+  assert.equal(cacheStepText(step('Tap'), 'ok'), 'action:Tap\0expected:ok');
+});
+
+test('flash and pro record the same keys (the goal flash sends is not in the key)', async (t) => {
+  const tc = compiled([step('Tap Next'), step('Tap Next again')], { expected_state: [step('The counter shows 2')] });
+  const keysOf = async (profile: 'flash' | 'pro'): Promise<string[]> => {
+    const root = await tempRoot(t);
+    const { store } = fileCache(root);
+    const planner = [tap(), done(), tap(), done()];
+    const verdict = reply({ verdict: 'pass', reason: 'shows 2', evidence: 'Count: 2' });
+    const llm = (meter: CostMeter) => fakeLlm({ planner, verifier: [verdict, verdict, verdict] }, { meter }).llm;
+    const res = await run(tc, planner, { profile, llm, cache: { store, appVersion: '1' } });
+    assert.equal(res.status, 'passed', `${profile}: ${res.message}`);
+    return (await readCache(root))!.steps.map((s) => s.key);
+  };
+  const flash = await keysOf('flash');
+  assert.deepEqual(await keysOf('pro'), flash);
+  assert.deepEqual(flash, stepKeys({ ...SCOPE, appVersion: '1' }, ['action:Tap Next', 'action:Tap Next again\0expected:The counter shows 2']));
 });
 
 test('a failing test writes nothing', async (t) => {
@@ -192,7 +209,7 @@ test('a step with a non-replayable action or a secret value is not stored', asyn
   const res = await recordPassedTest({
     cache: { store, appVersion: '1' }, testId: 't', platform: 'android', profile: 'flash',
     steps: [
-      { index: 0, text: 'action:one', cacheable: true, actions: [tapAt] },
+      { index: 0, text: 'action:one', cacheable: true, actions: [tapAt], screen: SCOPE.screen },
       { index: 1, text: 'action:two', cacheable: true, actions: [{ action: { type: 'input_text', text: '***' }, before: 'a', after: 'b', replayable: false }] },
       { index: 2, text: 'action:three', cacheable: true, actions: [{ action: { type: 'input_text', text: 'hunter2-secret' }, before: 'a', after: 'b' }] },
     ],
@@ -284,4 +301,135 @@ test('a cache that cannot be written never fails the test', async (t) => {
   const res2 = await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store: broken, warn: (m) => thrown.push(m) } });
   assert.equal(res2.status, 'passed', res2.message);
   assert.deepEqual(thrown, ['replay cache: recording test t failed (boom); continuing without it']);
+});
+
+/** A file cache already holding an entry (one `back`) under the keys of `texts` at the given indexes. */
+async function seeded(root: string, texts: string[], indexes: number[]): Promise<{ store: FileReplayCache; warnings: string[]; keys: string[] }> {
+  const { store, warnings } = fileCache(root);
+  const scope = { ...SCOPE, appVersion: '1' };
+  const keys = stepKeys(scope, texts);
+  await store.put(scope, indexes.map((index) => ({ index, key: keys[index]!, actions: [{ action: { type: 'back' as const }, before: 'x', after: 'y' }] })));
+  return { store, warnings, keys };
+}
+
+test('a step that performed no action removes the stale entry under its key (it is not replayed)', async (t) => {
+  const root = await tempRoot(t);
+  const { store, keys } = await seeded(root, ['action:Look at the counter', 'action:Tap Next'], [0]);
+  const res = await run(compiled([step('Look at the counter'), step('Tap Next')]), [done(), tap(), done()], { cache: { store, appVersion: '1' } });
+  assert.equal(res.status, 'passed', res.message);
+  const file = (await readCache(root))!;
+  assert.deepEqual(file.steps.map((s) => [s.index, s.key]), [[1, keys[1]]], 'the old entry for step 0 is gone');
+
+  const direct = await recordPassedTest({
+    cache: { store: new MemoryReplayCache({ warn: () => {} }), appVersion: '1' }, testId: 't', platform: 'android', profile: 'flash',
+    steps: [{ index: 0, text: 'action:look', cacheable: true, actions: [], screen: SCOPE.screen }],
+  });
+  assert.deepEqual(direct?.skipped, [{ index: 0, reason: 'no-actions' }]);
+});
+
+for (const [what, error] of [
+  ['refused', () => new Error('driver refused the tap')],
+  ['timed out', () => Object.assign(new Error('deadline exceeded'), { name: 'TimeoutError' })],
+] as const) {
+  test(`a step with an action the driver ${what} is not stored, and its old entry is removed`, async (t) => {
+    const root = await tempRoot(t);
+    const { store, keys } = await seeded(root, ['action:Tap Next', 'action:Tap Next again'], [0]);
+    let thrown = false;
+    const app = new FakeApp(counterApp(), {
+      beforePerform: () => {
+        if (!thrown) { thrown = true; throw error(); }
+      },
+    });
+    const res = await run(compiled([step('Tap Next'), step('Tap Next again')]), [tap(), tap(), done(), tap(), done()], { cache: { store, appVersion: '1' } }, app);
+    assert.equal(res.status, 'passed', res.message);
+    const file = (await readCache(root))!;
+    assert.deepEqual(file.steps.map((s) => [s.index, s.key]), [[1, keys[1]]], 'step 0 detoured: neither stored nor its old entry kept');
+  });
+}
+
+test('a launch_app recovery after the step left the app is not stored; a step that starts outside and launches is', async (t) => {
+  const launch = (): FakeStep => act({ type: 'launch_app', appId: SHOP_APP });
+  // Step 0: the first tap lands the device in another app; the agent relaunches and taps again.
+  const root = await tempRoot(t);
+  const { store } = await seeded(root, ['action:Tap Next'], [0]);
+  let taps = 0;
+  const app = new FakeApp(counterApp(), {
+    afterPerform: (a, action) => {
+      if (action.type === 'tap' && ++taps === 1) a.foreground = 'com.other.app';
+    },
+  });
+  const res = await run(compiled([step('Tap Next')]), [tap(), launch(), tap(), done()], { cache: { store, appVersion: '1' } }, app);
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(await readCache(root), undefined, 'the detoured step is not stored and its old entry is removed (file now empty)');
+
+  // A step that begins on the launcher (after a kill_app, say) and launches the app: its own path, stored.
+  const root2 = await tempRoot(t);
+  const { store: store2 } = fileCache(root2);
+  const app2 = new FakeApp(counterApp());
+  app2.foreground = 'com.android.launcher';
+  const res2 = await run(compiled([step('Open the app and tap Next')]), [launch(), tap(), done()], { cache: { store: store2, appVersion: '1' } }, app2);
+  assert.equal(res2.status, 'passed', res2.message);
+  const file = (await readCache(root2))!;
+  assert.deepEqual(file.steps[0]!.actions.map((a) => a.action.type), ['launch_app', 'tap']);
+});
+
+test('the screen in the key is the one the driver reports; with none, nothing is recorded (one warning per store)', async (t) => {
+  const root = await tempRoot(t);
+  const { store, warnings } = fileCache(root);
+  const noScreen = (): FakeApp => {
+    const app = new FakeApp(counterApp());
+    const snapshot = app.snapshot.bind(app);
+    // The hierarchy still spans 1080 x ...: a guess from it must not be used.
+    app.snapshot = () => { const { screen: _drop, ...obs } = snapshot(); return obs; };
+    return app;
+  };
+  for (let i = 0; i < 2; i++) {
+    const res = await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store, appVersion: '1' } }, noScreen());
+    assert.equal(res.status, 'passed', res.message);
+  }
+  assert.deepEqual(await readdir(root), [], 'nothing written');
+  assert.deepEqual(warnings, [], 'the store saw nothing');
+
+  // The warning above went to process.emitWarning (once for that store); a new store warns once through cache.warn.
+  const told: string[] = [];
+  const cache: TestCacheOptions = { store: fileCache(root).store, appVersion: '1', warn: (m) => told.push(m) };
+  for (let i = 0; i < 2; i++) await run(compiled([step('Tap Next')]), [tap(), done()], { cache }, noScreen());
+  assert.equal(told.length, 1);
+  assert.match(told[0]!, /reported no screen size, so nothing is recorded/);
+
+  // A reported size (not the hierarchy's extent) goes into the scope.
+  const root2 = await tempRoot(t);
+  const { store: store2 } = fileCache(root2);
+  const tablet = new FakeApp({ ...counterApp(), size: { width: 1600, height: 2560 } });
+  assert.equal((await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store: store2, appVersion: '1' } }, tablet)).status, 'passed');
+  const file = (await readCache(root2))!;
+  assert.deepEqual(file.steps[0]!.screen, { width: 1600, height: 2560 });
+  assert.equal(file.steps[0]!.key, stepKeys({ ...SCOPE, appVersion: '1', screen: { width: 1600, height: 2560 } }, ['action:Tap Next'])[0]);
+});
+
+test('the cache is written after sink.finish, and a slow write is bounded and never fails the test', async () => {
+  const order: string[] = [];
+  const inner = new MemoryReplayCache({ warn: () => {} });
+  const store: ReplayCache = {
+    get: (s, k) => inner.get(s, k),
+    put: (s, e) => { order.push('put'); return inner.put(s, e); },
+    invalidateFrom: (s, i) => inner.invalidateFrom(s, i),
+  };
+  const res = await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store, appVersion: '1' }, sink: { finish: () => { order.push('finish'); } } });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(order, ['finish', 'put']);
+
+  const told: string[] = [];
+  const hung: ReplayCache = { ...store, put: () => new Promise(() => {}) };
+  const started = Date.now();
+  // The never-settling put holds no handle (a real write would): keep the loop alive for the (unref'd) timer.
+  const keepAlive = setInterval(() => {}, 1_000);
+  const out = await recordPassedTest({
+    cache: { store: hung, appVersion: '1', writeTimeoutMs: 20, warn: (m) => told.push(m) }, testId: 't', platform: 'android', profile: 'flash',
+    steps: [{ index: 0, text: 'action:one', cacheable: true, actions: [{ action: { type: 'back' }, before: 'a', after: 'b' }], screen: SCOPE.screen }],
+  });
+  clearInterval(keepAlive);
+  assert.equal(out, undefined);
+  assert.ok(Date.now() - started < 2_000);
+  assert.deepEqual(told, ['replay cache: recording test t took longer than 20 ms; continuing without waiting for it']);
 });

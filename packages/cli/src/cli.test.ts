@@ -416,6 +416,23 @@ test('replay cache: a passing test is recorded under .appolo/cache; --no-cache w
   assert.deepEqual(await readdir(cacheDir), files);
 });
 
+test('replay cache: the recorder\'s warnings reach stderr (a device that reports no screen size records nothing)', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => {
+      const app = new FakeApp(counterApp());
+      const snapshot = app.snapshot.bind(app);
+      app.snapshot = () => { const { screen: _drop, ...obs } = snapshot(); return obs; };
+      return app;
+    },
+    release: async (d) => { w.released.push(d); },
+  });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.match(w.stderr.text, /warning: replay cache: the driver reported no screen size, so nothing is recorded/);
+  await assert.rejects(readdir(path.join(w.root, '.appolo', 'cache')), { code: 'ENOENT' });
+});
+
 test('a failing test exits 1', async (t) => {
   const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { a: [failed()] });
   assert.equal(await main(['run'], w.deps), 1);

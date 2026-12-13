@@ -7,11 +7,14 @@ import { CACHE_SCHEMA_VERSION, cacheFileName, isUnversioned, type CacheScope } f
 import { CachedStepSchema, parseCacheFile, type CacheFile, type CachedStep, type StepEntryInput } from './schema.js';
 
 /**
- * Why `put` did not store a step. For the first three its previous entry under the same key is
- * removed, so it runs live next time. `write-failed`: the cache could not be written (a bad cache
- * never fails a test).
+ * Why `put` did not store a step. For all but `write-failed` its previous entry under the same key is
+ * removed, so it runs live next time (an older entry must never be replayed for a step whose latest
+ * green run is not cached). `no-actions`: the step performed no device action (it only looked), so
+ * there is nothing to replay. `detoured`: the step's run went through a recovery (a driver-refused,
+ * failed or timed-out action, or a relaunch from outside the app), so its path is not one to repeat.
+ * `write-failed`: the cache could not be written (a bad cache never fails a test).
  */
-export type SkipReason = 'not-replayable' | 'secret' | 'invalid' | 'write-failed';
+export type SkipReason = 'no-actions' | 'detoured' | 'not-replayable' | 'secret' | 'invalid' | 'write-failed';
 
 export interface PutResult {
   /** False when the file could not be written; every step is then in `skipped`. */
@@ -34,9 +37,9 @@ export interface ReplayCache {
   get(scope: CacheScope, key: string): Promise<CachedStep | undefined>;
   /**
    * Store steps by key (several keys may share an index, up to `MAX_VARIANTS_PER_INDEX`, the least
-   * recently put evicted first; putting an existing key replaces it). Steps with a
-   * `replayable: false` action, or with a string the redactor would change, are not stored and
-   * their old entry under that key is removed. Entries for another app version are dropped.
+   * recently put evicted first; putting an existing key replaces it). Steps with no actions, marked
+   * `detoured`, with a `replayable: false` action, or with a string the redactor would change, are
+   * not stored and their old entry under that key is removed. Entries for another app version are dropped.
    */
   put(scope: CacheScope, steps: readonly StepEntryInput[]): Promise<PutResult>;
   /** Drop every entry at `index` and later, all variants (all of them for 0). False if the file could not be changed. */
@@ -57,8 +60,10 @@ function hasSecret(value: unknown, redact: (t: string) => string): boolean {
   return false;
 }
 
-/** The step as it may be written, or why it may not. Drops `replayable` and any unknown field. */
+/** The step as it may be written, or why it may not. Drops `replayable`, `detoured` and any unknown field. */
 export function toCachedStep(entry: StepEntryInput, redact?: (t: string) => string): CachedStep | Exclude<SkipReason, 'write-failed'> {
+  if (entry.actions.length === 0) return 'no-actions';
+  if (entry.detoured) return 'detoured';
   if (entry.actions.some((a) => a.replayable === false)) return 'not-replayable';
   const parsed = CachedStepSchema.safeParse(entry);
   if (!parsed.success) return 'invalid';

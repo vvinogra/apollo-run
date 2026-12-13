@@ -107,6 +107,7 @@ export {
   type SuiteTestOptions,
 } from './run-suite.js';
 export {
+  DEFAULT_CACHE_WRITE_TIMEOUT_MS,
   canonicalJson,
   cacheStepText,
   recordPassedTest,

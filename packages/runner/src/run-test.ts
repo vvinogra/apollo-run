@@ -1,4 +1,4 @@
-import { runFlashStep, screenSize, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
+import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
@@ -77,8 +77,13 @@ import { cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptio
  * gets `scrub` too, so it can mask screen text before normalizing it.
  *
  * Replay cache: with `cache`, a test that passed has its action steps' resolved actions stored
- * (see recorder.ts) before `sink.finish`; a test that did not pass stores nothing. Recording never
- * changes the result. Replay itself is not implemented yet.
+ * (see recorder.ts) after `sink.finish` (and only when it succeeded), the write bounded by
+ * `cache.writeTimeoutMs`; a test that did not pass stores nothing. Recording never changes the
+ * result. A step whose run took a detour (an `action-failed` event: refused, failed or timed-out
+ * action, or one not performed; or a `launch_app` of a test app after the step had been in the app
+ * and left it) is not stored and its old entry is removed. The screen in the key is the one the
+ * driver reports with the observation (`Observation.screen`); without one nothing is recorded.
+ * Replay itself is not implemented yet.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -469,8 +474,32 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     emit({ type: 'assertion', assertion: a });
     return a;
   };
-  /** Logical screen size of each step's first observation, for the replay cache. */
+  /** Screen size the driver reported with each step's first observation, for the replay cache. */
   const screens = new Map<number, { width: number; height: number }>();
+  /** Steps whose run took a detour replay should not repeat (see the top of this file). */
+  const detoured = new Set<number>();
+  /** Per step: the last foreground app observed, and whether the step was ever seen inside a test app. */
+  const foreground = new Map<number, { app: string; wasInside: boolean }>();
+  const isTestApp = (app: string): boolean => !!app && (input.appIds ?? []).includes(app);
+  /** Watch an agent event of step `index` for the replay cache. */
+  const noteForCache = (index: number, event: FlashEvent): void => {
+    if (event.type === 'observe') {
+      const reported = event.observation.screen;
+      if (!screens.has(index) && reported && reported.width > 0 && reported.height > 0) {
+        screens.set(index, { width: reported.width, height: reported.height });
+      }
+      const app = event.observation.foregroundApp;
+      const prev = foreground.get(index);
+      foreground.set(index, { app, wasInside: (prev?.wasInside ?? false) || isTestApp(app) });
+    } else if (event.type === 'action-failed') {
+      detoured.add(index);
+    } else if (event.type === 'act' && event.action.type === 'launch_app' && input.appIds?.length) {
+      // A relaunch after the step had been in the app and left it is a recovery, not the step's path.
+      // (A step that starts outside the app, e.g. after kill_app, and launches it is its own path.)
+      const seen = foreground.get(index);
+      if (seen && seen.wasInside && !isTestApp(seen.app)) detoured.add(index);
+    }
+  };
   /** The main sequence as the recorder sees it (teardown excluded). */
   const recorded: RecordedStep[] = [];
   const usage = zero();
@@ -571,10 +600,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(input.platform ? { platform: input.platform } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
         onEvent: (event) => {
-          if (event.type === 'observe' && !screens.has(index)) {
-            const size = screenSize(event.observation);
-            if (size) screens.set(index, { width: size.width, height: size.height });
-          }
+          noteForCache(index, event);
           emit({ type: 'agent', index, event });
         },
       }).then((result) => ({ status: result.status, message: result.reason, result }));
@@ -654,10 +680,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const screen = screens.get(index);
       recorded.push({
         index,
-        text: cacheStepText(planned.step, planned.goal, planned.expected),
+        // The compiled step text, never the profile's goal: flash and pro share keys.
+        text: cacheStepText(planned.step, planned.expected),
         cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
         ...(record.result ? { actions: record.result.actions } : {}),
         ...(screen ? { screen } : {}),
+        ...(detoured.has(index) ? { detoured: true } : {}),
       });
       addUsage(usage, record.usage);
       actionsUsed += record.actionsUsed;
@@ -802,10 +830,6 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     ...(teardown ? { teardown } : {}),
   };
   if (eventErrors) result.eventErrors = eventErrors;
-  const platform = input.platform ?? input.driver.device?.platform;
-  if (input.cache && result.status === 'passed' && platform && recorded.length === plan.length) {
-    await recordPassedTest({ cache: input.cache, testId: test.id, platform, profile, steps: recorded });
-  }
   let disposeError: unknown;
   try {
     budget.dispose();
@@ -817,6 +841,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     await sink.finish(result);
   } catch (err) {
     throw new SinkError(result, err);
+  }
+  // After the result is reported and the budget released: a slow write (bounded by
+  // `cache.writeTimeoutMs`) delays nothing the test reports and never fails it.
+  const platform = input.platform ?? input.driver.device?.platform;
+  if (input.cache && result.status === 'passed' && platform && recorded.length === plan.length) {
+    await recordPassedTest({ cache: input.cache, testId: test.id, platform, profile, steps: recorded });
   }
   if (disposeError !== undefined) throw disposeError;
   return result;

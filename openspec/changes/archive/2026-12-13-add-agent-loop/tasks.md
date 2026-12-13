@@ -8,4 +8,4 @@
 - [x] 1.4 Verifier
 - [x] 1.5 Context compression
 - [x] 1.6 No-progress guard
-- [ ] 1.7 Tests with a fake driver and fake model
+- [x] 1.7 Tests with a fake driver and fake model

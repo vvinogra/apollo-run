@@ -459,14 +459,87 @@ test('releaseAll shuts the pool: waiting and new acquires fail and freed devices
   assert.deepEqual(pool.leased(), []);
 });
 
-test('an acquire creating its driver when the pool shuts down gives the device back', async () => {
-  const { pool, driverGates } = gatedPool();
-  let open!: () => void;
-  driverGates.set('SIM-1', new Promise<void>((r) => { open = r; }));
+test('releaseAll aborts a driver being created and waits for it to give the device back', async () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const log: string[] = [];
+  let started!: () => void;
+  const creating = new Promise<void>((r) => { started = r; });
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10, discover: async () => devices,
+    // Resolves only once its signal aborts (a driver that finishes its handshake on cancel).
+    createDriver: (d, signal) => new Promise<Driver>((resolve) => {
+      started();
+      signal?.addEventListener('abort', () => resolve(fakeDriver(d, log)), { once: true });
+    }),
+  });
   const w = pool.acquire({ id: 'SIM-1' });
-  await tick();
+  await creating;
   await pool.releaseAll();
+  // Settled before releaseAll returned: driver disposed, lease and lock freed.
+  assert.deepEqual(log, ['dispose SIM-1']);
+  assert.deepEqual(pool.leased(), []);
+  assert.deepEqual(readdirSync(lockDir).filter((f) => f.includes('SIM-1')), []);
+  await assert.rejects(w, PoolClosedError);
+});
+
+test('releaseAll turns a driver creation that rejects on abort into PoolClosedError', async () => {
+  let started!: () => void;
+  const creating = new Promise<void>((r) => { started = r; });
+  const pool = new LocalDevicePool({
+    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10, discover: async () => devices,
+    createDriver: (_d, signal) => new Promise<Driver>((_resolve, reject) => {
+      started();
+      signal?.addEventListener('abort', () => reject(new Error('handshake cancelled')), { once: true });
+    }),
+  });
+  const w = pool.acquire({ id: 'SIM-1' });
+  await creating;
+  await pool.releaseAll();
+  assert.deepEqual(pool.leased(), []);
+  await assert.rejects(w, PoolClosedError);
+});
+
+test('releaseAll waits only up to closeTimeoutMs for a driver creation that ignores abort', async () => {
+  const log: string[] = [];
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  let started!: () => void;
+  const creating = new Promise<void>((r) => { started = r; });
+  const pool = new LocalDevicePool({
+    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10, discover: async () => devices,
+    closeTimeoutMs: 50,
+    createDriver: async (d) => { started(); await gate; return fakeDriver(d, log); },
+  });
+  const w = pool.acquire({ id: 'SIM-1' });
+  await creating;
+  const t0 = Date.now();
+  await pool.releaseAll();
+  const took = Date.now() - t0;
+  assert.ok(took >= 40 && took < 2_000, `releaseAll took ${took} ms`);
+  assert.deepEqual(pool.leased(), ['SIM-1'], 'still creating after the cap');
+  // When the creation finally finishes, the device is given back.
   open();
+  await assert.rejects(w, PoolClosedError);
+  assert.deepEqual(log, ['dispose SIM-1']);
+  assert.deepEqual(pool.leased(), []);
+});
+
+test('a dispose error while giving back a driver created during shutdown does not replace PoolClosedError', async () => {
+  let started!: () => void;
+  const creating = new Promise<void>((r) => { started = r; });
+  const pool = new LocalDevicePool({
+    lockDir: mkdtempSync(join(tmpdir(), 'appolo-locks-')), pollMs: 10, discover: async () => devices,
+    createDriver: (d, signal) => new Promise<Driver>((resolve) => {
+      started();
+      signal?.addEventListener('abort', () => resolve({
+        ...fakeDriver(d, []),
+        dispose: async () => { throw new Error('dispose failed'); },
+      }), { once: true });
+    }),
+  });
+  const w = pool.acquire({ id: 'SIM-1' });
+  await creating;
+  await pool.releaseAll();
   await assert.rejects(w, PoolClosedError);
   assert.deepEqual(pool.leased(), []);
 });

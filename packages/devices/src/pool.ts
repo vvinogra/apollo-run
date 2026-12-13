@@ -353,6 +353,11 @@ export interface LocalDevicePoolOptions {
   notReadyTimeoutMs?: number;
   /** Options for the per-device lock files. */
   lock?: DeviceLockOptions;
+  /**
+   * How long `releaseAll` waits for drivers still being created (their `signal` is aborted at
+   * shutdown) to finish and give their device back. Default 5 s.
+   */
+  closeTimeoutMs?: number;
 }
 
 /** A device lease handed to `createDriver`. */
@@ -379,6 +384,9 @@ function notReadyReason(d: DeviceInfo): string {
  * Device pool with per-device leases: at most one test per device at a time,
  * across processes, and the lease is released whatever way the test ends
  * (use `withDevice`, or call `release` in a finally).
+ *
+ * Single-use: after `releaseAll` the pool stays closed and every acquire fails with
+ * `PoolClosedError`; create a new pool to lease devices again.
  */
 export class LocalDevicePool implements DevicePool {
   private readonly leases = new Map<string, { lock: DeviceLock; driver?: Driver }>();
@@ -390,6 +398,10 @@ export class LocalDevicePool implements DevicePool {
   /** The discover() call in flight, shared by every acquire that needs a device list now. */
   /** Set by releaseAll (shutdown): no more leases or handoffs. */
   private closing = false;
+  /** Aborted by releaseAll: cancels drivers still being created. */
+  private readonly shutdown = new AbortController();
+  /** Driver creations in flight; releaseAll waits for them (bounded by closeTimeoutMs). */
+  private readonly creating = new Set<Promise<unknown>>();
   private discovering: { promise: Promise<DeviceInfo[]>; controller: AbortController; users: number } | undefined;
 
   constructor(private readonly opts: LocalDevicePoolOptions) {}
@@ -460,22 +472,16 @@ export class LocalDevicePool implements DevicePool {
             if (handed !== undefined && handed !== device.id && !this.leases.has(handed)) this.handOff(handed);
             waiter = undefined;
           }
-          let driver: Driver;
+          const creation = this.createLeased(device, lease, signal);
+          this.creating.add(creation);
           try {
-            driver = await this.opts.createDriver(device, signal, { deviceId: device.id, signal: lock.lost });
+            return await creation;
           } catch (e) {
             leasedId = undefined;
-            this.free(device.id);
             throw e;
+          } finally {
+            this.creating.delete(creation);
           }
-          lease.driver = driver;
-          this.byDriver.set(driver, device.id);
-          if (this.closing) {
-            // The pool shut down while the driver was being created: give the device back.
-            await this.release(driver);
-            throw new PoolClosedError();
-          }
-          return driver;
         }
         if (waiter) {
           // The device handed to this acquire could not be taken (not ready, missing from a stale
@@ -494,6 +500,31 @@ export class LocalDevicePool implements DevicePool {
         if (handed !== undefined && handed !== leasedId && !this.leases.has(handed)) this.handOff(handed);
       }
     }
+  }
+
+  /**
+   * Create the driver for a device this acquire just leased. Creation is cancelled when the
+   * caller's signal or the pool's shutdown aborts; on failure or shutdown the device and its lock
+   * are freed before this rejects (with `PoolClosedError` if the pool shut down meanwhile).
+   */
+  private async createLeased(device: DeviceInfo, lease: { lock: DeviceLock; driver?: Driver }, signal?: AbortSignal): Promise<Driver> {
+    const createSignal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+    let driver: Driver;
+    try {
+      driver = await this.opts.createDriver(device, createSignal, { deviceId: device.id, signal: lease.lock.lost });
+    } catch (e) {
+      this.free(device.id);
+      throw this.closing ? new PoolClosedError() : e;
+    }
+    lease.driver = driver;
+    this.byDriver.set(driver, device.id);
+    if (this.closing) {
+      // The pool shut down while the driver was being created: give the device back. A dispose
+      // error must not hide why this acquire failed (release frees the lease either way).
+      try { await this.release(driver); } catch { /* the device is freed regardless */ }
+      throw new PoolClosedError();
+    }
+    return driver;
   }
 
   async release(driver: Driver): Promise<void> {
@@ -519,12 +550,25 @@ export class LocalDevicePool implements DevicePool {
 
   /**
    * Shut the pool down: release every lease. From then on, waiting and new acquires fail with
-   * `PoolClosedError`, and freed devices are not handed to anyone.
+   * `PoolClosedError`, and freed devices are not handed to anyone. Drivers still being created
+   * are cancelled (their signal aborts) and awaited, up to `closeTimeoutMs`, so they give their
+   * device and lock back before this returns. The pool cannot be reopened.
    */
   async releaseAll(): Promise<void> {
     this.closing = true;
+    this.shutdown.abort(new PoolClosedError());
     for (const w of [...this.waiters]) w.wake();
-    await Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d)));
+    const inFlight = Promise.allSettled([...this.creating]);
+    let timer: NodeJS.Timeout | undefined;
+    const cap = new Promise<void>((r) => { timer = setTimeout(r, this.opts.closeTimeoutMs ?? 5_000); });
+    try {
+      await Promise.all([
+        Promise.allSettled([...this.byDriver.keys()].map((d) => this.release(d))),
+        Promise.race([inFlight, cap]),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private free(id: string): void {

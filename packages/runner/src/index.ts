@@ -106,6 +106,18 @@ export {
   type RunSuiteResult,
   type SuiteTestOptions,
 } from './run-suite.js';
+export {
+  canonicalJson,
+  cacheStepText,
+  recordPassedTest,
+  recordScope,
+  type CacheMode,
+  type RecordInput,
+  type RecordedStep,
+  type TestCacheOptions,
+} from './recorder.js';
+/** The file-backed replay cache, for callers that wire `cache` without depending on @appolo/replay. */
+export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@appolo/replay';
 
 /** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 config or infra error. See exit-codes.ts. */
 export const EXIT = { ok: EXIT_OK, failed: EXIT_FAILED, error: EXIT_INFRA } as const;

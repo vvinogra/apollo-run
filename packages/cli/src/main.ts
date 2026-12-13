@@ -5,6 +5,7 @@ import type { Profile, StructuredLlm } from '@appolo/agent';
 import { createDevicePool, type DeviceFilter, type DevicePool } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
 import {
+  FileReplayCache,
   formatBudgetSummary,
   runSuite,
   type DriverLease,
@@ -91,6 +92,8 @@ Run options:
   --platform android|ios   Only use devices of this platform
   --device <serial>        Use this device
   --models <file>          Models config (trusted unless inside the workspace)
+  --no-cache               Do not read or write the replay cache (.appolo/cache)
+  --update-cache           Rewrite the replay cache of passing tests, dropping entries past their last step
   -h, --help               Show this help
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
@@ -114,6 +117,12 @@ export interface RunOptions {
   platform?: 'android' | 'ios';
   device?: string;
   models?: string;
+  /**
+   * Replay cache: `record` (default) stores the steps of passing tests, `update` (`--update-cache`)
+   * also drops entries past a test's last step, `off` (`--no-cache`) neither reads nor writes.
+   * Replay itself is not implemented yet, so nothing is read in any mode.
+   */
+  cache: 'record' | 'update' | 'off';
   help: boolean;
 }
 
@@ -180,6 +189,8 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         platform: { type: 'string' },
         device: { type: 'string' },
         models: { type: 'string' },
+        'no-cache': { type: 'boolean' },
+        'update-cache': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -190,11 +201,13 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     if (v !== undefined && v.trim() === '') throw new UsageError(`--${flag} must not be empty`);
     return v;
   };
+  if (values['no-cache'] && values['update-cache']) throw new UsageError('--no-cache and --update-cache cannot be used together');
   const opts: RunOptions = {
     paths: positionals,
     profile: oneOf('profile', values.profile, ['flash', 'pro'] as const) ?? 'flash',
     strict: values.strict ?? false,
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
+    cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'record',
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);
@@ -357,6 +370,14 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     const llm = (meter: CostMeter, test: CompiledTest): StructuredLlm =>
       deps.llm ? deps.llm(config!, meter, test) : createLlmClient({ config: config!, env, meter });
 
+    // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
+    const cache = workspace && opts.cache !== 'off'
+      ? {
+        store: new FileReplayCache(workspace.root, { redact: scrub, warn: (m: string) => { stderr.write(`warning: ${scrub(m)}\n`); } }),
+        mode: opts.cache,
+      }
+      : undefined;
+
     // With a spec or config problem nothing runs; runSuite still writes the reports.
     const tests = problems.length || !plan || !config ? [] : plan.selected;
     const result = await runSuite({
@@ -391,6 +412,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
         profile: opts.profile,
         ...(vault ? { vault } : {}),
         ...(ids.length ? { appIds: ids } : {}),
+        ...(cache ? { cache } : {}),
         ...deps.testOptions,
       },
     });

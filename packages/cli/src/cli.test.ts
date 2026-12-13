@@ -97,10 +97,13 @@ const TEST_YAML = (name: string) => `name: ${name}\nsteps:\n  - Tap Next\n`;
 test('parseRunArgs: flags, defaults and validation', () => {
   const o = parseRunArgs(['a.yaml', 'dir', '--profile', 'pro', '--strict', '--max-cost-usd', '0.5', '--timeout-s', '30', '--max-actions', '12', '--platform', 'ios', '--device', 'X1', '--models', 'm.yaml', '--env', 'ci']);
   assert.deepEqual(o, {
-    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', help: false, env: 'ci',
+    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'record', help: false, env: 'ci',
     maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', device: 'X1', models: 'm.yaml',
   });
-  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', help: false });
+  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'record', help: false });
+  assert.equal(parseRunArgs(['--no-cache']).cache, 'off');
+  assert.equal(parseRunArgs(['--update-cache']).cache, 'update');
+  assert.throws(() => parseRunArgs(['--no-cache', '--update-cache']), { name: 'UsageError', message: /cannot be used together/ });
   for (const bad of [['--profile', 'max'], ['--platform', 'web'], ['--max-actions', '1.5'], ['--max-cost-usd', '-1'], ['--timeout-s', 'abc'], ['--bogus'], ['--env', '']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
   }
@@ -391,6 +394,26 @@ test('a passing run exits 0, writes reports and per-test events, and prints the 
   assert.match(w.stdout.text, /^run {2}\$/m);
   assert.match(w.stdout.text, /junit\.xml/);
   assert.equal(w.released.length, 2);
+});
+
+test('replay cache: a passing test is recorded under .appolo/cache; --no-cache writes nothing; --update-cache rewrites', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
+  // Fresh scripts on every run (a fake script is used up): a passes, b fails.
+  w.deps.llm = (_config, meter, test) => fakeLlm({ planner: test.id === 'b' ? [failed()] : [tap(), done()] }, { meter }).llm;
+  const cacheDir = path.join(w.root, '.appolo', 'cache');
+  assert.equal(await main(['run', '--no-cache'], w.deps), 1);
+  await assert.rejects(readdir(cacheDir), { code: 'ENOENT' });
+  assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
+  const files = await readdir(cacheDir);
+  assert.equal(files.length, 1, 'only the passing test is recorded');
+  assert.match(files[0]!, /^a-[0-9a-f]{12}\.android\.json$/);
+  const file = JSON.parse(await readFile(path.join(cacheDir, files[0]!), 'utf8')) as { testId: string; appVersion: string; steps: { index: number }[] };
+  assert.equal(file.testId, 'a');
+  assert.equal(file.appVersion, 'unknown');
+  assert.deepEqual(file.steps.map((s) => s.index), [0]);
+  assert.match(w.stderr.text, /warning: replay cache is not tied to an app version/);
+  assert.equal(await main(['run', '--update-cache'], w.deps), 1, w.stderr.text + w.stdout.text);
+  assert.deepEqual(await readdir(cacheDir), files);
 });
 
 test('a failing test exits 1', async (t) => {

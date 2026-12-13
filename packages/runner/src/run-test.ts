@@ -1,9 +1,10 @@
-import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
+import { runFlashStep, screenSize, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
+import { cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptions } from './recorder.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -74,6 +75,10 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
  * `${secrets.x}` placeholders in an assertion are resolved with `vault.forTest(test.secrets)` just
  * before it is evaluated (a placeholder the test may not use is an assertion error); the runner
  * gets `scrub` too, so it can mask screen text before normalizing it.
+ *
+ * Replay cache: with `cache`, a test that passed has its action steps' resolved actions stored
+ * (see recorder.ts) before `sink.finish`; a test that did not pass stores nothing. Recording never
+ * changes the result. Replay itself is not implemented yet.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -291,6 +296,8 @@ export interface RunTestInput {
   teardownTimeoutMs?: number;
   /** Teardown's own dollar cap (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
   teardownMaxCostUsd?: number;
+  /** The replay cache. Omitted: nothing is recorded (`--no-cache`). */
+  cache?: TestCacheOptions;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -462,6 +469,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     emit({ type: 'assertion', assertion: a });
     return a;
   };
+  /** Logical screen size of each step's first observation, for the replay cache. */
+  const screens = new Map<number, { width: number; height: number }>();
+  /** The main sequence as the recorder sees it (teardown excluded). */
+  const recorded: RecordedStep[] = [];
   const usage = zero();
   let actionsUsed = 0;
   let deviceSettled = true;
@@ -559,7 +570,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(input.appIds ? { appIds: input.appIds } : {}),
         ...(input.platform ? { platform: input.platform } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
-        onEvent: (event) => emit({ type: 'agent', index, event }),
+        onEvent: (event) => {
+          if (event.type === 'observe' && !screens.has(index)) {
+            const size = screenSize(event.observation);
+            if (size) screens.set(index, { width: size.width, height: size.height });
+          }
+          emit({ type: 'agent', index, event });
+        },
       }).then((result) => ({ status: result.status, message: result.reason, result }));
     }
 
@@ -634,6 +651,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       });
       if (!settled) deviceSettled = false;
       steps.push(record);
+      const screen = screens.get(index);
+      recorded.push({
+        index,
+        text: cacheStepText(planned.step, planned.goal, planned.expected),
+        cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
+        ...(record.result ? { actions: record.result.actions } : {}),
+        ...(screen ? { screen } : {}),
+      });
       addUsage(usage, record.usage);
       actionsUsed += record.actionsUsed;
       emit({ type: 'step-end', step: record });
@@ -777,6 +802,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     ...(teardown ? { teardown } : {}),
   };
   if (eventErrors) result.eventErrors = eventErrors;
+  const platform = input.platform ?? input.driver.device?.platform;
+  if (input.cache && result.status === 'passed' && platform && recorded.length === plan.length) {
+    await recordPassedTest({ cache: input.cache, testId: test.id, platform, profile, steps: recorded });
+  }
   let disposeError: unknown;
   try {
     budget.dispose();

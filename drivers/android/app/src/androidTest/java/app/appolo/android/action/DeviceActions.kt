@@ -227,25 +227,17 @@ object DeviceActions {
     fun enterText(text: String, shouldClearText: Boolean, eraseCount: Int) {
         if (shouldClearText) clearTextFromFocusNode(eraseCount)
 
-        // Command-injection guard: the fast path below interpolates the text into
-        // an ADB shell command line ("input text ..."), so it is taken only when
-        // every character is plain ASCII (code < 128) and none is a shell
-        // metacharacter. Without this gate, test-controlled text containing `;`,
-        // `$(...)`, backticks or quotes could be reinterpreted as command syntax
-        // rather than typed literally (how much of that syntax is honored depends
-        // on how the platform executes the command string — do not assume a full
-        // shell, and do not assume its absence). The gate narrows the injection
-        // surface rather than closing it: ASCII control characters such as
-        // newline and carriage return pass both checks. Text the gate rejects
-        // takes the clipboard-paste path, which never puts the text on a shell
-        // command line — its only shell call is the fixed string
-        // "input keyevent 279".
+        if (text.isEmpty()) return
+
+        // Command-injection guard: the fast path below puts the text on a device
+        // command line ("input text ..."), so it is taken only for printable ASCII
+        // (codes 32..126) with no shell metacharacter, no leading '-' (which
+        // `input` may read as an option) and no '%' (`input text` decodes "%s" as
+        // a space). Everything else, including control characters and non-ASCII,
+        // takes the clipboard-paste path, whose only shell call is the fixed
+        // string "input keyevent 279".
         val shellMetachars = setOf('&', '|', ';', '<', '>', '$', '`', '\\', '"', '\'', '(', ')', '{', '}', '!', '#', '~', '*', '?', '[', ']')
-        // appolo-run: control characters (newline, CR, tab) also take the paste path.
-        // So does text starting with '-' ("-5", "--help"), which `input` may parse
-        // as an option, and text with '%', which `input text` decodes ("%s" is a
-        // space) and so would not be typed literally.
-        val isSafeForShell = text.isNotEmpty() && !text.startsWith("-") && '%' !in text &&
+        val isSafeForShell = !text.startsWith("-") && '%' !in text &&
             text.all { it.code in 32..126 && it !in shellMetachars }
         if (isSafeForShell) {
             val escaped = text.replace(" ", "%s")
@@ -255,6 +247,14 @@ object DeviceActions {
         }
     }
 
+    /**
+     * Types [text] by pasting it. The clip is marked sensitive so keyboards with
+     * clipboard history and the Android 13+ clipboard preview don't keep or show
+     * it (typed text may be a secret), and the clipboard is always restored or
+     * cleared afterwards, even if the paste fails. Background instrumentation
+     * often can't read the previous clip on Android 10+, in which case the
+     * clipboard is cleared rather than restored.
+     */
     private fun pasteText(text: String) {
         var previousClip: android.content.ClipData? = null
         val setLatch = java.util.concurrent.CountDownLatch(1)
@@ -263,7 +263,13 @@ object DeviceActions {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
                         as android.content.ClipboardManager
                 previousClip = try { cm.primaryClip } catch (_: Exception) { null }
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("", text))
+                val clip = android.content.ClipData.newPlainText("", text)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) clip.description.extras = android.os.PersistableBundle().apply {
+                    // ClipDescription.EXTRA_IS_SENSITIVE on API 33+; same key is honoured
+                    // by keyboards on older releases.
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                cm.setPrimaryClip(clip)
             } finally {
                 setLatch.countDown()
             }
@@ -272,8 +278,14 @@ object DeviceActions {
         if (!clipboardSet) {
             throw IllegalStateException("pasteText: timed out waiting for clipboard to be set")
         }
-        uiDevice.executeShellCommand("input keyevent 279")
+        try {
+            uiDevice.executeShellCommand("input keyevent 279")
+        } finally {
+            restoreClipboard(previousClip)
+        }
+    }
 
+    private fun restoreClipboard(previousClip: android.content.ClipData?) {
         val restoreLatch = java.util.concurrent.CountDownLatch(1)
         Handler(Looper.getMainLooper()).post {
             try {
@@ -282,8 +294,10 @@ object DeviceActions {
                 val saved = previousClip
                 if (saved != null) {
                     cm.setPrimaryClip(saved)
-                } else {
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     cm.clearPrimaryClip()
+                } else {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
                 }
             } finally {
                 restoreLatch.countDown()

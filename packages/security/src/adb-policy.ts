@@ -225,6 +225,8 @@ function match(a: readonly string[]): Match | null {
     case 'input':
       if (sub === 'keyevent' && n === 3 && KEYCODE_RE.test(a[2]!)) return { pkgs: [] };
       if (sub === 'text' && n === 3 && isTypedText(a[2]!)) {
+        // Text is passed as `input text` expects it: callers encode spaces as %s
+        // themselves (the host never types through adb; the driver does).
         // `input` may parse a leading '-' as an option ("-5", "--help"), and
         // `--` is not honoured on every Android release. Such text must go
         // through the driver's EnterText RPC, which pastes it.

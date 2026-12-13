@@ -1,6 +1,6 @@
 import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
-import { usdOver, usdReached, type CostMeter } from '@appolo/providers';
+import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
 import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 
@@ -118,6 +118,8 @@ export interface TeardownResult {
   costUsd: number;
   /** Sum of what the teardown steps reported. Not part of `TestResult.usage`. */
   usage: Usage;
+  /** How long teardown ran (0 when skipped). Included in `TestResult.durationMs`. */
+  durationMs: number;
 }
 
 export interface TestResult {
@@ -139,8 +141,14 @@ export interface TestResult {
    * Teardown spend is in `teardown.costUsd`.
    */
   meteredCostUsd: number;
+  /**
+   * `meteredCostUsd` split by model role (planner, grounder, verifier, ...), from the meter's
+   * per-role summary for this test before teardown. Roles with no calls are omitted.
+   */
+  costByRole: Partial<Record<Role, number>>;
   /** Device actions of the test's own steps. Teardown actions are in `teardown.steps`, not here. */
   actionsUsed: number;
+  /** Wall time from the budget's start to the end of teardown. The test's own time is `durationMs - (teardown?.durationMs ?? 0)`. */
   durationMs: number;
   /**
    * False when a step (or teardown step) was still running when runTest gave up on it after the
@@ -522,15 +530,18 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   // ---- Teardown ----
   // The test's own spend, before teardown (which may still charge the test's id when not aborted).
   const meteredCostUsd = budget.spentUsd();
+  const costByRole: Partial<Record<Role, number>> = {};
+  for (const [role, u] of Object.entries(budget.meter.summary(budget.testId).byRole) as [Role, { costUsd: number }][]) costByRole[role] = u.costUsd;
   let teardown: TeardownResult | undefined;
   if (test.teardown.length) {
-    const skipped = (message: string): TeardownResult => ({ status: 'error', message, steps: [], costUsd: 0, usage: zero() });
+    const skipped = (message: string): TeardownResult => ({ status: 'error', message, steps: [], costUsd: 0, usage: zero(), durationMs: 0 });
     if (budget.reason === 'cancelled') {
       teardown = skipped('skipped: run cancelled');
     } else if (!deviceSettled) {
       teardown = skipped('skipped: a step was still running on the device');
     } else {
-      teardown = { status: 'passed', message: 'teardown passed', steps: [], costUsd: 0, usage: zero() };
+      const tdStartedAt = budget.elapsedMs();
+      teardown = { status: 'passed', message: 'teardown passed', steps: [], costUsd: 0, usage: zero(), durationMs: 0 };
       const fresh = signal.aborted;
       const controller = new AbortController();
       const tdTestId = fresh ? `${budget.testId}#teardown` : budget.testId;
@@ -590,7 +601,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         if (timer !== undefined) budget.clock.clearTimeout(timer);
         offRecord?.();
       }
-      teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage };
+      teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage, durationMs: budget.elapsedMs() - tdStartedAt };
     }
   }
 
@@ -600,6 +611,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     steps,
     usage,
     meteredCostUsd,
+    costByRole,
     actionsUsed,
     durationMs: budget.elapsedMs(),
     deviceSettled,

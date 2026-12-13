@@ -691,3 +691,22 @@ test('a throwing sink.onEvent does not break the test; the errors are counted', 
   assert.ok((res.eventErrors ?? 0) > 0);
   assert.deepEqual(finished, [res]);
 });
+
+test('runTest records per-step metered cost and duration, cost by role, and teardown time apart', async () => {
+  const clock = new FakeClock();
+  const t = compiled(['one', 'two'], { teardown: [action('Log out')] });
+  // 'one': tap (1 call) then done; 'two': done; teardown: tap then done. Each planner call is 100 tokens = $0.0001.
+  const s = setup([tap(), done(), done(), tap(), done()], { test: t, clock });
+  // Each device action takes 1 s on the fake clock.
+  const perform = s.driver.perform.bind(s.driver);
+  s.driver.perform = async (a) => { await perform(a); clock.advance(1_000); };
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(res.steps.map((r) => Math.round(r.meteredCostUsd * 1e6)), [200, 100]);
+  assert.deepEqual(res.steps.map((r) => r.durationMs), [1_000, 0]);
+  assert.ok(Math.abs(res.meteredCostUsd - 0.0003) < 1e-12);
+  assert.deepEqual(Object.keys(res.costByRole), ['planner']);
+  assert.ok(Math.abs(res.costByRole.planner! - 0.0003) < 1e-12, 'teardown spend is not in costByRole');
+  assert.equal(res.teardown?.durationMs, 1_000);
+  assert.equal(res.durationMs, 2_000, 'durationMs includes teardown');
+});

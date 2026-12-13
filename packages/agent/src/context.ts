@@ -2,7 +2,8 @@
 // sent and, when it would exceed the budget, made smaller in a fixed order. Older planner turns are summarised
 // deterministically, never by a model.
 import type { z } from 'zod';
-import { estimateTokens, toProviderJsonSchema, IMAGE_TOKENS, type MessagePart } from '@appolo/providers';
+import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@appolo/providers';
+import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
 import type { ObservationLimits } from './observation.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt, type PlanInput } from './planner.js';
 import { VerifierVerdict, verifierMessage, verifierSystemPrompt, type VerifyInput } from './verifier.js';
@@ -22,12 +23,30 @@ export const MIN_ELEMENTS = 10;
 /** The planner's and verifier's element defaults (see formatObservation). */
 const PLANNER_ELEMENTS = 80;
 const VERIFIER_ELEMENTS = 200;
+const GROUNDER_ELEMENTS = 200;
 const DEFAULT_MAX_CHARS = 12_000;
+/**
+ * Characters per token assumed for the user message (element lists, observation text, goal and
+ * history). Element lists are dense with short words, digits, brackets and ids, which tokenize at
+ * well under the ~4 characters a token of English prose; 2.5 keeps the estimate on the safe side.
+ * The system prompt and the JSON instruction are prose and use CHARS_PER_TOKEN (3.5).
+ */
+export const MESSAGE_CHARS_PER_TOKEN = 2.5;
+/**
+ * Tokens kept free under `maxPromptTokens` for the providers' one repair retry, which resends the
+ * prompt with the rejected reply and the error text (at most REPAIR_MAX_CHARS characters: a reply
+ * capped at 2000, an error capped at 400, and their wording). So the retry fits the budget too.
+ */
+export const REPAIR_RESERVE = Math.ceil(REPAIR_MAX_CHARS / MESSAGE_CHARS_PER_TOKEN);
+/** A history line's action or result longer than this is cut, as a last resort (see fitPlannerPrompt). */
+export const HISTORY_TEXT_MAX_CHARS = 500;
 
 export interface ContextOptions {
   /**
-   * Most estimated input tokens in one planner or verifier prompt (system prompt, JSON schema,
-   * goal, history, element lists and screenshots). Default DEFAULT_MAX_PROMPT_TOKENS.
+   * Most estimated input tokens in one planner, grounder or verifier prompt (system prompt, JSON
+   * instruction, goal, history, element lists and screenshots), the repair retry included: the
+   * first prompt is fitted to `maxPromptTokens - REPAIR_RESERVE`. Must be more than REPAIR_RESERVE.
+   * Default DEFAULT_MAX_PROMPT_TOKENS.
    */
   maxPromptTokens?: number;
   /** Planner turns kept verbatim when the history must be compacted. Default DEFAULT_KEEP_RECENT. */
@@ -44,12 +63,21 @@ export function checkContextOptions(ctx: ContextOptions | undefined): void {
       throw new RangeError(`context.${key} must be a ${key === 'imageTokens' ? 'non-negative' : 'positive'} integer, got ${v}`);
     }
   }
+  const max = ctx?.maxPromptTokens;
+  if (max !== undefined && max <= REPAIR_RESERVE) {
+    throw new RangeError(`context.maxPromptTokens must be more than ${REPAIR_RESERVE} (kept for a repair retry), got ${max}`);
+  }
 }
 
 /** One entry of the planner's history, with what compaction counts. */
 export interface HistoryTurn {
-  /** The verbatim history line. */
+  /** The verbatim history line (without `hint`). */
   line: string;
+  /**
+   * Loop guidance appended to the line (the stuck or outside-app rule the next turn must follow).
+   * Never shortened: when long lines are cut as a last resort, only `line` is.
+   */
+  hint?: string;
   /** `note`: a loop message that is not an action (e.g. the step started outside the app). */
   outcome: 'ok' | 'failed' | 'unchanged' | 'note';
   /** Fingerprint of the screen after the turn, to count distinct screens. */
@@ -67,12 +95,28 @@ export interface CompactedHistory {
   start: number;
 }
 
+/** The text the planner sees for one turn: its line, then its hint. */
+const lineOf = (t: HistoryTurn): string => (t.hint ? `${t.line}; ${t.hint}` : t.line);
+
+/** `text` cut to `max` characters, with a marker giving its full length. */
+const cutText = (text: string, max = HISTORY_TEXT_MAX_CHARS): string => (text.length <= max ? text : `${text.slice(0, max)}…(${text.length} chars)`);
+
+/**
+ * A turn whose long text is cut: the action part (before the last ` -> `) and the result part
+ * are each cut to HISTORY_TEXT_MAX_CHARS characters with a `…(N chars)` marker. The hint is kept.
+ */
+export function shortenTurn(turn: HistoryTurn): HistoryTurn {
+  const at = turn.line.lastIndexOf(' -> ');
+  const line = at < 0 ? cutText(turn.line) : `${cutText(turn.line.slice(0, at))} -> ${cutText(turn.line.slice(at + 4))}`;
+  return line === turn.line ? turn : { ...turn, line };
+}
+
 /** App ids only: the foreground app is device-reported text, so anything else is left out of the summary. */
 const APP_ID = /^[A-Za-z0-9_.-]{1,100}$/;
 
 /**
  * Keep the last `keep` turns verbatim and collapse the older ones into one line such as
- * `Earlier (actions 1-23, details not shown): 23 actions: 18 ok, 3 failed, 2 screen unchanged; 7
+ * `Earlier (entries 1-23, details not shown): 23 actions: 18 ok, 3 failed, 2 screen unchanged; 7
  * distinct screens; apps: com.example.app.`
  *
  * Deterministic on purpose, not a model summary: it costs no extra call, adds no latency, and
@@ -80,7 +124,7 @@ const APP_ID = /^[A-Za-z0-9_.-]{1,100}$/;
  * carried into it, so a hostile screen cannot plant instructions in a summary that outlives it.
  */
 export function compactHistory(turns: readonly HistoryTurn[], keep: number): CompactedHistory {
-  if (keep >= turns.length) return { recent: turns.map((t) => t.line), start: 1 };
+  if (keep >= turns.length) return { recent: turns.map(lineOf), start: 1 };
   const older = turns.slice(0, turns.length - keep);
   const count = (o: HistoryTurn['outcome']) => older.filter((t) => t.outcome === o).length;
   const actions = older.length - count('note');
@@ -94,25 +138,31 @@ export function compactHistory(turns: readonly HistoryTurn[], keep: number): Com
   ];
   return {
     summary: `Earlier (entries 1-${older.length}, details not shown): ${parts.join('; ')}.`,
-    recent: turns.slice(older.length).map((t) => t.line),
+    recent: turns.slice(older.length).map(lineOf),
     start: older.length + 1,
   };
 }
 
-const schemaText = new Map<z.ZodType, string>();
+const instructionText = new Map<z.ZodType, string>();
 
 /**
  * Estimated input tokens of one structured call (see estimateTokens: an estimate with a margin, not
- * a count). The JSON schema is counted too: providers without native structured output append it to
- * the system prompt.
+ * a count). The system prompt and the full JSON instruction (jsonInstruction: wording and schema)
+ * are counted at CHARS_PER_TOKEN; providers without native structured output append that
+ * instruction to the system prompt, and it is always counted because the agent cannot tell which
+ * path a provider takes. The user message is counted at MESSAGE_CHARS_PER_TOKEN, plus `imageTokens`
+ * per image.
  */
 export function estimatePrompt(system: string, parts: readonly MessagePart[], schema: z.ZodType, imageTokens = IMAGE_TOKENS): number {
-  let json = schemaText.get(schema);
-  if (json === undefined) {
-    json = JSON.stringify(toProviderJsonSchema(schema));
-    schemaText.set(schema, json);
+  let instruction = instructionText.get(schema);
+  if (instruction === undefined) {
+    instruction = jsonInstruction(toProviderJsonSchema(schema) as never);
+    instructionText.set(schema, instruction);
   }
-  return estimateTokens(`${system}\n${json}`, [{ role: 'user', content: [...parts] }], { imageTokens });
+  return (
+    estimateTokens(`${system}\n\n${instruction}`, [], { charsPerToken: CHARS_PER_TOKEN }) +
+    estimateTokens('', [{ role: 'user', content: [...parts] }], { charsPerToken: MESSAGE_CHARS_PER_TOKEN, imageTokens })
+  );
 }
 
 /** Element limits halved from `base` down to MIN_ELEMENTS, characters scaled with them. */
@@ -139,26 +189,37 @@ export interface ContextReduction {
   maxElements?: number;
   /** The previous screenshot (planner) or the finished screenshot (verifier) was left out. */
   droppedScreenshot?: boolean;
+  /** Planner: verbatim history lines whose long text was cut (last resort). */
+  shortened?: number;
 }
 
 export type Fit<T> =
   | { ok: true; value: T; tokens: number; reduced?: ContextReduction }
   | { ok: false; tokens: number; budget: number; reason: string };
 
-const budgetOf = (ctx: ContextOptions | undefined): number => ctx?.maxPromptTokens ?? DEFAULT_MAX_PROMPT_TOKENS;
+/** The budget the first prompt is fitted to: `maxPromptTokens` less REPAIR_RESERVE for the repair retry. */
+const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTokens ?? DEFAULT_MAX_PROMPT_TOKENS) - REPAIR_RESERVE;
+const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
 export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation'>;
 
 /**
- * Fit a planner prompt to the budget. Tries, in order, until the estimate fits: the whole history;
- * the history compacted to `keepRecent` turns, then fewer (halving, down to MIN_KEEP_RECENT); the
- * element list trimmed (halving down to MIN_ELEMENTS); the previous screenshot left out. When even
- * that does not fit, returns `ok: false` and the caller must not send the prompt.
+ * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
+ * until the estimate fits: the whole history; the history compacted to `keepRecent` turns, then
+ * fewer (halving, down to MIN_KEEP_RECENT); the element list trimmed (halving down to
+ * MIN_ELEMENTS); the previous screenshot left out; then, last, the long text in the kept history
+ * lines cut to HISTORY_TEXT_MAX_CHARS characters (shortenTurn; loop hints are kept whole). The goal
+ * is never cut: when the goal alone is over the budget, or nothing fits, returns `ok: false` and
+ * the caller must not send the prompt.
  */
 export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly HistoryTurn[], ctx?: ContextOptions): Fit<PlannerFitted> {
   const budget = budgetOf(ctx);
   const system = plannerSystemPrompt(input.platform);
+  const goalOnly = estimatePrompt(system, [{ type: 'text', text: input.goal }], PlannerDecision, ctx?.imageTokens);
+  if (goalOnly > budget) {
+    return { ok: false, tokens: goalOnly, budget, reason: `planner prompt is over the context budget: the system prompt and the goal alone are about ${goalOnly} tokens (the goal is never cut), ${budgetNote(budget)}` };
+  }
   const keepRecent = ctx?.keepRecent ?? DEFAULT_KEEP_RECENT;
   const floor = Math.min(MIN_KEEP_RECENT, keepRecent);
   const keeps: number[] = [turns.length];
@@ -167,15 +228,19 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (k <= floor) break;
   }
   const smallest = keeps[keeps.length - 1]!;
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean };
   const candidates: Candidate[] = keeps.map((keep) => ({ keep, limits: input.limits, previous: true }));
   const trims = trimmedLimits(input.limits, PLANNER_ELEMENTS);
   for (const limits of trims) candidates.push({ keep: smallest, limits, previous: true });
   const leanest = trims[trims.length - 1] ?? input.limits;
   if (input.previousObservation) candidates.push({ keep: smallest, limits: leanest, previous: false });
+  const shortTurns = turns.map(shortenTurn);
+  const tail = Math.max(0, turns.length - smallest);
+  const shortened = shortTurns.filter((t, i) => i >= tail && t !== turns[i]).length;
+  if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
-    const h = compactHistory(turns, c.keep);
+    const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
     const value: PlannerFitted = {
       history: h.recent,
       historyStart: h.start,
@@ -195,11 +260,42 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
         ...(input.previousObservation && !c.previous ? { droppedScreenshot: true } : {}),
+        ...(c.cut ? { shortened } : {}),
       };
       return { ok: true, value, tokens, reduced };
     }
   }
-  return { ok: false, tokens, budget, reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements and dropping the previous screenshot, budget ${budget}` };
+  return {
+    ok: false,
+    tokens,
+    budget,
+    reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements, dropping the previous screenshot and cutting long history lines, ${budgetNote(budget)}`,
+  };
+}
+
+export type GrounderPromptInput = Omit<GroundInput, 'llm' | 'signal'>;
+export type GrounderFitted = Pick<GroundInput, 'limits'>;
+
+/**
+ * Fit a grounder prompt to the budget: its element list trimmed (halving down to MIN_ELEMENTS)
+ * until the estimate fits. The screenshot is kept (visual grounding needs it). When even the
+ * smallest list does not fit, returns `ok: false` and the caller must not send the prompt.
+ */
+export function fitGrounderPrompt(input: GrounderPromptInput, ctx?: ContextOptions): Fit<GrounderFitted> {
+  const budget = budgetOf(ctx);
+  const system = grounderSystemPrompt(input.platform);
+  const candidates = [input.limits, ...trimmedLimits(input.limits, GROUNDER_ELEMENTS)];
+  let tokens = 0;
+  for (const [i, limits] of candidates.entries()) {
+    const value: GrounderFitted = limits ? { limits } : {};
+    // The refined per-call schema has the same JSON schema as GrounderReply.
+    tokens = estimatePrompt(system, grounderMessage({ ...input, ...value }).content, GrounderReply, ctx?.imageTokens);
+    if (tokens <= budget) {
+      if (i === 0) return { ok: true, value, tokens };
+      return { ok: true, value, tokens, reduced: { tokens, budget, ...(limits?.maxElements !== undefined ? { maxElements: limits.maxElements } : {}) } };
+    }
+  }
+  return { ok: false, tokens, budget, reason: `grounder prompt is over the context budget: about ${tokens} tokens after trimming elements, ${budgetNote(budget)}` };
 }
 
 export type VerifierPromptInput = Omit<VerifyInput, 'llm' | 'signal' | 'finishedScreenshot'>;
@@ -235,5 +331,5 @@ export function fitVerifierPrompt(input: VerifierPromptInput, ctx?: ContextOptio
       };
     }
   }
-  return { ok: false, tokens, budget, reason: `verifier prompt is over the context budget: about ${tokens} tokens after trimming elements and dropping the finished screenshot, budget ${budget}` };
+  return { ok: false, tokens, budget, reason: `verifier prompt is over the context budget: about ${tokens} tokens after trimming elements and dropping the finished screenshot, ${budgetNote(budget)}` };
 }

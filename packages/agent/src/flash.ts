@@ -19,7 +19,7 @@ import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
-import { checkContextOptions, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
+import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 
 export { deviceActionCount };
@@ -187,7 +187,7 @@ export type FlashEvent =
   /** Pro only: the independent verifier's verdict after the planner said done; reason and evidence scrubbed. */
   | { type: 'verify'; verdict: 'pass' | 'fail'; reason: string; evidence: string; modelId: string }
   /** A prompt was made smaller to fit the context budget (see FlashStepInput.context) before it was sent. */
-  | ({ type: 'context'; role: 'planner' | 'verifier' } & ContextReduction);
+  | ({ type: 'context'; role: 'planner' | 'grounder' | 'verifier' } & ContextReduction);
 
 export interface FlashStepInput {
   goal: string;
@@ -255,15 +255,19 @@ export interface FlashStepInput {
    */
   profile?: Profile;
   /**
-   * Context budget for every planner and verifier prompt (spec: Bounded context). Before each call
-   * the whole prompt (system prompt and schema, goal, history, element list, screenshots) is
-   * estimated (estimatePrompt: about 3.5 characters per token, a fixed cost per screenshot). Over
-   * `maxPromptTokens` (default DEFAULT_MAX_PROMPT_TOKENS) the planner prompt is reduced in order:
-   * older turns collapsed into one deterministic summary line, keeping the latest `keepRecent`
-   * (default DEFAULT_KEEP_RECENT) and then fewer, down to MIN_KEEP_RECENT; the element list trimmed;
-   * the previous screenshot left out. The verifier's element lists are trimmed, then its finished
-   * screenshot left out. Each reduction emits a `context` event. A prompt that still does not fit is
-   * never sent: the step ends as `error`. Invalid values reject with a RangeError before the step starts.
+   * Context budget for every planner, grounder and verifier prompt (spec: Bounded context). Before
+   * each call the whole prompt (system prompt and JSON instruction, goal, history, element list,
+   * screenshots) is estimated (estimatePrompt: 3.5 characters per token for the system prompt, 2.5
+   * for the user message with its element lists, a fixed cost per screenshot) and fitted to
+   * `maxPromptTokens` (default DEFAULT_MAX_PROMPT_TOKENS) less REPAIR_RESERVE, so the providers'
+   * repair retry fits too. Over it the planner prompt is reduced in order: older turns collapsed
+   * into one deterministic summary line, keeping the latest `keepRecent` (default
+   * DEFAULT_KEEP_RECENT) and then fewer, down to MIN_KEEP_RECENT; the element list trimmed; the
+   * previous screenshot left out; long text in the kept history lines cut (never the goal or the
+   * loop's hints). The grounder's element list is trimmed. The verifier's element lists are
+   * trimmed, then its finished screenshot left out. Each reduction emits a `context` event. A prompt
+   * that still does not fit is never sent: the step ends as `error`. Invalid values reject with a
+   * RangeError before the step starts.
    */
   context?: ContextOptions;
 }
@@ -423,16 +427,27 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
   return out;
 }
 
-/** One grounder call for one target, charged to `usage`. */
+/**
+ * One grounder call for one target, charged to `usage`. The prompt is fitted to the context budget
+ * first (fitGrounderPrompt: the element list trimmed); one that cannot fit is never sent and throws,
+ * which ends the step as `error`. Pro re-grounding goes through here too.
+ */
 async function groundWithModel(target: TargetRef, intent: ActionIntent, observation: Observation, input: FlashStepInput, scrub: Scrub, usage: StepResult['usage']): Promise<Grounding> {
-  const res = await ground({
-    llm: input.llm,
+  const prompt = {
     intent: { ...target, action: intent.type },
     observation,
-    signal: input.signal,
     ...(input.platform ? { platform: input.platform } : {}),
     scrub,
     ...(input.limits ? { limits: input.limits } : {}),
+  };
+  const fit = fitGrounderPrompt(prompt, input.context);
+  if (!fit.ok) throw new Error(fit.reason);
+  if (fit.reduced) input.onEvent?.({ type: 'context', role: 'grounder', ...fit.reduced });
+  const res = await ground({
+    llm: input.llm,
+    signal: input.signal,
+    ...prompt,
+    ...fit.value,
     ...(input.testId !== undefined ? { testId: input.testId } : {}),
     ...(input.step !== undefined ? { step: input.step } : {}),
   });
@@ -590,12 +605,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     let current: Observation = await stable();
     let fingerprint = screenFingerprint(current);
     /** Add a planner history entry; the screen and app it records are those the planner sees next. */
-    const note = (line: string, outcome: HistoryTurn['outcome']): void => {
-      history.push({ line, outcome, screen: fingerprint, app: current.foregroundApp });
+    const note = (line: string, outcome: HistoryTurn['outcome'], hint?: string): void => {
+      history.push({ line, outcome, ...(hint ? { hint } : {}), screen: fingerprint, app: current.foregroundApp });
     };
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
-    if (outside) note(`${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`, 'note');
+    if (outside) note(outside, 'note', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
     for (;;) {
       let before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
@@ -733,7 +748,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               previous = current;
               current = fresh;
               fingerprint = screenFingerprint(current);
-              note(historyLine(intent, `FAILED: not performed, ${away}; the next action must be launch_app of ${allowedApps.join(' or ')}`), 'failed');
+              note(historyLine(intent, `FAILED: not performed, ${away}`), 'failed', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
               verified.push(verifierAction(intent, groundings, 'FAILED'));
               input.onEvent?.({ type: 'action-failed', intent, error: away });
               continue;
@@ -753,15 +768,16 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         if (!(err instanceof GroundingError)) throw err;
         if (err.usage) add(usage, err.usage);
         used++; // nothing reached the device, but the attempt is bounded like an action
-        note(historyLine(intent, `FAILED: ${err.message}`), 'failed');
-        verified.push(verifierAction(intent, groundings, 'FAILED'));
-        input.onEvent?.({ type: 'action-failed', intent, error: err.message });
         if (fresh && fresh !== current) {
           // Validation took a fresh observation: the planner plans on it, as after an outside-app check.
           previous = current;
           current = fresh;
           fingerprint = screenFingerprint(current);
         }
+        // After the swap: the entry records the screen the planner sees next.
+        note(historyLine(intent, `FAILED: ${err.message}`), 'failed');
+        verified.push(verifierAction(intent, groundings, 'FAILED'));
+        input.onEvent?.({ type: 'action-failed', intent, error: err.message });
         continue; // plan again, on the latest screen
       }
       const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
@@ -815,15 +831,17 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       outside = outsideApp(current, `after ${intent.type}`);
       const progress = guard?.status();
       const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
-      let outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
-      if (stuck) outcome += `; ${stuck.reason}; no more actions are allowed: answer done or failed`;
+      const outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
+      // The loop's rules for the next turn: a hint, kept whole when long history lines are cut.
+      const hints: string[] = [];
+      if (stuck) hints.push(`${stuck.reason}; no more actions are allowed: answer done or failed`);
       // Once stuck no action may follow, so outside the app the planner is told that done cannot pass instead.
       if (outside) {
-        outcome += stuck
-          ? `; ${outside}; a done verdict cannot pass outside the app under test`
-          : `; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`;
+        hints.push(stuck
+          ? `${outside}; a done verdict cannot pass outside the app under test`
+          : `${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
       }
-      note(historyLine(intent, outcome), failure ? 'failed' : changed ? 'ok' : 'unchanged');
+      note(historyLine(intent, outcome), failure ? 'failed' : changed ? 'ok' : 'unchanged', hints.join('; ') || undefined);
       verified.push(verifierAction(intent, groundings, failure ? 'FAILED' : changed ? 'ok' : 'screen unchanged'));
     }
   } catch (err) {

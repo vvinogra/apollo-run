@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { APICallError } from 'ai';
 import { z } from 'zod';
-import { LlmClient } from './client.js';
+import { LlmClient, repairTurn, REPAIR_MAX_CHARS, REPAIR_REPLY_MAX_CHARS, REPAIR_ERROR_MAX_CHARS } from './client.js';
 import { CostMeter } from './budget.js';
 import { BudgetExceeded, LlmAbortedError, LlmProviderError, LlmTimeoutError, StructuredOutputError } from './errors.js';
 import { fakeFactory, promptText } from './test-support/fake.js';
@@ -396,4 +396,28 @@ test('a long-lived caller signal does not accumulate listeners across calls', as
   const runSignal = new AbortController().signal;
   for (let i = 0; i < 50; i++) await client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: runSignal });
   assert.equal(getEventListeners(runSignal, 'abort').length, 0);
+});
+
+test('repair retry: the echoed reply and the error text are capped, within REPAIR_MAX_CHARS', async () => {
+  const runaway = `{"act":"tap","x":"${'z'.repeat(9000)}`;
+  const fake = fakeFactory({ 'anthropic/m': [{ text: runaway, finish: 'length' }, { text: '{"act":"tap","x":1,"y":2}' }] });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  const original = 'x';
+  const r = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: original }], signal: signal() });
+  assert.equal(r.attempts, 2);
+  const retry = fake.calls[1]!.options.prompt as { role: string; content: string | { type: string; text?: string }[] }[];
+  const text = (m: (typeof retry)[number]) => (typeof m.content === 'string' ? m.content : m.content.map((p) => p.text ?? '').join(''));
+  const assistant = retry.find((m) => m.role === 'assistant')!;
+  assert.equal(text(assistant), `${runaway.slice(0, REPAIR_REPLY_MAX_CHARS)}…(${runaway.length} chars)`);
+  const added = retry.filter((m) => m.role !== 'system').map(text).join('').length - original.length;
+  assert.ok(added <= REPAIR_MAX_CHARS, `${added} > ${REPAIR_MAX_CHARS}`);
+  assert.match(promptText(fake.calls[1]!), /cut off at the output token limit/, 'the truncation note survives the cap');
+
+  // A very long validation error is cut to REPAIR_ERROR_MAX_CHARS with its marker.
+  const turn = repairTurn('', 'e'.repeat(5000), false);
+  assert.equal(turn[0]!.content, '(empty reply)');
+  assert.ok((turn[1]!.content as string).includes(`${'e'.repeat(REPAIR_ERROR_MAX_CHARS)}…(5000 chars)`));
+  assert.ok(!(turn[1]!.content as string).includes('e'.repeat(REPAIR_ERROR_MAX_CHARS + 1)));
+  const longest = repairTurn('r'.repeat(1e6), 'e'.repeat(1e6), true).map((m) => (m.content as string).length).reduce((a, b) => a + b, 0);
+  assert.ok(longest <= REPAIR_MAX_CHARS, `${longest} > ${REPAIR_MAX_CHARS}`);
 });

@@ -105,6 +105,38 @@ interface SendSettings {
 /** Output tokens assumed for the budget estimate when no maxOutputTokens is set. */
 const DEFAULT_OUTPUT_ESTIMATE = 1024;
 
+/** Most characters of the rejected reply echoed back in the repair retry. */
+export const REPAIR_REPLY_MAX_CHARS = 2000;
+/** Most characters of the validation error text in the repair retry. */
+export const REPAIR_ERROR_MAX_CHARS = 400;
+/**
+ * Most characters the repair retry adds on top of the original messages: the echoed reply and the
+ * error text at their caps, their cut markers, and the fixed wording around them. A caller that
+ * budgets its prompt keeps room for this (see the agent's context budget).
+ */
+export const REPAIR_MAX_CHARS = REPAIR_REPLY_MAX_CHARS + REPAIR_ERROR_MAX_CHARS + 200;
+
+/** `text` cut to `max` characters, with a marker giving its full length. */
+export function capText(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…(${text.length} chars)`;
+}
+
+const TRUNCATED_NOTE = '\nThe reply was cut off at the output token limit; answer more concisely.';
+
+/**
+ * The two messages of the repair retry: the rejected reply (capped at REPAIR_REPLY_MAX_CHARS, so a
+ * runaway reply cannot blow the context) and the validation error (capped at REPAIR_ERROR_MAX_CHARS,
+ * the truncation note included). Together at most REPAIR_MAX_CHARS characters.
+ */
+export function repairTurn(reply: string, error: string, truncated: boolean): ChatMessage[] {
+  const note = truncated ? TRUNCATED_NOTE : '';
+  const shown = capText(error, REPAIR_ERROR_MAX_CHARS - note.length) + note;
+  return [
+    { role: 'assistant', content: reply ? capText(reply, REPAIR_REPLY_MAX_CHARS) : '(empty reply)' },
+    { role: 'user', content: `Your previous reply was rejected.\n${shown}\nReply again with only the corrected JSON.` },
+  ];
+}
+
 function cacheOptions(style: CacheStyle): Record<string, Record<string, unknown>> | undefined {
   if (style === 'anthropic') return { anthropic: { cacheControl: { type: 'ephemeral' } } };
   if (style === 'bedrock') return { bedrock: { cachePoint: { type: 'default' } } };
@@ -248,14 +280,10 @@ export class LlmClient implements ModelRouter {
         return { value: result.value, text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls, attempts: attempt, ...flag(out) };
       }
       const truncated = out.finishReason === 'length';
-      const error = truncated ? `${result.error}\nThe reply was cut off at the output token limit; answer more concisely.` : result.error;
+      const error = truncated ? `${result.error}${TRUNCATED_NOTE}` : result.error;
       errors.push(error);
       if (attempt === 2) throw new StructuredOutputError(errors, out.text, sum(calls));
-      messages = [
-        ...opts.messages,
-        { role: 'assistant', content: out.text || '(empty reply)' },
-        { role: 'user', content: `Your previous reply was rejected.\n${error}\nReply again with only the corrected JSON.` },
-      ];
+      messages = [...opts.messages, ...repairTurn(out.text, result.error, truncated)];
     }
     throw new LlmError('invalid-output', 'unreachable');
   }

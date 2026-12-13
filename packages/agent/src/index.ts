@@ -65,7 +65,7 @@ export {
   type PlanResult,
   type StructuredLlm,
 } from './planner.js';
-export { ground, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
+export { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
 export {
   flashPolicy,
@@ -89,12 +89,17 @@ export {
   checkContextOptions,
   compactHistory,
   estimatePrompt,
+  fitGrounderPrompt,
   fitPlannerPrompt,
   fitVerifierPrompt,
+  shortenTurn,
   DEFAULT_KEEP_RECENT,
   DEFAULT_MAX_PROMPT_TOKENS,
+  HISTORY_TEXT_MAX_CHARS,
+  MESSAGE_CHARS_PER_TOKEN,
   MIN_ELEMENTS,
   MIN_KEEP_RECENT,
+  REPAIR_RESERVE,
   type CompactedHistory,
   type ContextOptions,
   type ContextReduction,

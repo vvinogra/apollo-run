@@ -1,8 +1,13 @@
+# Env file: app ids per platform, plain variables, and secrets read from the process env.
+# Select it with `--env dev` (dev is also the default when present).
 app:
   android: com.example.app
   ios: com.example.app
 variables:
   base_url: https://dev.example.com
+  promo_code: WELCOME10
 secrets:
+  # Secrets are ${ENV_VAR} references. Tests use ${secrets.email}; the agent only ever
+  # sees that placeholder, and the real value is typed on the device.
   email: ${APP_TEST_EMAIL}
   password: ${APP_TEST_PASSWORD}

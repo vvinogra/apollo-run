@@ -1,0 +1,7 @@
+# Run with: appolo test --suite smoke
+name: Smoke
+description: Fast checks for every build
+tests:
+  - "**/*.yaml"
+tags: [smoke]
+exclude_tags: [slow]

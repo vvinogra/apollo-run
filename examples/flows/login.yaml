@@ -1,0 +1,16 @@
+# A reusable flow. Call it with:
+#   - flow: login
+#     with: { email: "${secrets.email}", password: "${secrets.password}" }
+description: Sign in from the welcome screen
+params:
+  email: null              # required
+  password: null           # required
+  remember_me: false       # optional, with a default
+steps:
+  - Tap "Sign in"
+  - Enter ${params.email} in the email field
+  - Enter ${params.password} in the password field
+  - Set "Remember me" to ${params.remember_me}
+  - Tap "Continue"
+  - assert:
+      visible: "Home"

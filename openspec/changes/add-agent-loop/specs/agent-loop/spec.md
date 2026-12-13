@@ -22,7 +22,7 @@ A step's final verdict in `pro` SHALL come from a verifier call that did not cho
 - **THEN** the verifier returns fail
 
 ### Requirement: No-progress guard
-The agent SHALL stop a step after N actions with no screen change or repeated identical actions, and report `stuck`.
+The agent SHALL stop a step after N actions with no screen change or repeated identical actions, and report it as failed with cause `stuck`. The planner SHALL get one verdict-only turn first, as after the last allowed action.
 
 #### Scenario: Tap loop
 - **WHEN** the agent taps the same point 4 times with no change

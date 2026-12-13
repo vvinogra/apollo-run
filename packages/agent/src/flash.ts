@@ -18,6 +18,7 @@ import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, ty
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { validateTarget } from './validator.js';
+import { verify } from './verifier.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 
 export { deviceActionCount };
@@ -181,10 +182,14 @@ export type FlashEvent =
   | { type: 'act'; action: StepAction }
   | { type: 'action-failed'; intent: ActionIntent; error: string }
   | { type: 'policy-violation'; decision: PlannerDecision; violation: string }
-  | { type: 'stuck'; reason: string; noChange: number; repeats: number };
+  | { type: 'stuck'; reason: string; noChange: number; repeats: number }
+  /** Pro only: the independent verifier's verdict on the final screen after the planner said done. */
+  | { type: 'verify'; verdict: 'pass' | 'fail'; reason: string; modelId: string };
 
 export interface FlashStepInput {
   goal: string;
+  /** The outcome the test expects after the step, when it states one apart from the goal. Pro: shown to the verifier. */
+  expected?: string;
   driver: Driver;
   llm: StructuredLlm;
   signal: AbortSignal;
@@ -240,8 +245,10 @@ export interface FlashStepInput {
    * observe fails (not an abort), the original grounding is acted on and the `validate` events say
    * `unverified`, unless the failure is a timeout or more than UNVERIFIED_MAX_AGE_MS passed since
    * the action was grounded: then nothing is performed and it counts as a failed action. A
-   * DriverNotReadyError with reason `aborted` (driver disposed, lease lost) ends the step. The profile, not a `validate`
-   * flag, because later pro behaviour (the verifier, 1.4) keys on the same choice.
+   * DriverNotReadyError with reason `aborted` (driver disposed, lease lost) ends the step.
+   *
+   * In pro the planner's `done` is only a claim: the step's verdict comes from an independent
+   * verifier call (see runFlashStep). Flash makes no verifier call.
    */
   profile?: Profile;
 }
@@ -497,6 +504,14 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
  * used, and an action ends the step as `failed` with `cause: 'stuck'`. Invalid `progress`
  * options, like an invalid `maxActions`, reject with a RangeError before the step starts.
  *
+ * In pro, a planner `done` (that the outside-app rule did not already fail) is not the verdict:
+ * the final screen is observed after stabilisation, checked against the outside-app rule, and
+ * judged by `verify` (role `verifier`) from the goal, `expected`, the scrubbed action history and
+ * that screen, never the planner's reasoning. Its pass makes the step `passed`, its fail makes it
+ * `failed` with `cause: 'verifier'`; either way its usage is charged and a `verify` event (scrubbed
+ * reason) is emitted. A verifier error other than an abort ends the step as `error`, with the
+ * usage it reported. A planner `failed` is kept and not verified. Flash never calls the verifier.
+ *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
  * keeps or shows the models, on top of `scrub`.
  */
@@ -562,11 +577,42 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       add(usage, planned.usage);
       input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
       const d = planned.decision.decision;
-      // TODO(add-agent-loop 1.4): in pro, the verdict comes from the verifier, not the planner.
       if (d.status === 'done') {
         if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
-        return result('passed', d.reason);
+        if (!pro) return result('passed', d.reason);
+        // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
+        // and judged by a verifier call that did not choose any action and never sees the planner's
+        // reasoning or verdict. The outside-app rule applies to that screen too.
+        const final = await stable();
+        input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
+        const away = outsideApp(final, 'when verifying');
+        if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
+        let verdict: Awaited<ReturnType<typeof verify>>;
+        try {
+          verdict = await verify({
+            llm, goal, history, observation: final, signal, scrub,
+            ...(input.expected !== undefined ? { expected: input.expected } : {}),
+            ...(input.platform ? { platform: input.platform } : {}),
+            ...(input.limits ? { limits: input.limits } : {}),
+            ...(input.testId !== undefined ? { testId: input.testId } : {}),
+            ...(input.step !== undefined ? { step: input.step } : {}),
+          });
+        } catch (err) {
+          if (signal.aborted) throw err;
+          // A verifier that cannot answer is no verdict: the step ends as error, with what was charged.
+          const charged = usageOfError(err);
+          if (charged) add(usage, charged);
+          return result('error', `verifier failed: ${scrub(message(err))}`);
+        }
+        add(usage, verdict.usage);
+        const reason = scrub(verdict.reason);
+        input.onEvent?.({ type: 'verify', verdict: verdict.verdict, reason, modelId: verdict.modelId });
+        return verdict.verdict === 'pass' ? result('passed', reason) : result('failed', `verifier: ${reason}`, 'verifier');
       }
+      // A planner `failed` stays failed and is not verified, in both profiles. The verifier guards
+      // against false passes; it judges only the final screen, so it cannot see a failure the planner
+      // saw along the way (an error toast that went away, an action that could not be done), and
+      // overruling a failed verdict from one screenshot would turn real bugs into passes.
       if (d.status === 'failed') return result('failed', d.reason);
       if (stuck) return result('failed', stuck.reason, 'stuck');
       if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);

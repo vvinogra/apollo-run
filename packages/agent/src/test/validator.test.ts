@@ -4,7 +4,7 @@ import { DriverNotReadyError, type DeviceInfo, type Driver, type DriverAction, t
 import { runFlashStep, screenshotHash, UNVERIFIED_MAX_AGE_MS, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { contextSignature, sameBounds, sameElement, validateTarget } from '../validator.js';
 import type { StructuredLlm } from '../planner.js';
-import { fakeLlm, node, observation, promptOf, reply } from './support.js';
+import { fakeLlm, node, observation, promptOf, reply, VERIFIER_MODEL } from './support.js';
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 
@@ -61,11 +61,17 @@ const listBefore = () => screen(1, [row(3, 'Bread', 400), row(4, 'Milk', 600), r
 const listScrolled = () => screen(2, [row(10, 'Milk', 200), row(11, 'Eggs', 400), row(12, 'Tea', 600)]);
 const after = () => screen(3, [node({ index: 1, text: 'Milk details' })]);
 
+const verifierPass = () => reply({ evidence: 'Milk details shown', verdict: 'pass', reason: 'Expected: Milk open. Actual: Milk open.' });
+
+/**
+ * These tests are about pre-action validation: in pro the verifier (scripted to pass unless the
+ * script says otherwise) judges the final done, and `calls` leaves its call out.
+ */
 async function run(driver: Driver, script: Parameters<typeof fakeLlm>[0], extra: Partial<FlashStepInput> = {}) {
-  const { llm, calls } = fakeLlm(script);
+  const { llm, calls } = fakeLlm({ verifier: [verifierPass()], ...script });
   const events: FlashEvent[] = [];
   const res = await runFlashStep({ goal: 'Open Milk', driver, llm, signal: new AbortController().signal, maxActions: 3, onEvent: (e) => events.push(e), ...extra });
-  return { res, calls, events, llm };
+  return { res, calls: calls.filter((c) => c.modelId !== VERIFIER_MODEL), events, llm };
 }
 
 const validations = (events: FlashEvent[]) => events.flatMap((e) => (e.type === 'validate' ? [e.outcome] : []));
@@ -127,7 +133,8 @@ test('pro: a missing element is re-grounded once on the fresh screen, and the ca
   assert.equal(calls.length, 3);
   // The re-ground saw the fresh screen.
   assert.match(JSON.stringify(calls[1]!.options.prompt), /Whole milk/);
-  assert.equal(res.usage.inputTokens, 300);
+  // Two planner turns, the re-ground and the verifier, 100 input tokens each.
+  assert.equal(res.usage.inputTokens, 400);
   assert.equal(res.usage.costUsd, llm.total().costUsd);
 });
 
@@ -143,7 +150,7 @@ test('pro: a missing element the re-ground cannot find fails like any target not
   assert.deepEqual(validations(events), ['missing-not-found']);
   assert.ok(events.some((e) => e.type === 'action-failed'));
   assert.match(JSON.stringify(calls[2]!.options.prompt), /tap on Milk -> FAILED: target not found: element no longer on screen; re-ground: no Milk row/);
-  assert.equal(res.usage.inputTokens, 300);
+  assert.equal(res.usage.inputTokens, 400);
 });
 
 test('pro: an ambiguous match re-grounds instead of guessing', async () => {
@@ -412,8 +419,8 @@ test('pro: the fresh screen the action was computed on is observed, recorded and
   const { res, events, calls } = await run(driver, { planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done()] }, { profile: 'pro' });
   assert.equal(res.status, 'passed', res.reason);
   const observes = events.flatMap((e) => (e.type === 'observe' ? [e.hash] : []));
-  // The step's first screen, the fresh one validation took, and the screen after the tap.
-  assert.deepEqual(observes, [screenshotHash(listBefore()), screenshotHash(fresh), screenshotHash(fresh)]);
+  // The step's first screen, the fresh one validation took, the screen after the tap, and the final one the verifier judged.
+  assert.deepEqual(observes, [screenshotHash(listBefore()), screenshotHash(fresh), screenshotHash(fresh), screenshotHash(fresh)]);
   assert.ok(events.findIndex((e) => e.type === 'observe' && e.hash === screenshotHash(fresh)) < events.findIndex((e) => e.type === 'validate'));
   assert.equal(res.actions[0]!.before, screenshotHash(fresh));
   // Compared to the fresh screen, the tap changed nothing (against the stale one it would look like a change).
@@ -513,7 +520,8 @@ test('pro: after a re-ground finds nothing on the fresh screen, the planner plan
   // The second planner turn sees the fresh screen (Tea), not the stale one.
   assert.match(promptOf(calls[2]!), /Tea/);
   const observed = events.flatMap((e) => (e.type === 'observe' ? [e.observation] : []));
-  assert.deepEqual(observed.map((o) => (o === fresh ? 'fresh' : 'stale')), ['stale', 'fresh', 'fresh']);
+  // The last is the final screen the verifier judged: this driver's stable screen, which never changed.
+  assert.deepEqual(observed.map((o) => (o === fresh ? 'fresh' : 'stale')), ['stale', 'fresh', 'fresh', 'stale']);
 });
 
 test('pro: an abort while the fresh observe hangs ends the step as aborted, with nothing performed', async () => {
@@ -547,7 +555,7 @@ test('pro: a drag validates each end on its own: one in place, one re-grounded',
 
 test('pro: a re-ground that throws an off-screen GroundingError fails the action and charges the call once', async () => {
   const live = screen(2, [row(20, 'Bread', 400), row(21, 'Whole milk', 600)]);
-  const { llm: inner, calls } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done('gave up')], grounder: [groundIndex(21)] });
+  const { llm: inner, calls } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done('gave up')], grounder: [groundIndex(21)], verifier: [verifierPass()] });
   // The element scrolls off while the grounder answers: its answer resolves to a node outside the screen.
   const llm: StructuredLlm = {
     generateStructured: (async (opts: Parameters<StructuredLlm['generateStructured']>[0]) => {
@@ -563,9 +571,9 @@ test('pro: a re-ground that throws an off-screen GroundingError fails the action
   assert.deepEqual(driver.performed, []);
   const failed = events.find((e) => e.type === 'action-failed');
   assert.match(failed?.type === 'action-failed' ? failed.error : '', /outside the 1080x2400 screen/);
-  assert.equal(calls.length, 3);
-  // Two planner turns and one grounder call, 100 input tokens each: the grounder's usage once.
-  assert.equal(res.usage.inputTokens, 300);
+  assert.equal(calls.length, 4);
+  // Two planner turns, one grounder call and the verifier, 100 input tokens each: the grounder's usage once.
+  assert.equal(res.usage.inputTokens, 400);
   assert.equal(res.usage.costUsd, inner.total().costUsd);
 });
 

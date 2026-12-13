@@ -11,8 +11,9 @@ export interface StepResult {
   /**
    * Why a `failed` step failed, when it was not the planner's verdict. `stuck`: the no-progress
    * guard stopped the step (actions stopped changing the screen) and the planner still wanted to act.
+   * `verifier`: in pro, the planner said done and the independent verifier judged the final screen a fail.
    */
-  cause?: 'stuck';
+  cause?: 'stuck' | 'verifier';
   actions: ResolvedAction[];
   reason: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
@@ -86,5 +87,6 @@ export {
   type TargetGrounding,
   type ValidateOutcome,
 } from './flash.js';
+export { verify, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';
 export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';

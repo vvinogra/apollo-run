@@ -2,7 +2,7 @@ import { format } from 'node:util';
 import { findWorkspace } from '@appolo/spec';
 import { McpServer } from '@modelcontextprotocol/server';
 import { PACKAGE_INFO } from './package-info.js';
-import { registerTools, type AnyTool } from './registry.js';
+import { InflightCalls, registerTools, type AnyTool } from './registry.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 
 export interface Output {
@@ -16,10 +16,12 @@ export interface ServerDeps {
   home: string;
   /** Diagnostics. Never stdout: on stdio, stdout carries only protocol messages. */
   stderr: Output;
-  /** Masks secret values in text that leaves the server (tool errors, diagnostics). Default: identity. */
+  /** Masks secret values in text that leaves the server (tool results and errors, diagnostics). Default: identity. */
   redact?: (text: string) => string;
   /** Aborted when the server shuts down; tools see it through `ToolContext.signal`. */
   shutdown?: AbortSignal;
+  /** Where running tool calls are tracked, so shutdown can wait for them. Default: a new one. */
+  inflight?: InflightCalls;
 }
 
 export interface CreateServerOptions {
@@ -54,6 +56,7 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
     workspace: () => findWorkspace(deps.cwd, { home: deps.home }),
     redact,
     shutdown: deps.shutdown ?? new AbortController().signal,
+    inflight: deps.inflight ?? new InflightCalls(),
     log,
   });
   return server;

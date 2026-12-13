@@ -13,7 +13,7 @@ The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 prot
 
 #### Scenario: Host goes away
 - **WHEN** the host closes the server's stdin
-- **THEN** the server aborts running tool calls and exits 0
+- **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
 
 ### Requirement: Run from an agent
 The MCP server SHALL expose tools to start a run, poll it, stop it and read its trace.

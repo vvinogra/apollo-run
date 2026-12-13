@@ -14,8 +14,10 @@ workspace upward from there, as `appolo run` does (the nearest `.appolo/` or `ap
 ```
 
 It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools, exits 0 when stdin
-closes, 130 on SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal; a second
-signal exits at once.
+closes, 130 on SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal, then waits
+up to 5 s for those calls to finish their cleanup before it exits; calls that arrive meanwhile are
+refused. A second signal exits at once. An uncaught exception or unhandled rejection is logged to
+stderr (redacted) and exits 1.
 
 ## Tools
 
@@ -31,10 +33,15 @@ Planned (later beads): `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_
 Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOOLS`
 (`src/tools/index.ts`). The registry (`src/registry.ts`) then:
 
-- registers `input` strict: unknown keys and wrong types are a tool error before `run` is called;
-- validates the result against `output` and drops keys `output` does not declare;
+- registers `input` strict: unknown keys and wrong types are a tool error before `run` is called.
+  The top level is made strict for you; a nested object must be `z.strictObject(...)`, or
+  registration fails and names its path;
+- validates the result against `output`, drops keys `output` does not declare and redacts every
+  string in it (keys too);
 - turns a thrown error into `isError` with a redacted message (never a stack), logged to stderr;
-- passes `ctx.signal`, aborted when the client cancels the call or the server shuts down.
+- passes `ctx.signal`, aborted when the client cancels the call or the server shuts down. At
+  shutdown the process waits for `run` to settle (at most 5 s), so clean up after the abort, then
+  return or throw.
 
 Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
 `openWorldHint`) are required, so every tool states what it changes.
@@ -53,9 +60,13 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   budget will declare `destructiveHint` / `openWorldHint` so hosts ask the user first, and will be
   gated further (opt-in and budget caps) in their own beads. Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
-  schema. Tool error text and stderr logs pass through a redactor that masks the values of
-  credential-like env vars (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*CREDENTIAL*`, 8 chars
-  or more).
+  schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass
+  through one redactor. It masks the values (8 chars or more) of credential-like env vars: names
+  containing `KEY`, `TOKEN`, `SECRET`, `PASS`, `PWD`, `AUTH`, `SESSION`, `COOKIE`, `PRIVATE`,
+  `CREDENTIAL`, `DSN`, or a `PAT` word (`GITHUB_PAT`), but not `PWD`, `OLDPWD`, `*_PATH` or
+  `GIT_AUTHOR_*`. It also masks the password of any `scheme://user:password@` URL, in any text and,
+  taken from any env var's URL value, wherever it appears. Secrets learned at runtime (a workspace
+  secrets file) are added with `redactor.add(...)`.
 - **stdout is the protocol.** Only JSON-RPC goes to stdout. Logs go to stderr, `console.*` is
   rerouted to stderr, and the SDK's own diagnostics are sent to stderr.
 

@@ -7,6 +7,7 @@
 export { createServer, MAX_TOOL_INPUT_ELEMENTS, type CreateServerOptions, type Output, type ServerDeps } from './server.js';
 export {
   defineTool,
+  InflightCalls,
   registerTools,
   TOOL_NAME,
   type AnyTool,
@@ -27,5 +28,13 @@ export {
   type StdioDeps,
   type StdioOptions,
 } from './stdio.js';
-export { envSecretRedactor, MIN_ENV_SECRET_LENGTH, SECRET_ENV_NAME } from './redaction.js';
+export {
+  envSecretRedactor,
+  isSecretEnvName,
+  MIN_ENV_SECRET_LENGTH,
+  NOT_SECRET_ENV_NAMES,
+  SECRET_ENV_NAME,
+  secretRedactor,
+  type Redactor,
+} from './redaction.js';
 export { PACKAGE_INFO, type PackageInfo } from './package-info.js';

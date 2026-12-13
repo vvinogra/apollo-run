@@ -9,10 +9,13 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { z } from 'zod';
 import { PACKAGE_INFO } from './package-info.js';
+import { defineTool } from './registry.js';
 import { EXIT_OK, EXIT_SIGTERM, runStdio, type SignalSource } from './stdio.js';
 
 const BIN = fileURLToPath(new URL('./bin.js', import.meta.url));
+const FIXTURE_BIN = fileURLToPath(new URL('./fixtures/stdio-bin.js', import.meta.url));
 const SECRET = 'sk-test-must-never-appear-0123456789';
 const MODERN = '2026-07-28';
 
@@ -29,25 +32,33 @@ function childEnv(): Record<string, string> {
   return { ...env, OPENAI_API_KEY: SECRET };
 }
 
+interface Exit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}
+
 interface Child {
   proc: ChildProcessWithoutNullStreams;
   stdout: () => string;
   stderr: () => string;
-  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-  /** Resolves with the first stdout JSON-RPC message carrying this id. */
+  /** Resolves once the process has exited and its stdout and stderr are closed. */
+  exited: Promise<Exit>;
+  /** Resolves with the first stdout JSON-RPC message carrying this id; rejects if the child exits first. */
   response(id: number): Promise<Record<string, unknown>>;
   send(message: object): void;
+  /** Resolves when stderr matches; rejects if the child exits first. */
   waitForStderr(pattern: RegExp): Promise<void>;
 }
 
-function start(t: { after(fn: () => void): void }, cwd: string): Child {
-  const proc = spawn(process.execPath, [BIN], { cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+function start(t: { after(fn: () => void): void }, cwd: string, bin = BIN): Child {
+  const proc = spawn(process.execPath, [bin], { cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => {
     if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
   });
   let out = '';
   let err = '';
-  const waiters: { check: () => boolean }[] = [];
+  let exit: Exit | undefined;
+  const waiters: { check: () => boolean; fail: (error: Error) => void; what: string }[] = [];
   const poke = (): void => {
     for (const w of [...waiters]) if (w.check()) waiters.splice(waiters.indexOf(w), 1);
   };
@@ -59,18 +70,28 @@ function start(t: { after(fn: () => void): void }, cwd: string): Child {
     err += chunk;
     poke();
   });
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-    proc.on('exit', (code, signal) => resolve({ code, signal })),
+  const gone = (what: string): Error =>
+    new Error(`appolo-mcp exited (${JSON.stringify(exit)}) before ${what}\nstderr:\n${err}`);
+  const exited = new Promise<Exit>((resolve) =>
+    // 'close', not 'exit': by then all of stdout and stderr has been read.
+    proc.on('close', (code, signal) => {
+      exit = { code, signal };
+      poke();
+      for (const w of waiters.splice(0)) w.fail(gone(w.what));
+      resolve(exit);
+    }),
   );
-  const until = <T>(probe: () => T | undefined): Promise<T> =>
-    new Promise<T>((resolve) => {
+  const until = <T>(what: string, probe: () => T | undefined): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
       const check = (): boolean => {
         const value = probe();
         if (value === undefined) return false;
         resolve(value);
         return true;
       };
-      if (!check()) waiters.push({ check });
+      if (check()) return;
+      if (exit) reject(gone(what));
+      else waiters.push({ check, fail: reject, what });
     });
   const messages = (): Record<string, unknown>[] =>
     out
@@ -88,16 +109,30 @@ function start(t: { after(fn: () => void): void }, cwd: string): Child {
     stdout: () => out,
     stderr: () => err,
     exited,
-    response: (id) => until(() => (out.endsWith('\n') ? messages().find((m) => m.id === id) : undefined)),
+    response: (id) => until(`response ${id}`, () => (out.endsWith('\n') ? messages().find((m) => m.id === id) : undefined)),
     send: (message) => proc.stdin.write(`${JSON.stringify(message)}\n`),
     waitForStderr: async (pattern) => {
-      await until(() => (pattern.test(err) ? true : undefined));
+      await until(`stderr matched ${pattern}`, () => (pattern.test(err) ? true : undefined));
     },
   };
 }
 
+async function initialize(child: Child): Promise<void> {
+  child.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'raw', version: '0' } },
+  });
+  await child.response(1);
+  child.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+}
+
+const TIMEOUT = { timeout: 10_000 };
+const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no POSIX signals' };
+
 for (const mode of ['legacy', 'modern'] as const) {
-  test(`a stdio client (${mode} era) lists tools and calls version`, async (t) => {
+  test(`a stdio client (${mode} era) lists tools and calls version`, TIMEOUT, async (t) => {
     const cwd = workspace(t);
     const stderr = new PassThrough();
     let log = '';
@@ -128,7 +163,7 @@ for (const mode of ['legacy', 'modern'] as const) {
   });
 }
 
-test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', async (t) => {
+test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', TIMEOUT, async (t) => {
   const child = start(t, workspace(t));
   child.send({
     jsonrpc: '2.0',
@@ -166,7 +201,7 @@ test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', asy
   assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
 });
 
-test('the server exits 0 when stdin closes', async (t) => {
+test('the server exits 0 when stdin closes', TIMEOUT, async (t) => {
   const child = start(t, tmpdir());
   await child.waitForStderr(/serving MCP on stdio/);
   child.proc.stdin.end();
@@ -174,7 +209,7 @@ test('the server exits 0 when stdin closes', async (t) => {
   assert.equal(child.stdout(), '');
 });
 
-test('SIGTERM shuts the server down gracefully', { skip: process.platform === 'win32' && 'no POSIX signals' }, async (t) => {
+test('SIGTERM shuts the server down gracefully', POSIX_SIGNALS, async (t) => {
   const child = start(t, tmpdir());
   await child.waitForStderr(/serving MCP on stdio/);
   child.proc.kill('SIGTERM');
@@ -183,7 +218,7 @@ test('SIGTERM shuts the server down gracefully', { skip: process.platform === 'w
   assert.equal(child.stdout(), '');
 });
 
-test('runStdio: a second signal resolves at once and removes the signal listeners', async () => {
+test('runStdio: a second signal resolves at once and removes the signal listeners', TIMEOUT, async () => {
   const stdin = new PassThrough();
   const stdout = new PassThrough();
   const listeners = new Map<string, () => void>();
@@ -201,4 +236,84 @@ test('runStdio: a second signal resolves at once and removes the signal listener
   assert.equal(await done, 130);
   assert.equal(listeners.size, 0, 'signal listeners are removed');
   assert.match(log, /SIGINT again; exiting now/);
+});
+
+for (const how of ['stdin closed', 'SIGTERM'] as const) {
+  test(`shutdown (${how}) waits for a running tool's 200 ms cleanup before the process exits`, how === 'SIGTERM' ? POSIX_SIGNALS : TIMEOUT, async (t) => {
+    const child = start(t, tmpdir(), FIXTURE_BIN);
+    await initialize(child);
+    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 200 } } });
+    await child.waitForStderr(/fixture: slow started/);
+    if (how === 'SIGTERM') child.proc.kill('SIGTERM');
+    else child.proc.stdin.end();
+    assert.deepEqual(await child.exited, { code: how === 'SIGTERM' ? EXIT_SIGTERM : EXIT_OK, signal: null });
+    const log = child.stderr();
+    const cleaned = log.indexOf('fixture: slow cleaned up');
+    assert.ok(cleaned >= 0, `the tool finished its cleanup before exit; stderr:\n${log}`);
+    assert.ok(cleaned < log.indexOf(`exiting with code ${how === 'SIGTERM' ? EXIT_SIGTERM : EXIT_OK}`), 'cleanup ends before the exit');
+    assert.match(log, /waiting up to 5000 ms for 1 tool call\(s\) to finish/);
+    if (how === 'SIGTERM') {
+      // The connection was still open, so the aborted call got its answer.
+      const answer = (await child.response(2)).result as { isError?: boolean; content: { text: string }[] };
+      assert.equal(answer.isError, true);
+      assert.match(answer.content[0]?.text ?? '', /appolo-mcp is shutting down: SIGTERM/);
+    }
+  });
+}
+
+for (const kind of ['exception', 'rejection'] as const) {
+  test(`an unhandled ${kind} is logged to stderr redacted and exits 1`, TIMEOUT, async (t) => {
+    const child = start(t, tmpdir(), FIXTURE_BIN);
+    await initialize(child);
+    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crash', arguments: { kind } } });
+    assert.deepEqual(await child.exited, { code: 1, signal: null });
+    const label = kind === 'exception' ? 'uncaught exception' : 'unhandled rejection';
+    assert.match(child.stderr(), new RegExp(`appolo-mcp: ${label}: boom \\*\\*\\*\\n`));
+    assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
+  });
+}
+
+test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOUT, async () => {
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => (started = resolve));
+  const stuck = defineTool({
+    name: 'stuck',
+    title: 'Stuck',
+    description: 'Ignores its signal and never settles.',
+    input: z.object({}),
+    output: z.object({}),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run() {
+      started();
+      return new Promise<Record<string, never>>(() => {});
+    },
+  });
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const listeners = new Map<string, () => void>();
+  const signals: SignalSource = {
+    on: (signal, listener) => listeners.set(signal, listener),
+    off: (signal) => listeners.delete(signal),
+  };
+  let log = '';
+  const done = runStdio(
+    { cwd: tmpdir(), home: '', stdin, stdout, stderr: { write: (s: string) => (log += s) }, signals },
+    { tools: [stuck], closeTimeoutMs: 150 },
+  );
+  const send = (message: object): boolean => stdin.write(`${JSON.stringify(message)}\n`);
+  send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'raw', version: '0' } },
+  });
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'stuck', arguments: {} } });
+  await running;
+  const begun = Date.now();
+  listeners.get('SIGTERM')?.();
+  assert.equal(await done, EXIT_SIGTERM);
+  assert.ok(Date.now() - begun >= 140, 'it waited for the stuck call');
+  assert.match(log, /1 tool call\(s\) still running; shutdown did not finish within 150 ms; exiting anyway/);
+  assert.equal(listeners.size, 0, 'signal listeners are removed');
 });

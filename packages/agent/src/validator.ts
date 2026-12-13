@@ -2,6 +2,7 @@
 // in the live hierarchy, where it was, somewhere else, or not at all? Pure: no driver or model calls.
 import type { Observation, UiNode } from '@appolo/devices';
 import { screenSize, onScreen } from './observation.js';
+import { inBand, normalizeClock, PROGRESS_ROLE, screenSize as extent, statusBarBottom } from './progress.js';
 
 /** Pixels each edge of the bounds may shift and the element still counts as where it was. */
 export const BOUNDS_TOLERANCE = 8;
@@ -49,42 +50,85 @@ export function sameElement(target: UiNode, candidate: UiNode): boolean {
 }
 
 /**
- * The surroundings of `target` in `obs`: the texts and labels (sorted, de-duplicated) of its nearest
- * ancestor that has any outside the target's own subtree, that ancestor's subtree included (the
- * row's title next to a per-row Delete button). A node without an ancestor uses the other top-level
- * nodes and their subtrees. Empty when there is nothing around it.
+ * The surroundings of `target` in `obs`, as the sorted, de-duplicated texts and labels around it
+ * (the target's own subtree left out):
+ *
+ * - When `obs` holds identical peers of the target (other sameElement matches: per-row buttons),
+ *   the context is the target's row: its highest ancestor whose subtree holds none of those peers
+ *   (a row holding a title and an Edit/Delete bar, not just the bar). That keeps "Edit" in every
+ *   row's bar from making every row look alike.
+ * - Otherwise, or when that row has no text, the nearest ancestor that has any text outside the
+ *   target's subtree; failing that, the target's own top-level root (its window). Other windows
+ *   (the status bar) never count. A target that is itself top-level (a flat dump) uses the other
+ *   top-level nodes.
+ *
+ * Noise is left out so it does not force a re-ground: nodes in the status bar band (the clock,
+ * battery), the text of progress indicators, and clock-like time tokens (`12:01`, a media position
+ * `0:44`), which are normalised. A relative time that changes wording ("now" to "1 min") is still
+ * a change and may force a re-ground: it cannot be told from content.
  */
 export function contextSignature(target: UiNode, obs: Observation): string {
   const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
   const parent = new Map<number, number>();
   for (const n of obs.hierarchy) for (const c of n.children) if (!parent.has(c)) parent.set(c, n.index);
-  const excluded = new Set<number>();
-  const collect = (root: UiNode, out: Set<string>, seen: Set<number>): void => {
-    if (seen.has(root.index) || excluded.has(root.index)) return;
+  const band = statusBarBottom(extent(obs.hierarchy, obs.screen));
+  const peers = new Set(obs.hierarchy.filter((n) => n.index !== target.index && sameElement(target, n)).map((n) => n.index));
+  /** Walks the subtree of `root` (target excluded), calling `visit` on each node once. */
+  const walk = (root: UiNode, visit: (n: UiNode) => void, seen = new Set<number>()): void => {
+    if (seen.has(root.index) || root.index === target.index) return;
     seen.add(root.index);
-    for (const t of [root.text, root.label]) if (t) out.add(t);
+    visit(root);
     for (const c of root.children) {
       const child = byIndex.get(c);
-      if (child) collect(child, out, seen);
+      if (child) walk(child, visit, seen);
     }
   };
-  excluded.add(target.index);
+  const collect = (root: UiNode, out: Set<string>, seen?: Set<number>): Set<string> => {
+    walk(root, (n) => {
+      if (inBand(n, band) || PROGRESS_ROLE.test(n.role)) return;
+      for (const t of [n.text, n.label]) {
+        const norm = normalizeClock(t);
+        if (norm) out.add(norm);
+      }
+    }, seen);
+    return out;
+  };
+  const sign = (out: Set<string>): string => [...out].sort().join('\u0000');
+  const hasPeer = (root: UiNode): boolean => {
+    let found = false;
+    walk(root, (n) => { if (peers.has(n.index)) found = true; });
+    return found;
+  };
+  /** The target's ancestors, nearest first, ending at its top-level root. */
+  const ancestors: UiNode[] = [];
   const visited = new Set<number>([target.index]);
-  let at = parent.get(target.index);
-  while (at !== undefined && !visited.has(at)) {
+  for (let at = parent.get(target.index); at !== undefined && !visited.has(at); at = parent.get(at)) {
     visited.add(at);
-    const ancestor = byIndex.get(at);
-    if (!ancestor) break;
-    const out = new Set<string>();
-    collect(ancestor, out, new Set());
-    if (out.size > 0) return [...out].sort().join('\u0000');
-    at = parent.get(at);
+    const a = byIndex.get(at);
+    if (!a) break;
+    ancestors.push(a);
   }
-  // No ancestor with any text: the other top-level nodes are the siblings.
+  if (peers.size > 0) {
+    let row: UiNode | undefined;
+    for (const a of ancestors) {
+      if (hasPeer(a)) break;
+      row = a;
+    }
+    if (row) {
+      const out = collect(row, new Set());
+      if (out.size > 0) return sign(out);
+    }
+  }
+  for (const a of ancestors) {
+    const out = collect(a, new Set());
+    if (out.size > 0) return sign(out);
+  }
+  if (ancestors.length > 0) return '';
+  // The target is itself top-level (a flat dump): the other top-level nodes are its siblings.
   const out = new Set<string>();
   const seen = new Set<number>();
   for (const n of obs.hierarchy) if (!parent.has(n.index)) collect(n, out, seen);
-  return [...out].sort().join('\u0000');
+  return sign(out);
 }
 
 const distance = (a: UiNode['bounds'], b: UiNode['bounds']): number =>

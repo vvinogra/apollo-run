@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LlmError, type Usage } from '@appolo/providers';
-import type { Driver, DriverAction, Observation, PermissionState, Platform, Point, UiNode } from '@appolo/devices';
+import { DriverNotReadyError, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@appolo/devices';
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
@@ -238,7 +238,9 @@ export interface FlashStepInput {
    * observation is outside the app under test (a permission dialog in front), nothing is performed:
    * it counts as a failed action and the outside-app rule applies from there. When the fresh
    * observe fails (not an abort), the original grounding is acted on and the `validate` events say
-   * `unverified`. The profile, not a `validate`
+   * `unverified`, unless the failure is a timeout or more than UNVERIFIED_MAX_AGE_MS passed since
+   * the action was grounded: then nothing is performed and it counts as a failed action. A
+   * DriverNotReadyError with reason `aborted` (driver disposed, lease lost) ends the step. The profile, not a `validate`
    * flag, because later pro behaviour (the verifier, 1.4) keys on the same choice.
    */
   profile?: Profile;
@@ -260,6 +262,23 @@ const add = (total: StepResult['usage'], u: Usage): void => {
 };
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/**
+ * Pro: how old (ms since grounding) a grounding may be and still be acted on unverified when the
+ * fresh observe fails. Past it, the action counts as failed instead of being performed blind.
+ */
+export const UNVERIFIED_MAX_AGE_MS = 10_000;
+
+/** gRPC status DEADLINE_EXCEEDED. */
+const GRPC_DEADLINE_EXCEEDED = 4;
+
+/** Whether `err` is a timeout: a gRPC deadline, a TimeoutError, ETIMEDOUT, or a readiness timeout. */
+function isTimeout(err: unknown): boolean {
+  if (err instanceof DriverNotReadyError) return err.reason === 'timeout';
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: unknown }).code;
+  return err.name === 'TimeoutError' || code === GRPC_DEADLINE_EXCEEDED || code === 'ETIMEDOUT' || code === 'timeout';
+}
 
 
 /** The action as the driver must receive it: placeholders resolved. */
@@ -561,17 +580,30 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let groundings: TargetGrounding[];
       /** The observation the action is computed on: `current`, or the fresh one pro validation took. */
       let actOn = current;
+      /** The fresh observation pro validation took, once taken: the screen the planner sees next. */
+      let fresh: Observation | undefined;
       try {
         groundings = await groundTargets(intent, current, input, scrub, usage);
+        const groundedAt = Date.now();
         if (pro && needsValidation(groundings)) {
           // One full observe (the Driver has no hierarchy-only call), no stability polling, shared by every target.
-          let fresh: Observation | undefined;
           try {
             fresh = await untilAborted(driver.observe(signal), signal);
           } catch (err) {
             if (signal.aborted) throw err;
+            // The driver is gone (disposed, lease lost): nothing more can run on it.
+            if (err instanceof DriverNotReadyError && err.reason === 'aborted') throw err;
+            const why = scrub(message(err));
+            if (isTimeout(err) || Date.now() - groundedAt > UNVERIFIED_MAX_AGE_MS) {
+              // A hung driver or a grounding this old: acting blind could hit anything. Count it as failed.
+              const error = `could not verify target ${targetsOf(intent).map((t) => t.description).join(', ')}: fresh observation failed (${why}); not performed`;
+              used++;
+              history.push(historyLine(intent, `FAILED: ${error}`));
+              input.onEvent?.({ type: 'action-failed', intent, error });
+              continue;
+            }
             // Not worth ending the step over: act on what was grounded, unchecked, and say so.
-            const reason = `fresh observation failed (${scrub(message(err))}); acting on the original grounding`;
+            const reason = `fresh observation failed (${why}); acting on the original grounding`;
             for (const [i, g] of groundings.entries()) {
               const target = targetsOf(intent)[i];
               if (nodeOf(g) && target) input.onEvent?.({ type: 'validate', target, outcome: 'unverified', reason, grounding: scrubbedGrounding(g, scrub) });
@@ -608,7 +640,13 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         used++; // nothing reached the device, but the attempt is bounded like an action
         history.push(historyLine(intent, `FAILED: ${err.message}`));
         input.onEvent?.({ type: 'action-failed', intent, error: err.message });
-        continue; // same screen: plan again
+        if (fresh && fresh !== current) {
+          // Validation took a fresh observation: the planner plans on it, as after an outside-app check.
+          previous = current;
+          current = fresh;
+          fingerprint = screenFingerprint(current);
+        }
+        continue; // plan again, on the latest screen
       }
       const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
       if (used + needed > maxActions) {

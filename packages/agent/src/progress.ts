@@ -16,7 +16,7 @@ export const deviceActionCount = (a: StepAction): number => (a.type === 'tap' ? 
  * `progress` and `activity_indicator`). Android `spinner` is a dropdown, not a progress indicator,
  * and `seek_bar` is user input: neither is included.
  */
-const PROGRESS_ROLE = /progress|activity_?indicator/i;
+export const PROGRESS_ROLE = /progress|activity_?indicator/i;
 
 /**
  * A clock-like token: `9:41`, `09:41:05`, `09:41:05.123`, `9:41 PM`, `9:41 a.m.`. Whether it is
@@ -58,7 +58,7 @@ function isWallClock(h: number, m: number, ampm: string | undefined, at: Date): 
  * status bar band, where the device clock lives whatever its time zone); with `at`, only tokens
  * that equal the host's wall-clock time are.
  */
-const normalizeClock = (t: string | undefined, at?: Date): string | undefined =>
+export const normalizeClock = (t: string | undefined, at?: Date): string | undefined =>
   t?.replace(TIME_TOKEN, (token, h: string, m: string, _s: string | undefined, ampm: string | undefined) => {
     const clock = at ? isWallClock(Number(h), Number(m), ampm, at) : tokenMinutes(Number(h), Number(m), ampm).length > 0;
     return clock ? '<clock>' : token;
@@ -78,7 +78,7 @@ const OVERLAY_MAX_AREA = 0.05;
 const CANVAS_MIN_AREA = 0.5;
 
 /** Screen size: the reported one, or the hierarchy's extent where it is missing or 0. */
-function screenSize(hierarchy: readonly UiNode[], screen?: { width: number; height: number }): { width: number; height: number } {
+export function screenSize(hierarchy: readonly UiNode[], screen?: { width: number; height: number }): { width: number; height: number } {
   return {
     width: screen?.width || Math.max(0, ...hierarchy.map((n) => n.bounds.x + n.bounds.width)),
     height: screen?.height || Math.max(0, ...hierarchy.map((n) => n.bounds.y + n.bounds.height)),
@@ -86,11 +86,12 @@ function screenSize(hierarchy: readonly UiNode[], screen?: { width: number; heig
 }
 
 /** Bottom of the status bar band: `STATUS_BAR_FRACTION` of the screen's longer side. */
-const statusBarBottom = (size: { width: number; height: number }): number =>
+export const statusBarBottom = (size: { width: number; height: number }): number =>
   STATUS_BAR_FRACTION * Math.max(size.width, size.height);
 
 const area = (n: UiNode): number => Math.max(0, n.bounds.width) * Math.max(0, n.bounds.height);
-const inBand = (n: UiNode, bottom: number): boolean => n.bounds.y + n.bounds.height <= bottom;
+/** Whether the node lies entirely inside the status bar band ending at `bottom`. */
+export const inBand = (n: UiNode, bottom: number): boolean => n.bounds.y + n.bounds.height <= bottom;
 
 /**
  * Whether the hierarchy cannot see what is on screen, so the screenshot must be compared too:

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
-import { runFlashStep, screenshotHash, type FlashEvent, type FlashStepInput } from '../flash.js';
+import { DriverNotReadyError, type DeviceInfo, type Driver, type DriverAction, type Observation, type StableObservation, type UiNode } from '@appolo/devices';
+import { runFlashStep, screenshotHash, UNVERIFIED_MAX_AGE_MS, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { contextSignature, sameBounds, sameElement, validateTarget } from '../validator.js';
 import type { StructuredLlm } from '../planner.js';
 import { fakeLlm, node, observation, promptOf, reply } from './support.js';
@@ -212,6 +212,81 @@ const nestedRows = (n: number, rows: [number, string, number][]) =>
     del(i + 2, y),
   ]));
 
+/**
+ * Rows as list apps lay them out: row -> [title, action bar -> [Edit, Delete]], 200 px high, the
+ * bar in the lower half. Indices: row i, title i+1, bar i+2, Edit i+3, Delete i+4. A status bar
+ * window (clock, battery) comes first, as in an Android dump.
+ */
+const barRows = (n: number, rows: [number, string, number][], clock = '12:00') =>
+  screen(n, [
+    node({ index: 0, role: 'android.widget.FrameLayout', bounds: { x: 0, y: 0, width: 1080, height: 100 }, children: [1, 2] }),
+    node({ index: 1, role: 'android.widget.TextView', id: 'com.android.systemui:id/clock', text: clock, bounds: { x: 20, y: 10, width: 120, height: 80 } }),
+    node({ index: 2, role: 'android.widget.ImageView', label: 'Battery 85 percent', bounds: { x: 900, y: 10, width: 80, height: 80 } }),
+    node({ index: 3, role: 'android.widget.FrameLayout', bounds: { x: 0, y: 100, width: 1080, height: 2300 }, children: rows.map(([i]) => i) }),
+    ...rows.flatMap(([i, t, y]) => [
+      node({ index: i, role: 'android.widget.LinearLayout', bounds: { x: 0, y, width: 1080, height: 200 }, children: [i + 1, i + 2] }),
+      title(i + 1, t, y),
+      node({ index: i + 2, role: 'android.widget.LinearLayout', bounds: { x: 0, y: y + 100, width: 1080, height: 100 }, children: [i + 3, i + 4] }),
+      node({ index: i + 3, role: 'android.widget.Button', id: 'com.example:id/edit', text: 'Edit', bounds: { x: 0, y: y + 100, width: 300, height: 100 } }),
+      node({ index: i + 4, role: 'android.widget.Button', id: 'com.example:id/delete', text: 'Delete', bounds: { x: 700, y: y + 100, width: 300, height: 100 } }),
+    ]),
+  ]);
+
+test('validateTarget: per-row buttons in a nested action bar are told apart by their row, not by the bar', () => {
+  const before = barRows(1, [[10, 'Bread', 400], [20, 'Milk', 600], [30, 'Eggs', 800]]);
+  const milkDelete = before.hierarchy.find((n) => n.index === 24)!;
+  // The row (title and bar), not the bar's "Edit", which every row has.
+  assert.equal(contextSignature(milkDelete, before), 'Edit\u0000Milk');
+  // A row inserted above: Bread's Delete is now where Milk's was.
+  const inserted = barRows(2, [[40, 'Tea', 400], [50, 'Bread', 600], [60, 'Milk', 800], [70, 'Eggs', 1000]]);
+  assert.equal(validateTarget(milkDelete, before, inserted).status, 'missing');
+  // Nothing changed (re-indexed, and the status bar clock ticked): ok on Milk's Delete.
+  const same = validateTarget(milkDelete, before, barRows(3, [[80, 'Bread', 400], [90, 'Milk', 600], [100, 'Eggs', 800]], '12:01'));
+  assert.equal(same.status === 'ok' && same.node.index, 94);
+});
+
+test('validateTarget: status bar, progress and clock-like tokens do not change the context of identical elements', () => {
+  // A photo grid: unlabelled thumbnails (identical peers) and no text around them but a media position.
+  const grid = (n: number, clock: string, extra: UiNode[] = []) => screen(n, [
+    node({ index: 0, role: 'android.widget.FrameLayout', bounds: { x: 0, y: 0, width: 1080, height: 100 }, children: [1] }),
+    node({ index: 1, role: 'android.widget.TextView', id: 'clock', text: clock, bounds: { x: 20, y: 10, width: 120, height: 80 } }),
+    node({ index: 2, role: 'android.widget.FrameLayout', bounds: { x: 0, y: 100, width: 1080, height: 2300 }, children: [3, ...extra.map((e) => e.index)] }),
+    node({ index: 3, role: 'androidx.recyclerview.widget.RecyclerView', id: 'grid', bounds: { x: 0, y: 100, width: 1080, height: 2200 }, children: [10, 11, 12, 13, 14, 15] }),
+    ...[0, 1, 2, 3, 4, 5].map((i) => node({ index: 10 + i, role: 'android.widget.ImageView', id: 'thumb', bounds: { x: (i % 3) * 360, y: 100 + Math.floor(i / 3) * 360, width: 360, height: 360 } })),
+    ...extra,
+  ]);
+  const pos = (t: string) => node({ index: 20, role: 'android.widget.TextView', id: 'pos', text: t, bounds: { x: 0, y: 2300, width: 300, height: 100 } });
+  const bar = (t: string) => node({ index: 21, role: 'progress_bar', label: t, bounds: { x: 300, y: 2300, width: 600, height: 100 } });
+  const before = grid(1, '12:00', [pos('0:41'), bar('Loading 40%')]);
+  const thumb = before.hierarchy.find((n) => n.index === 10)!;
+  // The status bar clock is another window: it is not part of the thumbnail's context.
+  assert.equal(validateTarget(thumb, grid(2, '12:00'), grid(3, '12:01')).status, 'ok');
+  // A media position and a progress label in the app window tick: still ok, no re-ground.
+  assert.equal(validateTarget(thumb, before, grid(4, '12:01', [pos('0:44'), bar('Loading 45%')])).status, 'ok');
+  // Real content around it changed: re-ground.
+  assert.equal(validateTarget(thumb, before, grid(5, '12:00', [pos('Paused'), bar('Loading 40%')])).status, 'missing');
+});
+
+test('validateTarget: a relative time that changes wording may force a re-ground (documented limit)', () => {
+  // "now" -> "1 min" cannot be told from content, so the row looks different and the target is re-grounded.
+  const rows = (n: number, times: [string, string]) => screen(n, [
+    ...[0, 1].flatMap((r) => {
+      const i = 10 * (r + 1);
+      const y = 400 + r * 200;
+      return [
+        node({ index: i, role: 'android.widget.LinearLayout', bounds: { x: 0, y, width: 1080, height: 200 }, children: [i + 1, i + 2, i + 3] }),
+        title(i + 1, r === 0 ? 'Bread' : 'Milk', y),
+        node({ index: i + 2, role: 'android.widget.TextView', id: 'time', text: times[r], bounds: { x: 0, y: y + 100, width: 400, height: 50 } }),
+        del(i + 3, y + 100),
+      ];
+    }),
+  ]);
+  const before = rows(1, ['now', '1 min']);
+  const milkDelete = before.hierarchy.find((n) => n.index === 23)!;
+  assert.equal(validateTarget(milkDelete, before, rows(2, ['now', '1 min'])).status, 'ok');
+  assert.equal(validateTarget(milkDelete, before, rows(3, ['1 min', '2 min'])).status, 'missing');
+});
+
 test('validateTarget: identical per-row buttons are ok only in place with the same row around them, and never moved', () => {
   // Flat: Milk's Delete at y 700. The list scrolled by 200: Eggs' Delete now sits where Milk's was.
   const before = flatRows(1, [[1, 'Bread', 500], [3, 'Milk', 700]]);
@@ -264,19 +339,35 @@ test('validateTarget: a role-only target is ok in place and otherwise missing, n
   assert.equal(here.status === 'ok' && here.node.index, 8);
 });
 
-test('pro: a per-row Delete whose row scrolled away is re-grounded, not tapped on the row now in its place', async () => {
-  const before = flatRows(1, [[1, 'Bread', 500], [3, 'Milk', 700]]);
-  const fresh = flatRows(2, [[11, 'Milk', 500], [13, 'Eggs', 700]]);
+test('pro: a per-row Delete whose row moved is re-grounded, not tapped on the row now in its place', async () => {
+  // Nested rows with an Edit/Delete bar: a row inserted above pushes Milk down, Bread's Delete now
+  // sits where Milk's was. Its bar alone ("Edit") looks the same in every row; the row tells them apart.
+  const before = barRows(1, [[10, 'Bread', 400], [20, 'Milk', 600]]);
+  const fresh = barRows(2, [[30, 'Tea', 400], [40, 'Bread', 600], [50, 'Milk', 800]]);
   const driver = new LiveDriver([before, after()], [fresh]);
   const { res, events } = await run(
     driver,
-    { planner: [act({ type: 'tap', target: { description: 'Delete on the Milk row', index: 4 } }), done()], grounder: [groundIndex(12)] },
+    { planner: [act({ type: 'tap', target: { description: 'Delete on the Milk row', index: 24 } }), done()], grounder: [groundIndex(54)] },
     { profile: 'pro' },
   );
   assert.equal(res.status, 'passed', res.reason);
   assert.deepEqual(validations(events), ['missing-regrounded']);
-  // Milk's Delete on the fresh screen (y 500-600), not Eggs' at the old point (y 750).
-  assert.deepEqual(driver.performed, [{ type: 'tap', target: { x: 975, y: 550 } }]);
+  // Milk's Delete on the fresh screen (y 900-1000), not Bread's at the old point (y 750).
+  assert.deepEqual(driver.performed, [{ type: 'tap', target: { x: 850, y: 950 } }]);
+});
+
+test('pro: a per-row Delete whose row did not move is tapped in place', async () => {
+  const before = barRows(1, [[10, 'Bread', 400], [20, 'Milk', 600]]);
+  const driver = new LiveDriver([before, after()], [barRows(2, [[30, 'Bread', 400], [40, 'Milk', 600]])]);
+  const { res, events, calls } = await run(
+    driver,
+    { planner: [act({ type: 'tap', target: { description: 'Delete on the Milk row', index: 24 } }), done()] },
+    { profile: 'pro' },
+  );
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(validations(events), ['ok']);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(driver.performed, [{ type: 'tap', target: { x: 850, y: 750 } }]);
 });
 
 test('pro: typing into Email never lands in the Password field that differs only by hint', async () => {
@@ -356,6 +447,73 @@ test('pro: a failed observe during validation acts on the original grounding, un
   assert.equal(v?.type === 'validate' && v.outcome, 'unverified');
   assert.match(v?.type === 'validate' ? v.reason ?? '' : '', /uiautomator dump failed for \[secret\]/);
   assert.equal(res.actions[0]!.before, screenshotHash(listBefore()));
+});
+
+test('pro: a timed-out fresh observe counts the action as failed instead of acting blind', async () => {
+  const driver = new LiveDriver([listBefore(), after()], [], async () => {
+    throw Object.assign(new Error('4 DEADLINE_EXCEEDED: Deadline exceeded'), { code: 4 });
+  });
+  const { res, events, calls } = await run(
+    driver,
+    { planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done('gave up')] },
+    { profile: 'pro' },
+  );
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed, []);
+  assert.deepEqual(validations(events), []);
+  const failed = events.find((e) => e.type === 'action-failed');
+  assert.match(failed?.type === 'action-failed' ? failed.error : '', /could not verify target Milk/);
+  assert.match(promptOf(calls[1]!), /tap on Milk -> FAILED: could not verify target Milk: fresh observation failed \(4 DEADLINE_EXCEEDED/);
+});
+
+test('pro: a failed fresh observe more than 10 s after grounding counts the action as failed', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const driver = new LiveDriver([listBefore(), after()], [], async () => {
+    t.mock.timers.tick(UNVERIFIED_MAX_AGE_MS + 1);
+    throw new Error('uiautomator dump failed');
+  });
+  const { res, events, calls } = await run(
+    driver,
+    { planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done('gave up')] },
+    { profile: 'pro' },
+  );
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed, []);
+  assert.deepEqual(validations(events), []);
+  assert.match(promptOf(calls[1]!), /tap on Milk -> FAILED: could not verify target Milk: fresh observation failed \(uiautomator dump failed\)/);
+});
+
+test('pro: a disposed driver (DriverNotReadyError aborted) during the fresh observe ends the step', async () => {
+  const driver = new LiveDriver([listBefore(), after()], [], async () => {
+    throw new DriverNotReadyError('aborted', 'driver for emulator-5554 was disposed');
+  });
+  const { res, events } = await run(
+    driver,
+    { planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done()] },
+    { profile: 'pro' },
+  );
+  assert.equal(res.status, 'error');
+  assert.match(res.reason, /driver not ready \(aborted\)/);
+  assert.deepEqual(driver.performed, []);
+  assert.deepEqual(validations(events), []);
+});
+
+test('pro: after a re-ground finds nothing on the fresh screen, the planner plans on that fresh screen', async () => {
+  const before = screen(1, [row(3, 'Bread', 400), row(4, 'Milk', 600)]);
+  // Milk was deleted by a sync between observe and act.
+  const fresh = screen(2, [row(20, 'Bread', 400), row(21, 'Tea', 600)]);
+  const driver = new LiveDriver([before], [fresh]);
+  const { res, calls, events } = await run(
+    driver,
+    { planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done('gave up')], grounder: [notFound('no Milk row')] },
+    { profile: 'pro' },
+  );
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed, []);
+  // The second planner turn sees the fresh screen (Tea), not the stale one.
+  assert.match(promptOf(calls[2]!), /Tea/);
+  const observed = events.flatMap((e) => (e.type === 'observe' ? [e.observation] : []));
+  assert.deepEqual(observed.map((o) => (o === fresh ? 'fresh' : 'stale')), ['stale', 'fresh', 'fresh']);
 });
 
 test('pro: an abort while the fresh observe hangs ends the step as aborted, with nothing performed', async () => {

@@ -1,0 +1,76 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately through GitHub's **private vulnerability
+reporting**: open this repository's **Security** tab and choose **Report a
+vulnerability**. Do not open a public issue, pull request or discussion for a
+suspected vulnerability.
+
+Include what you can: the affected package and version or commit, a minimal
+reproduction (test spec, command line, request), and the impact you expect. We
+aim to acknowledge a report within 5 working days and to agree on a disclosure
+date with you once a fix is ready. We credit reporters in the advisory unless
+you ask us not to.
+
+## Supported versions
+
+appolo-run is pre-1.0. Only the latest release and the `main` branch receive
+security fixes. Once 1.0 ships, the latest minor release of the current major
+version will be supported.
+
+| Version        | Supported |
+| -------------- | --------- |
+| `main`         | yes       |
+| latest release | yes       |
+| anything older | no        |
+
+## Threat model (summary)
+
+appolo-run runs on a developer machine or a CI runner, drives Android and iOS
+devices, and sends screenshots and screen text to an LLM. We treat as
+**untrusted**: everything the model returns, all text and UI on the app under
+test, test specs and env files from pull requests, device logs, and any
+process or web page on the same machine that can reach a local port.
+
+We protect against: shell injection on the host or the device, file access
+outside the artifacts root, script injection into the HTML report and escape
+sequences into the terminal, unauthenticated use of local HTTP surfaces
+(including DNS rebinding), unconsented or tampered helper installs, and secrets
+leaking into logs and reports.
+
+Out of scope: sandboxing the app under test, a compromised host or device, and
+a malicious LLM provider. Screenshots sent to the provider are not redacted by
+the baseline (see the roadmap).
+
+## Secure defaults
+
+These live in `@appolo/security` (see `packages/security/README.md`) and are
+enforced by lint and tests:
+
+- **No shell.** Host processes are spawned with argument arrays only
+  (`run()`); `exec`, `execSync`, `shell: true` and spawning `sh`/`cmd`
+  directly fail lint. Fixes the artemis adb and notifier injections (#55, #99,
+  #139).
+- **Device command allowlist.** Every `adb shell` command must match
+  `AdbShellPolicy` (fixed commands, validated package names, deep links and
+  numbers) and is quoted for the device shell. The model never gets raw
+  `adb shell`; a run can be locked to the app under test (artemis #259).
+- **Path containment.** Run ids, env names and relative paths are validated,
+  and artifact paths go through `safeJoin`, which resolves symlinks (finalrun
+  #129).
+- **Escaping.** Report HTML is escaped (`escapeHtml`); no
+  `dangerouslySetInnerHTML`/`innerHTML` (lint). Untrusted text is passed
+  through `sanitizeForTerminal` before printing.
+- **Local HTTP.** Report and API servers bind `127.0.0.1`/`::1` only
+  (`0.0.0.0` needs an explicit `allowRemote` and logs a warning), require a
+  random per-session token (Bearer header, or `?token=` once, exchanged for an
+  `HttpOnly; SameSite=Strict` cookie), and check Host and Origin.
+- **Helper installs.** Driver helpers are installed only with consent
+  (`allowHelperInstall: true` or `--allow-helper-install`) and only after their
+  SHA-256 matches the pinned value (artemis #119). appolo-run never uninstalls
+  another tool's packages.
+- **Secrets.** Known secret values are replaced with `***` (plain and
+  URL-encoded) before logging (`redact`).
+- **Supply chain.** GitHub Actions are pinned to commit SHAs (artemis #164,
+  checked in CI) and workflows run with `contents: read`.

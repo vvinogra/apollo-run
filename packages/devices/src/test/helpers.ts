@@ -28,7 +28,7 @@ export function artifactsDir(): { dir: string; driverApk: string; testApk: strin
 export interface MakeOptions {
   host?: FakeHost; rpc?: FakeRpc; readinessTimeoutMs?: number; tempRoot?: string; adb?: Adb;
   ports?: PortAllocator; device?: DeviceInfo; helperInstall?: HelperInstallOptions;
-  artifacts?: AndroidDriverArtifacts;
+  artifacts?: AndroidDriverArtifacts; leaseSignal?: AbortSignal;
 }
 
 export function makeAndroid(opts: MakeOptions = {}) {
@@ -45,6 +45,7 @@ export function makeAndroid(opts: MakeOptions = {}) {
     artifacts: opts.artifacts ?? { driverApk: art.driverApk, testApk: art.testApk }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
     helperInstall: opts.helperInstall ?? { consent: true, allowUnverified: true },
+    ...(opts.leaseSignal ? { leaseSignal: opts.leaseSignal } : {}),
   });
   return { driver, host, rpc, sig, tempRoot, ports };
 }

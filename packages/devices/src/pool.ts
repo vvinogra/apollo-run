@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceFilter, DeviceInfo, DevicePool, Driver } from './types.js';
@@ -9,8 +9,11 @@ export interface DeviceLockOptions {
   /** How often the holder refreshes the lock file's mtime. Default 10 s. */
   heartbeatMs?: number;
   /**
-   * A lock whose owner pid is alive but whose heartbeat is older than this is
-   * stale (the pid was reused by another process). Default 60 s.
+   * Only where the owner's process start time cannot be read (not Linux): a
+   * lock whose owner pid is alive but whose heartbeat is older than this is
+   * stale (the pid may have been reused). Default 60 s. With a known start
+   * time, a live owner with the same start time always holds the lock, even if
+   * it missed heartbeats (stopped with SIGSTOP, laptop asleep).
    */
   staleAfterMs?: number;
   /** An unreadable or empty lock file older than this is stale. Default 5 s. */
@@ -19,7 +22,13 @@ export interface DeviceLockOptions {
   takeoverStaleMs?: number;
 }
 
-/** Locks this process holds; removed synchronously on process exit (Ctrl-C included). */
+/**
+ * Locks this process holds; removed synchronously on process exit. Signals
+ * only reach `exit` if something calls `process.exit` (the CLI's SIGINT
+ * handler does; `@appolo/security` re-raises signals after killing tracked
+ * process groups, which skips `exit`). A lock left by a process that died on a
+ * signal is detected as stale (dead pid) and taken over by the next runner.
+ */
 const heldLocks = new Set<DeviceLock>();
 let exitHookInstalled = false;
 function installExitHook(): void {
@@ -30,6 +39,14 @@ function installExitHook(): void {
       try { lock.release(); } catch { /* exiting anyway */ }
     }
   });
+}
+
+/** The lock file no longer carries our token: another runner took the device. */
+export class DeviceLockLostError extends Error {
+  constructor(readonly deviceId: string, readonly lockPath: string) {
+    super(`device lock for ${deviceId} was lost (${lockPath} was taken over by another runner); stop driving this device`);
+    this.name = 'DeviceLockLostError';
+  }
 }
 
 /**
@@ -46,13 +63,20 @@ function installExitHook(): void {
  *   the lock still carries the stale token that was judged stale. Without the
  *   guard, two processes could both delete the stale lock and one of them
  *   could delete the other's fresh lock, so both would hold the device.
- * - The holder refreshes the lock's mtime as a heartbeat and records its
- *   process start time, so a reused pid does not keep the lock alive.
+ * - The owner records its process start time. A live owner with the same
+ *   start time always holds the lock; a different start time means the pid
+ *   was reused. Only where the start time cannot be read does the heartbeat
+ *   (the lock's mtime) decide, after `staleAfterMs`.
+ * - Every heartbeat checks that the lock still carries our token. If it does
+ *   not (taken over after a missed heartbeat), `lost` aborts with
+ *   `DeviceLockLostError` and the lock counts as released: the lease holder
+ *   must stop driving the device.
  * - Held locks are released on process exit.
  */
 export class DeviceLock {
   private token: string | null = null;
   private heartbeat: NodeJS.Timeout | null = null;
+  private lostController = new AbortController();
   readonly path: string;
   private readonly heartbeatMs: number;
   private readonly staleAfterMs: number;
@@ -69,6 +93,30 @@ export class DeviceLock {
   }
 
   get held(): boolean { return this.token !== null; }
+
+  /**
+   * Aborted (with `DeviceLockLostError`) when a heartbeat or `verify()` finds the
+   * lock taken by someone else. A fresh signal for each acquisition.
+   */
+  get lost(): AbortSignal { return this.lostController.signal; }
+
+  /**
+   * Check now that the lock file still carries our token. On loss, stops the
+   * heartbeat, aborts `lost` and returns false.
+   */
+  verify(): boolean {
+    if (!this.token) return false;
+    const raw = readRaw(this.path);
+    const gone = raw === null && ageMs(this.path) === null;
+    const other = raw !== null && parseOwner(raw)?.token !== this.token;
+    if (!gone && !other) return true;
+    const token = this.token;
+    this.stopHeartbeat();
+    heldLocks.delete(this);
+    this.token = null;
+    if (token) this.lostController.abort(new DeviceLockLostError(this.deviceId, this.path));
+    return false;
+  }
 
   tryAcquire(): boolean {
     if (this.token) return true;
@@ -91,6 +139,7 @@ export class DeviceLock {
       }
       if (linked) {
         this.token = token;
+        if (this.lostController.signal.aborted) this.lostController = new AbortController();
         heldLocks.add(this);
         installExitHook();
         this.startHeartbeat();
@@ -114,7 +163,7 @@ export class DeviceLock {
     this.heartbeat = setInterval(() => {
       if (!this.token) return;
       try {
-        if (readOwner(this.path)?.token !== this.token) return;
+        if (!this.verify()) return;
         const now = new Date();
         utimesSync(this.path, now, now);
       } catch { /* the next beat retries */ }
@@ -130,13 +179,16 @@ export class DeviceLock {
   /** Remove a stale lock under the takeover guard. Returns true if the caller should retry acquiring. */
   private takeOverIfStale(): boolean {
     const guard = `${this.path}.takeover`;
+    const guardToken = randomUUID();
     try {
-      writeFileSync(guard, JSON.stringify({ pid: process.pid, host: hostname(), since: new Date().toISOString() }), { flag: 'wx', mode: 0o600 });
+      writeFileSync(guard, JSON.stringify({ pid: process.pid, host: hostname(), since: new Date().toISOString(), token: guardToken }), { flag: 'wx', mode: 0o600 });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      // Someone else is taking over. A guard left by a crash is removed after a while.
+      // Someone else is taking over. A guard left by a crash is removed after a while,
+      // but only the guard judged stale: never one another process created meanwhile.
+      const raw = readRaw(guard);
       const age = ageMs(guard);
-      if (age !== null && age > this.takeoverStaleMs) rmSync(guard, { force: true });
+      if (raw !== null && age !== null && age > this.takeoverStaleMs) removeIfContent(guard, raw);
       return false;
     }
     try {
@@ -149,7 +201,7 @@ export class DeviceLock {
       rmSync(this.path, { force: true });
       return true;
     } finally {
-      rmSync(guard, { force: true });
+      removeIfOwned(guard, guardToken);
     }
   }
 
@@ -161,17 +213,59 @@ export class DeviceLock {
     if (owner.host !== hostname()) return false;
     if (!isAlive(owner.pid)) return true;
     // The pid is alive. Is it still the process that took the lock?
-    if (owner.startTime !== undefined) {
-      const now = processStartTime(owner.pid);
-      if (now !== undefined && now !== owner.startTime) return true;
+    const startNow = processStartTime(owner.pid);
+    if (owner.startTime !== undefined && startNow !== undefined) {
+      if (startNow !== owner.startTime) return true; // pid reused
+      // Same live process. In this process: held only if a lock object here still owns it.
+      if (owner.pid === process.pid) return ![...heldLocks].some((l) => l.token === owner.token);
+      // Another live process with the same start time holds it, however old its heartbeat:
+      // it may be stopped (SIGSTOP, Ctrl-Z, debugger) or the machine was asleep.
+      return false;
     }
+    // Start time unknown: fall back to the heartbeat.
     if (owner.pid === process.pid && owner.startTime === processStartTime(process.pid)) {
-      // This process: held only if a lock object here still owns it.
       return ![...heldLocks].some((l) => l.token === owner.token);
     }
     if (owner.heartbeatMs !== undefined && age > Math.max(this.staleAfterMs, owner.heartbeatMs * 3)) return true;
     return false;
   }
+}
+
+/**
+ * Move `path` aside atomically, then check what was moved. Removes it if `remove`
+ * says so; otherwise puts it back (unless a new file took its place meanwhile).
+ */
+function moveAsideAndCheck(path: string, remove: (raw: string | null) => boolean): void {
+  const aside = `${path}.${randomUUID()}.rm`;
+  try {
+    renameSync(path, aside);
+  } catch {
+    return; // already gone
+  }
+  if (remove(readRaw(aside))) {
+    rmSync(aside, { force: true });
+    return;
+  }
+  try {
+    linkSync(aside, path); // fails if someone created a new one meanwhile
+  } catch { /* a newer file is in place; the one we moved is obsolete */ }
+  rmSync(aside, { force: true });
+}
+
+/** Remove `path` only if it still has exactly the content judged stale. Internal; exported for tests. */
+export function removeIfContent(path: string, raw: string): void {
+  moveAsideAndCheck(path, (now) => now === raw);
+}
+
+/** Remove a guard only if it carries our token. Internal; exported for tests. */
+export function removeIfOwned(path: string, token: string): void {
+  moveAsideAndCheck(path, (now) => {
+    try {
+      return now !== null && (JSON.parse(now) as { token?: unknown }).token === token;
+    } catch {
+      return false;
+    }
+  });
 }
 
 interface LockOwner { pid: number; host: string; token: string; deviceId?: string; since?: string; startTime?: string; heartbeatMs?: number }
@@ -238,7 +332,13 @@ export function defaultLockDir(): string {
 
 export interface LocalDevicePoolOptions {
   discover: (signal?: AbortSignal) => Promise<DeviceInfo[]>;
-  createDriver: (device: DeviceInfo, signal?: AbortSignal) => Promise<Driver>;
+  /**
+   * Create the driver for a leased device. `lease.signal` aborts (with
+   * `DeviceLockLostError`) if the device lock is lost, e.g. taken over after
+   * this process was stopped; the driver must then stop driving the device
+   * (the built-in drivers take it as `leaseSignal`).
+   */
+  createDriver: (device: DeviceInfo, signal: AbortSignal | undefined, lease: DeviceLease) => Promise<Driver>;
   lockDir?: string;
   /** How often to re-check for a free device while waiting. Default 500 ms. */
   pollMs?: number;
@@ -250,6 +350,13 @@ export interface LocalDevicePoolOptions {
   notReadyTimeoutMs?: number;
   /** Options for the per-device lock files. */
   lock?: DeviceLockOptions;
+}
+
+/** A device lease handed to `createDriver`. */
+export interface DeviceLease {
+  readonly deviceId: string;
+  /** Aborted with `DeviceLockLostError` when the cross-process lock is lost. */
+  readonly signal: AbortSignal;
 }
 
 /** Device states the pool waits for; every other non-ready state fails acquire at once. */
@@ -284,6 +391,12 @@ export class LocalDevicePool implements DevicePool {
   /** Devices this process currently leases. */
   leased(): string[] { return [...this.leases.keys()]; }
 
+  /** The lease signal of a driver from this pool: aborted if its device lock was lost. */
+  leaseSignal(driver: Driver): AbortSignal | undefined {
+    const id = this.byDriver.get(driver);
+    return id === undefined ? undefined : this.leases.get(id)?.lock.lost;
+  }
+
   async acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver> {
     let notReadySince: number | null = null;
     const notReadyTimeoutMs = this.opts.notReadyTimeoutMs ?? 120_000;
@@ -313,7 +426,7 @@ export class LocalDevicePool implements DevicePool {
         const lease: { lock: DeviceLock; driver?: Driver } = { lock };
         this.leases.set(device.id, lease);
         try {
-          const driver = await this.opts.createDriver(device, signal);
+          const driver = await this.opts.createDriver(device, signal, { deviceId: device.id, signal: lock.lost });
           lease.driver = driver;
           this.byDriver.set(driver, device.id);
           return driver;

@@ -21,6 +21,12 @@ export interface BaseDriverOptions {
   tempRoot?: string;
   /** JPEG quality requested from the driver for observations. */
   screenshotQuality?: number;
+  /**
+   * The device lease (`DeviceLease.signal` from the pool). When it aborts (the
+   * cross-process device lock was lost), in-flight calls are cancelled, no
+   * restart happens and every later call fails: another runner owns the device.
+   */
+  leaseSignal?: AbortSignal;
 }
 
 /** gRPC status codes that mean the driver process is gone, not that the action failed. */
@@ -44,8 +50,15 @@ export abstract class GrpcDriverBase implements Driver {
   private readonly quality: number;
   private disposed = false;
   private started = false;
+  private readonly leaseSignal: AbortSignal | undefined;
   /** The one in-flight driver restart; concurrent failures share it. */
   private restarting: Promise<void> | null = null;
+  /**
+   * Bumped when a restart completes. A call remembers the generation it started
+   * on; if it fails after a newer generation is up, its failure was about the
+   * old driver and must not restart the new one.
+   */
+  private generation = 0;
   /**
    * Per-driver secret passed to the on-device driver at launch and sent as
    * gRPC metadata on every call. The driver rejects calls without it, so
@@ -62,6 +75,24 @@ export abstract class GrpcDriverBase implements Driver {
     this.tempRoot = opts.tempRoot ?? tmpdir();
     this.quality = opts.screenshotQuality ?? 80;
     this.cleanup = new CleanupStack(this.lifetime);
+    this.leaseSignal = opts.leaseSignal;
+    const lease = opts.leaseSignal;
+    if (lease) {
+      const onLost = (): void => this.lifetime.abort(lease.reason);
+      if (lease.aborted) onLost();
+      else lease.addEventListener('abort', onLost, { once: true });
+    }
+  }
+
+  /** Throws once the device lease was lost; otherwise the caller's signal joined with the lease. */
+  protected withLease(signal?: AbortSignal): AbortSignal | undefined {
+    const lease = this.leaseSignal;
+    if (!lease) return signal;
+    if (lease.aborted) {
+      const reason: unknown = lease.reason;
+      throw new DriverNotReadyError('aborted', `lease on ${this.device.id} lost: ${reason instanceof Error ? reason.message : String(reason)}`, { cause: reason });
+    }
+    return signal ? AbortSignal.any([signal, lease]) : lease;
   }
 
   /** Platform setup: install, start the driver, connect, readiness. Must register every resource in `cleanup` before creating it. */
@@ -119,6 +150,7 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   async observe(signal?: AbortSignal): Promise<Observation> {
+    signal = this.withLease(signal);
     const res = await this.read('getScreenshotAndHierarchy', { quality: this.quality }, { timeoutMs: 60_000, signal });
     if (!res.success) throw new DriverActionError('observe', res.message ?? 'driver reported failure');
     // Never substitute a placeholder image (artemis returns a 1x1 PNG): no screenshot is an error.
@@ -137,6 +169,8 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   async waitForStable(opts: WaitForStableOptions = {}): Promise<StableObservation> {
+    const leased = this.withLease(opts.signal);
+    opts = { ...opts, ...(leased ? { signal: leased } : {}) };
     // No restart from inside the wait: a restart takes up to the readiness
     // timeout and would blow the cap. A dead driver fails the wait instead.
     const result = await pollUntilStable(async (signal, timeoutMs) => {
@@ -151,6 +185,7 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
+    signal = this.withLease(signal);
     if (signal?.aborted) throw abortError(signal);
     if (await this.performOnHost(action, signal)) return;
     switch (action.type) {
@@ -223,12 +258,15 @@ export abstract class GrpcDriverBase implements Driver {
    * no side effects, so replaying them is safe.
    */
   protected async read<M extends RpcMethod>(method: M, req: RpcMap[M][0], opts: { timeoutMs?: number; signal?: AbortSignal; restart?: boolean } = {}): Promise<RpcMap[M][1]> {
-    const callOpts = { timeoutMs: opts.timeoutMs, signal: opts.signal };
+    const signal = this.withLease(opts.signal);
+    opts = { ...opts, ...(signal ? { signal } : {}) };
+    const callOpts = { timeoutMs: opts.timeoutMs, signal };
+    const generation = this.generation;
     try {
       return await this.rpc.call(method, req, callOpts);
     } catch (e) {
       if (!isDriverGone(e) || opts.signal?.aborted || opts.restart === false || this.isShutDown()) throw e;
-      await this.restartOnce(opts.signal);
+      await this.restartOnce(opts.signal, generation);
       return this.rpc.call(method, req, callOpts);
     }
   }
@@ -247,11 +285,16 @@ export abstract class GrpcDriverBase implements Driver {
    * Restart the on-device driver, at most once at a time: concurrent callers
    * that saw the driver die share one restart. Never restarts after dispose.
    * The restart runs on the driver's lifetime signal; a caller's own signal
-   * only stops that caller's wait.
+   * only stops that caller's wait. `seenGeneration` is the generation the
+   * failed call started on: if a restart has completed since, the failure was
+   * about the old driver and nothing is restarted.
    */
-  protected async restartOnce(signal?: AbortSignal): Promise<void> {
+  protected async restartOnce(signal?: AbortSignal, seenGeneration?: number): Promise<void> {
     this.assertAlive();
-    this.restarting ??= this.restartDriver(this.lifetime.signal).finally(() => { this.restarting = null; });
+    if (seenGeneration !== undefined && seenGeneration !== this.generation && !this.restarting) return;
+    this.restarting ??= this.restartDriver(this.lifetime.signal)
+      .then(() => { this.generation++; })
+      .finally(() => { this.restarting = null; });
     const shared = this.restarting;
     if (!signal) return shared;
     if (signal.aborted) throw abortError(signal);
@@ -295,13 +338,15 @@ export abstract class GrpcDriverBase implements Driver {
    * driver for the next step and report this action as failed (finalrun #167).
    */
   protected async write<M extends RpcMethod>(method: M, req: RpcMap[M][0], signal?: AbortSignal, timeoutMs = 30_000): Promise<RpcMap[M][1]> {
+    signal = this.withLease(signal);
+    const generation = this.generation;
     let res: RpcMap[M][1];
     try {
       res = await this.rpc.call(method, req, { signal, timeoutMs });
     } catch (e) {
       if (isDriverGone(e) && !signal?.aborted) {
         if (this.isShutDown()) throw new DriverActionError(method, 'driver connection lost: the driver was disposed', { cause: e });
-        await this.restartOnce(signal).catch(() => undefined);
+        await this.restartOnce(signal, generation).catch(() => undefined);
         throw new DriverActionError(method, 'driver connection lost during the action; the driver was restarted but the action was not replayed', { cause: e });
       }
       throw e;

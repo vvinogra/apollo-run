@@ -50,6 +50,54 @@ test('concurrent reads that both see the driver die share one restart', async ()
   await a.driver.dispose();
 });
 
+test('a call that started before a completed restart and fails late does not restart the new driver', async () => {
+  const a = makeAndroid();
+  await a.driver.start();
+  const before = instrumentations(a.host).length;
+  let n = 0;
+  let failLate!: () => void;
+  a.rpc.on('getScreenshotAndHierarchy', () => {
+    n++;
+    if (n === 1) throw gone(); // caller A: the driver died
+    if (n === 2) return new Promise((_, reject) => { failLate = () => reject(gone()); }); // caller B: on the old driver
+    return { success: true, screenshot: 'AQID', hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 };
+  });
+  const pa = a.driver.observe();
+  const pb = a.driver.observe();
+  await pa; // A restarted the driver (generation 1) and retried
+  assert.equal(instrumentations(a.host).length - before, 1);
+  failLate(); // B's old connection now reports the death A already handled
+  const b = await pb;
+  assert.equal(b.hierarchy.length, 2);
+  assert.equal(instrumentations(a.host).length - before, 1, 'no second restart for a stale failure');
+  // A fresh failure on the new generation still restarts.
+  let again = 1;
+  a.rpc.on('getScreenshotAndHierarchy', () => {
+    if (again-- > 0) throw gone();
+    return { success: true, screenshot: 'AQID', hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 };
+  });
+  await a.driver.observe();
+  assert.equal(instrumentations(a.host).length - before, 2);
+  await a.driver.dispose();
+});
+
+test('a lost device lease cancels in-flight calls, blocks restarts and fails later calls', async () => {
+  const lease = new AbortController();
+  const a = makeAndroid({ leaseSignal: lease.signal });
+  await a.driver.start();
+  const before = instrumentations(a.host).length;
+  a.rpc.on('tap', (_req, opts) => new Promise((_, reject) => {
+    opts?.signal?.addEventListener('abort', () => reject(gone()), { once: true });
+  }));
+  const pending = a.driver.perform({ type: 'tap', target: { x: 1, y: 1 } }).then(() => 'ok', (e: Error) => e.message);
+  await new Promise((r) => setTimeout(r, 10));
+  lease.abort(new Error('device lock lost'));
+  assert.notEqual(await pending, 'ok');
+  await assert.rejects(a.driver.observe(), (e: unknown) => e instanceof DriverNotReadyError && /lease .* lost/.test(e.message));
+  assert.equal(instrumentations(a.host).length, before, 'no restart after the lease was lost');
+  await a.driver.dispose();
+});
+
 // D5 / D6 / D20 --------------------------------------------------------------
 
 test('cross-process port race: a forward another runner already holds is never stolen (--no-rebind, next port)', async () => {

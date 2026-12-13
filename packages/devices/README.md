@@ -58,7 +58,16 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   (finalrun #76, #142, #155, #157).
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
-  fail with "not replayed" after the restart (finalrun #167).
+  fail with "not replayed" after the restart (finalrun #167). Restarts are
+  counted in generations: a call that started before a completed restart and
+  fails late does not restart the new driver again.
+- **Device locks**: one lock file per device under the OS temp dir. A live
+  owner with the same process start time always holds its lock, even when it is
+  stopped (SIGSTOP, Ctrl-Z, sleep); the heartbeat only decides where start times
+  are unavailable. Every heartbeat checks the lock still carries our token; if
+  not, the lease signal (`DeviceLease.signal`, passed to drivers as
+  `leaseSignal`) aborts with `DeviceLockLostError`, in-flight calls are
+  cancelled, no restart happens and later calls fail.
 - **Honest results**: driver `success: false` throws `DriverActionError`;
   `launch_app` checks the app reached the foreground (artemis #234); a missing
   screenshot throws instead of returning a placeholder (artemis 1x1 PNG).

@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFi
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo, Driver } from '../types.js';
-import { DeviceLock, LocalDevicePool, processStartTime } from '../pool.js';
+import { DeviceLock, LocalDevicePool, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
 
 const devices: DeviceInfo[] = [
   { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'a', osVersion: '14', state: 'ready' },
@@ -222,4 +222,72 @@ test('acquire waits for a booting device, but only up to notReadyTimeoutMs', asy
   await pool.release(d);
   const stuck = poolWith([booting], { notReadyTimeoutMs: 100 });
   await assert.rejects(stuck.acquire({ platform: 'android' }), /did not|became ready within|still booting/);
+});
+
+test('a live owner with the same start time keeps the lock while stopped (SIGSTOP), however old its heartbeat', { skip: process.platform !== 'linux' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-lockstop-'));
+  const code = `
+    import { DeviceLock } from ${JSON.stringify(POOL_URL)};
+    const l = new DeviceLock('emulator-5554', process.argv[1], { heartbeatMs: 50 });
+    console.log(l.tryAcquire() ? 'GOT' : 'no');
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code, dir], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const first = await new Promise<string>((r) => child.stdout.once('data', (d: Buffer) => r(d.toString().trim())));
+    assert.equal(first, 'GOT');
+    const b = new DeviceLock('emulator-5554', dir, { staleAfterMs: 300 });
+    assert.equal(b.tryAcquire(), false);
+    process.kill(child.pid!, 'SIGSTOP');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(join(dir, 'emulator-5554.lock'), old, old); // missed heartbeats
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(b.tryAcquire(), false, 'stopped owner still holds the device');
+  } finally {
+    process.kill(child.pid!, 'SIGCONT');
+    child.kill('SIGKILL');
+  }
+});
+
+test('the holder notices a lost lock on its next heartbeat and aborts the lease', async () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  let lease: AbortSignal | undefined;
+  const pool = new LocalDevicePool({
+    lockDir, pollMs: 10, lock: { heartbeatMs: 20 },
+    discover: async () => [devices[0]!],
+    createDriver: async (d, _signal, l) => { lease = l.signal; return fakeDriver(d, []); },
+  });
+  const driver = await pool.acquire({ platform: 'android' });
+  assert.equal(pool.leaseSignal(driver), lease);
+  assert.equal(lease!.aborted, false);
+  // Another runner took the lock over (e.g. after we missed heartbeats where start times are unknown).
+  const path = join(lockDir, 'emulator-5554.lock');
+  writeFileSync(path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'theirs' }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(lease!.aborted, true);
+  assert.equal((lease!.reason as Error).name, 'DeviceLockLostError');
+  await pool.release(driver);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).token, 'theirs', 'release never deletes the new owner\'s lock');
+});
+
+test('a stale takeover guard is removed only if it is still the guard judged stale', () => {
+  const lockDir = mkdtempSync(join(tmpdir(), 'appolo-locks-'));
+  const lock = new DeviceLock('emulator-5554', lockDir, { takeoverStaleMs: 1_000 });
+  writeFileSync(lock.path, JSON.stringify({ pid: process.ppid, host: hostname(), token: 'live' }));
+  const guard = `${lock.path}.takeover`;
+  writeFileSync(guard, JSON.stringify({ pid: 1, token: 'crashed' }));
+  const old = new Date(Date.now() - 5_000);
+  utimesSync(guard, old, old);
+  assert.equal(lock.tryAcquire(), false);
+  assert.ok(!existsSync(guard), 'a crashed guard is removed');
+
+  // The primitives: what was judged stale (or ours) is removed; a guard that replaced it is kept.
+  const fresh = JSON.stringify({ pid: 2, token: 'fresh' });
+  writeFileSync(guard, fresh);
+  removeIfContent(guard, JSON.stringify({ pid: 1, token: 'crashed' }));
+  assert.equal(readFileSync(guard, 'utf8'), fresh, 'a newer guard is put back');
+  removeIfOwned(guard, 'mine');
+  assert.equal(readFileSync(guard, 'utf8'), fresh, 'someone else\'s guard is not ours to remove');
+  removeIfOwned(guard, 'fresh');
+  assert.ok(!existsSync(guard));
+  assert.deepEqual(readdirSync(lockDir).filter((f) => f.endsWith('.rm')), [], 'no leftovers');
 });

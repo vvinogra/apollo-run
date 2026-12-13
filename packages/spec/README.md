@@ -177,6 +177,9 @@ Every row must have the same keys.
 
 A test's id is its path relative to the tests directory without the extension: `auth/login`.
 Ids are unique by construction, except `x.yaml` next to `x.yml`, which `planRun` rejects.
+Ids keep `/`, spaces and brackets, so they are not file names: build artifact paths with
+`safeJoin(artifactsRoot, testIdToFileName(id), ...)` (`testIdToFileName` is a reversible,
+path-safe `%XX` encoding; `testIdFromFileName` undoes it).
 
 ## Sub-flows
 

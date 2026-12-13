@@ -47,7 +47,28 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
     }
     return value;
   };
-  const out = text.replace(REFERENCE_PATTERN, (match, ns: string, key: string) => {
+  // Where each substituted (or kept) reference starts and ends in the output.
+  const boundaries: number[] = [];
+  let shift = 0;
+  const out = text.replace(REFERENCE_PATTERN, (match: string, ns: string, key: string, offset: number) => {
+    const value = resolve(match, ns, key);
+    const start = offset + shift;
+    boundaries.push(start, start + value.length);
+    shift += value.length - match.length;
+    return value;
+  });
+  // A value can join the text around it into a reference that was not in the source, e.g.
+  // `${params.p}{secrets.x}` with p = "$" gives `${secrets.x}`. Never accept those.
+  for (const m of out.matchAll(REFERENCE_PATTERN)) {
+    const from = m.index;
+    const to = from + m[0].length;
+    if (boundaries.some((b) => b > from && b < to)) {
+      problems.push(`${m[0]} is formed by joining a substituted value with the text next to it; it is not a reference in the source and is not allowed`);
+    }
+  }
+  return { text: out, problems, secrets };
+
+  function resolve(match: string, ns: string, key: string): string {
     if (ns === 'secrets') {
       secret(match, key);
       return match;
@@ -74,8 +95,7 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
       return match;
     }
     return inserted(value, match);
-  });
-  return { text: out, problems, secrets };
+  }
 }
 
 function available(names: Iterable<string>, bare = false): string {

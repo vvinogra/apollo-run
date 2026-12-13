@@ -182,10 +182,40 @@ export function isWithin(root: string, candidate: string): boolean {
 /**
  * Stable, unique id from a path relative to the tests directory: the POSIX path without its
  * .yaml/.yml extension (`auth/login flow.yaml` -> `auth/login flow`). Distinct files get distinct
- * ids, except `x.yaml` next to `x.yml`, which planRun reports as a duplicate.
+ * ids, except `x.yaml` next to `x.yml`, which planRun reports as a duplicate. Ids keep `/` and
+ * spaces: use `testIdToFileName` (plus `safeJoin`) to build artifact paths from them.
  */
 export function testIdFromPath(relativePath: string): string {
   return toPosix(relativePath).replace(/\.ya?ml$/i, '');
+}
+
+/**
+ * Path-safe, reversible file name for a test id. Ids keep `/`, spaces and brackets
+ * (`auth/login flow[0]`), so never use an id as a path directly: write artifacts to
+ * `safeJoin(artifactsRoot, testIdToFileName(id), ...)` (`safeJoin` from `@appolo/security`).
+ *
+ * Every byte outside `[A-Za-z0-9._-]` (and `%` itself) becomes `%XX` (UTF-8, upper-case hex),
+ * so the name holds no separator, never is `.` or `..`, and has no leading or trailing dot;
+ * Windows device names (`CON`, `NUL`, `COM1`, ...) get their first letter encoded. Distinct ids
+ * give distinct names, and `testIdFromFileName` turns a name back into its id. Names longer than
+ * the file system allows (usually 255 bytes) are not shortened.
+ */
+export function testIdToFileName(id: string): string {
+  if (id === '') throw new Error('test id must not be empty');
+  let out = '';
+  for (const byte of Buffer.from(id, 'utf8')) {
+    const c = String.fromCharCode(byte);
+    out += /[A-Za-z0-9._-]/.test(c) ? c : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  if (out.startsWith('.')) out = `%2E${out.slice(1)}`;
+  if (out.endsWith('.')) out = `${out.slice(0, -1)}%2E`;
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(out)) out = `%${out.charCodeAt(0).toString(16).toUpperCase()}${out.slice(1)}`;
+  return out;
+}
+
+/** Inverse of `testIdToFileName`. */
+export function testIdFromFileName(name: string): string {
+  return decodeURIComponent(name);
 }
 
 /** @deprecated Use testIdFromPath. Kept as an alias; ids now keep the relative path. */

@@ -11,7 +11,7 @@ import { SecretVault } from './secrets.js';
 import { selectTestFiles } from './selection.js';
 import { planRun } from './suite.js';
 import { makeTree, yaml } from './test-helpers.js';
-import { findWorkspace, listTestFiles, workspaceAt } from './workspace.js';
+import { findWorkspace, listTestFiles, testIdFromFileName, testIdToFileName, workspaceAt } from './workspace.js';
 
 const text = (s: { kind: string; text?: string }): string | undefined => s.text;
 
@@ -281,4 +281,34 @@ test('an empty test file is reported at line 1; flow-body errors name the call s
   const outerAt = `${path.join(ws.flowsDir, 'outer.yaml')}:3`;
   const testAt = `${path.join(ws.testsDir, 't.yaml')}:4`;
   assert.ok(err.message.includes(`(in flow "inner" called at ${outerAt}, flow "outer" called at ${testAt})`), err.message);
+});
+
+// Round 2: a value cannot splice a new reference together with the text next to it.
+test('substitute: ${params.p}{secrets.x} with p = "$" does not form ${secrets.x}', () => {
+  const r = substitute('Type ${params.p}{secrets.x}', { params: { p: '$' }, secrets: new Set(['x']) });
+  assert.equal(r.text, 'Type ${secrets.x}');
+  assert.deepEqual(r.secrets, [], 'not recorded as a secret reference');
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0]!, /formed by joining a substituted value/);
+  // Empty value between "$" and "{...}".
+  const e = substitute('$${variables.e}{params.q}', { variables: { e: '' }, params: { q: 'v' } });
+  assert.match(e.problems.join('\n'), /formed by joining/);
+  // Real references next to values are fine.
+  const ok = substitute('${params.p}${secrets.x}', { params: { p: '$' }, secrets: new Set(['x']) });
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.secrets, ['x']);
+});
+
+test('testIdToFileName: reversible, path-safe file names for test ids', () => {
+  const ids = ['auth/login flow', 'auth/login flow[0]', '..', '.hidden', 'a/../b', 'Ünïcode/ß', 'x%2Fy', 'con', 'COM1.x', 'trailing.', 'a\\b', 'tab\tname'];
+  const names = ids.map(testIdToFileName);
+  assert.equal(new Set(names).size, ids.length, 'distinct ids give distinct names');
+  for (const [i, n] of names.entries()) {
+    assert.match(n, /^[A-Za-z0-9._%-]+$/);
+    assert.ok(n !== '.' && n !== '..' && !n.startsWith('.') && !n.endsWith('.'), n);
+    assert.doesNotMatch(n, /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i);
+    assert.equal(testIdFromFileName(n), ids[i]);
+  }
+  assert.equal(testIdToFileName('auth/login flow'), 'auth%2Flogin%20flow');
+  assert.throws(() => testIdToFileName(''));
 });

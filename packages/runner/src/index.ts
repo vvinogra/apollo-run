@@ -110,12 +110,16 @@ export {
   DEFAULT_CACHE_WRITE_TIMEOUT_MS,
   canonicalJson,
   cacheStepText,
+  healEntry,
   recordPassedTest,
   recordScope,
+  writeTestCache,
   type CacheMode,
+  type HealEntryInput,
   type RecordInput,
   type RecordedStep,
   type TestCacheOptions,
+  type TestCacheWrite,
 } from './recorder.js';
 export { replayStep, type ReplayStepInput, type ReplayStepOutcome } from './replayer.js';
 /** The file-backed replay cache, for callers that wire `cache` without depending on @appolo/replay. */

@@ -5,15 +5,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CostMeter } from '@appolo/providers';
 import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { MemoryReplayCache, refind, stepKeys, type CacheScope, type CachedStep, type ReplayCache } from '@appolo/replay';
+import { MemoryReplayCache, refind, stepKeys, type CacheScope, type CachedStep, type PutResult, type ReplayCache } from '@appolo/replay';
 import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import type { StepAction } from '@appolo/agent';
 import type { Driver, DriverAction, StableObservation, UiNode } from '@appolo/devices';
 import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget-report.js';
-import { cacheStepText, type CacheMode } from './recorder.js';
+import { cacheStepText, healEntry, type CacheMode, type RecordedStep } from './recorder.js';
 import { cachedActionProblem, replayStep } from './replayer.js';
-import { runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
+import { SinkError, runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 
 class FakeClock implements Clock {
   t = 0;
@@ -37,7 +37,7 @@ class FakeClock implements Clock {
 }
 
 /** A counter with two buttons: Next (+1) and a second one (+10) whose text can be changed. */
-function counterApp(opts: { doneText?: string; size?: { width: number; height: number } } = {}): FakeAppSpec {
+function counterApp(opts: { doneText?: string; nextText?: string; size?: { width: number; height: number } } = {}): FakeAppSpec {
   return {
     appId: SHOP_APP,
     start: 'main',
@@ -47,7 +47,7 @@ function counterApp(opts: { doneText?: string; size?: { width: number; height: n
         render: (app) => [
           { key: 'count', className: 'android.widget.TextView', id: 'count', text: `Count: ${Number(app.data.count ?? 0)}`, bounds: { x: 0, y: 200, width: 1080, height: 120 } },
           {
-            key: 'next', className: 'android.widget.Button', id: 'next', text: 'Next', bounds: { x: 60, y: 600, width: 960, height: 140 },
+            key: 'next', className: 'android.widget.Button', id: 'next', text: opts.nextText ?? 'Next', bounds: { x: 60, y: 600, width: 960, height: 140 },
             onTap: (a) => { a.data.count = Number(a.data.count ?? 0) + 1; },
           },
           {
@@ -77,17 +77,17 @@ function compiled(steps: ResolvedStep[], extra: Partial<CompiledTest> = {}): Com
   };
 }
 
-interface Run { res: TestResult; calls: number; events: TestEvent[]; app: FakeApp }
+interface Run { res: TestResult; calls: number; events: TestEvent[]; app: FakeApp; /** What `sink.finish` got. */ finished?: TestResult }
 
 /** Run `t` on `app`, advancing the fake clock whenever the test is idle; counts model calls. */
 async function run(
   t: CompiledTest,
   planner: FakeStep[],
-  input: Partial<RunTestInput> & { budgetConfig?: RunBudgetConfig; runSignal?: AbortSignal; verifier?: FakeStep[] } = {},
+  input: Partial<RunTestInput> & { budgetConfig?: RunBudgetConfig; runSignal?: AbortSignal; verifier?: FakeStep[]; /** Gets `finish` when the sink's finish is called. */ trace?: string[] } = {},
   app: FakeApp = new FakeApp(counterApp()),
 ): Promise<Run> {
   const clock = new FakeClock();
-  const { budgetConfig, runSignal, verifier, ...rest } = input;
+  const { budgetConfig, runSignal, verifier, trace, ...rest } = input;
   const budget = new RunBudget({ clock, ...(budgetConfig ? { config: budgetConfig } : {}), ...(runSignal ? { signal: runSignal } : {}) }).startTest(t);
   let calls = 0;
   const llm = (meter: CostMeter) => {
@@ -104,8 +104,9 @@ async function run(
     });
   };
   const events: TestEvent[] = [];
+  let finished: TestResult | undefined;
   const pending = runTest({
-    test: t, driver: app, llm, budget, sink: { onEvent: (e) => events.push(e), finish: () => {} }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...rest,
+    test: t, driver: app, llm, budget, sink: { onEvent: (e) => events.push(e), finish: (r) => { finished = r; trace?.push('finish'); } }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...rest,
   });
   let settled = false;
   void pending.then(() => { settled = true; }, () => { settled = true; });
@@ -113,10 +114,13 @@ async function run(
     await new Promise((r) => setImmediate(r));
     if (!settled) clock.advance(100);
   }
-  return { res: await pending, calls, events, app };
+  const res = await pending;
+  return { res, calls, events, app, ...(finished ? { finished } : {}) };
 }
 
 const newStore = (): MemoryReplayCache => new MemoryReplayCache({ warn: () => {} });
+/** Every entry in the store's files. */
+const cachedSteps = (store: MemoryReplayCache): CachedStep[] => [...store.raw.values()].flatMap((t) => (JSON.parse(t) as { steps: CachedStep[] }).steps);
 const SCOPE: CacheScope = { testId: 't', platform: 'android', appVersion: '1', screen: { width: 1080, height: 2400 } };
 
 test('second run of an unchanged passing test makes no model calls for its steps', async () => {
@@ -126,14 +130,14 @@ test('second run of an unchanged passing test makes no model calls for its steps
   const first = await run(tc, [tapNext(), done(), tapTen(), done()], { cache });
   assert.equal(first.res.status, 'passed', first.res.message);
   assert.ok(first.calls > 0);
-  assert.deepEqual(first.res.cache, { hits: 0, misses: 2 });
+  assert.deepEqual(first.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 });
   const recordedFile = [...store.raw.values()][0];
 
   const second = await run(tc, [], { cache });
   assert.equal(second.res.status, 'passed', second.res.message);
   assert.equal(second.calls, 0, 'no model call');
   assert.equal(second.app.data.count, 11, 'both taps reached the app');
-  assert.deepEqual(second.res.cache, { hits: 2, misses: 0 });
+  assert.deepEqual(second.res.cache, { hits: 2, misses: 0, healQueued: 0, healed: 0 });
   assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit', 'hit']);
   assert.equal(second.res.actionsUsed, 2);
   assert.equal(second.res.meteredCostUsd, 0);
@@ -148,8 +152,8 @@ test('second run of an unchanged passing test makes no model calls for its steps
   assert.deepEqual(after.steps.map((s) => [s.key, s.actions.map((a) => a.action)]), before.steps.map((s) => [s.key, s.actions.map((a) => a.action)]));
 
   const summary = formatBudgetSummary(runBudgetReport([testBudgetReport(second.res, { timeoutMs: 60_000, maxCostUsd: 1, maxActionsPerStep: 25, maxActionsPerTest: 200 })], { maxCostUsd: 1 }));
-  assert.match(summary, /^ {2}cache {2}2 replayed {2}0 live$/m);
-  assert.match(summary, /^cache {2}2 steps replayed {2}0 live$/m);
+  assert.match(summary, /^ {2}cache {2}2 replayed {2}0 live {2}0 healed$/m);
+  assert.match(summary, /^cache {2}2 steps replayed {2}0 live {2}0 healed$/m);
 });
 
 test('a renamed button misses: only that step calls the model, and the cache is updated', async () => {
@@ -165,10 +169,22 @@ test('a renamed button misses: only that step calls the model, and the cache is 
   assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit', 'miss']);
   assert.match(second.res.steps[1]!.replay!.reason!, /no visible element matches id "ten", text "Add ten"/);
   assert.equal(renamed.data.count, 11);
+  // Self-heal: the missed step's entry was queued when it passed live and written after the test.
+  assert.deepEqual(second.res.cache, { hits: 1, misses: 1, healQueued: 1, healed: 1 });
+  assert.deepEqual(second.finished?.cache, { hits: 1, misses: 1, healQueued: 1 }, 'the sink got the result before the write');
+  const order = second.events.filter((e) => (e.type === 'replay' && e.index === 1) || (e.type === 'step-end' && e.step.index === 1))
+    .map((e) => (e.type === 'replay' ? `replay:${e.status}` : e.type));
+  assert.deepEqual(order, ['replay:attempt', 'replay:miss', 'step-end', 'replay:heal-queued']);
+  const keys = stepKeys(SCOPE, ['Tap Next', 'Tap Add ten'].map((t) => cacheStepText(step(t))));
+  const atOne = cachedSteps(store).filter((s) => s.index === 1);
+  assert.deepEqual(atOne.map((s) => [s.key, s.actions.map((a) => a.selector?.text)]), [[keys[1], ['Plus ten']]], 'replaced under the same key, not added as a variant');
+  const summary = formatBudgetSummary(runBudgetReport([testBudgetReport(second.res, { timeoutMs: 60_000, maxCostUsd: 1, maxActionsPerStep: 25, maxActionsPerTest: 200 })], { maxCostUsd: 1 }));
+  assert.match(summary, /^ {2}cache {2}1 replayed {2}1 live {2}1 healed$/m);
+  assert.match(summary, /^cache {2}1 steps replayed {2}1 live {2}1 healed$/m);
 
   const third = await run(tc, [], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
-  assert.equal(third.calls, 0, 'the green run stored the live path of the renamed step');
-  assert.deepEqual(third.res.cache, { hits: 2, misses: 0 });
+  assert.equal(third.calls, 0, 'the healed entry replays');
+  assert.deepEqual(third.res.cache, { hits: 2, misses: 0, healQueued: 0, healed: 0 });
 });
 
 test('editing step 3: steps 1-2 replay, 3 onward run live', async () => {
@@ -321,6 +337,7 @@ test('a miss after some replayed actions runs the rest of the step live from the
   const r = await run(compiled([step('Tap Next then Add ten')]), [tapTen(), done()], { cache: { store, appVersion: '1' } });
   assert.equal(r.res.status, 'passed', r.res.message);
   assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 1, reason: 'action 2 (tap): no visible element matches id "gone", text "Gone"' });
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 1, healQueued: 1, healed: 1 });
   assert.equal(r.app.data.count, 11);
   assert.deepEqual(r.res.steps[0]!.result!.actions.map((a) => a.selector?.id), ['next', 'ten']);
   assert.equal(r.res.actionsUsed, 2);
@@ -361,7 +378,7 @@ test('the step carrying the expected-state check replays its actions, then runs 
   assert.equal((await run(tc, [tapNext(), done(), tapTen(), done()], { cache })).res.status, 'passed');
   const r = await run(tc, [done()], { cache });
   assert.equal(r.res.status, 'passed', r.res.message);
-  assert.deepEqual(r.res.cache, { hits: 2, misses: 0 });
+  assert.deepEqual(r.res.cache, { hits: 2, misses: 0, healQueued: 0, healed: 0 });
   assert.equal(r.calls, 1, 'one planner call: the check');
   assert.equal(r.app.data.count, 11);
   const plans = r.events.filter((e) => e.type === 'agent' && e.event.type === 'plan');
@@ -563,7 +580,7 @@ test('replay events: attempt before the replayed actions, one result after; no e
   const ctrl = new AbortController();
   const app = new FakeApp(counterApp(), { afterPerform: () => ctrl.abort() });
   const r = await run(compiled([step('Tap Next twice')]), [], { cache: { store: store2, appVersion: '1' }, runSignal: ctrl.signal }, app);
-  assert.deepEqual(r.res.cache, { hits: 0, misses: 1 });
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 1, healQueued: 0, healed: 0 });
   assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 0, reason: 'aborted during the replay' });
   const k = kinds(r.events);
   assert.equal(k[0], 'replay:attempt');
@@ -615,7 +632,7 @@ test('pro: the step carrying the expected-state check replays its actions, then 
   assert.equal(first.res.status, 'passed', first.res.message);
   const r = await run(tc, [done()], { cache, profile: 'pro', verifier: [pass, pass] });
   assert.equal(r.res.status, 'passed', r.res.message);
-  assert.deepEqual(r.res.cache, { hits: 1, misses: 0 });
+  assert.deepEqual(r.res.cache, { hits: 1, misses: 0, healQueued: 0, healed: 0 });
   assert.equal(r.app.data.count, 1);
   assert.ok(r.calls >= 1 && r.calls < first.calls, `the check ran live (${r.calls} calls, ${first.calls} on the first run)`);
   const live = r.events.filter((e) => e.type === 'agent' && e.source === undefined).map((e) => e.type === 'agent' && e.event.type);
@@ -673,4 +690,351 @@ test('a perpetually animating screen: a static target replays, a moving one miss
   const unsettled = stubDriver([button(4, {})], { stable: false });
   assert.match(((await replayOn(unsettled.driver, [raw])) as { reason: string }).reason, /no selector to check/);
   assert.deepEqual(unsettled.performed, []);
+});
+
+// ---- Self-heal (task 1.4) ----
+
+const failStep = (): FakeStep => reply({ ...base, decision: { status: 'failed', reason: 'not possible' } });
+const goneTap = () => ({ action: { type: 'tap' as const, target: { x: 10, y: 10 } }, selector: { id: 'gone', text: 'Gone' }, before: 'a', after: 'b' });
+
+test('self-heal: a later step failing keeps the healed entry; a step that misses and fails live keeps its old entry', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const texts = ['Tap Add ten', 'Tap Next'];
+  const tc = compiled(texts.map(step));
+  assert.equal((await run(tc, [tapTen(), done(), tapNext(), done()], { cache })).res.status, 'passed');
+  const keys = stepKeys(SCOPE, texts.map((t) => cacheStepText(step(t))));
+
+  // Both buttons renamed: step 1 heals; step 2 misses, then fails live, so the test fails.
+  const renamed = new FakeApp(counterApp({ doneText: 'Plus ten', nextText: 'Forward' }));
+  const second = await run(tc, [tapTen(), done(), failStep()], { cache }, renamed);
+  assert.equal(second.res.status, 'failed', second.res.message);
+  assert.deepEqual(second.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 1 });
+  assert.deepEqual(second.events.filter((e) => e.type === 'replay' && e.status === 'heal-queued').map((e) => e.index), [0]);
+  const byKey = new Map(cachedSteps(store).map((s) => [s.key, s.actions.map((a) => a.selector?.text)]));
+  assert.deepEqual(byKey.get(keys[0]!), ['Plus ten'], 'the healed entry survives the failing test');
+  assert.deepEqual(byKey.get(keys[1]!), ['Next'], 'the failing step keeps its old entry');
+
+  // Next run on an app where only the ten button was renamed: everything replays.
+  const third = await run(tc, [], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  assert.equal(third.res.status, 'passed', third.res.message);
+  assert.equal(third.calls, 0);
+  assert.deepEqual(third.res.cache, { hits: 2, misses: 0, healQueued: 0, healed: 0 });
+});
+
+test('self-heal: a partial replay plus live continuation stores the combined actions under the same key', async () => {
+  const store = newStore();
+  const texts = ['Tap Next then Add ten', 'Then fail'];
+  await seed(store, texts, { screen: SCOPE.screen!, actions: [nextTapAction(), goneTap()] });
+  const r = await run(compiled(texts.map(step)), [tapTen(), done(), failStep()], { cache: { store, appVersion: '1' } });
+  assert.equal(r.res.status, 'failed', 'the later step fails, so only the heal wrote');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 1 });
+  const key = stepKeys(SCOPE, texts.map((t) => cacheStepText(step(t))))[0];
+  assert.deepEqual(cachedSteps(store).map((s) => [s.index, s.key, s.actions.map((a) => a.selector?.id)]), [[0, key, ['next', 'ten']]]);
+  const heal = r.events.find((e) => e.type === 'replay' && e.status === 'heal-queued');
+  assert.deepEqual(heal, { type: 'replay', index: 0, status: 'heal-queued', actions: 2 });
+});
+
+test('self-heal: a step that passes live only after a detour does not heal; its old entry stays', async () => {
+  const store = newStore();
+  const texts = ['Tap Next', 'Then fail'];
+  await seed(store, texts, { screen: SCOPE.screen!, actions: [goneTap()] });
+  let thrown = false;
+  // The replay misses before sending anything; the first live tap is refused by the driver (a detour).
+  const app = new FakeApp(counterApp(), { beforePerform: () => { if (!thrown) { thrown = true; throw new Error('driver refused'); } } });
+  const r = await run(compiled(texts.map(step)), [tapNext(), tapNext(), done(), failStep()], { cache: { store, appVersion: '1' } }, app);
+  assert.equal(r.res.steps[0]!.status, 'passed', r.res.steps[0]!.message);
+  assert.equal(r.res.status, 'failed');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 });
+  assert.ok(!r.events.some((e) => e.type === 'replay' && e.status === 'heal-queued'));
+  assert.deepEqual(cachedSteps(store).map((s) => s.actions.map((a) => a.selector?.id)), [['gone']], 'the old entry is untouched');
+});
+
+test('self-heal: a cancel while the missed step runs live writes nothing', async () => {
+  const store = newStore();
+  await seed(store, ['Tap Next'], { screen: SCOPE.screen!, actions: [goneTap()] });
+  const before = [...store.raw.values()];
+  const ctrl = new AbortController();
+  const app = new FakeApp(counterApp(), { afterPerform: () => ctrl.abort() });
+  const r = await run(compiled([step('Tap Next')]), [tapNext(), done()], { cache: { store, appVersion: '1' }, runSignal: ctrl.signal }, app);
+  assert.equal(r.res.status, 'error');
+  assert.equal(r.res.reason, 'cancelled');
+  assert.equal(app.performed.length, 1, 'the live tap ran, then the cancel');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 1, healQueued: 0, healed: 0 });
+  assert.deepEqual([...store.raw.values()], before);
+});
+
+test('self-heal: --update-cache and --no-cache never heal', async () => {
+  const store = newStore();
+  const tc = compiled([step('Tap Next'), step('Tap Add ten')]);
+  assert.equal((await run(tc, [tapNext(), done(), tapTen(), done()], { cache: { store, appVersion: '1' } })).res.status, 'passed');
+  const renamed = (): FakeApp => new FakeApp(counterApp({ doneText: 'Plus ten' }));
+  // --update-cache: no lookups, so no misses and no heal events; the green run's recorder rewrites both entries.
+  const upd = await run(tc, [tapNext(), done(), tapTen(), done()], { cache: { store, mode: 'update', appVersion: '1' } }, renamed());
+  assert.equal(upd.res.status, 'passed', upd.res.message);
+  assert.equal(upd.res.cache, undefined);
+  assert.ok(!upd.events.some((e) => e.type === 'replay'));
+  assert.deepEqual(cachedSteps(store).map((s) => s.actions[0]!.selector?.text), ['Next', 'Plus ten']);
+  // --no-cache: no cache at all.
+  const off = await run(tc, [tapNext(), done(), tapTen(), done()], {}, renamed());
+  assert.equal(off.res.status, 'passed');
+  assert.equal(off.res.cache, undefined);
+  assert.ok(!off.events.some((e) => e.type === 'replay'));
+});
+
+test('self-heal: heals are written after sink.finish, so a slow write never changes the result or the time budget', async () => {
+  const inner = newStore();
+  const texts = ['Tap Add ten', 'Tap Next'];
+  const tc = compiled(texts.map(step));
+  assert.equal((await run(tc, [tapTen(), done(), tapNext(), done()], { cache: { store: inner, appVersion: '1' } })).res.status, 'passed');
+  const trace: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let landed: Promise<PutResult> | undefined;
+  // A put that hangs until released: far longer than the test's own time limit allows on the fake clock.
+  const slow: ReplayCache = {
+    get: (sc, k) => inner.get(sc, k),
+    put: (sc, e) => { trace.push('put'); landed = gate.then(() => inner.put(sc, e)); return landed; },
+    invalidateFrom: (sc, i) => inner.invalidateFrom(sc, i),
+  };
+  const warned: string[] = [];
+  // The hung put holds no handle: keep the loop alive for the (unref'd) write timer.
+  const keepAlive = setInterval(() => {}, 1_000);
+  const r = await run(tc, [tapTen(), done()], {
+    cache: { store: slow, appVersion: '1', writeTimeoutMs: 300, warn: (m) => warned.push(m) },
+    budgetConfig: { defaults: { timeoutS: 5 } },
+    trace,
+  }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  clearInterval(keepAlive);
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.equal(r.res.reason, undefined);
+  assert.deepEqual(trace, ['finish', 'put'], 'step 1 healed, step 2 ran, and the write came after finish');
+  assert.ok(r.res.durationMs < 5_000, `${r.res.durationMs} ms`);
+  assert.equal(r.finished?.durationMs, r.res.durationMs);
+  assert.deepEqual(r.res.cache, { hits: 1, misses: 1, healQueued: 1, healed: 0 }, 'the write timed out: nothing counted as healed');
+  assert.deepEqual(warned, ['replay cache: recording test t took longer than 300 ms; continuing without waiting for it']);
+  // The timed-out write still lands later.
+  release();
+  const put = await landed!;
+  assert.ok(put.stored.includes(0));
+  const key = stepKeys(SCOPE, texts.map((t) => cacheStepText(step(t))))[0];
+  assert.deepEqual(cachedSteps(inner).filter((e) => e.key === key).map((e) => e.actions.map((a) => a.selector?.text)), [['Plus ten']]);
+});
+
+test('self-heal: a run cancel after a heal was queued writes nothing', async () => {
+  const store = newStore();
+  const texts = ['Tap Add ten', 'Tap Next'];
+  const tc = compiled(texts.map(step));
+  assert.equal((await run(tc, [tapTen(), done(), tapNext(), done()], { cache: { store, appVersion: '1' } })).res.status, 'passed');
+  const before = [...store.raw.values()];
+  const ctrl = new AbortController();
+  let performed = 0;
+  // Step 1 misses and taps live (1), step 2 replays its tap (2): cancel then.
+  const app = new FakeApp(counterApp({ doneText: 'Plus ten' }), { afterPerform: () => { if (++performed === 2) ctrl.abort(); } });
+  const r = await run(tc, [tapTen(), done()], { cache: { store, appVersion: '1' }, runSignal: ctrl.signal }, app);
+  assert.equal(r.res.status, 'error');
+  assert.equal(r.res.reason, 'cancelled');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 0 });
+  assert.deepEqual([...store.raw.values()], before);
+});
+
+test('self-heal: the step carrying the expected-state check heals only once the expected_state asserts pass', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const expected = 'The count is 11';
+  const tc = compiled([step('Tap Next'), step('Tap Add ten')], {
+    expected_state: [{ kind: 'action', text: expected, source }, { kind: 'assert', assert: { visible: 'Count: 11' }, source }],
+  });
+  assert.equal((await run(tc, [tapNext(), done(), tapTen(), done()], { cache })).res.status, 'passed');
+  const key = stepKeys(SCOPE, [cacheStepText(step('Tap Next')), cacheStepText(step('Tap Add ten'), expected)])[1];
+  const atKey = (): (string | undefined)[][] => cachedSteps(store).filter((e) => e.key === key).map((e) => e.actions.map((a) => a.selector?.text));
+  assert.deepEqual(atKey(), [['Add ten']]);
+
+  // The button was renamed; the live run of step 2 taps the wrong button and says done: the assert catches it.
+  const wrong = await run(tc, [tapNext(), done()], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  assert.equal(wrong.res.steps[1]!.status, 'passed');
+  assert.equal(wrong.res.status, 'failed');
+  assert.equal(wrong.res.cause, 'assertion');
+  assert.deepEqual(wrong.res.cache, { hits: 1, misses: 1, healQueued: 0, healed: 0 });
+  assert.ok(!wrong.events.some((e) => e.type === 'replay' && e.status === 'heal-queued'));
+  assert.deepEqual(atKey(), [['Add ten']], 'the old entry stays');
+
+  // The right button: the assert passes, and only then is the heal queued.
+  const right = await run(tc, [tapTen(), done()], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
+  assert.equal(right.res.status, 'passed', right.res.message);
+  assert.deepEqual(right.res.cache, { hits: 1, misses: 1, healQueued: 1, healed: 1 });
+  const tail = right.events.filter((e) => e.type === 'step-end' || e.type === 'assertion' || (e.type === 'replay' && e.status === 'heal-queued'))
+    .map((e) => (e.type === 'step-end' ? `end:${e.step.index}` : e.type === 'replay' ? `heal:${e.index}` : 'assertion'));
+  assert.deepEqual(tail, ['end:0', 'end:1', 'end:2', 'assertion', 'heal:1']);
+  assert.deepEqual(atKey(), [['Plus ten']]);
+});
+
+/** A code field and a Go button whose text can change. */
+function formApp(goText = 'Go'): FakeAppSpec {
+  return {
+    appId: SHOP_APP,
+    start: 'main',
+    screens: {
+      main: {
+        render: () => [
+          { key: 'code', className: 'android.widget.EditText', id: 'code', hint: 'Code', field: 'code', bounds: { x: 60, y: 500, width: 960, height: 140 } },
+          { key: 'go', className: 'android.widget.Button', id: 'go', text: goText, bounds: { x: 60, y: 900, width: 960, height: 140 }, onTap: (a) => { a.data.went = true; } },
+        ],
+      },
+    },
+  };
+}
+
+const probeForm = new FakeApp(formApp());
+const tapGo = (): FakeStep => act({ type: 'tap', target: { description: 'the Go button', index: probeForm.find('go').index } });
+
+/**
+ * A store whose entry for step 1 ("Enter the code and go") types `hunter2-secret` literally: it was
+ * recorded before that string was a vault value. The returned test declares it as a secret, and the
+ * store redacts with the vault, so it refuses any entry holding the value.
+ */
+async function secretSeeded(): Promise<{ store: MemoryReplayCache; vault: SecretVault; tc: CompiledTest }> {
+  const plain = newStore();
+  const typeCode = act({ type: 'input_text', text: 'hunter2-secret', target: { description: 'the code field', index: probeForm.find('code').index } });
+  const tc = compiled([step('Enter the code and go'), step('Then check')]);
+  const first = await run(tc, [typeCode, tapGo(), done(), done()], { cache: { store: plain, appVersion: '1' } }, new FakeApp(formApp()));
+  assert.equal(first.res.status, 'passed', first.res.message);
+  const vault = new SecretVault({ code: 'hunter2-secret' });
+  const store = new MemoryReplayCache({ redact: (t) => vault.scrub(t), warn: () => {} });
+  for (const [name, text] of plain.raw) store.raw.set(name, text);
+  return { store, vault, tc: compiled(tc.steps, { secrets: ['code'] }) };
+}
+
+test('self-heal: a heal the store would refuse (a secret value) is not written, so the old entry stays', async () => {
+  const { store, vault, tc } = await secretSeeded();
+  const before = [...store.raw.values()];
+
+  // Go renamed: the typing replays (the test now declares the secret), the tap misses and runs
+  // live, the step passes; a later step fails, so only the heal could write.
+  const app = new FakeApp(formApp('Submit'));
+  const r = await run(tc, [tapGo(), done(), failStep()], { vault, cache: { store, appVersion: '1' } }, app);
+  assert.equal(app.fields.code, 'hunter2-secret', 'the cached typing was replayed');
+  assert.equal(r.res.steps[0]!.status, 'passed', r.res.steps[0]!.message);
+  assert.equal(r.res.steps[0]!.replay?.status, 'miss');
+  assert.equal(r.res.status, 'failed');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 });
+  assert.deepEqual([...store.raw.values()], before, 'the old entry is not removed');
+});
+
+test('self-heal: in a passing test, a step that may not heal (detour, secret) loses its old entry to the green recording', async () => {
+  // Detour: the replay misses before sending anything, the first live tap is refused by the driver,
+  // the step passes on its second tap, and the later step passes too.
+  const store = newStore();
+  const texts = ['Tap Next', 'Then check'];
+  await seed(store, texts, { screen: SCOPE.screen!, actions: [goneTap()] });
+  let thrown = false;
+  const app = new FakeApp(counterApp(), { beforePerform: () => { if (!thrown) { thrown = true; throw new Error('driver refused'); } } });
+  const r = await run(compiled(texts.map(step)), [tapNext(), tapNext(), done(), done()], { cache: { store, appVersion: '1' } }, app);
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.equal(r.res.steps[0]!.replay?.status, 'miss');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 }, 'no heal');
+  assert.ok(!r.events.some((e) => e.type === 'replay' && e.status === 'heal-queued'));
+  assert.deepEqual(cachedSteps(store), [], 'Record on green: the detoured step\'s old entry is removed');
+
+  // Secret: the same green run with a cached secret value in the step's path.
+  const secret = await secretSeeded();
+  assert.equal(cachedSteps(secret.store).length, 1);
+  const s = await run(secret.tc, [tapGo(), done(), done()], { vault: secret.vault, cache: { store: secret.store, appVersion: '1' } }, new FakeApp(formApp('Submit')));
+  assert.equal(s.res.status, 'passed', s.res.message);
+  assert.equal(s.res.steps[0]!.replay?.status, 'miss');
+  assert.deepEqual(s.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 }, 'no heal');
+  assert.deepEqual(cachedSteps(secret.store), [], 'Record on green: the store refuses the secret and removes the old entry');
+});
+
+/** Record `texts` green on the counter app; returns the store, its file before the next run, and the steps' keys. */
+async function greenCounter(texts: string[]): Promise<{ store: MemoryReplayCache; before: string[]; keys: string[] }> {
+  const store = newStore();
+  const r = await run(compiled(texts.map(step)), [tapTen(), done(), tapNext(), done()], { cache: { store, appVersion: '1' } });
+  assert.equal(r.res.status, 'passed', r.res.message);
+  return { store, before: [...store.raw.values()], keys: stepKeys(SCOPE, texts.map((t) => cacheStepText(step(t)))) };
+}
+/** Both buttons renamed: step 1 ("Tap Add ten") misses and heals live; step 2 ("Tap Next") misses. */
+const bothRenamed = (hooks?: ConstructorParameters<typeof FakeApp>[1]): FakeApp => new FakeApp(counterApp({ doneText: 'Plus ten', nextText: 'Forward' }), hooks);
+const HEAL_TEXTS = ['Tap Add ten', 'Tap Next'];
+
+test('self-heal: a run cancel after the test\'s verdict (during teardown or sink.finish) still writes no heal', async () => {
+  // Cancel during teardown: step 1 heals, step 2 fails live (no abort: the verdict is `failed`
+  // with no reason), then the run is cancelled while teardown taps.
+  {
+    const { store, before } = await greenCounter(HEAL_TEXTS);
+    const ctrl = new AbortController();
+    let performed = 0;
+    const app = bothRenamed({ afterPerform: () => { if (++performed === 2) ctrl.abort(); } });
+    const tc = compiled(HEAL_TEXTS.map(step), { teardown: [step('Reset')] });
+    const r = await run(tc, [tapTen(), done(), failStep(), tapTen(), done()], { cache: { store, appVersion: '1' }, runSignal: ctrl.signal }, app);
+    assert.equal(r.res.status, 'failed', r.res.message);
+    assert.equal(r.res.reason, undefined, 'the test itself was not cancelled');
+    assert.equal(r.res.teardown?.reason, 'cancelled');
+    assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 0 });
+    assert.deepEqual([...store.raw.values()], before, 'nothing written');
+  }
+  // Cancel inside sink.finish: the budget is already disposed, so only the run signal says so.
+  {
+    const { store, before } = await greenCounter(HEAL_TEXTS);
+    const ctrl = new AbortController();
+    const r = await run(compiled(HEAL_TEXTS.map(step)), [tapTen(), done(), failStep()], {
+      cache: { store, appVersion: '1' }, runSignal: ctrl.signal, sink: { finish: () => ctrl.abort() },
+    }, bothRenamed());
+    assert.equal(r.res.status, 'failed', r.res.message);
+    assert.equal(r.res.reason, undefined);
+    assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 0 });
+    assert.deepEqual([...store.raw.values()], before, 'nothing written');
+  }
+});
+
+test('self-heal: nothing is written when sink.finish throws', async () => {
+  const { store, before } = await greenCounter(HEAL_TEXTS);
+  await assert.rejects(
+    run(compiled(HEAL_TEXTS.map(step)), [tapTen(), done(), failStep()], {
+      cache: { store, appVersion: '1' }, sink: { finish: () => { throw new Error('sink down'); } },
+    }, bothRenamed()),
+    (err: unknown) => err instanceof SinkError && err.result.cache?.healQueued === 1,
+  );
+  assert.deepEqual([...store.raw.values()], before, 'the queued heal is not written');
+});
+
+test('self-heal: nothing is written when budget.dispose() throws', async () => {
+  const { store, before } = await greenCounter(HEAL_TEXTS);
+  const tc = compiled(HEAL_TEXTS.map(step));
+  const budget = new RunBudget({ clock: new FakeClock() }).startTest(tc);
+  const dispose = budget.dispose.bind(budget);
+  budget.dispose = () => { dispose(); throw new Error('dispose failed'); };
+  const trace: string[] = [];
+  await assert.rejects(run(tc, [tapTen(), done(), failStep()], { budget, cache: { store, appVersion: '1' }, trace }, bothRenamed()), /dispose failed/);
+  assert.deepEqual(trace, ['finish'], 'the result was still reported');
+  assert.deepEqual([...store.raw.values()], before, 'the queued heal is not written');
+});
+
+test('self-heal: a test that times out after a heal was queued still writes the heal', async () => {
+  const { store, keys } = await greenCounter(HEAL_TEXTS);
+  // Step 1 heals; step 2 misses and its live planner call hangs until the test's time limit.
+  const r = await run(compiled(HEAL_TEXTS.map(step)), [tapTen(), done(), 'hang'], {
+    cache: { store, appVersion: '1' }, budgetConfig: { defaults: { timeoutS: 5 } },
+  }, bothRenamed());
+  assert.equal(r.res.status, 'error', r.res.message);
+  assert.equal(r.res.reason, 'timeout');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 1 });
+  const byKey = new Map(cachedSteps(store).map((e) => [e.key, e.actions.map((a) => a.selector?.text)]));
+  assert.deepEqual(byKey.get(keys[0]!), ['Plus ten'], 'the heal was written');
+  assert.deepEqual(byKey.get(keys[1]!), ['Next'], 'the timed-out step keeps its old entry');
+});
+
+test('healEntry: only a step the store would keep heals', () => {
+  const key = 'a'.repeat(64);
+  const tap = { action: { type: 'tap' as const, target: { x: 1, y: 2 } }, before: 'a', after: 'b' };
+  const recorded = (extra: Partial<RecordedStep>): RecordedStep => ({ index: 3, text: 'action:x', cacheable: true, actions: [tap], screen: SCOPE.screen!, ...extra });
+  const redact = (t: string): string => t.replaceAll('hunter2-secret', '${secrets.pw}');
+  assert.deepEqual(healEntry({ step: recorded({}), key, profile: 'pro', redact }), { index: 3, key, profile: 'pro', screen: SCOPE.screen, actions: [tap] });
+  assert.equal(healEntry({ step: recorded({ cacheable: false }), key, profile: 'flash' }), undefined);
+  assert.equal(healEntry({ step: recorded({ actions: [] }), key, profile: 'flash' }), undefined);
+  assert.equal(healEntry({ step: recorded({ detoured: true }), key, profile: 'flash' }), undefined);
+  assert.equal(healEntry({ step: recorded({ actions: [{ ...tap, replayable: false }] }), key, profile: 'flash' }), undefined);
+  const typed = { action: { type: 'input_text' as const, text: 'hunter2-secret' }, before: 'a', after: 'b' };
+  assert.ok(healEntry({ step: recorded({ actions: [typed] }), key, profile: 'flash' }), 'no redactor: nothing to refuse');
+  assert.equal(healEntry({ step: recorded({ actions: [typed] }), key, profile: 'flash', redact }), undefined, 'the store would refuse it as a secret');
 });

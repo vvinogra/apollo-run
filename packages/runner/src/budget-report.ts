@@ -69,8 +69,8 @@ export interface TestBudgetReport {
   retriedDurationMs?: number;
   /** The test's last retry was stopped by the run's cost limit (its failed result before that stands). Counted in `stoppedByRunLimit`. */
   retryStoppedByRunLimit?: boolean;
-  /** When the replay cache was read: action steps replayed from it (`hits`) and run live (`misses`). */
-  cache?: { hits: number; misses: number };
+  /** When the replay cache was read: action steps replayed from it (`hits`), run live (`misses`) and, of those, self-healed (`healed`: heals the write after the test stored). For a retried test, summed over every attempt. */
+  cache?: { hits: number; misses: number; healed: number };
 }
 
 /**
@@ -105,7 +105,7 @@ export interface RunBudgetReport {
   /** Highest spend first, ties by test id. */
   topSpenders: Spender[];
   /** Sum of the tests' `cache` counts, when any test read the replay cache. */
-  cache?: { hits: number; misses: number };
+  cache?: { hits: number; misses: number; healed: number };
 }
 
 function usage(used: number, limit: number, reached: (used: number, limit: number) => boolean): BudgetUsage {
@@ -140,7 +140,7 @@ export function testBudgetReport(result: TestResult, limits: EffectiveBudget): T
   if (result.retriedActions) report.retriedActions = result.retriedActions;
   if (result.retriedDurationMs) report.retriedDurationMs = result.retriedDurationMs;
   if (result.retryStoppedByRunLimit) report.retryStoppedByRunLimit = true;
-  if (result.cache) report.cache = { ...result.cache };
+  if (result.cache) report.cache = { hits: result.cache.hits, misses: result.cache.misses, healed: result.cache.healed ?? 0 };
   if (result.reason) report.stop = { reason: result.reason, ...(result.budgetScope ? { scope: result.budgetScope } : {}) };
   if (td) {
     report.teardown = {
@@ -181,7 +181,13 @@ export function runBudgetReport(
   const cached = tests.filter((t) => t.cache);
   return {
     ...(cached.length
-      ? { cache: { hits: cached.reduce((n, t) => n + t.cache!.hits, 0), misses: cached.reduce((n, t) => n + t.cache!.misses, 0) } }
+      ? {
+        cache: {
+          hits: cached.reduce((n, t) => n + t.cache!.hits, 0),
+          misses: cached.reduce((n, t) => n + t.cache!.misses, 0),
+          healed: cached.reduce((n, t) => n + t.cache!.healed, 0),
+        },
+      }
       : {}),
     cost: usage(spent, run.maxCostUsd, usdReached),
     actionsUsed: tests.reduce((n, t) => n + t.actions.used + (t.teardown?.actionsUsed ?? 0) + (t.retriedActions ?? 0), 0),
@@ -280,7 +286,7 @@ function testLines(t: TestBudgetReport, idWidth: number): string[] {
     lines.push(`  other attempts  ${formatUsd(t.retriedCostUsd ?? 0)}  ${t.retriedActions ?? 0} actions  ${formatDuration(t.retriedDurationMs ?? 0)}`);
   }
   if (t.retryStoppedByRunLimit) lines.push('  last retry  STOPPED: budget (run)');
-  if (t.cache) lines.push(`  cache  ${t.cache.hits} replayed  ${t.cache.misses} live`);
+  if (t.cache) lines.push(`  cache  ${t.cache.hits} replayed  ${t.cache.misses} live  ${t.cache.healed} healed`);
   return lines;
 }
 
@@ -305,7 +311,7 @@ export function formatBudgetSummary(report: TestBudgetReport | RunBudgetReport):
     ...(cancelled ? [`${cancelled} not started (cancelled)`] : []),
     ...(aborted ? [`${aborted} not started (runner error)`] : []),
   ].join('  '));
-  if (report.cache) lines.push(`cache  ${report.cache.hits} steps replayed  ${report.cache.misses} live`);
+  if (report.cache) lines.push(`cache  ${report.cache.hits} steps replayed  ${report.cache.misses} live  ${report.cache.healed} healed`);
   if (report.topSpenders.length) {
     lines.push(`top spenders  ${report.topSpenders.map((s) => `${oneLine(s.testId)} ${formatUsd(s.costUsd)}`).join('  ')}`);
   }

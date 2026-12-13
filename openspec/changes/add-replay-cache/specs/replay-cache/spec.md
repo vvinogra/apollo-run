@@ -28,7 +28,7 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **THEN** the cache is written but not read, and one warning says how to enable replay
 
 ### Requirement: Record on green
-When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
+When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
 
 #### Scenario: Passing test
 - **WHEN** a test passes
@@ -36,14 +36,53 @@ When a test passes, the runner SHALL store each action step's resolved actions u
 
 #### Scenario: Failing test
 - **WHEN** a test fails
-- **THEN** nothing is written to the cache
+- **THEN** nothing is written to the cache, except entries of steps that self-healed before the failure (written after the test)
 
 ### Requirement: Self-heal
-When a cached selector is missing, the agent SHALL run that step live and replace its cache entry only if the step passes.
+When a cached step misses, the agent SHALL run that step live and, if it passes, replace only that step's entry under the same key with its replayed and live actions, even if a later step fails. The step carrying the expected-state check SHALL heal only if the `expected_state` assertions after it pass. A step that fails, is cancelled, takes a detour or holds a secret value SHALL NOT heal: its old entry stays unless the test passes (Record on green). The result SHALL count healed steps.
 
 #### Scenario: Button renamed
 - **WHEN** a cached button text changed
-- **THEN** only that step calls the model and the cache is updated
+- **THEN** only that step calls the model, its entry is replaced, and the next run replays every step
+
+#### Scenario: Later step fails
+- **WHEN** a healed step passes and a later step fails
+- **THEN** the healed entry is kept and nothing else is written
+
+#### Scenario: Healed step fails live
+- **WHEN** a step misses and then fails live
+- **THEN** its old entry is kept
+
+#### Scenario: Expected-state assertion fails
+- **WHEN** the step carrying the expected-state check misses and passes live, and an `expected_state` assertion then fails
+- **THEN** that step's old entry is kept
+
+#### Scenario: Secret in the healed path
+- **WHEN** a healed step's actions hold a secret value and the test does not pass
+- **THEN** nothing is written for it and its old entry is kept
+
+#### Scenario: Refused step in a passing test
+- **WHEN** a step misses, passes live with a detour or a secret value in its actions, and the test passes
+- **THEN** it does not heal, and the green run's recording removes its old entry
+
+### Requirement: Heal write after the test
+Heals SHALL be written after the test's result is reported, in the same bounded write as a green run's recording, so a slow or failed write SHALL NOT change the test's result or time budget. A test that times out or reaches a cost limit after a heal was queued SHALL still write it. A test during which the run is cancelled, at any point up to the write (teardown included), SHALL write no heal.
+
+#### Scenario: Slow cache write
+- **WHEN** writing a heal takes longer than the test has left
+- **THEN** the test's result and duration are those of its steps, and the write is bounded and may land later
+
+#### Scenario: Run cancelled after a heal
+- **WHEN** a step heals and the run is cancelled during a later step
+- **THEN** nothing is written
+
+#### Scenario: Run cancelled during teardown
+- **WHEN** a step heals, a later step fails, and the run is cancelled during teardown
+- **THEN** nothing is written
+
+#### Scenario: Timed out after a heal
+- **WHEN** a step heals and the test then times out
+- **THEN** the heal is written
 
 ### Requirement: Invalidation
 Editing a step's text SHALL invalidate that step's cache entry and the entries after it.

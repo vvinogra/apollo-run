@@ -1,13 +1,16 @@
 import type { ResolvedAction } from '@appolo/agent';
 import type { Platform } from '@appolo/devices';
-import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type PutResult, type ReplayCache, type StepEntryInput } from '@appolo/replay';
+import { UNKNOWN_APP_VERSION, stepKeys, toCachedStep, type CacheScope, type PutResult, type ReplayCache, type StepEntryInput } from '@appolo/replay';
 import type { ResolvedStep } from '@appolo/spec';
 
 /**
  * Recorder for the replay cache (openspec/changes/add-replay-cache, task 1.2). runTest notes every
  * step of the test's own sequence (setup, steps, the check-only step, expected_state assertions;
  * never teardown) as it runs; when the test passes, `recordPassedTest` stores the action steps'
- * resolved actions in one `put`. A test that does not pass records nothing.
+ * resolved actions in one `put`. A test that does not pass records nothing through it; the one
+ * exception is self-heal (`healEntry`): a step whose cached entry missed and that then passed live
+ * is queued while the test runs and replaces its own entry in the write after the test
+ * (`writeTestCache`), whatever happens later in the test.
  *
  * Keys chain over the whole executed sequence: `action:<compiled step text>` (plus
  * `\0expected:<expected>` for the step that carries the expected-state check) for an agent step,
@@ -132,6 +135,17 @@ const warnedNoScreen = new WeakSet<ReplayCache>();
 
 const warnerOf = (cache: TestCacheOptions) => cache.warn ?? ((m: string) => process.emitWarning(m, 'AppoloReplayCache'));
 
+/** The recorder's entries for a passed test: one per cacheable step, keyed by the chain over every executed step. */
+function recordEntries(scope: CacheScope, input: Pick<RecordInput, 'profile' | 'steps'>): StepEntryInput[] {
+  const keys = stepKeys(scope, input.steps.map((s) => s.text));
+  return input.steps.flatMap((s, i) => (s.cacheable
+    ? [{
+      index: s.index, key: keys[i]!, profile: input.profile, ...(s.screen ? { screen: s.screen } : {}),
+      actions: s.actions ?? [], ...(s.detoured ? { detoured: true } : {}),
+    }]
+    : []));
+}
+
 /**
  * Store the steps of a passed test: one entry per cacheable step, keyed by the chain over every
  * executed step. Every cacheable step goes to `put`, so the store also removes the old entry of a
@@ -140,36 +154,15 @@ const warnerOf = (cache: TestCacheOptions) => cache.warn ?? ((m: string) => proc
  * are dropped. With no reported screen size nothing is recorded (one warning per store). Never
  * throws: a store failure is a warning (the store's own, or `cache.warn`), and the result is
  * undefined. The write is bounded by `cache.writeTimeoutMs`: past it the result is undefined and
- * the test goes on.
+ * the test goes on (the write may still land). runTest calls `writeTestCache`, which does this
+ * and the test's queued self-heals in one put.
  */
 export async function recordPassedTest(input: RecordInput): Promise<PutResult | undefined> {
-  const { cache } = input;
-  const warn = warnerOf(cache);
-  const scope = recordScope(input);
-  if (!scope) {
-    if (!warnedNoScreen.has(cache.store)) {
-      warnedNoScreen.add(cache.store);
-      warn('replay cache: the driver reported no screen size, so nothing is recorded (keys must pin the screen that coordinates belong to)');
-    }
-    return undefined;
-  }
-  const write = async (): Promise<PutResult | undefined> => {
-    try {
-      const keys = stepKeys(scope, input.steps.map((s) => s.text));
-      const entries: StepEntryInput[] = input.steps.flatMap((s, i) => (s.cacheable
-        ? [{
-          index: s.index, key: keys[i]!, profile: input.profile, ...(s.screen ? { screen: s.screen } : {}),
-          actions: s.actions ?? [], ...(s.detoured ? { detoured: true } : {}),
-        }]
-        : []));
-      const result = await cache.store.put(scope, entries);
-      if (cache.mode === 'update') await cache.store.invalidateFrom(scope, input.steps.length);
-      return result;
-    } catch (err) {
-      warn(`replay cache: recording test ${input.testId} failed (${err instanceof Error ? err.message : String(err)}); continuing without it`);
-      return undefined;
-    }
-  };
+  return (await writeTestCache({ cache: input.cache, testId: input.testId, profile: input.profile, record: { platform: input.platform, steps: input.steps } })).put;
+}
+
+/** Wait for `write` up to `cache.writeTimeoutMs`; past it warn and resolve undefined (the write may still land). */
+async function bounded<T>(cache: TestCacheOptions, testId: string, write: () => Promise<T | undefined>): Promise<T | undefined> {
   const timeoutMs = cache.writeTimeoutMs ?? DEFAULT_CACHE_WRITE_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<'timeout'>((resolve) => {
@@ -179,9 +172,94 @@ export async function recordPassedTest(input: RecordInput): Promise<PutResult | 
   try {
     const outcome = await Promise.race([write(), timedOut]);
     if (outcome !== 'timeout') return outcome;
-    warn(`replay cache: recording test ${input.testId} took longer than ${timeoutMs} ms; continuing without waiting for it`);
+    warnerOf(cache)(`replay cache: recording test ${testId} took longer than ${timeoutMs} ms; continuing without waiting for it`);
     return undefined;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export interface HealEntryInput {
+  /** The step as it ran: replayed actions (if any) followed by the live ones. */
+  step: RecordedStep;
+  /** The chained key the replayer looked the step up with, so the healed entry replaces that one. */
+  key: string;
+  profile: 'flash' | 'pro';
+  /**
+   * The run's secret redactor (runTest passes the vault's `scrub`; the CLI gives the store the same
+   * one). An entry with a string it would change is not healed, so the old entry stays.
+   */
+  redact?: (text: string) => string;
+}
+
+/**
+ * Self-heal (task 1.4): the entry that replaces a missed step's old one, or undefined when the step
+ * must not heal (nothing is queued; in a test that does not pass its old entry stays, while a
+ * passing test's recorder still sends the step to `put`, which removes the old entry of a step it
+ * refuses). It heals only when the store would keep it: a
+ * cacheable step that acted, took no detour, has only replayable actions, is a valid entry and
+ * holds no string `redact` would change (`toCachedStep`). Checking before the `put` matters: the
+ * store removes the old entry of a step it refuses, which is right for a green run's recorder but
+ * not for a heal. Limit: the store applies its own redactor; one that refuses what `redact`
+ * allowed (a store given another redactor than the run's vault) still removes the old entry.
+ */
+export function healEntry(input: HealEntryInput): StepEntryInput | undefined {
+  const { step } = input;
+  if (!step.cacheable) return undefined;
+  const entry: StepEntryInput = {
+    index: step.index, key: input.key, profile: input.profile, ...(step.screen ? { screen: step.screen } : {}),
+    actions: step.actions ?? [], ...(step.detoured ? { detoured: true } : {}),
+  };
+  return typeof toCachedStep(entry, input.redact) === 'string' ? undefined : entry;
+}
+
+export interface TestCacheWrite {
+  cache: TestCacheOptions;
+  testId: string;
+  profile: 'flash' | 'pro';
+  /**
+   * Self-heals queued while the test ran (entries from `healEntry`), written whatever its outcome,
+   * under the scope the replayer looked them up with.
+   */
+  heals?: { scope: CacheScope; entries: readonly StepEntryInput[] };
+  /** A passed test's whole executed sequence (teardown excluded): the recorder's entries. */
+  record?: Pick<RecordInput, 'platform' | 'steps'>;
+}
+
+/**
+ * The replay cache's one write after a test (runTest calls it after `sink.finish` and
+ * `budget.dispose`, never while the test's clock runs): the recorder's entries of a passed test
+ * (`record`, see `recordPassedTest`) and the queued self-heals (`heals`), in one `put`. On a passed
+ * test the heals repeat the recorder's own entries for those steps under the same keys (both scopes
+ * take the first screen the driver reported), so they change nothing unless the screens differed.
+ * Bounded by `cache.writeTimeoutMs` like the recorder: past it nothing is reported as written
+ * (`healed` empty) and the test goes on, but the write keeps running and may still land later.
+ * Never throws: a store failure is a warning. `healed` lists the healed steps the store stored.
+ */
+export async function writeTestCache(input: TestCacheWrite): Promise<{ healed: number[]; put?: PutResult }> {
+  const { cache, record } = input;
+  const warn = warnerOf(cache);
+  const heals = input.heals?.entries.length ? input.heals : undefined;
+  let scope: CacheScope | undefined;
+  if (record) {
+    scope = recordScope({ cache, testId: input.testId, ...record });
+    if (!scope && !warnedNoScreen.has(cache.store)) {
+      warnedNoScreen.add(cache.store);
+      warn('replay cache: the driver reported no screen size, so nothing is recorded (keys must pin the screen that coordinates belong to)');
+    }
+  }
+  if (!scope && !heals) return { healed: [] };
+  const write = async (): Promise<{ healed: number[]; put?: PutResult }> => {
+    try {
+      const recorded = scope && record ? recordEntries(scope, { profile: input.profile, steps: record.steps }) : [];
+      const put = await cache.store.put(scope ?? heals!.scope, [...recorded, ...(heals?.entries ?? [])]);
+      if (scope && record && cache.mode === 'update') await cache.store.invalidateFrom(scope, record.steps.length);
+      const healed = (heals?.entries ?? []).map((e) => e.index).filter((i) => put.stored.includes(i));
+      return { healed, ...(scope ? { put } : {}) };
+    } catch (err) {
+      warn(`replay cache: recording test ${input.testId} failed (${err instanceof Error ? err.message : String(err)}); continuing without it`);
+      return { healed: [] };
+    }
+  };
+  return (await bounded(cache, input.testId, write)) ?? { healed: [] };
 }

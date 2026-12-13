@@ -172,11 +172,76 @@ Events: a `replay` `attempt` event before an entry's replayed actions, then exac
 (`hit` or `miss`) per looked-up step, before any live events of that step. Every reason, miss
 reason and message a replay produces is scrubbed with the vault.
 
-Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the
-step passes; later keys are unaffected because keys chain step text, not actions.
+Self-heal (1.4): per step, not per test. A step whose entry was found but missed (at its first
+action or part-way) and that then passed live is queued to replace that one entry, under the same
+scope and chained key the lookup used (`healEntry`). Its actions are the step's whole result, the
+replayed part then the live part, so a partial replay heals to the combined path. Later keys are
+unaffected because keys chain step text, not actions. Queued heals are written after the test, in
+the recorder's place: after `budget.dispose` and `sink.finish`, in one `put` together with a green
+run's recorder entries (`writeTestCache`), bounded by the same `writeTimeoutMs`. Decisions:
+
+- *Decide at step pass, write after the test.* The spec's "replace only if the step passes" is
+  about the step: a later failing step must not throw the heal away, or a test with a broken later
+  step would pay a replay attempt plus a live run on the healed step every time. So the heal is
+  queued when the step's verdict is `passed` (and the budget signal has not fired: a cancel,
+  timeout or cost stop mid-step queues nothing), and written whatever the test's outcome (a test
+  that later times out or reaches a cost limit still writes it; a run cancel is the exception,
+  below). It is not written inside the step loop: that write would run on the test's clock, so a
+  slow disk could turn a passing test into a timeout. After the test the clock is stopped and the
+  result is reported, so a slow or failed write changes nothing the test reports. On a green test
+  the heals repeat the recorder's entries for those steps under the same keys (both scopes take the
+  first screen the driver reported), so the one `put` stores each once.
+- *What stops the write.* Nothing is written when `budget.dispose()` threw (the run is in doubt,
+  as for the recorder) or the sink's `finish` threw (runTest rejects before writing, as for the
+  recorder). A test during which the run was cancelled at any point writes no heal: the run is
+  shutting down, and the next run heals again. The check is teardown's (`budget.reason ===
+  'cancelled'` or the run signal fired), made just before the write, so it also catches a cancel
+  that came after the test's own verdict (during teardown or `finish`). A test that passed before
+  such a cancel is still recorded as a green run; its healed steps are then stored by the recorder
+  but not counted as healed. A write that passes `writeTimeoutMs` is not waited for: it is not
+  counted as healed, but it keeps running and may still land later.
+- *The expected-state step waits for its asserts.* The step carrying the expected-state check is
+  queued only once every `expected_state` assert after it passed: those asserts judge that step's
+  outcome, and a live run that passed its own check but fails them (the model tapped the wrong
+  thing) must not replace a good entry.
+- *Same rules as the store, checked before the write.* Only a step the store would keep heals: it
+  acted, took no detour, every action replayable, a valid entry with no string the run's vault
+  scrub would change (`toCachedStep` with the vault's scrub). Otherwise nothing is queued: a heal
+  never sends a step the store would refuse, since `put` removes the old entry of a refused step.
+  In a test that does not pass the old entry therefore stays. In a test that passes, the green
+  run's recorder still sends every action step to `put` ("Steps not cached" above), so a step
+  that missed and then passed live with a detour or a secret value loses its old entry, like any
+  step of a green run the store does not keep. The CLI gives the store the vault's scrub as
+  its redactor, so this check is the store's. A store wired with a different redactor may still
+  refuse a queued heal; it then removes that key's old entry, as it does for the recorder.
+- *Failure keeps the old entry.* A step that misses and then fails (or errors) live writes
+  nothing. A stale entry costs a replay attempt per run, but a step that fails live too most
+  likely means the app or test is broken, and the last good path is the better thing to keep. The
+  next green run (or `--update-cache`) replaces it.
+- *Only steps with an entry heal.* A step with no entry (new or edited) is stored only by a green
+  run, as before; self-heal is the narrow exception to "a failing test stores nothing".
+- *No live retry of a failed check.* When the live expected-state check after a replay hit fails,
+  the step fails with the `--update-cache` hint; re-running the step from a screen the replayed
+  actions already changed is not safe.
+
+Reporting: what is known before `sink.finish` goes to the sink, the write's outcome only to the
+caller. A `replay` event with status `heal-queued` when a heal is queued (after the step's
+`step-end`; for the expected-state step, after the last expected assert), and
+`TestResult.cache.healQueued`. `TestResult.cache.healed` (how many the write stored; 0 after a
+cancel or a failed or timed-out write) is set only on the result runTest returns, a copy: the
+object the sink got is never changed after `finish`, and a `StepRecord` never after its
+`step-end`. runSuite's reports and the budget summary (`N healed` next to the replayed and live
+counts) use the returned result; for a retried test, runSuite sums `hits`, `misses`, `healQueued`
+and `healed` over every attempt that ran, as it does for the attempts' spend and actions.
+`--update-cache` and `--no-cache` never read, so never heal.
+Writes go through the store's per-file queue; shards run different tests, so different files.
 
 ## Risks / Trade-offs
 
 - Alternating app versions rewrite the file each time. Acceptable; per-version files would grow without bound.
 - Replaying a stale but matching entry can act on the wrong element; the validator re-check and
   self-heal on miss limit this, and assertions still decide the verdict.
+- A heal does not wait for the test's verdict: a step that passed live on a screen a later step
+  shows to be wrong keeps its healed entry (except the expected-state step, which waits for the
+  expected_state asserts). Assertions still decide every later run, and `--update-cache` rewrites it.
+- A heal write that times out is reported as not healed but may still land later.

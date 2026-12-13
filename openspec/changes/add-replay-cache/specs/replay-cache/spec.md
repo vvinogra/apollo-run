@@ -20,3 +20,18 @@ Editing a step's text SHALL invalidate that step's cache entry and the entries a
 #### Scenario: Edited step 3
 - **WHEN** step 3 changes
 - **THEN** steps 1-2 replay and 3 onward run live
+
+#### Scenario: New app build
+- **WHEN** the app version or platform differs from the recorded run
+- **THEN** no cached entry matches and every step runs live
+
+### Requirement: Safe cache store
+The cache SHALL store one file per test and platform under `.appolo/cache/`, written atomically and never through a symlink. A missing, corrupt or unknown-version file SHALL read as a miss with a warning, never an error. A step with a non-replayable action or a resolved secret value SHALL NOT be stored.
+
+#### Scenario: Corrupt cache file
+- **WHEN** a cache file is not valid JSON
+- **THEN** its steps run live, a warning is shown, and the next green run rewrites it
+
+#### Scenario: Secret typed
+- **WHEN** a step types a secret
+- **THEN** the cache holds only its `${secrets.x}` placeholder, or no entry for that step

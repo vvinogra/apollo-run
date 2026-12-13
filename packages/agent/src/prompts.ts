@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const PROMPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'prompts');
 const cache = new Map<string, string>();
 
-export type PromptName = 'planner' | 'grounder';
+export type PromptName = 'planner' | 'grounder' | 'verifier';
 
 /** The prompt template without its leading attribution comment. */
 export function loadPrompt(name: PromptName): string {

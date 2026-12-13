@@ -163,7 +163,7 @@ export function formatObservation(
   if (lines.length === 0) lines.push('(no elements; rely on the screenshot)');
   const header = [
     opts.platform ? `Platform: ${opts.platform === 'ios' ? 'iOS' : 'Android'}` : undefined,
-    `App in foreground: ${scrub(obs.foregroundApp)}`,
+    `App in foreground: ${JSON.stringify(scrub(obs.foregroundApp))}`,
     size ? `Screen: ${size.width}x${size.height}` : undefined,
   ].filter(Boolean);
   const text = [...header, 'Elements:', ...lines].join('\n');

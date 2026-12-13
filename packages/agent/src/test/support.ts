@@ -4,12 +4,16 @@ import type { Observation, UiNode } from '@appolo/devices';
 
 export const PLANNER_MODEL = 'anthropic/fake-planner';
 export const GROUNDER_MODEL = 'google/fake-grounder';
+export const VERIFIER_MODEL = 'anthropic/fake-verifier';
 
-/** A real LlmClient over the providers fake model: planner and grounder roles use different models. */
-export function fakeLlm(script: { planner?: FakeStep[]; grounder?: FakeStep[] }) {
-  const fake = fakeFactory({ [PLANNER_MODEL]: script.planner ?? [], [GROUNDER_MODEL]: script.grounder ?? [] });
+/**
+ * A real LlmClient over the providers fake model: planner, grounder and verifier roles use different
+ * models. A role with no script has no reply: calling it fails the test's step with an error.
+ */
+export function fakeLlm(script: { planner?: FakeStep[]; grounder?: FakeStep[]; verifier?: FakeStep[] }) {
+  const fake = fakeFactory({ [PLANNER_MODEL]: script.planner ?? [], [GROUNDER_MODEL]: script.grounder ?? [], [VERIFIER_MODEL]: script.verifier ?? [] });
   const llm = new LlmClient({
-    config: { default: PLANNER_MODEL, roles: { grounder: { model: GROUNDER_MODEL } } },
+    config: { default: PLANNER_MODEL, roles: { grounder: { model: GROUNDER_MODEL }, verifier: { model: VERIFIER_MODEL } } },
     env: {},
     modelFactory: fake.factory,
     runtime: { sleep: async () => {}, random: () => 0.5, warn: () => {} },

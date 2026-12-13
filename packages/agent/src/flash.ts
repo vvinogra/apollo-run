@@ -18,6 +18,7 @@ import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, ty
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { validateTarget } from './validator.js';
+import { verify, type VerifierAction } from './verifier.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 
 export { deviceActionCount };
@@ -181,10 +182,14 @@ export type FlashEvent =
   | { type: 'act'; action: StepAction }
   | { type: 'action-failed'; intent: ActionIntent; error: string }
   | { type: 'policy-violation'; decision: PlannerDecision; violation: string }
-  | { type: 'stuck'; reason: string; noChange: number; repeats: number };
+  | { type: 'stuck'; reason: string; noChange: number; repeats: number }
+  /** Pro only: the independent verifier's verdict after the planner said done; reason and evidence scrubbed. */
+  | { type: 'verify'; verdict: 'pass' | 'fail'; reason: string; evidence: string; modelId: string };
 
 export interface FlashStepInput {
   goal: string;
+  /** The outcome the test expects after the step, when it states one apart from the goal. Pro: shown to the verifier. */
+  expected?: string;
   driver: Driver;
   llm: StructuredLlm;
   signal: AbortSignal;
@@ -240,8 +245,10 @@ export interface FlashStepInput {
    * observe fails (not an abort), the original grounding is acted on and the `validate` events say
    * `unverified`, unless the failure is a timeout or more than UNVERIFIED_MAX_AGE_MS passed since
    * the action was grounded: then nothing is performed and it counts as a failed action. A
-   * DriverNotReadyError with reason `aborted` (driver disposed, lease lost) ends the step. The profile, not a `validate`
-   * flag, because later pro behaviour (the verifier, 1.4) keys on the same choice.
+   * DriverNotReadyError with reason `aborted` (driver disposed, lease lost) ends the step.
+   *
+   * In pro the planner's `done` is only a claim: the step's verdict comes from an independent
+   * verifier call (see runFlashStep). Flash makes no verifier call.
    */
   profile?: Profile;
 }
@@ -344,9 +351,22 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
   });
 }
 
+/** Whether two screens differ, by screenshot or by fingerprint: when they do not, one is enough to show. */
+const differs = (a: Observation, b: Observation): boolean =>
+  a === b ? false : screenshotHash(a) !== screenshotHash(b) || screenFingerprint(a) !== screenFingerprint(b);
+
 /** Usage a model error reports for calls that were charged before it failed. */
 const usageOfError = (err: unknown): Usage | undefined =>
   err instanceof LlmError || err instanceof GroundingError ? err.usage : undefined;
+
+/**
+ * One verifier history entry: the action type, the grounded node's role and the outcome.
+ * Nothing the planner wrote (target descriptions, typed text) and none of the loop's hints to it.
+ */
+function verifierAction(intent: ActionIntent, groundings: readonly TargetGrounding[], outcome: VerifierAction['outcome']): VerifierAction {
+  const node = nodeOf(groundings[0]);
+  return { type: intent.type, ...(node ? { target: { role: node.role } } : {}), outcome };
+}
 
 /** One compact history line for the planner: what was done and how it went. */
 function historyLine(intent: ActionIntent, result: string): string {
@@ -497,6 +517,16 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
  * used, and an action ends the step as `failed` with `cause: 'stuck'`. Invalid `progress`
  * options, like an invalid `maxActions`, reject with a RangeError before the step starts.
  *
+ * In pro, a planner `done` (that the outside-app rule did not already fail) is not the verdict:
+ * the final screen is observed after stabilisation, checked against the outside-app rule, and
+ * judged by `verify` (role `verifier`) from the goal, `expected`, a structured action history
+ * (action type, grounded element's role and index, outcome: never descriptions, typed text or the
+ * loop's hints to the planner), the screen the planner saw when it said done and the final screen,
+ * never the planner's reasoning. Its pass makes the step `passed`, its fail makes it `failed` with
+ * `cause: 'verifier'`; either way its usage is charged and a `verify` event (scrubbed reason and
+ * evidence) is emitted. A verifier error other than an abort ends the step as `error`, with the
+ * usage it reported. A planner `failed` is kept and not verified. Flash never calls the verifier.
+ *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
  * keeps or shows the models, on top of `scrub`.
  */
@@ -509,6 +539,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const usage = zeroUsage();
   const actions: ResolvedAction[] = [];
   const history: string[] = [];
+  /** Pro: the verifier's own history, structured (see verifierAction), so no planner text reaches it. */
+  const verified: VerifierAction[] = [];
   const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
     ({ status, reason, ...(cause ? { cause } : {}), actions, usage });
   const secrets = new SecretRedactor();
@@ -531,6 +563,11 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
   let stuck: Stuck | undefined;
   let previous: Observation | undefined;
+  /**
+   * Pro: the step's last device action, with the screen it was computed on and the screen it left
+   * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
+   */
+  let lastAct: { before: Observation; after: Observation; changed: boolean } | undefined;
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
@@ -562,11 +599,50 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       add(usage, planned.usage);
       input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
       const d = planned.decision.decision;
-      // TODO(add-agent-loop 1.4): in pro, the verdict comes from the verifier, not the planner.
       if (d.status === 'done') {
         if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
-        return result('passed', d.reason);
+        if (!pro) return result('passed', d.reason);
+        // Pro: the planner's done is a claim. The final screen is observed again after stabilisation
+        // and judged by a verifier call that did not choose any action and never sees the planner's
+        // reasoning or verdict. The outside-app rule applies to that screen too.
+        // The verifier gets the screen now and, when the step's last device action changed the screen,
+        // the screen that action produced (a success toast may have gone since) and, as text, the screen
+        // before it, so a message already on screen before the action (the start screen, a toast left
+        // from an earlier action) is not taken as its result. With no action in the step, only the
+        // screen now: whatever the planner saw then is the start screen, no evidence of this step.
+        const final = await stable();
+        input.onEvent?.({ type: 'observe', observation: final, hash: screenshotHash(final) });
+        const away = outsideApp(final, 'when verifying');
+        if (away) return result('failed', `cannot pass while ${away} (planner said: ${d.reason})`);
+        let verdict: Awaited<ReturnType<typeof verify>>;
+        try {
+          verdict = await verify({
+            llm, goal, history: verified, observation: final, signal, scrub,
+            ...(lastAct ? { before: lastAct.before } : {}),
+            ...(lastAct?.changed && differs(lastAct.after, final) ? { finished: lastAct.after } : {}),
+            ...(input.expected !== undefined ? { expected: input.expected } : {}),
+            ...(input.platform ? { platform: input.platform } : {}),
+            ...(input.limits ? { limits: input.limits } : {}),
+            ...(input.testId !== undefined ? { testId: input.testId } : {}),
+            ...(input.step !== undefined ? { step: input.step } : {}),
+          });
+        } catch (err) {
+          if (signal.aborted) throw err;
+          // A verifier that cannot answer is no verdict: the step ends as error, with what was charged.
+          const charged = usageOfError(err);
+          if (charged) add(usage, charged);
+          return result('error', `verifier failed: ${scrub(message(err))}`);
+        }
+        add(usage, verdict.usage);
+        // verify() already scrubbed reason and evidence with this step's scrub.
+        const { reason, evidence } = verdict;
+        input.onEvent?.({ type: 'verify', verdict: verdict.verdict, reason, evidence, modelId: verdict.modelId });
+        return verdict.verdict === 'pass' ? result('passed', reason) : result('failed', `verifier: ${reason}`, 'verifier');
       }
+      // A planner `failed` stays failed and is not verified, in both profiles. The verifier guards
+      // against false passes; it judges only the final screen, so it cannot see a failure the planner
+      // saw along the way (an error toast that went away, an action that could not be done), and
+      // overruling a failed verdict from one screenshot would turn real bugs into passes.
       if (d.status === 'failed') return result('failed', d.reason);
       if (stuck) return result('failed', stuck.reason, 'stuck');
       if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);
@@ -577,7 +653,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         return result('failed', `${outside}; only launch_app of ${allowedApps.join(' or ')} may follow, the planner chose ${intent.type}`);
       }
       let steps: StepAction[];
-      let groundings: TargetGrounding[];
+      let groundings: TargetGrounding[] = [];
       /** The observation the action is computed on: `current`, or the fresh one pro validation took. */
       let actOn = current;
       /** The fresh observation pro validation took, once taken: the screen the planner sees next. */
@@ -599,6 +675,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               const error = `could not verify target ${targetsOf(intent).map((t) => t.description).join(', ')}: fresh observation failed (${why}); not performed`;
               used++;
               history.push(historyLine(intent, `FAILED: ${error}`));
+              verified.push(verifierAction(intent, groundings, 'FAILED'));
               input.onEvent?.({ type: 'action-failed', intent, error });
               continue;
             }
@@ -620,6 +697,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               current = fresh;
               fingerprint = screenFingerprint(current);
               history.push(historyLine(intent, `FAILED: not performed, ${away}; the next action must be launch_app of ${allowedApps.join(' or ')}`));
+              verified.push(verifierAction(intent, groundings, 'FAILED'));
               input.onEvent?.({ type: 'action-failed', intent, error: away });
               continue;
             }
@@ -639,6 +717,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         if (err.usage) add(usage, err.usage);
         used++; // nothing reached the device, but the attempt is bounded like an action
         history.push(historyLine(intent, `FAILED: ${err.message}`));
+        verified.push(verifierAction(intent, groundings, 'FAILED'));
         input.onEvent?.({ type: 'action-failed', intent, error: err.message });
         if (fresh && fresh !== current) {
           // Validation took a fresh observation: the planner plans on it, as after an outside-app check.
@@ -691,6 +770,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const attempted = failed ? [...turn, { action: failed, ...(node && failed === steps[0] && failed.type !== 'input_text' ? { selector: selectorOf(node, scrub) } : {}) }] : turn;
       // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
       const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
+      lastAct = { before: actOn, after: current, changed };
       stuck = guard?.record(attempted, changed);
       if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only
@@ -707,6 +787,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           : `; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`;
       }
       history.push(historyLine(intent, outcome));
+      verified.push(verifierAction(intent, groundings, failure ? 'FAILED' : changed ? 'ok' : 'screen unchanged'));
     }
   } catch (err) {
     const charged = usageOfError(err);

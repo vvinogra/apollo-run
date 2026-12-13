@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { toProviderJsonSchema } from '@appolo/providers';
 import { PlannerDecision } from '../planner.js';
 import { GrounderReply, grounderReplyFor } from '../grounder.js';
+import { VerifierVerdict } from '../verifier.js';
 
 // @ai-sdk/anthropic only uses native structured output (`output_config.format`) for schemas with at
 // most 10 optional properties in total and no open objects; anything else silently falls back to the
@@ -51,6 +52,7 @@ for (const [name, schema] of [
   ['PlannerDecision', PlannerDecision],
   ['GrounderReply', GrounderReply],
   ['grounderReplyFor', grounderReplyFor(new Map())],
+  ['VerifierVerdict', VerifierVerdict],
 ] as const) {
   test(`${name} JSON schema is eligible for Anthropic native structured output`, () => {
     const json = toProviderJsonSchema(schema);

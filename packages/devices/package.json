@@ -1,0 +1,15 @@
+{
+  "name": "@appolo/devices",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One Driver interface for Android and iOS, device discovery, pool and per-device locks, recording and logs.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {}
+}

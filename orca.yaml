@@ -1,0 +1,18 @@
+# Orca (https://orca.dev) worktree setup: each parallel agent workspace gets
+# its own install, code graph and beads context.
+scripts:
+  setup: |
+    npm ci
+    codegraph init . || codegraph sync .
+    bd prime > /dev/null || true
+  archive: |
+    codegraph uninit . --yes || true
+setupAgentStartupPolicy: wait-for-setup
+defaultTabs:
+  - title: Agent
+  - title: Ready work
+    command: bd ready
+  - title: Specs
+    command: openspec list
+issueCommand: |
+  Read {{artifact_url}}. Find or create the matching bead (bd ready / bd create), then follow AGENTS.md.

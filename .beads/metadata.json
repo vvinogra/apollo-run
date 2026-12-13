@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "appolo",
+  "project_id": "e527a67e-edb4-4460-9428-84143e697ad3"
+}

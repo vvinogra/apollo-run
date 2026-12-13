@@ -1,0 +1,8 @@
+app:
+  android: com.example.app
+  ios: com.example.app
+variables:
+  base_url: https://dev.example.com
+secrets:
+  email: ${APP_TEST_EMAIL}
+  password: ${APP_TEST_PASSWORD}

@@ -1,0 +1,18 @@
+name: Log in with a valid account
+tags: [smoke, auth]
+timeout_s: 180
+max_cost_usd: 0.30
+retries: 1
+setup:
+  - Launch the app with cleared state
+steps:
+  - Tap "Sign in"
+  - Enter ${secrets.email} in the email field
+  - Enter ${secrets.password} in the password field
+  - Tap "Continue"
+  - assert:
+      visible: "Home"
+expected_state:
+  - The home screen greets the signed-in user by first name
+  - assert:
+      not_visible: "Sign in"

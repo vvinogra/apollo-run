@@ -1,0 +1,18 @@
+{
+  "name": "@appolo/replay",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Action and selector cache: record resolved steps on a green run, replay without the LLM, self-heal on a miss.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@appolo/devices": "0.0.0",
+    "@appolo/spec": "0.0.0"
+  }
+}

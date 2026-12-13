@@ -1,0 +1,18 @@
+{
+  "name": "@appolo/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server: run tests, inspect traces, diagnose, plus host-agent observe/act mode that needs no API key.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@appolo/runner": "0.0.0",
+    "@appolo/devices": "0.0.0"
+  }
+}

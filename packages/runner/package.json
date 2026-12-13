@@ -1,0 +1,21 @@
+{
+  "name": "@appolo/runner",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Runs tests and suites: budgets, retries and flake tagging, sharding across devices, artifacts, JUnit XML and exit codes.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@appolo/agent": "0.0.0",
+    "@appolo/replay": "0.0.0",
+    "@appolo/devices": "0.0.0",
+    "@appolo/spec": "0.0.0",
+    "@appolo/providers": "0.0.0"
+  }
+}

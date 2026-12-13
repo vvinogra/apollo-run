@@ -1,0 +1,13 @@
+appolo-mobile
+Copyright 2026 The appolo-mobile authors
+
+This product includes software and design ideas from:
+
+- finalrun-agent (https://github.com/final-run/finalrun-agent)
+  Licensed under the Apache License, Version 2.0.
+
+- Artemis (https://github.com/google/artemis), Copyright Google LLC
+  Licensed under the Apache License, Version 2.0.
+
+Files copied or adapted from these projects keep their original copyright
+headers and carry a "Modified by appolo-mobile" note.

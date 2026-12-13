@@ -1,0 +1,27 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src"
+  },
+  "include": [
+    "src"
+  ],
+  "references": [
+    {
+      "path": "../agent"
+    },
+    {
+      "path": "../replay"
+    },
+    {
+      "path": "../devices"
+    },
+    {
+      "path": "../spec"
+    },
+    {
+      "path": "../providers"
+    }
+  ]
+}

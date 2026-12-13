@@ -1,0 +1,26 @@
+{
+  "name": "appolo-mobile",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI agentic QA testing for Android and iOS apps",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b packages/*",
+    "typecheck": "tsc -b packages/* --dry",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "eslint .",
+    "spec:validate": "openspec validate --all --strict",
+    "graph": "codegraph sync"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "@types/node": "^22.0.0"
+  }
+}

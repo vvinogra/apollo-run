@@ -1,0 +1,61 @@
+# appolo-mobile
+
+AI agentic QA testing for Android and iOS apps. Write tests in plain language, let an LLM agent drive real devices, and get results you can trust in CI.
+
+> Status: scaffold. The roadmap is written as OpenSpec changes in `openspec/changes/` and tracked as beads (`bd ready`). Nothing runs yet.
+
+## Why another tool
+
+appolo-mobile combines the best of two Apache-2.0 projects and fixes what both are missing:
+
+- From **finalrun-agent**: YAML tests, native Android and iOS gRPC drivers, video-synced reports, secret placeholders, coding-agent skills.
+- From **google/artemis**: Flash and Pro agent profiles, pre-action validation, an independent verdict, context compression, an MCP server, a device pool.
+- New: deterministic assertions, record and replay with self-healing, time and cost budgets, JUnit and correct exit codes, sharding, host-agent mode (your IDE agent drives, no API key), provider-neutral models, secure defaults.
+
+The full comparison is in [docs/plan.md](docs/plan.md).
+
+## A test
+
+```yaml
+name: Log in with a valid account
+tags: [smoke, auth]
+timeout_s: 180
+max_cost_usd: 0.30
+steps:
+  - Tap "Sign in"
+  - Enter ${secrets.email} in the email field
+  - Enter ${secrets.password} in the password field
+  - Tap "Continue"
+  - assert:
+      visible: "Home"
+expected_state:
+  - The home screen greets the signed-in user by first name
+```
+
+## Developer setup
+
+Requirements: Node 22.12+, Android SDK (adb), Xcode for iOS.
+
+```bash
+npm ci
+# Project tooling (install once per machine)
+npm i -g @beads/bd @fission-ai/openspec @colbymchenry/codegraph
+codegraph init .        # build the local code graph (.codegraph/ is gitignored)
+bd ready                # what to work on next
+openspec list           # planned changes
+```
+
+Agent configuration is committed: `.mcp.json` and `.codex/config.toml` wire up the CodeGraph MCP server, `.claude/settings.json` primes beads at session start, OpenSpec skills are in `.claude/skills` and `.agents/skills`, and `orca.yaml` sets up every [Orca](https://orca.dev) worktree.
+
+## Tooling
+
+| Tool | Role here |
+|---|---|
+| [beads](https://github.com/gastownhall/beads) (`bd`) | Dependency-aware issue graph for agents. Every roadmap item is a bead. |
+| [OpenSpec](https://github.com/Fission-AI/OpenSpec) | Specs and change proposals in `openspec/`. Plan before code. |
+| [CodeGraph](https://github.com/colbymchenry/codegraph) | Local code knowledge graph exposed to agents over MCP. |
+| [Orca](https://github.com/stablyai/orca) | Runs many coding agents in parallel worktrees; configured by `orca.yaml`. |
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

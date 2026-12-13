@@ -11,18 +11,33 @@ const hints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true
 
 /**
  * Waits for its signal, then takes `cleanupMs` to clean up (as stopping a device session would) and,
- * when given a `marker` path, writes `cleaned up` there: the evidence when stderr is gone.
+ * when given a `marker` path, writes `cleaned up` there: the evidence when stderr is gone. When given
+ * an `abortMarker` path, its abort listener writes `aborted` there at once, synchronously: the
+ * evidence that the listener ran when the process exits without waiting (a crash).
  */
 const slow = defineTool({
   name: 'slow',
   title: 'Slow cleanup',
   description: 'Runs until aborted, then cleans up for cleanupMs.',
-  input: z.object({ cleanupMs: z.number().int().min(0).max(10_000), marker: z.string().optional() }),
+  input: z.object({
+    cleanupMs: z.number().int().min(0).max(10_000),
+    marker: z.string().optional(),
+    abortMarker: z.string().optional(),
+  }),
   output: z.object({}),
   hints,
-  async run({ cleanupMs, marker }, ctx) {
+  async run({ cleanupMs, marker, abortMarker }, ctx) {
     process.stderr.write('fixture: slow started\n');
-    await new Promise((resolve) => ctx.signal.addEventListener('abort', resolve, { once: true }));
+    await new Promise<void>((resolve) =>
+      ctx.signal.addEventListener(
+        'abort',
+        () => {
+          if (abortMarker !== undefined) writeFileSync(abortMarker, 'aborted');
+          resolve();
+        },
+        { once: true },
+      ),
+    );
     await sleep(cleanupMs);
     if (marker !== undefined) writeFileSync(marker, 'cleaned up');
     process.stderr.write('fixture: slow cleaned up\n');

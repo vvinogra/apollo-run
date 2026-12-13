@@ -25,11 +25,21 @@ export function main(options: StdioOptions = {}): void {
   const stdout = watchPipe(process.stdout);
   const stderr = watchPipe(process.stderr);
   const exit = exitOnce([stdout, stderr]);
-  let crashed = false;
+  // Aborted on a crash: runStdio aborts every running tool's signal with it.
+  const crashed = new AbortController();
   const crash = (kind: string, err: unknown): void => {
-    if (crashed) return;
-    crashed = true;
-    // First, so nothing below (a message that cannot be formatted, a failing write) can keep the
+    if (crashed.signal.aborted) return;
+    process.exitCode = EXIT_CRASH;
+    // Before the exit is scheduled, which can exit at once (both pipes gone): the tools' abort
+    // listeners run now, synchronously, so they can start their cleanup (kill a child, say). Best
+    // effort: the exit does not wait for that cleanup. A listener that throws is reported later as
+    // an uncaught exception, which the check above ignores.
+    try {
+      crashed.abort(new Error(`appolo-mcp crashed (${kind})`));
+    } catch {
+      // Nothing a tool does may keep the process from exiting.
+    }
+    // Next, so nothing below (a message that cannot be formatted, a failing write) can keep the
     // process alive or change the code.
     exit(EXIT_CRASH);
     let line: string;
@@ -51,6 +61,7 @@ export function main(options: StdioOptions = {}): void {
       stderr,
       signals: process,
       redact,
+      abort: crashed.signal,
     },
     options,
   ).then(exit, (err: unknown) => crash('unexpected error', err));

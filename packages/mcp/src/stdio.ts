@@ -8,6 +8,7 @@ import { createServer, type CreateServerOptions, type ServerDeps } from './serve
 
 /** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
 export const EXIT_OK = 0;
+export const EXIT_SIGHUP = 129;
 export const EXIT_SIGINT = 130;
 export const EXIT_SIGTERM = 143;
 
@@ -17,10 +18,13 @@ export const EXIT_SIGTERM = 143;
  */
 export const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
 
-/** Where SIGINT/SIGTERM come from (process by default). */
+/** The signals that shut the server down. SIGHUP is the host's terminal or session going away. */
+export type ShutdownSignal = 'SIGHUP' | 'SIGINT' | 'SIGTERM';
+
+/** Where SIGHUP/SIGINT/SIGTERM come from (process by default). */
 export interface SignalSource {
-  on(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
-  off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+  on(signal: ShutdownSignal, listener: () => void): unknown;
+  off(signal: ShutdownSignal, listener: () => void): unknown;
 }
 
 export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight'> {
@@ -28,6 +32,12 @@ export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight'> {
   /** Protocol messages only. */
   stdout: Writable;
   signals: SignalSource;
+  /**
+   * Aborting it aborts every running tool's signal at once, with its reason: their abort listeners
+   * have run when `abort()` returns. It does not stop the server or wait for anything. The bin
+   * aborts it when the process crashes, just before it exits.
+   */
+  abort?: AbortSignal;
 }
 
 export interface StdioOptions extends CreateServerOptions {
@@ -62,13 +72,13 @@ class ObservedStdioTransport extends StdioServerTransport {
 }
 
 /**
- * Serve MCP over stdin/stdout until the connection ends or SIGINT or SIGTERM. The connection ends
- * when stdin closes or fails, stdout fails (the host is gone: `EPIPE`), or the transport closes
- * itself (a line over its size limit); each is a graceful shutdown that resolves `EXIT_OK`. Both
- * protocol eras are served (2025 `initialize` and 2026-07-28). Shutdown aborts every tool's
- * signal, waits for the running tool calls to settle, closes the server and resolves with the exit
- * code; the wait and the close together are bounded by `closeTimeoutMs`. A second signal resolves
- * at once.
+ * Serve MCP over stdin/stdout until the connection ends or SIGHUP, SIGINT or SIGTERM. The
+ * connection ends when stdin closes or fails, stdout fails (the host is gone: `EPIPE`), or the
+ * transport closes itself (a line over its size limit); each is a graceful shutdown that resolves
+ * `EXIT_OK`. A signal resolves 128 + its number. Both protocol eras are served (2025 `initialize`
+ * and 2026-07-28). Shutdown aborts every tool's signal, waits for the running tool calls to settle,
+ * closes the server and resolves with the exit code; the wait and the close together are bounded
+ * by `closeTimeoutMs`. A second signal resolves at once.
  */
 export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<number> {
   const redact = deps.redact ?? secretRedactor();
@@ -94,8 +104,10 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
       deps.stdin.off('close', onStdinClosed);
       deps.stdin.off('error', onStdinError);
       deps.stdout.off('error', onStdoutError);
+      deps.signals.off('SIGHUP', onSighup);
       deps.signals.off('SIGINT', onSigint);
       deps.signals.off('SIGTERM', onSigterm);
+      deps.abort?.removeEventListener('abort', onAbort);
       log(`exiting with code ${code}`);
       resolve(code);
     };
@@ -131,15 +143,20 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     const onStdoutError = (err: unknown): void =>
       stop(EXIT_OK, isClosedPipeError(err) ? `stdout closed: ${describe(err)}` : `stdout failed: ${describe(err)}`);
     const onTransportClosed = (): void => stop(EXIT_OK, 'the stdio connection closed');
+    const onSighup = (): void => onSignal(EXIT_SIGHUP, 'SIGHUP');
     const onSigint = (): void => onSignal(EXIT_SIGINT, 'SIGINT');
     const onSigterm = (): void => onSignal(EXIT_SIGTERM, 'SIGTERM');
+    const onAbort = (): void => shutdown.abort(deps.abort?.reason);
     // Before the transport attaches its own listeners, so the shutdown reason names the stream.
     deps.stdin.on('end', onStdinClosed);
     deps.stdin.on('close', onStdinClosed);
     deps.stdin.on('error', onStdinError);
     deps.stdout.on('error', onStdoutError);
+    deps.signals.on('SIGHUP', onSighup);
     deps.signals.on('SIGINT', onSigint);
     deps.signals.on('SIGTERM', onSigterm);
+    if (deps.abort?.aborted) onAbort();
+    else deps.abort?.addEventListener('abort', onAbort, { once: true });
     const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight }, options), {
       transport: new ObservedStdioTransport(deps.stdin, deps.stdout, onTransportClosed),
       onerror: (err) => log(`stdio: ${err.message}`),

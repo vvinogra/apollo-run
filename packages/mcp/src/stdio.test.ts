@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,9 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { z } from 'zod';
+import { EXIT_CRASH, FLUSH_TIMEOUT_MS } from './main.js';
 import { PACKAGE_INFO } from './package-info.js';
 import { defineTool, type AnyTool } from './registry.js';
-import { EXIT_OK, EXIT_SIGTERM, runStdio, type SignalSource } from './stdio.js';
+import { EXIT_OK, EXIT_SIGHUP, EXIT_SIGINT, EXIT_SIGTERM, runStdio, type ShutdownSignal, type SignalSource } from './stdio.js';
 
 const BIN = fileURLToPath(new URL('./bin.js', import.meta.url));
 const FIXTURE_BIN = fileURLToPath(new URL('./fixtures/stdio-bin.js', import.meta.url));
@@ -130,6 +132,7 @@ async function initialize(child: Child): Promise<void> {
 
 const TIMEOUT = { timeout: 10_000 };
 const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no POSIX signals' };
+const SIGNAL_EXIT: Record<ShutdownSignal, number> = { SIGHUP: EXIT_SIGHUP, SIGINT: EXIT_SIGINT, SIGTERM: EXIT_SIGTERM };
 
 for (const mode of ['legacy', 'modern'] as const) {
   test(`a stdio client (${mode} era) lists tools and calls version`, TIMEOUT, async (t) => {
@@ -209,57 +212,87 @@ test('the server exits 0 when stdin closes', TIMEOUT, async (t) => {
   assert.equal(child.stdout(), '');
 });
 
-test('SIGTERM shuts the server down gracefully', POSIX_SIGNALS, async (t) => {
-  const child = start(t, tmpdir());
-  await child.waitForStderr(/serving MCP on stdio/);
-  child.proc.kill('SIGTERM');
-  assert.deepEqual(await child.exited, { code: EXIT_SIGTERM, signal: null });
-  assert.match(child.stderr(), /shutting down: SIGTERM/);
-  assert.equal(child.stdout(), '');
-});
+for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+  test(`${signal} shuts the server down gracefully`, POSIX_SIGNALS, async (t) => {
+    const child = start(t, tmpdir());
+    await child.waitForStderr(/serving MCP on stdio/);
+    child.proc.kill(signal);
+    assert.deepEqual(await child.exited, { code: SIGNAL_EXIT[signal], signal: null });
+    assert.match(child.stderr(), new RegExp(`shutting down: ${signal}`));
+    assert.equal(child.stdout(), '');
+  });
+}
 
-test('runStdio: a second signal resolves at once and removes the signal listeners', TIMEOUT, async () => {
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const listeners = new Map<string, () => void>();
-  const signals: SignalSource = {
-    on: (signal, listener) => listeners.set(signal, listener),
-    off: (signal) => listeners.delete(signal),
-  };
-  let log = '';
-  const done = runStdio(
-    { cwd: tmpdir(), home: '', stdin, stdout, stderr: { write: (s: string) => (log += s) }, signals },
-    { closeTimeoutMs: 60_000 },
-  );
-  listeners.get('SIGINT')?.();
-  listeners.get('SIGINT')?.();
-  assert.equal(await done, 130);
-  assert.equal(listeners.size, 0, 'signal listeners are removed');
-  assert.match(log, /SIGINT again; exiting now/);
-});
+for (const signal of ['SIGINT', 'SIGHUP'] as const) {
+  test(`runStdio: a second ${signal} resolves at once and removes the signal listeners`, TIMEOUT, async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const listeners = new Map<string, () => void>();
+    const signals: SignalSource = {
+      on: (name, listener) => listeners.set(name, listener),
+      off: (name) => listeners.delete(name),
+    };
+    const abort = new AbortController();
+    let log = '';
+    const done = runStdio(
+      { cwd: tmpdir(), home: '', stdin, stdout, stderr: { write: (s: string) => (log += s) }, signals, abort: abort.signal },
+      { closeTimeoutMs: 60_000 },
+    );
+    assert.deepEqual([...listeners.keys()].sort(), ['SIGHUP', 'SIGINT', 'SIGTERM']);
+    listeners.get(signal)?.();
+    listeners.get(signal)?.();
+    assert.equal(await done, SIGNAL_EXIT[signal]);
+    assert.equal(listeners.size, 0, 'signal listeners are removed');
+    assert.equal(getEventListeners(abort.signal, 'abort').length, 0, 'the abort listener is removed');
+    assert.match(log, new RegExp(`${signal} again; exiting now`));
+  });
+}
 
-for (const how of ['stdin closed', 'SIGTERM'] as const) {
-  test(`shutdown (${how}) waits for a running tool's 200 ms cleanup before the process exits`, how === 'SIGTERM' ? POSIX_SIGNALS : TIMEOUT, async (t) => {
-    const child = start(t, tmpdir(), FIXTURE_BIN);
+for (const how of ['stdin closed', 'SIGTERM', 'SIGHUP'] as const) {
+  test(`shutdown (${how}) waits for a running tool's 200 ms cleanup before the process exits`, how === 'stdin closed' ? TIMEOUT : POSIX_SIGNALS, async (t) => {
+    const dir = workspace(t);
+    const marker = path.join(dir, 'cleaned-up');
+    const child = start(t, dir, FIXTURE_BIN);
     await initialize(child);
-    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 200 } } });
+    child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 200, marker } } });
     await child.waitForStderr(/fixture: slow started/);
-    if (how === 'SIGTERM') child.proc.kill('SIGTERM');
-    else child.proc.stdin.end();
-    assert.deepEqual(await child.exited, { code: how === 'SIGTERM' ? EXIT_SIGTERM : EXIT_OK, signal: null });
+    if (how === 'stdin closed') child.proc.stdin.end();
+    else child.proc.kill(how);
+    const code = how === 'stdin closed' ? EXIT_OK : SIGNAL_EXIT[how];
+    assert.deepEqual(await child.exited, { code, signal: null });
+    assert.equal(readFileSync(marker, 'utf8'), 'cleaned up', 'the tool finished its cleanup before the process exited');
     const log = child.stderr();
     const cleaned = log.indexOf('fixture: slow cleaned up');
     assert.ok(cleaned >= 0, `the tool finished its cleanup before exit; stderr:\n${log}`);
-    assert.ok(cleaned < log.indexOf(`exiting with code ${how === 'SIGTERM' ? EXIT_SIGTERM : EXIT_OK}`), 'cleanup ends before the exit');
+    assert.ok(cleaned < log.indexOf(`exiting with code ${code}`), 'cleanup ends before the exit');
     assert.match(log, /waiting up to 5000 ms for 1 tool call\(s\) to finish/);
-    if (how === 'SIGTERM') {
+    if (how !== 'stdin closed') {
       // The connection was still open, so the aborted call got its answer.
       const answer = (await child.response(2)).result as { isError?: boolean; content: { text: string }[] };
       assert.equal(answer.isError, true);
-      assert.match(answer.content[0]?.text ?? '', /appolo-mcp is shutting down: SIGTERM/);
+      assert.match(answer.content[0]?.text ?? '', new RegExp(`appolo-mcp is shutting down: ${how}`));
     }
   });
 }
+
+test('SIGHUP, then the pipes close (the terminal went away): a running tool still cleans up and the server exits 129', POSIX_SIGNALS, async (t) => {
+  const dir = workspace(t);
+  const marker = path.join(dir, 'cleaned-up');
+  const child = start(t, dir, FIXTURE_BIN);
+  await initialize(child);
+  child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 300, marker } } });
+  await child.waitForStderr(/fixture: slow started/);
+  const exit = new Promise<Exit>((resolve) => child.proc.on('exit', (code, signal) => resolve({ code, signal })));
+  child.proc.kill('SIGHUP');
+  await child.waitForStderr(/shutting down: SIGHUP/);
+  // From here on stderr is gone: the marker file is the only evidence of the cleanup.
+  child.proc.stdout.destroy();
+  child.proc.stderr.destroy();
+  child.proc.stdin.destroy();
+  assert.deepEqual(await exit, { code: EXIT_SIGHUP, signal: null });
+  assert.ok(existsSync(marker), 'the tool finished its cleanup before the process exited');
+  assert.equal(readFileSync(marker, 'utf8'), 'cleaned up');
+});
 
 for (const kind of ['exception', 'rejection'] as const) {
   test(`an unhandled ${kind} is logged to stderr redacted and exits 1`, TIMEOUT, async (t) => {
@@ -272,6 +305,26 @@ for (const kind of ['exception', 'rejection'] as const) {
     assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
   });
 }
+
+test('a crash aborts running tool calls at once (their abort listeners run) and still exits 1 without waiting for their cleanup', TIMEOUT, async (t) => {
+  const dir = workspace(t);
+  const abortMarker = path.join(dir, 'aborted');
+  const marker = path.join(dir, 'cleaned-up');
+  const child = start(t, dir, FIXTURE_BIN);
+  await initialize(child);
+  child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 10_000, marker, abortMarker } } });
+  await child.waitForStderr(/fixture: slow started/);
+  const begun = Date.now();
+  child.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'crash', arguments: { kind: 'exception' } } });
+  assert.deepEqual(await child.exited, { code: EXIT_CRASH, signal: null });
+  const took = Date.now() - begun;
+  assert.equal(readFileSync(abortMarker, 'utf8'), 'aborted', "the tool's abort listener ran before the exit");
+  assert.ok(!existsSync(marker), "the exit did not wait for the tool's 10 s cleanup");
+  // The exit itself is bounded by FLUSH_TIMEOUT_MS; the slack is for a loaded machine.
+  assert.ok(took < FLUSH_TIMEOUT_MS + 3_000, `exited ${took} ms after the crash`);
+  assert.match(child.stderr(), /appolo-mcp: uncaught exception: boom \*\*\*\n/);
+  assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
+});
 
 test('a crash whose reason cannot be formatted still exits 1, with a fallback line', TIMEOUT, async (t) => {
   const child = start(t, tmpdir(), FIXTURE_BIN);
@@ -347,6 +400,61 @@ async function stuckServer(stdout: Writable = new PassThrough()): Promise<StuckS
   await running;
   return { stdin, done, listeners, log: () => log, send };
 }
+
+test('runStdio: aborting deps.abort aborts running tools synchronously, without stopping the server', TIMEOUT, async () => {
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => (started = resolve));
+  let seen: unknown;
+  const waits = defineTool({
+    name: 'waits',
+    title: 'Waits',
+    description: 'Runs until aborted.',
+    input: z.object({}),
+    output: z.object({}),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run(_input, ctx) {
+      started();
+      return new Promise<Record<string, never>>((_resolve, reject) => {
+        const onAbort = (): void => {
+          seen = ctx.signal.reason;
+          reject(seen);
+        };
+        ctx.signal.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+  });
+  const stdin = new PassThrough();
+  const abort = new AbortController();
+  let log = '';
+  const done = runStdio(
+    {
+      cwd: tmpdir(),
+      home: '',
+      stdin,
+      stdout: new PassThrough(),
+      stderr: { write: (s: string) => (log += s) },
+      signals: { on: () => undefined, off: () => undefined },
+      abort: abort.signal,
+    },
+    { tools: [waits] },
+  );
+  const send = (message: object): void => void stdin.write(`${JSON.stringify(message)}\n`);
+  send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'raw', version: '0' } },
+  });
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'waits', arguments: {} } });
+  await running;
+  const reason = new Error('appolo-mcp crashed (test)');
+  abort.abort(reason);
+  assert.equal(seen, reason, "the tool's abort listener ran before abort() returned, with its reason");
+  assert.doesNotMatch(log, /shutting down/, 'the server keeps running');
+  stdin.end();
+  assert.equal(await done, EXIT_OK);
+});
 
 test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOUT, async () => {
   const server = await stuckServer();

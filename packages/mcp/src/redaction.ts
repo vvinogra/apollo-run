@@ -24,8 +24,15 @@ export const MIN_SECRET_VALUE_LENGTH = 8;
  * URL parsers read it), so an unencoded `@` in a password does not leave its tail visible. It never
  * runs across whitespace, `/`, `"` or `,`, so it stops inside its own URL, also in JSON or a list
  * (`{"url":"https://u:p@h","mail":"a@b.c"}` keeps `a@b.c`).
+ *
+ * Linear in the text, which a tool or a dependency controls. A match starts only where a run of
+ * scheme characters (`[a-z0-9+.-]`) starts, and the run's leading digits and `+.-` are matched
+ * without backtracking into the scheme (`...https://` and `1.2-https://` are masked, the prefix kept).
+ * A `\b` there would start a scan to the end of the run at every word in it: quadratic, seconds for
+ * `com.example.` repeated over 240 KB. Each part after `://` stops at the next `/`, so the parts of
+ * different URLs never overlap.
  */
-const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/)([^\s/?#@:]*):([^\s/?#",]+)@/gi;
+const URL_CREDENTIALS = /(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)([^\s/?#@:]*):([^\s/?#",]+)@/gi;
 
 /** Masks secret values in text. Callable, so it fits wherever a `(text) => string` is expected. */
 export interface Redactor {

@@ -559,6 +559,41 @@ test('secretRedactor: a URL password ends at its own URL; it never runs across "
   assert.equal(redact('ftp://u:p@ss:word@host,next@x'), 'ftp://u:***@host,next@x');
 });
 
+test('secretRedactor: a scheme after a run of digits or + . - is masked, the run kept', () => {
+  const redact = secretRedactor();
+  assert.equal(redact('connecting...postgres://app:pw@db/app'), 'connecting...postgres://app:***@db/app');
+  assert.equal(redact('--https://u:p@h 1.2-https://u:p@h x_https://u:p@h'), '--https://u:***@h 1.2-https://u:***@h x_https://u:***@h');
+  assert.equal(redact('see.https://u:p@h HTTPS://U:P@H'), 'see.https://u:***@h HTTPS://U:***@H');
+});
+
+test('secretRedactor: URL masking is linear; 240 KB adversarial texts take under 100 ms and a URL after them is still masked', () => {
+  const redact = secretRedactor();
+  const url = 'postgres://app:hunter2hunter2@db:5432/app';
+  const masked = 'postgres://app:***@db:5432/app';
+  const n = 240_000;
+  const adversarial: Record<string, string> = {
+    // A word boundary at every word of one long run of scheme characters: 4.6 s with `\b`.
+    'dotted words': 'com.example.'.repeat(n / 12),
+    'dashed letters': 'a-'.repeat(n / 2),
+    'plus letters': 'a+'.repeat(n / 2),
+    'a run of punctuation before one letter': '-'.repeat(n) + 'a',
+    'a password with no @': `a://u:${'p'.repeat(n)}`,
+    'a user with no colon': `a://${'u'.repeat(n)}`,
+    'colons after the scheme': `a://${':'.repeat(n)}`,
+    'schemes over and over': 'a://b:'.repeat(n / 6),
+    'colons and letters': 'a:'.repeat(n / 2),
+  };
+  assert.equal(redact(url), masked); // warm up the regex
+  for (const [what, text] of Object.entries(adversarial)) {
+    assert.ok(text.length >= n, what);
+    const begun = performance.now();
+    const out = redact(`${text} ${url}`);
+    const ms = performance.now() - begun;
+    assert.ok(ms < 100, `${what}: ${ms.toFixed(1)} ms`);
+    assert.ok(out === `${text} ${masked}`, `${what}: the text is kept and the URL after it masked`);
+  }
+});
+
 test('redactor.add masks secrets of 8 characters or more learned at runtime, from then on', () => {
   const redact = envSecretRedactor({});
   assert.equal(redact('login with runtime-secret-1'), 'login with runtime-secret-1');

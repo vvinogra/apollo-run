@@ -15,11 +15,13 @@ workspace upward from there, as `appolo run` does (the nearest `.appolo/` or `ap
 
 It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools. It exits 0 when the
 host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connection closes itself (a
-line over the 10 MiB limit). It exits 130 on SIGINT and 143 on SIGTERM. Shutdown aborts every
-running tool's signal, then waits up to 5 s for those calls to finish their cleanup before it
-exits; calls that arrive meanwhile are refused. A second signal exits at once. A write to a closed
-stdout or stderr is never a crash: logs stop and the shutdown above runs. An uncaught exception or
-unhandled rejection is logged to stderr (redacted) and always exits 1.
+line over the 10 MiB limit). It exits 129 on SIGHUP (the terminal or session went away), 130 on
+SIGINT and 143 on SIGTERM. Shutdown aborts every running tool's signal, then waits up to 5 s for
+those calls to finish their cleanup before it exits; calls that arrive meanwhile are refused. A
+second signal exits at once. A write to a closed stdout or stderr is never a crash: logs stop and
+the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
+(redacted) and always exits 1, within a second: it aborts every running tool's signal first, so
+their abort listeners run, but does not wait for their cleanup.
 
 ## Tools
 
@@ -74,7 +76,8 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   `CREDENTIAL`, `DSN`, or a `PAT` word (`GITHUB_PAT`), but not `PWD`, `OLDPWD`, `*_PATH`,
   `GIT_AUTHOR_*` or `GIT_CONFIG_KEY_<n>`. It also masks the password of any `scheme://user:password@`
   URL, in any text (the password never runs past `"`, `,`, whitespace or `/`, so JSON and lists
-  around it stay intact) and, taken from any env var's URL value, wherever it appears. Tools add
+  around it stay intact; the match is linear in the text's length) and, taken from any env var's
+  URL value, wherever it appears. Tools add
   secrets learned at runtime with `ctx.addSecret(value)` (8 chars or more, like env values).
 - **stdout is the protocol.** Only JSON-RPC goes to stdout. Logs go to stderr, `console.*` is
   rerouted to stderr, and the SDK's own diagnostics are sent to stderr.

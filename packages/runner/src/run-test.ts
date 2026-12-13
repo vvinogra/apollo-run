@@ -205,6 +205,30 @@ export interface TestResult {
   teardown?: TeardownResult;
   /** How many `sink.onEvent` calls threw (they are swallowed). Omitted when none did. */
   eventErrors?: number;
+  /**
+   * Set by runSuite when the test was retried: how many attempts ran. This result is the last,
+   * unless the last retry ended in an error (then the failed attempt before it stands; see the run's `retry` problem).
+   */
+  attempts?: number;
+  /** Set by runSuite: an earlier attempt failed and this one passed. */
+  flaky?: boolean;
+  /** Set by runSuite when the test was retried: the earlier attempts' messages (scrubbed), oldest first. */
+  flakyFailures?: string[];
+  /**
+   * Set by runSuite when the test was retried: what the meter charged for every other attempt
+   * (their `meteredCostUsd` plus teardown `costUsd`). Not part of `meteredCostUsd`, which stays
+   * this attempt's spend against its own cost limit.
+   */
+  retriedCostUsd?: number;
+  /** Set by runSuite when the test was retried: the other attempts' `durationMs` (teardown included). Not part of `durationMs`. */
+  retriedDurationMs?: number;
+  /**
+   * Set by runSuite when the test was retried: the other attempts' device actions (teardown
+   * included). Not part of `actionsUsed`, which stays this attempt's count against its own limit.
+   */
+  retriedActions?: number;
+  /** Set by runSuite when the test's last retry was stopped by the run's cost limit (the failed result before it stands). */
+  retryStoppedByRunLimit?: boolean;
 }
 
 export type TestEvent =

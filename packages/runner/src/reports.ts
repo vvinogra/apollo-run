@@ -29,6 +29,10 @@ export interface ReportTest extends Pick<TestResult, 'testId' | 'status' | 'mess
   steps?: readonly { status: string; result?: { cause?: string } }[];
   meteredCostUsd?: number;
   teardown?: { costUsd: number };
+  /** Spend of the test's other attempts when it was retried (teardown included). Counted in the test's cost. */
+  retriedCostUsd?: number;
+  /** Time of the test's other attempts when it was retried. Counted in the test's time. */
+  retriedDurationMs?: number;
   /** The test file, relative to the tests dir (CompiledTest.relativePath). The JUnit classname. */
   file?: string;
   /** The params row this case ran with (CompiledTest.params). */
@@ -151,7 +155,10 @@ const NOT_STARTED_TEXT: Record<NotStartedTest['notStarted'], string> = {
 };
 const notStartedText = (t: NotStartedTest): string => NOT_STARTED_TEXT[t.notStarted];
 
-const testCost = (t: ReportTest): number => (t.meteredCostUsd ?? 0) + (t.teardown?.costUsd ?? 0);
+/** Every attempt's spend: the last one's (teardown included) plus the earlier ones'. */
+const testCost = (t: ReportTest): number => (t.meteredCostUsd ?? 0) + (t.teardown?.costUsd ?? 0) + (t.retriedCostUsd ?? 0);
+/** Every attempt's time. */
+const testDuration = (t: ReportTest): number => t.durationMs + (t.retriedDurationMs ?? 0);
 
 // ---- JUnit XML ----
 
@@ -167,7 +174,7 @@ function detailBody(t: ReportTest): string {
 }
 
 function testcase(t: ReportTest, prefix: string | undefined): string {
-  const out = [`    <testcase${attrs(caseAttrs(t, prefix, t.durationMs))}>`];
+  const out = [`    <testcase${attrs(caseAttrs(t, prefix, testDuration(t)))}>`];
   const props: [string, string][] = [];
   if (t.flaky) props.push(['flaky', 'true']);
   for (const a of t.artifacts ?? []) props.push(['artifact', a]);
@@ -303,7 +310,7 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
     `${notStarted.length} skipped`,
   ].join(', ');
   const rows = [
-    ...run.tests.map((t) => ({ status: statusLabel(t), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(t.durationMs)} | ${formatUsd(testCost(t))} |` })),
+    ...run.tests.map((t) => ({ status: statusLabel(t), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(testDuration(t))} | ${formatUsd(testCost(t))} |` })),
     ...notStarted.map((t) => ({ status: 'skipped', render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(notStartedText(t))} | - | - |` })),
   ].map((r, i) => ({ ...r, i })).sort((a, b) => rowRank(a.status) - rowRank(b.status) || a.i - b.i);
   const shown = rows.slice(0, maxRows);
@@ -383,7 +390,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       reason: t.reason ?? null,
       budgetScope: t.budgetScope ?? null,
       message: t.message,
-      durationMs: finite(t.durationMs),
+      durationMs: finite(testDuration(t)),
       costUsd: finite(testCost(t)),
       artifacts: [...(t.artifacts ?? [])],
       flakyFailures: [...(t.flakyFailures ?? [])],

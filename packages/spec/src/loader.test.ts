@@ -26,6 +26,27 @@ test('retries: -1 is rejected with the field and its line', async () => {
   assert.match(err.message, /t\.yaml:4:\d+: retries: /);
 });
 
+test('retries above 10 are rejected with a clear message; 10 is accepted', async () => {
+  const err = await loadError(yaml('name: Many retries', 'steps:', '  - Tap "OK"', 'retries: 11'));
+  const issue = err.issues.find((i) => i.field === 'retries');
+  assert.ok(issue, err.message);
+  assert.equal(issue.line, 4);
+  assert.match(issue.message, /retries must be at most 10/);
+  const root = await makeTree({ 't.yaml': yaml('name: Ten', 'steps:', '  - Tap "OK"', 'retries: 10') });
+  const [t] = await compileTestFile(path.join(root, 't.yaml'));
+  assert.equal(t!.retries, 10);
+});
+
+test('a "#" in a test file path is a SpecError: the runner reserves it in test ids', async () => {
+  const root = await makeTree({ 'auth/a#2.yaml': yaml('name: Hash', 'steps:', '  - Tap "OK"'), 'b#c/x.yaml': yaml('name: Dir', 'steps:', '  - Tap "OK"') });
+  for (const rel of ['auth/a#2.yaml', 'b#c/x.yaml']) {
+    const err = await compileTestFile(path.join(root, rel), { testsDir: root }).then(() => assert.fail('expected a SpecError'), (e: unknown) => e);
+    assert.ok(err instanceof SpecError, String(err));
+    assert.match(err.message, /must not contain "#"/);
+    assert.ok(err.issues[0]!.file.endsWith(rel.split('/').join(path.sep)));
+  }
+});
+
 test('max_actions must be a positive integer', async () => {
   for (const bad of ['0', '2.5', '-1']) {
     const err = await loadError(yaml('name: Bad actions', 'steps:', '  - Tap "OK"', `max_actions: ${bad}`));

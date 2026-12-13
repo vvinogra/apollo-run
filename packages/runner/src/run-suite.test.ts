@@ -13,6 +13,7 @@ import { runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } f
 import type { ArtifactSink, TestResult } from './run-test.js';
 import type { DriverAction } from '@appolo/devices';
 import type { RunSummaryJson } from './reports.js';
+import { formatUsd } from './budget-report.js';
 
 function counterApp(): FakeAppSpec {
   return {
@@ -506,4 +507,385 @@ test("a sink's artifact paths reach JUnit attachments and summary.json", async (
   assert.match(junit, /<property name="artifact" value="tests\/a\/log\.txt"\/>/);
   const json = await summary(out);
   assert.deepEqual(json.tests.map((x) => x.artifacts), [['tests/a/screen-1.png', 'tests/a/log.txt'], []]);
+});
+
+// ---- retries and flaky tests ----
+
+/** Per test, one planner script per attempt (the last one repeats); replaces the harness's llm. */
+function perAttempt(h: Harness, scripts: Record<string, FakeStep[][]>): void {
+  const count = new Map<string, number>();
+  h.input.llm = (meter, t) => {
+    const n = count.get(t.id) ?? 0;
+    count.set(t.id, n + 1);
+    const list = scripts[t.id] ?? [[tap(), done()]];
+    return fakeLlm({ planner: [...list[Math.min(n, list.length - 1)]!] }, { meter, pricing: PRICING }).llm;
+  };
+}
+const withRetries = (id: string, retries: number): CompiledTest => ({ ...compiled(id), retries });
+
+test('fails, then passes on a retry: flaky, exit 0; each attempt has its own device lease and artifacts dir', async (t) => {
+  const sinks = sinkLog((test, dir) => ({ artifacts: () => [`${path.relative(h.input.artifactsDir, dir).split(path.sep).join('/')}/log.txt`] }));
+  const h = await harness([], {}, { sink: sinks.factory });
+  h.input = { ...h.input, tests: [withRetries('flows/a', 2), compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { 'flows/a': [[failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  const a = out.results[0]!;
+  assert.deepEqual([a.testId, a.status, a.flaky, a.attempts], ['flows/a', 'passed', true, 2]);
+  assert.equal(a.flakyFailures?.length, 1);
+  assert.match(a.flakyFailures![0]!, /error banner shown/);
+  assert.equal(out.results[1]!.attempts, undefined, 'a test that passed at once has no attempts field');
+  assert.deepEqual(h.acquired, ['flows/a', 'flows/a', 'b'], 'a fresh lease per attempt; no third attempt after the pass');
+  assert.deepEqual(h.released, [{ testId: 'flows/a', reset: false }, { testId: 'flows/a', reset: false }, { testId: 'b', reset: false }]);
+  const root = h.input.artifactsDir;
+  assert.deepEqual(sinks.dirs, [path.join(root, 'tests', 'flows', 'a'), path.join(root, 'attempts', '2', 'flows', 'a'), path.join(root, 'tests', 'b')]);
+  assert.deepEqual(sinks.finished, ['flows/a', 'flows/a', 'b'], 'every attempt finishes its own sink');
+  const json = await summary(out);
+  assert.deepEqual(json.totals, { tests: 2, passed: 2, flaky: 1, failed: 0, errors: 0, skipped: 0 });
+  assert.equal(json.tests[0]!.status, 'flaky');
+  assert.deepEqual(json.tests[0]!.artifacts, ['tests/flows/a/log.txt', 'attempts/2/flows/a/log.txt'], "both attempts' artifacts are listed");
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<flakyFailure message="[^"]*error banner shown[^"]*" type="flaky">/);
+  assert.equal(out.budget.tests.length, 2, 'one budget entry per test, not per attempt');
+});
+
+test('fails, then passes on a retry, with strict: exit 1', async (t) => {
+  const h = await harness([], {}, { strict: true });
+  h.input = { ...h.input, tests: [withRetries('a', 1)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  assert.equal(out.results[0]!.flaky, true);
+  assert.equal(out.exitCode, 1);
+});
+
+test('every attempt fails: the last result is failed, earlier ones are rerun failures, exit 1', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed()]] });
+  const out = await runSuite(h.input);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.flaky, a.attempts, a.flakyFailures?.length], ['failed', undefined, 3, 2]);
+  assert.equal(h.acquired.length, 3);
+  assert.equal(h.finished.length, 3);
+  assert.equal(out.exitCode, 1);
+  const junit = await readFile(out.reports!.junit, 'utf8');
+  assert.equal(junit.match(/<rerunFailure /g)?.length, 2);
+  assert.doesNotMatch(junit, /<flakyFailure /);
+  assert.equal((await summary(out)).tests[0]!.flakyFailures.length, 2);
+});
+
+test('no retry once the run is cancelled', async (t) => {
+  const cancel = new AbortController();
+  const h = await harness([], {}, { signal: cancel.signal, sink: () => ({ finish: () => { cancel.abort(); } }) });
+  h.input = { ...h.input, tests: [withRetries('a', 3), compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual([out.results[0]!.status, out.results[0]!.attempts], ['failed', undefined]);
+  assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['b', 'cancelled']]);
+  assert.equal(out.exitCode, 2);
+});
+
+test('no retry once the run cost limit is reached; every attempt is charged to the run', async (t) => {
+  // $0.01 per attempt, $0.02 for the run: the second attempt reaches the limit, a third never starts.
+  const h = await harness([], {}, { budget: { maxCostUsdPerRun: 0.02 } });
+  h.input = { ...h.input, tests: [withRetries('a', 5)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed(0.01)]] });
+  const out = await runSuite(h.input);
+  assert.equal(h.acquired.length, 2);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.attempts], ['failed', 2]);
+  assert.ok(Math.abs(out.budget.cost.used - 0.02) < 1e-9, `run spend counts both attempts, got ${out.budget.cost.used}`);
+  assert.ok(Math.abs(a.meteredCostUsd - 0.01) < 1e-9, 'the result is the last attempt, with its own fresh test budget');
+  assert.equal(out.exitCode, 1);
+});
+
+test('results that are not a test failure are not retried', async (t) => {
+  // An infra error (no device) on the first attempt is final.
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.acquireDriver = async (test) => { h.acquired.push(test.id); throw new Error('no emulator'); };
+  const out = await runSuite(h.input);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual([out.results[0]!.reason, out.results[0]!.attempts], ['infra', undefined]);
+});
+
+test('a timeout is retried, with a fresh time budget', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [{ ...withRetries('a', 1), timeout_s: 0.05 }] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let calls = 0;
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    const lease = await acquire(test, signal);
+    if (++calls === 1) {
+      const perform = lease.driver.perform.bind(lease.driver);
+      // The first attempt's tap is slow but honours its signal.
+      lease.driver.perform = (a, s) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { perform(a, s).then(resolve, reject); }, 1_000);
+        s?.addEventListener('abort', () => { clearTimeout(timer); reject(s.reason as Error); }, { once: true });
+      });
+    }
+    return lease;
+  };
+  const out = await runSuite(h.input);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.flaky, a.attempts], ['passed', true, 2]);
+  assert.match(a.flakyFailures![0]!, /timed out/);
+});
+
+test('a retry that gets no device keeps the failed result and adds a no-device problem', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed()]] });
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    if (h.acquired.length) throw new Error('emulator crashed');
+    return acquire(test, signal);
+  };
+  const out = await runSuite(h.input);
+  assert.deepEqual([out.results[0]!.status, out.results[0]!.attempts], ['failed', undefined]);
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['no-device', 'a']]);
+  assert.match(out.problems[0]!.message, /^retry 1 of test a not run: no device: emulator crashed$/);
+  assert.equal(out.exitCode, 2);
+});
+
+test('input.retries overrides the tests\' own retries', async (t) => {
+  const h = await harness([], {}, { retries: 0 });
+  h.input = { ...h.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  assert.deepEqual(h.acquired, ['a']);
+  assert.equal(out.results[0]!.status, 'failed');
+
+  const g = await harness([], {}, { retries: 1 });
+  g.input = { ...g.input, tests: [compiled('a')] };
+  t.after(() => rm(g.dir, { recursive: true, force: true }));
+  perAttempt(g, { a: [[failed()], [tap(), done()]] });
+  const out2 = await runSuite(g.input);
+  assert.deepEqual([out2.results[0]!.status, out2.results[0]!.flaky], ['passed', true]);
+});
+
+const close = (actual: number, expected: number, what: string): void => {
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${what}: expected ${expected}, got ${actual}`);
+};
+
+test('a retried test reports the spend and time of every attempt, teardown included; attempt 2 teardown is metered as <id>#2#teardown', async (t) => {
+  const sinks = sinkLog();
+  const h = await harness([], {}, { sink: sinks.factory });
+  const teardownTest: CompiledTest = { ...withRetries('a', 1), teardown: [{ kind: 'action', text: 'Tap Next', source }] };
+  h.input = { ...h.input, tests: [teardownTest, compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // Attempt 1: fails ($0.01), teardown $0.002. Attempt 2: passes ($0.02), teardown $0.003. b: $0.004.
+  let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
+  perAttempt(h, { a: [[failed(0.01), tap(0.002), done()], [tap(0.02), done(), tap(0.003), done()]], b: [[tap(0.004), done()]] });
+  const llm = h.input.llm;
+  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.flaky, a.attempts], ['passed', true, 2]);
+  const m = meter!;
+  const spent = (id: string): number => m.total(id).costUsd;
+  // Every reply costs at least $0.0001 (the fake's default tokens), so compare with the meter.
+  assert.ok(spent('a#2#teardown') >= 0.003, 'attempt 2 teardown is charged under its own id');
+  assert.ok(spent('a#teardown') >= 0.002 && spent('a#teardown') < 0.003, 'attempt 1 teardown is charged under the test id');
+  close(a.meteredCostUsd, spent('a#2'), 'the result keeps its own attempt spend against its limit');
+  close(a.teardown!.costUsd, spent('a#2#teardown'), "attempt 2's teardown is the result's");
+  close(a.retriedCostUsd!, spent('a') + spent('a#teardown'), "attempt 1's spend and teardown");
+  assert.ok(a.retriedDurationMs !== undefined && a.retriedDurationMs >= 0);
+  const all = a.meteredCostUsd + a.teardown!.costUsd + a.retriedCostUsd!;
+
+  const json = await summary(out);
+  close(json.costUsd, json.budget!.costUsd, 'summary cost equals the run meter');
+  close(json.tests[0]!.costUsd!, all, 'per-test cost covers both attempts');
+  assert.equal(json.tests[0]!.durationMs, a.durationMs + a.retriedDurationMs!, 'per-test duration covers both attempts');
+  assert.equal(out.budget.topSpenders[0]!.testId, 'a');
+  close(out.budget.topSpenders[0]!.costUsd, all, 'top spender counts every attempt');
+  close(out.budget.tests[0]!.retriedCostUsd!, a.retriedCostUsd!, 'budget entry lists the other attempts');
+  const md = await readFile(out.reports!.summary, 'utf8');
+  assert.ok(md.includes(`, ${formatUsd(json.budget!.costUsd)}`), md);
+  assert.ok(md.includes(`| a | flaky |`) && md.includes(`| ${formatUsd(all)} |`), md);
+});
+
+test('a retried test whose attempts took time reports all of it in JUnit and summary.json', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [{ ...withRetries('a', 1), timeout_s: 0.05 }] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let calls = 0;
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    const lease = await acquire(test, signal);
+    if (++calls === 1) {
+      // The first attempt's tap honours its signal and is stopped by the 50 ms timeout (timers may fire a little early: >= 40 below).
+      lease.driver.perform = (_a, s) => new Promise((_resolve, reject) => {
+        s?.addEventListener('abort', () => { reject(s.reason as Error); }, { once: true });
+      });
+    }
+    return lease;
+  };
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const out = await runSuite(h.input).finally(() => clearTimeout(keepAlive));
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.attempts], ['passed', 2]);
+  assert.ok(a.retriedDurationMs! >= 40, `the timed-out attempt's time is kept, got ${a.retriedDurationMs}`);
+  const json = await summary(out);
+  assert.equal(json.tests[0]!.durationMs, a.durationMs + a.retriedDurationMs!);
+  const junit = await readFile(out.reports!.junit, 'utf8');
+  const time = Number(/<testcase [^>]*time="([\d.]+)"/.exec(junit)![1]);
+  assert.ok(time >= 0.04, `JUnit time covers both attempts, got ${time}`);
+});
+
+test('an attempt that left the device unsettled is not retried; the device is released with reset: true', async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [{ ...withRetries('a', 2), timeout_s: 0.05 }, compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    const lease = await acquire(test, signal);
+    // a's tap ignores its signal and outlives the grace period.
+    if (test.id === 'a') lease.driver.perform = async () => { await gate; };
+    return lease;
+  };
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const out = await runSuite(h.input).finally(() => clearTimeout(keepAlive));
+  open();
+  const a = out.results[0]!;
+  assert.deepEqual([a.reason, a.deviceSettled, a.attempts], ['timeout', false, undefined]);
+  assert.match(a.message, /\(not retried: device still busy\)$/);
+  assert.deepEqual(h.acquired, ['a', 'b'], 'no second attempt');
+  assert.deepEqual(h.released, [{ testId: 'a', reset: true }, { testId: 'b', reset: false }]);
+  assert.deepEqual(out.problems, []);
+  assert.equal(out.exitCode, 1);
+});
+
+test('a retry that ends in an error keeps the failed result and its earlier rerun failures, and adds a retry problem: exit 2', async (t) => {
+  const sinks = sinkLog((test, dir) => ({ artifacts: () => [`${path.relative(h.input.artifactsDir, dir).split(path.sep).join('/')}/log.txt`] }));
+  const h = await harness([], {}, { sink: sinks.factory });
+  h.input = { ...h.input, tests: [withRetries('a', 3)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // Attempts 1 and 2 fail ($0.01 each); attempt 3's planner has no reply: an error, not a verdict.
+  perAttempt(h, { a: [[failed(0.01)], [failed(0.01)], []] });
+  const out = await runSuite(h.input);
+  assert.equal(h.acquired.length, 3, 'no fourth attempt after the error');
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.reason, a.attempts], ['failed', undefined, 3]);
+  assert.match(a.message, /error banner shown/);
+  assert.equal(a.flakyFailures?.length, 2, "attempt 1's message, then why attempt 3 does not count: attempt 2 is the result");
+  assert.match(a.flakyFailures![1]!, /^retry 2 of test a ended in an error, the failed result stands: /);
+  close(a.retriedCostUsd!, 0.01, "attempts 1 and 3's spend");
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['retry', 'a']]);
+  assert.match(out.problems[0]!.message, /^retry 2 of test a ended in an error, the failed result stands: /);
+  assert.equal(out.exitCode, 2);
+  const json = await summary(out);
+  assert.equal(json.tests[0]!.status, 'failed');
+  assert.equal(json.tests[0]!.artifacts.length, 3, "every attempt's artifacts are listed");
+  assert.deepEqual(json.tests[0]!.flakyFailures, a.flakyFailures);
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<rerunFailure message="retry 2 of test a ended in an error/);
+  close(json.costUsd, json.budget!.costUsd, 'summary cost equals the run meter');
+});
+
+test('a programmer error on a retry keeps the earlier attempts\' messages, spend and artifacts', async (t) => {
+  const sinks = sinkLog((test, dir) => ({ artifacts: () => [`${path.relative(h.input.artifactsDir, dir).split(path.sep).join('/')}/log.txt`] }));
+  let runs = 0;
+  // A valid assertion timeout for attempt 1, an invalid one (a RangeError in runTest) for attempt 2.
+  const testOptions = { appIds: [SHOP_APP], graceMs: 50, get assertionTimeoutMs(): number | undefined { return runs++ ? -1 : undefined; } };
+  const h = await harness([], {}, { sink: sinks.factory, testOptions });
+  h.input = { ...h.input, tests: [withRetries('a', 2), compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed(0.01)]] });
+  await assert.rejects(runSuite(h.input), RangeError);
+  assert.deepEqual(h.acquired, ['a', 'a']);
+  assert.deepEqual(h.released, [{ testId: 'a', reset: false }, { testId: 'a', reset: true }]);
+  const json = JSON.parse(await readFile(path.join(h.input.artifactsDir, 'summary.json'), 'utf8')) as RunSummaryJson;
+  const a = json.tests[0]!;
+  assert.deepEqual([a.id, a.status, a.type], ['a', 'error', 'infra']);
+  assert.match(a.message!, /^runner error: assertionTimeoutMs/);
+  assert.equal(a.flakyFailures.length, 1);
+  assert.match(a.flakyFailures[0]!, /error banner shown/);
+  assert.deepEqual(a.artifacts, ['tests/a/log.txt']);
+  close(a.costUsd!, 0.01, "attempt 1's spend");
+  assert.deepEqual(json.tests[1]!.type, 'aborted');
+});
+
+test('a retry stopped by the run cost limit keeps the failed result, says why in its rerun failures and counts as stopped by the run limit', async (t) => {
+  // Attempt 1 fails ($0.01); attempt 2's first reply ($0.025) takes the run past its $0.03 limit.
+  const h = await harness([], {}, { budget: { maxCostUsdPerRun: 0.03 } });
+  h.input = { ...h.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[failed(0.01)], [tap(0.025), done()]] });
+  const out = await runSuite(h.input);
+  assert.equal(h.acquired.length, 2);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.reason, a.attempts, a.retryStoppedByRunLimit], ['failed', undefined, 2, true]);
+  assert.deepEqual(out.problems.map((p) => [p.kind, p.message]), [['retry', 'retry 1 of test a was stopped by the run cost limit, the failed result stands']]);
+  assert.deepEqual(a.flakyFailures, ['retry 1 of test a was stopped by the run cost limit, the failed result stands']);
+  assert.equal(out.budget.stoppedByRunLimit, 1);
+  assert.equal(out.budget.tests[0]!.retryStoppedByRunLimit, true);
+  assert.equal(out.exitCode, 2);
+  const json = await summary(out);
+  assert.deepEqual(json.tests[0]!.flakyFailures, a.flakyFailures);
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<rerunFailure message="retry 1 of test a was stopped by the run cost limit/);
+});
+
+test("a retried test's other attempts' device actions and time count in the run totals; per-test values are the last attempt's", async (t) => {
+  const h = await harness([]);
+  h.input = { ...h.input, tests: [withRetries('a', 1)] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { a: [[tap(), tap(), failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.flaky, a.actionsUsed, a.retriedActions], ['passed', true, 1, 2]);
+  const b = out.budget.tests[0]!;
+  assert.equal(b.actions.used, 1, 'per-test actions are the last attempt, against its own limit');
+  assert.equal(b.retriedActions, 2);
+  assert.equal(b.retriedDurationMs, a.retriedDurationMs || undefined);
+  assert.equal(out.budget.actionsUsed, 3, 'run actions count every attempt');
+  assert.equal((await summary(out)).budget!.actionsUsed, 3);
+});
+
+test('a runner error after the meter charged the attempt keeps that spend, teardown included: summary cost equals the run meter', async (t) => {
+  // A clock whose clearTimeout fails for the test's own timer (timeout_s 123): runTest's
+  // budget.dispose() then throws after the steps and teardown were charged, a programmer error.
+  const clock = {
+    now: () => Date.now(),
+    setTimeout: (fn: () => void, ms: number): unknown => {
+      const handle = setTimeout(fn, ms);
+      handle.unref();
+      return ms === 123_000 ? { broken: handle } : handle;
+    },
+    clearTimeout: (handle: unknown): void => {
+      if (typeof handle === 'object' && handle !== null && 'broken' in handle) {
+        clearTimeout(handle.broken as ReturnType<typeof setTimeout>);
+        throw new Error('clock broke');
+      }
+      clearTimeout(handle as ReturnType<typeof setTimeout>);
+    },
+  };
+  const h = await harness([], {}, { clock });
+  const teardownTest: CompiledTest = { ...compiled('a'), timeout_s: 123, teardown: [{ kind: 'action', text: 'Tap Next', source }] };
+  h.input = { ...h.input, tests: [teardownTest, compiled('b')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  let meter: Parameters<RunSuiteInput['llm']>[0] | undefined;
+  perAttempt(h, { a: [[tap(0.01), done(), tap(0.002), done()]] });
+  const llm = h.input.llm;
+  h.input.llm = (m, test) => { meter = m; return llm(m, test); };
+  await assert.rejects(runSuite(h.input), /clock broke/);
+  const json = JSON.parse(await readFile(path.join(h.input.artifactsDir, 'summary.json'), 'utf8')) as RunSummaryJson;
+  assert.deepEqual([json.tests[0]!.status, json.tests[0]!.type], ['error', 'infra']);
+  assert.match(json.tests[0]!.message!, /^runner error: clock broke$/);
+  const m = meter!;
+  assert.ok(m.total('a').costUsd >= 0.01 && m.total('a#teardown').costUsd >= 0.002, 'the attempt and its teardown were charged');
+  close(json.tests[0]!.costUsd!, m.total('a').costUsd + m.total('a#teardown').costUsd, "the test's cost is what the meter charged");
+  close(json.costUsd, json.budget!.costUsd, 'summary cost equals the run meter');
+  close(json.budget!.costUsd, m.total().costUsd, 'budget cost is the run meter');
 });

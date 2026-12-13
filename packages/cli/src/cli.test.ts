@@ -12,7 +12,7 @@ import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } fr
 import type { Driver } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
-import { main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
+import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
 
@@ -119,6 +119,46 @@ test('parseRunArgs: numeric flags take plain decimals only; --max-actions takes 
   for (const raw of ['1.0', '2.5', '99999999999999999999']) {
     assert.throws(() => parseRunArgs(['--max-actions', raw]), { name: 'UsageError' }, raw);
   }
+});
+
+test('parseRunArgs: --retries takes a decimal integer from 0 to 10', () => {
+  assert.equal(parseRunArgs(['--retries', '2']).retries, 2);
+  assert.equal(parseRunArgs(['--retries', '0']).retries, 0);
+  assert.equal(parseRunArgs(['--retries', '007']).retries, 7);
+  assert.equal(parseRunArgs(['--retries', '10']).retries, 10);
+  assert.equal('retries' in parseRunArgs([]), false, 'absent unless given: the tests keep their own retries');
+  for (const raw of ['0x10', '1e3', '0b1', ' 5', '5 ', '+5', '-1', '1.5', '1.0', '.5', 'Infinity', 'NaN', '', '11', '1000', '99999999999999999999']) {
+    assert.throws(() => parseRunArgs([`--retries=${raw}`]), { name: 'UsageError', message: /--retries must be an integer from 0 to 10, got/ }, `"${raw}"`);
+  }
+  assert.match(USAGE, /--retries <n>/);
+});
+
+test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0), --strict makes it 1, --retries 0 disables', async (t) => {
+  // A fresh planner per attempt: the first attempt of each run fails, the later ones pass.
+  const script = (w: World): void => {
+    let calls = 0;
+    w.deps.llm = (_config, meter) => fakeLlm({ planner: calls++ === 0 ? [failed()] : [tap(), done()] }, { meter }).llm;
+  };
+  const files = { '.appolo/tests/a.yaml': `name: A\nretries: 3\nsteps:\n  - Tap Next\n` };
+  const w = await world(t, files);
+  script(w);
+  assert.equal(await main(['run', '--retries', '1'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const art = path.join(w.root, 'artifacts');
+  const summary = JSON.parse(await readFile(path.join(art, 'summary.json'), 'utf8')) as { totals: { flaky: number }; tests: { status: string; artifacts: string[]; flakyFailures: string[] }[] };
+  assert.equal(summary.totals.flaky, 1);
+  assert.equal(summary.tests[0]!.flakyFailures.length, 1);
+  assert.ok(summary.tests[0]!.artifacts.includes('artifacts/tests/a/events.jsonl'));
+  assert.ok(summary.tests[0]!.artifacts.includes('artifacts/attempts/2/a/events.jsonl'), JSON.stringify(summary.tests[0]!.artifacts));
+  assert.equal(w.released.length, 2, 'each attempt releases its device');
+
+  const s = await world(t, files);
+  script(s);
+  assert.equal(await main(['run', '--retries', '1', '--strict'], s.deps), 1);
+
+  const z = await world(t, files);
+  script(z);
+  assert.equal(await main(['run', '--retries', '0'], z.deps), 1, 'no retry: the failure stands');
+  assert.equal(z.released.length, 1);
 });
 
 test('usage errors exit 2 with a message; --help exits 0', async () => {

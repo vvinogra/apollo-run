@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** The most retries a test may ask for (`retries:` in a test, `--retries` on the CLI). */
+export const MAX_RETRIES = 10;
+
 /** Platforms a test can target. */
 export const Platform = z.enum(['android', 'ios']);
 export type Platform = z.infer<typeof Platform>;
@@ -56,7 +59,7 @@ export const TestCase = z.strictObject({
   max_cost_usd: z.number().positive().optional(),
   /** Device actions for the whole test (a running total across its steps); the runner clamps it by its cap. */
   max_actions: z.number().int().positive().optional(),
-  retries: z.number().int().min(0).default(0),
+  retries: z.number().int().min(0).max(MAX_RETRIES, { error: `retries must be at most ${MAX_RETRIES}` }).default(0),
   setup: z.array(Step).default([]),
   steps: z.array(Step).min(1),
   expected_state: z.array(Expectation).default([]),

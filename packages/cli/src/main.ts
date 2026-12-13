@@ -12,7 +12,7 @@ import {
   type RunProblem,
   type SuiteTestOptions,
 } from '@appolo/runner';
-import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { MAX_RETRIES, findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
 
@@ -80,6 +80,7 @@ Commands:
 Run options:
   --profile flash|pro      Agent profile (default flash)
   --strict                 Flaky tests count as failed
+  --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's retries; 0 disables)
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --env <name>             Env name or file (default: dev, or the only env)
   --max-cost-usd <usd>     Cap on each test's cost
@@ -97,6 +98,8 @@ export interface RunOptions {
   paths: string[];
   profile: Profile;
   strict: boolean;
+  /** `--retries`: overrides every test's own `retries`. */
+  retries?: number;
   artifacts: string;
   env?: string;
   maxCostUsd?: number;
@@ -121,6 +124,15 @@ function positiveNumber(flag: string, raw: string | undefined, integer = false):
   return n;
 }
 
+function retryCount(flag: string, raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = Number(raw);
+  if (!INTEGER.test(raw) || !Number.isSafeInteger(n) || n > MAX_RETRIES) {
+    throw new UsageError(`--${flag} must be an integer from 0 to ${MAX_RETRIES}, got "${raw}"`);
+  }
+  return n;
+}
+
 function oneOf<T extends string>(flag: string, raw: string | undefined, allowed: readonly T[]): T | undefined {
   if (raw === undefined) return undefined;
   if (!(allowed as readonly string[]).includes(raw)) throw new UsageError(`--${flag} must be one of ${allowed.join(', ')}, got "${raw}"`);
@@ -139,6 +151,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
       options: {
         profile: { type: 'string' },
         strict: { type: 'boolean' },
+        retries: { type: 'string' },
         artifacts: { type: 'string' },
         env: { type: 'string' },
         'max-cost-usd': { type: 'string' },
@@ -168,6 +181,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   const maxCostUsd = positiveNumber('max-cost-usd', values['max-cost-usd']);
   const timeoutS = positiveNumber('timeout-s', values['timeout-s']);
   const maxActions = positiveNumber('max-actions', values['max-actions'], true);
+  const retries = retryCount('retries', values.retries);
   const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
   const device = nonEmpty('device', values.device);
   const models = nonEmpty('models', values.models);
@@ -177,6 +191,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
     ...(timeoutS !== undefined ? { timeoutS } : {}),
     ...(maxActions !== undefined ? { maxActions } : {}),
+    ...(retries !== undefined ? { retries } : {}),
     ...(platform ? { platform } : {}),
     ...(device !== undefined ? { device } : {}),
     ...(models !== undefined ? { models } : {}),
@@ -343,6 +358,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       artifactsDir,
       sink: (_test, dir) => jsonlSink(dir, { scrub, relativeTo: cwd }),
       strict: opts.strict,
+      ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
       problems,
       ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
       testOptions: {

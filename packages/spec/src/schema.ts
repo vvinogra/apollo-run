@@ -21,22 +21,39 @@ export const Assertion = z.union([
 ], { error: 'assert must be one of: visible, not_visible, text_equals {target, value}, app_in_foreground, checked' });
 export type Assertion = z.infer<typeof Assertion>;
 
-export const AssertStep = z.strictObject({ assert: Assertion });
+/** A device role in a multi-device test (`devices:` keys, `on:` values). */
+export const RoleName = z.string().regex(/^[a-z][a-z0-9_-]*$/, 'role names start with a lowercase letter and use a-z, 0-9, _ and -');
+export type RoleName = z.infer<typeof RoleName>;
+
+/** One device role of a multi-device test. */
+export const DeviceRole = z.strictObject({ platform: Platform.optional() });
+export type DeviceRole = z.infer<typeof DeviceRole>;
+
+/** `on: <role>`: the device a step runs on, in a test that declares `devices:`. */
+const On = { on: RoleName.optional() };
+
+export const AssertStep = z.strictObject({ ...On, assert: Assertion });
 export type AssertStep = z.infer<typeof AssertStep>;
 
 export const FlowCall = z
   .strictObject({
+    ...On,
     flow: z.string().min(1),
     with: z.record(z.string(), Scalar).optional(),
   })
   .describe('Reusable sub-flow');
 export type FlowCall = z.infer<typeof FlowCall>;
 
+/** A natural-language step as an object, so it can name its device: `{on: bob, do: "..."}`. */
+export const DoStep = z.strictObject({ ...On, do: z.string().min(1) }).describe('Natural-language step on a device');
+export type DoStep = z.infer<typeof DoStep>;
+
 export const Step = z.union([
   z.string().min(1).describe('Natural-language step for the agent'),
+  DoStep,
   AssertStep,
   FlowCall,
-], { error: 'a step must be text, {assert: ...} or {flow: <name>, with: {...}}' });
+], { error: 'a step must be text, {do: ...}, {assert: ...} or {flow: <name>, with: {...}}, each object optionally with on: <role>' });
 export type Step = z.infer<typeof Step>;
 
 /** One data row for a data-driven test. */
@@ -44,7 +61,7 @@ export const ParamsRow = z.record(z.string().regex(/^[A-Za-z0-9_-]+$/, 'param na
 export type ParamsRow = z.infer<typeof ParamsRow>;
 
 export const Expectation = z.union([z.string().min(1), AssertStep], {
-  error: 'expected_state entries must be text or {assert: ...}',
+  error: 'expected_state entries must be text or {assert: ...} (optionally with on: <role>)',
 });
 export type Expectation = z.infer<typeof Expectation>;
 
@@ -54,6 +71,18 @@ export const TestCase = z.strictObject({
   description: z.string().optional(),
   tags: z.array(z.string().min(1)).default([]),
   platforms: z.array(Platform).min(1).optional(),
+  /** Device roles of a multi-device test, in order; the first is the default for steps without `on:`. */
+  devices: z.record(z.string(), DeviceRole)
+    .superRefine((d, ctx) => {
+      if (Object.keys(d).length === 0) ctx.addIssue({ code: 'custom', message: 'devices must declare at least one role' });
+      for (const role of Object.keys(d)) {
+        if (!RoleName.safeParse(role).success) {
+          ctx.addIssue({ code: 'custom', path: [role], message: `role "${role}": role names start with a lowercase letter and use a-z, 0-9, _ and -` });
+        }
+      }
+    })
+    .optional()
+    .describe('Multi-device test: role name to {platform?}'),
   params: z.array(ParamsRow).min(1).optional().describe('Data-driven: one run per row'),
   timeout_s: z.number().positive().optional(),
   max_cost_usd: z.number().positive().optional(),

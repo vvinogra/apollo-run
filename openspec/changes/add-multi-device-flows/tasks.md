@@ -7,10 +7,10 @@
 
 ## 2. DSL per-step device targeting (appolo-ins.2)
 
-- [ ] 2.1 Schema: `devices:`, `on:` on steps, `{on, do}` steps, `remember` steps
-- [ ] 2.2 Compiler: `ResolvedStep.device`, `CompiledTest.devices`, `on:` through flows, errors for unknown roles
+- [x] 2.1 Schema: `devices:`, `on:` on steps, `{on, do}` steps, `remember` steps
+- [x] 2.2 Compiler: `ResolvedStep.device`, `CompiledTest.devices`, `on:` through flows, errors for unknown roles
 - [ ] 2.3 `${memory.x}` placeholders checked at compile time against earlier `remember` steps
-- [ ] 2.4 Suite selection: `--platform` skips a test with a role pinned to another platform (`suite.ts`)
+- [x] 2.4 Suite selection: `--platform` skips a test with a role pinned to another platform (`suite.ts`)
 - [ ] 2.5 Tests: schema, compiler and placeholder unit tests
 
 ## 3. Lockstep orchestration (appolo-ins.3)

@@ -14,9 +14,19 @@ export interface SourceRef {
   flows: string[];
 }
 
+/**
+ * A compiled step. `device` is the role it runs on: set on every step of a multi-device test
+ * (one that declares `devices:`; steps without `on:` get the default role), never otherwise.
+ */
 export type ResolvedStep =
-  | { kind: 'action'; text: string; source: SourceRef }
-  | { kind: 'assert'; assert: Assertion; source: SourceRef };
+  | { kind: 'action'; text: string; source: SourceRef; device?: string }
+  | { kind: 'assert'; assert: Assertion; source: SourceRef; device?: string };
+
+/** A device role of a compiled multi-device test. */
+export interface CompiledDevice {
+  role: string;
+  platform?: Platform;
+}
 
 /**
  * A runnable test case: variables and params substituted, flows inlined. Secrets are still
@@ -33,6 +43,11 @@ export interface CompiledTest {
   description?: string;
   tags: string[];
   platforms?: Platform[];
+  /**
+   * The device roles of a multi-device test, in declaration order; the first is the default role.
+   * Undefined for a one-device test (no `devices:`), whose steps carry no `device`.
+   */
+  devices?: CompiledDevice[];
   timeout_s?: number;
   max_cost_usd?: number;
   /** Device actions for the whole test; the runner clamps it by its cap. */
@@ -88,9 +103,15 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     ? new Set([...Object.keys(env.secretRefs), ...env.vault.names, ...env.vault.unavailableNames])
     : undefined;
 
+  const devices = test.devices
+    ? Object.entries(test.devices).map(([role, d]): CompiledDevice => ({ role, ...(d.platform ? { platform: d.platform } : {}) }))
+    : undefined;
+  checkDevicePlatforms(test, source, report);
+  const roles = devices?.map((d) => d.role);
+
   const rows = rawRows(test, source, report);
   const cases = rows.map((raw, index) => {
-    const ctx = new Expander(source, flows, report);
+    const ctx = new Expander(source, flows, report, roles);
     // Row values are substituted once, here, where they are written; `${params.x}` in a row is
     // an error. The step text then inserts them without scanning them again.
     const row = raw && Object.fromEntries(
@@ -124,6 +145,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       description: test.description === undefined ? undefined : text(test.description, ['description']),
       tags: [...test.tags],
       platforms: test.platforms ? [...test.platforms] : undefined,
+      ...(devices ? { devices: devices.map((d) => ({ ...d })) } : {}),
       timeout_s: test.timeout_s,
       max_cost_usd: test.max_cost_usd,
       max_actions: test.max_actions,
@@ -170,6 +192,21 @@ function rowNames(cases: readonly { name: string; row?: Record<string, string> }
     seen.set(n, count);
     return count > 1 ? `${n} #${count}` : n;
   });
+}
+
+/**
+ * A role's platform must be one of the test's `platforms:`; with several platforms listed, every
+ * role must name its own (a device filter holds one platform).
+ */
+function checkDevicePlatforms(test: TestCase, source: YamlSource, report: (i: SpecIssue) => void): void {
+  if (!test.devices || !test.platforms) return;
+  for (const [role, d] of Object.entries(test.devices)) {
+    if (d.platform && !test.platforms.includes(d.platform)) {
+      report(source.issue(['devices', role, 'platform'], `role "${role}" runs on ${d.platform}, which is not in the test's platforms (${test.platforms.join(', ')})`));
+    } else if (!d.platform && test.platforms.length > 1) {
+      report(source.issue(['devices', role], `role "${role}" must name its platform, since the test runs on ${test.platforms.join(' and ')}`));
+    }
+  }
 }
 
 function resolveFlowLibrary(options: CompileOptions): FlowLibrary | undefined {
@@ -221,7 +258,28 @@ class Expander {
     readonly source: YamlSource,
     readonly flows: FlowLibrary | undefined,
     readonly report: (i: SpecIssue) => void,
+    /** Declared roles of a multi-device test, the first being the default; undefined for one device. */
+    readonly roles?: readonly string[],
   ) {}
+
+  /**
+   * The role a step runs on: its own `on:`, else the one it inherits (a flow called `on:` a role),
+   * else the default role. Undefined in a one-device test, where `on:` is an error.
+   */
+  #device(on: string | undefined, inherited: string | undefined, source: YamlSource, at: FieldPath, stack: readonly Frame[]): string | undefined {
+    if (on !== undefined) {
+      if (!this.roles) {
+        this.#issue(source, [...at, 'on'], `on: ${on} needs the test to declare devices: (this test runs on one device)`, stack);
+        return undefined;
+      }
+      if (!this.roles.includes(on)) {
+        this.#issue(source, [...at, 'on'], `unknown device role "${on}"; the test declares ${this.roles.join(', ')}`, stack);
+        return inherited ?? this.roles[0];
+      }
+      return on;
+    }
+    return this.roles ? (inherited ?? this.roles[0]) : undefined;
+  }
 
   /** Report an issue; one inside a flow names the chain of call sites that led to it. */
   #issue(source: YamlSource, at: FieldPath, message: string, stack: readonly Frame[]): void {
@@ -241,6 +299,7 @@ class Expander {
     bindings: Bindings,
     source: YamlSource = this.source,
     stack: readonly Frame[] = [],
+    inherited?: string,
   ): Promise<ResolvedStep[]> {
     const out: ResolvedStep[] = [];
     for (const [i, item] of items.entries()) {
@@ -250,12 +309,16 @@ class Expander {
         this.#issue(source, at, `test expands to more than ${MAX_EXPANDED_STEPS} steps; check for flows calling each other repeatedly`, stack);
         return out;
       }
+      const device = this.#device(typeof item === 'string' ? undefined : item.on, inherited, source, at, stack);
+      const on = device !== undefined ? { device } : {};
       if (typeof item === 'string') {
-        out.push({ kind: 'action', text: this.text(item, at, bindings, source, stack), source: ref() });
+        out.push({ kind: 'action', text: this.text(item, at, bindings, source, stack), source: ref(), ...on });
+      } else if ('do' in item) {
+        out.push({ kind: 'action', text: this.text(item.do, [...at, 'do'], bindings, source, stack), source: ref(), ...on });
       } else if ('assert' in item) {
-        out.push({ kind: 'assert', assert: this.#assertion(item.assert, [...at, 'assert'], bindings, source, stack), source: ref() });
+        out.push({ kind: 'assert', assert: this.#assertion(item.assert, [...at, 'assert'], bindings, source, stack), source: ref(), ...on });
       } else {
-        out.push(...(await this.#flow(item, at, bindings, source, stack)));
+        out.push(...(await this.#flow(item, at, bindings, source, stack, device)));
       }
     }
     return out;
@@ -278,6 +341,7 @@ class Expander {
     bindings: Bindings,
     source: YamlSource,
     stack: readonly Frame[],
+    device: string | undefined,
   ): Promise<ResolvedStep[]> {
     if (!this.flows) {
       this.#issue(source, [...at, 'flow'], 'flows need a workspace (.appolo/flows/) or a flows directory', stack);
@@ -329,7 +393,7 @@ class Expander {
       params: bound.params,
       paramsLabel: `flow "${flow.name}" params`,
     };
-    return this.steps(flow.flow.steps, ['steps'], flowBindings, flow.source, inner);
+    return this.steps(flow.flow.steps, ['steps'], flowBindings, flow.source, inner, device);
   }
 }
 

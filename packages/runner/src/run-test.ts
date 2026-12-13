@@ -1,18 +1,56 @@
-import { runFlashStep, untilAborted, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
+import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
-import type { CostMeter } from '@appolo/providers';
+import { usdOver, type CostMeter } from '@appolo/providers';
 import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type TestBudget } from './budget.js';
 
 /**
- * A minimal test executor: runs a compiled test's steps through the Flash loop under its
- * TestBudget, and turns a budget abort (timeout, cost limit, run cancel) into an `error` result
- * that still reaches the artifact sink.
+ * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
+ * TestBudget, then its teardown, and turns a budget abort (timeout, cost limit, run cancel) into an
+ * `error` result that still reaches the artifact sink.
  *
- * Action budget: `budget.limits.maxActions` is a running total for the whole test, not a per-step
- * allowance. Each step gets what the earlier steps left (`maxActions - used`), so a test can never
- * perform more than `maxActions` device actions overall; a step that would start with none left
- * fails the test without running.
+ * Action budget: each step gets `min(maxActionsPerStep, what the test has left of
+ * maxActionsPerTest)`. A step that uses up its own per-step cap is a step failure, as before. When
+ * the test's total is what ran out (a step would start with none left, or Flash stopped a step at
+ * `max-actions` while the test's remainder was the smaller cap) the test ends as `error` with
+ * reason `budget` and scope `actions`: it was stopped by its budget, not judged.
+ *
+ * Abort and the step in flight: when the budget signal fires, runTest stops waiting for the step at
+ * once but keeps its promise and waits up to `graceMs` (default 2 s) for it to settle, so the
+ * partial StepResult (actions, actionsUsed, usage) is recorded. Verdicts:
+ *
+ *   - a step that settled with a verdict before the abort fired keeps it;
+ *   - a `failed` verdict always stays failed, annotated with `reason`/`budgetScope` when the budget
+ *     also tripped;
+ *   - a `passed` verdict reached by the call that tripped a cost limit is kept only when that call
+ *     was within budget: spend reached the limit exactly (`usdReached` uses >=) without going over
+ *     it. A pass from a call that went over the limit, or a pass after a timeout or cancel, is
+ *     `error` with the abort's reason;
+ *   - anything else (the step's own `aborted` error, no settle within the grace) is `error`.
+ *
+ * If the step has still not settled after the grace period, a driver call may yet land on the
+ * device after runTest returns: the result says `deviceSettled: false`, and a device pool MUST
+ * reset or discard that device before giving it to another test. Teardown is skipped then too.
+ *
+ * Teardown runs after the main sequence whatever the outcome (pass, fail, setup error, abort). It
+ * runs under the test's own signal when the test was not aborted; after an abort it gets a fresh
+ * signal of `teardownTimeoutMs` (default 30 s), charged to the meter under `<testId>#teardown`
+ * (so a test stopped at its cost limit can still clean up; the run limit still applies). Each
+ * teardown step gets the per-step action cap; teardown actions are reported but do not count
+ * against the test's action total. Teardown stops at its first non-passing step and is reported in
+ * `teardown`; it never changes the test's verdict.
+ *
+ * Expected state: the text entries of `expected_state` are judged in both profiles. They go to the
+ * last action step of `steps`: in flash appended to its goal ("Then confirm: …"), in pro also as
+ * the verifier's `expected`. With no action step in `steps`, a check-only step (goal "Confirm: …")
+ * runs after the steps to judge them. `assert` entries go to the assertion runner.
+ *
+ * Secrets: with a vault, every message runTest builds (step messages, thrown errors, assertion
+ * messages, the test's message) goes through `vault.scrub`, which masks every vault value.
+ *
+ * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
+ * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
+ * that carries the result and the cause.
  */
 
 export type Usage = StepResult['usage'];
@@ -34,7 +72,10 @@ export type AssertionRunner = (
 ) => Promise<AssertionOutcome>;
 
 export interface StepRecord {
-  /** Position in the executed sequence (setup steps first, then steps, then expected_state assertions). */
+  /**
+   * Position in the executed sequence: setup steps first, then steps, then the check-only
+   * expected-state step (if any), then expected_state assertions, then teardown steps.
+   */
   index: number;
   kind: ResolvedStep['kind'];
   /** The step text, or the assertion as JSON. */
@@ -42,7 +83,7 @@ export interface StepRecord {
   source: SourceRef;
   status: 'passed' | 'failed' | 'inconclusive' | 'error';
   message: string;
-  /** The agent's own result, for action steps that returned one. */
+  /** The agent's own result, for action steps that returned one (also after an abort, if it settled within the grace period). */
   result?: StepResult;
   /** Tokens and cost the step reported. */
   usage: Usage;
@@ -52,21 +93,46 @@ export interface StepRecord {
   durationMs: number;
 }
 
+/** Why a test ended without a verdict: its budget signal fired, or (`setup`) a setup step did not pass. */
+export type TestResultReason = AbortReason | 'setup';
+
+/** For reason `budget`: the test's or the run's cost limit, or the test's action total (`actions`). */
+export type TestBudgetScope = BudgetAbortScope | 'actions';
+
+export interface TeardownResult {
+  status: 'passed' | 'failed' | 'error';
+  message: string;
+  steps: StepRecord[];
+}
+
 export interface TestResult {
   testId: string;
   status: 'passed' | 'failed' | 'error';
-  /** Set when the test's budget signal fired: why it was stopped. */
-  reason?: AbortReason;
-  /** Set when `reason` is `budget`: whether the test's or the run's cost limit was reached. */
-  budgetScope?: BudgetAbortScope;
+  /**
+   * Set when the test's budget signal fired (and on a `failed` verdict when the budget also
+   * tripped), when the action total ran out (`budget`), or when a setup step did not pass (`setup`).
+   */
+  reason?: TestResultReason;
+  /** Set when `reason` is `budget`: the test's or the run's cost limit, or the test's action total. */
+  budgetScope?: TestBudgetScope;
   message: string;
   steps: StepRecord[];
-  /** Sum of what the steps reported. */
+  /** Sum of what the steps reported (teardown excluded). */
   usage: Usage;
-  /** This test's spend on the run meter (authoritative for the cost limit). */
+  /** This test's spend on the run meter (authoritative for the cost limit; teardown after an abort excluded). */
   meteredCostUsd: number;
   actionsUsed: number;
   durationMs: number;
+  /**
+   * False when a step (or teardown step) was still running when runTest gave up on it after the
+   * grace period: a driver call may still land on the device. A pool must reset or discard the
+   * device before reusing it.
+   */
+  deviceSettled: boolean;
+  /** Set when the test has teardown steps. Never changes `status`. */
+  teardown?: TeardownResult;
+  /** How many `sink.onEvent` calls threw (they are swallowed). Omitted when none did. */
+  eventErrors?: number;
 }
 
 export type TestEvent =
@@ -76,10 +142,23 @@ export type TestEvent =
 
 /** Where a test's events and final result go (report, logs, JUnit). */
 export interface ArtifactSink {
-  /** Events arriving after `finish` was called (from a step still unwinding after an abort) are dropped. */
+  /**
+   * Events arriving after `finish` was called (from a step still unwinding after an abort) are
+   * dropped. A throw here is swallowed (counted in `TestResult.eventErrors`): it never fails the test.
+   */
   onEvent?(event: TestEvent): void;
-  /** Called exactly once, also after an abort or an unexpected error. */
+  /** Called exactly once, also after an abort or an unexpected error. A throw becomes a SinkError. */
   finish(result: TestResult): void | Promise<void>;
+}
+
+/** `sink.finish` threw: the test's result is kept on the error. */
+export class SinkError extends Error {
+  readonly result: TestResult;
+  constructor(result: TestResult, cause: unknown) {
+    super(`artifact sink failed for test ${result.testId}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'SinkError';
+    this.result = result;
+  }
 }
 
 export interface RunTestInput {
@@ -97,10 +176,17 @@ export interface RunTestInput {
   /** The test's app ids, the app under test first. */
   appIds?: readonly string[];
   platform?: Platform;
-  /** The env vault; the test's declared secrets (`test.secrets`) are typed from it. */
+  /** The env vault; the test's declared secrets (`test.secrets`) are typed from it, and every runner message is scrubbed with it. */
   vault?: SecretVault;
   assertions?: AssertionRunner;
+  /** How long to wait for an aborted step to settle before giving up on it. Default 2000 ms. */
+  graceMs?: number;
+  /** Teardown's own time limit after an abort. Default 30000 ms. */
+  teardownTimeoutMs?: number;
 }
+
+export const DEFAULT_GRACE_MS = 2_000;
+export const DEFAULT_TEARDOWN_TIMEOUT_MS = 30_000;
 
 const zero = (): Usage => ({ inputTokens: 0, outputTokens: 0, costUsd: 0 });
 const addUsage = (to: Usage, u: Usage): void => {
@@ -116,134 +202,366 @@ export function expectedText(test: Pick<CompiledTest, 'expected_state'>): string
   return text || undefined;
 }
 
+type Settled<T> =
+  | { settled: true; ok: true; value: T; beforeAbort: boolean }
+  | { settled: true; ok: false; error: unknown; beforeAbort: boolean }
+  | { settled: false };
+
+/**
+ * The driver, with every call that returns a promise tracked until it settles. The Flash loop
+ * stops waiting for a driver call when its signal fires (untilAborted), so a step can settle while
+ * the call it abandoned is still running on the device: `inFlight` is how runTest sees that.
+ */
+function trackDriver(driver: Driver): { driver: Driver; inFlight: Set<Promise<void>> } {
+  const inFlight = new Set<Promise<void>>();
+  const tracked = new Proxy(driver, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]): unknown => {
+        const out: unknown = (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (out && typeof (out as PromiseLike<unknown>).then === 'function') {
+          const p: Promise<void> = Promise.resolve(out as PromiseLike<unknown>).then(() => {}, () => {});
+          inFlight.add(p);
+          void p.then(() => inFlight.delete(p));
+        }
+        return out;
+      };
+    },
+  });
+  return { driver: tracked, inFlight };
+}
+
+/** Resolves once no tracked driver call is in flight. */
+async function drained(inFlight: Set<Promise<void>>): Promise<void> {
+  while (inFlight.size) await Promise.all([...inFlight]);
+}
+
+/**
+ * Wait for `promise`, or for `signal`; after an abort keep waiting up to `graceMs` for it to
+ * settle and for the driver calls in `inFlight` to finish. `beforeAbort` says whether it settled
+ * before the signal fired.
+ */
+async function settle<T>(promise: Promise<T>, signal: AbortSignal, graceMs: number, inFlight: Set<Promise<void>>): Promise<Settled<T>> {
+  const box: { s: Settled<T> } = { s: { settled: false } };
+  const tracked = promise.then(
+    (value) => { box.s = { settled: true, ok: true, value, beforeAbort: !signal.aborted }; },
+    (error: unknown) => { box.s = { settled: true, ok: false, error, beforeAbort: !signal.aborted }; },
+  );
+  await new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const onAbort = (): void => resolve();
+    signal.addEventListener('abort', onAbort, { once: true });
+    void tracked.then(() => { signal.removeEventListener('abort', onAbort); resolve(); });
+  });
+  if (signal.aborted && (!box.s.settled || inFlight.size)) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([tracked.then(() => drained(inFlight)), new Promise<void>((r) => { timer = setTimeout(r, graceMs); })]);
+    clearTimeout(timer);
+  }
+  return box.s;
+}
+
+/** One entry of the executed sequence. */
+interface Planned {
+  step: ResolvedStep;
+  phase: 'setup' | 'steps' | 'check' | 'expected' | 'teardown';
+  /** The goal given to the agent, when it differs from the step text. */
+  goal?: string;
+  /** Pro: shown to the verifier. */
+  expected?: string;
+}
+
+interface StepRun {
+  record: StepRecord;
+  /** False when the step, or a driver call it started, was still running after the grace period. */
+  settled: boolean;
+  /** The test's action total is what stopped this step. */
+  actionsExhausted: boolean;
+}
+
 /**
  * Run `test` and report it to `sink`. Never rejects because of the test itself: a budget abort,
- * a step error or an unexpected throw all become a result, and `sink.finish` is always called
- * (its own error is the only thing that propagates). After the budget signal fires the test
- * completes promptly, even if a driver or model call ignores the signal.
+ * a step error or an unexpected throw all become a result, and `sink.finish` is always called.
+ * Only a `finish` failure rejects, as a SinkError carrying the result. After the budget signal
+ * fires the test completes within the grace period (plus teardown), even if a driver or model call
+ * ignores the signal. See the top of this file for verdicts, actions, teardown and secrets.
  */
 export async function runTest(input: RunTestInput): Promise<TestResult> {
-  const { test, driver, budget, sink } = input;
+  const { test, budget, sink } = input;
+  const { driver, inFlight } = trackDriver(input.driver);
   const signal = budget.signal;
+  const graceMs = input.graceMs ?? DEFAULT_GRACE_MS;
+  const teardownTimeoutMs = input.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS;
+  const profile = input.profile ?? 'flash';
+  const scrub = (text: string): string => (input.vault ? input.vault.scrub(text) : text);
+  const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
   const steps: StepRecord[] = [];
   const usage = zero();
   let actionsUsed = 0;
+  let deviceSettled = true;
+  let eventErrors = 0;
   let finished = false;
   const emit = (e: TestEvent): void => {
-    if (!finished) sink.onEvent?.(e);
+    if (finished) return;
+    try {
+      sink.onEvent?.(e);
+    } catch {
+      eventErrors++;
+    }
   };
 
-  const sequence = [...test.setup, ...test.steps];
-  const lastActionIndex = sequence.findLastIndex((s) => s.kind === 'action');
-  const expected = expectedText(test);
-  const checks = test.expected_state.filter((s) => s.kind === 'assert');
-
-  let outcome: Pick<TestResult, 'status' | 'message'> = { status: 'passed', message: 'all steps passed' };
-
-  const aborted = (): Pick<TestResult, 'status' | 'message'> => ({
+  /** reason/budgetScope of the budget abort, when the signal fired. */
+  const abortInfo = (): Pick<TestResult, 'reason' | 'budgetScope'> => (signal.aborted
+    ? { ...(budget.reason ? { reason: budget.reason } : {}), ...(budget.budgetScope ? { budgetScope: budget.budgetScope } : {}) }
+    : {});
+  type Outcome = Pick<TestResult, 'status' | 'message' | 'reason' | 'budgetScope'>;
+  const aborted = (): Outcome => ({
     status: 'error',
-    message: signal.reason instanceof TestAbortedError ? signal.reason.message : `test ${test.id} aborted`,
+    message: scrub(signal.reason instanceof TestAbortedError ? signal.reason.message : `test ${test.id} aborted`),
+    ...abortInfo(),
   });
+  /**
+   * A pass that arrived after the budget signal fired is kept only when the abort was a cost limit
+   * that spend reached without going over (the call that reached it was within budget).
+   */
+  const passWithinBudget = (): boolean => {
+    if (budget.reason !== 'budget') return false;
+    if (budget.budgetScope === 'test') return !usdOver(budget.spentUsd(), budget.limits.maxCostUsd);
+    if (budget.budgetScope === 'run') return !usdOver(budget.meter.total().costUsd, budget.meter.getRunLimits().usd ?? Infinity);
+    return false;
+  };
 
-  const runStep = async (step: ResolvedStep, index: number, opts: { expected?: string }): Promise<StepRecord> => {
-    const text = step.kind === 'action' ? step.text : JSON.stringify(step.assert);
+  const runStep = async (
+    planned: Planned,
+    index: number,
+    ctx: { signal: AbortSignal; testId: string; maxActions: number; testCapBinding: boolean; spent: () => number },
+  ): Promise<StepRun> => {
+    const { step } = planned;
+    const stepSignal = ctx.signal;
+    const text = scrub(step.kind === 'action' ? (planned.phase === 'check' ? planned.goal! : step.text) : JSON.stringify(step.assert));
     emit({ type: 'step-start', index, kind: step.kind, text, source: step.source });
-    const spentBefore = budget.spentUsd();
+    const spentBefore = ctx.spent();
     const startedAt = budget.elapsedMs();
     const record: StepRecord = {
       index, kind: step.kind, text, source: step.source, status: 'error', message: '', usage: zero(), meteredCostUsd: 0, actionsUsed: 0, durationMs: 0,
     };
-    try {
-      if (step.kind === 'assert') {
-        if (!input.assertions) {
-          record.message = 'assertions are not run yet (no assertion runner); the test cannot pass unchecked';
-        } else {
-          const r = await untilAborted(input.assertions(step.assert, { driver, signal, source: step.source }), signal);
-          record.status = r.passed ? 'passed' : 'failed';
-          record.message = r.message;
-        }
-      } else {
-        const remaining = budget.limits.maxActions - actionsUsed;
-        if (remaining < 1) {
-          record.status = 'failed';
-          record.message = `action budget of ${budget.limits.maxActions} used up before this step`;
-        } else {
-          const result = await untilAborted(runFlashStep({
-            goal: step.text,
-            ...(opts.expected !== undefined ? { expected: opts.expected } : {}),
-            driver,
-            llm: llm!,
-            signal,
-            maxActions: remaining,
-            testId: budget.testId,
-            step: String(index),
-            ...(input.profile ? { profile: input.profile } : {}),
-            ...(input.appIds ? { appIds: input.appIds } : {}),
-            ...(input.platform ? { platform: input.platform } : {}),
-            ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
-            onEvent: (event) => emit({ type: 'agent', index, event }),
-          }), signal);
-          record.result = result;
-          record.status = result.status;
-          record.message = result.reason;
-          record.usage = { ...result.usage };
-          record.actionsUsed = result.actionsUsed ?? result.actions.length;
-        }
+    let settled = true;
+    let actionsExhausted = false;
+    const done = (): StepRun => {
+      if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
+      record.message = scrub(record.message);
+      record.meteredCostUsd = ctx.spent() - spentBefore;
+      record.durationMs = budget.elapsedMs() - startedAt;
+      return { record, settled, actionsExhausted };
+    };
+    /** The verdict of a step that settled after the signal fired. */
+    const afterAbort = (status: StepRecord['status']): StepRecord['status'] => {
+      if (status === 'failed') return 'failed';
+      if (status === 'passed' && stepSignal === signal && passWithinBudget()) return 'passed';
+      return 'error';
+    };
+
+    let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
+    if (step.kind === 'assert') {
+      if (!input.assertions) {
+        record.message = 'assertions are not run yet (no assertion runner); the test cannot pass unchecked';
+        return done();
       }
-    } catch (err) {
-      // An abort (the step raced against the signal) or an unexpected throw: the step is an error.
-      record.status = 'error';
-      record.message = signal.aborted ? 'aborted' : messageOf(err);
+      const runner = input.assertions;
+      promise = Promise.resolve()
+        .then(() => runner(step.assert, { driver, signal: stepSignal, source: step.source }))
+        .then((r) => ({ status: r.passed ? 'passed' : 'failed', message: r.message }));
+    } else {
+      if (ctx.maxActions < 1) {
+        actionsExhausted = true;
+        record.message = `the test's action budget of ${perTest} is used up before this step`;
+        return done();
+      }
+      promise = runFlashStep({
+        goal: planned.goal ?? step.text,
+        ...(planned.expected !== undefined ? { expected: planned.expected } : {}),
+        driver,
+        llm: llm!,
+        signal: stepSignal,
+        maxActions: ctx.maxActions,
+        testId: ctx.testId,
+        step: String(index),
+        profile,
+        ...(input.appIds ? { appIds: input.appIds } : {}),
+        ...(input.platform ? { platform: input.platform } : {}),
+        ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
+        onEvent: (event) => emit({ type: 'agent', index, event }),
+      }).then((result) => ({ status: result.status, message: result.reason, result }));
     }
-    record.meteredCostUsd = budget.spentUsd() - spentBefore;
-    record.durationMs = budget.elapsedMs() - startedAt;
-    return record;
+
+    const s = await settle(promise, stepSignal, graceMs, inFlight);
+    // A driver call the step abandoned may still be running on the device.
+    if (inFlight.size) settled = false;
+    if (!s.settled) {
+      settled = false;
+      record.message = `aborted; the step was still running ${graceMs} ms later`;
+      return done();
+    }
+    if (!s.ok) {
+      record.message = stepSignal.aborted ? 'aborted' : messageOf(s.error);
+      return done();
+    }
+    const { status, message, result } = s.value;
+    if (result) {
+      record.result = result;
+      record.usage = { ...result.usage };
+      record.actionsUsed = result.actionsUsed ?? result.actions.length;
+    }
+    record.status = s.beforeAbort ? status : afterAbort(status);
+    record.message = record.status === 'error' && status !== 'error' && stepSignal.aborted ? `aborted (the step had reached ${status}: ${message})` : message;
+    if (result?.cause === 'max-actions' && ctx.testCapBinding && record.status === 'failed') {
+      // The test's total, not the step's own cap, cut this step short: a budget stop, not a verdict.
+      actionsExhausted = true;
+      record.status = 'error';
+      record.message = `the test's action budget of ${perTest} ran out: ${message}`;
+    }
+    return done();
   };
 
+  // ---- Plan the sequence ----
+  const expected = expectedText(test);
+  const lastStepAction = test.steps.findLastIndex((s) => s.kind === 'action');
+  const withExpected = (step: ResolvedStep): Planned => {
+    const text = step.kind === 'action' ? step.text : '';
+    return {
+      step,
+      phase: 'steps',
+      ...(profile === 'flash' ? { goal: `${text}\nThen confirm: ${expected}` } : {}),
+      expected: expected!,
+    };
+  };
+  const plan: Planned[] = [
+    ...test.setup.map((step): Planned => ({ step, phase: 'setup' })),
+    ...test.steps.map((step, i): Planned => (i === lastStepAction && expected !== undefined ? withExpected(step) : { step, phase: 'steps' })),
+  ];
+  if (expected !== undefined && lastStepAction < 0) {
+    const first = test.expected_state.find((s) => s.kind === 'action')!;
+    plan.push({ step: { kind: 'action', text: expected, source: first.source }, phase: 'check', goal: `Confirm: ${expected}`, expected });
+  }
+  plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
+
+  // ---- Main sequence ----
+  let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
   try {
     llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
-    const all: { step: ResolvedStep; expected?: string }[] = [
-      ...sequence.map((step, i) => ({ step, ...(i === lastActionIndex && expected !== undefined ? { expected } : {}) })),
-      ...checks.map((step) => ({ step })),
-    ];
-    for (const [index, { step, expected: exp }] of all.entries()) {
-      if (signal.aborted) break;
-      const record = await runStep(step, index, exp !== undefined ? { expected: exp } : {});
+    for (const [index, planned] of plan.entries()) {
+      if (signal.aborted) {
+        outcome = aborted();
+        break;
+      }
+      const remaining = perTest - actionsUsed;
+      const { record, settled, actionsExhausted } = await runStep(planned, index, {
+        signal,
+        testId: budget.testId,
+        maxActions: Math.min(perStep, remaining),
+        testCapBinding: remaining < perStep,
+        spent: () => budget.spentUsd(),
+      });
+      if (!settled) deviceSettled = false;
       steps.push(record);
       addUsage(usage, record.usage);
       actionsUsed += record.actionsUsed;
       emit({ type: 'step-end', step: record });
-      if (signal.aborted) break;
-      if (record.status !== 'passed') {
-        // A failed step is a product failure; anything else (inconclusive, error) means no verdict.
-        outcome = { status: record.status === 'failed' ? 'failed' : 'error', message: `step ${index + 1} (${record.text}): ${record.message}` };
-        break;
+      if (record.status === 'passed') continue;
+      const where = `step ${index + 1} (${record.text}): ${record.message}`;
+      if (actionsExhausted) {
+        outcome = { status: 'error', reason: 'budget', budgetScope: 'actions', message: where };
+      } else if (record.status === 'failed') {
+        // A failed verdict stays failed; the budget abort, if any, is noted beside it.
+        outcome = planned.phase === 'setup'
+          ? { status: 'error', reason: 'setup', message: `setup ${where}` }
+          : { status: 'failed', message: where, ...abortInfo() };
+      } else if (signal.aborted) {
+        outcome = { ...aborted(), message: scrub(`${aborted().message}; ${where}`) };
+      } else if (planned.phase === 'setup') {
+        outcome = { status: 'error', reason: 'setup', message: `setup ${where}` };
+      } else {
+        // Inconclusive or error: no verdict.
+        outcome = { status: 'error', message: where };
+      }
+      break;
+    }
+  } catch (err) {
+    outcome = signal.aborted ? aborted() : { status: 'error', message: scrub(`unexpected error: ${messageOf(err)}`) };
+  }
+
+  // ---- Teardown ----
+  let teardown: TeardownResult | undefined;
+  if (test.teardown.length) {
+    teardown = { status: 'passed', message: 'teardown passed', steps: [] };
+    if (!deviceSettled) {
+      teardown = { status: 'error', message: 'skipped: a step was still running on the device', steps: [] };
+    } else {
+      const fresh = signal.aborted;
+      const controller = new AbortController();
+      const timer = fresh
+        ? setTimeout(() => controller.abort(new Error(`teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`)), teardownTimeoutMs)
+        : undefined;
+      const tdSignal = fresh ? controller.signal : signal;
+      const tdTestId = fresh ? `${budget.testId}#teardown` : budget.testId;
+      try {
+        llm ??= typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
+        for (const [i, step] of test.teardown.entries()) {
+          const index = plan.length + i;
+          if (tdSignal.aborted) {
+            teardown = { ...teardown, status: 'error', message: `teardown aborted before step ${i + 1}` };
+            break;
+          }
+          const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
+            signal: tdSignal,
+            testId: tdTestId,
+            maxActions: perStep,
+            testCapBinding: false,
+            spent: () => budget.meter.total(tdTestId).costUsd,
+          });
+          if (!settled) deviceSettled = false;
+          teardown.steps.push(record);
+          actionsUsed += record.actionsUsed;
+          emit({ type: 'step-end', step: record });
+          if (record.status !== 'passed') {
+            teardown = { ...teardown, status: record.status === 'failed' ? 'failed' : 'error', message: `teardown step ${i + 1} (${record.text}): ${record.message}` };
+            break;
+          }
+        }
+      } catch (err) {
+        teardown = { ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) };
+      } finally {
+        clearTimeout(timer);
       }
     }
-    // An abort wins over whatever the step made of it (its own 'aborted' error, or a verdict
-    // reached by a call that crossed the cost limit): the test was stopped by its budget.
-    if (signal.aborted) outcome = aborted();
-  } catch (err) {
-    outcome = signal.aborted ? aborted() : { status: 'error', message: `unexpected error: ${messageOf(err)}` };
   }
 
   const result: TestResult = {
     testId: test.id,
     ...outcome,
-    ...(signal.aborted && budget.reason ? { reason: budget.reason } : {}),
-    ...(signal.aborted && budget.budgetScope ? { budgetScope: budget.budgetScope } : {}),
     steps,
     usage,
     meteredCostUsd: budget.spentUsd(),
     actionsUsed,
     durationMs: budget.elapsedMs(),
+    deviceSettled,
+    ...(teardown ? { teardown } : {}),
   };
+  if (eventErrors) result.eventErrors = eventErrors;
+  let disposeError: unknown;
   try {
     budget.dispose();
-  } finally {
-    finished = true;
-    await sink.finish(result);
+  } catch (err) {
+    disposeError = err;
   }
+  finished = true;
+  try {
+    await sink.finish(result);
+  } catch (err) {
+    throw new SinkError(result, err);
+  }
+  if (disposeError !== undefined) throw disposeError;
   return result;
 }

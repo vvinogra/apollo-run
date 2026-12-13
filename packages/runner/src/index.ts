@@ -21,6 +21,9 @@ export {
   type TestBudgetSpec,
 } from './budget.js';
 export {
+  DEFAULT_GRACE_MS,
+  DEFAULT_TEARDOWN_TIMEOUT_MS,
+  SinkError,
   expectedText,
   runTest,
   type ArtifactSink,
@@ -28,8 +31,11 @@ export {
   type AssertionRunner,
   type RunTestInput,
   type StepRecord,
+  type TeardownResult,
+  type TestBudgetScope,
   type TestEvent,
   type TestResult,
+  type TestResultReason,
 } from './run-test.js';
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';

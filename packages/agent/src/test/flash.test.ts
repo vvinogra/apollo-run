@@ -101,6 +101,7 @@ test('max actions: the planner judges the last screen, and wanting more fails th
   const res = await runFlashStep({ goal: 'Find settings', driver, llm, signal: new AbortController().signal, maxActions: 2 });
   assert.equal(res.status, 'failed');
   assert.match(res.reason, /max actions \(2\)/);
+  assert.equal(res.cause, 'max-actions');
   assert.equal(driver.performed.length, 2);
   assert.equal(calls.length, 3);
   await assert.rejects(runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 0 }), RangeError);
@@ -483,6 +484,7 @@ test('max actions counts device actions: the tap before typing and repeated taps
     const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
     assert.equal(res.status, 'failed');
     assert.match(res.reason, /max actions \(3\) reached: tap needs 2 device action\(s\) and 1 are left/);
+    assert.equal(res.cause, 'max-actions');
     assert.equal(driver.performed.length, 2);
     assert.equal(calls.length, 2);
   }
@@ -507,6 +509,52 @@ test('a driver that ignores the abort signal does not hold the step', async () =
     onEvent: (e) => { if (e.type === 'act') setImmediate(() => controller.abort()); },
   });
   assert.deepEqual([res.status, res.reason], ['error', 'aborted']);
+});
+
+test('no driver call starts after the signal fired, even on a driver that ignores its signal', async () => {
+  /** Counts every call and never looks at the signal, like a stuck gRPC channel. */
+  class Deaf extends FakeDriver {
+    calls: string[] = [];
+    override async observe(): Promise<Observation> { this.calls.push('observe'); return login(); }
+    override async waitForStable(): Promise<StableObservation> { this.calls.push('waitForStable'); return { ...login(), stable: true, waitedMs: 0, polls: 1 }; }
+    override async perform(action: DriverAction): Promise<void> { this.calls.push('perform'); this.performed.push(action); }
+  }
+  // Abort fired synchronously as the action is announced (as a budget trip inside the call that chose it would): no perform.
+  {
+    const controller = new AbortController();
+    const { llm } = fakeLlm({ planner: [act({ type: 'back' })] });
+    const driver = new Deaf([login()]);
+    const res = await runFlashStep({
+      goal: 'x', driver, llm, signal: controller.signal, maxActions: 3,
+      onEvent: (e) => { if (e.type === 'act') controller.abort(); },
+    });
+    assert.deepEqual([res.status, res.reason], ['error', 'aborted']);
+    assert.deepEqual(driver.calls, ['waitForStable'], 'perform was not called');
+  }
+  // Pro: abort when the planner says done: the final waitForStable is not started.
+  {
+    const controller = new AbortController();
+    const { llm } = fakeLlm({ planner: [done()] });
+    const driver = new Deaf([login()]);
+    const res = await runFlashStep({
+      goal: 'x', driver, llm, signal: controller.signal, maxActions: 3, profile: 'pro',
+      onEvent: (e) => { if (e.type === 'plan') controller.abort(); },
+    });
+    assert.deepEqual([res.status, res.reason], ['error', 'aborted']);
+    assert.deepEqual(driver.calls, ['waitForStable']);
+  }
+  // Pro: abort while grounding: the fresh observe for validation is not started.
+  {
+    const controller = new AbortController();
+    const { llm } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Sign in' } })], grounder: [groundIndex(4)] });
+    const driver = new Deaf([login()]);
+    const res = await runFlashStep({
+      goal: 'x', driver, llm, signal: controller.signal, maxActions: 3, profile: 'pro',
+      onEvent: (e) => { if (e.type === 'ground') controller.abort(); },
+    });
+    assert.deepEqual([res.status, res.reason], ['error', 'aborted']);
+    assert.deepEqual(driver.calls, ['waitForStable']);
+  }
 });
 
 test('a selector leaves out a text or label that scrub changes', async () => {

@@ -84,7 +84,7 @@ test('a screen change resets the count', async () => {
   const { res: pending } = run(Array.from({ length: 7 }, tapSignIn), driver, { maxActions: 6 });
   const res = await pending;
   assert.equal(res.status, 'failed', res.reason);
-  assert.equal(res.cause, undefined);
+  assert.equal(res.cause, 'max-actions', 'not stuck: the step ran out of actions');
   assert.match(res.reason, /max actions \(6\)/);
   assert.equal(driver.performed.length, 6);
 });

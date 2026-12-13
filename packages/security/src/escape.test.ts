@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeHtml, sanitizeForTerminal } from './escape.js';
-import { redact, createRedactor } from './redact.js';
+import { redact, createRedactor, redactForms, secretForms } from './redact.js';
 
 test('escapeHtml neutralises markup and attribute breakouts', () => {
   assert.equal(escapeHtml('<img src=x onerror="alert(1)">'), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
@@ -32,6 +32,17 @@ test('redact replaces secrets longest first, including URL-encoded forms', () =>
   assert.equal(redact('keep a short', ['a', '', undefined, null]), 'keep a short');
   assert.equal(redact('regex chars a.*b stay literal axxb', ['a.*b']), 'regex chars *** stay literal axxb');
   assert.equal(createRedactor(['hunter2'])('pw hunter2'), 'pw ***');
+});
+
+test('secretForms + redactForms redact exactly as redact does, longest form first', () => {
+  const secrets = ['p@ss w/rd', 'secret', 'supersecret', 'ab', undefined];
+  const ordered = secretForms(secrets);
+  assert.ok(ordered.includes('p%40ss%20w%2Frd'), 'encoded forms are included');
+  assert.ok(!ordered.includes('ab'), 'short secrets are skipped');
+  for (let i = 1; i < ordered.length; i++) assert.ok(ordered[i - 1]!.length >= ordered[i]!.length, 'longest first');
+  const text = 'k=supersecret q=p%40ss%20w%2Frd s=secret ab';
+  assert.equal(redactForms(text, ordered), redact(text, secrets));
+  assert.equal(redactForms(text, ordered), 'k=*** q=*** s=*** ab');
 });
 
 test('sanitizeForTerminal strips zero-width and invisible characters', () => {

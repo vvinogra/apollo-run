@@ -2,10 +2,11 @@ import { Console } from 'node:console';
 import type { Readable, Writable } from 'node:stream';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { PACKAGE_INFO } from './package-info.js';
+import { secretRedactor } from './redaction.js';
 import { InflightCalls } from './registry.js';
 import { createServer, type CreateServerOptions, type ServerDeps } from './server.js';
 
-/** Exit codes: stdin closed (the host went away) is a normal end; signals use 128 + signal number. */
+/** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
 export const EXIT_OK = 0;
 export const EXIT_SIGINT = 130;
 export const EXIT_SIGTERM = 143;
@@ -34,23 +35,53 @@ export interface StdioOptions extends CreateServerOptions {
 }
 
 /**
- * Serve MCP over stdin/stdout until stdin closes, SIGINT or SIGTERM. Both protocol eras are
- * served (2025 `initialize` and 2026-07-28). Shutdown aborts every tool's signal, waits for the
- * running tool calls to settle, closes the server and resolves with the exit code; the wait and
- * the close together are bounded by `closeTimeoutMs`. A second signal resolves at once.
+ * Error codes of a write to a pipe whose reader is gone: what a host that exited looks like. They
+ * end the connection; they are never a crash.
+ */
+export const CLOSED_PIPE_CODES: ReadonlySet<string> = new Set(['EPIPE', 'ERR_STREAM_DESTROYED', 'EOF']);
+
+/** Whether `err` is a write to a closed pipe (`CLOSED_PIPE_CODES`). */
+export function isClosedPipeError(err: unknown): boolean {
+  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && CLOSED_PIPE_CODES.has(code);
+}
+
+/** The SDK's stdio transport, reporting when it closes, also when it closes itself. */
+class ObservedStdioTransport extends StdioServerTransport {
+  readonly #onClosed: () => void;
+
+  constructor(stdin: Readable, stdout: Writable, onClosed: () => void) {
+    super(stdin, stdout);
+    this.#onClosed = onClosed;
+  }
+
+  override async close(): Promise<void> {
+    await super.close();
+    this.#onClosed();
+  }
+}
+
+/**
+ * Serve MCP over stdin/stdout until the connection ends or SIGINT or SIGTERM. The connection ends
+ * when stdin closes or fails, stdout fails (the host is gone: `EPIPE`), or the transport closes
+ * itself (a line over its size limit); each is a graceful shutdown that resolves `EXIT_OK`. Both
+ * protocol eras are served (2025 `initialize` and 2026-07-28). Shutdown aborts every tool's
+ * signal, waits for the running tool calls to settle, closes the server and resolves with the exit
+ * code; the wait and the close together are bounded by `closeTimeoutMs`. A second signal resolves
+ * at once.
  */
 export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<number> {
-  const redact = deps.redact ?? ((text: string) => text);
+  const redact = deps.redact ?? secretRedactor();
   const log = (line: string): void => {
-    deps.stderr.write(`appolo-mcp: ${redact(line)}\n`);
+    try {
+      deps.stderr.write(`appolo-mcp: ${redact(line)}\n`);
+    } catch {
+      // A log line that cannot be written must not stop the shutdown it reports.
+    }
   };
   const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
-  const handle = serveStdio(() => createServer({ ...deps, shutdown: shutdown.signal, inflight }, options), {
-    transport: new StdioServerTransport(deps.stdin, deps.stdout),
-    onerror: (err) => log(`stdio: ${err.message}`),
-  });
   return new Promise<number>((resolve) => {
     let stopping = false;
     let finished = false;
@@ -61,6 +92,8 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
       clearTimeout(timer);
       deps.stdin.off('end', onStdinClosed);
       deps.stdin.off('close', onStdinClosed);
+      deps.stdin.off('error', onStdinError);
+      deps.stdout.off('error', onStdoutError);
       deps.signals.off('SIGINT', onSigint);
       deps.signals.off('SIGTERM', onSigterm);
       log(`exiting with code ${code}`);
@@ -83,7 +116,8 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
         // sends a settled call's answer in microtasks; one macrotask later it has been written.
         await inflight.settled();
         await new Promise((resolve) => setImmediate(resolve));
-        await handle.close().catch((err: unknown) => log(`close failed: ${err instanceof Error ? err.message : String(err)}`));
+        // Read one macrotask after stop() at the earliest, so always after `handle` below is set.
+        await handle.close().catch((err: unknown) => log(`close failed: ${describe(err)}`));
         finish(code);
       })();
     };
@@ -93,16 +127,31 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
       finish(code);
     };
     const onStdinClosed = (): void => stop(EXIT_OK, 'stdin closed');
+    const onStdinError = (err: unknown): void => stop(EXIT_OK, `stdin failed: ${describe(err)}`);
+    const onStdoutError = (err: unknown): void =>
+      stop(EXIT_OK, isClosedPipeError(err) ? `stdout closed: ${describe(err)}` : `stdout failed: ${describe(err)}`);
+    const onTransportClosed = (): void => stop(EXIT_OK, 'the stdio connection closed');
     const onSigint = (): void => onSignal(EXIT_SIGINT, 'SIGINT');
     const onSigterm = (): void => onSignal(EXIT_SIGTERM, 'SIGTERM');
+    // Before the transport attaches its own listeners, so the shutdown reason names the stream.
     deps.stdin.on('end', onStdinClosed);
     deps.stdin.on('close', onStdinClosed);
+    deps.stdin.on('error', onStdinError);
+    deps.stdout.on('error', onStdoutError);
     deps.signals.on('SIGINT', onSigint);
     deps.signals.on('SIGTERM', onSigterm);
+    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight }, options), {
+      transport: new ObservedStdioTransport(deps.stdin, deps.stdout, onTransportClosed),
+      onerror: (err) => log(`stdio: ${err.message}`),
+    });
     // Logged after the listeners are attached: a host (or test) may signal as soon as it reads this.
     log(`${PACKAGE_INFO.name} ${PACKAGE_INFO.version} serving MCP on stdio`);
     if (deps.stdin.readableEnded || deps.stdin.destroyed) onStdinClosed();
   });
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**

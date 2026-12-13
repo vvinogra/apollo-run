@@ -18,10 +18,12 @@ export {
 } from './registry.js';
 export { BUILTIN_TOOLS, versionTool } from './tools/index.js';
 export {
+  CLOSED_PIPE_CODES,
   DEFAULT_CLOSE_TIMEOUT_MS,
   EXIT_OK,
   EXIT_SIGINT,
   EXIT_SIGTERM,
+  isClosedPipeError,
   routeConsoleToStderr,
   runStdio,
   type SignalSource,
@@ -31,7 +33,7 @@ export {
 export {
   envSecretRedactor,
   isSecretEnvName,
-  MIN_ENV_SECRET_LENGTH,
+  MIN_SECRET_VALUE_LENGTH,
   NOT_SECRET_ENV_NAMES,
   SECRET_ENV_NAME,
   secretRedactor,

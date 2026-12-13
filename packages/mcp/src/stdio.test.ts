@@ -2,16 +2,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { z } from 'zod';
 import { PACKAGE_INFO } from './package-info.js';
-import { defineTool } from './registry.js';
+import { defineTool, type AnyTool } from './registry.js';
 import { EXIT_OK, EXIT_SIGTERM, runStdio, type SignalSource } from './stdio.js';
 
 const BIN = fileURLToPath(new URL('./bin.js', import.meta.url));
@@ -273,10 +273,33 @@ for (const kind of ['exception', 'rejection'] as const) {
   });
 }
 
-test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOUT, async () => {
-  let started!: () => void;
-  const running = new Promise<void>((resolve) => (started = resolve));
-  const stuck = defineTool({
+test('a crash whose reason cannot be formatted still exits 1, with a fallback line', TIMEOUT, async (t) => {
+  const child = start(t, tmpdir(), FIXTURE_BIN);
+  await initialize(child);
+  child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crash', arguments: { kind: 'unformattable' } } });
+  assert.deepEqual(await child.exited, { code: 1, signal: null });
+  assert.match(child.stderr(), /appolo-mcp: unhandled rejection \(its message could not be formatted\)\n/);
+});
+
+test('when the host dies (all three pipes close), a running tool still cleans up and the server exits 0', TIMEOUT, async (t) => {
+  const dir = workspace(t);
+  const marker = path.join(dir, 'cleaned-up');
+  const child = start(t, dir, FIXTURE_BIN);
+  await initialize(child);
+  child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow', arguments: { cleanupMs: 300, marker } } });
+  await child.waitForStderr(/fixture: slow started/);
+  const exit = new Promise<Exit>((resolve) => child.proc.on('exit', (code, signal) => resolve({ code, signal })));
+  // Every later write of the server, logs and the call's answer, now fails with EPIPE.
+  child.proc.stdout.destroy();
+  child.proc.stderr.destroy();
+  child.proc.stdin.destroy();
+  assert.deepEqual(await exit, { code: EXIT_OK, signal: null });
+  assert.ok(existsSync(marker), 'the tool finished its cleanup before the process exited');
+  assert.equal(readFileSync(marker, 'utf8'), 'cleaned up');
+});
+
+const stuckTool = (started: () => void): AnyTool =>
+  defineTool({
     name: 'stuck',
     title: 'Stuck',
     description: 'Ignores its signal and never settles.',
@@ -288,8 +311,20 @@ test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOU
       return new Promise<Record<string, never>>(() => {});
     },
   });
+
+interface StuckServer {
+  stdin: PassThrough;
+  done: Promise<number>;
+  listeners: Map<string, () => void>;
+  log: () => string;
+  send(message: object): void;
+}
+
+/** runStdio on in-memory streams with closeTimeoutMs 150 and one `stuck` call running. */
+async function stuckServer(stdout: Writable = new PassThrough()): Promise<StuckServer> {
+  let started!: () => void;
+  const running = new Promise<void>((resolve) => (started = resolve));
   const stdin = new PassThrough();
-  const stdout = new PassThrough();
   const listeners = new Map<string, () => void>();
   const signals: SignalSource = {
     on: (signal, listener) => listeners.set(signal, listener),
@@ -298,9 +333,9 @@ test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOU
   let log = '';
   const done = runStdio(
     { cwd: tmpdir(), home: '', stdin, stdout, stderr: { write: (s: string) => (log += s) }, signals },
-    { tools: [stuck], closeTimeoutMs: 150 },
+    { tools: [stuckTool(started)], closeTimeoutMs: 150 },
   );
-  const send = (message: object): boolean => stdin.write(`${JSON.stringify(message)}\n`);
+  const send = (message: object): void => void stdin.write(`${JSON.stringify(message)}\n`);
   send({
     jsonrpc: '2.0',
     id: 1,
@@ -310,10 +345,61 @@ test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOU
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'stuck', arguments: {} } });
   await running;
+  return { stdin, done, listeners, log: () => log, send };
+}
+
+test('runStdio: the wait for running tools is bounded by closeTimeoutMs', TIMEOUT, async () => {
+  const server = await stuckServer();
   const begun = Date.now();
-  listeners.get('SIGTERM')?.();
-  assert.equal(await done, EXIT_SIGTERM);
+  server.listeners.get('SIGTERM')?.();
+  assert.equal(await server.done, EXIT_SIGTERM);
   assert.ok(Date.now() - begun >= 140, 'it waited for the stuck call');
-  assert.match(log, /1 tool call\(s\) still running; shutdown did not finish within 150 ms; exiting anyway/);
-  assert.equal(listeners.size, 0, 'signal listeners are removed');
+  assert.match(server.log(), /1 tool call\(s\) still running; shutdown did not finish within 150 ms; exiting anyway/);
+  assert.equal(server.listeners.size, 0, 'signal listeners are removed');
 });
+
+/** A stdout whose writes fail with EPIPE once `broken` is set, as a pipe whose reader exited. */
+function breakableStdout(): Writable & { broken: boolean } {
+  const stdout = new Writable({
+    write(_chunk, _encoding, callback) {
+      if (stdout.broken) callback(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      else callback();
+    },
+  }) as Writable & { broken: boolean };
+  stdout.broken = false;
+  return stdout;
+}
+
+const connectionEnds: { how: string; reason: RegExp; end(server: StuckServer, stdout: Writable & { broken: boolean }): void }[] = [
+  {
+    how: 'stdin fails',
+    reason: /shutting down: stdin failed: read EIO/,
+    end: (server) => void server.stdin.emit('error', Object.assign(new Error('read EIO'), { code: 'EIO' })),
+  },
+  {
+    how: 'stdout fails with EPIPE',
+    reason: /shutting down: stdout closed: write EPIPE/,
+    end: (server, stdout) => {
+      stdout.broken = true;
+      server.send({ jsonrpc: '2.0', id: 3, method: 'ping' });
+    },
+  },
+  {
+    how: 'the transport closes itself on an oversized line',
+    reason: /stdio: ReadBuffer exceeded maximum size[^\n]*\n.*shutting down: the stdio connection closed/s,
+    end: (server) => void server.stdin.write(Buffer.alloc(10 * 1024 * 1024 + 1, 0x61)),
+  },
+];
+
+for (const { how, reason, end } of connectionEnds) {
+  test(`runStdio: when ${how}, shutdown starts and its wait is bounded`, TIMEOUT, async () => {
+    const stdout = breakableStdout();
+    const server = await stuckServer(stdout);
+    end(server, stdout);
+    assert.equal(await server.done, EXIT_OK);
+    const log = server.log();
+    assert.match(log, reason);
+    assert.match(log, /1 tool call\(s\) still running; shutdown did not finish within 150 ms; exiting anyway/);
+    assert.equal(server.listeners.size, 0, 'signal listeners are removed');
+  });
+}

@@ -2,6 +2,7 @@
 // main(); tests run the same main() with extra tools from a fixture bin.
 import { homedir } from 'node:os';
 import { envSecretRedactor } from './redaction.js';
+import type { Output } from './server.js';
 import { routeConsoleToStderr, runStdio, type StdioOptions } from './stdio.js';
 
 /**
@@ -17,12 +18,27 @@ export const EXIT_CRASH = 1;
 export function main(options: StdioOptions = {}): void {
   routeConsoleToStderr();
   const redact = envSecretRedactor(process.env);
+  // When the host dies, writes to stdout and stderr fail (EPIPE) and each failure is an 'error'
+  // event; unhandled, it would be an uncaught exception, a crash that cuts the tools' cleanup
+  // short. These are handled: stderr logs stop, and runStdio sees stdin or stdout end and shuts
+  // down gracefully, exiting 0 once the tools have cleaned up.
+  const stdout = watchPipe(process.stdout);
+  const stderr = watchPipe(process.stderr);
+  const exit = exitOnce([stdout, stderr]);
   let crashed = false;
   const crash = (kind: string, err: unknown): void => {
     if (crashed) return;
     crashed = true;
-    process.stderr.write(`appolo-mcp: ${kind}: ${redact(err instanceof Error ? err.message : String(err))}\n`);
-    exitAfterFlush(EXIT_CRASH);
+    // First, so nothing below (a message that cannot be formatted, a failing write) can keep the
+    // process alive or change the code.
+    exit(EXIT_CRASH);
+    let line: string;
+    try {
+      line = `appolo-mcp: ${kind}: ${redact(err instanceof Error ? err.message : String(err))}\n`;
+    } catch {
+      line = `appolo-mcp: ${kind} (its message could not be formatted)\n`;
+    }
+    stderr.write(line);
   };
   process.on('uncaughtException', (err) => crash('uncaught exception', err));
   process.on('unhandledRejection', (reason) => crash('unhandled rejection', reason));
@@ -32,30 +48,68 @@ export function main(options: StdioOptions = {}): void {
       home: homedir(),
       stdin: process.stdin,
       stdout: process.stdout,
-      stderr: process.stderr,
+      stderr,
       signals: process,
       redact,
     },
     options,
-  ).then(
-    (code) => {
-      if (!crashed) exitAfterFlush(code);
-    },
-    (err: unknown) => crash('unexpected error', err),
-  );
+  ).then(exit, (err: unknown) => crash('unexpected error', err));
 }
 
-/** Exit with `code` once stdout and stderr have flushed, or after `FLUSH_TIMEOUT_MS`. */
-function exitAfterFlush(code: number): void {
-  process.exitCode = code;
-  setTimeout(() => process.exit(code), FLUSH_TIMEOUT_MS).unref();
-  let pending = 2;
-  const flushed = (): void => {
-    pending -= 1;
-    if (pending === 0) process.exit(code);
+/** stdout or stderr: writes stop once the stream has failed, and a failure is never thrown. */
+interface Pipe extends Output {
+  /** Calls `done` once what was written before has been flushed, or at once if the stream failed. */
+  flush(done: () => void): void;
+}
+
+function watchPipe(stream: NodeJS.WriteStream): Pipe {
+  let failed = false;
+  // A closed pipe (EPIPE, ERR_STREAM_DESTROYED) is the host going away. Any other error is also no
+  // reason to crash: logs stop, and on stdout the transport's own listener ends the connection.
+  stream.on('error', () => {
+    failed = true;
+  });
+  return {
+    write(text) {
+      if (failed) return false;
+      try {
+        return stream.write(text);
+      } catch {
+        failed = true;
+        return false;
+      }
+    },
+    flush(done) {
+      if (failed) return done();
+      try {
+        stream.write('', () => done());
+      } catch {
+        done();
+      }
+    },
   };
-  for (const stream of [process.stdout, process.stderr]) {
-    if (stream.writable) stream.write('', flushed);
-    else flushed();
-  }
+}
+
+/**
+ * Returns `exit(code)`: exit with `code` once `streams` have flushed, or after `FLUSH_TIMEOUT_MS`.
+ * Only the first call schedules the exit; a later `EXIT_CRASH` still changes the code (a crash
+ * always exits 1), nothing changes it back.
+ */
+function exitOnce(streams: readonly Pipe[]): (code: number) => void {
+  let final: number | undefined;
+  return (code) => {
+    const scheduled = final !== undefined;
+    if (final !== EXIT_CRASH) final = code;
+    process.exitCode = final;
+    if (scheduled) return;
+    const done = (): never => process.exit(final);
+    setTimeout(done, FLUSH_TIMEOUT_MS).unref();
+    let pending = streams.length;
+    for (const stream of streams) {
+      stream.flush(() => {
+        pending -= 1;
+        if (pending === 0) done();
+      });
+    }
+  };
 }

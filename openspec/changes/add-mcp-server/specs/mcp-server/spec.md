@@ -12,7 +12,7 @@ The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 prot
 - **THEN** the call returns a tool error and the tool does not run
 
 #### Scenario: Host goes away
-- **WHEN** the host closes the server's stdin
+- **WHEN** the host closes the server's stdin, or exits so that all of the server's pipes close
 - **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
 
 ### Requirement: Run from an agent

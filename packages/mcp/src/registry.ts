@@ -5,15 +5,19 @@
  *
  * - arguments are validated against `input` with unknown keys rejected at every level, before `run`
  *   sees them (nested objects must be `z.strictObject`; registration fails otherwise);
- * - the result is validated against `output`, and keys it does not declare are dropped, so a tool
- *   cannot leak a field by accident; every string in it is then redacted;
+ * - `input` and `output` must convert to JSON Schema, as `tools/list` needs (no transforms in
+ *   `output`, no dates, a recursive schema through one shared `z.lazy`); registration fails otherwise;
+ * - every string value of the result is redacted first, then the result is validated against
+ *   `output` and keys it does not declare are dropped, so a tool cannot leak a field by accident.
+ *   Object keys are never renamed: a result with a secret in a key, or one that no longer matches
+ *   `output` once its secrets are masked, is a generic tool error (details, redacted, to stderr);
  * - an error becomes a tool error result (`isError`) with a redacted message, never a stack;
  * - `ctx.signal` aborts when the client cancels the call or the server shuts down, and shutdown
  *   waits (bounded) for running calls to finish their cleanup.
  */
 import type { Workspace } from '@appolo/spec';
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 /** Tool names: lower snake case, as the host shows them (`mcp__appolo__run_test`). */
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -41,6 +45,11 @@ export interface ToolContext {
   workspace(): Promise<Workspace>;
   /** Masks secret values; apply it to any free text a tool returns. */
   redact(text: string): string;
+  /**
+   * Mask `value` from now on in every result, error message and log line of this server, e.g. a
+   * password read from the workspace's secrets file. Values shorter than 8 characters are ignored.
+   */
+  addSecret(value: string): void;
   /** Names of the tools this server exposes, in registration order. */
   readonly toolNames: readonly string[];
 }
@@ -55,7 +64,12 @@ export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extend
    * for you; a nested object must be `z.strictObject(...)` (or `.strict()`), or registration fails.
    */
   readonly input: In;
-  /** Result. Validated before it is sent; undeclared keys are dropped and strings redacted. */
+  /**
+   * Result. Its strings are redacted, then it is validated and undeclared keys are dropped. What is
+   * sent must still match `output` (the SDK checks it again; transforms are refused at
+   * registration). Do not put free text in object keys: keys are not redacted, a key with a secret
+   * fails the call.
+   */
   readonly output: Out;
   readonly hints: ToolHints;
   run(input: z.output<In>, ctx: ToolContext): Promise<z.input<Out>>;
@@ -103,6 +117,8 @@ export interface ToolHost {
   workspace(): Promise<Workspace>;
   /** Applied to every string of a successful result and to every error message and log line. */
   redact(text: string): string;
+  /** Adds a secret to what `redact` masks (`ToolContext.addSecret`). */
+  addSecret(value: string): void;
   /** Aborted at shutdown. Calls that arrive after it are refused without running. */
   shutdown: AbortSignal;
   /** Every call's `run` is tracked here, so shutdown can wait for it. */
@@ -124,6 +140,17 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
         `MCP tool "${tool.name}": nested input objects must reject unknown keys; use z.strictObject at ${loose.join(', ')}`,
       );
     }
+    // What tools/list will do; a schema it cannot convert would fail the listing of every tool.
+    for (const [io, schema] of [
+      ['input', tool.input.strict()],
+      ['output', tool.output],
+    ] as const) {
+      try {
+        z.toJSONSchema(schema, { target: 'draft-2020-12', io });
+      } catch (err) {
+        throw new Error(`MCP tool "${tool.name}": its ${io} schema cannot be converted to JSON Schema for tools/list: ${describe(err)}`);
+      }
+    }
   }
   for (const tool of tools) {
     server.registerTool(
@@ -141,6 +168,7 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
           signal: AbortSignal.any([sdk.mcpReq.signal, host.shutdown]),
           workspace: host.workspace,
           redact: host.redact,
+          addSecret: host.addSecret,
           toolNames,
         };
         return host.inflight.track(callTool(tool, args, ctx, host));
@@ -149,47 +177,97 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
   }
 }
 
-/** One call: run, validate, redact. Never rejects: every failure is a tool error result. */
+/** One call: run, redact, validate. Never rejects: every failure is a tool error result. */
 async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: ToolHost): Promise<CallToolResult> {
   let raw: unknown;
   try {
     raw = await tool.run(args as Record<string, unknown>, ctx);
   } catch (err) {
-    const message = host.redact(err instanceof Error ? err.message : String(err));
+    const message = host.redact(describe(err));
     host.log(`tool ${tool.name} failed: ${message}`);
     return toolError(message);
   }
-  const parsed = tool.output.safeParse(raw);
-  if (!parsed.success) {
-    // A bug in the tool, not the caller: details go to stderr only.
-    host.log(`tool ${tool.name} returned a result that does not match its output schema: ${host.redact(parsed.error.message)}`);
+  // A bug in the tool, not the caller: details go to stderr only (host.log redacts the line), and
+  // the caller gets a generic message that cannot quote a value.
+  const invalid = (problem: string): CallToolResult => {
+    host.log(`tool ${tool.name} ${problem}`);
     return toolError(`internal error: ${tool.name} produced an invalid result`);
-  }
-  // What goes on the wire (JSON), with every string, keys included, redacted: a secret a
-  // dependency quoted in a free-text field must not reach the model.
-  let result: Record<string, unknown>;
+  };
+  // Redact before anything reads the result, so a schema failure never sees or reports a secret.
+  // Values only: renaming a key could merge two keys or break a schema.
+  let redacted: unknown;
   try {
-    result = redactStrings(JSON.parse(JSON.stringify(parsed.data)), host.redact) as Record<string, unknown>;
+    redacted = redactValues(toJson(raw), host.redact);
   } catch (err) {
-    host.log(`tool ${tool.name} returned a result that is not JSON: ${host.redact(err instanceof Error ? err.message : String(err))}`);
-    return toolError(`internal error: ${tool.name} produced an invalid result`);
+    return invalid(`returned a result that is not JSON: ${describe(err)}`);
+  }
+  const parsed = await tool.output.safeParseAsync(redacted);
+  if (!parsed.success) return invalid(`returned a result that does not match its output schema: ${parsed.error.message}`);
+  // What goes on the wire: the declared keys only, as JSON, redacted again in case parsing
+  // rewrote a string (`.overwrite`).
+  let result: unknown;
+  try {
+    result = redactValues(toJson(parsed.data), host.redact);
+  } catch (err) {
+    return invalid(`returned a result that is not JSON: ${describe(err)}`);
+  }
+  if (!isPlainObject(result)) return invalid('returned a result that is not a JSON object');
+  const keyPath = secretKeyPath(result, host.redact, 'result');
+  if (keyPath !== undefined) return invalid(`returned an object key with a secret in it, at ${keyPath}`);
+  // The SDK validates structuredContent against `output` once more and would send its own message,
+  // which can quote a value. Fail here, generically, whenever it would fail there.
+  if (!(await tool.output.safeParseAsync(result)).success) {
+    return invalid('returned a result that does not match its output schema once its secrets are masked');
   }
   return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
 }
 
-/** A JSON value with `redact` applied to every string and object key. */
-function redactStrings(value: unknown, redact: (text: string) => string): unknown {
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** `value` as JSON would carry it (`toJSON` applied, `undefined` members dropped). Throws if it is not JSON. */
+function toJson(value: unknown): unknown {
+  const text = JSON.stringify(value);
+  if (text === undefined) throw new Error(`${typeof value} is not a JSON value`);
+  return JSON.parse(text) as unknown;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** A JSON value with `redact` applied to every string value. Keys are kept as they are. */
+function redactValues(value: unknown, redact: (text: string) => string): unknown {
   if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactStrings(item, redact));
-  if (value !== null && typeof value === 'object') {
+  if (Array.isArray(value)) return value.map((item) => redactValues(item, redact));
+  if (isPlainObject(value)) {
     // fromEntries defines own properties, so a `__proto__` key stays data.
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactStrings(item, redact)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactValues(item, redact)]));
   }
   return value;
 }
 
+/** The path of the first object key in a JSON value that `redact` would change, if any. */
+function secretKeyPath(value: unknown, redact: (text: string) => string, path: string): string | undefined {
+  if (Array.isArray(value)) {
+    for (const [i, item] of value.entries()) {
+      const found = secretKeyPath(item, redact, `${path}[${i}]`);
+      if (found !== undefined) return found;
+    }
+  } else if (isPlainObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      const here = `${path}.${redact(key)}`;
+      if (redact(key) !== key) return here;
+      const found = secretKeyPath(item, redact, here);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
 interface ZodNode {
-  _zod: { def: Record<string, unknown> & { type: string } };
+  _zod: { def: Record<string, unknown> & { type: string }; innerType?: unknown };
 }
 
 function isZodNode(value: unknown): value is ZodNode {
@@ -201,6 +279,10 @@ function isZodNode(value: unknown): value is ZodNode {
  * loose or catchall). The walk follows every schema in each node's definition (optional, array,
  * union, record, pipe, lazy, ...), so it needs no list of wrapper kinds. `input` itself is exempt:
  * `registerTools` registers it `.strict()`.
+ *
+ * A lazy schema is resolved once per getter and its schema checked once, so a recursive one ends
+ * the walk even when each resolution builds new schemas (`const tree = () => z.strictObject({
+ * children: z.array(z.lazy(tree)) })`).
  */
 function nonStrictObjects(input: z.ZodObject): string[] {
   const found: string[] = [];
@@ -209,6 +291,14 @@ function nonStrictObjects(input: z.ZodObject): string[] {
     if (seen.has(node)) return;
     seen.add(node);
     const def = node._zod.def;
+    if (def.type === 'lazy') {
+      if (seen.has(def.getter)) return;
+      seen.add(def.getter);
+      // zod's own resolution (cached on the definition): the schema calls are validated against.
+      const inner = node._zod.innerType;
+      if (isZodNode(inner)) visit(inner, path, false);
+      return;
+    }
     if (def.type === 'object' && !root) {
       const catchall = def.catchall;
       if (!isZodNode(catchall) || catchall._zod.def.type !== 'never') found.push(path);
@@ -219,9 +309,6 @@ function nonStrictObjects(input: z.ZodObject): string[] {
         for (const [name, child] of Object.entries(value as Record<string, unknown>)) {
           if (isZodNode(child)) visit(child, `${path}.${name}`, false);
         }
-      } else if (key === 'getter' && def.type === 'lazy' && typeof value === 'function') {
-        const target: unknown = (value as () => unknown)();
-        if (isZodNode(target)) visit(target, path, false);
       } else if (isZodNode(value)) {
         visit(value, key === 'element' ? `${path}[]` : key === 'valueType' ? `${path}.*` : path, false);
       } else if (Array.isArray(value)) {

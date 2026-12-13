@@ -259,7 +259,7 @@ test('registry: a tool whose nested input object accepts unknown keys is refused
   );
 });
 
-test('registry: every string of a successful result is redacted, keys included, in structured and text content', async (t) => {
+test('registry: every string value of a successful result is redacted, in structured and text content; keys are kept', async (t) => {
   const quoting = defineTool({
     name: 'quoting',
     title: 'Quoting',
@@ -268,14 +268,16 @@ test('registry: every string of a successful result is redacted, keys included, 
     output: z.object({
       message: z.string(),
       nested: z.object({ list: z.array(z.string()), count: z.number() }),
-      byKey: z.record(z.string(), z.boolean()),
+      byKey: z.record(z.string(), z.string()),
+      json: z.string(),
     }),
     hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     async run() {
       return {
         message: `provider said: bad key ${SECRET}; db postgres://app:hunter2hunter2@db:5432/app`,
         nested: { list: [SECRET, 'plain'], count: 3 },
-        byKey: { [SECRET]: true },
+        byKey: { apiKey: SECRET, '***': 'a key that looks redacted stays as it is' },
+        json: '{"url":"https://u:p@h","mail":"a@b.c"}',
       };
     },
   });
@@ -285,11 +287,171 @@ test('registry: every string of a successful result is redacted, keys included, 
   const expected = {
     message: 'provider said: bad key ***; db postgres://app:***@db:5432/app',
     nested: { list: ['***', 'plain'], count: 3 },
-    byKey: { '***': true },
+    byKey: { apiKey: '***', '***': 'a key that looks redacted stays as it is' },
+    json: '{"url":"https://u:***@h","mail":"a@b.c"}',
   };
   assert.deepEqual(result.structuredContent, expected);
   assert.deepEqual(JSON.parse(text(result)), expected);
   assert.doesNotMatch(JSON.stringify(result), new RegExp(`${SECRET}|hunter2`));
+});
+
+test('registry: a secret in an object key is never renamed; the call fails with a generic error', async (t) => {
+  const keyed = defineTool({
+    name: 'keyed',
+    title: 'Keyed',
+    description: 'Puts a secret in a key.',
+    input: z.object({}),
+    output: z.object({ byKey: z.record(z.string(), z.boolean()) }),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run() {
+      return { byKey: { [SECRET]: true, plain: false } };
+    },
+  });
+  const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [keyed]);
+  const result = await client.callTool({ name: 'keyed', arguments: {} });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'internal error: keyed produced an invalid result');
+  assert.match(stderr.join(''), /keyed returned an object key with a secret in it, at result\.byKey\.\*\*\*/);
+  assert.doesNotMatch(JSON.stringify(result) + stderr.join(''), new RegExp(SECRET));
+});
+
+test('registry: the result is redacted before it is validated; a value that no longer matches is a generic error', async (t) => {
+  const prefixed = defineTool({
+    name: 'prefixed',
+    title: 'Prefixed',
+    description: 'Returns a secret where the schema wants an sk- prefix.',
+    input: z.object({}),
+    output: z.object({ key: z.string().startsWith('sk-'), note: z.string().min(20) }),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run() {
+      return { key: SECRET, note: `quoted ${SECRET}` };
+    },
+  });
+  const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [prefixed]);
+  const result = await client.callTool({ name: 'prefixed', arguments: {} });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'internal error: prefixed produced an invalid result');
+  const log = stderr.join('');
+  assert.match(log, /tool prefixed returned a result that does not match its output schema/);
+  assert.doesNotMatch(JSON.stringify(result) + log, new RegExp(SECRET));
+});
+
+test("registry: a result the SDK's own output check would refuse is a generic error, not the SDK's message", async (t) => {
+  const transformed = defineTool({
+    name: 'transformed',
+    title: 'Transformed',
+    description: 'An output schema whose parsed value does not match it again.',
+    input: z.object({}),
+    // '***' parses to '***!', which parses to '***!!', too long.
+    output: z.object({ marked: z.string().overwrite((value) => `${value}!`).max(4) }),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run() {
+      return { marked: SECRET };
+    },
+  });
+  const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [transformed]);
+  const result = await client.callTool({ name: 'transformed', arguments: {} });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'internal error: transformed produced an invalid result');
+  assert.match(stderr.join(''), /transformed returned a result that does not match its output schema once its secrets are masked/);
+  assert.doesNotMatch(JSON.stringify(result), /Output validation error/);
+});
+
+test('registry: ctx.addSecret masks a value from then on, in results, errors and logs of every tool', async (t) => {
+  const LOADED = 'workspace-secret-value';
+  const learn = defineTool({
+    name: 'learn',
+    title: 'Learn',
+    description: 'Loads a secret, then quotes it.',
+    input: z.object({ fail: z.boolean().optional() }),
+    output: z.object({ note: z.string() }),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run({ fail }, ctx) {
+      ctx.addSecret(LOADED);
+      ctx.addSecret('short7c');
+      if (fail) throw new Error(`login failed with ${LOADED}`);
+      return { note: `loaded ${LOADED} and short7c` };
+    },
+  });
+  const echo = defineTool({
+    name: 'echo',
+    title: 'Echo',
+    description: 'Returns its text.',
+    input: z.object({ text: z.string() }),
+    output: z.object({ text: z.string() }),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run(input) {
+      return input;
+    },
+  });
+  const { client, stderr } = await connect(t, {}, [learn, echo]);
+  const before = await client.callTool({ name: 'echo', arguments: { text: LOADED } });
+  assert.deepEqual(before.structuredContent, { text: LOADED }, 'not a secret until a tool adds it');
+  const learned = await client.callTool({ name: 'learn', arguments: {} });
+  assert.deepEqual(learned.structuredContent, { note: 'loaded *** and short7c' }, 'values under 8 characters are not added');
+  const failed = await client.callTool({ name: 'learn', arguments: { fail: true } });
+  assert.equal(text(failed), 'login failed with ***');
+  const echoed = await client.callTool({ name: 'echo', arguments: { text: `x ${LOADED} y` } });
+  assert.deepEqual(echoed.structuredContent, { text: 'x *** y' });
+  assert.match(stderr.join(''), /tool learn failed: login failed with \*\*\*/);
+  assert.doesNotMatch(stderr.join(''), new RegExp(LOADED));
+});
+
+test('registry: a recursive z.lazy input is checked once per getter: strict passes, non-strict is refused', async (t) => {
+  const hints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+  const withInput = (name: string, input: z.ZodObject): AnyTool =>
+    defineTool({ name, title: name, description: name, input, output: z.object({ ok: z.boolean() }), hints, run: async () => ({ ok: true }) });
+  // Self-referential through one shared lazy, and through a factory that builds a new z.lazy per resolution.
+  type Tree = { name: string; children: Tree[] };
+  const Strict: z.ZodType<Tree> = z.lazy(() => z.strictObject({ name: z.string(), children: z.array(Strict) }));
+  const Loose: z.ZodType<Tree> = z.lazy(() => z.object({ name: z.string(), children: z.array(Loose) }));
+  const strictTree = (): z.ZodType<Tree> => z.strictObject({ name: z.string(), children: z.array(z.lazy(strictTree)) });
+  const looseTree = (): z.ZodType<Tree> => z.object({ name: z.string(), children: z.array(z.lazy(looseTree)) });
+  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  // The check ends, and a strict factory tree passes it; tools/list could not convert it, though.
+  assert.throws(
+    () => createServer(deps, { tools: [withInput('factory', z.object({ tree: z.lazy(strictTree) }))] }),
+    /MCP tool "factory": its input schema cannot be converted to JSON Schema for tools\/list: Maximum call stack size exceeded/,
+  );
+  for (const [name, input] of [
+    ['shared', z.object({ tree: Loose })],
+    ['factory', z.object({ tree: z.lazy(looseTree) })],
+  ] as const) {
+    assert.throws(
+      () => createServer(deps, { tools: [withInput(name, input)] }),
+      new RegExp(`MCP tool "${name}": nested input objects must reject unknown keys; use z\\.strictObject at input\\.tree$`),
+    );
+  }
+  const { client } = await connect(t, {}, [withInput('tree', z.object({ tree: Strict }))]);
+  const leaf = { name: 'leaf', children: [] };
+  const ok = await client.callTool({ name: 'tree', arguments: { tree: { name: 'root', children: [{ name: 'mid', children: [leaf] }] } } });
+  assert.deepEqual(ok.structuredContent, { ok: true });
+  const deep = await client.callTool({
+    name: 'tree',
+    arguments: { tree: { name: 'root', children: [{ name: 'mid', children: [{ ...leaf, extra: true }] }] } },
+  });
+  assert.equal(deep.isError, true);
+  assert.match(text(deep), /^Input validation error.*Unrecognized key/s);
+});
+
+test('registry: a schema tools/list cannot convert is refused at registration', () => {
+  const hints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  const transformed = defineTool({
+    name: 'transformed',
+    title: 'Transformed',
+    description: 'Its output transforms.',
+    input: z.object({}),
+    output: z.object({ size: z.string().transform((value) => value.length) }),
+    hints,
+    run: async () => ({ size: 'abc' }),
+  });
+  assert.throws(
+    () => createServer(deps, { tools: [transformed] }),
+    /MCP tool "transformed": its output schema cannot be converted to JSON Schema for tools\/list: Transforms cannot be represented/,
+  );
+  const dated = defineTool({ ...transformed, name: 'dated', input: z.object({ when: z.date() }), output: z.object({}), run: async () => ({}) });
+  assert.throws(() => createServer(deps, { tools: [dated] }), /MCP tool "dated": its input schema cannot be converted/);
 });
 
 test('registry: a call that arrives after shutdown is refused without running', async (t) => {
@@ -334,13 +496,16 @@ test('envSecretRedactor masks credential-like env values, not short or ordinary 
   assert.equal(redact('token ghp_abcdefgh pw hunter2hunter2 home /home/someone-long true'), 'token *** pw *** home /home/someone-long true');
 });
 
-test('isSecretEnvName: credentials by name, but not PWD, OLDPWD, *_PATH or GIT_AUTHOR_*', () => {
+test('isSecretEnvName: credentials by name, but not PWD, OLDPWD, *_PATH, GIT_AUTHOR_* or GIT_CONFIG_KEY_*', () => {
   const secret = [
     'OPENAI_API_KEY', 'GITHUB_TOKEN', 'CLIENT_SECRET', 'DB_PASSWORD', 'SMTP_PASS', 'GPG_PASSPHRASE', 'MYSQL_PWD',
     'NPM_AUTH', 'HTTP_AUTHORIZATION', 'APP_SESSION', 'SESSION_ID', 'AUTH_COOKIE', 'SSH_PRIVATE', 'SENTRY_DSN',
-    'GITHUB_PAT', 'PAT', 'PAT_GITHUB', 'GOOGLE_APPLICATION_CREDENTIALS', 'github_pat',
+    'GITHUB_PAT', 'PAT', 'PAT_GITHUB', 'GOOGLE_APPLICATION_CREDENTIALS', 'github_pat', 'GIT_CONFIG_KEY', 'GIT_CONFIG_KEYS', 'MY_GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_0_TOKEN',
   ];
-  const ordinary = ['PWD', 'OLDPWD', 'pwd', 'PATH', 'LD_LIBRARY_PATH', 'NODE_PATH', 'PATTERN', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'HOME', 'LANG'];
+  const ordinary = [
+    'PWD', 'OLDPWD', 'pwd', 'PATH', 'LD_LIBRARY_PATH', 'NODE_PATH', 'PATTERN', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'HOME', 'LANG',
+    'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_12', 'git_config_key_1',
+  ];
   for (const name of secret) assert.equal(isSecretEnvName(name), true, name);
   for (const name of ordinary) assert.equal(isSecretEnvName(name), false, name);
 });
@@ -384,10 +549,22 @@ test('secretRedactor: URL credentials in any text; an unencoded @ in the passwor
   assert.equal(redact('https://example.com/a@b and user@example.com and https://host:8080/x'), 'https://example.com/a@b and user@example.com and https://host:8080/x');
 });
 
-test('redactor.add masks secrets learned at runtime from then on', () => {
+test('secretRedactor: a URL password ends at its own URL; it never runs across ", comma, whitespace or /', () => {
+  const redact = secretRedactor();
+  assert.equal(redact('{"url":"https://u:p@h","mail":"a@b.c"}'), '{"url":"https://u:***@h","mail":"a@b.c"}');
+  assert.equal(redact('https://u:p@h,https://v:q@i'), 'https://u:***@h,https://v:***@i');
+  assert.equal(redact('https://u:p@h, mail a@b.c'), 'https://u:***@h, mail a@b.c');
+  assert.equal(redact('https://u:p@h\tx@y'), 'https://u:***@h\tx@y');
+  assert.equal(redact('https://u:p@h/path@x'), 'https://u:***@h/path@x');
+  assert.equal(redact('ftp://u:p@ss:word@host,next@x'), 'ftp://u:***@host,next@x');
+});
+
+test('redactor.add masks secrets of 8 characters or more learned at runtime, from then on', () => {
   const redact = envSecretRedactor({});
   assert.equal(redact('login with runtime-secret-1'), 'login with runtime-secret-1');
-  redact.add('runtime-secret-1', 'abc');
-  assert.equal(redact('login with runtime-secret-1 abc'), 'login with *** ***');
+  redact.add('runtime-secret-1', 'abc', 'seven77', 'eight888');
+  assert.equal(redact('login with runtime-secret-1 abc seven77 eight888'), 'login with *** abc seven77 ***');
   assert.equal(redact(`encoded ${encodeURIComponent('runtime-secret-1')}`), 'encoded ***');
+  redact.add('added-later-secret');
+  assert.equal(redact('added-later-secret and runtime-secret-1'), '*** and ***', 'forms are rebuilt on add, earlier ones kept');
 });

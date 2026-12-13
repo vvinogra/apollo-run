@@ -1,4 +1,4 @@
-import type { Driver, DriverAction, Observation } from '@appolo/devices';
+import type { Driver, DriverAction } from '@appolo/devices';
 
 /** flash: one reactive loop, fast. pro: planner, validator and verifier, thorough. */
 export type Profile = 'flash' | 'pro';
@@ -32,11 +32,6 @@ export interface ResolvedAction {
   selector?: Selector;
   before: string; // screenshot hash
   after: string;
-}
-
-/** Independent of the planner: never the same call that chose the action. */
-export interface Verifier {
-  judge(goal: string, before: Observation, after: Observation, signal?: AbortSignal): Promise<{ verdict: 'pass' | 'fail' | 'unsure'; reason: string }>;
 }
 
 export interface Agent {
@@ -87,6 +82,6 @@ export {
   type TargetGrounding,
   type ValidateOutcome,
 } from './flash.js';
-export { verify, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifyInput, type VerifyResult } from './verifier.js';
+export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';
 export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';

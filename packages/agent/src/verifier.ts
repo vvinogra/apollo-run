@@ -1,12 +1,13 @@
-// Independent verifier for the pro profile: a separate model call, on role `verifier`, judges from the final
-// screen alone whether the step's goal (and expected outcome) holds. It never sees the planner's reasoning or
-// verdict, only the goal, a short scrubbed action history and the final observation, so a planner that wrongly
+// Independent verifier for the pro profile: a separate model call, on role `verifier`, judges from the screens
+// alone whether the step's goal (and expected outcome) holds. It never sees the planner's reasoning, verdict or
+// any planner-written text, only the goal, a structured action history and the screens, so a planner that wrongly
 // claims success is caught (the "verifier model" idea of google/artemis, Apache-2.0, re-implemented here;
 // no code copied). Modified by appolo-run.
 import { z } from 'zod';
 import type { MessagePart, Usage } from '@appolo/providers';
 import type { Observation, Platform } from '@appolo/devices';
-import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
+import type { ActionIntentType } from './intents.js';
+import { formatObservation, shortRole, type ObservationLimits, type Scrub } from './observation.js';
 import type { StructuredLlm } from './planner.js';
 import { renderPrompt } from './prompts.js';
 
@@ -14,7 +15,7 @@ const nonEmpty = z.string().refine((v) => v.trim().length > 0, 'must not be empt
 
 /** Evidence first, so the verdict is written after the model has described the screen. */
 export const VerifierVerdict = z.object({
-  evidence: z.string().describe('What the final screen shows that bears on the goal and expected outcome.'),
+  evidence: z.string().describe('What the screens show that bears on the goal and expected outcome, and on which screen.'),
   verdict: z.enum(['pass', 'fail']).describe('pass only when the screen clearly shows the goal achieved.'),
   reason: nonEmpty.describe('Expected: ... Actual: ... (one or two sentences).'),
 });
@@ -23,16 +24,43 @@ export type VerifierVerdict = z.infer<typeof VerifierVerdict>;
 /** Most history lines shown to the verifier: the latest ones. */
 export const VERIFIER_HISTORY_LINES = 10;
 
+/**
+ * One action of the step as the verifier sees it, built by the loop from what it did, never from
+ * planner-written text: no target description, no typed text, no loop-control hints.
+ * `FAILED`: the action could not be located, validated or performed. `screen unchanged`: it ran and
+ * the screen did not change.
+ */
+export interface VerifierAction {
+  type: ActionIntentType;
+  /** The grounded element the action was performed on, when there was one. */
+  target?: { role: string; index: number };
+  outcome: 'ok' | 'FAILED' | 'screen unchanged';
+}
+
+/** A device role reduced to a short class-like name: the app controls it, so nothing but name characters. */
+const safeRole = (role: string, scrub: Scrub): string => scrub(shortRole(role)).replace(/[^\w.$-]/g, '').slice(0, 40) || 'element';
+
+/** `tap on [4] Button -> ok`. */
+export function verifierActionLine(a: VerifierAction, scrub: Scrub = (t) => t): string {
+  const on = a.target ? ` on [${a.target.index}] ${safeRole(a.target.role, scrub)}` : '';
+  return `${a.type}${on} -> ${a.outcome}`;
+}
+
 export interface VerifyInput {
   llm: StructuredLlm;
   /** The step text. */
   goal: string;
   /** The outcome the test expects after the step, when it states one apart from the goal. */
   expected?: string;
-  /** The final screen, after stabilisation. */
+  /** The screen now: the final screen, observed again after stabilisation. */
   observation: Observation;
-  /** What was done in this step (one line per action), oldest first. Never the planner's reasoning. */
-  history?: readonly string[];
+  /**
+   * The screen the agent saw when it said done, when known. A short-lived message (a toast, a
+   * snackbar) may be visible there and gone from the screen now.
+   */
+  finished?: Observation;
+  /** What was done in this step, oldest first. Structured: never planner-written text. */
+  history?: readonly VerifierAction[];
   platform?: Platform;
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
@@ -44,7 +72,9 @@ export interface VerifyInput {
 
 export interface VerifyResult {
   verdict: 'pass' | 'fail';
+  /** Scrubbed with the input's scrub. */
   reason: string;
+  /** Scrubbed with the input's scrub. */
   evidence: string;
   modelId: string;
   usage: Usage;
@@ -65,9 +95,10 @@ export function verifierSystemPrompt(platform?: Platform): string {
 }
 
 /**
- * The user message: goal, expected outcome, the last actions and the final screen. The element list
- * uses the grounder's filter (every visible element with text), not the planner's (interactive only),
- * so a plain error message on screen is listed too.
+ * The user message: goal, expected outcome, the last actions and the screens: the one the agent saw
+ * when it said done (when given) and the screen now, each with its screenshot, in that order. The
+ * element lists use the grounder's filter (every visible element with text), not the planner's
+ * (interactive only), so a plain error or success message on screen is listed too.
  */
 export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): MessagePart[] {
   const scrub = input.scrub ?? ((t: string) => t);
@@ -75,24 +106,33 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
   const shown = lines.slice(-VERIFIER_HISTORY_LINES);
   const skipped = lines.length - shown.length;
   const history = shown.length
-    ? [...(skipped > 0 ? [`(${skipped} earlier actions not shown)`] : []), ...shown.map((h, i) => `${skipped + i + 1}. ${scrub(h)}`)].join('\n')
+    ? [...(skipped > 0 ? [`(${skipped} earlier actions not shown)`] : []), ...shown.map((h, i) => `${skipped + i + 1}. ${verifierActionLine(h, scrub)}`)].join('\n')
     : '(none)';
   const expected = input.expected?.trim() ? scrub(input.expected) : '(none given: judge the goal itself, including any "verify" conditions in it)';
-  const screen = formatObservation(input.observation, {
+  const format = (obs: Observation) => formatObservation(obs, {
     mode: 'grounder',
     scrub,
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   });
+  const now = format(input.observation);
+  const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}\n\nActions taken:\n${history}`;
+  if (!input.finished) {
+    return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
+  }
+  const finished = format(input.finished);
   return [
-    { type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}\n\nActions taken:\n${history}\n\nFinal screen:\n${screen.text}\n\nFinal screenshot:` },
-    screen.image,
+    { type: 'text', text: `${head}\n\nScreen when the agent finished:\n${finished.text}\n\nScreenshot when the agent finished:` },
+    finished.image,
+    { type: 'text', text: `Screen now:\n${now.text}\n\nScreenshot now:` },
+    now.image,
   ];
 }
 
 /**
- * Judge the final screen against the goal with the `verifier` role. Invalid output throws (after the
+ * Judge the screens against the goal with the `verifier` role. Invalid output throws (after the
  * providers repair retry), as does any provider error; an LlmError carries the usage already charged.
+ * The returned reason and evidence went through `scrub`.
  */
 export async function verify(input: VerifyInput): Promise<VerifyResult> {
   const res = await input.llm.generateStructured({
@@ -106,5 +146,6 @@ export async function verify(input: VerifyInput): Promise<VerifyResult> {
     ...(input.step !== undefined ? { step: input.step } : {}),
   });
   const v = res.value;
-  return { verdict: v.verdict, reason: v.reason, evidence: v.evidence, modelId: res.modelId, usage: res.usage, attempts: res.attempts };
+  const scrub = input.scrub ?? ((t: string) => t);
+  return { verdict: v.verdict, reason: scrub(v.reason), evidence: scrub(v.evidence), modelId: res.modelId, usage: res.usage, attempts: res.attempts };
 }

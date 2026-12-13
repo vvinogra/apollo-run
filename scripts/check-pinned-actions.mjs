@@ -2,8 +2,9 @@
 // Fails when a GitHub workflow or local action uses an action by tag or
 // branch instead of a full 40-character commit SHA (artemis #164: unpinned
 // actions), or a docker:// image without an @sha256 digest. Local actions
-// (`./path`) are allowed. Checks .github/workflows/*.yml and every
-// action.yml under .github/actions/.
+// (`./path`) are allowed. Checks .github/workflows/*.yml, every
+// action.yml under .github/actions/, and the example workflows users copy
+// from examples/ci/.
 //
 // Usage: node scripts/check-pinned-actions.mjs [repo-root]   (default: cwd)
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -28,6 +29,7 @@ function listYaml(dir, recursive) {
 const files = [
   ...listYaml(path.join(root, '.github', 'workflows'), false),
   ...listYaml(path.join(root, '.github', 'actions'), true),
+  ...listYaml(path.join(root, 'examples', 'ci'), true),
 ];
 const errors = [];
 for (const file of files) {

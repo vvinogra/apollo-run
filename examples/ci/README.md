@@ -1,0 +1,78 @@
+# Running appolo in CI
+
+[`github-actions-android.yml`](github-actions-android.yml) runs `appolo run` on an Android
+emulator in GitHub Actions, uploads the reports and fails the job on a failed test. Copy it to
+`.github/workflows/` in your app's repository and adjust the lines marked "adjust" (the APK path,
+the API level). Every action in it is pinned to a full commit SHA; `npm run check:actions` checks
+that in this repository.
+
+## Installing the CLI
+
+The appolo CLI (`@appolo/cli`) is not published to npm yet, so `npx appolo` does not work in your
+repository. The example checks out `vvinogra/appolo-run` at a pinned commit into `./appolo`
+(`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: appolo` and
+`persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
+`node appolo/packages/cli/dist/bin.js run ...` from your repository's root, where your appolo
+workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Once a package is
+published, add it as a devDependency and replace the checkout and build steps with `npx appolo run ...`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Every test passed (flaky tests count as passed unless `--strict` is set). |
+| 1 | A test failed: a step verdict, a failed assertion, a stuck agent, or the test's own time, cost or action limit. With `--strict`, a flaky test. |
+| 2 | Config or infrastructure error: spec or config problem, no device, an empty selection, the run's cost limit (`--max-run-cost-usd`, default $20), a cancelled run, a report that could not be written. |
+| 130 | Interrupted: a second SIGINT or SIGTERM arrived while appolo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 2. |
+
+When both 1 and 2 apply, the run exits 2. The example records the code and fails the job in its
+last step, after the reports are summarised and uploaded, with a message that says which kind of
+failure it was.
+
+## Artifacts
+
+`--artifacts <dir>` (default `artifacts`) receives:
+
+- `junit.xml`: one testcase per test and per params row, with the failure reason and artifact paths
+  (for test-report actions or your CI's JUnit view);
+- `summary.md`: a Markdown table of results and budgets (the example appends it to the job summary);
+- `summary.json`: the same run as data;
+- `tests/<id>/`: per-test `events.jsonl` and screenshots; `attempts/<n>/<id>/` for retries.
+
+Known secret values are replaced with `***` in these files, and screenshots taken after a secret
+was used are not written. The example uploads the directory with `if: always()`, so failed and
+cancelled runs keep their reports.
+
+## Cost and time
+
+`--max-cost-usd`, `--timeout-s` and `--max-actions` cap each test's model spend, time and device
+actions (a cap only tightens a test's own `max_cost_usd`, `timeout_s` and `max_actions`). A test
+that hits its own limit fails (exit 1). Set the job's `timeout-minutes` above the sum you expect.
+
+The whole run also has a cost limit: $20 by default, set with `--max-run-cost-usd <usd>` (the
+example uses 5). When the run's spend reaches it, the tests still running stop and no new test
+starts; the run exits 2. Set it to what you are willing to spend on one CI run.
+
+## Flaky tests and `--strict`
+
+`--retries N` (0 to 10) reruns a failed test up to N times with a fresh budget and device lease;
+without it each test uses its own `retries`. A test that fails and then passes is reported as
+flaky: it passes the run, and `junit.xml` lists the earlier attempts as flaky failures. Add
+`--strict` to make a flaky test fail the run (exit 1). Errors that are not test failures (no
+device, a cancel, the run's cost limit) are not retried.
+
+## Sharding
+
+`--shards N` (1 to 32) runs up to N tests at once, each on its own leased device, and writes one
+merged report in suite order. With fewer devices than shards, shards wait for a free device, so
+`--shards 2` on a single emulator still runs every test, one at a time. To shard on GitHub
+Actions, start several emulators in the job (or attach devices from a device farm) and pass
+`--device`/`--platform` filters as needed.
+
+## Secrets and pull requests
+
+The model key reaches only the step that runs appolo, through `env:`. Pull requests from forks get
+no secrets, so their runs could not call the model; the job's `if:` skips them (it runs on pushes,
+manual runs and pull requests from branches of the same repository). Do not switch to `pull_request_target`: test specs and the
+workspace `appolo.config.yaml` come from the pull request and would run with your secrets. The
+workspace config is untrusted anyway (see [SECURITY.md](../../SECURITY.md), "LLM credentials").

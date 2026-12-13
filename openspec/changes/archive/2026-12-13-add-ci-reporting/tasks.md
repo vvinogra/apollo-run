@@ -6,5 +6,5 @@
 - [x] 1.2 Exit codes
 - [x] 1.3 Retries and flake state
 - [x] 1.4 Sharding
-- [ ] 1.5 Example workflow
-- [ ] 1.6 Tests
+- [x] 1.5 Example workflow
+- [x] 1.6 Tests

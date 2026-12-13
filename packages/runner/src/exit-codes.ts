@@ -2,7 +2,7 @@ import type { NotStartedTest } from './budget-report.js';
 import type { TestResult } from './run-test.js';
 
 /**
- * CI exit codes for a run (openspec/changes/add-ci-reporting, "Exit codes"): 0 when every test
+ * CI exit codes for a run (openspec/specs/ci-reporting, "Exit codes"): 0 when every test
  * passed, 1 when a test failed, 2 on a config or infrastructure problem. When several apply the
  * highest wins (2 over 1 over 0): a run with an infrastructure problem is incomplete, so CI must
  * see that even if a test also failed.

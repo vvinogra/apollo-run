@@ -1,20 +1,30 @@
-/** Roles let each part of the agent use its own model and effort. */
-export type Role = 'planner' | 'grounder' | 'verifier' | 'summarizer';
-
-export interface ModelRef {
-  /** e.g. `anthropic/claude-sonnet-5-5`, `openai/gpt-5`, `openai-compatible/my-gateway/model`. */
-  id: string;
-  baseUrl?: string;
-  headers?: Record<string, string>;
-  reasoningEffort?: 'low' | 'medium' | 'high';
-  timeoutMs: number;
-}
-
-export interface Usage { inputTokens: number; outputTokens: number; cachedInputTokens: number; costUsd: number }
-
-export interface ModelRouter {
-  model(role: Role): ModelRef;
-  /** Throws BudgetExceeded once the run or test cost limit is reached. */
-  charge(usage: Usage): void;
-  total(): Usage;
-}
+export * from './types.js';
+export * from './errors.js';
+export {
+  ProvidersConfig,
+  RoleConfig,
+  ProviderSettings,
+  ModelPrice,
+  RetryConfig,
+  ModelId,
+  loadProvidersConfig,
+  parseModelId,
+  resolveRoleModel,
+  type ProvidersConfigInput,
+  type Env,
+} from './config.js';
+export { CostMeter, type BudgetLimits, type CallRecord, type CostSummary } from './budget.js';
+export { DEFAULT_PRICING, lookupPrice, costOf, type PriceLookup } from './pricing.js';
+export { toProviderJsonSchema, extractJson, validateOutput } from './schema.js';
+export { classifyError, backoffDelay } from './retry.js';
+export { defaultModelFactory, capabilitiesFor, type ModelFactory, type ResolvedModel, type ProviderCapabilities, type CacheStyle } from './adapters.js';
+export {
+  LlmClient,
+  createLlmClient,
+  type CallOptions,
+  type StructuredCallOptions,
+  type TextResult,
+  type StructuredResult,
+  type LlmClientOptions,
+  type ClientRuntime,
+} from './client.js';

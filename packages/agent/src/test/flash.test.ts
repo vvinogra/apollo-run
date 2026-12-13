@@ -5,7 +5,7 @@ import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, 
 import { flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
 import { ActionIntent } from '../intents.js';
 import { GroundingError } from '../grounding-converter.js';
-import { fakeLlm, node, observation, reply } from './support.js';
+import { fakeLlm, node, observation, reply } from '../testing/support.js';
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');

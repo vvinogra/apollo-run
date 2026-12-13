@@ -5,4 +5,4 @@
 - [x] 1.1 Budget model and config
 - [x] 1.2 Abort propagation
 - [x] 1.3 Reporting
-- [ ] 1.4 Tests
+- [x] 1.4 Tests

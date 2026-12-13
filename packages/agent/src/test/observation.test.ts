@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { formatObservation, screenSize } from '../observation.js';
-import { node, observation } from './support.js';
+import { node, observation } from '../testing/support.js';
 
 const button = node({ index: 7, role: 'android.widget.Button', text: 'Sign in', id: 'com.example:id/login' });
 const layout = node({ index: 8, role: 'android.widget.FrameLayout' });

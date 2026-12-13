@@ -4,8 +4,15 @@ import type { Driver, DriverAction, Observation } from '@appolo/devices';
 export type Profile = 'flash' | 'pro';
 
 export interface StepResult {
-  /** `error`: the step could not run to a verdict (aborted, model or device error); not a product failure. */
+  /**
+   * `error`: the step could not run to a verdict (aborted, model or device error); not a product failure.
+   */
   status: 'passed' | 'failed' | 'inconclusive' | 'error';
+  /**
+   * Why a `failed` step failed, when it was not the planner's verdict. `stuck`: the no-progress
+   * guard stopped the step (actions stopped changing the screen) and the planner still wanted to act.
+   */
+  cause?: 'stuck';
   actions: ResolvedAction[];
   reason: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
@@ -78,3 +85,4 @@ export {
   type FlashStepInput,
   type TargetGrounding,
 } from './flash.js';
+export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';

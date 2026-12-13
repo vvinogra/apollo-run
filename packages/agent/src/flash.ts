@@ -17,6 +17,9 @@ import { formatObservation, screenSize, type ObservationLimits, type Scrub } fro
 import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
+import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+
+export { deviceActionCount };
 
 /** Fraction of the scrolled region kept clear at each end of a swipe, so it never starts on a system edge. */
 export const SWIPE_MARGIN = 0.2;
@@ -171,7 +174,8 @@ export type FlashEvent =
   | { type: 'ground'; target: TargetRef; grounding: TargetGrounding }
   | { type: 'act'; action: StepAction }
   | { type: 'action-failed'; intent: ActionIntent; error: string }
-  | { type: 'policy-violation'; decision: PlannerDecision; violation: string };
+  | { type: 'policy-violation'; decision: PlannerDecision; violation: string }
+  | { type: 'stuck'; reason: string; noChange: number; repeats: number };
 
 export interface FlashStepInput {
   goal: string;
@@ -207,6 +211,19 @@ export interface FlashStepInput {
   onEvent?: (event: FlashEvent) => void;
   /** Passed to `driver.waitForStable`. */
   stable?: { pollMs?: number; capMs?: number };
+  /**
+   * No-progress guard (see NoProgressGuard): it trips after `maxNoChange` device actions (default
+   * 4, counted like `maxActions`, waits excluded) with no screen change, or `maxRepeats` identical
+   * actions (default 4, waits excluded, at most `maxNoChange`) with no change in between. The
+   * screen is compared by `screenFingerprint` (the status-bar clock and progress indicators left
+   * out; the screenshot included when the hierarchy is opaque), and after `set_appearance` by the
+   * screenshot too. Once it trips the planner gets one verdict-only turn, as after `maxActions`;
+   * if it still wants to act the step fails with `cause: 'stuck'`. `false` turns it off.
+   * The options are validated before the step starts: an invalid value (not a positive integer, or
+   * `maxRepeats` above `maxNoChange` when both are given) rejects `runFlashStep` with a RangeError,
+   * before the device is observed or a model is called, rather than returning an `error` result.
+   */
+  progress?: ProgressOptions | false;
 }
 
 /**
@@ -226,8 +243,6 @@ const add = (total: StepResult['usage'], u: Usage): void => {
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** Device actions one step action stands for: each tap of a repeat counts. */
-export const deviceActionCount = (a: StepAction): number => (a.type === 'tap' ? Math.max(1, a.repeat ?? 1) : 1);
 
 /** The action as the driver must receive it: placeholders resolved. */
 export function resolvedForDevice(action: DriverAction, resolve?: (text: string) => string): DriverAction {
@@ -365,6 +380,13 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
  * only action allowed is `launch_app` of one of the app ids: any other action fails the step
  * before it is performed, and so does a `done` verdict (a step cannot pass outside the app).
  *
+ * The no-progress guard (`progress`, on by default) watches whether actions change the screen.
+ * Every unchanged turn says so in the history with how close the guard is (`screen unchanged (3
+ * of 4 actions before stuck)`). When it trips (a `stuck` event), the planner gets one more turn to
+ * judge the screen, like the turn after the last allowed action: a `done` or `failed` verdict is
+ * used, and an action ends the step as `failed` with `cause: 'stuck'`. Invalid `progress`
+ * options, like an invalid `maxActions`, reject with a RangeError before the step starts.
+ *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
  * keeps or shows the models, on top of `scrub`.
  */
@@ -376,7 +398,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const usage = zeroUsage();
   const actions: ResolvedAction[] = [];
   const history: string[] = [];
-  const result = (status: StepResult['status'], reason: string): StepResult => ({ status, reason, actions, usage });
+  const result = (status: StepResult['status'], reason: string, cause?: StepResult['cause']): StepResult =>
+    ({ status, reason, ...(cause ? { cause } : {}), actions, usage });
   const secrets = new SecretRedactor();
   const userScrub = input.scrub ?? ((t: string) => t);
   /** The caller's scrub, after the resolved secrets this step sent are redacted. */
@@ -391,13 +414,16 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   };
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   const stable = (): Promise<Observation> => untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
-  // TODO(add-agent-loop 1.6): no-progress guard (same hash or identical action N times -> stuck).
+  const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   // TODO(add-agent-loop 1.5): compress history once prompts approach the token budget.
   let used = 0;
+  /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
+  let stuck: Stuck | undefined;
   let previous: Observation | undefined;
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
+    let fingerprint = screenFingerprint(current);
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) history.push(`${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
@@ -431,6 +457,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         return result('passed', d.reason);
       }
       if (d.status === 'failed') return result('failed', d.reason);
+      if (stuck) return result('failed', stuck.reason, 'stuck');
       if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);
       signal.throwIfAborted();
 
@@ -459,6 +486,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const node = nodeOf(groundings[0]);
       const done: StepAction[] = [];
       let failure: string | undefined;
+      /** The action the driver refused: attempted on the device, so it counts for the guard as for `maxActions`. */
+      let failed: StepAction | undefined;
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
         used += deviceActionCount(action);
@@ -474,6 +503,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           if (signal.aborted) throw err;
           // A driver error may echo what it was sent, resolved secrets included: redacted, then scrubbed.
           failure = scrub(message(err));
+          failed = action;
           input.onEvent?.({ type: 'action-failed', intent, error: failure });
           break;
         }
@@ -481,16 +511,33 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       previous = current;
       current = await stable();
       const after = screenshotHash(current);
-      for (const action of done) {
+      const turn: ResolvedAction[] = done.map((action) => {
         // The grounded node is the target of the first action (the tap that focuses a field, the drag source...).
         const selector = node && action === done[0] && action.type !== 'input_text' ? selectorOf(node, scrub) : undefined;
-        actions.push({ action, ...(selector ? { selector } : {}), before, after });
-      }
+        return { action, ...(selector ? { selector } : {}), before, after };
+      });
+      actions.push(...turn);
+      const fingerprintBefore = fingerprint;
+      fingerprint = screenFingerprint(current);
+      const attempted = failed ? [...turn, { action: failed, ...(node && failed === steps[0] && failed.type !== 'input_text' ? { selector: selectorOf(node, scrub) } : {}) }] : turn;
+      // After a purely visual action (dark mode) the hierarchy may not move while the pixels do.
+      const changed = fingerprintBefore !== fingerprint || (attempted.some((a) => changesOnlyPixels(a.action)) && before !== after);
+      stuck = guard?.record(attempted, changed);
+      if (stuck) input.onEvent?.({ type: 'stuck', ...stuck });
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only
       // launch_app of a test app may follow (checked on the next planner turn).
       outside = outsideApp(current, `after ${intent.type}`);
-      const outcome = failure ? `FAILED: ${failure}` : before === after ? 'done, screen unchanged' : 'done';
-      history.push(historyLine(intent, outside ? `${outcome}; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}` : outcome));
+      const progress = guard?.status();
+      const screen = changed ? '' : progress ? `, screen unchanged (${progress})` : ', screen unchanged';
+      let outcome = failure ? `FAILED: ${failure}${screen}` : `done${screen}`;
+      if (stuck) outcome += `; ${stuck.reason}; no more actions are allowed: answer done or failed`;
+      // Once stuck no action may follow, so outside the app the planner is told that done cannot pass instead.
+      if (outside) {
+        outcome += stuck
+          ? `; ${outside}; a done verdict cannot pass outside the app under test`
+          : `; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`;
+      }
+      history.push(historyLine(intent, outcome));
     }
   } catch (err) {
     const charged = usageOfError(err);

@@ -6,6 +6,7 @@
  */
 export { CACHE_SCHEMA_VERSION, UNKNOWN_APP_VERSION, baseKey, cacheFileName, isUnversioned, stepKeys, type CacheScope } from './key.js';
 export { CacheFileSchema, parseCacheFile, type CacheFile, type CachedAction, type CachedSelector, type CachedStep, type StepEntryInput } from './schema.js';
+export { centreOf, refind, sameScreen, scalePoint, type RefindOptions, type RefindResult, type Screen } from './refind.js';
 export {
   FileReplayCache,
   MemoryReplayCache,

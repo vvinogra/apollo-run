@@ -43,6 +43,31 @@ Known secret values are replaced with `***` in these files, and screenshots take
 was used are not written. The example uploads the directory with `if: always()`, so failed and
 cancelled runs keep their reports.
 
+## Replay cache
+
+The cache is read by default. A passing test's steps are recorded under `.appolo/cache/` in the
+workspace, and the next run replays them on the device with no model call. A replayed step whose
+element is gone, renamed, hidden or ambiguous, or whose screen differs, runs live instead.
+Assertions still decide the verdict.
+
+Replay needs the app build. The cache is read only when the env file names the build under
+test (`app_file.android` / `app_file.ios`: the `.apk`, `.ipa` or `.app`, relative to the env file).
+Its sha256 goes into every key, so a new build never replays steps recorded on another one.
+Without it, appolo prints one warning and only records. For example, in `.appolo/env/ci.yaml`:
+
+```yaml
+app:
+  android: com.example.app
+app_file:
+  android: ../../app/build/outputs/apk/debug/app-debug.apk
+```
+
+On a fresh CI checkout the cache is empty unless you commit `.appolo/cache/` or restore it with a
+cache action, so a fresh checkout records but does not replay. Pass `--no-cache` to neither read
+nor write it. Pass `--update-cache` to run every step live and rewrite the entries of passing
+tests, for example after a deliberate UI change or when a failure message says the step was
+replayed from the cache.
+
 ## Cost and time
 
 `--max-cost-usd`, `--timeout-s` and `--max-actions` cap each test's model spend, time and device

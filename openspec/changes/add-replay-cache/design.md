@@ -39,8 +39,14 @@ changes the keys of the steps it expands to; a recorder test proves it (tah.2). 
 holds `${secrets.x}` placeholders, never values. App version and platform are in the base: a new
 build misses everywhere. Profile is not in the key (actions are device actions either way); it is
 recorded as metadata. Unknown app version is the literal `unknown`; the cache is then not tied to
-a build, and the store warns once unless the scope carries `appBinaryHash` (sha256 of the
-installed binary; the CLI does not pass it yet).
+a build, and the store warns once unless the scope carries `appBinaryHash`. The CLI does not know
+the app version, so it pins the build with `appBinaryHash`: the sha256 of the env file's
+`app_file.<platform>`, streamed. That is an `.apk` or `.ipa` file, or an `.app` bundle directory
+hashed file by file in sorted path order, refusing symlinks. The path is relative to the env file.
+The hash is computed for each platform the run may use (`--platform`, else those the env names).
+The CLI reads the cache only for a platform whose build was hashed (`requireAppBinaryHash`).
+Without `app_file`, or with one it cannot read, it records but never reads. It prints one warning
+naming the platforms and the `app_file.<platform>` key to set. `--help` says the same.
 
 **Screen.** Selector-less actions (swipes, coordinate taps) replay at raw coordinates, so the
 base key includes the logical screen size the driver reports with the observation
@@ -115,9 +121,58 @@ step dropped (`invalidateFrom`).
 went to `sink.finish` and the budget was released; the write is bounded (`writeTimeoutMs`, 5 s by
 default: past it the test goes on and the write may still land). A slow or failed write never
 changes or delays the reported result.
-Replayer (1.3): for step *i*, `get(scope, k[i])`; re-find each selector in the live hierarchy
-(id, then text/label+role, bounds as tie-break), tap the re-found centre; swipes scale by stored
-`screen`. Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the
+Replayer (1.3): in default mode only, for each setup or step action step *i*, `get(scope, k[i])`
+with the recorder's scope. The scope's screen is an earlier step's reported screen, else a stable
+observation at step *i*'s start, taken with the step's `stable` options. That extra observation
+happens only when no earlier step reported a screen, so normally only for the test's first action
+step. This is an extra observation (screenshot and hierarchy) that a run without the cache would
+not take. On a hit it is the replay's first observation (emitted, not taken again). When there is
+no entry, the live loop takes its own first observation afterwards, so that step observes twice.
+
+Before each action the replayer checks four things:
+
+- *Strict cached actions.* The action must be one the live planner could emit. That means a known
+  type, values inside the intents' ranges (`repeat` 1-10, `wait` up to 30 s, `long_press` up to
+  10 s, `erase_text` up to 500, valid coordinates) and no fields no intent sets (`launch_app`
+  `permissions` or `args`, a swipe or drag duration). The live policy applies as well (other apps,
+  `clearState`, deep links, `set_permissions`, leaving the app, device settings). The cache file is
+  untrusted input driving a real device, so anything else is a miss before it is sent.
+- *Outside-app rule.* The live agent's rule applies: while a non-test app is in front, only
+  `launch_app` of a test app may follow.
+- *Settled screen.* An observation the driver reports as unsettled (`stable: false`) before an
+  action aimed at a point is not a miss by itself (a spinner never settles): the replayer observes
+  once more and the re-found node's bounds must be unchanged between the two observations; a
+  target that moved or disappeared misses. A selector-less action has nothing to compare, so its
+  second observation must have settled.
+- *Re-find.* Only nodes the live agent could act on are candidates: `actionable`, the
+  planner's, grounder's and validator's filter (`visibleToUser` not false, non-zero size,
+  overlapping the screen). A swipe container may run past the screen edge. A hidden or off-screen duplicate is
+  never tapped, and when the visible target is gone the action misses. Every stored id, text and
+  label must match, so a renamed element misses. Index, then the recorded point (scaled to the
+  live screen), break ties. A disabled or ambiguous match misses. A single match needs context:
+  for a selector with no text and no label (an id alone, which list rows share) the match must
+  contain the recorded point. A tap, long press, drag source or pinch then acts on the centre
+  of the node's bounds clipped to the screen (`visibleCentre`, as the live grounder taps), and
+  every point it sends lies on the live screen.
+
+The cached `before` value is a hash of the screenshot bytes. It changes with every clock tick and
+cursor blink, and `screenFingerprint` keeps texts, so neither can serve as a pre-action check
+without false misses. No screen-level structural check is made; the point-containment rule above
+is the context check. Selector-less taps, long presses, drags and pinches need the stored `screen`
+to equal the live one; swipes scale by it. `input_text` resolves `${secrets.x}` through the vault
+only for the driver. Events are tagged `source: 'cache'`, scrubbed like live ones. Any miss stops
+the replay and the step runs live from the current screen with the rest of its action cap (the
+planner sees that screen, not the replayed actions); its result holds both parts. A driver failure
+marks the step detoured. The step carrying the expected-state check replays its actions, then runs
+the check live (check-only goal; pro adds the verifier); if the check acts, it is not recorded.
+When a check fails after a hit, the failure message says the step's actions were replayed from the
+cache and suggests `--update-cache`. Replayed actions count toward action budgets.
+`TestResult.cache` counts hits, and misses including steps aborted during the lookup or replay.
+Events: a `replay` `attempt` event before an entry's replayed actions, then exactly one result
+(`hit` or `miss`) per looked-up step, before any live events of that step. Every reason, miss
+reason and message a replay produces is scrubbed with the vault.
+
+Self-heal (1.4): on a selector miss, run that step live and `put` only that index if the
 step passes; later keys are unaffected because keys chain step text, not actions.
 
 ## Risks / Trade-offs

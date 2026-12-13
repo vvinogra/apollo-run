@@ -117,6 +117,7 @@ export {
   type RecordedStep,
   type TestCacheOptions,
 } from './recorder.js';
+export { replayStep, type ReplayStepInput, type ReplayStepOutcome } from './replayer.js';
 /** The file-backed replay cache, for callers that wire `cache` without depending on @appolo/replay. */
 export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@appolo/replay';
 

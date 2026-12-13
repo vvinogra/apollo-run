@@ -117,12 +117,24 @@ error listing the choices.
 app:
   android: com.example.app        # package name
   ios: com.example.app            # bundle id
+app_file:                         # optional: the app build under test, per platform
+  android: ../../build/app-debug.apk
+  ios: ../../build/App.app
 variables:
   base_url: https://dev.example.com
 secrets:
   email: ${APP_TEST_EMAIL}        # must be exactly ${ENV_VAR}
   password: ${APP_TEST_PASSWORD}
 ```
+
+`app_file:` names the app build under test per platform: an `.apk`, an `.ipa` or an iOS simulator
+`.app` directory. A relative path is resolved from the env file's directory; an absolute path is
+allowed. The runner hashes it (sha256; an `.app` directory hashes every file under it with its
+path) the first time a test runs on that platform, and the hash is part of every replay-cache key,
+so cached steps replay only on the build they were recorded on. Symbolic links are refused (the
+path itself, or any link inside an `.app` directory), and an unreadable file only disables replay
+for that platform. Without `app_file` for a platform the replay cache is written but never read
+there, and steps recorded without it are not reused once it is set (the hash changes the key).
 
 Each secret is read from the process environment when the env is loaded. A missing or empty
 variable is an error only when a test that will run references that secret (`planRun` checks the

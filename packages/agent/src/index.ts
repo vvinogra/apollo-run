@@ -53,12 +53,14 @@ export interface Agent {
 
 export { ActionIntent, ACTION_VARIANTS, TargetRef, actionCatalog, orNull, targetsOf, type ActionIntentType } from './intents.js';
 export {
+  actionable,
   formatObservation,
   formatNode,
   keepNode,
   listPriority,
   onScreen,
   screenSize,
+  visibleCentre,
   type FormattedObservation,
   type ObservationLimits,
   type ObservationMode,

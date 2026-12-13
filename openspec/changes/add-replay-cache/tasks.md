@@ -4,6 +4,6 @@
 
 - [x] 1.1 Cache store
 - [x] 1.2 Recorder
-- [ ] 1.3 Replayer with selector re-find
+- [x] 1.3 Replayer with selector re-find
 - [ ] 1.4 Self-heal path
 - [ ] 1.5 Tests

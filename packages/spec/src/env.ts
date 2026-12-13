@@ -17,6 +17,8 @@ export interface LoadedEnv {
   name: string;
   file?: string;
   app: { android?: string; ios?: string };
+  /** `app_file:` per platform, resolved to absolute paths (relative ones from the env file's directory). */
+  appFile?: { android?: string; ios?: string };
   /** Substituted into tests at load time. */
   variables: Record<string, string>;
   /** Secret name -> the environment variable it reads. Safe to log. */
@@ -50,7 +52,7 @@ const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /** An env with no variables, secrets or app ids. */
 export function emptyEnv(): LoadedEnv {
-  return { name: 'none', app: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, warnings: [] };
+  return { name: 'none', app: {}, appFile: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, warnings: [] };
 }
 
 /**
@@ -113,7 +115,9 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
     .unscrubbableNames()
     .map((n) => `${file}: secret "${n}" is shorter than ${MIN_SCRUBBABLE_SECRET_LENGTH} characters and cannot be scrubbed from logs`);
   const name = options.name ?? path.basename(file).replace(/\.ya?ml$/i, '');
-  return { name, file: path.resolve(file), app: { ...env.app }, variables, secretRefs, vault, missingSecrets, warnings };
+  const dir = path.dirname(path.resolve(file));
+  const appFile = Object.fromEntries(Object.entries(env.app_file).map(([p, f]) => [p, path.resolve(dir, f)])) as LoadedEnv['appFile'];
+  return { name, file: path.resolve(file), app: { ...env.app }, appFile, variables, secretRefs, vault, missingSecrets, warnings };
 }
 
 /**

@@ -1,7 +1,7 @@
 // Pre-action validation for the pro profile: is the element grounded on an earlier observation still
 // in the live hierarchy, where it was, somewhere else, or not at all? Pure: no driver or model calls.
 import type { Observation, UiNode } from '@appolo/devices';
-import { screenSize, onScreen } from './observation.js';
+import { actionable, screenSize } from './observation.js';
 import { inBand, normalizeClock, PROGRESS_ROLE, screenSize as extent, statusBarBottom } from './progress.js';
 
 /** Pixels each edge of the bounds may shift and the element still counts as where it was. */
@@ -19,8 +19,6 @@ export type Validation =
   | { status: 'ok'; node: UiNode }
   | { status: 'moved'; node: UiNode }
   | { status: 'missing'; reason: string; ambiguous?: true };
-
-const visible = (n: UiNode): boolean => n.visibleToUser !== false && n.bounds.width > 0 && n.bounds.height > 0;
 
 /** Whether two bounds are the same within `tolerance` pixels on every edge. */
 export function sameBounds(a: UiNode['bounds'], b: UiNode['bounds'], tolerance = BOUNDS_TOLERANCE): boolean {
@@ -137,7 +135,7 @@ const distance = (a: UiNode['bounds'], b: UiNode['bounds']): number =>
 /** Nodes of `obs` that could be tapped: visible, not zero-size, on screen when its size is known. */
 function candidates(obs: Observation): UiNode[] {
   const screen = screenSize(obs);
-  return obs.hierarchy.filter((n) => visible(n) && (!screen || onScreen(n, screen)));
+  return obs.hierarchy.filter((n) => actionable(n, screen));
 }
 
 /**

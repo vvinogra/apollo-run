@@ -194,7 +194,9 @@ export interface HealEntryInput {
 
 /**
  * Self-heal (task 1.4): the entry that replaces a missed step's old one, or undefined when the step
- * must not heal and its old entry must stay. It heals only when the store would keep it: a
+ * must not heal (nothing is queued; in a test that does not pass its old entry stays, while a
+ * passing test's recorder still sends the step to `put`, which removes the old entry of a step it
+ * refuses). It heals only when the store would keep it: a
  * cacheable step that acted, took no detour, has only replayable actions, is a valid entry and
  * holds no string `redact` would change (`toCachedStep`). Checking before the `put` matters: the
  * store removes the old entry of a step it refuses, which is right for a green run's recorder but

@@ -13,6 +13,8 @@ import { runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } f
 import type { ArtifactSink, TestResult } from './run-test.js';
 import type { DriverAction } from '@appolo/devices';
 import type { RunSummaryJson } from './reports.js';
+import { MemoryReplayCache, stepKeys, type CacheScope } from '@appolo/replay';
+import { cacheStepText } from './recorder.js';
 import { formatUsd } from './budget-report.js';
 
 function counterApp(): FakeAppSpec {
@@ -702,6 +704,32 @@ test('input.retries overrides the tests\' own retries', async (t) => {
   perAttempt(g, { a: [[failed()], [tap(), done()]] });
   const out2 = await runSuite(g.input);
   assert.deepEqual([out2.results[0]!.status, out2.results[0]!.flaky], ['passed', true]);
+});
+
+test("a retried test's replay-cache counts sum every attempt's hits, misses and heals", async (t) => {
+  const h = await harness([]);
+  const steps = ['Tap Next', 'Tap Next again'].map((text) => ({ kind: 'action' as const, text, source }));
+  h.input = { ...h.input, tests: [{ ...withRetries('a', 1), steps }] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // Step 1's entry replays; step 2's names a button that is gone, so it misses and runs live.
+  const store = new MemoryReplayCache({ warn: () => {} });
+  const screen = { width: 1080, height: 2400 };
+  const scope: CacheScope = { testId: 'a', platform: 'android', appVersion: '1', screen };
+  const keys = stepKeys(scope, steps.map((s) => cacheStepText(s)));
+  await store.put(scope, [
+    { index: 0, key: keys[0]!, screen, actions: [{ action: { type: 'tap', target: new FakeApp(counterApp()).centre('next') }, selector: { id: 'next', text: 'Next' }, before: 'a', after: 'b' }] },
+    { index: 1, key: keys[1]!, screen, actions: [{ action: { type: 'tap', target: { x: 10, y: 10 } }, selector: { id: 'gone', text: 'Gone' }, before: 'a', after: 'b' }] },
+  ]);
+  h.input.testOptions = { ...h.input.testOptions, cache: { store, appVersion: '1' } };
+  // Attempt 1: step 2 fails live (its old entry stays). Attempt 2: step 2 passes live and heals.
+  perAttempt(h, { a: [[failed()], [tap(), done()]] });
+  const out = await runSuite(h.input);
+  const a = out.results[0]!;
+  assert.deepEqual([a.status, a.flaky, a.attempts], ['passed', true, 2]);
+  assert.deepEqual(h.finished.map((r) => r.cache), [{ hits: 1, misses: 1, healQueued: 0 }, { hits: 1, misses: 1, healQueued: 1 }], 'per attempt, as each sink got it');
+  assert.deepEqual(a.cache, { hits: 2, misses: 2, healQueued: 1, healed: 1 });
+  assert.deepEqual(out.budget.tests[0]!.cache, { hits: 2, misses: 2, healed: 1 });
+  assert.deepEqual(out.budget.cache, { hits: 2, misses: 2, healed: 1 });
 });
 
 const close = (actual: number, expected: number, what: string): void => {

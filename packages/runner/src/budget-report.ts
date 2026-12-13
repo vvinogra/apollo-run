@@ -69,7 +69,7 @@ export interface TestBudgetReport {
   retriedDurationMs?: number;
   /** The test's last retry was stopped by the run's cost limit (its failed result before that stands). Counted in `stoppedByRunLimit`. */
   retryStoppedByRunLimit?: boolean;
-  /** When the replay cache was read: action steps replayed from it (`hits`), run live (`misses`) and, of those, self-healed (`healed`: heals the write after the test stored). */
+  /** When the replay cache was read: action steps replayed from it (`hits`), run live (`misses`) and, of those, self-healed (`healed`: heals the write after the test stored). For a retried test, summed over every attempt. */
   cache?: { hits: number; misses: number; healed: number };
 }
 

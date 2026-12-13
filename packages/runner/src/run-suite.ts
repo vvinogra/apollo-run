@@ -54,7 +54,9 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  *      its own sink. The reported result is the last attempt's, with `attempts`, `flakyFailures`
  *      (the earlier attempts' scrubbed messages, oldest first), `retriedCostUsd`,
  *      `retriedDurationMs` and `retriedActions` (the other attempts' spend, time and device
- *      actions, so the reports count every attempt) and, when it passed, `flaky: true`. Not retried, keeping the failed result:
+ *      actions, so the reports count every attempt), `cache` (the replay-cache counts `hits`,
+ *      `misses`, `healQueued` and `healed`, summed over every attempt that ran, including a retry
+ *      whose failed predecessor stands) and, when it passed, `flaky: true`. Not retried, keeping the failed result:
  *      - a retry that cannot start because of a cancel or the run cost limit; one that cannot start
  *        because of infrastructure (no device, sink) also adds a run problem;
  *      - a retry that ends in an exit-2 result (cancel, run cost limit, an error): a `retry`
@@ -223,6 +225,26 @@ type Attempt =
  * retry would not tell anything (and, for the first two, could not start).
  */
 const retryable = (r: TestResult): boolean => testExitCode(r) === EXIT_FAILED;
+
+/**
+ * A retried test's replay-cache counts: `hits`, `misses`, `healQueued` and `healed` summed over
+ * every attempt that ran (each attempt looks its steps up and heals on its own), so the reports
+ * and budget summary count every replayed, live and healed step. `healed` is kept only when an
+ * attempt has it (a SinkError's result has none). Nothing when no attempt read the cache.
+ */
+function cacheOver(attempts: readonly TestResult[]): Pick<TestResult, 'cache'> {
+  const read = attempts.flatMap((r) => (r.cache ? [r.cache] : []));
+  if (!read.length) return {};
+  const sum = (count: (c: NonNullable<TestResult['cache']>) => number): number => read.reduce((n, c) => n + count(c), 0);
+  return {
+    cache: {
+      hits: sum((c) => c.hits),
+      misses: sum((c) => c.misses),
+      healQueued: sum((c) => c.healQueued),
+      ...(read.some((c) => c.healed !== undefined) ? { healed: sum((c) => c.healed ?? 0) } : {}),
+    },
+  };
+}
 
 /** Wait for `releases` to settle, at most LATE_LEASE_WAIT_MS (a hung acquire must not hold up the reports). */
 async function settleLateReleases(releases: readonly Promise<unknown>[]): Promise<void> {
@@ -456,6 +478,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
           retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
           retriedActions: others.reduce((sum, r) => sum + r.actionsUsed + (r.teardown?.steps.reduce((n, s) => n + s.actionsUsed, 0) ?? 0), 0),
+          ...cacheOver([result, ...others]),
           ...(retryStop?.runLimit ? { retryStoppedByRunLimit: true } : {}),
         };
       };

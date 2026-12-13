@@ -13,7 +13,7 @@ import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget-report.js';
 import { cacheStepText, healEntry, type CacheMode, type RecordedStep } from './recorder.js';
 import { cachedActionProblem, replayStep } from './replayer.js';
-import { runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
+import { SinkError, runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 
 class FakeClock implements Clock {
   t = 0;
@@ -885,31 +885,143 @@ function formApp(goText = 'Go'): FakeAppSpec {
   };
 }
 
-test('self-heal: a heal the store would refuse (a secret value) is not written, so the old entry stays', async () => {
-  // Recorded before `hunter2-secret` was a vault value: the cached step types it literally.
+const probeForm = new FakeApp(formApp());
+const tapGo = (): FakeStep => act({ type: 'tap', target: { description: 'the Go button', index: probeForm.find('go').index } });
+
+/**
+ * A store whose entry for step 1 ("Enter the code and go") types `hunter2-secret` literally: it was
+ * recorded before that string was a vault value. The returned test declares it as a secret, and the
+ * store redacts with the vault, so it refuses any entry holding the value.
+ */
+async function secretSeeded(): Promise<{ store: MemoryReplayCache; vault: SecretVault; tc: CompiledTest }> {
   const plain = newStore();
-  const probeForm = new FakeApp(formApp());
   const typeCode = act({ type: 'input_text', text: 'hunter2-secret', target: { description: 'the code field', index: probeForm.find('code').index } });
-  const tapGo = act({ type: 'tap', target: { description: 'the Go button', index: probeForm.find('go').index } });
   const tc = compiled([step('Enter the code and go'), step('Then check')]);
-  const first = await run(tc, [typeCode, tapGo, done(), done()], { cache: { store: plain, appVersion: '1' } }, new FakeApp(formApp()));
+  const first = await run(tc, [typeCode, tapGo(), done(), done()], { cache: { store: plain, appVersion: '1' } }, new FakeApp(formApp()));
   assert.equal(first.res.status, 'passed', first.res.message);
   const vault = new SecretVault({ code: 'hunter2-secret' });
   const store = new MemoryReplayCache({ redact: (t) => vault.scrub(t), warn: () => {} });
   for (const [name, text] of plain.raw) store.raw.set(name, text);
+  return { store, vault, tc: compiled(tc.steps, { secrets: ['code'] }) };
+}
+
+test('self-heal: a heal the store would refuse (a secret value) is not written, so the old entry stays', async () => {
+  const { store, vault, tc } = await secretSeeded();
   const before = [...store.raw.values()];
 
   // Go renamed: the typing replays (the test now declares the secret), the tap misses and runs
   // live, the step passes; a later step fails, so only the heal could write.
-  const declared = compiled(tc.steps, { secrets: ['code'] });
   const app = new FakeApp(formApp('Submit'));
-  const r = await run(declared, [tapGo, done(), failStep()], { vault, cache: { store, appVersion: '1' } }, app);
+  const r = await run(tc, [tapGo(), done(), failStep()], { vault, cache: { store, appVersion: '1' } }, app);
   assert.equal(app.fields.code, 'hunter2-secret', 'the cached typing was replayed');
   assert.equal(r.res.steps[0]!.status, 'passed', r.res.steps[0]!.message);
   assert.equal(r.res.steps[0]!.replay?.status, 'miss');
   assert.equal(r.res.status, 'failed');
   assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 });
   assert.deepEqual([...store.raw.values()], before, 'the old entry is not removed');
+});
+
+test('self-heal: in a passing test, a step that may not heal (detour, secret) loses its old entry to the green recording', async () => {
+  // Detour: the replay misses before sending anything, the first live tap is refused by the driver,
+  // the step passes on its second tap, and the later step passes too.
+  const store = newStore();
+  const texts = ['Tap Next', 'Then check'];
+  await seed(store, texts, { screen: SCOPE.screen!, actions: [goneTap()] });
+  let thrown = false;
+  const app = new FakeApp(counterApp(), { beforePerform: () => { if (!thrown) { thrown = true; throw new Error('driver refused'); } } });
+  const r = await run(compiled(texts.map(step)), [tapNext(), tapNext(), done(), done()], { cache: { store, appVersion: '1' } }, app);
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.equal(r.res.steps[0]!.replay?.status, 'miss');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 }, 'no heal');
+  assert.ok(!r.events.some((e) => e.type === 'replay' && e.status === 'heal-queued'));
+  assert.deepEqual(cachedSteps(store), [], 'Record on green: the detoured step\'s old entry is removed');
+
+  // Secret: the same green run with a cached secret value in the step's path.
+  const secret = await secretSeeded();
+  assert.equal(cachedSteps(secret.store).length, 1);
+  const s = await run(secret.tc, [tapGo(), done(), done()], { vault: secret.vault, cache: { store: secret.store, appVersion: '1' } }, new FakeApp(formApp('Submit')));
+  assert.equal(s.res.status, 'passed', s.res.message);
+  assert.equal(s.res.steps[0]!.replay?.status, 'miss');
+  assert.deepEqual(s.res.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 }, 'no heal');
+  assert.deepEqual(cachedSteps(secret.store), [], 'Record on green: the store refuses the secret and removes the old entry');
+});
+
+/** Record `texts` green on the counter app; returns the store, its file before the next run, and the steps' keys. */
+async function greenCounter(texts: string[]): Promise<{ store: MemoryReplayCache; before: string[]; keys: string[] }> {
+  const store = newStore();
+  const r = await run(compiled(texts.map(step)), [tapTen(), done(), tapNext(), done()], { cache: { store, appVersion: '1' } });
+  assert.equal(r.res.status, 'passed', r.res.message);
+  return { store, before: [...store.raw.values()], keys: stepKeys(SCOPE, texts.map((t) => cacheStepText(step(t)))) };
+}
+/** Both buttons renamed: step 1 ("Tap Add ten") misses and heals live; step 2 ("Tap Next") misses. */
+const bothRenamed = (hooks?: ConstructorParameters<typeof FakeApp>[1]): FakeApp => new FakeApp(counterApp({ doneText: 'Plus ten', nextText: 'Forward' }), hooks);
+const HEAL_TEXTS = ['Tap Add ten', 'Tap Next'];
+
+test('self-heal: a run cancel after the test\'s verdict (during teardown or sink.finish) still writes no heal', async () => {
+  // Cancel during teardown: step 1 heals, step 2 fails live (no abort: the verdict is `failed`
+  // with no reason), then the run is cancelled while teardown taps.
+  {
+    const { store, before } = await greenCounter(HEAL_TEXTS);
+    const ctrl = new AbortController();
+    let performed = 0;
+    const app = bothRenamed({ afterPerform: () => { if (++performed === 2) ctrl.abort(); } });
+    const tc = compiled(HEAL_TEXTS.map(step), { teardown: [step('Reset')] });
+    const r = await run(tc, [tapTen(), done(), failStep(), tapTen(), done()], { cache: { store, appVersion: '1' }, runSignal: ctrl.signal }, app);
+    assert.equal(r.res.status, 'failed', r.res.message);
+    assert.equal(r.res.reason, undefined, 'the test itself was not cancelled');
+    assert.equal(r.res.teardown?.reason, 'cancelled');
+    assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 0 });
+    assert.deepEqual([...store.raw.values()], before, 'nothing written');
+  }
+  // Cancel inside sink.finish: the budget is already disposed, so only the run signal says so.
+  {
+    const { store, before } = await greenCounter(HEAL_TEXTS);
+    const ctrl = new AbortController();
+    const r = await run(compiled(HEAL_TEXTS.map(step)), [tapTen(), done(), failStep()], {
+      cache: { store, appVersion: '1' }, runSignal: ctrl.signal, sink: { finish: () => ctrl.abort() },
+    }, bothRenamed());
+    assert.equal(r.res.status, 'failed', r.res.message);
+    assert.equal(r.res.reason, undefined);
+    assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 0 });
+    assert.deepEqual([...store.raw.values()], before, 'nothing written');
+  }
+});
+
+test('self-heal: nothing is written when sink.finish throws', async () => {
+  const { store, before } = await greenCounter(HEAL_TEXTS);
+  await assert.rejects(
+    run(compiled(HEAL_TEXTS.map(step)), [tapTen(), done(), failStep()], {
+      cache: { store, appVersion: '1' }, sink: { finish: () => { throw new Error('sink down'); } },
+    }, bothRenamed()),
+    (err: unknown) => err instanceof SinkError && err.result.cache?.healQueued === 1,
+  );
+  assert.deepEqual([...store.raw.values()], before, 'the queued heal is not written');
+});
+
+test('self-heal: nothing is written when budget.dispose() throws', async () => {
+  const { store, before } = await greenCounter(HEAL_TEXTS);
+  const tc = compiled(HEAL_TEXTS.map(step));
+  const budget = new RunBudget({ clock: new FakeClock() }).startTest(tc);
+  const dispose = budget.dispose.bind(budget);
+  budget.dispose = () => { dispose(); throw new Error('dispose failed'); };
+  const trace: string[] = [];
+  await assert.rejects(run(tc, [tapTen(), done(), failStep()], { budget, cache: { store, appVersion: '1' }, trace }, bothRenamed()), /dispose failed/);
+  assert.deepEqual(trace, ['finish'], 'the result was still reported');
+  assert.deepEqual([...store.raw.values()], before, 'the queued heal is not written');
+});
+
+test('self-heal: a test that times out after a heal was queued still writes the heal', async () => {
+  const { store, keys } = await greenCounter(HEAL_TEXTS);
+  // Step 1 heals; step 2 misses and its live planner call hangs until the test's time limit.
+  const r = await run(compiled(HEAL_TEXTS.map(step)), [tapTen(), done(), 'hang'], {
+    cache: { store, appVersion: '1' }, budgetConfig: { defaults: { timeoutS: 5 } },
+  }, bothRenamed());
+  assert.equal(r.res.status, 'error', r.res.message);
+  assert.equal(r.res.reason, 'timeout');
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 2, healQueued: 1, healed: 1 });
+  const byKey = new Map(cachedSteps(store).map((e) => [e.key, e.actions.map((a) => a.selector?.text)]));
+  assert.deepEqual(byKey.get(keys[0]!), ['Plus ten'], 'the heal was written');
+  assert.deepEqual(byKey.get(keys[1]!), ['Next'], 'the timed-out step keeps its old entry');
 });
 
 test('healEntry: only a step the store would keep heals', () => {

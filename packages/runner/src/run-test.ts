@@ -124,14 +124,19 @@ import { replayStep } from './replayer.js';
  * expected_state asserts after it have all passed. Queued heals are written after the test, in the
  * recorder's place: after `budget.dispose` and `sink.finish`, in the same write as a green run's
  * recorder (one `put`, bounded by `cache.writeTimeoutMs`), whatever the test's outcome, so a later
- * step failing keeps the heal and a slow write never touches the test's clock or result. Nothing
- * is written when `budget.dispose()` threw, when the sink's `finish` threw, or when a run cancel
- * stopped the test (`reason: 'cancelled'`). A write that times out may still land later. Only a
+ * step failing keeps the heal and a slow write never touches the test's clock or result; a test
+ * that then timed out or hit a cost limit still writes its earlier heals. Nothing is written when
+ * `budget.dispose()` threw or when the sink's `finish` threw. No heal is written when the run was
+ * cancelled at any point (`budget.reason === 'cancelled'` or the run signal fired, the check
+ * teardown uses; also a cancel during teardown or `finish`); a test that passed before such a
+ * cancel is still recorded as a green run. A write that times out may still land later. Only a
  * step the store would keep heals (it acted, took no detour, every action replayable, no string the
- * vault's scrub would change; see `healEntry`); otherwise nothing is queued and the old entry
- * stays. A step that does not pass writes nothing: the old entry stays (the spec says replace only
- * on a pass; a step that misses and then fails live is likely a broken test, so its last good path
- * is kept). A step with no entry is not healed: it is stored only by a green run. Reporting: a
+ * vault's scrub would change; see `healEntry`); otherwise nothing is queued. In a test that does
+ * not pass the old entry then stays; in a passing test the recorder still sends the step to `put`,
+ * which removes the old entry of a step it does not store (as for any green run). A step that does
+ * not pass writes nothing: the old entry stays (the spec says replace only on a pass; a step that
+ * misses and then fails live is likely a broken test, so its last good path is kept). A step with
+ * no entry is not healed: it is stored only by a green run. Reporting: a
  * `replay` `heal-queued` event when the heal is queued, `TestResult.cache.healQueued` in the result
  * the sink gets, and `cache.healed` (how many the write stored) only in the result runTest returns,
  * since the write runs after `finish`; a `StepRecord` is never changed after its `step-end`. A
@@ -279,7 +284,8 @@ export interface TestResult {
    * event each) and how many of those the write after the test stored (`healed`). That write runs
    * after `sink.finish`, so `healed` is set only on the result runTest returns (0 when nothing was
    * stored: a run cancel, a refused, failed or timed-out write), never on the one the sink got (nor
-   * on a SinkError's, since nothing is written then).
+   * on a SinkError's, since nothing is written then). For a retried test, runSuite's result sums
+   * each count over every attempt that ran.
    */
   cache?: { hits: number; misses: number; healQueued: number; healed?: number };
   /**
@@ -1103,10 +1109,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   // After the result is reported and the budget released: one write, bounded by
   // `cache.writeTimeoutMs`, that delays nothing the test reports and never changes or fails it.
   // A budget that could not be released (disposeError) leaves the run in doubt: nothing is written.
-  // A test stopped by a run cancel writes no heal: the run is shutting down.
+  // A run cancelled at any point (during the steps, teardown or `finish`; the check teardown uses)
+  // writes no heal: the run is shutting down.
   const platform = input.platform ?? input.driver.device?.platform;
   const records = result.status === 'passed' && !!platform && recorded.length === plan.length;
-  const healing = heals.length > 0 && !!replayScope && result.reason !== 'cancelled';
+  const runCancelled = budget.reason === 'cancelled' || !!budget.runSignal?.aborted;
+  const healing = heals.length > 0 && !!replayScope && !runCancelled;
   let healed = 0;
   if (input.cache && disposeError === undefined && (records || healing)) {
     const out = await writeTestCache({

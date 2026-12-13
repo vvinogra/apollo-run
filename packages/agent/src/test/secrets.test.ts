@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SecretVault } from '@appolo/spec';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@appolo/devices';
-import { runFlashStep, SecretRedactor, type FlashEvent } from '../flash.js';
+import { runFlashStep, SecretRedactor, selectorOf, type FlashEvent } from '../flash.js';
 import { scrubEvents, secretsForStep } from '../secrets.js';
 import { fakeLlm, node, observation, reply } from './support.js';
 
@@ -15,10 +15,16 @@ class FakeDriver implements Driver {
   readonly device: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14' };
   readonly performed: DriverAction[] = [];
   private i = 0;
-  constructor(private readonly screens: Observation[]) {}
+  /** `fail` returns an error message for an action the driver refuses (after recording it). */
+  constructor(private readonly screens: Observation[], private readonly fail?: (action: DriverAction) => string | undefined) {}
   async observe(): Promise<Observation> { return this.screens[Math.min(this.i, this.screens.length - 1)]!; }
   async waitForStable(): Promise<StableObservation> { return { ...(await this.observe()), stable: true, waitedMs: 0, polls: 1 }; }
-  async perform(action: DriverAction): Promise<void> { this.performed.push(action); this.i++; }
+  async perform(action: DriverAction): Promise<void> {
+    this.performed.push(action);
+    this.i++;
+    const error = this.fail?.(action);
+    if (error) throw new Error(error);
+  }
   async startRecording(): Promise<void> {}
   async stopRecording(): Promise<void> {}
   async dispose(): Promise<void> {}
@@ -139,3 +145,203 @@ test('with secrets, a declared secret without a value rejects before the step st
     /unknown secret "nope"/,
   );
 });
+
+const run = (over: Partial<Parameters<typeof runFlashStep>[0]> & Pick<Parameters<typeof runFlashStep>[0], 'driver' | 'llm'>) =>
+  runFlashStep({ goal: 'Enter the PIN', signal: new AbortController().signal, maxActions: 3, ...over });
+
+test('with secrets, a caller scrub runs after the vault scrub instead of replacing it', async () => {
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: '${secrets.pin}', target: null }), done('ok')] });
+  const screen = observation([node({ text: `Alice ${PIN} ${OTHER}` })]);
+  const events: FlashEvent[] = [];
+  const res = await run({
+    driver: new FakeDriver([screen]), llm,
+    secrets: { vault: vault(), testSecrets: ['pin'] },
+    scrub: (t) => t.replaceAll('Alice', '<name>'),
+    onEvent: (e) => events.push(e),
+  });
+  assert.equal(res.status, 'passed', res.reason);
+  const shown = events.find((e) => e.type === 'observe');
+  assert.ok(shown && shown.type === 'observe');
+  assert.equal(shown.observation.hierarchy[0]!.text, '<name> ${secrets.pin} ${secrets.other}');
+});
+
+test('secrets and resolve together are a RangeError', async () => {
+  const { llm } = fakeLlm({});
+  await assert.rejects(
+    run({ driver: new FakeDriver([login()]), llm, secrets: { vault: vault(), testSecrets: ['pin'] }, resolve: (t) => t }),
+    RangeError,
+  );
+});
+
+test('a caller scrub that rewrites part of a resolved value does not defeat the redactor', async () => {
+  const VALUE = 'Pass1234word';
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: '${secrets.p}', target: null }), done(`saw ${VALUE}`)] });
+  // The field echoes what was typed; the driver error echoes what it was sent.
+  const driver = new FakeDriver([login(), observation([node({ text: `typed ${VALUE}` })])], (a) => (a.type === 'input_text' ? `refused ${a.text}` : undefined));
+  const events: FlashEvent[] = [];
+  const res = await run({
+    driver, llm,
+    resolve: (t) => t.replaceAll('${secrets.p}', VALUE),
+    scrub: (t) => t.replace(/\d/g, '#'),
+    onEvent: (e) => events.push(e),
+  });
+  assert.deepEqual(driver.performed, [{ type: 'input_text', text: VALUE }]);
+  const failed = events.find((e) => e.type === 'action-failed');
+  assert.ok(failed && failed.type === 'action-failed');
+  assert.equal(failed.error, 'refused ***');
+  assert.equal(res.reason, 'saw ***');
+  assert.ok(!JSON.stringify(res).includes('Pass####word'));
+});
+
+test('vault values become their placeholders, not ***, in text the step keeps', async () => {
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: 'user ${secrets.pin}', target: null }), done(`shows user ${PIN}`)] });
+  const driver = new FakeDriver([login()], (a) => (a.type === 'input_text' ? `refused ${a.text}` : undefined));
+  const events: FlashEvent[] = [];
+  const res = await run({ driver, llm, secrets: { vault: vault(), testSecrets: ['pin'] }, onEvent: (e) => events.push(e) });
+  assert.deepEqual(driver.performed, [{ type: 'input_text', text: `user ${PIN}` }]);
+  const failed = events.find((e) => e.type === 'action-failed');
+  assert.ok(failed && failed.type === 'action-failed');
+  assert.equal(failed.error, 'refused user ${secrets.pin}');
+  assert.equal(res.reason, 'shows user ${secrets.pin}');
+
+  // The redactor skips what the caller's scrub maps back to the template, and keeps what it does not.
+  const r = new SecretRedactor(secretsForStep(vault(), ['pin']).scrub);
+  r.note('user ${secrets.pin}', `user ${PIN}`);
+  assert.equal(r.redact(`user ${PIN}`), `user ${PIN}`);
+  r.note('${secrets.x}', 'not-in-vault');
+  assert.equal(r.redact('a not-in-vault b'), 'a *** b');
+});
+
+test('scrubEvents keeps keys and type discriminants when a vault value is "type" or "observe"', () => {
+  const v = new SecretVault({ t: 'type', o: 'observe', pin: PIN });
+  const scrub = secretsForStep(v, []).scrub;
+  const got: FlashEvent[] = [];
+  const sink = scrubEvents((e) => got.push(e), scrub, { dropScreenshots: true })!;
+  sink({ type: 'observe', observation: observation([node({ text: 'type observe' })]), hash: 'h' });
+  sink({ type: 'act', action: { type: 'input_text', text: 'type' } });
+  sink({ type: 'act', action: { type: 'launch_app', appId: 'com.example.app', args: { [PIN]: PIN, type: 'x' } } });
+  const [obs, typedText, launch] = got;
+  assert.ok(obs && obs.type === 'observe', 'the discriminant was scrubbed');
+  assert.equal(obs.observation.screenshot.length, 0, 'dropScreenshots did not apply');
+  assert.equal(obs.observation.hierarchy[0]!.text, '${secrets.t} ${secrets.o}');
+  assert.ok('type' in typedText! && typedText.type === 'act');
+  assert.deepEqual(typedText.action, { type: 'input_text', text: '${secrets.t}' });
+  // Keys of the record-typed args are data, and scrubbed.
+  assert.ok(launch && launch.type === 'act' && launch.action.type === 'launch_app');
+  assert.deepEqual(launch.action.args, { '${secrets.pin}': '${secrets.pin}', '${secrets.t}': 'x' });
+});
+
+test('a short secret (allowShortSecrets) is typed but not redacted from events, keys or text', async () => {
+  const SHORT = 'pe';
+  const v = new SecretVault({ pin: SHORT }, { allowShortSecrets: true });
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: '${secrets.pin}', target: null }), done('typed pe')] });
+  const driver = new FakeDriver([login(), observation([node({ text: 'type here' })])]);
+  const events: FlashEvent[] = [];
+  const res = await run({ driver, llm, secrets: { vault: v, testSecrets: ['pin'] }, onEvent: (e) => events.push(e) });
+  assert.deepEqual(driver.performed, [{ type: 'input_text', text: SHORT }]);
+  assert.equal(res.status, 'passed', res.reason);
+  assert.equal(res.reason, 'typed pe');
+  assert.ok(events.every((e) => !JSON.stringify(e).includes('***') && JSON.stringify(e).includes('"type":"')));
+  assert.ok(events.some((e) => e.type === 'observe' && e.observation.hierarchy.some((n) => n.text === 'type here')));
+
+  const r = new SecretRedactor();
+  r.note('${secrets.pin}', SHORT);
+  assert.equal(r.redact('type pe'), 'type pe');
+});
+
+test('with secrets, the literal value of an undeclared secret is not typed, and actions in the result are scrubbed', async () => {
+  const { llm } = fakeLlm({
+    planner: [
+      act({ type: 'input_text', text: `tok ${OTHER}`, target: null }),
+      // The declared secret, typed literally: allowed, but the result keeps its placeholder.
+      act({ type: 'input_text', text: PIN, target: null }),
+      done('ok'),
+    ],
+  });
+  const driver = new FakeDriver([login()]);
+  const events: FlashEvent[] = [];
+  const res = await run({ driver, llm, secrets: { vault: vault(), testSecrets: ['pin'] }, onEvent: (e) => events.push(e) });
+  assert.deepEqual(driver.performed, [{ type: 'input_text', text: PIN }]);
+  const failed = events.find((e) => e.type === 'action-failed');
+  assert.ok(failed && failed.type === 'action-failed');
+  assert.match(failed.error, /value of secret "other", which this test does not declare; not typed/);
+  assert.deepEqual(res.actions.map((a) => a.action), [{ type: 'input_text', text: '${secrets.pin}' }]);
+  assert.ok(!JSON.stringify([res, events]).includes(PIN) && !JSON.stringify([res, events]).includes(OTHER));
+});
+
+test('scrubEvents copies Maps, Sets, Errors, Dates and typed arrays like scrubDeep, without scrubbing bytes', () => {
+  const when = new Date(0);
+  const bytes = new Uint8Array(Buffer.from(PIN));
+  const error = Object.assign(new Error(`bad ${PIN}`, { cause: new Error(PIN) }), { code: PIN });
+  const cyclic: Record<string, unknown> = { note: PIN };
+  cyclic.self = cyclic;
+  const event = { type: 'stuck', reason: 'x', noChange: 0, repeats: 0, extra: { map: new Map([[PIN, PIN]]), set: new Set([PIN]), error, when, bytes, cyclic } };
+  const got: unknown[] = [];
+  scrubEvents((e) => got.push(e), secretsForStep(vault(), []).scrub)!(event as unknown as FlashEvent);
+  const out = (got[0] as typeof event).extra;
+  assert.deepEqual([...out.map], [['${secrets.pin}', '${secrets.pin}']]);
+  assert.deepEqual([...out.set], ['${secrets.pin}']);
+  assert.ok(out.error instanceof Error);
+  assert.equal(out.error.message, 'bad ${secrets.pin}');
+  assert.ok(!out.error.stack!.includes(PIN));
+  assert.equal((out.error.cause as Error).message, '${secrets.pin}');
+  assert.equal((out.error as Error & { code: string }).code, '${secrets.pin}');
+  assert.equal(out.when, when);
+  assert.equal(out.bytes, bytes, 'binary data is passed through');
+  assert.equal(out.cyclic.note, '${secrets.pin}');
+  assert.equal(out.cyclic.self, out.cyclic);
+  assert.equal(error.message, `bad ${PIN}`, 'the original was changed');
+});
+
+test('the redactor re-sorts its values after a new note', () => {
+  const r = new SecretRedactor();
+  r.note('${secrets.a}', 'abc');
+  assert.equal(r.redact('abcdef'), '***def');
+  r.note('${secrets.b}', 'abcdef');
+  assert.equal(r.redact('abcdef abc'), '*** ***');
+});
+
+test('selectorOf drops a role that the scrub changes', () => {
+  const scrub = secretsForStep(vault(), []).scrub;
+  assert.deepEqual(selectorOf(node({ index: 3, role: `role-${PIN}`, text: 'Sign in' }), scrub), { text: 'Sign in', index: 3 });
+  assert.deepEqual(selectorOf(node({ index: 4, role: 'android.widget.Button' }), scrub), { role: 'android.widget.Button', index: 4 });
+});
+
+test('with secrets.dropScreenshots, runFlashStep sends every observation without its screenshot', async () => {
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: '${secrets.pin}', target: null }), done('ok')] });
+  const screens = [login(), typed()];
+  const events: FlashEvent[] = [];
+  const res = await run({ driver: new FakeDriver(screens), llm, secrets: { vault: vault(), testSecrets: ['pin'], dropScreenshots: true }, onEvent: (e) => events.push(e) });
+  assert.equal(res.status, 'passed', res.reason);
+  const observed = events.filter((e) => e.type === 'observe');
+  assert.ok(observed.length >= 2);
+  for (const e of observed) assert.ok(e.type === 'observe' && e.observation.screenshot.length === 0 && e.hash.length > 0);
+  assert.ok(screens.every((s) => s.screenshot.length > 0), 'the driver observations were changed');
+});
+
+for (const mode of ['vault', 'resolve'] as const) {
+  test(`deep_link (${mode}): the url is resolved for the driver and redacted everywhere else`, async () => {
+    const template = 'app://login?pin=${secrets.pin}';
+    const sentUrl = `app://login?pin=${PIN}`;
+    const { llm } = fakeLlm({ planner: [act({ type: 'deep_link', url: template }), act({ type: 'deep_link', url: template }), done(`opened ${sentUrl}`)] });
+    let calls = 0;
+    // The first open fails with an error that echoes the url; the second succeeds.
+    const driver = new FakeDriver([login()], (a) => (a.type === 'deep_link' && calls++ === 0 ? `cannot open ${a.url}` : undefined));
+    const events: FlashEvent[] = [];
+    const res = await run({
+      driver, llm, allow: { allowDeepLinks: true },
+      ...(mode === 'vault' ? { secrets: { vault: vault(), testSecrets: ['pin'] } } : { resolve: (t: string) => t.replaceAll('${secrets.pin}', PIN) }),
+      onEvent: (e) => events.push(e),
+    });
+    assert.equal(res.status, 'passed', res.reason);
+    assert.deepEqual(driver.performed, [{ type: 'deep_link', url: sentUrl }, { type: 'deep_link', url: sentUrl }]);
+    const failed = events.find((e) => e.type === 'action-failed');
+    assert.ok(failed && failed.type === 'action-failed');
+    // The vault maps the url back to its template; without one, the redactor masks it.
+    const masked = mode === 'vault' ? template : '***';
+    assert.equal(failed.error, `cannot open ${masked}`);
+    assert.equal(res.reason, `opened ${masked}`);
+    assert.deepEqual(res.actions.map((a) => a.action), [{ type: 'deep_link', url: template }]);
+    assert.ok(!JSON.stringify(res).includes(PIN));
+  });
+}

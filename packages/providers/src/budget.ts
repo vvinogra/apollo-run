@@ -8,6 +8,9 @@ export interface BudgetLimits {
   tokens?: number;
 }
 
+/** How a call ended. Absent means `ok`. */
+export type CallOutcome = 'ok' | 'timeout' | 'aborted';
+
 /** One LLM call as it appears in a report. */
 export interface CallRecord {
   seq: number;
@@ -23,6 +26,12 @@ export interface CallRecord {
   priceSource: 'override' | 'builtin' | 'free' | 'unknown';
   durationMs: number;
   startedAt: string;
+  /**
+   * `timeout` or `aborted` when the request was cut off before a reply. The provider reports
+   * no usage for such a request, so its usage is zero here even though the provider may bill
+   * the input it already read; reports should show these calls.
+   */
+  outcome?: CallOutcome;
 }
 
 export interface CostSummary {
@@ -32,6 +41,22 @@ export interface CostSummary {
   byModel: Record<string, Usage>;
   calls: number;
   unpricedCalls: number;
+}
+
+/** Expected cost of a call that has not finished yet. */
+export interface SpendEstimate {
+  costUsd: number;
+  tokens: number;
+}
+
+/**
+ * Spend held for an in-flight call. Settle it with `CostMeter.settle` once the call ends, or
+ * `release` it if the call made no billable request.
+ */
+export interface Reservation {
+  readonly testId?: string;
+  readonly estimate: SpendEstimate;
+  release(): void;
 }
 
 function summarize(records: readonly CallRecord[]): CostSummary {
@@ -46,14 +71,32 @@ function summarize(records: readonly CallRecord[]): CostSummary {
   return s;
 }
 
+interface Bucket {
+  spent: Usage;
+  reservedUsd: number;
+  reservedTokens: number;
+  inFlight: number;
+  records: CallRecord[];
+}
+
+const newBucket = (): Bucket => ({ spent: emptyUsage(), reservedUsd: 0, reservedTokens: 0, inFlight: 0, records: [] });
+
 /**
  * Accumulates the cost of every call for a run, and for each test within it.
- * `charge` records the call first (money already spent shows in the report), then throws
- * `BudgetExceeded` if the test or run limit is now exceeded. `check` throws before a call
- * when a limit is already reached, so no new spend starts.
+ *
+ * Concurrency: `reserve` holds the estimated cost of each in-flight call, so parallel calls
+ * cannot all start against the same remaining budget. A call is admitted when spend plus
+ * reservations plus its own estimate fits under the limit; a call with nothing else in flight
+ * is admitted whenever the limit is not yet reached (so a large `maxOutputTokens` cannot wedge
+ * a serial run), which bounds overspend to the overshoot of a single call.
+ *
+ * `charge` records a call and throws `BudgetExceeded` if a limit is now exceeded.
+ * `settle` records a call without throwing and reports whether a limit is now exceeded, so a
+ * reply that was already paid for is not thrown away; the next `check`/`reserve` then throws.
  */
 export class CostMeter {
-  private readonly records: CallRecord[] = [];
+  private readonly run: Bucket = newBucket();
+  private readonly tests = new Map<string, Bucket>();
   private runLimits: BudgetLimits;
   private defaultTestLimits: BudgetLimits;
   private readonly testLimits = new Map<string, BudgetLimits>();
@@ -79,19 +122,96 @@ export class CostMeter {
     return this.testLimits.get(testId) ?? this.defaultTestLimits;
   }
 
+  private bucket(testId: string): Bucket {
+    let b = this.tests.get(testId);
+    if (!b) {
+      b = newBucket();
+      this.tests.set(testId, b);
+    }
+    return b;
+  }
+
   /** Throws if the run or test has already reached its limit. */
   check(testId?: string): void {
-    this.enforce('run', this.total(), this.runLimits, true);
+    this.enforce('run', this.run.spent, this.runLimits, true);
     if (testId !== undefined) this.enforce('test', this.total(testId), this.limitsFor(testId), true);
+  }
+
+  /**
+   * `check`, then hold `estimate` against the run and test until the call is settled or
+   * released. Throws BudgetExceeded when the limit is reached, or when other in-flight calls
+   * already hold enough that this one would not fit.
+   */
+  reserve(testId: string | undefined, estimate: SpendEstimate): Reservation {
+    this.check(testId);
+    this.admit('run', this.run, this.runLimits, estimate);
+    const tb = testId !== undefined ? this.bucket(testId) : undefined;
+    if (tb && testId !== undefined) this.admit('test', tb, this.limitsFor(testId), estimate);
+    const hold = (b: Bucket, sign: 1 | -1): void => {
+      b.reservedUsd += sign * estimate.costUsd;
+      b.reservedTokens += sign * estimate.tokens;
+      b.inFlight += sign;
+    };
+    hold(this.run, 1);
+    if (tb) hold(tb, 1);
+    let open = true;
+    return {
+      ...(testId !== undefined ? { testId } : {}),
+      estimate,
+      release: () => {
+        if (!open) return;
+        open = false;
+        hold(this.run, -1);
+        if (tb) hold(tb, -1);
+      },
+    };
+  }
+
+  private admit(scope: BudgetScope, b: Bucket, limits: BudgetLimits, est: SpendEstimate): void {
+    if (b.inFlight === 0) return; // the at-limit check already passed; a lone call may proceed
+    if (limits.usd !== undefined && b.spent.costUsd + b.reservedUsd + est.costUsd > limits.usd) {
+      throw new BudgetExceeded(scope, b.spent.costUsd, { usd: limits.usd });
+    }
+    const tokens = b.spent.inputTokens + b.spent.outputTokens;
+    if (limits.tokens !== undefined && tokens + b.reservedTokens + est.tokens > limits.tokens) {
+      throw new BudgetExceeded(scope, b.spent.costUsd, { tokens: limits.tokens, spentTokens: tokens });
+    }
   }
 
   /** Record a call, then throw BudgetExceeded if it took the test or run over its limit. */
   charge(record: Omit<CallRecord, 'seq'>): CallRecord {
-    const full: CallRecord = { ...record, seq: ++this.seq };
-    this.records.push(full);
-    this.enforce('run', this.total(), this.runLimits, false);
-    if (record.testId !== undefined) this.enforce('test', this.total(record.testId), this.limitsFor(record.testId), false);
+    const { record: full, exceeded } = this.settle(undefined, record);
+    if (exceeded) throw exceeded;
     return full;
+  }
+
+  /**
+   * Release `reservation` (if any) and record the call. Never throws for budget reasons:
+   * returns the BudgetExceeded error when the call took the test or run over its limit.
+   */
+  settle(reservation: Reservation | undefined, record: Omit<CallRecord, 'seq'>): { record: CallRecord; exceeded?: BudgetExceeded } {
+    reservation?.release();
+    const full: CallRecord = { ...record, seq: ++this.seq };
+    this.add(this.run, full);
+    if (full.testId !== undefined) this.add(this.bucket(full.testId), full);
+    const exceeded = this.over('run', this.run.spent, this.runLimits)
+      ?? (full.testId !== undefined ? this.over('test', this.total(full.testId), this.limitsFor(full.testId)) : undefined);
+    return exceeded ? { record: full, exceeded } : { record: full };
+  }
+
+  private add(b: Bucket, r: CallRecord): void {
+    b.records.push(r);
+    b.spent = addUsage(b.spent, r.usage);
+  }
+
+  private over(scope: BudgetScope, spent: Usage, limits: BudgetLimits): BudgetExceeded | undefined {
+    try {
+      this.enforce(scope, spent, limits, false);
+      return undefined;
+    } catch (e) {
+      if (e instanceof BudgetExceeded) return e;
+      throw e;
+    }
   }
 
   private enforce(scope: BudgetScope, spent: Usage, limits: BudgetLimits, atLimit: boolean): void {
@@ -105,13 +225,16 @@ export class CostMeter {
     }
   }
 
-  /** Total for the run, or for one test. */
+  /** Total for the run, or for one test. O(1): totals are kept as calls are recorded. */
   total(testId?: string): Usage {
-    return summarize(testId === undefined ? this.records : this.records.filter((r) => r.testId === testId)).total;
+    if (testId === undefined) return { ...this.run.spent };
+    const b = this.tests.get(testId);
+    return b ? { ...b.spent } : emptyUsage();
   }
 
   calls(testId?: string): readonly CallRecord[] {
-    return testId === undefined ? [...this.records] : this.records.filter((r) => r.testId === testId);
+    if (testId === undefined) return [...this.run.records];
+    return [...(this.tests.get(testId)?.records ?? [])];
   }
 
   /** Totals per role, per step and per model, for reports. */

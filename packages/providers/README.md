@@ -18,19 +18,22 @@ Model ids are `provider/model`. The model part may contain slashes.
 | Provider id | Client | Auth |
 | --- | --- | --- |
 | `anthropic/claude-sonnet-5-5` | Anthropic Messages API | `ANTHROPIC_API_KEY`; `ANTHROPIC_BASE_URL` for a proxy |
-| `openai/gpt-5` | OpenAI Responses API, or Chat Completions when a base URL is set | `OPENAI_API_KEY`; `OPENAI_BASE_URL` |
-| `openai-compatible/<model>` | Chat Completions on any base URL (Azure, vLLM, LiteLLM, OpenRouter, Bedrock proxies) | `OPENAI_COMPATIBLE_API_KEY` or `OPENAI_API_KEY` (optional); base URL from config or `OPENAI_BASE_URL` |
+| `openai/gpt-5` | OpenAI Responses API, or Chat Completions when a base URL is set | `OPENAI_API_KEY`; `OPENAI_BASE_URL` (a proxy in front of OpenAI: `OPENAI_API_KEY` is sent to it) |
+| `openai-compatible/<model>` | Chat Completions on any base URL (Azure, vLLM, LiteLLM, OpenRouter, Bedrock proxies) | `OPENAI_COMPATIBLE_API_KEY` only (optional; `OPENAI_API_KEY` is never sent here); base URL from config or `OPENAI_BASE_URL` |
 | `ollama/llama3.2-vision` | Ollama's OpenAI-compatible endpoint | none; `OLLAMA_BASE_URL` (default `http://localhost:11434/v1`) |
 | `google/gemini-2.5-flash` | Gemini API | `GOOGLE_GENERATIVE_AI_API_KEY` or `GEMINI_API_KEY` |
-| `google-vertex/gemini-2.5-pro`, `google-vertex/claude-sonnet-5-5` | Vertex AI (Gemini, or Claude on Vertex) | Application Default Credentials (`gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server). Never an API key. Project and location from config or `GOOGLE_VERTEX_PROJECT` / `GOOGLE_VERTEX_LOCATION` |
+| `google-vertex/gemini-2.5-pro`, `google-vertex/claude-sonnet-5-5` | Vertex AI (Gemini, or Claude on Vertex) | Application Default Credentials (`gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server). Never an API key: `GOOGLE_VERTEX_API_KEY` is ignored with a warning. Project and location from config or `GOOGLE_VERTEX_PROJECT` / `GOOGLE_VERTEX_LOCATION` |
 | `amazon-bedrock/us.anthropic.claude-sonnet-5-5-v1:0` | Bedrock Converse | `AWS_REGION` plus `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`[/`AWS_SESSION_TOKEN`] or `AWS_BEARER_TOKEN_BEDROCK` |
-| `<name>/<model>` | Any named endpoint declared under `models.providers.<name>` with a `type` | `apiKeyEnv` |
+| `<name>/<model>` | Any named endpoint declared under `models.providers.<name>` with a `type` | `apiKeyEnv` only: a named endpoint never falls back to `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or any other built-in key |
 
 ## Config
 
 The `models:` section of `appolo.config.yaml` is validated by the exported Zod
 schema `ProvidersConfig`. API keys never go in the file; `apiKeyEnv` names the env
-var that holds one.
+var that holds one. Credential headers (`Authorization`, `Proxy-Authorization`,
+`api-key`, `x-api-key`) are rejected under `headers`; put them under `headersEnv`,
+which maps a header name to the env var holding its value. Timeouts and retry
+delays are capped at 30 minutes (`MAX_TIMEOUT_MS`).
 
 ```yaml
 models:
@@ -48,6 +51,7 @@ models:
       baseUrl: https://openrouter.ai/api/v1
       apiKeyEnv: OPENROUTER_API_KEY
       headers: { X-Title: appolo-run }
+      headersEnv: { X-Gateway-Token: OPENROUTER_GATEWAY_TOKEN }   # value read from the env
     azure:
       type: openai
       baseUrl: https://my-resource.openai.azure.com/openai/v1
@@ -63,7 +67,10 @@ Env overrides: `APPOLO_MODEL` (default model), `APPOLO_MODEL_PLANNER`,
 
 `reasoningEffort` is one of `none | minimal | low | medium | high | xhigh | max` and
 is passed through the AI SDK's portable `reasoning` option; providers that do not
-support it ignore it with a warning.
+support it ignore it with a warning. Settings a model rejects with HTTP 400 are
+dropped with a warning instead of being sent (`modelQuirks`): `reasoningEffort: none`
+on Claude Opus 5.5, Sonnet 5.5 and Fable/Mythos 5.x (thinking cannot be disabled;
+use `low`), and `temperature` on Claude models from Opus 4.7 on.
 
 ## Calling a model
 
@@ -103,7 +110,8 @@ const { value, usage } = await llm.generateStructured({
   rejected by Anthropic, finalrun #100/#146) and other unsupported keywords are
   removed. Providers with native JSON-schema mode use it. OpenAI-compatible and
   Ollama endpoints also get the schema in the system prompt. The reply is always
-  parsed (bare, fenced, or embedded JSON) and validated with the original Zod schema.
+  parsed (the SDK's structured output text when the provider marks one, else the
+  bare, fenced, or embedded JSON in the reply) and validated with the original Zod schema.
   An invalid or truncated reply gets exactly one repair request that contains the
   validation error text (and a note when the reply hit the token limit). If that
   also fails, `StructuredOutputError` (`code: 'invalid-output'`) is thrown and the
@@ -114,15 +122,24 @@ const { value, usage } = await llm.generateStructured({
   `promptCache: false`.
 - **Cost.** Usage (input, output, cache read, cache write tokens) is priced from
   `DEFAULT_PRICING` or `models.pricing`, and recorded in the `CostMeter` with role,
-  model, test id, step, attempt and duration. Ollama calls cost 0. Unknown models
+  model, test id, step, attempt and duration. A request cut off by its timeout or
+  the caller's abort is recorded with `outcome: 'timeout' | 'aborted'` and zero
+  usage (the provider reports none). Ollama calls cost 0. Unknown models
   cost 0 and are counted in `summary().unpricedCalls`, so the report can flag them.
 
 ## Budgets and reports
 
-`CostMeter` holds every call for a run. `charge()` records the call, then throws
-`BudgetExceeded` (`scope: 'test' | 'run'`) if the call took the test or the run past
-its dollar or token limit. Before each request, `check()` refuses to start a new one
-once a limit is reached. The runner sets limits with `setRunLimits`,
+`CostMeter` holds every call for a run. Before each request `LlmClient` reserves the
+call's estimated cost (input estimated from the prompt, plus `maxOutputTokens`, or
+1024 output tokens when unset) with `reserve()`. A call is refused with
+`BudgetExceeded` (`scope: 'test' | 'run'`) once a limit is reached, or when spend plus
+the reservations of other in-flight calls plus its own estimate would pass the limit;
+a call with nothing else in flight is admitted until the limit is reached. This keeps
+parallel calls from all starting against the same remaining budget; overspend is
+bounded by how far the estimate is off. When a reply takes the test or run past its
+limit it was already paid for, so it is still returned, with `result.budgetExceeded`
+set; the next call is refused before spending. `charge()` (for usage made outside the
+client) records a call and throws `BudgetExceeded` when it crosses a limit. The runner sets limits with `setRunLimits`,
 `setDefaultTestLimits` and `setTestLimits`.
 
 For reports: `meter.calls(testId)` lists each call (tokens, cost, role, model, step),

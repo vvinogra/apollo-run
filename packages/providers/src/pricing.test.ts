@@ -22,3 +22,13 @@ test('cost splits plain input, cache reads, cache writes and output', () => {
   assert.ok(Math.abs(usd - 9.45) < 1e-9);
   assert.equal(costOf({ inputTokens: 5, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 5 }, undefined), 0);
 });
+
+test('long-context tiers: Haiku 5.5 above 100K and Gemini 2.5 Pro above 200K prompt tokens', () => {
+  const haiku = lookupPrice('anthropic/claude-haiku-5-5', 'anthropic').price;
+  const t = (inputTokens: number) => ({ inputTokens, outputTokens: 1_000_000, cachedInputTokens: 0, cacheWriteTokens: 0 });
+  assert.ok(Math.abs(costOf(t(100_000), haiku) - (0.1 * 0.1 + 0.5)) < 1e-9);
+  assert.ok(Math.abs(costOf(t(200_000), haiku) - (0.2 * 0.5 + 2.5)) < 1e-9);
+  const gemini = lookupPrice('google/gemini-2.5-pro', 'google').price;
+  assert.ok(Math.abs(costOf(t(200_000), gemini) - (0.2 * 1.25 + 10)) < 1e-9);
+  assert.ok(Math.abs(costOf(t(400_000), gemini) - (0.4 * 2.5 + 15)) < 1e-9);
+});

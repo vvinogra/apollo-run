@@ -1,4 +1,5 @@
 import { LlmAbortedError, LlmTimeoutError } from './errors.js';
+import { MAX_TIMEOUT_MS } from './config.js';
 
 const TIMEOUT = Symbol('appolo.timeout');
 
@@ -17,13 +18,25 @@ export interface Deadline {
 
 /** One timeout for the whole call (all attempts), combined with the caller's AbortSignal. */
 export function createDeadline(timeoutMs: number, callerSignal: AbortSignal | undefined, what: string): Deadline {
+  // Config validation caps timeouts; clamp here too, since setTimeout fires after 1 ms above 2^31-1.
+  const ms = Math.min(Math.max(1, Math.floor(timeoutMs)), MAX_TIMEOUT_MS);
   const timer = new AbortController();
-  const handle = setTimeout(() => timer.abort(TIMEOUT), timeoutMs);
-  const signal = callerSignal ? AbortSignal.any([callerSignal, timer.signal]) : timer.signal;
+  const handle = setTimeout(() => timer.abort(TIMEOUT), ms);
+  // Combine by hand rather than AbortSignal.any, so the listener on a long-lived caller
+  // signal (one per test or run) is removed in dispose() and nothing accumulates on it.
+  let onCallerAbort: (() => void) | undefined;
+  if (callerSignal) {
+    if (callerSignal.aborted) timer.abort(callerSignal.reason);
+    else {
+      onCallerAbort = (): void => timer.abort(callerSignal.reason);
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  const signal = timer.signal;
 
   const translate = (_err: unknown): Error | undefined => {
     if (callerSignal?.aborted) return new LlmAbortedError(callerSignal.reason);
-    if (timer.signal.aborted) return new LlmTimeoutError(timeoutMs, what);
+    if (timer.signal.aborted && timer.signal.reason === TIMEOUT) return new LlmTimeoutError(timeoutMs, what);
     return undefined;
   };
 
@@ -43,6 +56,8 @@ export function createDeadline(timeoutMs: number, callerSignal: AbortSignal | un
     },
     dispose(): void {
       clearTimeout(handle);
+      if (onCallerAbort) callerSignal?.removeEventListener('abort', onCallerAbort);
+      onCallerAbort = undefined;
     },
   };
 }

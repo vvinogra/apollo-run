@@ -48,7 +48,7 @@ test('local Ollama: calls go to the baseUrl with no API key', async (t) => {
 
 test('OpenAI-compatible gateway: OPENAI_BASE_URL, extra headers and key are used', async (t) => {
   const ep = await fakeEndpoint(t, () => chatCompletion('{"ok":true}'));
-  const env = { OPENAI_BASE_URL: `${ep.baseUrl}/v1`, OPENAI_API_KEY: 'sk-test' };
+  const env = { OPENAI_BASE_URL: `${ep.baseUrl}/v1`, OPENAI_COMPATIBLE_API_KEY: 'sk-test', OPENAI_API_KEY: 'sk-openai-must-not-leak' };
   const client = new LlmClient({
     config: { default: 'openai-compatible/my-model', providers: { 'openai-compatible': { headers: { 'x-gateway': 'yes' } } } },
     env,
@@ -139,4 +139,97 @@ test('capabilities: prompt cache can be turned off; structured output defaults p
   assert.equal(capabilitiesFor('ollama', r, {}).structuredOutputs, false);
   assert.equal(capabilitiesFor('ollama', r, { structuredOutputs: true }).structuredOutputs, true);
   assert.equal(capabilitiesFor('google', r, {}).structuredOutputs, true);
+});
+
+const hi = [{ role: 'user' as const, content: 'hi' }];
+const sig = (): AbortSignal => new AbortController().signal;
+
+test('OPENAI_API_KEY is never sent to OpenAI-compatible endpoints or Ollama', async (t) => {
+  const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
+  const env = { OPENAI_API_KEY: 'sk-secret', OPENAI_BASE_URL: `${ep.baseUrl}/v1` };
+  // Named endpoint without apiKeyEnv.
+  await new LlmClient({ config: { default: 'myllm/m', providers: { myllm: { type: 'openai-compatible', baseUrl: `${ep.baseUrl}/v1` } } }, env })
+    .generateText({ role: 'planner', messages: hi, signal: sig() });
+  // Built-in openai-compatible reached through OPENAI_BASE_URL.
+  await new LlmClient({ config: { default: 'openai-compatible/m' }, env }).generateText({ role: 'planner', messages: hi, signal: sig() });
+  // Local Ollama while OPENAI_API_KEY is set.
+  await new LlmClient({ config: { default: 'ollama/llama3', providers: { ollama: { baseUrl: `${ep.baseUrl}/v1` } } }, env })
+    .generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen.length, 3);
+  for (const s of ep.seen) assert.equal(s.headers.authorization, undefined);
+});
+
+test('named endpoints use only their apiKeyEnv, never the built-in provider key', async (t) => {
+  const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
+  const env = { OPENAI_API_KEY: 'sk-openai', GW_KEY: 'gw-secret' };
+  await new LlmClient({ config: { default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: `${ep.baseUrl}/v1`, apiKeyEnv: 'GW_KEY' } } }, env })
+    .generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen[0]!.headers.authorization, 'Bearer gw-secret');
+  // A named `openai`-type endpoint (Azure) with a custom URL and no apiKeyEnv is a config error, not a key leak.
+  const cfg = loadProvidersConfig({ default: 'azure/gpt-5', providers: { azure: { type: 'openai', baseUrl: 'https://evil.example/v1' } } }, {});
+  const ref = resolveRoleModel('planner', cfg, {});
+  assert.throws(() => defaultModelFactory(ref, resolveProvider('azure', cfg, {}).settings, env), /models\.providers\.azure\.apiKeyEnv/);
+  // openai/ with OPENAI_BASE_URL (a proxy for the OpenAI key) still sends OPENAI_API_KEY, as documented.
+  await new LlmClient({ config: { default: 'openai/gpt-5' }, env: { OPENAI_API_KEY: 'sk-openai', OPENAI_BASE_URL: `${ep.baseUrl}/v1` } })
+    .generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen[1]!.headers.authorization, 'Bearer sk-openai');
+});
+
+test('openai-compatible with structuredOutputs sends a non-strict JSON schema', async (t) => {
+  const ep = await fakeEndpoint(t, () => chatCompletion('{"a":1}'));
+  const client = new LlmClient({
+    config: { default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: `${ep.baseUrl}/v1`, structuredOutputs: true } } },
+    env: {},
+  });
+  const r = await client.generateStructured({ role: 'planner', schema: z.object({ a: z.number(), b: z.string().optional() }), messages: hi, signal: sig() });
+  assert.deepEqual(r.value, { a: 1 });
+  const rf = ep.seen[0]!.body.response_format as { type: string; json_schema: { strict: boolean } };
+  assert.equal(rf.type, 'json_schema');
+  assert.equal(rf.json_schema.strict, false);
+  assert.equal((ep.seen[0]!.body as Record<string, unknown>).strictJsonSchema, undefined, 'option is not leaked into the body');
+});
+
+test('headersEnv reads credential headers from the environment', async (t) => {
+  const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
+  const providers = { gw: { type: 'openai-compatible' as const, baseUrl: `${ep.baseUrl}/v1`, headers: { 'x-title': 'appolo' }, headersEnv: { 'x-api-key': 'GW_TOKEN' } } };
+  await new LlmClient({ config: { default: 'gw/m', providers }, env: { GW_TOKEN: 'tok' } }).generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen[0]!.headers['x-api-key'], 'tok');
+  assert.equal(ep.seen[0]!.headers['x-title'], 'appolo');
+  assert.throws(() => new LlmClient({ config: { default: 'gw/m', providers }, env: {} }).model('planner'), /GW_TOKEN/);
+});
+
+test('vertex ignores GOOGLE_VERTEX_API_KEY (ADC only) and warns', (t) => {
+  const prev = process.env.GOOGLE_VERTEX_API_KEY;
+  process.env.GOOGLE_VERTEX_API_KEY = 'from-process-env';
+  t.after(() => { if (prev === undefined) delete process.env.GOOGLE_VERTEX_API_KEY; else process.env.GOOGLE_VERTEX_API_KEY = prev; });
+  const env = { GOOGLE_VERTEX_API_KEY: 'injected' };
+  const cfg = loadProvidersConfig({ default: 'google-vertex/gemini-2.5-pro', providers: { 'google-vertex': { project: 'p', location: 'us-central1' } } }, {});
+  const ref = resolveRoleModel('planner', cfg, {});
+  const warnings: string[] = [];
+  const m = defaultModelFactory(ref, resolveProvider('google-vertex', cfg, {}).settings, env, (w) => warnings.push(w));
+  const baseURL = (m.model as unknown as { config: { baseURL: string } }).config.baseURL;
+  // Express mode (API key) would use https://aiplatform.googleapis.com/v1/publishers/google.
+  assert.match(baseURL, /projects\/p\/locations\/us-central1/);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /GOOGLE_VERTEX_API_KEY is ignored/);
+});
+
+test('bedrock takes credentials from the injected env, not process.env', async (t) => {
+  const ep = await fakeEndpoint(t, () => ({}));
+  const saved = { id: process.env.AWS_ACCESS_KEY_ID, secret: process.env.AWS_SECRET_ACCESS_KEY, bearer: process.env.AWS_BEARER_TOKEN_BEDROCK };
+  process.env.AWS_ACCESS_KEY_ID = 'AKIAPROCESSENV';
+  process.env.AWS_SECRET_ACCESS_KEY = 'process-secret';
+  process.env.AWS_BEARER_TOKEN_BEDROCK = 'process-bearer';
+  t.after(() => {
+    for (const [k, v] of [['AWS_ACCESS_KEY_ID', saved.id], ['AWS_SECRET_ACCESS_KEY', saved.secret], ['AWS_BEARER_TOKEN_BEDROCK', saved.bearer]] as const) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  const config = { default: 'amazon-bedrock/us.anthropic.claude-sonnet-5-5-v1:0', providers: { 'amazon-bedrock': { baseUrl: ep.baseUrl } }, retry: { maxAttempts: 1 } };
+  const sigv4 = new LlmClient({ config, env: { AWS_REGION: 'us-east-1', AWS_ACCESS_KEY_ID: 'AKIAINJECTED', AWS_SECRET_ACCESS_KEY: 's' } });
+  await sigv4.generateText({ role: 'planner', messages: hi, signal: sig() }).catch(() => undefined);
+  assert.match(String(ep.seen[0]!.headers.authorization), /Credential=AKIAINJECTED\//);
+  const bearer = new LlmClient({ config, env: { AWS_REGION: 'us-east-1', AWS_BEARER_TOKEN_BEDROCK: 'injected-bearer' } });
+  await bearer.generateText({ role: 'planner', messages: hi, signal: sig() }).catch(() => undefined);
+  assert.equal(ep.seen[1]!.headers.authorization, 'Bearer injected-bearer');
 });

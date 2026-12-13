@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadProvidersConfig, parseModelId, resolveRoleModel, ProvidersConfig } from './config.js';
+import { MAX_TIMEOUT_MS, loadProvidersConfig, parseModelId, resolveRoleModel, ProvidersConfig } from './config.js';
 import { ConfigError } from './errors.js';
 
 test('roles fall back to the default model', () => {
@@ -72,4 +72,25 @@ test('schema rejects unknown keys and raw API keys in the file', () => {
   assert.throws(() => loadProvidersConfig({ default: 'anthropic/x', apiKey: 'sk-123' }, {}), ConfigError);
   assert.throws(() => loadProvidersConfig({ providers: { anthropic: { apiKey: 'sk-123' } } }, {}), ConfigError);
   assert.equal(ProvidersConfig.safeParse({ roles: { planner: { reasoningEffort: 'huge' } } }).success, false);
+});
+
+test('timeouts and retry delays are capped at 30 minutes', () => {
+  assert.throws(() => loadProvidersConfig({ timeoutMs: 3_000_000_000 }, {}), (e: unknown) => e instanceof ConfigError && /30 min/.test(e.message));
+  assert.throws(() => loadProvidersConfig({ roles: { planner: { timeoutMs: 2 ** 31 } } }, {}), ConfigError);
+  assert.throws(() => loadProvidersConfig({ retry: { maxDelayMs: 2 ** 31 } }, {}), ConfigError);
+  assert.throws(() => loadProvidersConfig({}, { APPOLO_LLM_TIMEOUT_MS: '3000000000' }), /30 min/);
+  assert.equal(loadProvidersConfig({ timeoutMs: MAX_TIMEOUT_MS }, {}).timeoutMs, MAX_TIMEOUT_MS);
+});
+
+test('credential headers cannot be literal values in the file; headersEnv names env vars', () => {
+  for (const name of ['Authorization', 'api-key', 'X-API-Key', 'proxy-authorization']) {
+    assert.throws(
+      () => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headers: { [name]: 'Bearer sk-123' } } } }, {}),
+      (e: unknown) => e instanceof ConfigError && /headersEnv/.test(e.message),
+    );
+  }
+  assert.throws(() => loadProvidersConfig({ providers: { gw: { headersEnv: { Authorization: 'not a var' } } } }, {}), ConfigError);
+  const cfg = loadProvidersConfig({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headersEnv: { Authorization: 'GW_AUTH' } } } }, {});
+  assert.deepEqual(resolveRoleModel('planner', cfg, { GW_AUTH: 'Bearer t' }).headers, { Authorization: 'Bearer t' });
+  assert.throws(() => resolveRoleModel('planner', cfg, {}), /GW_AUTH is not set/);
 });

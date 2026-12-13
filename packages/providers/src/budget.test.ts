@@ -50,3 +50,32 @@ test('token limits', () => {
   m.charge(rec(0));
   assert.throws(() => m.charge(rec(0)), /tokens/);
 });
+
+test('reservations: in-flight estimates count against the limit; a lone call is always admitted', () => {
+  const m = new CostMeter({ run: { usd: 5 } });
+  const a = m.reserve(undefined, { costUsd: 4, tokens: 10 });
+  assert.throws(() => m.reserve(undefined, { costUsd: 4, tokens: 10 }), BudgetExceeded);
+  const small = m.reserve(undefined, { costUsd: 0.5, tokens: 10 });
+  small.release();
+  const { exceeded } = m.settle(a, rec(4));
+  assert.equal(exceeded, undefined);
+  // Nothing in flight: an estimate larger than what is left does not block the call.
+  const big = m.reserve(undefined, { costUsd: 50, tokens: 10 });
+  const r = m.settle(big, rec(2));
+  assert.ok(r.exceeded instanceof BudgetExceeded, 'settle reports the overrun instead of throwing');
+  assert.equal(m.calls().length, 2);
+  assert.throws(() => m.reserve(undefined, { costUsd: 0, tokens: 0 }), BudgetExceeded);
+});
+
+test('totals are kept incrementally (no O(n^2) charge/total)', () => {
+  const m = new CostMeter({ run: { usd: 1e9 } });
+  const t0 = Date.now();
+  for (let i = 0; i < 20_000; i++) {
+    m.charge(rec(0.001, { testId: `t${i % 10}` }));
+    m.total();
+    m.total('t3');
+  }
+  assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
+  assert.ok(Math.abs(m.total().costUsd - 20) < 1e-6);
+  assert.equal(m.calls('t3').length, 2_000);
+});

@@ -9,6 +9,8 @@ export interface FakeReply {
   cacheRead?: number;
   cacheWrite?: number;
   finish?: 'stop' | 'length';
+  /** Provider-selected structured output text, when it differs from the text content. */
+  structuredText?: string;
 }
 
 export type FakeStep = FakeReply | Error | 'hang' | 'hang-ignoring-signal';
@@ -23,6 +25,7 @@ function result(r: FakeReply) {
   const output = r.outputTokens ?? 20;
   return {
     content: [{ type: 'text' as const, text: r.text }],
+    ...(r.structuredText !== undefined ? { structuredOutputText: r.structuredText } : {}),
     finishReason: { unified: r.finish ?? 'stop', raw: r.finish ?? 'stop' },
     usage: {
       inputTokens: { total: input, noCache: input - (r.cacheRead ?? 0) - (r.cacheWrite ?? 0), cacheRead: r.cacheRead ?? 0, cacheWrite: r.cacheWrite ?? 0 },

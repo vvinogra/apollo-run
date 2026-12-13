@@ -6,6 +6,8 @@ import { LlmClient } from './client.js';
 import { CostMeter } from './budget.js';
 import { BudgetExceeded, LlmAbortedError, LlmProviderError, LlmTimeoutError, StructuredOutputError } from './errors.js';
 import { fakeFactory, promptText } from './test-support/fake.js';
+import { getEventListeners } from 'node:events';
+import { ConfigError } from './errors.js';
 
 const noSleep = { sleep: async (): Promise<void> => {}, random: () => 0.5 };
 const signal = (): AbortSignal => new AbortController().signal;
@@ -175,14 +177,13 @@ test('price override from config wins over the built-in table', async () => {
   assert.equal(r.usage.costUsd, 7);
 });
 
-test('budget: a call that crosses the test limit throws BudgetExceeded, and the next call is refused before spending', async () => {
+test('budget: a call that crosses the test limit returns its paid reply flagged, and the next call is refused before spending', async () => {
   const fake = fakeFactory({ 'openai/gpt-5': [{ text: 'a', inputTokens: 1_000_000, outputTokens: 0 }, { text: 'b' }] });
   const meter = new CostMeter({ perTest: { usd: 1 } });
   const client = new LlmClient({ config: { default: 'openai/gpt-5' }, env: {}, meter, modelFactory: fake.factory });
-  await assert.rejects(
-    client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), testId: 't' }),
-    (e: unknown) => e instanceof BudgetExceeded && e.scope === 'test' && e.code === 'budget',
-  );
+  const r = await client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), testId: 't' });
+  assert.equal(r.text, 'a', 'the paid reply is not thrown away');
+  assert.ok(r.budgetExceeded instanceof BudgetExceeded && r.budgetExceeded.scope === 'test' && r.budgetExceeded.code === 'budget');
   assert.equal(meter.total('t').costUsd, 1.25, 'the spend is still recorded');
   await assert.rejects(client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), testId: 't' }), BudgetExceeded);
   assert.equal(fake.calls.length, 1);
@@ -262,4 +263,99 @@ test('OpenAI calls disable strict JSON schema so optional fields work', async ()
   const client = new LlmClient({ config: { default: 'openai/gpt-5' }, env: {}, modelFactory: fake.factory });
   await client.generateStructured({ role: 'planner', schema: z.object({ a: z.number(), b: z.string().optional() }), messages: [{ role: 'user', content: 'x' }], signal: signal() });
   assert.deepEqual(fake.calls[0]!.options.providerOptions, { openai: { strictJsonSchema: false } });
+});
+
+test('timeouts above the timer limit are config errors, not 1 ms timeouts', async () => {
+  // The reviewer's case: 3e9 ms used to overflow setTimeout and fire after 1 ms.
+  assert.throws(() => new LlmClient({ config: { default: 'anthropic/x', timeoutMs: 3_000_000_000 }, env: {} }), ConfigError);
+  const fake = fakeFactory({ 'anthropic/x': [{ text: 'hi' }] });
+  const client = new LlmClient({ config: { default: 'anthropic/x' }, env: {}, modelFactory: fake.factory });
+  await assert.rejects(
+    client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 3_000_000_000 }),
+    (e: unknown) => e instanceof ConfigError && /30 min/.test(e.message),
+  );
+  assert.equal(fake.calls.length, 0);
+});
+
+test('budget: parallel calls reserve their estimated cost and cannot all start under one limit', async () => {
+  // ~1M input tokens per prompt on Opus 5.5 ($4/M input) against a $5 run limit.
+  const prompt = 'x'.repeat(4_000_000);
+  const fake = fakeFactory({ 'anthropic/claude-opus-5-5': Array.from({ length: 5 }, () => ({ text: 'hi', inputTokens: 1_000_000, outputTokens: 0 })) });
+  const meter = new CostMeter({ run: { usd: 5 } });
+  const client = new LlmClient({ config: { default: 'anthropic/claude-opus-5-5', roles: { planner: { maxOutputTokens: 1000 } } }, env: {}, modelFactory: fake.factory, meter });
+  const rs = await Promise.allSettled(Array.from({ length: 5 }, () => client.generateText({ role: 'planner', messages: [{ role: 'user', content: prompt }], signal: signal() })));
+  const ok = rs.filter((r) => r.status === 'fulfilled');
+  const refused = rs.filter((r) => r.status === 'rejected' && r.reason instanceof BudgetExceeded);
+  assert.equal(ok.length, 1);
+  assert.equal(refused.length, 4);
+  assert.equal(fake.calls.length, 1, 'refused calls never reach the provider');
+  assert.equal(meter.total().costUsd, 4);
+  assert.equal(meter.calls().length, 1, 'every billed request has its result returned');
+});
+
+test('timed-out and aborted requests are recorded with their outcome', async () => {
+  const fake = fakeFactory({ 'anthropic/m': ['hang', 'hang'] });
+  const meter = new CostMeter();
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, meter, modelFactory: fake.factory });
+  await assert.rejects(client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20, testId: 't', step: 's1' }), LlmTimeoutError);
+  const ac = new AbortController();
+  const p = client.generateText({ role: 'grounder', messages: [{ role: 'user', content: 'x' }], signal: ac.signal, testId: 't' });
+  setTimeout(() => ac.abort(), 10);
+  await assert.rejects(p, LlmAbortedError);
+  const calls = meter.calls('t');
+  assert.deepEqual(calls.map((c) => [c.role, c.outcome, c.usage.costUsd]), [['planner', 'timeout', 0], ['grounder', 'aborted', 0]]);
+  assert.equal(calls[0]!.step, 's1');
+});
+
+test('structured output: validates the structured output text, not commentary with braces', async () => {
+  const fake = fakeFactory({
+    'anthropic/m': [{ text: 'Thinking about {the button} first. {"act":"tap","x":1,"y":2}', structuredText: '{"act":"tap","x":1,"y":2}' }],
+  });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  const r = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.deepEqual(r.value, { act: 'tap', x: 1, y: 2 });
+  assert.equal(r.attempts, 1, 'no repair retry needed');
+  assert.equal(fake.calls.length, 1);
+});
+
+test('openai-compatible and ollama calls disable strict JSON schema', async () => {
+  for (const id of ['openai-compatible/m', 'ollama/llama3']) {
+    const fake = fakeFactory({ [id]: [{ text: '{"a":1}' }] });
+    const client = new LlmClient({ config: { default: id }, env: { OPENAI_BASE_URL: 'http://localhost:1/v1' }, modelFactory: fake.factory });
+    await client.generateStructured({ role: 'planner', schema: z.object({ a: z.number() }), messages: [{ role: 'user', content: 'x' }], signal: signal() });
+    assert.deepEqual(fake.calls[0]!.options.providerOptions, { openaiCompatible: { strictJsonSchema: false } });
+  }
+});
+
+test('settings a model rejects are dropped with a warning instead of being sent', async () => {
+  const fake = fakeFactory({ 'anthropic/claude-opus-5-5': [{ text: 'ok' }], 'anthropic/claude-haiku-4-5': [{ text: 'ok' }] });
+  const warnings: string[] = [];
+  const client = new LlmClient({
+    config: {
+      default: 'anthropic/claude-opus-5-5',
+      roles: { planner: { reasoningEffort: 'none', temperature: 0 }, grounder: { model: 'anthropic/claude-haiku-4-5', reasoningEffort: 'none', temperature: 0 } },
+    },
+    env: {},
+    modelFactory: fake.factory,
+    runtime: { warn: (w) => warnings.push(w) },
+  });
+  await client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  await client.generateText({ role: 'grounder', messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  const opus = fake.calls[0]!.options;
+  assert.equal(opus.temperature, undefined);
+  assert.equal(opus.reasoning, undefined);
+  assert.equal(warnings.length, 2);
+  assert.ok(warnings.some((w) => /reasoningEffort "none"/.test(w)) && warnings.some((w) => /temperature/.test(w)));
+  // Older models still get what was configured.
+  const haiku = fake.calls[1]!.options;
+  assert.equal(haiku.temperature, 0);
+  assert.equal(haiku.reasoning, 'none');
+});
+
+test('a long-lived caller signal does not accumulate listeners across calls', async () => {
+  const fake = fakeFactory({ 'anthropic/m': Array.from({ length: 50 }, () => ({ text: 'ok' })) });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  const runSignal = new AbortController().signal;
+  for (let i = 0; i < 50; i++) await client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: runSignal });
+  assert.equal(getEventListeners(runSignal, 'abort').length, 0);
 });

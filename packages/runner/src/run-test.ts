@@ -1,8 +1,8 @@
 import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
-import type { CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
-import { createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
+import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
+import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 
 /**
@@ -65,10 +65,15 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
  * evaluated (invalid selector, no reading from the driver, a runner that throws) is `error` with
  * `cause: 'assertion'`. An abort during an assertion is a budget stop like any other (reason
  * `timeout`, `budget` or `cancelled`). Each assertion is listed in `TestResult.assertions` (teardown's
- * in `teardown.steps` only) and emitted as an `assertion` event after its `step-end`.
+ * in `teardown.steps` only) and emitted as an `assertion` event after its `step-end`. Assertions in
+ * teardown never change the test's verdict. A bad `assertionTimeoutMs` is a RangeError before
+ * anything runs.
  *
  * Secrets: with a vault, every message runTest builds (step messages, thrown errors, assertion
- * messages, the test's message) goes through `vault.scrub`, which masks every vault value.
+ * messages, the test's message) goes through `vault.scrub`, which masks every vault value. The
+ * `${secrets.x}` placeholders in an assertion are resolved with `vault.forTest(test.secrets)` just
+ * before it is evaluated (a placeholder the test may not use is an assertion error); the runner
+ * gets `scrub` too, so it can mask screen text before normalizing it.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -265,6 +270,16 @@ const addUsage = (to: Usage, u: Usage): void => {
 };
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** A copy of `value` with every string passed through `f`. */
+function mapStrings<T>(value: T, f: (s: string) => string): T {
+  if (typeof value === 'string') return f(value) as T;
+  if (Array.isArray(value)) return value.map((v: unknown) => mapStrings(v, f)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v as unknown, f)])) as T;
+  }
+  return value;
+}
+
 /** The expected_state text entries, joined; assert entries are left to the assertion runner. */
 export function expectedText(test: Pick<CompiledTest, 'expected_state'>): string | undefined {
   const text = test.expected_state.flatMap((s) => (s.kind === 'action' ? [s.text] : [])).join('\n');
@@ -364,6 +379,15 @@ interface StepRun {
  */
 export async function runTest(input: RunTestInput): Promise<TestResult> {
   const { test, budget, sink } = input;
+  if (input.assertionTimeoutMs !== undefined) {
+    try {
+      checkAssertionDuration('assertionTimeoutMs', input.assertionTimeoutMs);
+    } catch (err) {
+      // A caller error, not a test outcome: nothing runs and the sink is not called.
+      budget.dispose();
+      throw err;
+    }
+  }
   const { driver, inFlight } = trackDriver(input.driver);
   const signal = budget.signal;
   const graceMs = input.graceMs ?? DEFAULT_GRACE_MS;
@@ -372,6 +396,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const assertionRunner = input.assertions
     ?? createAssertionRunner(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
   const scrub = (text: string): string => (input.vault ? input.vault.scrub(text) : text);
+  /** The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown). */
+  const resolveAssertion = (a: Assertion): Assertion => {
+    if (!input.vault) return a;
+    const scoped = input.vault.forTest(test.secrets);
+    return mapStrings(a, (s) => scoped.resolve(s));
+  };
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
   const steps: StepRecord[] = [];
@@ -455,7 +485,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
     if (step.kind === 'assert') {
       promise = Promise.resolve()
-        .then(() => assertionRunner(step.assert, { driver, signal: stepSignal, source: step.source, clock: budget.clock }))
+        .then(() => assertionRunner(resolveAssertion(step.assert), {
+          driver, signal: stepSignal, source: step.source, clock: budget.clock, ...(input.vault ? { scrub } : {}),
+        }))
         .then((r) => {
           record.assertion = {
             ...(r.attempts !== undefined ? { attempts: r.attempts } : {}),

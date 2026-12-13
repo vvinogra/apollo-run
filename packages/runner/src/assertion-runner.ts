@@ -3,10 +3,10 @@
  * @appolo/assertions against fresh observations from `driver.waitForStable`, polling until it
  * passes or its timeout (default 5 s) runs out. No model is involved.
  */
-import { SelectorSyntaxError, findNodes, waitForAssertion } from '@appolo/assertions';
+import { SelectorSyntaxError, findNodes, shownText, waitForAssertion } from '@appolo/assertions';
 import type { Driver, Observation, UiNode } from '@appolo/devices';
 import type { Assertion, SourceRef } from '@appolo/spec';
-import type { Clock } from './budget.js';
+import { systemClock, type Clock } from './budget.js';
 
 /** What an assertion wanted and what the screen showed. Strings only, so they can be scrubbed. */
 export interface AssertionDiff {
@@ -33,8 +33,13 @@ export interface AssertionContext {
   /** The budget's signal: abort rejects with its reason. */
   signal: AbortSignal;
   source: SourceRef;
-  /** The budget's clock, for the poll interval and the timeout. */
+  /** The budget's clock, for the poll interval, the observe deadline and the timeout. */
   clock: Clock;
+  /**
+   * Masks secrets in messages and diffs. Applied to raw screen text before it is trimmed and
+   * NFC-normalized, so a value with surrounding spaces is still recognised.
+   */
+  scrub?: (text: string) => string;
 }
 
 /**
@@ -55,15 +60,11 @@ export interface AssertionRunnerOptions {
 export const DEFAULT_ASSERTION_TIMEOUT_MS = 5_000;
 
 const q = (s: string): string => JSON.stringify(s);
-const norm = (v: string | undefined): string | undefined => v?.normalize('NFC').trim();
+const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-function clockSleep(clock: Clock): (ms: number, signal?: AbortSignal) => Promise<void> {
-  return (ms, signal) => new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const onAbort = (): void => { clock.clearTimeout(handle); reject(signal!.reason); };
-    const handle = clock.setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+/** Throws a RangeError unless `v` is a finite number >= 0. */
+export function checkAssertionDuration(name: string, v: number): void {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new RangeError(`${name} must be a finite number >= 0, got ${String(v)}`);
 }
 
 /** One node's state, or why there is no single node. */
@@ -73,8 +74,12 @@ function single(hits: UiNode[], describe: (n: UiNode) => string): string {
   return describe(hits[0]!);
 }
 
-/** Selector, expected and actual for `assertion` on `obs`. */
-export function assertionDiff(assertion: Assertion, obs: Observation | undefined): AssertionDiff {
+/**
+ * Selector, expected and actual for `assertion` on `obs`. Quoted text is scrubbed with `scrub`
+ * before it is normalized and clipped to 200 characters.
+ */
+export function assertionDiff(assertion: Assertion, obs: Observation | undefined, scrub?: (text: string) => string): AssertionDiff {
+  const norm = (v: string | undefined): string | undefined => shownText(v, scrub);
   if ('app_in_foreground' in assertion) {
     return { expected: `foreground app ${q(assertion.app_in_foreground.trim())}`, actual: obs ? `foreground app ${q(obs.foregroundApp)}` : 'no observation' };
   }
@@ -98,37 +103,48 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
 
 /**
  * The default AssertionRunner. Each observation is a `waitForStable` (so the check reads a settled
- * screen); polling, the timeout and the poll sleep run on the budget's clock and stop on its
- * signal. A failure after at least one reading is `failed` with a diff from the last reading; if no
- * observation ever succeeded (driver errors, observes that time out), or a selector is malformed,
- * the outcome is `error`. Abort rejects with the signal's reason.
+ * screen); polling, the timeout, the observe deadline and the poll sleep run on the budget's clock
+ * and stop on its signal. A reading is an observation with a non-empty hierarchy (any observation
+ * for `app_in_foreground`). A pass on a frame that was not stable counts only once the next reading
+ * confirms it. A failure whose final attempt was a reading is `failed` with a diff from that
+ * reading. It is `error` when no reading ever came back (driver errors, observes that time out, a
+ * screen that never loads), when the final attempt was no reading (the message says how many
+ * earlier readings succeeded), or when a selector is malformed. Abort rejects with the signal's
+ * reason. With the real clock, whose timers are unref'd, a ref'd handle keeps the process alive
+ * while an assertion waits. Throws a RangeError for a bad option.
  */
 export function createAssertionRunner(opts: AssertionRunnerOptions = {}): AssertionRunner {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_ASSERTION_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? 300;
   const stableCapMs = opts.stableCapMs ?? 1_000;
-  return async (assertion, { driver, signal, clock }) => {
-    let last: Observation | undefined;
-    let readings = 0;
+  checkAssertionDuration('timeoutMs', timeoutMs);
+  checkAssertionDuration('pollMs', pollMs);
+  checkAssertionDuration('stableCapMs', stableCapMs);
+  return async (assertion, { driver, signal, clock, scrub }) => {
     const observer = {
-      observe: async (s?: AbortSignal): Promise<Observation> => {
-        const obs = await driver.waitForStable({ capMs: stableCapMs, ...(s ? { signal: s } : {}) });
-        last = obs;
-        readings++;
-        return obs;
-      },
+      observe: (s?: AbortSignal): Promise<Observation> => driver.waitForStable({ capMs: stableCapMs, ...(s ? { signal: s } : {}) }),
     };
+    // The real clock's timers are unref'd: without this the process could exit mid-wait.
+    const keepAlive = clock === systemClock ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
     try {
       const r = await waitForAssertion(observer, assertion, {
-        timeoutMs, pollMs, signal, now: () => clock.now(), sleep: clockSleep(clock),
+        timeoutMs, pollMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}),
       });
       if (r.passed) return { passed: true, message: r.reason, attempts: r.attempts };
-      if (!readings) return { passed: false, error: true, message: `assertion could not be evaluated: ${r.reason}`, attempts: r.attempts };
-      return { passed: false, message: r.reason, diff: assertionDiff(assertion, last), attempts: r.attempts };
+      if (!r.readings) return { passed: false, error: true, message: `assertion could not be evaluated: ${r.reason}`, attempts: r.attempts };
+      if (!r.lastWasReading) {
+        return {
+          passed: false, error: true, attempts: r.attempts,
+          message: `assertion could not be evaluated: ${r.reason} (${plural(r.readings, 'earlier reading')} succeeded)`,
+        };
+      }
+      return { passed: false, message: r.reason, diff: assertionDiff(assertion, r.last, scrub), attempts: r.attempts };
     } catch (err) {
       if (signal.aborted) throw err;
       if (err instanceof SelectorSyntaxError) return { passed: false, error: true, message: `invalid selector: ${err.message}` };
       throw err;
+    } finally {
+      if (keepAlive) clearInterval(keepAlive);
     }
   };
 }

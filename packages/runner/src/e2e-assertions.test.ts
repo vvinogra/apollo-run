@@ -234,10 +234,118 @@ test('a passing assertion cannot rescue a failed step: the sequence stops at the
 
 test('assertion messages and diffs are scrubbed with the vault', async () => {
   const vault = new SecretVault({ pw: 'hunter2-secret' });
-  const t = compiled([check({ text_equals: { target: 'id:count', value: 'hunter2-secret' } })], { secrets: ['pw'] });
+  const t = compiled([check({ text_equals: { target: 'id:count', value: '${secrets.pw}' } })], { secrets: ['pw'] });
   const { res, events } = await run(t, {}, { input: { vault, assertionTimeoutMs: 500 } });
   assert.equal(res.status, 'failed');
   assert.ok(!JSON.stringify(res).includes('hunter2-secret'));
   assert.ok(!JSON.stringify(events).includes('hunter2-secret'));
   assert.equal(res.diff?.expected, 'text "${secrets.pw}"');
+  assert.match(res.message, /expected "\$\{secrets\.pw\}"/);
+});
+
+/** A profile screen that shows `name` in id:user. */
+function profileApp(name: string): FakeApp {
+  return new FakeApp({
+    appId: SHOP_APP,
+    start: 'main',
+    screens: {
+      main: {
+        render: () => [
+          { key: 'user', className: 'android.widget.TextView', id: 'user', text: name, bounds: { x: 0, y: 200, width: 1080, height: 120 } },
+        ],
+      },
+    },
+  });
+}
+
+test('a ${secrets.x} placeholder in an assertion is resolved with the vault; output stays scrubbed', async () => {
+  const vault = new SecretVault({ user: 'alice-secret-name', other: 'bob-other-secret' });
+  const t = compiled([
+    check({ text_equals: { target: 'id:user', value: '${secrets.user}' } }),
+    check({ visible: 'text:${secrets.user}' }),
+  ], { secrets: ['user'] });
+  const { res, events } = await run(t, {}, { app: profileApp('alice-secret-name'), input: { vault } });
+  assert.equal(res.status, 'passed', res.message);
+  assert.deepEqual(res.assertions.map((a) => a.status), ['passed', 'passed']);
+  assert.ok(!JSON.stringify(res).includes('alice-secret-name'));
+  assert.ok(!JSON.stringify(events).includes('alice-secret-name'));
+  assert.equal(res.assertions[0]!.text, JSON.stringify({ text_equals: { target: 'id:user', value: '${secrets.user}' } }));
+  // A secret the test does not reference is refused, not typed in: an assertion error.
+  const t2 = compiled([check({ visible: 'text:${secrets.other}' })], { secrets: ['user'] });
+  const { res: res2 } = await run(t2, {}, { app: profileApp('bob-other-secret'), input: { vault } });
+  assert.equal(res2.status, 'error');
+  assert.equal(res2.cause, 'assertion');
+  assert.match(res2.message, /secret "other" is not referenced by this test/);
+  assert.ok(!JSON.stringify(res2).includes('bob-other-secret'));
+});
+
+test('a secret with surrounding spaces on screen is still scrubbed (raw value, before trimming)', async () => {
+  const vault = new SecretVault({ pw: 'hunter2pw ' });
+  const t = compiled([check({ text_equals: { target: 'id:user', value: 'someone else' } })], { secrets: ['pw'] });
+  const { res, events } = await run(t, {}, { app: profileApp('hunter2pw '), input: { vault, assertionTimeoutMs: 500 } });
+  assert.equal(res.status, 'failed');
+  assert.deepEqual(res.diff, { selector: 'id:user', expected: 'text "someone else"', actual: 'text "${secrets.pw}"' });
+  assert.match(res.message, /has text "\$\{secrets\.pw\}"/);
+  assert.ok(!JSON.stringify(res).includes('hunter2pw'));
+  assert.ok(!JSON.stringify(events).includes('hunter2pw'));
+  // And when the expected value is the spaced secret itself.
+  const t2 = compiled([check({ text_equals: { target: 'id:user', value: '${secrets.pw}' } })], { secrets: ['pw'] });
+  const { res: res2 } = await run(t2, {}, { app: profileApp('someone else'), input: { vault, assertionTimeoutMs: 500 } });
+  assert.equal(res2.status, 'failed');
+  assert.equal(res2.diff?.expected, 'text "${secrets.pw}"');
+  assert.ok(!JSON.stringify(res2).includes('hunter2pw'));
+});
+
+test('a failing setup assert ends the test as error/setup with cause assertion; steps do not run', async () => {
+  const t = compiled([act('Tap Next')], { setup: [check({ visible: 'Checkout' })] });
+  const { res, calls } = await run(t, {}, { input: { assertionTimeoutMs: 500 } });
+  assert.equal(res.status, 'error');
+  assert.equal(res.reason, 'setup');
+  assert.equal(res.cause, 'assertion');
+  assert.match(res.message, /^setup step 1/);
+  assert.deepEqual(res.diff, { selector: 'Checkout', expected: 'visible', actual: 'not visible' });
+  assert.deepEqual(res.assertions.map((a) => [a.phase, a.status]), [['setup', 'failed']]);
+  assert.equal(res.steps.length, 1);
+  assert.equal(calls.length, 0);
+  // A passing setup assert lets the steps run.
+  const ok = compiled([act('Tap Next')], { setup: [check({ visible: 'Next' })] });
+  const { res: res2 } = await run(ok, { planner: [tap(), done()] });
+  assert.equal(res2.status, 'passed', res2.message);
+  assert.deepEqual(res2.assertions.map((a) => [a.phase, a.status]), [['setup', 'passed']]);
+});
+
+test('teardown asserts never change the verdict', async () => {
+  // Passed test, failing teardown assert: still passed; the failure is in teardown only.
+  const t = compiled([check({ visible: 'Next' })], { teardown: [check({ visible: 'Checkout' })] });
+  const { res, events } = await run(t, {}, { input: { assertionTimeoutMs: 500 } });
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(res.cause, undefined);
+  assert.equal(res.diff, undefined);
+  assert.equal(res.teardown?.status, 'failed');
+  assert.deepEqual(res.teardown?.steps.map((s) => [s.kind, s.status]), [['assert', 'failed']]);
+  assert.deepEqual(res.assertions.map((a) => a.phase), ['steps'], 'teardown asserts are not in TestResult.assertions');
+  assert.ok(events.some((e) => e.type === 'assertion' && e.assertion.phase === 'teardown' && e.assertion.status === 'failed'));
+  // Failed test, passing teardown assert: still failed, with the test's own assertion as cause.
+  const t2 = compiled([check({ visible: 'Checkout' })], { teardown: [check({ visible: 'Next' })] });
+  const { res: res2 } = await run(t2, {}, { input: { assertionTimeoutMs: 500 } });
+  assert.equal(res2.status, 'failed');
+  assert.equal(res2.cause, 'assertion');
+  assert.equal(res2.diff?.selector, 'Checkout');
+  assert.equal(res2.teardown?.status, 'passed');
+});
+
+test('a bad assertionTimeoutMs is a RangeError before anything runs', async () => {
+  for (const assertionTimeoutMs of [-1, NaN, Infinity]) {
+    const clock = new FakeClock();
+    const t = compiled([check({ visible: 'Next' })]);
+    const budget = new RunBudget({ clock }).startTest(t);
+    const app = new FakeApp(counterApp());
+    let finished = 0;
+    await assert.rejects(
+      runTest({ test: t, driver: app, llm: (meter) => fakeLlm({}, { meter }).llm, budget, sink: { finish: () => { finished++; } }, assertionTimeoutMs }),
+      RangeError,
+    );
+    assert.equal(app.stableCalls, 0);
+    assert.equal(finished, 0);
+  }
 });

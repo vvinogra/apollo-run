@@ -205,3 +205,78 @@ test('text_equals compares NFC-normalized text', () => {
   const o = obs([node({ id: 'name', text: 'Jose\u0301' })]);
   assert.equal(evaluateAssertion({ text_equals: { target: 'id:name', value: 'Jos\u00e9' } }, o).passed, true);
 });
+
+const unstable = (o: Observation): Observation => ({ ...o, stable: false } as Observation);
+
+test('a pass on a frame that was not stable needs a confirming second reading', async () => {
+  // Unstable Home at 0, Loading at 300 (stable), Home at 600 (stable): passes at 600, not 0.
+  const d = fakeDevice((t) => (t === 0 ? unstable(obs([node({ text: 'Home' })])) : obs([node({ text: t === 300 ? 'Loading' : 'Home' })])));
+  const r = await waitForAssertion(d.driver, { visible: 'Home' }, { now: d.now, sleep: d.sleep });
+  assert.deepEqual([r.passed, r.attempts, r.elapsedMs], [true, 3, 600]);
+  // Two unstable frames that both pass confirm each other.
+  const d2 = fakeDevice(() => unstable(obs([node({ text: 'Home' })])));
+  const r2 = await waitForAssertion(d2.driver, { visible: 'Home' }, { now: d2.now, sleep: d2.sleep });
+  assert.deepEqual([r2.passed, r2.attempts], [true, 2]);
+  // A lone unstable pass at the deadline is not enough.
+  const d3 = fakeDevice((t) => (t < 1000 ? obs([node({ text: 'Loading' })]) : unstable(obs([node({ text: 'Home' })]))));
+  const r3 = await waitForAssertion(d3.driver, { visible: 'Home' }, { timeoutMs: 1000, now: d3.now, sleep: d3.sleep });
+  assert.equal(r3.passed, false);
+  assert.match(r3.reason, /once on a frame that was not stable, not yet confirmed after 1000 ms/);
+});
+
+test('readings count only non-empty hierarchies, except for app_in_foreground', async () => {
+  const d = fakeDevice(() => obs([]));
+  const r = await waitForAssertion(d.driver, { visible: 'Home' }, { timeoutMs: 600, now: d.now, sleep: d.sleep });
+  assert.deepEqual([r.passed, r.attempts, r.readings, r.lastWasReading, r.last], [false, 3, 0, false, undefined]);
+  const r2 = await waitForAssertion(fakeDevice(() => obs([])).driver, { app_in_foreground: 'com.example.app' });
+  assert.deepEqual([r2.passed, r2.readings, r2.lastWasReading], [true, 1, true]);
+  // A reading, then the driver fails: the last attempt was no reading, the last reading is kept.
+  const d3 = fakeDevice((t) => { if (t > 0) throw new Error('adb gone'); return obs([node({ text: 'Loading' })]); });
+  const r3 = await waitForAssertion(d3.driver, { visible: 'Home' }, { timeoutMs: 600, now: d3.now, sleep: d3.sleep });
+  assert.deepEqual([r3.passed, r3.readings, r3.lastWasReading], [false, 1, false]);
+  assert.equal(r3.last?.hierarchy[0]?.text, 'Loading');
+});
+
+test('the observe deadline runs on the injected timers, not the global setTimeout', async () => {
+  const pending: Array<{ fn: () => void; ms: number }> = [];
+  const timers = { setTimeout: (fn: () => void, ms: number) => { pending.push({ fn, ms }); return pending.length; }, clearTimeout: () => {} };
+  const hung: Pick<Driver, 'observe'> = { observe: () => new Promise(() => {}) };
+  let t = 0;
+  const p = waitForAssertion(hung, { visible: 'X' }, { timeoutMs: 60_000, now: () => t, timers });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(pending.map((x) => x.ms), [60_000]);
+  t = 60_000;
+  pending[0]!.fn();
+  const r = await p;
+  assert.equal(r.passed, false);
+  assert.match(r.reason, /observe timed out after 60000 ms/);
+  // The default sleep uses them too.
+  const sleeps: number[] = [];
+  const auto = { setTimeout: (fn: () => void, ms: number) => { if (ms === 300) sleeps.push(ms); t += ms === 300 ? ms : 0; setImmediate(fn); return 0; }, clearTimeout: () => {} };
+  let n = 0;
+  t = 0;
+  const flaky: Pick<Driver, 'observe'> = { observe: async () => obs([node({ text: ++n > 1 ? 'Home' : 'Loading' })]) };
+  const r2 = await waitForAssertion(flaky, { visible: 'Home' }, { now: () => t, timers: auto });
+  assert.deepEqual([r2.passed, r2.attempts, sleeps], [true, 2, [300]]);
+});
+
+test('quoted node text is clipped to 200 characters with "…"', () => {
+  const long = 'a'.repeat(250);
+  const o = obs([node({ id: 'msg', text: long }), node({ role: 'checkbox', label: long }), node({ role: 'checkbox', label: 'b' })]);
+  const r = evaluateAssertion({ text_equals: { target: 'id:msg', value: 'short' } }, o);
+  assert.ok(r.reason.includes(`has text "${'a'.repeat(200)}…", expected "short"`), r.reason);
+  assert.ok(!r.reason.includes('a'.repeat(201)));
+  const amb = evaluateAssertion({ checked: 'role:checkbox' }, o);
+  assert.ok(amb.reason.includes(`checkbox "${'a'.repeat(200)}…"`), amb.reason);
+});
+
+test('scrub runs on raw text before it is trimmed, so a secret with spaces is masked', () => {
+  const scrub = (s: string): string => s.split('hunter2pw ').join('${secrets.pw}');
+  const o = obs([node({ id: 'f', text: 'hunter2pw ' })]);
+  const r = evaluateAssertion({ text_equals: { target: 'id:f', value: 'other' } }, o, { scrub });
+  assert.match(r.reason, /has text "\$\{secrets\.pw\}", expected "other"/);
+  // Matching still uses the raw text.
+  const ok = evaluateAssertion({ text_equals: { target: 'id:f', value: 'hunter2pw ' } }, o, { scrub });
+  assert.equal(ok.passed, true);
+  assert.ok(!ok.reason.includes('hunter2pw'));
+});

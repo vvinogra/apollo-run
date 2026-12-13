@@ -111,3 +111,14 @@ test('totals are kept incrementally (no O(n^2) charge/total)', () => {
   assert.ok(Math.abs(m.total().costUsd - 20) < 1e-6);
   assert.equal(m.calls('t3').length, 2_000);
 });
+
+test('onRecord listeners see each recorded call with totals updated, and can unsubscribe', () => {
+  const m = new CostMeter({ perTest: { usd: 0.1 } });
+  const seen: number[] = [];
+  const off = m.onRecord((r) => seen.push(m.total(r.testId).costUsd));
+  m.settle(undefined, rec(0.05, { testId: 'a' }));
+  assert.throws(() => m.charge(rec(0.1, { testId: 'a' })), BudgetExceeded);
+  off();
+  m.charge(rec(0.01));
+  assert.deepEqual(seen.map((v) => Math.round(v * 100) / 100), [0.05, 0.15]);
+});

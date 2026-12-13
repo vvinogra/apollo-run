@@ -111,6 +111,7 @@ export class CostMeter {
   private readonly testLimits = new Map<string, BudgetLimits>();
   private seq = 0;
   private readonly waiters: Waiter[] = [];
+  private readonly listeners = new Set<(record: CallRecord) => void>();
 
   constructor(limits: { run?: BudgetLimits; perTest?: BudgetLimits } = {}) {
     this.runLimits = limits.run ?? {};
@@ -129,6 +130,15 @@ export class CostMeter {
   setTestLimits(testId: string, limits: BudgetLimits): void {
     this.testLimits.set(testId, limits);
     this.wake();
+  }
+
+  /**
+   * Call `listener` after each call is recorded (by `charge` or `settle`), once totals include
+   * it. Lets the runner abort a test as soon as its spend reaches a limit. Returns an unsubscribe.
+   */
+  onRecord(listener: (record: CallRecord) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
   }
 
   private limitsFor(testId: string): BudgetLimits {
@@ -271,6 +281,7 @@ export class CostMeter {
     else this.wake();
     const exceeded = this.over('run', this.run.spent, this.runLimits)
       ?? (full.testId !== undefined ? this.over('test', this.total(full.testId), this.limitsFor(full.testId)) : undefined);
+    for (const l of [...this.listeners]) l(full);
     return exceeded ? { record: full, exceeded } : { record: full };
   }
 

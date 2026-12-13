@@ -166,8 +166,11 @@ export const screenshotHash = (obs: Observation): string => createHash('sha256')
 
 /**
  * Progress events. `observe` carries the raw observation (screenshot and hierarchy, not scrubbed):
- * a consumer that stores or shows it must scrub it itself. Actions in `act` events still hold
- * `${secrets.*}` placeholders, never the resolved values.
+ * a consumer that stores or shows it must scrub it itself. Likewise the nodes in `ground` and
+ * `validate` groundings are raw hierarchy nodes; only the reasons in `validate` events (its
+ * `reason` and `grounding.reason`) go through the step's scrub. In pro, the fresh observation
+ * that validation took gets its own `observe` event when the action is computed on it. Actions
+ * in `act` events still hold `${secrets.*}` placeholders, never the resolved values.
  */
 export type FlashEvent =
   | { type: 'observe'; observation: Observation; hash: string }
@@ -230,8 +233,12 @@ export interface FlashStepInput {
   /**
    * `flash` (default) or `pro`. In pro, before a device action on a grounded element (tap, long
    * press, the tap that focuses a field, a swipe in a container, a drag, a pinch on a target), the
-   * element is checked against a fresh observation and re-grounded once when it is gone (see
-   * validateTargets); flash makes no extra driver or model call. The profile, not a `validate`
+   * element is checked against a fresh observation and re-grounded once when it is gone or
+   * ambiguous (see validateTargets); flash makes no extra driver or model call. When the fresh
+   * observation is outside the app under test (a permission dialog in front), nothing is performed:
+   * it counts as a failed action and the outside-app rule applies from there. When the fresh
+   * observe fails (not an abort), the original grounding is acted on and the `validate` events say
+   * `unverified`. The profile, not a `validate`
    * flag, because later pro behaviour (the verifier, 1.4) keys on the same choice.
    */
   profile?: Profile;
@@ -378,36 +385,42 @@ async function groundWithModel(target: TargetRef, intent: ActionIntent, observat
   return res;
 }
 
-/** The validated outcome for one target: what the validator decided and the grounding acted on. */
-export type ValidateOutcome = 'ok' | 'moved' | 'missing-regrounded' | 'missing-not-found';
+/**
+ * The validated outcome for one target: what the validator decided and the grounding acted on.
+ * `unverified`: the fresh observation failed, so the original grounding is acted on unchecked.
+ */
+export type ValidateOutcome = 'ok' | 'moved' | 'missing-regrounded' | 'missing-not-found' | 'unverified';
+
+/** A grounding whose model-written reason went through `scrub`, for events. */
+const scrubbedGrounding = (g: TargetGrounding, scrub: Scrub): TargetGrounding => ('reason' in g ? { ...g, reason: scrub(g.reason) } : g);
+
+/** The grounding for a node found on `fresh` by the validator: toGrounding's clipping to the visible part. */
+const groundingOn = (node: UiNode, fresh: Observation, reason: string): TargetGrounding =>
+  toGrounding({ reason, result: { status: 'index', index: node.index } }, fresh, new Map([[node.index, node]]));
 
 /**
  * Pro pre-action validation (spec: Pre-action validation). Every grounding that carries a node is
- * looked up in one fresh observation: `ok` keeps the grounding, `moved` to one unambiguous node
- * acts on that node's centre (toGrounding's clipping to the visible part, so an element partly
- * scrolled off is tapped on screen), and `missing` (or ambiguous) re-grounds that target once with
+ * looked up (validateTarget, against the `original` observation it was grounded on) in the `fresh`
+ * observation the caller took: `ok` and `moved` act on the node found there (toGrounding's
+ * clipping to the visible part, so an element partly scrolled off is tapped on screen), and
+ * `missing` (ambiguous, or not unique with changed surroundings) re-grounds that target once with
  * the grounder on the fresh observation, charged to `usage`. A re-ground that finds nothing yields
- * a `not_found` grounding, which intentToAction turns into the usual not-found GroundingError.
+ * a `not_found` grounding, which intentToAction turns into the usual not-found GroundingError; a
+ * re-ground that throws (an off-screen answer) throws its GroundingError with its usage.
  *
  * Visual groundings (a point, no node) and not-found groundings are not validated: there is no
- * element to look up, and re-checking a point would need another model call. When no grounding has
- * a node, the driver is not called at all.
- *
- * The fresh observation is `driver.observe(signal)`: the Driver has no hierarchy-only call and no
- * way to skip the screenshot, so this is a full observe, but a single one (no stability polling as
- * in waitForStable), shared by every target of the intent. Returns the groundings and that
- * observation (or the original one when nothing was validated), which the action is computed on.
+ * element to look up, and re-checking a point would need another model call. The caller observes
+ * only when some grounding has a node (see needsValidation).
  */
 async function validateTargets(
   intent: ActionIntent,
   groundings: TargetGrounding[],
-  observation: Observation,
+  original: Observation,
+  fresh: Observation,
   input: FlashStepInput,
   scrub: Scrub,
   usage: StepResult['usage'],
-): Promise<{ groundings: TargetGrounding[]; observation: Observation }> {
-  if (!groundings.some((g) => nodeOf(g))) return { groundings, observation };
-  const fresh = await untilAborted(input.driver.observe(input.signal), input.signal);
+): Promise<TargetGrounding[]> {
   const targets = targetsOf(intent);
   const out: TargetGrounding[] = [];
   for (const [i, g] of groundings.entries()) {
@@ -417,26 +430,28 @@ async function validateTargets(
       out.push(g);
       continue;
     }
-    const v = validateTarget(old, fresh);
+    const v = validateTarget(old, original, fresh);
     let next: TargetGrounding;
     let outcome: ValidateOutcome;
     if (v.status === 'ok') {
-      next = g;
+      next = groundingOn(v.node, fresh, 'validator: in place');
       outcome = 'ok';
     } else if (v.status === 'moved') {
-      const reply = { reason: `validator: moved from (${old.bounds.x},${old.bounds.y}) to (${v.node.bounds.x},${v.node.bounds.y})`, result: { status: 'index' as const, index: v.node.index } };
-      next = toGrounding(reply, fresh, new Map([[v.node.index, v.node]]));
+      next = groundingOn(v.node, fresh, `validator: moved from (${old.bounds.x},${old.bounds.y}) to (${v.node.bounds.x},${v.node.bounds.y})`);
       outcome = 'moved';
     } else {
       next = await groundWithModel(target, intent, fresh, input, scrub, usage);
       outcome = next.kind === 'not_found' ? 'missing-not-found' : 'missing-regrounded';
       if (next.kind === 'not_found') next = { ...next, reason: `${v.reason}; re-ground: ${next.reason}` };
     }
-    input.onEvent?.({ type: 'validate', target, outcome, ...(v.status === 'missing' ? { reason: v.reason } : {}), grounding: next });
+    input.onEvent?.({ type: 'validate', target, outcome, ...(v.status === 'missing' ? { reason: scrub(v.reason) } : {}), grounding: scrubbedGrounding(next, scrub) });
     out.push(next);
   }
-  return { groundings: out, observation: fresh };
+  return out;
 }
+
+/** Whether pro validation has anything to check: some grounding carries a node. */
+const needsValidation = (groundings: readonly TargetGrounding[]): boolean => groundings.some((g) => nodeOf(g));
 
 /**
  * The Flash profile: observe, plan, ground if needed, act, until the planner gives a verdict or
@@ -505,7 +520,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) history.push(`${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
     for (;;) {
-      const before = screenshotHash(current);
+      let before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
       let planned: PlanResult;
       try {
@@ -544,11 +559,49 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       }
       let steps: StepAction[];
       let groundings: TargetGrounding[];
+      /** The observation the action is computed on: `current`, or the fresh one pro validation took. */
+      let actOn = current;
       try {
         groundings = await groundTargets(intent, current, input, scrub, usage);
-        let actOn = current;
-        if (pro) ({ groundings, observation: actOn } = await validateTargets(intent, groundings, current, input, scrub, usage));
+        if (pro && needsValidation(groundings)) {
+          // One full observe (the Driver has no hierarchy-only call), no stability polling, shared by every target.
+          let fresh: Observation | undefined;
+          try {
+            fresh = await untilAborted(driver.observe(signal), signal);
+          } catch (err) {
+            if (signal.aborted) throw err;
+            // Not worth ending the step over: act on what was grounded, unchecked, and say so.
+            const reason = `fresh observation failed (${scrub(message(err))}); acting on the original grounding`;
+            for (const [i, g] of groundings.entries()) {
+              const target = targetsOf(intent)[i];
+              if (nodeOf(g) && target) input.onEvent?.({ type: 'validate', target, outcome: 'unverified', reason, grounding: scrubbedGrounding(g, scrub) });
+            }
+          }
+          if (fresh) {
+            const away = outsideApp(fresh, `before ${intent.type}`);
+            if (away) {
+              // Something (a permission dialog, another app) came in front between observe and act:
+              // nothing is performed, and the planner sees that screen under the outside-app rule.
+              outside = away;
+              used++;
+              previous = current;
+              current = fresh;
+              fingerprint = screenFingerprint(current);
+              history.push(historyLine(intent, `FAILED: not performed, ${away}; the next action must be launch_app of ${allowedApps.join(' or ')}`));
+              input.onEvent?.({ type: 'action-failed', intent, error: away });
+              continue;
+            }
+            input.onEvent?.({ type: 'observe', observation: fresh, hash: screenshotHash(fresh) });
+            groundings = await validateTargets(intent, groundings, current, fresh, input, scrub, usage);
+            actOn = fresh;
+          }
+        }
         steps = intentToAction(intent, groundings, actOn);
+        if (actOn !== current) {
+          // The action is computed on the fresh screen: that is the screen it is recorded and judged against.
+          before = screenshotHash(actOn);
+          fingerprint = screenFingerprint(actOn);
+        }
       } catch (err) {
         if (!(err instanceof GroundingError)) throw err;
         if (err.usage) add(usage, err.usage);
@@ -586,7 +639,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           break;
         }
       }
-      previous = current;
+      previous = actOn;
       current = await stable();
       const after = screenshotHash(current);
       const turn: ResolvedAction[] = done.map((action) => {

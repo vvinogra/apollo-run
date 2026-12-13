@@ -1,8 +1,9 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
 // Based on packages/common/src/workspace.ts (workspace root lookup, path containment, ids).
 // Changes: `.appolo/` or `appolo.config.yaml` marks the root, directory layout is configurable,
-// no global registry or interactive picker, and path containment is applied to every lookup (finalrun #129).
-import { readdir, stat } from 'node:fs/promises';
+// no global registry or interactive picker, and path containment is applied to every lookup (finalrun #129),
+// on real paths (symlinks resolved). Test ids keep the relative path so they stay unique and reversible.
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { SpecError } from './errors.js';
@@ -27,7 +28,7 @@ export interface Workspace {
 export function workspaceAt(root: string, paths: WorkspacePaths = {}, configPath?: string): Workspace {
   const absRoot = path.resolve(root);
   const appoloDir = path.join(absRoot, APPOLO_DIR);
-  const dir = (configured: string | undefined, fallback: string): string => {
+  const dir = (configured: string | null | undefined, fallback: string): string => {
     const resolved = configured ? path.resolve(absRoot, configured) : path.join(appoloDir, fallback);
     assertWithin(absRoot, resolved, `workspace path "${configured ?? fallback}"`);
     return resolved;
@@ -73,17 +74,43 @@ async function readWorkspacePaths(configPath: string): Promise<WorkspacePaths> {
     throw source.error([], 'appolo.config.yaml must be a mapping');
   }
   if (!('paths' in source.data)) return {};
-  return source.validate(WorkspacePaths.optional(), ['paths']) ?? {};
+  return source.validate(WorkspacePaths.nullish(), ['paths']) ?? {};
 }
 
-/** Every YAML file under the tests directory, sorted, absolute. Hidden dirs and node_modules are skipped. */
+/**
+ * Every YAML test file under the tests directory, sorted, absolute. Hidden dirs and node_modules
+ * are skipped, and so are the other configured directories (flows, env, suites) and the config
+ * file when they sit inside the tests directory (e.g. `paths: { tests: . }`). Symlinks are
+ * followed only when their target stays inside the workspace root.
+ */
 export async function listTestFiles(workspace: Workspace): Promise<string[]> {
-  return listYamlFiles(workspace.testsDir);
+  return listYamlFiles(workspace.testsDir, { exclude: nonTestPaths(workspace), within: workspace.root });
 }
 
-export async function listYamlFiles(dir: string): Promise<string[]> {
-  const out: string[] = [];
-  const walk = async (current: string): Promise<void> => {
+/** Configured directories and files that are not tests, even when they sit under the tests dir. */
+export function nonTestPaths(workspace: Workspace): string[] {
+  const out = [workspace.flowsDir, workspace.envDir, workspace.suitesDir, workspace.appoloDir];
+  if (workspace.configPath) out.push(workspace.configPath);
+  return out.filter((p) => p !== workspace.testsDir && !isWithin(p, workspace.testsDir));
+}
+
+export interface ListYamlOptions {
+  /** Paths (files or directories) to leave out. */
+  exclude?: readonly string[];
+  /** Follow symlinks only when their real target is inside this directory. Default: `dir`. */
+  within?: string;
+}
+
+export async function listYamlFiles(dir: string, options: ListYamlOptions = {}): Promise<string[]> {
+  const found: { full: string; real: string; viaLink: boolean }[] = [];
+  const exclude = (options.exclude ?? []).map((p) => path.resolve(p));
+  const realRoot = await realpathOr(path.resolve(options.within ?? dir));
+  const excludedReal = await Promise.all(exclude.map(realpathOr));
+  const skip = (full: string, real: string): boolean =>
+    exclude.some((e) => isWithin(e, full)) || excludedReal.some((e) => isWithin(e, real));
+  const walk = async (current: string, real: string, ancestors: ReadonlySet<string>, viaLink: boolean): Promise<void> => {
+    if (ancestors.has(real)) return; // a symlink loop
+    const inner = new Set([...ancestors, real]);
     const entries = await readdir(current, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') return [];
       throw err;
@@ -91,12 +118,29 @@ export async function listYamlFiles(dir: string): Promise<string[]> {
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) await walk(full);
-      else if (entry.isFile() && isYamlFile(entry.name)) out.push(full);
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      let target = path.join(real, entry.name);
+      const link = entry.isSymbolicLink();
+      if (link) {
+        target = await realpathOr(full);
+        if (!isWithin(realRoot, target)) continue;
+        const info = await stat(full).catch(() => undefined);
+        isDir = info?.isDirectory() ?? false;
+        isFile = info?.isFile() ?? false;
+      }
+      if (skip(full, target)) continue;
+      if (isDir) await walk(full, target, inner, viaLink || link);
+      else if (isFile && isYamlFile(entry.name)) found.push({ full, real: target, viaLink: viaLink || link });
     }
   };
-  await walk(dir);
-  return out.sort((a, b) => toPosix(path.relative(dir, a)).localeCompare(toPosix(path.relative(dir, b))));
+  await walk(path.resolve(dir), await realpathOr(dir), new Set(), false);
+  // A file reachable through a symlink and directly is listed once, under its direct path.
+  const rel = (f: string): string => toPosix(path.relative(dir, f));
+  found.sort((a, b) => Number(a.viaLink) - Number(b.viaLink) || rel(a.full).localeCompare(rel(b.full)));
+  const byReal = new Map<string, string>();
+  for (const f of found) if (!byReal.has(f.real)) byReal.set(f.real, f.full);
+  return [...byReal.values()].sort((a, b) => rel(a).localeCompare(rel(b)));
 }
 
 export function isYamlFile(file: string): boolean {
@@ -108,19 +152,44 @@ export function assertWithin(root: string, candidate: string, what: string): voi
   if (!isWithin(root, candidate)) throw new SpecError([{ file: candidate, message: `${what} must stay inside ${root}` }]);
 }
 
+/**
+ * Like assertWithin, on real paths: symlinks in `candidate` (or its nearest existing parent) are
+ * resolved first, so a link inside `root` that points outside it is refused.
+ */
+export async function assertRealWithin(root: string, candidate: string, what: string): Promise<void> {
+  assertWithin(root, candidate, what);
+  if (!isWithin(await realpathOr(root), await realpathOr(candidate))) {
+    throw new SpecError([{ file: candidate, message: `${what} must stay inside ${root} (it is a symlink to a path outside)` }]);
+  }
+}
+
+/** The real path of `p`, resolving the nearest existing parent when `p` does not exist. */
+export async function realpathOr(p: string): Promise<string> {
+  const abs = path.resolve(p);
+  try {
+    return await realpath(abs);
+  } catch {
+    const parent = path.dirname(abs);
+    return parent === abs ? abs : path.join(await realpathOr(parent), path.basename(abs));
+  }
+}
+
 export function isWithin(root: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(root), path.resolve(candidate));
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-/** Stable id from a path relative to the tests directory: `auth/login.yaml` -> `auth__login`. */
-export function sanitizeId(relativePath: string): string {
-  return toPosix(relativePath)
-    .replace(/\.[^./]+$/, '')
-    .replace(/\/+/g, '__')
-    .replace(/[^A-Za-z0-9_-]+/g, '-')
-    .replace(/-+/g, '-');
+/**
+ * Stable, unique id from a path relative to the tests directory: the POSIX path without its
+ * .yaml/.yml extension (`auth/login flow.yaml` -> `auth/login flow`). Distinct files get distinct
+ * ids, except `x.yaml` next to `x.yml`, which planRun reports as a duplicate.
+ */
+export function testIdFromPath(relativePath: string): string {
+  return toPosix(relativePath).replace(/\.ya?ml$/i, '');
 }
+
+/** @deprecated Use testIdFromPath. Kept as an alias; ids now keep the relative path. */
+export const sanitizeId = testIdFromPath;
 
 export function toPosix(p: string): string {
   return p.split(path.sep).join('/');

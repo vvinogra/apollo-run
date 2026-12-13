@@ -1,11 +1,12 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
 // Based on packages/common/src/testSelection.ts (selectors: files, directories, globs, "did you mean").
 // Changes: selectors may omit the .yaml extension, `{a,b}` and `[abc]` globs work, results keep
-// selector order without duplicates, and every selector stays inside the tests directory.
+// selector order without duplicates, and every selector stays inside the tests directory (real paths:
+// a symlink is accepted only when its target is inside the workspace, the same rule listing uses).
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { globToRegExp, hasGlobMagic } from './glob.js';
-import { isWithin, isYamlFile, listTestFiles, toPosix, type Workspace } from './workspace.js';
+import { isWithin, isYamlFile, listTestFiles, nonTestPaths, realpathOr, toPosix, type Workspace } from './workspace.js';
 
 /** Split comma-separated selectors and drop blanks: `['a.yaml,b.yaml', ' ']` -> `['a.yaml', 'b.yaml']`. */
 export function normalizeSelectors(selectors?: readonly string[]): string[] {
@@ -50,15 +51,32 @@ async function expandSelector(workspace: Workspace, selector: string, all: strin
   }
   if (info?.isFile()) {
     if (!isYamlFile(resolved)) throw new Error(`test selector must be a .yaml or .yml file: ${selector}`);
-    return [resolved];
+    return [await checkExplicitFile(workspace, resolved, selector)];
   }
   for (const ext of ['.yaml', '.yml']) {
-    if ((await stat(resolved + ext).catch(() => undefined))?.isFile()) return [resolved + ext];
+    if ((await stat(resolved + ext).catch(() => undefined))?.isFile()) return [await checkExplicitFile(workspace, resolved + ext, selector)];
   }
   const similar = suggest(relativePattern, all.map((f) => toPosix(path.relative(testsDir, f))));
   throw new Error(
     `test not found: ${selector}` + (similar.length ? `\nDid you mean?\n${similar.map((s) => `  - ${s}`).join('\n')}` : ''),
   );
+}
+
+/**
+ * An explicitly named test file gets the same checks as listing: its real path stays inside the
+ * workspace, and it is not a flow, env or suite file.
+ */
+async function checkExplicitFile(workspace: Workspace, file: string, selector: string): Promise<string> {
+  const real = await realpathOr(file);
+  if (!isWithin(await realpathOr(workspace.root), real)) {
+    throw new Error(`test selector must stay inside ${workspace.root}: ${selector} is a symlink to ${real}`);
+  }
+  for (const other of nonTestPaths(workspace)) {
+    if (isWithin(other, file) || isWithin(await realpathOr(other), real)) {
+      throw new Error(`${selector} is not a test: it is under ${other}`);
+    }
+  }
+  return file;
 }
 
 /** Make a selector relative to the tests dir, refusing anything that escapes it. */

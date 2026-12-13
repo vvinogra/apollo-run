@@ -55,6 +55,8 @@ export class YamlSource {
    * its value (used for unknown keys).
    */
   locate(path: FieldPath, key?: string): Position | undefined {
+    // An empty document has no nodes: point at its first line.
+    if (this.#doc.contents === null || rangeStart(this.#doc.contents) === undefined) return { line: 1, column: 1 };
     let node: unknown = this.#doc.contents;
     let offset = rangeStart(node);
     const segments = key === undefined ? [...path] : [...path, key];
@@ -83,6 +85,36 @@ export class YamlSource {
     if (offset === undefined) return undefined;
     const pos = this.#lines.linePos(offset);
     return { line: pos.line, column: pos.col };
+  }
+
+  /**
+   * The text of the scalar at `path` as written in the file. YAML turns `zip: 01234` into the
+   * number 1234 and rounds long integers; params and variables are strings, so they keep the
+   * author's text. Returns `undefined` when there is no scalar there (or it comes from an alias).
+   */
+  scalarText(path: FieldPath): string | undefined {
+    let node: unknown = this.#doc.contents;
+    for (const seg of path) {
+      if (isMap(node)) {
+        const pair = node.items.find((p) => isPair(p) && isScalar(p.key) && String(p.key.value) === String(seg));
+        if (!pair) return undefined;
+        node = pair.value;
+      } else if (isSeq(node) && typeof seg === 'number') {
+        node = node.items[seg];
+      } else {
+        return undefined;
+      }
+    }
+    if (!isScalar(node)) return undefined;
+    if (typeof node.value === 'string') return node.value;
+    if (node.type === 'PLAIN' && typeof node.source === 'string') return node.source;
+    return node.value === null || node.value === undefined ? undefined : String(node.value as string | number | boolean);
+  }
+
+  /** `value` as a string, using the source text for unquoted numbers and booleans (see scalarText). */
+  scalarString(path: FieldPath, value: string | number | boolean): string {
+    if (typeof value === 'string') return value;
+    return this.scalarText(path) ?? String(value);
   }
 
   /** Build an issue for `path`, with its line and column. */

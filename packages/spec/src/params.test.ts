@@ -39,7 +39,22 @@ test('a name that uses params is substituted instead of suffixed; duplicates get
   const cases = await compile(
     yaml('name: Search ${params.q}', 'params: [{ q: a, n: 1 }, { q: a, n: 2 }]', 'steps: ["Search ${params.q}"]'),
   );
-  assert.deepEqual(cases.map((c) => c.name), ['Search a', 'Search a #2']);
+  assert.deepEqual(cases.map((c) => c.name), ['Search a [n=1]', 'Search a [n=2]']);
+});
+
+test('rows whose names collide get the distinguishing values; identical rows get a counter', async () => {
+  const cases = await compile(
+    yaml(
+      'name: t ${params.user}',
+      'params:',
+      '  - { user: u1, zip: "1" }',
+      '  - { user: u1, zip: "2" }',
+      '  - { user: u2, zip: "1" }',
+      '  - { user: u2, zip: "1" }',
+      'steps: ["x"]',
+    ),
+  );
+  assert.deepEqual(cases.map((c) => c.name), ['t u1 [zip=1]', 't u1 [zip=2]', 't u2', 't u2 #2']);
 });
 
 test('without params, one case with no suffix', async () => {

@@ -97,10 +97,11 @@ export const SuiteFile = z.strictObject({
 export type SuiteFile = z.infer<typeof SuiteFile>;
 
 /** The part of `appolo.config.yaml` this package reads. Other sections belong to other packages. */
+/** `null` (an empty `tests:` line) means the default, like leaving the key out. */
 export const WorkspacePaths = z.strictObject({
-  tests: z.string().min(1).optional(),
-  flows: z.string().min(1).optional(),
-  env: z.string().min(1).optional(),
-  suites: z.string().min(1).optional(),
+  tests: z.string().min(1).nullish(),
+  flows: z.string().min(1).nullish(),
+  env: z.string().min(1).nullish(),
+  suites: z.string().min(1).nullish(),
 });
 export type WorkspacePaths = z.infer<typeof WorkspacePaths>;

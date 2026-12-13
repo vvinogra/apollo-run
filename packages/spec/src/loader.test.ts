@@ -109,7 +109,7 @@ test('compiled steps carry source lines and kinds', async () => {
   });
   const [tc] = await compileTestFile(path.join(root, 'auth/login.yaml'), { testsDir: root });
   assert.ok(tc);
-  assert.equal(tc.id, 'auth__login');
+  assert.equal(tc.id, 'auth/login');
   assert.equal(tc.relativePath, 'auth/login.yaml');
   assert.deepEqual(tc.platforms, ['android']);
   assert.equal(tc.retries, 2);

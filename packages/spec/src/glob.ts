@@ -6,8 +6,22 @@ export function hasGlobMagic(pattern: string): boolean {
   return /[*?[\]{}]/.test(pattern);
 }
 
+/** Thrown for a selector glob that cannot be compiled, e.g. `[z-a]` or an unclosed `{`. */
+export class GlobError extends Error {
+  constructor(readonly pattern: string, reason: string) {
+    super(`invalid test selector "${pattern}": ${reason}`);
+    this.name = 'GlobError';
+  }
+}
+
 export function globToRegExp(pattern: string): RegExp {
-  return new RegExp(`^${translate(pattern)}$`);
+  const source = `^${translate(pattern)}$`;
+  try {
+    return new RegExp(source);
+  } catch (err) {
+    const detail = (err as Error).message.replace(/^Invalid regular expression: \/.*\/[a-z]*: /, '');
+    throw new GlobError(pattern, `${detail} (check [...] ranges such as [a-z])`);
+  }
 }
 
 export function matchesGlob(pattern: string, relativePath: string): boolean {
@@ -51,19 +65,48 @@ function translate(pattern: string): string {
       out += `[${body.replace(/\\/g, '\\\\')}]`;
       i = end + 1;
     } else if (c === '{') {
-      const end = pattern.indexOf('}', i);
-      if (end === -1) {
+      const group = braceGroup(pattern, i);
+      if (!group) {
         out += '\\{';
         i += 1;
         continue;
       }
-      const alternatives = pattern.slice(i + 1, end).split(',');
-      out += `(?:${alternatives.map(translate).join('|')})`;
-      i = end + 1;
+      out += `(?:${group.alternatives.map(translate).join('|')})`;
+      i = group.end + 1;
     } else {
       out += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
       i += 1;
     }
   }
   return out;
+}
+
+/**
+ * The `{a,b{c,d}}` group starting at `start`: its top-level alternatives and the index of its
+ * closing brace, counting nested braces. `undefined` when the brace is never closed.
+ */
+function braceGroup(pattern: string, start: number): { alternatives: string[]; end: number } | undefined {
+  let depth = 0;
+  let from = start + 1;
+  const alternatives: string[] = [];
+  for (let i = start; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '[') {
+      // a character class may hold braces or commas literally
+      const close = pattern.indexOf(']', i + 2);
+      if (close !== -1) i = close;
+    } else if (c === '{') {
+      depth++;
+    } else if (c === '}') {
+      depth--;
+      if (depth === 0) {
+        alternatives.push(pattern.slice(from, i));
+        return { alternatives, end: i };
+      }
+    } else if (c === ',' && depth === 1) {
+      alternatives.push(pattern.slice(from, i));
+      from = i + 1;
+    }
+  }
+  return undefined;
 }

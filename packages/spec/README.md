@@ -19,6 +19,10 @@ The workspace root is the nearest directory (walking up from the current one) th
 
 `appolo.config.yaml` may move these directories (paths are relative to the root and must stay
 inside it). This package reads only the `paths:` section; other sections belong to other packages.
+An empty `paths:` (or an empty entry) means the defaults. When the tests directory contains the
+other directories (`tests: .`), flow, env and suite files and the config file are not tests.
+Symlinks are followed only when their real target stays inside the workspace, both when listing
+tests and for explicitly named files.
 
 ```yaml
 paths:
@@ -90,7 +94,14 @@ They are thrown as `SpecError`, whose `issues` list has `{ file, line, column, f
 | `${secrets.x}` | env file `secrets:` | **never at load time**; only when typed on the device |
 
 An unknown reference is an error at its line. A params value or a `with:` value may itself
-contain `${variables.x}` or `${secrets.x}`.
+contain `${variables.x}` or `${secrets.x}`; it is substituted once, where it is written, and the
+text that uses it inserts it as is (it is never scanned again). So a params row cannot use
+`${params.x}`, and env `variables:` values cannot contain references at all (an error at load).
+Unquoted numbers and booleans in params rows, `with:` values, flow defaults and env variables keep
+their text as written: `zip: 01234` is `"01234"`, not `1234`.
+
+An error inside a flow names the call sites that led to it:
+`flows/inner.yaml:2:5: steps[0]: unknown variable ... (in flow "inner" called at flows/outer.yaml:3, flow "outer" called at tests/t.yaml:4)`.
 
 YAML note: in a flow-style list (`[...]`) or map (`{...}`), quote values that contain `${...}`:
 `steps: ["Search ${params.q}"]`. Block lists (`- Search ${params.q}`) need no quotes.
@@ -113,8 +124,12 @@ secrets:
 ```
 
 Each secret is read from the process environment when the env is loaded. A missing or empty
-variable is an error naming the env file, line, secret and variable; all missing ones are
-reported together.
+variable is an error only when a test that will run references that secret (`planRun` checks the
+selected tests; `requireSecrets(env, names)` does the same by hand). The error names the env file,
+line, secret, variable and the tests that need it; all missing ones are reported together.
+
+A secret value shorter than 3 characters cannot be scrubbed from logs, so it is an error unless
+the env is loaded with `allowShortSecrets: true` (then it is a warning).
 
 ### Secrets stay placeholders
 
@@ -123,15 +138,22 @@ metadata only ever contain the placeholder. The env's `SecretVault` holds the va
 
 ```ts
 env.vault.placeholderFor('password');   // '${secrets.password}'
-env.vault.resolve(stepText);            // real values: call ONLY for text typed on the device
+const typing = env.vault.forTest(test.secrets); // scoped to the secrets this test references
+typing.resolve(stepText);               // real values: call ONLY for text typed on the device
 env.vault.scrub(text);                  // real values -> placeholders: prompts, logs, artifacts
-env.vault.scrubDeep(object);            // the same over JSON-like data (keys too)
+env.vault.scrubDeep(object);            // the same over data: keys, Maps, Sets, Errors, Buffers
 ```
+
+Always type through `forTest(test.secrets)`: the scoped vault throws on any secret the test does
+not reference, so text the model produces (for example after a prompt injection on screen) cannot
+make the device type `${secrets.other}`. It also fails early, naming the env variable, when a
+referenced secret has no value. Scoped vaults still scrub every secret.
 
 `scrub` matches the longest secret first (so a secret containing another is replaced whole),
 leaves existing placeholder tokens intact, and also catches JSON-escaped, URL-encoded and
-HTML-escaped forms of each value. Values shorter than 3 characters are not scrubbed (they collide
-with ordinary text); the env loader warns about them. The vault never serialises its values
+HTML-escaped, base64 and base64url forms of each value. Binary data (Buffers, typed arrays) is
+scrubbed byte for byte, so surrounding bytes are kept. Values shorter than 3 characters are
+refused unless explicitly allowed, and then never scrubbed (they collide with ordinary text). The vault never serialises its values
 (`JSON.stringify` and `util.inspect` show placeholders). `resolve` throws on an unknown
 placeholder instead of typing it literally.
 
@@ -149,8 +171,12 @@ steps:
 
 Each row becomes its own test case, reported separately, named with the row values:
 `Search the catalogue [query=shoes, expected=Running]`, with id `<file-id>[0]`. If the `name`
-itself uses `${params.x}`, the substituted name is used instead of the suffix. Every row must
-have the same keys.
+itself uses `${params.x}`, the substituted name is used instead of the suffix; rows whose names
+still collide get the values that differ (`Login u1 [zip=2]`), and identical rows get `#2`.
+Every row must have the same keys.
+
+A test's id is its path relative to the tests directory without the extension: `auth/login`.
+Ids are unique by construction, except `x.yaml` next to `x.yml`, which `planRun` rejects.
 
 ## Sub-flows
 
@@ -175,10 +201,12 @@ Called as:
   with: { email: "${secrets.email}" }
 ```
 
-- `with:` values are substituted in the caller first, then bound to the flow's `${params.x}`.
+- `with:` values are substituted once, in the caller, then bound to the flow's `${params.x}`.
+  Defaults are substituted in the flow file (they may use variables and secrets, not params).
 - When a flow declares `params`, unknown `with:` keys and missing required params are errors.
 - A flow must not call itself directly or indirectly: `flow cycle: a -> b -> a`, reported at the
-  call that closes the cycle.
+  call that closes the cycle. Cycles are found by the flow file's real path, so two names for one
+  file (a symlink, or `Login`/`login` on a case-insensitive file system) do not hide a cycle.
 - Inlined steps keep their origin: `source.file`, `source.line` and `source.flows` (the chain of
   flow names), so reports can point at the flow file.
 - Flow names cannot leave the flows directory.
@@ -196,11 +224,19 @@ exclude_tags: [slow]      # drop tests with any of these tags
 Selectors (CLI arguments or suite `tests:`) can be a file (`auth/login.yaml` or `auth/login`), a
 folder (`auth`), or a glob (`**/*.yaml`, `auth/*.y{a,}ml`, `log?n.yaml`, `[ab]*.yaml`), and may
 be comma-separated. They must stay inside the tests directory. A missing file suggests close
-matches.
+matches, and a glob that cannot be compiled (`[z-a]`) is a clear selector error (`GlobError`).
+Braces nest: `{a,b{c,d}}`.
 
 Filters: `--tag a --tag b` keeps tests tagged `a` **or** `b`; `--exclude-tag` drops a test with
 any listed tag and wins over `--tag`. A test whose `platforms` exclude the device platform is
 **skipped with a reason** (reported), while tag-filtered tests are just left out.
+
+Tag and platform filters look at each file's `tags` and `platforms` before compiling it, so an
+error in a test the run leaves out does not fail the run.
+
+With a suite, CLI selectors and `--tag`/`--exclude-tag` **narrow** the suite: a test runs only if
+the suite selects it and the selectors select it, it has one of the suite's `tags` (if any) and
+one of the `--tag` values (if any), and none of either exclude list.
 
 ## API
 

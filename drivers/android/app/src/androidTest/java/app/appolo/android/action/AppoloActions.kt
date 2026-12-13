@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.LocaleList
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -227,27 +228,109 @@ object AppoloActions {
         "calendar" to listOf("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"),
     )
 
+    /** Output of a shell command: stdout, and stderr where the platform gives it (API 31+). */
+    private class ShellResult(val out: String, val err: String?)
+
+    /**
+     * Like [shell], but also returns stderr on API 31+ (UiAutomation.executeShellCommandRwe).
+     * `pm` reports failures on stderr, which [shell] never sees. Older devices give stdout only;
+     * callers must then verify the effect another way (see [permissionStates]).
+     */
+    private fun shellRwe(vararg args: String): ShellResult {
+        for (a in args) require(a.isNotEmpty() && a.none { it.isWhitespace() }) { "invalid shell argument: '$a'" }
+        val cmd = args.joinToString(" ")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return ShellResult(DeviceCache.uiDevice.executeShellCommand(cmd), null)
+        val fds = DeviceCache.uiAutomation.executeShellCommandRwe(cmd)
+        fds[1].close() // no stdin
+        var err = ""
+        val errReader = Thread {
+            err = ParcelFileDescriptor.AutoCloseInputStream(fds[2]).bufferedReader().use { it.readText() }
+        }
+        errReader.start()
+        val out = ParcelFileDescriptor.AutoCloseInputStream(fds[0]).bufferedReader().use { it.readText() }
+        errReader.join(10_000)
+        return ShellResult(out, err)
+    }
+
+    private val PM_FAILURE = Regex("Exception|Error|Unknown command|Unknown option|not a changeable permission|SecurityException", RegexOption.IGNORE_CASE)
+    private const val NOT_REQUESTED = "has not requested permission"
+
+    /** A failure `pm` reported on stdout or stderr, or null. "has not requested permission" is not one. */
+    private fun pmFailure(r: ShellResult): String? {
+        val text = listOfNotNull(r.out, r.err).joinToString("\n").trim()
+        if (text.contains(NOT_REQUESTED)) return null
+        return if (PM_FAILURE.containsMatchIn(text)) text else null
+    }
+
+    private class PermissionState(val granted: Boolean, val flags: Set<String>)
+
+    /**
+     * Runtime permission state of a package as the system reports it
+     * (`dumpsys package`: `android.permission.CAMERA: granted=false, flags=[ USER_SET|USER_FIXED ]`).
+     * Used to check that a `pm` command took effect, since stderr is not readable before API 31.
+     * Permissions the app never requested are absent.
+     */
+    private fun permissionStates(packageName: String): Map<String, PermissionState> {
+        val dump = shell("dumpsys", "package", packageName)
+        val line = Regex("""^\s*([A-Za-z0-9_.]+): granted=(true|false)(?:, flags=\[\s*([^\]]*)\])?""")
+        val out = mutableMapOf<String, PermissionState>()
+        var inRuntime = false
+        for (l in dump.lineSequence()) {
+            val t = l.trim()
+            if (t.endsWith("permissions:")) { inRuntime = t == "runtime permissions:"; continue }
+            if (!inRuntime) continue
+            val m = line.find(l) ?: continue
+            val name = m.groupValues[1]
+            if (name in out) continue // first user (the current one) wins
+            val flags = m.groupValues[3].split('|').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            out[name] = PermissionState(m.groupValues[2] == "true", flags)
+        }
+        return out
+    }
+
     /**
      * `allow` grants, `deny` revokes, `unset` resets the permission to its
      * default: revoked, with the user-set/user-fixed flags cleared so the app
-     * may ask again (flags need Android 10+; older devices get a plain revoke
-     * and the result says so). Any other state is an error, not a revoke.
+     * may ask again. `pm clear-permission-flags` exists from Android 11 (API 30);
+     * on older devices `unset` fails with that reason instead of pretending.
+     * Any other state is an error, not a revoke.
+     *
+     * Failures are detected from `pm`'s stderr (API 31+) and, on every API
+     * level, by reading the permission state back from `dumpsys package`.
      */
     fun setPermissions(packageName: String, permissions: Map<String, String>) {
         val errors = mutableListOf<String>()
+        val expected = mutableMapOf<String, String>()
         for ((name, state) in permissions) {
             val targets = PERMISSIONS[name] ?: if (name.startsWith("android.permission.")) listOf(name) else null
             if (targets == null) { errors.add("unknown permission $name"); continue }
             if (state != "allow" && state != "deny" && state != "unset") { errors.add("$name: unknown state $state"); continue }
+            if (state == "unset" && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                errors.add("$name: unset needs Android 11 or newer (pm clear-permission-flags); use deny to revoke")
+                continue
+            }
             for (perm in targets) {
-                val out = shell("pm", if (state == "allow") "grant" else "revoke", packageName, perm)
-                if (out.contains("Exception") && !out.contains("has not requested permission")) { errors.add("$perm: ${out.trim()}"); continue }
+                val failed = pmFailure(shellRwe("pm", if (state == "allow") "grant" else "revoke", packageName, perm))
+                if (failed != null) { errors.add("$perm: $failed"); continue }
                 if (state == "unset") {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val flags = shell("pm", "clear-permission-flags", packageName, perm, "user-set", "user-fixed")
-                        if (flags.contains("Exception") || flags.contains("Unknown command")) errors.add("$perm: reset flags: ${flags.trim()}")
-                    } else {
-                        debugLog("SetPermissions: $perm unset as revoke (permission flags need Android 10+)")
+                    val flagsFailed = pmFailure(shellRwe("pm", "clear-permission-flags", packageName, perm, "user-set", "user-fixed"))
+                    if (flagsFailed != null) { errors.add("$perm: reset flags: $flagsFailed"); continue }
+                }
+                expected[perm] = state
+            }
+        }
+        // Read back what the system now reports; stdout alone does not show pm failures before API 31.
+        if (expected.isNotEmpty()) {
+            val now = permissionStates(packageName)
+            for ((perm, state) in expected) {
+                val s = now[perm] ?: continue // not requested by the app: nothing to set
+                when (state) {
+                    "allow" -> if (!s.granted) errors.add("$perm: still not granted after pm grant")
+                    "deny" -> if (s.granted) errors.add("$perm: still granted after pm revoke")
+                    "unset" -> {
+                        if (s.granted) errors.add("$perm: still granted after pm revoke")
+                        val left = s.flags.intersect(setOf("USER_SET", "USER_FIXED"))
+                        if (left.isNotEmpty()) errors.add("$perm: flags ${left.joinToString("|")} still set after pm clear-permission-flags")
                     }
                 }
             }

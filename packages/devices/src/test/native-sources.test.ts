@@ -38,6 +38,14 @@ test('Android: session token interceptor, device id echoed, keyboard check sees 
   assert.match(actions, /FLAG_RETRIEVE_INTERACTIVE_WINDOWS/);
   assert.match(actions, /state == "unset"/);
   assert.match(actions, /clear-permission-flags/);
+  // clear-permission-flags exists from Android 11: unset is gated to API 30+ and fails honestly below.
+  assert.match(actions, /state == "unset" && Build\.VERSION\.SDK_INT < Build\.VERSION_CODES\.R\) \{\s*\n\s*errors\.add\(/);
+  assert.doesNotMatch(actions, /debugLog\("SetPermissions: \$perm unset as revoke/);
+  // pm failures go to stderr: read it on API 31+, and verify the effect from dumpsys on every level.
+  assert.match(actions, /executeShellCommandRwe\(cmd\)/);
+  assert.match(actions, /permissionStates\(packageName\)/);
+  assert.match(actions, /shell\("dumpsys", "package", packageName\)/);
+  assert.match(actions, /still not granted after pm grant/);
   assert.doesNotMatch(actions, /if \(state == "allow"\) "grant" else "revoke", packageName, perm\)\s*\n\s*if \(out\.contains\("Exception"\) && !out\.contains\("has not requested permission"\)\) errors\.add\("\$perm: \$\{out\.trim\(\)\}"\)\s*\n\s*\}/);
 });
 

@@ -100,8 +100,12 @@ Android:
   window list (it was always empty, so the keyboard looked hidden) and falls back
   to `dumpsys input_method`.
 - `SetPermissions` state `unset` resets the permission (revoke and clear the
-  user-set/user-fixed flags on Android 10+) instead of being a plain revoke;
-  unknown states are errors.
+  user-set/user-fixed flags with `pm clear-permission-flags`, which exists from
+  Android 11 / API 30; older devices fail `unset` with that reason) instead of
+  being a plain revoke; unknown states are errors. `pm` reports failures on
+  stderr, which the driver reads on API 31+ (`executeShellCommandRwe`); on every
+  API level it also reads the result back from `dumpsys package` and fails the
+  action if a permission or flag did not change.
 
 iOS:
 

@@ -24,6 +24,7 @@ export {
   formatBudgetSummary,
   formatDuration,
   formatUsd,
+  formatUsdAgainst,
   runBudgetReport,
   testBudgetReport,
   type BudgetUsage,

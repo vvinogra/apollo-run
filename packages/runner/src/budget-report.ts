@@ -1,5 +1,5 @@
 import { ROLES, usdReached, type Role } from '@appolo/providers';
-import type { EffectiveBudget } from './budget.js';
+import type { AbortReason, BudgetAbortScope, EffectiveBudget } from './budget.js';
 import type { StepRecord, TestBudgetScope, TestResult, TestResultReason } from './run-test.js';
 
 /**
@@ -9,7 +9,8 @@ import type { StepRecord, TestBudgetScope, TestResult, TestResultReason } from '
  * a test id.
  *
  * `exceeded` means the limit was reached (used >= limit), which is when the budget stops a test.
- * `fraction` is used / limit, 0 when there is no limit (Infinity).
+ * `fraction` is used / limit, 0 when there is no limit (Infinity) or the limit is 0 (then
+ * `exceeded` is true).
  */
 
 export interface BudgetUsage {
@@ -33,6 +34,8 @@ export interface TeardownBudgetEntry {
   status: 'passed' | 'failed' | 'error';
   /** Teardown did not run (run cancelled, or a step was still running on the device). */
   skipped: boolean;
+  /** Why teardown's own budget stopped it (or, for `cancelled`, skipped it), when it did. */
+  stop?: { reason: AbortReason; scope?: BudgetAbortScope };
   costUsd: number;
   actionsUsed: number;
   durationMs: number;
@@ -78,7 +81,7 @@ export interface RunBudgetReport {
   notStarted: NotStartedTest[];
   /** Tests not started because the run reached its cost limit. */
   notStartedByRunLimit: number;
-  /** Tests stopped mid-way by the run's cost limit (`budget`, scope `run`). */
+  /** Tests stopped mid-way by the run's cost limit (status `error`, `budget`, scope `run`). A `failed` verdict is not counted. */
   stoppedByRunLimit: number;
   /** Highest spend first, ties by test id. */
   topSpenders: Spender[];
@@ -116,7 +119,8 @@ export function testBudgetReport(result: TestResult, limits: EffectiveBudget): T
   if (td) {
     report.teardown = {
       status: td.status,
-      skipped: td.message.startsWith('skipped:'),
+      skipped: td.skipped,
+      ...(td.reason ? { stop: { reason: td.reason, ...(td.budgetScope ? { scope: td.budgetScope } : {}) } } : {}),
       costUsd: td.costUsd,
       actionsUsed: td.steps.reduce((n, s) => n + s.actionsUsed, 0),
       durationMs: td.durationMs,
@@ -136,6 +140,7 @@ const spend = (t: TestBudgetReport): number => t.cost.used + (t.teardown?.costUs
 export function runBudgetReport(
   entries: readonly (TestBudgetReport | NotStartedTest)[],
   run: { readonly maxCostUsd: number; readonly meter?: { total(): { costUsd: number } } },
+  /** `top`: how many top spenders to list (default 3; negative or fractional values are clamped down). */
   options: { top?: number } = {},
 ): RunBudgetReport {
   const tests = entries.filter((t): t is TestBudgetReport => !isNotStarted(t));
@@ -145,23 +150,44 @@ export function runBudgetReport(
     .map((t) => ({ testId: t.testId, costUsd: spend(t) }))
     .filter((s) => s.costUsd > 0)
     .sort((a, b) => b.costUsd - a.costUsd || (a.testId < b.testId ? -1 : a.testId > b.testId ? 1 : 0))
-    .slice(0, options.top ?? 3);
+    .slice(0, Math.max(0, Math.floor(options.top ?? 3)));
   return {
     cost: usage(spent, run.maxCostUsd, usdReached),
     actionsUsed: tests.reduce((n, t) => n + t.actions.used + (t.teardown?.actionsUsed ?? 0), 0),
     tests,
     notStarted,
     notStartedByRunLimit: notStarted.filter((t) => t.notStarted === 'budget').length,
-    stoppedByRunLimit: tests.filter((t) => t.stop?.reason === 'budget' && t.stop.scope === 'run').length,
+    stoppedByRunLimit: tests.filter((t) => t.status === 'error' && t.stop?.reason === 'budget' && t.stop.scope === 'run').length,
     topSpenders,
   };
 }
 
 // ---- Plain-text summary ----
 
+const usdDecimals = (usd: number): number => (usd === 0 || Math.abs(usd) >= 0.01 ? 2 : 4);
+
 export function formatUsd(usd: number): string {
   if (!Number.isFinite(usd)) return 'no limit';
-  return `$${usd === 0 || Math.abs(usd) >= 0.01 ? usd.toFixed(2) : usd.toFixed(4)}`;
+  return `$${usd.toFixed(usdDecimals(usd))}`;
+}
+
+/**
+ * `used / limit` for a cost usage. One rule: both amounts get the same number of decimals, the
+ * fewest (starting from formatUsd's) at which the shown amounts compare the way the budget check
+ * did: shown used >= shown limit exactly when `exceeded`. So $0.996 of $1 not reached shows as
+ * `$0.996 / $1.000`, never `$1.00 / $1.00`, and the percent (rounded down, at most 99 when not
+ * reached) never contradicts the amounts.
+ */
+export function formatUsdAgainst(u: BudgetUsage): string {
+  if (!Number.isFinite(u.limit)) return `${formatUsd(u.used)} / ${formatUsd(u.limit)}`;
+  const first = Math.max(usdDecimals(u.used), usdDecimals(u.limit));
+  let d = first;
+  for (; d < 12; d++) {
+    const used = Number(u.used.toFixed(d));
+    const limit = Number(u.limit.toFixed(d));
+    if (u.exceeded ? used >= limit : used < limit) break;
+  }
+  return `$${u.used.toFixed(d)} / $${u.limit.toFixed(d)}`;
 }
 
 export function formatDuration(ms: number): string {
@@ -181,30 +207,43 @@ function percent(u: BudgetUsage): string {
   return ` (${u.exceeded ? Math.max(100, p) : Math.min(99, p)}%)`;
 }
 
-/** Test ids are the only caller-supplied text: keep each on one line. */
-const oneLine = (s: string): string => [...s].map((c) => (c.charCodeAt(0) < 0x20 || c === '\u007f' ? ' ' : c)).join('');
+/**
+ * Test ids are the only caller-supplied text: keep each on one line and in reading order. Control
+ * characters (C0 and C1), format characters (bidi overrides, zero-width) and the Unicode line and
+ * paragraph separators become a space.
+ */
+const oneLine = (s: string): string => s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ');
+/** Width in code points, so an astral character counts once. */
+const width = (s: string): number => Array.from(s).length;
+const pad = (s: string, w: number): string => s + ' '.repeat(Math.max(0, w - width(s)));
 
-function verdict(t: TestBudgetReport): string {
-  if (!t.stop) return t.status.toUpperCase();
-  if (t.stop.reason === 'setup') return 'ERROR: setup';
-  return `STOPPED: ${t.stop.reason}${t.stop.scope ? ` (${t.stop.scope})` : ''}`;
+/**
+ * `PASSED`/`FAILED`/`ERROR` with no stop; `ERROR: setup`; `STOPPED: <reason> (<scope>)` when the
+ * budget ended it without a verdict; `FAILED (<reason>: <scope>)` when a failed verdict stands and
+ * the budget also tripped.
+ */
+function verdict(status: TestBudgetReport['status'], stop: TestBudgetReport['stop']): string {
+  if (!stop) return status.toUpperCase();
+  if (stop.reason === 'setup') return 'ERROR: setup';
+  if (status === 'failed') return `FAILED (${stop.reason}${stop.scope ? `: ${stop.scope}` : ''})`;
+  return `STOPPED: ${stop.reason}${stop.scope ? ` (${stop.scope})` : ''}`;
 }
 
 function testLines(t: TestBudgetReport, idWidth: number): string[] {
   const lines = [[
-    oneLine(t.testId).padEnd(idWidth),
-    `${formatUsd(t.cost.used)} / ${formatUsd(t.cost.limit)}${percent(t.cost)}`,
+    pad(oneLine(t.testId), idWidth),
+    `${formatUsdAgainst(t.cost)}${percent(t.cost)}`,
     `${t.actions.used}/${Number.isFinite(t.actions.limit) ? t.actions.limit : '-'} actions`,
     `${formatDuration(t.time.used)} / ${formatDuration(t.time.limit)}`,
-    verdict(t),
+    verdict(t.status, t.stop),
   ].join('  ')];
   const roles = ROLES.filter((r) => t.costByRole[r] !== undefined).map((r) => `${r} ${formatUsd(t.costByRole[r]!)}`);
   if (roles.length) lines.push(`  roles  ${roles.join('  ')}`);
   const td = t.teardown;
   if (td) {
     lines.push(td.skipped
-      ? '  teardown  skipped'
-      : `  teardown  ${formatUsd(td.costUsd)}  ${td.actionsUsed} actions  ${formatDuration(td.durationMs)}  ${td.status.toUpperCase()}`);
+      ? `  teardown  skipped${td.stop ? ` (${td.stop.reason})` : ''}`
+      : `  teardown  ${formatUsd(td.costUsd)}  ${td.actionsUsed} actions  ${formatDuration(td.durationMs)}  ${verdict(td.status, td.stop)}`);
   }
   return lines;
 }
@@ -216,12 +255,12 @@ function testLines(t: TestBudgetReport, idWidth: number): string[] {
  * spenders last.
  */
 export function formatBudgetSummary(report: TestBudgetReport | RunBudgetReport): string {
-  if (!('tests' in report)) return testLines(report, oneLine(report.testId).length).join('\n');
-  const width = Math.max(0, ...report.tests.map((t) => oneLine(t.testId).length));
-  const lines = report.tests.flatMap((t) => testLines(t, width));
+  if (!('tests' in report)) return testLines(report, width(oneLine(report.testId))).join('\n');
+  const idWidth = Math.max(0, ...report.tests.map((t) => width(oneLine(t.testId))));
+  const lines = report.tests.flatMap((t) => testLines(t, idWidth));
   const cancelled = report.notStarted.length - report.notStartedByRunLimit;
   lines.push([
-    `run  ${formatUsd(report.cost.used)} / ${formatUsd(report.cost.limit)}${percent(report.cost)}`,
+    `run  ${formatUsdAgainst(report.cost)}${percent(report.cost)}`,
     `${report.actionsUsed} actions`,
     `${report.tests.length} started`,
     ...(report.stoppedByRunLimit ? [`${report.stoppedByRunLimit} stopped by run limit`] : []),

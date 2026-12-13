@@ -53,26 +53,26 @@ test('per-step cost, actions and duration; role costs in role order', () => {
 test('teardown is listed separately and not counted in the test\'s time, cost or actions', () => {
   const r = testBudgetReport(result({
     durationMs: 76_000,
-    teardown: { status: 'passed', message: 'teardown passed', steps: [step(2, 0.03, 2, 4_000)], costUsd: 0.03, usage: zero, durationMs: 4_000 },
+    teardown: { status: 'passed', skipped: false, message: 'teardown passed', steps: [step(2, 0.03, 2, 4_000)], costUsd: 0.03, usage: zero, durationMs: 4_000 },
   }), limits);
   assert.equal(r.time.used, 72_000);
   assert.equal(r.cost.used, 0.42);
   assert.equal(r.actions.used, 31);
   assert.deepEqual({ ...r.teardown, steps: r.teardown!.steps.length }, { status: 'passed', skipped: false, costUsd: 0.03, actionsUsed: 2, durationMs: 4_000, steps: 1 });
 
-  const skipped = testBudgetReport(result({ teardown: { status: 'error', message: 'skipped: run cancelled', steps: [], costUsd: 0, usage: zero, durationMs: 0 } }), limits);
+  const skipped = testBudgetReport(result({ teardown: { status: 'error', skipped: true, reason: 'cancelled', message: 'skipped: run cancelled', steps: [], costUsd: 0, usage: zero, durationMs: 0 } }), limits);
   assert.equal(skipped.teardown?.skipped, true);
 });
 
 test('the report carries no step text or messages', () => {
-  const r = testBudgetReport(result({ teardown: { status: 'failed', message: 'hunter2', steps: [step(2, 0, 0, 0, 'failed')], costUsd: 0, usage: zero, durationMs: 0 } }), limits);
+  const r = testBudgetReport(result({ teardown: { status: 'failed', skipped: false, message: 'hunter2', steps: [step(2, 0, 0, 0, 'failed')], costUsd: 0, usage: zero, durationMs: 0 } }), limits);
   assert.doesNotMatch(JSON.stringify(r), /hunter2|secret step text/);
   assert.doesNotMatch(formatBudgetSummary(r), /hunter2|secret step text/);
 });
 
 function reports(): TestBudgetReport[] {
   return [
-    testBudgetReport(result({ teardown: { status: 'passed', message: 'teardown passed', steps: [step(2, 0.03, 2, 4_000)], costUsd: 0.03, usage: zero, durationMs: 4_000 }, durationMs: 76_000 }), limits),
+    testBudgetReport(result({ teardown: { status: 'passed', skipped: false, message: 'teardown passed', steps: [step(2, 0.03, 2, 4_000)], costUsd: 0.03, usage: zero, durationMs: 4_000 }, durationMs: 76_000 }), limits),
     testBudgetReport(result({ testId: 'login.yaml', status: 'error', reason: 'budget', budgetScope: 'run', meteredCostUsd: 0.58, costByRole: { planner: 0.58 }, actionsUsed: 9, durationMs: 30_000, steps: [step(0, 0.58, 9, 30_000, 'error')] }), limits),
     testBudgetReport(result({ testId: 'search.yaml', status: 'failed', meteredCostUsd: 0, costByRole: {}, actionsUsed: 0, durationMs: 800, steps: [] }), limits),
   ];
@@ -121,4 +121,65 @@ test('formatBudgetSummary snapshot', () => {
 test('formatBudgetSummary of one test; test ids stay on one line', () => {
   const r = testBudgetReport(result({ testId: 'a\nb.yaml', status: 'error', reason: 'setup', costByRole: {} }), limits);
   assert.equal(formatBudgetSummary(r), 'a b.yaml  $0.42 / $1.00 (42%)  31/200 actions  1m12s / 10m  ERROR: setup');
+});
+
+test('a failed verdict with a budget stop prints FAILED (reason: scope) and is not counted as stopped by the run limit', () => {
+  const failedRun = testBudgetReport(result({ testId: 'f.yaml', status: 'failed', reason: 'budget', budgetScope: 'run' }), limits);
+  assert.match(formatBudgetSummary(failedRun), / {2}FAILED \(budget: run\)$/m);
+  assert.match(formatBudgetSummary(testBudgetReport(result({ status: 'failed', reason: 'timeout' }), limits)), / {2}FAILED \(timeout\)$/m);
+  const stopped = testBudgetReport(result({ testId: 's.yaml', status: 'error', reason: 'budget', budgetScope: 'run' }), limits);
+  const run = runBudgetReport([failedRun, stopped], { maxCostUsd: 20 });
+  assert.equal(run.stoppedByRunLimit, 1, 'only the error stop counts');
+  assert.match(formatBudgetSummary(run), / {2}1 stopped by run limit/);
+});
+
+test('teardown skipped comes from the skipped flag, not the message; its stop reason is listed', () => {
+  const td = { steps: [], costUsd: 0, usage: zero, durationMs: 0 };
+  const notSkipped = testBudgetReport(result({ teardown: { ...td, status: 'error', skipped: false, message: 'skipped: looks like a skip' } }), limits);
+  assert.equal(notSkipped.teardown?.skipped, false);
+  const skipped = testBudgetReport(result({ teardown: { ...td, status: 'error', skipped: true, message: 'anything' } }), limits);
+  assert.equal(skipped.teardown?.skipped, true);
+  assert.equal(skipped.teardown?.stop, undefined);
+  const stopped = testBudgetReport(result({ teardown: { ...td, status: 'error', skipped: false, reason: 'timeout', message: 'x' } }), limits);
+  assert.deepEqual(stopped.teardown?.stop, { reason: 'timeout' });
+  assert.match(formatBudgetSummary(stopped), /\n {2}teardown {2}\$0\.00 {2}0 actions {2}0ms {2}STOPPED: timeout$/);
+});
+
+test('test ids: C1 controls, bidi and format characters and line separators become spaces; padding counts code points', () => {
+  const ids = ['a\u0085b', 'r\u202Eevil\u202C', 'z\u200Bw', 'l\u2028p\u2029q', '\u{1F600}x'];
+  const run = runBudgetReport(ids.map((testId) => testBudgetReport(result({ testId }), limits)), { maxCostUsd: 20 });
+  const lines = formatBudgetSummary(run).split('\n').filter((l) => l.includes('/200 actions'));
+  assert.deepEqual(lines.map((l) => l.slice(0, l.indexOf('$'))), ['a b      ', 'r evil   ', 'z w      ', 'l p q    ', '\u{1F600}x       ']);
+  assert.doesNotMatch(formatBudgetSummary(run), /[\u0080-\u009f\u200B\u202A-\u202E\u2028\u2029]/);
+  // Every column starts at the same code point offset.
+  assert.equal(new Set(lines.map((l) => Array.from(l).indexOf('$'))).size, 1);
+});
+
+test('dollar display never contradicts the budget check: same decimals for used and limit, as few as agree', () => {
+  const line = (used: number, maxCostUsd = 1): string => formatBudgetSummary(testBudgetReport(result({ meteredCostUsd: used }), { ...limits, maxCostUsd })).split('\n')[0]!;
+  assert.match(line(0.996), /\$0\.996 \/ \$1\.000 \(99%\)/, 'not reached: never shown as $1.00 / $1.00');
+  assert.match(line(0.99999), /\$0\.99999 \/ \$1\.00000 \(99%\)/);
+  assert.match(line(1 - 1e-12), /\$1\.00 \/ \$1\.00 \(100%\)/, 'reached within epsilon: shown as reached');
+  assert.match(line(1.004), /\$1\.00 \/ \$1\.00 \(100%\)/);
+  assert.match(line(0.42), /\$0\.42 \/ \$1\.00 \(42%\)/);
+  assert.match(line(0.0042), /\$0\.0042 \/ \$1\.0000 \(0%\)/);
+  assert.match(line(0.5, 0.505), /\$0\.50 \/ \$0\.51 \(99%\)/);
+  assert.match(line(0.506, 0.51), /\$0\.506 \/ \$0\.510 \(99%\)/);
+  assert.match(line(0.42, Infinity), /\$0\.42 \/ no limit {2}/);
+});
+
+test('a limit of 0: reached at once, fraction 0, no percent', () => {
+  const r = testBudgetReport(result({ meteredCostUsd: 0, actionsUsed: 0 }), { ...limits, maxCostUsd: 0, maxActionsPerTest: 0 });
+  assert.deepEqual(r.cost, { used: 0, limit: 0, fraction: 0, exceeded: true });
+  assert.deepEqual(r.actions, { used: 0, limit: 0, fraction: 0, exceeded: true });
+  assert.match(formatBudgetSummary(r), /\$0\.00 \/ \$0\.00 {2}0\/0 actions/);
+  const run = runBudgetReport([r], { maxCostUsd: 0 });
+  assert.equal(run.cost.exceeded, true);
+  assert.match(formatBudgetSummary(run), /^run {2}\$0\.00 \/ \$0\.00 {2}/m);
+});
+
+test('top is clamped to a whole number, at least 0', () => {
+  assert.equal(runBudgetReport(reports(), { maxCostUsd: 1 }, { top: -1 }).topSpenders.length, 0);
+  assert.equal(runBudgetReport(reports(), { maxCostUsd: 1 }, { top: 1.9 }).topSpenders.length, 1);
+  assert.equal(runBudgetReport(reports(), { maxCostUsd: 1 }, { top: 0 }).topSpenders.length, 0);
 });

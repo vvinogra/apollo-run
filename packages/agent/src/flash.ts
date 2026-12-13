@@ -17,6 +17,7 @@ import { formatObservation, screenSize, type ObservationLimits, type Scrub } fro
 import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
+import { NoProgressGuard, screenFingerprint, type ProgressOptions } from './progress.js';
 
 /** Fraction of the scrolled region kept clear at each end of a swipe, so it never starts on a system edge. */
 export const SWIPE_MARGIN = 0.2;
@@ -171,7 +172,8 @@ export type FlashEvent =
   | { type: 'ground'; target: TargetRef; grounding: TargetGrounding }
   | { type: 'act'; action: StepAction }
   | { type: 'action-failed'; intent: ActionIntent; error: string }
-  | { type: 'policy-violation'; decision: PlannerDecision; violation: string };
+  | { type: 'policy-violation'; decision: PlannerDecision; violation: string }
+  | { type: 'stuck'; reason: string; noChange: number; repeats: number };
 
 export interface FlashStepInput {
   goal: string;
@@ -207,6 +209,13 @@ export interface FlashStepInput {
   onEvent?: (event: FlashEvent) => void;
   /** Passed to `driver.waitForStable`. */
   stable?: { pollMs?: number; capMs?: number };
+  /**
+   * No-progress guard (see NoProgressGuard): the step ends as `stuck` after `maxNoChange` device
+   * actions (default 4, waits included) with no screen change, or `maxRepeats` identical actions
+   * (default 4, waits excluded) with no change in between. The screen is compared by
+   * `screenFingerprint`, which ignores clock times and progress indicators. `false` turns it off.
+   */
+  progress?: ProgressOptions | false;
 }
 
 /**
@@ -365,6 +374,9 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
  * only action allowed is `launch_app` of one of the app ids: any other action fails the step
  * before it is performed, and so does a `done` verdict (a step cannot pass outside the app).
  *
+ * The no-progress guard (`progress`, on by default) ends the step as `stuck` when actions stop
+ * changing the screen or the same action keeps repeating; the planner gets no further turn.
+ *
  * Values that `resolve` substituted are redacted from driver errors and from every text the step
  * keeps or shows the models, on top of `scrub`.
  */
@@ -391,13 +403,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   };
   const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   const stable = (): Promise<Observation> => untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
-  // TODO(add-agent-loop 1.6): no-progress guard (same hash or identical action N times -> stuck).
+  const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   // TODO(add-agent-loop 1.5): compress history once prompts approach the token budget.
   let used = 0;
   let previous: Observation | undefined;
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
+    let fingerprint = screenFingerprint(current);
     /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
     let outside = outsideApp(current, 'at the start of the step');
     if (outside) history.push(`${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
@@ -481,10 +494,18 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       previous = current;
       current = await stable();
       const after = screenshotHash(current);
-      for (const action of done) {
+      const turn: ResolvedAction[] = done.map((action) => {
         // The grounded node is the target of the first action (the tap that focuses a field, the drag source...).
         const selector = node && action === done[0] && action.type !== 'input_text' ? selectorOf(node, scrub) : undefined;
-        actions.push({ action, ...(selector ? { selector } : {}), before, after });
+        return { action, ...(selector ? { selector } : {}), before, after };
+      });
+      actions.push(...turn);
+      const fingerprintBefore = fingerprint;
+      fingerprint = screenFingerprint(current);
+      const stuck = guard?.record(turn, fingerprintBefore, fingerprint);
+      if (stuck) {
+        input.onEvent?.({ type: 'stuck', ...stuck });
+        return result('stuck', stuck.reason);
       }
       // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only
       // launch_app of a test app may follow (checked on the next planner turn).

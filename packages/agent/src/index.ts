@@ -4,8 +4,11 @@ import type { Driver, DriverAction, Observation } from '@appolo/devices';
 export type Profile = 'flash' | 'pro';
 
 export interface StepResult {
-  /** `error`: the step could not run to a verdict (aborted, model or device error); not a product failure. */
-  status: 'passed' | 'failed' | 'inconclusive' | 'error';
+  /**
+   * `error`: the step could not run to a verdict (aborted, model or device error); not a product failure.
+   * `stuck`: the no-progress guard stopped the step (actions stopped changing the screen); a failure.
+   */
+  status: 'passed' | 'failed' | 'inconclusive' | 'error' | 'stuck';
   actions: ResolvedAction[];
   reason: string;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
@@ -78,3 +81,4 @@ export {
   type FlashStepInput,
   type TargetGrounding,
 } from './flash.js';
+export { screenFingerprint, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';

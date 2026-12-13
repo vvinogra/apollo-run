@@ -7,5 +7,5 @@
 - [ ] 1.3 Validator
 - [ ] 1.4 Verifier
 - [ ] 1.5 Context compression
-- [ ] 1.6 No-progress guard
+- [x] 1.6 No-progress guard
 - [ ] 1.7 Tests with a fake driver and fake model

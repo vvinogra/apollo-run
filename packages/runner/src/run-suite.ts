@@ -3,7 +3,7 @@ import type { Driver, Platform } from '@appolo/devices';
 import type { CostMeter } from '@appolo/providers';
 import path from 'node:path';
 import { safeJoin } from '@appolo/security';
-import type { CompiledTest } from '@appolo/spec';
+import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
 import {
   BudgetConfigError,
   RunBudget,
@@ -15,7 +15,7 @@ import {
   type TestBudget,
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
-import { EXIT_FAILED, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
+import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { writeReports, type ReportNotStarted, type ReportOptions, type ReportTest } from './reports.js';
 import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResult } from './run-test.js';
 
@@ -39,13 +39,21 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  *      (a driver call may still land on it), else `{ reset: false }`.
  *   6. Retries: while the result is a test failure (`failed`, a timeout, the test's own cost or
  *      action limit, a failed setup step: exit 1 in exit-codes.ts) and the test has retries left
- *      (`input.retries`, else `test.retries`), run steps 3 to 5 again, if `canStartTest()` still
- *      holds (no cancel, run cost limit not reached). Each attempt gets its own device lease, a
- *      fresh test budget under the meter id `<id>#<n>` (the run budget is charged for all of them)
- *      and its own sink. The final result is the last attempt's, with `attempts`, `flakyFailures`
- *      (the earlier attempts' scrubbed messages, oldest first) and, when it passed, `flaky: true`.
- *      A retry that cannot start because of a cancel or the run cost limit keeps the last result;
- *      one that cannot start because of infrastructure (no device, sink) also adds a run problem.
+ *      (`input.retries`, else `test.retries`, at most MAX_RETRIES), run steps 3 to 5 again, if
+ *      `canStartTest()` still holds (no cancel, run cost limit not reached). Each attempt gets its
+ *      own device lease, a fresh test budget under the meter id `<id>#<n>` (the spec loader rejects
+ *      `#` in ids, so this cannot be another test's; the run budget is charged for all of them) and
+ *      its own sink. The reported result is the last attempt's, with `attempts`, `flakyFailures`
+ *      (the earlier attempts' scrubbed messages, oldest first), `retriedCostUsd` and
+ *      `retriedDurationMs` (the other attempts' spend and time, so the reports count every
+ *      attempt) and, when it passed, `flaky: true`. Not retried, keeping the failed result:
+ *      - a retry that cannot start because of a cancel or the run cost limit; one that cannot start
+ *        because of infrastructure (no device, sink) also adds a run problem;
+ *      - a retry that ends in an exit-2 result (cancel, run cost limit, an error): a `retry`
+ *        problem, and the failed result stands (the retry's spend and artifacts are still counted);
+ *      - an attempt that left the device unsettled (`deviceSettled: false`): its message gets
+ *        "(not retried: device still busy)", since pools may not reset the device yet.
+ *      A programmer error on a retry keeps the earlier attempts' messages, spend and artifacts.
  *
  * Per-test artifacts live in `<artifactsDir>/tests/<id>` (the id's `/` are subdirectories), apart
  * from the run's report files; a retry's in `<artifactsDir>/attempts/<n>/<id>` (n = 2, 3, ...), a
@@ -341,10 +349,23 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         continue;
       }
       const retries = input.retries ?? test.retries;
-      const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? retries : 0);
-      const earlier: TestResult[] = [];
+      const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? Math.min(retries, MAX_RETRIES) : 0);
+      /** Every attempt that ran, in order; `kept` indexes the one that is reported. */
+      const ran: TestResult[] = [];
       const artifacts: string[] = [];
-      let last: TestResult | undefined;
+      let kept = -1;
+      /** Earlier attempts' messages, spend and time, merged into the reported result. */
+      const merged = (result: TestResult, attempts: number, others: readonly TestResult[], before: readonly TestResult[]): TestResult => {
+        if (!others.length) return result;
+        return {
+          ...result,
+          attempts,
+          ...(result.status === 'passed' && before.length ? { flaky: true } : {}),
+          flakyFailures: before.map((r) => scrub(r.message)),
+          retriedCostUsd: others.reduce((sum, r) => sum + r.meteredCostUsd + (r.teardown?.costUsd ?? 0), 0),
+          retriedDurationMs: others.reduce((sum, r) => sum + r.durationMs, 0),
+        };
+      };
       for (let n = 1; n <= maxAttempts; n++) {
         // A retry starts only when the run could start a new test: not after a cancel or once the
         // run's cost limit is reached. The failed attempt's result then stands.
@@ -354,7 +375,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
         const attempt = await runAttempt(run, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
         if (attempt.kind === 'runner-error') {
-          entries.push({ test, result: attempt.result, limits });
+          // Earlier attempts' messages, spend and artifacts stay with the test.
+          entries.push({ test, result: merged(attempt.result, n, ran, ran), limits, ...(artifacts.length ? { artifacts } : {}) });
           for (const rest of input.tests.slice(i + 1)) skip(rest, 'aborted');
           break tests;
         }
@@ -371,20 +393,25 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           }
           break;
         }
-        if (last) earlier.push(last);
-        last = attempt.result;
+        ran.push(attempt.result);
         artifacts.push(...attempt.artifacts);
-        if (!retryable(last)) break;
-      }
-      if (!last) continue;
-      const result: TestResult = earlier.length
-        ? {
-          ...last,
-          attempts: earlier.length + 1,
-          ...(last.status === 'passed' ? { flaky: true } : {}),
-          flakyFailures: earlier.map((r) => scrub(r.message)),
+        if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
+          // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
+          // result stands, like a retry that could not start, and the run is incomplete.
+          problems.push({ kind: 'retry', testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ended in an error, the failed result stands: ${attempt.result.message}`) });
+          break;
         }
-        : last;
+        kept = ran.length - 1;
+        if (!retryable(attempt.result)) break;
+        if (n < maxAttempts && !attempt.result.deviceSettled) {
+          // A driver call may still land on the device and pools may not reset it yet (bead
+          // appolo-gmd.2): a retry on it would not tell anything.
+          ran[kept] = { ...attempt.result, message: `${attempt.result.message} (not retried: device still busy)` };
+          break;
+        }
+      }
+      if (kept < 0) continue;
+      const result = merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept));
       entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
     }
   }

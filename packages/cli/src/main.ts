@@ -12,7 +12,7 @@ import {
   type RunProblem,
   type SuiteTestOptions,
 } from '@appolo/runner';
-import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { MAX_RETRIES, findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
 
@@ -80,7 +80,7 @@ Commands:
 Run options:
   --profile flash|pro      Agent profile (default flash)
   --strict                 Flaky tests count as failed
-  --retries <n>            Retry a failed test up to n times (overrides each test's retries; 0 disables)
+  --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's retries; 0 disables)
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --env <name>             Env name or file (default: dev, or the only env)
   --max-cost-usd <usd>     Cap on each test's cost
@@ -124,10 +124,12 @@ function positiveNumber(flag: string, raw: string | undefined, integer = false):
   return n;
 }
 
-function nonNegativeInteger(flag: string, raw: string | undefined): number | undefined {
+function retryCount(flag: string, raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const n = Number(raw);
-  if (!INTEGER.test(raw) || !Number.isSafeInteger(n)) throw new UsageError(`--${flag} must be a non-negative integer, got "${raw}"`);
+  if (!INTEGER.test(raw) || !Number.isSafeInteger(n) || n > MAX_RETRIES) {
+    throw new UsageError(`--${flag} must be an integer from 0 to ${MAX_RETRIES}, got "${raw}"`);
+  }
   return n;
 }
 
@@ -179,7 +181,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   const maxCostUsd = positiveNumber('max-cost-usd', values['max-cost-usd']);
   const timeoutS = positiveNumber('timeout-s', values['timeout-s']);
   const maxActions = positiveNumber('max-actions', values['max-actions'], true);
-  const retries = nonNegativeInteger('retries', values.retries);
+  const retries = retryCount('retries', values.retries);
   const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
   const device = nonEmpty('device', values.device);
   const models = nonEmpty('models', values.models);

@@ -73,6 +73,11 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
   const testsDir = options.testsDir ?? options.workspace?.testsDir ?? path.dirname(source.file);
   const relativePath = toPosix(path.relative(testsDir, source.file));
   const baseId = testIdFromPath(relativePath);
+  // The runner meters retries and teardown under `<id>#<n>` and `<id>#teardown`; a `#` in an id
+  // could collide with another test's.
+  if (baseId.includes('#')) {
+    throw new SpecError([{ file: source.file, message: `test file path "${relativePath}" must not contain "#" (the runner reserves it in test ids); rename the file or directory` }]);
+  }
   const env = options.env;
 
   const issues = new Map<string, SpecIssue>();

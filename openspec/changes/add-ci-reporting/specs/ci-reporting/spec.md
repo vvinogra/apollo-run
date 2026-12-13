@@ -56,7 +56,7 @@ Each run SHALL write JUnit XML with one testcase per test (and per params row), 
 - **THEN** `artifacts/junit.xml` exists and parses
 
 ### Requirement: Flaky tagging
-A test that fails then passes on retry SHALL be reported as flaky, and `--strict` SHALL treat flaky as failed. A test is retried up to its `retries` count; `--retries N` overrides that count for every test.
+A test that fails then passes on retry SHALL be reported as flaky, and `--strict` SHALL treat flaky as failed. A test is retried up to its `retries` count (at most 10); `--retries N` (0 to 10) overrides that count for every test. Reports SHALL count the cost and time of every attempt.
 
 #### Scenario: Retry pass
 - **WHEN** first attempt fails, second passes
@@ -65,7 +65,15 @@ A test that fails then passes on retry SHALL be reported as flaky, and `--strict
 #### Scenario: What is retried
 - **WHEN** a test with retries left ends as a test failure (failed, timeout, its own cost or action limit, a failed setup step)
 - **THEN** it runs again with a fresh test budget and device lease, unless the run is cancelled or at its cost limit
-- **AND** an infra error, cancel or run-limit stop is not retried
+- **AND** any other result (an infra or other error, a cancel, a run-limit stop) is not retried
+
+#### Scenario: Retry ends in an infra error
+- **WHEN** a retry cannot get a device, or ends in an error that is not a test failure
+- **THEN** the earlier failed result is reported, a run problem is added, and exit code is 2
+
+#### Scenario: Device still busy
+- **WHEN** a failed attempt leaves a driver call running on the device
+- **THEN** the test is not retried, its message says so, and the device is released for reset
 
 #### Scenario: Retries exhausted
 - **WHEN** every attempt fails

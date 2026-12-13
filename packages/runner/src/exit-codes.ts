@@ -26,7 +26,7 @@ import type { TestResult } from './run-test.js';
  * | not started: run cost limit reached (`budget`)                       | 2    |
  * | not started: run cancelled                                           | 2    |
  * | run cancelled                                                        | 2    |
- * | a run problem: spec load, config, no device, release, sink, reports  | 2    |
+ * | a run problem: spec, config, device, release, sink, reports, retry  | 2    |
  * | no tests at all (empty suite)                                        | 2    |
  *
  * Why:
@@ -72,7 +72,9 @@ export type RunProblemKind =
   /** An artifact sink's `finish` failed (SinkError). */
   | 'sink'
   /** The JUnit or summary files could not be written. */
-  | 'reports';
+  | 'reports'
+  /** A retry of a failed test ended in an error that is not a test failure (exit 2 class); the failed result stands. */
+  | 'retry';
 
 export interface RunProblem {
   kind: RunProblemKind;

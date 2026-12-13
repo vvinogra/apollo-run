@@ -121,13 +121,14 @@ test('parseRunArgs: numeric flags take plain decimals only; --max-actions takes 
   }
 });
 
-test('parseRunArgs: --retries takes a non-negative decimal integer', () => {
+test('parseRunArgs: --retries takes a decimal integer from 0 to 10', () => {
   assert.equal(parseRunArgs(['--retries', '2']).retries, 2);
   assert.equal(parseRunArgs(['--retries', '0']).retries, 0);
   assert.equal(parseRunArgs(['--retries', '007']).retries, 7);
+  assert.equal(parseRunArgs(['--retries', '10']).retries, 10);
   assert.equal('retries' in parseRunArgs([]), false, 'absent unless given: the tests keep their own retries');
-  for (const raw of ['0x10', '1e3', '0b1', ' 5', '5 ', '+5', '-1', '1.5', '1.0', '.5', 'Infinity', 'NaN', '', '99999999999999999999']) {
-    assert.throws(() => parseRunArgs([`--retries=${raw}`]), { name: 'UsageError', message: /--retries must be a non-negative integer/ }, `"${raw}"`);
+  for (const raw of ['0x10', '1e3', '0b1', ' 5', '5 ', '+5', '-1', '1.5', '1.0', '.5', 'Infinity', 'NaN', '', '11', '1000', '99999999999999999999']) {
+    assert.throws(() => parseRunArgs([`--retries=${raw}`]), { name: 'UsageError', message: /--retries must be an integer from 0 to 10, got/ }, `"${raw}"`);
   }
   assert.match(USAGE, /--retries <n>/);
 });

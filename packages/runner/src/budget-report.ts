@@ -58,6 +58,8 @@ export interface TestBudgetReport {
   steps: StepBudgetEntry[];
   /** Listed separately: never part of `time`, `cost` or `actions`. */
   teardown?: TeardownBudgetEntry;
+  /** When the test was retried: the other attempts' spend (teardown included). Not part of `cost`; counted in the run's top spenders. */
+  retriedCostUsd?: number;
 }
 
 /**
@@ -71,7 +73,7 @@ export interface NotStartedTest {
 
 export interface Spender {
   testId: string;
-  /** The test's spend plus its teardown's. */
+  /** The test's spend plus its teardown's, over every attempt. */
   costUsd: number;
 }
 
@@ -118,6 +120,7 @@ export function testBudgetReport(result: TestResult, limits: EffectiveBudget): T
     costByRole,
     steps: result.steps.map(stepEntry),
   };
+  if (result.retriedCostUsd) report.retriedCostUsd = result.retriedCostUsd;
   if (result.reason) report.stop = { reason: result.reason, ...(result.budgetScope ? { scope: result.budgetScope } : {}) };
   if (td) {
     report.teardown = {
@@ -134,7 +137,8 @@ export function testBudgetReport(result: TestResult, limits: EffectiveBudget): T
 }
 
 const isNotStarted = (t: TestBudgetReport | NotStartedTest): t is NotStartedTest => 'notStarted' in t;
-const spend = (t: TestBudgetReport): number => t.cost.used + (t.teardown?.costUsd ?? 0);
+/** Every attempt's spend, teardown included. */
+const spend = (t: TestBudgetReport): number => t.cost.used + (t.teardown?.costUsd ?? 0) + (t.retriedCostUsd ?? 0);
 
 /**
  * Totals for a run. `run.meter`, when given (a RunBudget passes itself), is the authoritative run
@@ -248,6 +252,7 @@ function testLines(t: TestBudgetReport, idWidth: number): string[] {
       ? `  teardown  skipped${td.stop ? ` (${td.stop.reason})` : ''}`
       : `  teardown  ${formatUsd(td.costUsd)}  ${td.actionsUsed} actions  ${formatDuration(td.durationMs)}  ${verdict(td.status, td.stop)}`);
   }
+  if (t.retriedCostUsd) lines.push(`  other attempts  ${formatUsd(t.retriedCostUsd)}`);
   return lines;
 }
 

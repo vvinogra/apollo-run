@@ -30,6 +30,31 @@ export APPOLO_IOS_RUNNER_APP=$PWD/resources/ios/appolo-ios-test-Runner.app
 Without the variables, the host looks in the default build output folders
 (`drivers/android/app/build/outputs/apk/...`, `drivers/ios/.derived-data/...`).
 
+Both scripts write `appolo-checksums.json` (file name -> SHA-256; for the
+`.app` bundle a tree hash) next to every copy of the artifacts. The host
+installs a helper only with explicit consent (`helperInstall.consent`, which
+the CLI sets from `allowHelperInstall` / `--allow-helper-install`, or
+`APPOLO_ALLOW_HELPER_INSTALL=1`) and only when its hash matches the pinned
+value (artemis #119). A dev build without a manifest additionally needs
+`APPOLO_ALLOW_UNVERIFIED_HELPERS=1`; a mismatching hash always fails.
+`APPOLO_ANDROID_DRIVER_SHA256`, `APPOLO_ANDROID_TEST_SHA256` and
+`APPOLO_IOS_RUNNER_SHA256` override the manifest.
+
+## Session token and identity
+
+The host generates a random token per driver and passes it at launch
+(Android: `am instrument -e token ... -e deviceId <serial>`; iOS:
+`SIMCTL_CHILD_appoloToken`). Both drivers reject every RPC whose
+`x-appolo-token` metadata does not match (UNAUTHENTICATED), so another local
+process cannot drive the device through the forwarded or loopback port. After
+readiness the host calls `GetDriverInfo` and requires `device_id` to be the
+device it launched (Android echoes the serial it was given; iOS reports
+`SIMULATOR_UDID`). Android forwards use `adb forward --no-rebind` and move to
+the next port when another runner holds one; iOS moves to the next port when
+the runner on it rejects the token. The iOS server binds 127.0.0.1 only. Limit:
+on Android the token is visible in the host's process list (it is an `adb`
+argument) for the length of the session.
+
 The Swift protobuf/gRPC sources under `ios/appolo-ios-test/Generated/` are not
 committed: the build script regenerates them from the proto every time, so they
 cannot drift from it (finalrun committed them).
@@ -56,6 +81,17 @@ Android:
   are fractions 0..1, anything else is rejected).
 - `input text` fast path also refuses control characters (newline could
   previously reach the command line).
+- Session-token interceptor and `GetDriverInfo.device_id` (see above).
+- `EnterText` with `should_erase_text` and no count clears the field with one
+  `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands.
+- No `java.time` (API 26+): the device time is formatted with
+  `SimpleDateFormat`, so the driver runs on its minSdk 23.
+- `HideKeyboard` sets `FLAG_RETRIEVE_INTERACTIVE_WINDOWS` before reading the
+  window list (it was always empty, so the keyboard looked hidden) and falls back
+  to `dumpsys input_method`.
+- `SetPermissions` state `unset` resets the permission (revoke and clear the
+  user-set/user-fixed flags on Android 10+) instead of being a plain revoke;
+  unknown states are errors.
 
 iOS:
 
@@ -70,6 +106,9 @@ iOS:
   `SetPermissions` returns "unsupported": the host uses `simctl privacy`.
 - Streaming fps uses floating-point division (finalrun #167 fix kept).
 - Empty hierarchy or missing screenshot is a failure (see Android).
+- The gRPC server binds 127.0.0.1 (was 0.0.0.0) and checks the session token.
+- `HideKeyboard` presses only a dismiss key; it no longer taps Return/Done or
+  drags the screen (both can change the app) and reports failure instead.
 
 ## Status and gaps
 

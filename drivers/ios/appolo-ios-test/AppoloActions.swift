@@ -72,22 +72,22 @@ enum AppoloActions {
         return true
     }
 
+    /// Only keys whose sole effect is dismissing the keyboard are pressed.
+    /// Return/Done can submit a form and a drag can scroll or move content, so
+    /// neither is used: when no dismiss key exists this reports failure and
+    /// leaves the app untouched.
     static func hideKeyboard() -> (Bool, String) {
         let app = foregroundApp()
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return (true, "") }
-        for label in ["Hide keyboard", "Dismiss", "Done", "Return", "return"] {
+        for label in ["Hide keyboard", "Dismiss keyboard", "Dismiss"] {
             let key = keyboard.buttons[label]
             if key.exists && key.isHittable {
                 key.tap()
-                if !keyboard.waitForExistence(timeout: 0.1) || !app.keyboards.firstMatch.exists { return (true, "") }
+                if keyboard.waitForNonExistence(withTimeout: 1.0) { return (true, "") }
             }
         }
-        // Swipe down on the content above the keyboard (interactive dismissal).
-        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        top.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-        let hidden = !app.keyboards.firstMatch.waitForExistence(timeout: 1.0)
-        return hidden ? (true, "") : (false, "keyboard is still shown")
+        return (false, "keyboard has no dismiss key; not pressing Return or dragging, which could change the app")
     }
 
     static func openDeepLink(_ urlString: String) -> (Bool, String) {

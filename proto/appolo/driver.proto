@@ -1,7 +1,8 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by appolo-run: package renamed to appolo.driver; added drag, pinch,
 // long press, erase count, appearance, locale, runtime permissions, orientation,
-// deep link and driver-info RPCs.
+// deep link and driver-info RPCs; driver identity (device_id) and a
+// per-session token in the `x-appolo-token` request metadata.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 
@@ -330,7 +331,17 @@ message DriverInfoResponse {
   // it started. The host uses GetHierarchy for readiness, this is a hint.
   bool hierarchy_ready = 6;
   repeated string capabilities = 7;  // e.g. "drag", "pinch", "set_locale"
+  // The device this driver serves: the adb serial passed at launch (Android)
+  // or SIMULATOR_UDID (iOS). The host checks it after readiness, so a port
+  // that reaches another device's driver is detected instead of driven.
+  string device_id = 8;
 }
+
+// Every RPC must carry the session token the host passed to the driver at
+// launch (Android: instrumentation argument `token`; iOS: environment
+// `appoloToken`) as request metadata `x-appolo-token`. The drivers reject a
+// missing or wrong token with UNAUTHENTICATED, so another local process cannot
+// drive the device through the forwarded or loopback port.
 
 message StreamFrame {
   bytes image_data = 1;

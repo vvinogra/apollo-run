@@ -95,6 +95,12 @@ export interface Driver {
   /** Stream device logs (logcat / simulator log) to a file. Optional for fakes. */
   startLogCapture?(path: string): Promise<void>;
   stopLogCapture?(): Promise<void>;
+  /**
+   * Keep device commands inside one app (the app under test) for the rest of
+   * this lease: package operands and deep links outside it are refused.
+   * `undefined` lifts the lock. Optional; Android implements it.
+   */
+  setLockedPackage?(appId: string | undefined, opts?: { allowedSchemes?: readonly string[] }): void;
   dispose(): Promise<void>;
 }
 
@@ -114,7 +120,9 @@ export type ReadinessCause =
   | 'process_exited'
   | 'install_failed'
   | 'aborted'
-  | 'timeout';
+  | 'timeout'
+  /** The port reaches a driver of another session or device (token rejected or wrong device id). */
+  | 'identity_mismatch';
 
 export class DriverNotReadyError extends Error {
   override readonly name = 'DriverNotReadyError';

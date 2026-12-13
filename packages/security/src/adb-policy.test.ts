@@ -123,3 +123,59 @@ test('quoted words survive a real POSIX shell as one literal argument', { skip: 
   const r = await run('sh', ['-c', joined]);
   assert.equal(r.stdout, "it's $(id) `id`; & | > x\n");
 });
+
+test('locked package: deep links must be pinned to the locked app and use an allowed scheme', () => {
+  const p = new AdbShellPolicy({ lockedPackage: 'com.mine.app', allowedSchemes: ['mineapp'] });
+  // Reviewer proof cases: each opened another app or the dialer/store.
+  for (const bad of [
+    ['am', 'start', '-d', 'otherapp://x'],
+    ['am', 'start', '-a', 'android.intent.action.VIEW', '-d', 'https://evil.example/x'],
+    ['am', 'start', '-d', 'tel:123'],
+    ['am', 'start', '-n', 'com.mine.app/.A', '-d', 'market://details?id=x'],
+    ['am', 'start', '-p', 'com.mine.app', '-d', 'intent://x#Intent,component=com.other/.A,end'],
+    ['am', 'start', '-p', 'com.mine.app', '-d', 'sms:123'],
+    ['am', 'start', '-p', 'com.mine.app', '-d', 'otherapp://x'],
+    ['am', 'start', '-p', 'com.mine.app', '-n', 'com.other.app/.A', '-d', 'https://x'],
+  ]) assert.throws(() => p.check(bad), CommandNotAllowed, bad.join(' '));
+  for (const good of [
+    ['am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', 'https://example.com/x', '-p', 'com.mine.app'],
+    ['am', 'start', '-n', 'com.mine.app/.Main', '-d', 'mineapp://item/1'],
+    ['am', 'start', '-n', 'com.mine.app/.Main'],
+  ]) assert.doesNotThrow(() => p.check(good), good.join(' '));
+  // Unlocked policy keeps the plain scheme blocklist only.
+  assert.doesNotThrow(() => assertAllowedAdbShell(['am', 'start', '-d', 'otherapp://x']));
+  // Schemes that leave the app cannot be allow-listed.
+  for (const s of ['intent', 'market', 'tel', 'file', 'javascript', 'bad scheme']) {
+    assert.throws(() => new AdbShellPolicy({ lockedPackage: 'com.mine.app', allowedSchemes: [s] }), CommandNotAllowed, s);
+  }
+});
+
+test('helper packages stay usable under a lock; withLock keeps helpers and schemes', () => {
+  const base = new AdbShellPolicy({ helperPackages: ['app.appolo.android', 'app.appolo.android.test'], allowedSchemes: ['mineapp'] });
+  const p = base.withLock('com.mine.app');
+  assert.equal(p.lockedPackage, 'com.mine.app');
+  assert.doesNotThrow(() => p.check(['am', 'force-stop', 'app.appolo.android.test']));
+  assert.doesNotThrow(() => p.check(['pidof', 'app.appolo.android']));
+  assert.doesNotThrow(() => p.check(['am', 'start', '-p', 'com.mine.app', '-d', 'mineapp://x']));
+  assert.throws(() => p.check(['am', 'force-stop', 'com.other.app']), CommandNotAllowed);
+  assert.equal(p.withLock(undefined).lockedPackage, undefined);
+});
+
+test('the exact appops and am instrument shapes the Android driver uses are allowed, nothing looser', () => {
+  const instrument = ['am', 'instrument', '-w', '-e', 'port', '47100', '-e', 'token', 'a'.repeat(48), '-e', 'deviceId', 'emulator-5554',
+    '-e', 'class', 'app.appolo.android.AppoloDriverTest#testDriver', 'app.appolo.android.test/androidx.test.runner.AndroidJUnitRunner'];
+  assert.doesNotThrow(() => assertAllowedAdbShell(instrument));
+  assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'set', 'app.appolo.android', 'android:mock_location', 'allow']));
+  const variants: string[][] = [
+    instrument.slice(0, -1),
+    [...instrument.slice(0, -1), 'com.evil/androidx.test.runner.AndroidJUnitRunner'],
+    instrument.map((w) => (w === '47100' ? '0' : w)),
+    instrument.map((w) => (w === 'emulator-5554' ? 'x;reboot' : w)),
+    instrument.map((w) => (w.startsWith('aaaa') ? 'not-hex' : w)),
+    instrument.map((w) => (w.includes('#testDriver') ? 'com.evil.Test' : w)),
+    ['appops', 'set', 'app.appolo.android', 'android:camera', 'allow'],
+    ['appops', 'set', 'app.appolo.android;id', 'android:mock_location', 'allow'],
+    ['appops', 'reset'],
+  ];
+  for (const v of variants) assert.throws(() => assertAllowedAdbShell(v), CommandNotAllowed, v.join(' '));
+});

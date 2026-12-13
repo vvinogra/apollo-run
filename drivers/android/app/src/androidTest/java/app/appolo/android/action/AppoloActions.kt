@@ -3,6 +3,7 @@
 
 package app.appolo.android.action
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
@@ -115,10 +116,31 @@ object AppoloActions {
         device.waitForIdle(2_000)
     }
 
-    private fun keyboardShown(): Boolean = try {
-        DeviceCache.uiAutomation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-    } catch (_: Exception) {
-        false
+    /**
+     * UiAutomation.getWindows() is empty unless the connection has
+     * FLAG_RETRIEVE_INTERACTIVE_WINDOWS; without it the keyboard was never
+     * "shown" and hideKeyboard reported success without doing anything.
+     */
+    private fun ensureInteractiveWindows() {
+        val automation = DeviceCache.uiAutomation
+        val info = automation.serviceInfo ?: return
+        if (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS == 0) {
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun keyboardShown(): Boolean {
+        val windows = try {
+            ensureInteractiveWindows()
+            DeviceCache.uiAutomation.windows
+        } catch (_: Exception) {
+            emptyList<AccessibilityWindowInfo>()
+        }
+        if (windows.isNotEmpty()) return windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        // No window list at all: ask the input method service instead of assuming "hidden".
+        val ime = DeviceCache.uiDevice.executeShellCommand("dumpsys input_method")
+        return Regex("mInputShown=true").containsMatchIn(ime)
     }
 
     fun hideKeyboard() {
@@ -205,14 +227,29 @@ object AppoloActions {
         "calendar" to listOf("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"),
     )
 
+    /**
+     * `allow` grants, `deny` revokes, `unset` resets the permission to its
+     * default: revoked, with the user-set/user-fixed flags cleared so the app
+     * may ask again (flags need Android 10+; older devices get a plain revoke
+     * and the result says so). Any other state is an error, not a revoke.
+     */
     fun setPermissions(packageName: String, permissions: Map<String, String>) {
         val errors = mutableListOf<String>()
         for ((name, state) in permissions) {
             val targets = PERMISSIONS[name] ?: if (name.startsWith("android.permission.")) listOf(name) else null
             if (targets == null) { errors.add("unknown permission $name"); continue }
+            if (state != "allow" && state != "deny" && state != "unset") { errors.add("$name: unknown state $state"); continue }
             for (perm in targets) {
                 val out = shell("pm", if (state == "allow") "grant" else "revoke", packageName, perm)
-                if (out.contains("Exception") && !out.contains("has not requested permission")) errors.add("$perm: ${out.trim()}")
+                if (out.contains("Exception") && !out.contains("has not requested permission")) { errors.add("$perm: ${out.trim()}"); continue }
+                if (state == "unset") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val flags = shell("pm", "clear-permission-flags", packageName, perm, "user-set", "user-fixed")
+                        if (flags.contains("Exception") || flags.contains("Unknown command")) errors.add("$perm: reset flags: ${flags.trim()}")
+                    } else {
+                        debugLog("SetPermissions: $perm unset as revoke (permission flags need Android 10+)")
+                    }
+                }
             }
         }
         check(errors.isEmpty()) { errors.joinToString("; ") }

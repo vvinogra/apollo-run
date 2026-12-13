@@ -51,7 +51,9 @@ test('stale UiAutomation on the second run: readiness fails, driver restarts the
   assert.ok(instr[0]!.hasExited(), 'first instrumentation was killed');
   const cmds = host.adbCommands();
   assert.ok(cmds.filter((c) => c === 'shell pm clear app.appolo.android.test').length >= 2, 'test package cleared before the restart');
-  assert.ok(cmds.includes('shell pidof app.appolo.android.test'), 'waited for the old process instead of sleeping');
+  // The instrumentation runs in the target package's process, so that is the one to wait for.
+  assert.ok(cmds.includes('shell pidof app.appolo.android'), 'waited for the old process instead of sleeping');
+  assert.ok(!cmds.includes('shell pidof app.appolo.android.test'), 'not the test package, which never has its own process');
   await driver.dispose();
 });
 

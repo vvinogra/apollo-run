@@ -132,7 +132,7 @@ test('environment actions: Android uses adb (quoted), iOS uses simctl', async ()
   assert.ok(s.includes('simctl spawn AAAA-BBBB defaults write -g AppleLanguages -array de-DE de'));
   assert.ok(s.includes('simctl terminate AAAA-BBBB com.example.app'));
   assert.ok(ios.rpc.methods().includes('setLocale'));
-  await assert.rejects(android.driver.perform({ type: 'kill_app', appId: 'x; rm -rf /' }), /invalid app id/);
+  await assert.rejects(android.driver.perform({ type: 'kill_app', appId: 'x; rm -rf /' }), /invalid package name/);
   await assert.rejects(ios.driver.perform({ type: 'set_locale', locale: 'de;reboot' }), /invalid locale/);
   await android.driver.dispose();
   await ios.driver.dispose();

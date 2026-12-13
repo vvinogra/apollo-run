@@ -14,6 +14,10 @@ A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL
 - **WHEN** the second run reuses a dead UiAutomation binding
 - **THEN** the readiness check fails and the driver restarts the instrumentation
 
+#### Scenario: Restart within the same deadline
+- **WHEN** the driver never becomes ready, even after its one restart
+- **THEN** setup fails within 30 seconds in total, not 30 seconds per attempt
+
 ### Requirement: Resource cleanup
 A driver SHALL release port forwards, recordings and temp files on success, failure and SIGINT.
 
@@ -27,6 +31,28 @@ The pool SHALL give each device to at most one test at a time and SHALL release 
 #### Scenario: Two shards
 - **WHEN** two shards ask for Android devices and two are free
 - **THEN** each shard gets a different device
+
+#### Scenario: Stale lock seen by many runners at once
+- **WHEN** several runner processes find the same lock left by a dead process at the same moment
+- **THEN** exactly one of them takes the device
+
+#### Scenario: No usable device
+- **WHEN** the only matching device is unauthorized or shut down
+- **THEN** acquire fails at once and names the reason instead of waiting
+
+### Requirement: Driver identity
+The host SHALL drive only a driver it launched: every RPC carries a per-session token the driver checks, and after readiness the driver SHALL report the device it serves, which the host verifies.
+
+#### Scenario: Port taken by another runner
+- **WHEN** another runner process holds the forward or the loopback port this driver picked
+- **THEN** the driver moves to another port or fails with `identity_mismatch`, and never drives the other runner's device
+
+### Requirement: Helper install consent
+The host SHALL install the driver helpers only with explicit consent and only when their SHA-256 matches the value pinned at build time.
+
+#### Scenario: Unpinned or modified helper
+- **WHEN** a helper APK or runner bundle has a different hash than the pinned one, or no pinned hash while unverified helpers are not explicitly allowed
+- **THEN** setup fails with `install_failed` before anything is installed
 
 ### Requirement: Stable screen wait
 `waitForStable` SHALL poll screenshots until two consecutive hashes match or the cap is reached, and SHALL report which happened.

@@ -56,3 +56,23 @@ test('client talks to a fake gRPC driver server over the real proto', async () =
   }
   await assert.rejects(client.call('back', {}), /not connected/);
 });
+
+test('the client sends the session token as metadata, and GetDriverInfo carries device_id', async () => {
+  const tokens: unknown[] = [];
+  const { server, port } = await startServer({
+    getDriverInfo: (call: grpc.ServerUnaryCall<unknown, unknown>, cb: grpc.sendUnaryData<unknown>) => {
+      tokens.push(call.metadata.get('x-appolo-token')[0]);
+      cb(null, { success: true, protocolVersion: 'appolo.driver/1', deviceId: 'emulator-5554' });
+    },
+  });
+  const client = new GrpcDriverClient();
+  client.connect('127.0.0.1', port, { token: 'abc123' });
+  try {
+    const info = await client.call('getDriverInfo', {});
+    assert.equal(info.deviceId, 'emulator-5554');
+    assert.deepEqual(tokens, ['abc123']);
+  } finally {
+    client.close();
+    server.forceShutdown();
+  }
+});

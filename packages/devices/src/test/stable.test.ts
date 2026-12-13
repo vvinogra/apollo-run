@@ -43,3 +43,22 @@ test('driver.waitForStable reports stable=false on a changing screen and returns
   assert.ok(r.screenshot.length > 0);
   await driver.dispose();
 });
+
+test('a hung screenshot cannot push the wait past the cap', async () => {
+  const started = Date.now();
+  let seen: number | undefined;
+  const r = await pollUntilStable((_signal, timeoutMs) => { seen = timeoutMs; return new Promise<Uint8Array>(() => undefined); }, { pollMs: 5, capMs: 100 });
+  assert.equal(r.stable, false);
+  assert.ok(Date.now() - started < 600, `returned after ${Date.now() - started} ms`);
+  assert.ok(seen !== undefined && seen <= 100, 'capture gets at most the time left');
+});
+
+test('driver.waitForStable does not restart the driver inside the cap', async () => {
+  const { driver, rpc, host } = makeAndroid();
+  await driver.start();
+  const spawns = host.spawned.length;
+  rpc.on('getRawScreenshot', () => { throw Object.assign(new Error('UNAVAILABLE'), { code: 14 }); });
+  await assert.rejects(driver.waitForStable({ pollMs: 5, capMs: 100 }), /UNAVAILABLE/);
+  assert.equal(host.spawned.length, spawns, 'no restart from inside waitForStable');
+  await driver.dispose();
+});

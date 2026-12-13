@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CaptureProcess } from '../core/capture.js';
@@ -59,4 +59,23 @@ test('a missing recorder tool is reported by name, not as a silent no-op', async
   const { defaultSpawner } = await import('../core/process.js');
   const cap = new CaptureProcess(defaultSpawner, 'scrcpy recording');
   await assert.rejects(cap.start('appolo-no-such-tool-xyz', ['--record', 'x.mp4'], { settleMs: 2_000 }), /exited during startup: .*ENOENT/);
+});
+
+test('capture to an unwritable path rejects start, spawns nothing and does not crash the process', async () => {
+  const host = new FakeHost();
+  const cap = new CaptureProcess(host.spawn, 'logcat');
+  await assert.rejects(cap.start('adb', ['logcat'], { pipeStdoutTo: '/nonexistent-dir/x.log', settleMs: 5 }), /cannot write \/nonexistent-dir\/x\.log/);
+  assert.equal(host.spawned.length, 0, 'no child left running');
+  assert.equal(cap.running, false);
+});
+
+test('a write error during capture kills the child and is reported by stop', { skip: !existsSync('/dev/full') && 'needs /dev/full' }, async () => {
+  const host = new FakeHost();
+  const cap = new CaptureProcess(host.spawn, 'logcat');
+  await cap.start('adb', ['logcat'], { pipeStdoutTo: '/dev/full', settleMs: 5 });
+  const child = host.spawned[0]!;
+  child.stdout.write('line\n'.repeat(1000));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(child.hasExited(), 'child stopped after the write error');
+  await assert.rejects(cap.stop(), /writing output failed/);
 });

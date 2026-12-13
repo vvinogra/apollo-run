@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { RunOptions, RunResult } from '@appolo/security';
 import type { ChildHandle, Runner } from '../core/process.js';
-import type { CallOptions, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
+import type { CallOptions, DriverConnectOptions, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
 import { SignalCleanup } from '../core/cleanup.js';
 import { PortAllocator } from '../core/ports.js';
 
@@ -53,14 +53,28 @@ export class FakeHost {
     if (cmd === 'install') return ok('Success\n');
     if (cmd === 'forward') {
       if (more[0] === '--list') return ok([...this.forwards].join('\n') + '\n');
-      if (more[0] === '--remove') { this.forwards.delete(`${serial} ${more[1]} ${more[1]}`); return ok(); }
-      this.forwards.add(`${serial} ${more[0]} ${more[1]}`);
+      if (more[0] === '--remove') {
+        for (const f of [...this.forwards]) if (f.split(' ')[1] === more[1]) this.forwards.delete(f);
+        return ok();
+      }
+      // Like the adb server: one forward per local port, whichever device it points at.
+      const noRebind = more[0] === '--no-rebind';
+      const [local, remote] = noRebind ? more.slice(1) : more;
+      const existing = [...this.forwards].find((f) => f.split(' ')[1] === local);
+      if (existing && noRebind) return { code: 1, stdout: '', stderr: `adb: error: cannot rebind existing socket\n` };
+      if (existing) this.forwards.delete(existing);
+      this.forwards.add(`${serial} ${local} ${remote}`);
       return ok();
     }
     if (cmd === 'shell') {
       const line = more.join(' ');
       if (line.startsWith('pm clear')) { this.running.delete(more[2]!); return ok('Success\n'); }
-      if (line.startsWith('am force-stop')) { this.running.delete(more[2]!); return ok(); }
+      if (line.startsWith('am force-stop')) {
+        this.running.delete(more[2]!);
+        // The instrumentation lives in the target package's process.
+        if (more[2] === 'app.appolo.android') this.running.delete('app.appolo.android.test');
+        return ok();
+      }
       if (line.startsWith('pidof')) return this.running.has(more[1]!) ? ok('1234\n') : { code: 1, stdout: '', stderr: '' };
       if (line.startsWith('getprop sys.boot_completed')) return ok('1\n');
       if (line.startsWith('getprop ro.build.version.release')) return ok('14\n');
@@ -70,10 +84,10 @@ export class FakeHost {
     return ok('');
   };
 
-  readonly spawn = (file: string, args: readonly string[]): FakeChild => {
-    const child = new FakeChild(file, [...args]);
+  readonly spawn = (file: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }): FakeChild => {
+    const child = new FakeChild(file, [...args], opts?.env);
     this.spawned.push(child);
-    if (args.includes('instrument')) this.running.add('app.appolo.android.test');
+    if (args.includes('instrument')) { this.running.add('app.appolo.android'); this.running.add('app.appolo.android.test'); }
     return child;
   };
 
@@ -97,7 +111,7 @@ export class FakeChild implements ChildHandle {
   private resolveExit!: (v: { code: number | null; signal: NodeJS.Signals | null }) => void;
   readonly exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) => { this.resolveExit = r; });
 
-  constructor(readonly file: string, readonly args: string[]) {}
+  constructor(readonly file: string, readonly args: string[], readonly env?: NodeJS.ProcessEnv) {}
 
   exitCode(): number | null | undefined { return this.code; }
   hasExited(): boolean { return this.done; }
@@ -135,13 +149,17 @@ export class FakeRpc implements DriverRpc {
   readonly calls: { method: RpcMethod; req: unknown }[] = [];
   connected: { host: string; port: number } | null = null;
   connects = 0;
+  /** Session token of the last connect. */
+  token: string | undefined;
+  /** Device id GetDriverInfo reports; the test helpers set it to the adapter's device. */
+  deviceId: string | undefined;
   private readonly handlers = new Map<RpcMethod, Handler<RpcMethod>>();
   screenshots: Uint8Array[] = [];
   private shot = 0;
 
   constructor(readonly hierarchy: string, readonly foregroundApp = 'com.example.app') {}
 
-  connect(host: string, port: number): void { this.connected = { host, port }; this.connects++; }
+  connect(host: string, port: number, opts: DriverConnectOptions = {}): void { this.connected = { host, port }; this.connects++; this.token = opts.token; }
   close(): void { this.connected = null; }
 
   on<M extends RpcMethod>(method: M, handler: Handler<M>): this {
@@ -175,6 +193,8 @@ export class FakeRpc implements DriverRpc {
       case 'getRawScreenshot': return { success: true, screenshot: this.nextShot(), screenWidth: 1080, screenHeight: 2400 };
       case 'tap': case 'longPress': return { success: true, x: 0, y: 0 };
       case 'setOrientation': return { success: true, orientation: 'portrait' };
+      case 'getDriverInfo':
+        return { success: true, protocolVersion: 'appolo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: this.deviceId ?? '' };
       default: return { success: true };
     }
   }

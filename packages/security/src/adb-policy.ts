@@ -38,6 +38,18 @@ const LOCALE_LIST_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}(,[a-zA-Z]{2,3}(-[
 const URL_FORBIDDEN_RE = /[\s"'`$;|<>(){}\\^\x00-\x1f\x7f]/;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]{0,31}:/;
 const BLOCKED_SCHEMES = new Set(['file', 'javascript', 'data', 'content']);
+/** Schemes that leave the locked app (other apps, the dialer, the store) and are never allowed under a lock. */
+const LOCK_BLOCKED_SCHEMES = new Set(['intent', 'android-app', 'market', 'tel', 'sms', 'smsto', 'mms', 'mmsto', 'mailto', 'geo']);
+/** Schemes a locked policy admits by default; the app's own custom schemes are added with `allowedSchemes`. */
+const LOCK_DEFAULT_SCHEMES = ['http', 'https'];
+const SCHEME_RE = /^[a-z][a-z0-9+.-]{0,31}$/;
+/** Session token passed to the on-device driver (hex). */
+const TOKEN_RE = /^[0-9a-f]{32,128}$/;
+/** adb serial or simulator udid echoed back by the driver. */
+const SERIAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+/** The only instrumentation appolo-run starts: its own driver, never an arbitrary runner. */
+export const APPOLO_INSTRUMENTATION_CLASS = 'app.appolo.android.AppoloDriverTest#testDriver';
+export const APPOLO_INSTRUMENTATION_RUNNER = 'app.appolo.android.test/androidx.test.runner.AndroidJUnitRunner';
 
 export function isPackageName(v: string): boolean {
   return typeof v === 'string' && v.length <= 255 && PACKAGE_NAME_RE.test(v);
@@ -93,16 +105,49 @@ export interface AdbShellPolicyOptions {
    * agent inside the app under test). Listing packages stays allowed.
    */
   lockedPackage?: string;
+  /**
+   * appolo-run's own helper packages (the driver and its test APK). Commands on
+   * them stay allowed under a lock; they are never the app under test.
+   */
+  helperPackages?: readonly string[];
+  /**
+   * Deep-link schemes allowed while locked, besides http and https: the app's
+   * own custom schemes from config. `intent:`, `market:`, `tel:`, `sms:` and
+   * similar schemes that leave the app are refused even when listed here.
+   */
+  allowedSchemes?: readonly string[];
 }
 
-/** A validated command; `pkgs` are the package operands, checked against the lock. */
-interface Match { pkgs: string[] }
+/**
+ * A validated command; `pkgs` are the package operands, checked against the
+ * lock, and `uris` the deep links it opens.
+ */
+interface Match { pkgs: string[]; uris?: string[] }
 
 export class AdbShellPolicy {
   readonly lockedPackage?: string;
+  readonly helperPackages: readonly string[];
+  readonly allowedSchemes: readonly string[];
 
   constructor(opts: AdbShellPolicyOptions = {}) {
     if (opts.lockedPackage !== undefined) this.lockedPackage = assertPackageName(opts.lockedPackage);
+    this.helperPackages = (opts.helperPackages ?? []).map((p) => assertPackageName(p));
+    this.allowedSchemes = [...LOCK_DEFAULT_SCHEMES, ...(opts.allowedSchemes ?? []).map((raw) => {
+      const scheme = String(raw).toLowerCase().replace(/:$/, '');
+      if (!SCHEME_RE.test(scheme) || BLOCKED_SCHEMES.has(scheme) || LOCK_BLOCKED_SCHEMES.has(scheme)) {
+        throw new CommandNotAllowed(`deep link scheme ${JSON.stringify(raw)} cannot be allowed`, [String(raw)]);
+      }
+      return scheme;
+    })];
+  }
+
+  /** The same policy with another lock (or none); helpers and schemes are kept unless given. */
+  withLock(lockedPackage: string | undefined, allowedSchemes?: readonly string[]): AdbShellPolicy {
+    return new AdbShellPolicy({
+      lockedPackage,
+      helperPackages: this.helperPackages,
+      allowedSchemes: allowedSchemes ?? this.allowedSchemes.filter((s) => !LOCK_DEFAULT_SCHEMES.includes(s)),
+    });
   }
 
   /** Returns the arguments unchanged if allowed; throws CommandNotAllowed otherwise. */
@@ -114,8 +159,23 @@ export class AdbShellPolicy {
     const m = match(args);
     if (!m) throw new CommandNotAllowed(args.slice(0, 3).join(' '), args);
     if (this.lockedPackage) {
+      const locked = this.lockedPackage;
       for (const p of m.pkgs) {
-        if (p !== this.lockedPackage) throw new CommandNotAllowed(`package ${p} is outside the locked app ${this.lockedPackage}`, args);
+        if (p !== locked && !this.helperPackages.includes(p)) throw new CommandNotAllowed(`package ${p} is outside the locked app ${locked}`, args);
+      }
+      const uris = m.uris ?? [];
+      if (uris.length > 0) {
+        // A bare `-d` lets the system pick any handler (another app, the browser,
+        // the dialer). Under a lock the intent must be pinned to the locked app.
+        if (!m.pkgs.includes(locked) || m.pkgs.some((p) => p !== locked)) {
+          throw new CommandNotAllowed(`deep link must target the locked app ${locked} with -p or -n`, args);
+        }
+        for (const u of uris) {
+          const scheme = u.slice(0, u.indexOf(':')).toLowerCase();
+          if (LOCK_BLOCKED_SCHEMES.has(scheme) || !this.allowedSchemes.includes(scheme)) {
+            throw new CommandNotAllowed(`deep link scheme ${scheme}: is not allowed for the locked app ${locked}`, args);
+          }
+        }
       }
     }
     return args;
@@ -152,6 +212,7 @@ function match(a: readonly string[]): Match | null {
   switch (cmd) {
     case 'am':
       if (sub === 'force-stop' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
+      if (sub === 'instrument') return matchInstrument(a);
       if (sub === 'start') return matchAmStart(a.slice(2));
       if (sub === 'broadcast' && n === 7 && a[2] === '-a' && a[3] === 'android.intent.action.AIRPLANE_MODE'
         && a[4] === '--ez' && a[5] === 'state' && oneOf('true', 'false')(a[6]!)) return { pkgs: [] };
@@ -178,6 +239,10 @@ function match(a: readonly string[]): Match | null {
     case 'wm':
       if (sub === 'size' && (n === 2 || (n === 3 && (a[2] === 'reset' || /^\d{2,5}x\d{2,5}$/.test(a[2]!))))) return { pkgs: [] };
       if (sub === 'density' && (n === 2 || (n === 3 && (a[2] === 'reset' || UINT_RE.test(a[2]!))))) return { pkgs: [] };
+      return null;
+    case 'appops':
+      // Mock locations for the driver's SetLocation; nothing else in appops.
+      if (sub === 'set' && n === 5 && isPackageName(a[2]!) && a[3] === 'android:mock_location' && a[4] === 'allow') return { pkgs: [a[2]!] };
       return null;
     case 'getprop':
       if (n === 1 || (n === 2 && PROP_RE.test(a[1]!))) return { pkgs: [] };
@@ -217,8 +282,23 @@ function match(a: readonly string[]): Match | null {
  * `-c category`, `-p pkg`, `-e|--es key value`, `--ez key true|false`,
  * `--ei key int`. A start must name a component, a package or a URI.
  */
+/**
+ * The one instrumentation shape appolo-run uses:
+ * `am instrument -w -e port <n> -e token <hex> -e deviceId <serial> -e class <driver test> <driver runner>`.
+ */
+function matchInstrument(a: readonly string[]): Match | null {
+  const ok = a.length === 16 && a[2] === '-w'
+    && a[3] === '-e' && a[4] === 'port' && UINT_RE.test(a[5]!) && Number(a[5]) > 0 && Number(a[5]) <= 65535
+    && a[6] === '-e' && a[7] === 'token' && TOKEN_RE.test(a[8]!)
+    && a[9] === '-e' && a[10] === 'deviceId' && SERIAL_RE.test(a[11]!)
+    && a[12] === '-e' && a[13] === 'class' && a[14] === APPOLO_INSTRUMENTATION_CLASS
+    && a[15] === APPOLO_INSTRUMENTATION_RUNNER;
+  return ok ? { pkgs: [] } : null;
+}
+
 function matchAmStart(o: readonly string[]): Match | null {
   const pkgs: string[] = [];
+  const uris: string[] = [];
   let target = false;
   for (let i = 0; i < o.length; i++) {
     const flag = o[i]!;
@@ -238,7 +318,7 @@ function matchAmStart(o: readonly string[]): Match | null {
       case '-a': case '-c': if (!INTENT_NAME_RE.test(v)) return null; break;
       case '-d':
         try { assertDeepLink(v); } catch { return null; }
-        target = true; break;
+        uris.push(v); target = true; break;
       case '-e': case '--es': case '--ez': case '--ei': {
         const val = next();
         if (val === undefined || !EXTRA_KEY_RE.test(v)) return null;
@@ -250,5 +330,5 @@ function matchAmStart(o: readonly string[]): Match | null {
       default: return null;
     }
   }
-  return target ? { pkgs } : null;
+  return target ? { pkgs, uris } : null;
 }

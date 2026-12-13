@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,6 +44,16 @@ export abstract class GrpcDriverBase implements Driver {
   private readonly quality: number;
   private disposed = false;
   private started = false;
+  /** The one in-flight driver restart; concurrent failures share it. */
+  private restarting: Promise<void> | null = null;
+  /**
+   * Per-driver secret passed to the on-device driver at launch and sent as
+   * gRPC metadata on every call. The driver rejects calls without it, so
+   * another local process (or another runner's session on a reused port)
+   * cannot drive this device, and this host notices when it reached a driver
+   * it did not start.
+   */
+  protected readonly sessionToken = randomBytes(24).toString('hex');
 
   constructor(opts: BaseDriverOptions) {
     this.device = opts.device;
@@ -58,7 +69,7 @@ export abstract class GrpcDriverBase implements Driver {
   /** Host-side handling of an action. Return true when handled, false to fall through to the gRPC driver. */
   protected abstract performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean>;
   /** Restart the on-device driver after it died. Must leave it ready or throw. */
-  protected abstract restartDriver(signal?: AbortSignal): Promise<void>;
+  protected abstract restartDriver(signal: AbortSignal): Promise<void>;
   abstract startRecording(path: string): Promise<void>;
   abstract stopRecording(): Promise<void>;
 
@@ -97,6 +108,10 @@ export abstract class GrpcDriverBase implements Driver {
     if (this.disposed) return;
     this.disposed = true;
     const errors = await this.cleanup.runAll();
+    // A restart that was in flight stops at its next lifetime check; anything
+    // it registered before that is cleaned up here.
+    await this.restarting?.catch(() => undefined);
+    if (this.cleanup.size > 0) errors.push(...(await this.cleanup.runAll()));
     this.rpc.close();
     this.unregisterSignals?.();
     this.unregisterSignals = null;
@@ -122,8 +137,10 @@ export abstract class GrpcDriverBase implements Driver {
   }
 
   async waitForStable(opts: WaitForStableOptions = {}): Promise<StableObservation> {
-    const result = await pollUntilStable(async (signal) => {
-      const raw = await this.read('getRawScreenshot', { quality: 30 }, { timeoutMs: 10_000, signal });
+    // No restart from inside the wait: a restart takes up to the readiness
+    // timeout and would blow the cap. A dead driver fails the wait instead.
+    const result = await pollUntilStable(async (signal, timeoutMs) => {
+      const raw = await this.read('getRawScreenshot', { quality: 30 }, { timeoutMs, signal, restart: false });
       if (!raw.success || !raw.screenshot || raw.screenshot.length === 0) {
         throw new DriverActionError('waitForStable', raw.message ?? 'driver returned no screenshot');
       }
@@ -205,13 +222,70 @@ export abstract class GrpcDriverBase implements Driver {
    * Read-only RPC. If the driver died, restart it once and retry: reads have
    * no side effects, so replaying them is safe.
    */
-  protected async read<M extends RpcMethod>(method: M, req: RpcMap[M][0], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<RpcMap[M][1]> {
+  protected async read<M extends RpcMethod>(method: M, req: RpcMap[M][0], opts: { timeoutMs?: number; signal?: AbortSignal; restart?: boolean } = {}): Promise<RpcMap[M][1]> {
+    const callOpts = { timeoutMs: opts.timeoutMs, signal: opts.signal };
     try {
-      return await this.rpc.call(method, req, opts);
+      return await this.rpc.call(method, req, callOpts);
     } catch (e) {
-      if (!isDriverGone(e) || opts.signal?.aborted) throw e;
-      await this.restartDriver(opts.signal);
-      return this.rpc.call(method, req, opts);
+      if (!isDriverGone(e) || opts.signal?.aborted || opts.restart === false || this.isShutDown()) throw e;
+      await this.restartOnce(opts.signal);
+      return this.rpc.call(method, req, callOpts);
+    }
+  }
+
+  /** True once dispose (or a fatal setup failure) started; nothing may be (re)started after that. */
+  protected isShutDown(): boolean {
+    return this.disposed || this.lifetime.signal.aborted;
+  }
+
+  /** Throws if the driver is shutting down. Call right before creating a process or connection. */
+  protected assertAlive(): void {
+    if (this.isShutDown()) throw new DriverNotReadyError('aborted', `driver for ${this.device.id} was disposed`);
+  }
+
+  /**
+   * Restart the on-device driver, at most once at a time: concurrent callers
+   * that saw the driver die share one restart. Never restarts after dispose.
+   * The restart runs on the driver's lifetime signal; a caller's own signal
+   * only stops that caller's wait.
+   */
+  protected async restartOnce(signal?: AbortSignal): Promise<void> {
+    this.assertAlive();
+    this.restarting ??= this.restartDriver(this.lifetime.signal).finally(() => { this.restarting = null; });
+    const shared = this.restarting;
+    if (!signal) return shared;
+    if (signal.aborted) throw abortError(signal);
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([shared, new Promise<never>((_, reject) => {
+        onAbort = () => reject(abortError(signal));
+        signal.addEventListener('abort', onAbort, { once: true });
+      })]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
+   * After readiness: ask the driver who it is. It must accept this session's
+   * token and report the device this adapter was created for; otherwise the
+   * port reaches some other driver (another runner's session, a stale forward).
+   */
+  protected async verifyDriverIdentity(signal: AbortSignal): Promise<void> {
+    let info;
+    try {
+      info = await this.rpc.call('getDriverInfo', {}, { timeoutMs: 5_000, signal });
+    } catch (e) {
+      if (signal.aborted) throw e;
+      const code = (e as { code?: unknown }).code;
+      if (code === 16 /* UNAUTHENTICATED */) {
+        throw new DriverNotReadyError('identity_mismatch', 'the driver on this port rejected our session token (it belongs to another session)', { cause: e });
+      }
+      throw new DriverNotReadyError('grpc_unreachable', `GetDriverInfo failed: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+    }
+    if (!info.success) throw new DriverNotReadyError('identity_mismatch', `GetDriverInfo reported failure: ${info.message ?? ''}`);
+    if (info.deviceId !== this.device.id) {
+      throw new DriverNotReadyError('identity_mismatch', `the driver on this port serves device ${JSON.stringify(info.deviceId ?? '')}, expected ${JSON.stringify(this.device.id)}`);
     }
   }
 
@@ -226,7 +300,8 @@ export abstract class GrpcDriverBase implements Driver {
       res = await this.rpc.call(method, req, { signal, timeoutMs });
     } catch (e) {
       if (isDriverGone(e) && !signal?.aborted) {
-        await this.restartDriver(signal).catch(() => undefined);
+        if (this.isShutDown()) throw new DriverActionError(method, 'driver connection lost: the driver was disposed', { cause: e });
+        await this.restartOnce(signal).catch(() => undefined);
         throw new DriverActionError(method, 'driver connection lost during the action; the driver was restarted but the action was not replayed', { cause: e });
       }
       throw e;

@@ -21,7 +21,7 @@ A selector is a string from the test file. One without a known prefix is plain t
 | `Home` | text or label equal to `Home` (both trimmed, case-sensitive); if nothing matches, the same compared case-insensitively |
 | `text:Sign in` | text or label exactly `Sign in` (trimmed, case-sensitive, no fallback) |
 | `contains:sign` | text or label containing `sign`, case-insensitive |
-| `id:login` | resource id (Android) or accessibility identifier (iOS) equal to `login`; on Android `com.app:id/login` also matches `id:login` |
+| `id:login` | resource id (Android) or accessibility identifier (iOS) equal to `login`; `id:com.app:id/login` is the same as `id:login`, since the parsed hierarchy keeps only the short name |
 | `role:button` | nodes whose role is `button` (case-insensitive) |
 | `role:button "Sign in"` | role `button` and plain-text match on `Sign in` |
 
@@ -32,9 +32,13 @@ prefix, use `text:`, as in `text:id:x`. Empty values and `role:` without a role 
 Code can pass a structured `Selector` (`{ id, text, contains, plain, role }`) to `findNodes`;
 every field set must match.
 
-Only on-screen nodes match: bounds with non-zero width and height that, when the observation
-carries the screen size, overlap the screen. Enabled or disabled does not matter. Several matches
-are not an error.
+Text comparisons trim and NFC-normalize both sides, so `Café` matches whether the app composes
+the accent or not.
+
+Only on-screen nodes match: not reported invisible by the driver (Android `is_visible_to_user:
+false`), bounds with non-zero width and height and, when the observation carries a screen size
+with both sides above zero, bounds that overlap the screen. Enabled or disabled does not matter.
+Several matches are not an error for `findNodes`, `visible` or `not_visible`.
 
 ## Assertions
 
@@ -42,14 +46,24 @@ are not an error.
 | --- | --- |
 | `visible: <selector>` | at least one node matches |
 | `not_visible: <selector>` | no node matches |
-| `text_equals: {target, value}` | a node matching `target` has text (or, without text, label) equal to `value`, both trimmed |
+| `text_equals: {target, value}` | exactly one node matches `target` and its text or its label equals `value` (an iOS switch labelled `Wi-Fi` with value `1` passes for both) |
 | `app_in_foreground: <app id>` | the foreground app id is exactly that |
-| `checked: <selector>` | a node matching it has `checked: true` |
+| `checked: <selector>` | exactly one node matches and it has `checked: true` |
+
+`text_equals` and `checked` read one node, so a selector matching several fails with
+`ambiguous selector (N matches)` and lists up to three; narrow it with `id:` or `role:`. Every
+assertion except `app_in_foreground` fails with `hierarchy empty` on an observation whose
+hierarchy is empty: that is no reading, not an empty screen.
 
 `evaluateAssertion(assertion, observation)` checks one observation.
 `waitForAssertion(driver, assertion, { timeoutMs = 5000, pollMs = 300, signal })` observes,
 evaluates and polls until the assertion passes or the timeout runs out; the last poll lands on the
-deadline. It uses only `driver.observe`. A malformed selector throws before the device is touched;
-abort rejects with the signal's reason.
+deadline. It uses only `driver.observe`, and each observe gets a signal that aborts at the deadline;
+one that has not returned by then fails the wait with `observe timed out`. A failing observe is
+retried until the deadline (its error becomes the reason). `not_visible` passes only after two
+consecutive non-empty readings at least `pollMs` apart both lack the element, so a screen that has
+not rendered yet does not pass it. A malformed selector, or a `timeoutMs`/`pollMs` that is not a
+finite number >= 0 (`RangeError`), throws before the device is touched; abort rejects with the
+signal's reason.
 
 Making a failed assertion fail the test whatever the model says is the runner's job.

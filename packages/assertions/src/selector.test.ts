@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { UiNode } from '@appolo/devices';
+import { parseHierarchy, type UiNode } from '@appolo/devices';
 import { findNodes, isOnScreen, parseSelector, SelectorSyntaxError } from './selector.js';
 import { node } from './test-helpers.js';
 
 const tree: UiNode[] = [
   node({ text: 'Home', role: 'text' }),
-  node({ id: 'com.example:id/sign_in', text: 'Sign in', role: 'button' }),
+  // Built through the real parser, which keeps only the short name of a resource id.
+  ...parseHierarchy(JSON.stringify([
+    { uuid: 's', text: 'Sign in', resource_id: 'com.example:id/sign_in', class: 'android.widget.Button', bounds: [0, 0, 100, 40] },
+  ]), 'android'),
   node({ label: 'Sign In help', role: 'link' }),
   node({ id: 'remember', label: 'Remember me', role: 'checkbox', checked: true }),
   node({ text: '  Settings  ', role: 'button' }),
@@ -26,10 +29,11 @@ test('parseSelector: prefixes, role with text, plain fallback', () => {
   assert.deepEqual(parseSelector('role:button "Sign in"'), { role: 'button', plain: 'Sign in' });
   assert.deepEqual(parseSelector('Total: 5'), { plain: 'Total: 5' });
   assert.deepEqual(parseSelector('text:id:x'), { text: 'id:x' });
+  assert.deepEqual(parseSelector('id:com.example:id/sign_in'), { id: 'sign_in' });
 });
 
 test('parseSelector: rejects empty and malformed selectors', () => {
-  for (const bad of ['', '   ', 'id:', 'role:', 'role:button Sign in', 'role:button ""']) {
+  for (const bad of ['', '   ', 'id:', 'id:com.example:id/', 'role:', 'role:button Sign in', 'role:button ""']) {
     assert.throws(() => parseSelector(bad), SelectorSyntaxError, bad);
   }
 });
@@ -75,4 +79,38 @@ test('visibility: empty bounds never match; off-screen only when the screen size
   assert.equal(isOnScreen(node({ bounds: { x: -50, y: 10, width: 60, height: 10 } }), screen), true);
   assert.equal(isOnScreen(node({ bounds: { x: -60, y: 10, width: 60, height: 10 } }), screen), false);
   assert.equal(isOnScreen(node({ enabled: false }), screen), true);
+});
+
+test('id: full Android resource id matches a node parsed by parseHierarchy', () => {
+  assert.equal(tree[1]!.id, 'sign_in');
+  assert.equal(findNodes(tree, 'id:com.example:id/sign_in', screen).length, 1);
+  // A hand-made node that kept the full id still matches either form.
+  const full = [node({ id: 'com.example:id/sign_in' })];
+  assert.equal(findNodes(full, 'id:com.example:id/sign_in', screen).length, 1);
+  assert.equal(findNodes(full, 'id:sign_in', screen).length, 1);
+});
+
+test('visibility: a 0x0 or negative screen size counts as unknown', () => {
+  assert.equal(findNodes(tree, 'Sign in', { width: 0, height: 0 }).length, 1);
+  assert.equal(findNodes(tree, 'Offscreen', { width: 1080, height: -1 }).length, 1);
+});
+
+test('visibility: Android is_visible_to_user=false never matches', () => {
+  const h = parseHierarchy(JSON.stringify([
+    { uuid: 'a', text: 'Shown', class: 'android.widget.TextView', bounds: [0, 0, 100, 40], is_visible_to_user: true },
+    { uuid: 'b', text: 'Covered', class: 'android.widget.TextView', bounds: [0, 0, 100, 40], is_visible_to_user: false },
+    { uuid: 'c', text: 'Unknown', class: 'android.widget.TextView', bounds: [0, 0, 100, 40] },
+  ]), 'android');
+  assert.deepEqual(h.map((n) => n.visibleToUser), [true, false, undefined]);
+  assert.equal(findNodes(h, 'Shown', screen).length, 1);
+  assert.equal(findNodes(h, 'Covered', screen).length, 0);
+  assert.equal(findNodes(h, 'Unknown', screen).length, 1);
+});
+
+test('unicode: composed and decomposed text compare equal (NFC on both sides)', () => {
+  const nfd = 'Cafe\u0301';
+  const nfc = 'Caf\u00e9';
+  const h = parseHierarchy(JSON.stringify([{ uuid: 'a', text: nfd, class: 'android.widget.TextView', bounds: [0, 0, 100, 40] }]), 'android');
+  for (const sel of [nfc, `text:${nfc}`, 'contains:caf\u00e9', nfd]) assert.equal(findNodes(h, sel, screen).length, 1, sel);
+  assert.equal(findNodes(h, { text: nfc }, screen).length, 1);
 });

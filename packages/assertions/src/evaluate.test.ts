@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import type { Driver, Observation, UiNode } from '@appolo/devices';
+import { parseHierarchy, type Driver, type Observation, type UiNode } from '@appolo/devices';
 import type { Assertion } from '@appolo/spec';
 import { evaluateAssertion, waitForAssertion } from './evaluate.js';
 import { SelectorSyntaxError } from './selector.js';
@@ -73,9 +73,10 @@ test('timeout: fails after timeoutMs with the last reason, polling up to the dea
 });
 
 test('not_visible waits for an element to go away', async () => {
-  const d = fakeDevice((t) => obs(t < 600 ? [node({ text: 'Spinner' })] : []));
+  const d = fakeDevice((t) => obs(t < 600 ? [node({ text: 'Spinner' })] : [node({ text: 'Home' })]));
   const r = await waitForAssertion(d.driver, { not_visible: 'Spinner' }, { now: d.now, sleep: d.sleep });
-  assert.deepEqual([r.passed, r.attempts], [true, 3]);
+  // Absent at 600, confirmed at 900.
+  assert.deepEqual([r.passed, r.attempts, r.elapsedMs], [true, 4, 900]);
 });
 
 test('real timers: short poll and timeout', async () => {
@@ -119,4 +120,88 @@ test('No LLM call: evaluation takes no model client and only observes the device
   // Package: no dependency on a model provider or the agent.
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
   assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@appolo/devices', '@appolo/spec']);
+});
+
+test('not_visible: an empty hierarchy is no reading; fails at the deadline with "hierarchy empty"', async () => {
+  assert.deepEqual(evaluateAssertion({ not_visible: 'Error' }, obs([])), { passed: false, reason: 'hierarchy empty' });
+  const d = fakeDevice(() => obs([]));
+  const r = await waitForAssertion(d.driver, { not_visible: 'Error' }, { timeoutMs: 1000, now: d.now, sleep: d.sleep });
+  assert.equal(r.passed, false);
+  assert.match(r.reason, /^hierarchy empty after 1000 ms/);
+});
+
+test('not_visible: needs two consecutive non-empty readings without it, pollMs apart', async () => {
+  // Not rendered at 0, empty at 300, rendered at 600 without the error, error flashes at 900.
+  const at = (t: number): UiNode[] => t === 0 ? [] : t === 300 ? [node({ text: 'Home' })] : t === 600 ? [node({ text: 'Error' })] : [node({ text: 'Home' })];
+  const d = fakeDevice((t) => obs(at(t)));
+  const r = await waitForAssertion(d.driver, { not_visible: 'Error' }, { now: d.now, sleep: d.sleep });
+  assert.equal(r.passed, true);
+  assert.deepEqual(d.observed, [0, 300, 600, 900, 1200]);
+  // A single absent reading right before the deadline is not enough.
+  const d2 = fakeDevice((t) => obs(t < 900 ? [node({ text: 'Error' })] : [node({ text: 'Home' })]));
+  const r2 = await waitForAssertion(d2.driver, { not_visible: 'Error' }, { timeoutMs: 1000, now: d2.now, sleep: d2.sleep });
+  assert.equal(r2.passed, false);
+  assert.match(r2.reason, /not yet confirmed after 1000 ms/);
+});
+
+test('transient observe errors are retried until the deadline; only abort rethrows', async () => {
+  let calls = 0;
+  const flaky: Pick<Driver, 'observe'> = {
+    observe: async () => { if (++calls === 1) throw new Error('transient'); return obs([node({ text: 'Home' })]); },
+  };
+  const r = await waitForAssertion(flaky, { visible: 'Home' }, { pollMs: 1 });
+  assert.deepEqual([r.passed, r.attempts], [true, 2]);
+  const d = fakeDevice(() => { throw new Error('adb gone'); });
+  const r2 = await waitForAssertion(d.driver, { visible: 'Home' }, { timeoutMs: 600, now: d.now, sleep: d.sleep });
+  assert.equal(r2.passed, false);
+  assert.equal(r2.attempts, 3);
+  assert.match(r2.reason, /^observe failed: adb gone after 600 ms/);
+});
+
+test('a hung observe is cut off at timeoutMs and fails with "timed out"', async () => {
+  let seen: AbortSignal | undefined;
+  const hung: Pick<Driver, 'observe'> = { observe: (s) => { seen = s; return new Promise(() => {}); } };
+  const t0 = Date.now();
+  const r = await waitForAssertion(hung, { visible: 'X' }, { timeoutMs: 50 });
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(r.passed, false);
+  assert.match(r.reason, /timed out/);
+  assert.equal(seen?.aborted, true);
+  // Caller abort during a hung observe still rejects with the caller's reason.
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(new Error('stop')), 10);
+  await assert.rejects(waitForAssertion(hung, { visible: 'X' }, { timeoutMs: 5000, signal: ac.signal }), /stop/);
+});
+
+test('timeoutMs and pollMs must be finite and >= 0', async () => {
+  const d = fakeDevice(() => obs([]));
+  for (const opts of [{ timeoutMs: NaN }, { timeoutMs: -1 }, { timeoutMs: Infinity }, { pollMs: NaN }, { pollMs: -5 }]) {
+    await assert.rejects(waitForAssertion(d.driver, { visible: 'X' }, opts), RangeError, JSON.stringify(opts));
+  }
+  assert.deepEqual(d.observed, []);
+});
+
+test('checked and text_equals fail on an ambiguous selector, listing up to 3 matches', () => {
+  const boxes = obs([1, 2, 3, 4].map((i) => node({ role: 'checkbox', label: `Opt ${i}`, checked: i === 2 })));
+  const r = evaluateAssertion({ checked: 'role:checkbox' }, boxes);
+  assert.equal(r.passed, false);
+  assert.match(r.reason, /ambiguous selector \(4 matches\): checkbox "Opt 1", checkbox "Opt 2", checkbox "Opt 3", \.\.\.$/);
+  const t = evaluateAssertion({ text_equals: { target: 'role:checkbox', value: 'Opt 1' } }, boxes);
+  assert.match(t.reason, /ambiguous selector \(4 matches\)/);
+  assert.equal(evaluateAssertion({ checked: 'Opt 2' }, boxes).passed, true);
+});
+
+test('text_equals passes when text or label equals the value', () => {
+  // iOS switch: label "Wi-Fi", value "1".
+  const sw = obs(parseHierarchy(JSON.stringify([{ uuid: 'a', elementType: 40, label: 'Wi-Fi', value: '1', bounds: [0, 0, 100, 40] }]), 'ios'));
+  assert.equal(evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: 'Wi-Fi' } }, sw).passed, true);
+  assert.equal(evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: '1' } }, sw).passed, true);
+  const r = evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: '0' } }, sw);
+  assert.equal(r.passed, false);
+  assert.match(r.reason, /has text "1" \/ "Wi-Fi", expected "0"/);
+});
+
+test('text_equals compares NFC-normalized text', () => {
+  const o = obs([node({ id: 'name', text: 'Jose\u0301' })]);
+  assert.equal(evaluateAssertion({ text_equals: { target: 'id:name', value: 'Jos\u00e9' } }, o).passed, true);
 });

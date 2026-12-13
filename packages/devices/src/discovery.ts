@@ -1,13 +1,20 @@
 import type { DeviceInfo } from './types.js';
 import { Adb } from './android/adb.js';
 import { Simctl } from './ios/simctl.js';
+import { Devicectl, deviceStateOf, isDevicectlMissing } from './ios/devicectl.js';
 
 export interface DiscoveryOptions {
   adb?: Adb;
   simctl?: Simctl;
+  devicectl?: Devicectl;
   /** Skip iOS discovery (default: skip when not on macOS). */
   ios?: boolean;
   android?: boolean;
+  /**
+   * Also list physical iOS devices with devicectl (only where iOS discovery
+   * runs). Off by default until the real-device adapter is wired into the pool.
+   */
+  iosDevices?: boolean;
   signal?: AbortSignal;
 }
 
@@ -19,7 +26,10 @@ export interface DiscoveryOptions {
 export async function discoverDevices(opts: DiscoveryOptions = {}): Promise<DeviceInfo[]> {
   const out: DeviceInfo[] = [];
   if (opts.android !== false) out.push(...(await discoverAndroid(opts.adb ?? new Adb(), opts.signal)));
-  if (opts.ios ?? process.platform === 'darwin') out.push(...(await discoverIos(opts.simctl ?? new Simctl(), opts.signal)));
+  if (opts.ios ?? process.platform === 'darwin') {
+    out.push(...(await discoverIos(opts.simctl ?? new Simctl(), opts.signal)));
+    if (opts.iosDevices) out.push(...(await discoverIosDevices(opts.devicectl ?? new Devicectl(), opts.signal)));
+  }
   return out;
 }
 
@@ -74,4 +84,22 @@ export async function discoverIos(simctl: Simctl, signal?: AbortSignal): Promise
     osVersion: s.osVersion,
     state: s.state === 'Booted' ? 'ready' as const : s.state === 'Booting' ? 'booting' as const : 'shutdown' as const,
   }));
+}
+
+/**
+ * Physical iOS/iPadOS devices from `devicectl list devices`, with the hardware
+ * UDID as id. Missing devicectl (no Xcode, or Xcode older than 15) means no
+ * devices, not an error.
+ */
+export async function discoverIosDevices(devicectl: Devicectl, signal?: AbortSignal): Promise<DeviceInfo[]> {
+  let devices;
+  try {
+    devices = await devicectl.listDevices({ signal, timeoutMs: 30_000 });
+  } catch (e) {
+    if (isDevicectlMissing(e)) return [];
+    throw e;
+  }
+  return devices
+    .filter((d) => d.reality === 'physical' && d.platform === 'iOS')
+    .map((d) => ({ id: d.udid, platform: 'ios' as const, kind: 'physical' as const, name: d.name, osVersion: d.osVersion, state: deviceStateOf(d) }));
 }

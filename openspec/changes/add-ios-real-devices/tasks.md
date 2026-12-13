@@ -7,9 +7,9 @@
 
 ## 2. Device tools and discovery (appolo-a2g.1)
 
-- [ ] 2.1 `Devicectl` wrapper (list devices, install, uninstall, list apps and processes, terminate) with JSON through a private temp file
-- [ ] 2.2 Discovery of physical iOS devices: hardware UDID as id, readiness from pairing, wired transport and Developer Mode, iOS 18+
-- [ ] 2.3 Tests: parser fixtures (identifier differs from udid, tunnel down, Wi-Fi only, not paired, Developer Mode off, old iOS), missing tool, temp file removed
+- [x] 2.1 `Devicectl` wrapper (list devices, install, uninstall, list apps and processes, terminate) with JSON through a private temp file
+- [x] 2.2 Discovery of physical iOS devices (opt-in `iosDevices` until group 4 wires the adapter): hardware UDID as id, readiness from pairing, wired transport and Developer Mode, iOS 18+
+- [x] 2.3 Tests: parser fixtures (identifier differs from udid, tunnel down, Wi-Fi only, not paired, Developer Mode off, old iOS), missing tool, temp file removed
 
 ## 3. App metadata validation (appolo-a2g.3)
 

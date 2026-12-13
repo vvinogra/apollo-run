@@ -111,3 +111,81 @@ test('totals are kept incrementally (no O(n^2) charge/total)', () => {
   assert.ok(Math.abs(m.total().costUsd - 20) < 1e-6);
   assert.equal(m.calls('t3').length, 2_000);
 });
+
+test('onRecord listeners see each recorded call with totals updated, and can unsubscribe', () => {
+  const m = new CostMeter({ perTest: { usd: 0.1 } });
+  const seen: number[] = [];
+  const off = m.onRecord((r) => seen.push(m.total(r.testId).costUsd));
+  m.settle(undefined, rec(0.05, { testId: 'a' }));
+  assert.throws(() => m.charge(rec(0.1, { testId: 'a' })), BudgetExceeded);
+  off();
+  m.charge(rec(0.01));
+  assert.deepEqual(seen.map((v) => Math.round(v * 100) / 100), [0.05, 0.15]);
+});
+
+test('a throwing onRecord listener does not break settle/charge or the other listeners', () => {
+  const errors: unknown[] = [];
+  const m = new CostMeter({ perTest: { usd: 0.1 }, onListenerError: (e, r) => errors.push([e, r.seq]) });
+  const seen: number[] = [];
+  m.onRecord(() => { throw new Error('boom'); });
+  m.onRecord((r) => seen.push(r.seq));
+  const { record, exceeded } = m.settle(undefined, rec(0.05, { testId: 'a' }));
+  assert.equal(exceeded, undefined);
+  assert.equal(record.seq, 1);
+  // charge still throws BudgetExceeded (not the listener's error) once over the limit.
+  assert.throws(() => m.charge(rec(0.2, { testId: 'a' })), BudgetExceeded);
+  assert.deepEqual(seen, [1, 2], 'later listeners still ran');
+  assert.equal(errors.length, 2);
+  assert.equal(((errors[0] as unknown[])[0] as Error).message, 'boom');
+  assert.ok(Math.abs(m.total().costUsd - 0.25) < 1e-12, 'both calls recorded');
+});
+
+test('by default a listener error is rethrown from a microtask, not from settle', async () => {
+  const original = globalThis.queueMicrotask;
+  const queued: (() => void)[] = [];
+  globalThis.queueMicrotask = (fn) => { queued.push(fn); };
+  let ran = false;
+  try {
+    const m = new CostMeter();
+    m.onRecord(() => { throw new Error('later'); });
+    m.onRecord(() => { ran = true; });
+    m.settle(undefined, rec(0.01));
+  } finally {
+    globalThis.queueMicrotask = original;
+  }
+  assert.equal(ran, true);
+  assert.equal(queued.length, 1);
+  assert.throws(() => queued[0]!(), /later/);
+});
+
+test('dollar limits allow for float error: ten $0.10 calls reach a $1 limit', () => {
+  const m = new CostMeter({ run: { usd: 1 }, perTest: { usd: 1 } });
+  for (let i = 0; i < 10; i++) {
+    const { exceeded } = m.settle(undefined, rec(0.1, { testId: 'a' }));
+    assert.equal(exceeded, undefined, 'reaching the limit is not exceeding it');
+  }
+  assert.notEqual(m.total().costUsd, 1, 'the float sum really is short of 1');
+  assert.throws(() => m.check('a'), (e: unknown) => e instanceof BudgetExceeded && e.scope === 'run');
+  assert.throws(() => m.tryReserve('a', { costUsd: 0.01, tokens: 1 }), BudgetExceeded);
+  // A sum a hair over the limit, within epsilon, is not reported as exceeded.
+  const m2 = new CostMeter({ run: { usd: 0.3 } });
+  m2.settle(undefined, rec(0.1));
+  assert.equal(m2.settle(undefined, rec(0.2)).exceeded, undefined); // 0.1 + 0.2 = 0.30000000000000004
+});
+
+test('fits uses the same epsilon for concurrent reservations', () => {
+  const m = new CostMeter({ run: { usd: 0.3 } });
+  assert.ok(m.tryReserve(undefined, { costUsd: 0.1, tokens: 0 }));
+  // 0.1 + 0.2 = 0.30000000000000004 in floats: it fits within the epsilon.
+  assert.ok(m.tryReserve(undefined, { costUsd: 0.2, tokens: 0 }));
+  assert.equal(m.tryReserve(undefined, { costUsd: 0.01, tokens: 0 }), undefined);
+});
+
+test('getRunLimits returns a copy of the current run limits', () => {
+  const m = new CostMeter({ run: { usd: 2 } });
+  const l = m.getRunLimits();
+  l.usd = 5;
+  assert.deepEqual(m.getRunLimits(), { usd: 2 });
+  m.setRunLimits({ usd: 3, tokens: 10 });
+  assert.deepEqual(m.getRunLimits(), { usd: 3, tokens: 10 });
+});

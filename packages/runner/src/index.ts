@@ -1,21 +1,25 @@
-export interface Budgets {
-  /** Per LLM call. Every call gets an AbortSignal. */
-  callTimeoutMs: number;
-  testTimeoutS: number;
-  runTimeoutS: number;
-  maxActionsPerStep: number;
-  maxCostUsdPerTest: number;
-  maxCostUsdPerRun: number;
-}
-
-export const DEFAULT_BUDGETS: Budgets = {
-  callTimeoutMs: 60_000,
-  testTimeoutS: 600,
-  runTimeoutS: 3_600,
-  maxActionsPerStep: 25,
-  maxCostUsdPerTest: 1,
-  maxCostUsdPerRun: 20,
-};
+export {
+  BudgetConfigError,
+  DEFAULT_BUDGETS,
+  MAX_TIMER_MS,
+  RunBudget,
+  RunBudgetExhaustedError,
+  TestAbortedError,
+  TestIdReusedError,
+  resolveTestBudget,
+  systemClock,
+  validateRunBudgetConfig,
+  type AbortReason,
+  type BudgetAbortScope,
+  type BudgetValues,
+  type Budgets,
+  type Clock,
+  type EffectiveBudget,
+  type RunBudgetConfig,
+  type RunBudgetOptions,
+  type TestBudget,
+  type TestBudgetSpec,
+} from './budget.js';
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 

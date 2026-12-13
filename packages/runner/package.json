@@ -8,7 +8,8 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "pretest": "tsc -b tsconfig.json",
+    "test": "node --test 'dist/**/*.test.js'",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

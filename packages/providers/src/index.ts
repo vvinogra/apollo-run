@@ -19,7 +19,7 @@ export {
   type ProvidersConfigInput,
   type Env,
 } from './config.js';
-export { CostMeter, type BudgetLimits, type CallRecord, type CallOutcome, type CostSummary, type Reservation, type SpendEstimate } from './budget.js';
+export { CostMeter, USD_EPSILON, usdOver, usdReached, type BudgetLimits, type ListenerErrorHandler, type CallRecord, type CallOutcome, type CostSummary, type Reservation, type SpendEstimate } from './budget.js';
 export { estimateTokens, CHARS_PER_TOKEN, IMAGE_TOKENS, type TokenEstimateOptions } from './estimate.js';
 export { modelQuirks, type ModelQuirks } from './models.js';
 export { DEFAULT_PRICING, lookupPrice, costOf, type PriceLookup } from './pricing.js';

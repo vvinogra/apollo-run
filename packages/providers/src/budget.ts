@@ -86,6 +86,21 @@ interface Waiter {
   reject(e: unknown): void;
 }
 
+/**
+ * Tolerance for dollar comparisons. Costs are sums of floats (ten $0.10 calls total
+ * $0.9999999999999999), so a limit counts as reached when spend is within this of it, and as
+ * exceeded only when spend is more than this over it. Use it for any check against a meter limit.
+ */
+export const USD_EPSILON = 1e-9;
+
+/** Spend has reached `limit` (within USD_EPSILON). */
+export const usdReached = (spent: number, limit: number): boolean => spent >= limit - USD_EPSILON;
+/** Spend is over `limit` (by more than USD_EPSILON). */
+export const usdOver = (spent: number, limit: number): boolean => spent > limit + USD_EPSILON;
+
+/** Receives an error thrown by an `onRecord` listener, with the record it was called for. */
+export type ListenerErrorHandler = (error: unknown, record: CallRecord) => void;
+
 const newBucket = (): Bucket => ({ spent: emptyUsage(), reservedUsd: 0, reservedTokens: 0, inFlight: 0, records: [] });
 
 /**
@@ -111,10 +126,27 @@ export class CostMeter {
   private readonly testLimits = new Map<string, BudgetLimits>();
   private seq = 0;
   private readonly waiters: Waiter[] = [];
+  private readonly listeners = new Set<(record: CallRecord) => void>();
+  private readonly onListenerError: ListenerErrorHandler;
 
-  constructor(limits: { run?: BudgetLimits; perTest?: BudgetLimits } = {}) {
+  /**
+   * `onListenerError` receives errors thrown by `onRecord` listeners. By default they are
+   * rethrown from a microtask (so they surface as an uncaught exception) rather than from
+   * `charge`/`settle`, which have already recorded the call.
+   */
+  constructor(limits: { run?: BudgetLimits; perTest?: BudgetLimits; onListenerError?: ListenerErrorHandler } = {}) {
     this.runLimits = limits.run ?? {};
     this.defaultTestLimits = limits.perTest ?? {};
+    this.onListenerError = limits.onListenerError ?? ((error) => {
+      queueMicrotask(() => {
+        throw error;
+      });
+    });
+  }
+
+  /** The current run limits. */
+  getRunLimits(): BudgetLimits {
+    return { ...this.runLimits };
   }
 
   /** Set or change limits (the runner sets these from the test spec and CLI flags). */
@@ -129,6 +161,17 @@ export class CostMeter {
   setTestLimits(testId: string, limits: BudgetLimits): void {
     this.testLimits.set(testId, limits);
     this.wake();
+  }
+
+  /**
+   * Call `listener` after each call is recorded (by `charge` or `settle`), once totals include
+   * it. Lets the runner abort a test as soon as its spend reaches a limit. Returns an unsubscribe.
+   * A listener that throws does not stop the others or the recording call: its error goes to
+   * `onListenerError` (see the constructor).
+   */
+  onRecord(listener: (record: CallRecord) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
   }
 
   private limitsFor(testId: string): BudgetLimits {
@@ -245,7 +288,7 @@ export class CostMeter {
 
   private fits(b: Bucket, limits: BudgetLimits, est: SpendEstimate): boolean {
     if (b.inFlight === 0) return true; // the at-limit check already passed; a lone call may proceed
-    if (limits.usd !== undefined && b.spent.costUsd + b.reservedUsd + est.costUsd > limits.usd) return false;
+    if (limits.usd !== undefined && usdOver(b.spent.costUsd + b.reservedUsd + est.costUsd, limits.usd)) return false;
     const tokens = b.spent.inputTokens + b.spent.outputTokens;
     if (limits.tokens !== undefined && tokens + b.reservedTokens + est.tokens > limits.tokens) return false;
     return true;
@@ -271,6 +314,13 @@ export class CostMeter {
     else this.wake();
     const exceeded = this.over('run', this.run.spent, this.runLimits)
       ?? (full.testId !== undefined ? this.over('test', this.total(full.testId), this.limitsFor(full.testId)) : undefined);
+    for (const l of [...this.listeners]) {
+      try {
+        l(full);
+      } catch (e) {
+        this.onListenerError(e, full);
+      }
+    }
     return exceeded ? { record: full, exceeded } : { record: full };
   }
 
@@ -290,12 +340,13 @@ export class CostMeter {
   }
 
   private enforce(scope: BudgetScope, spent: Usage, limits: BudgetLimits, atLimit: boolean): void {
-    const over = (value: number, limit: number): boolean => (atLimit ? value >= limit : value > limit);
-    if (limits.usd !== undefined && over(spent.costUsd, limits.usd)) {
+    const usd = atLimit ? usdReached : usdOver;
+    if (limits.usd !== undefined && usd(spent.costUsd, limits.usd)) {
       throw new BudgetExceeded(scope, spent.costUsd, { usd: limits.usd });
     }
     const tokens = spent.inputTokens + spent.outputTokens;
-    if (limits.tokens !== undefined && over(tokens, limits.tokens)) {
+    // Token counts are integers, so they compare exactly.
+    if (limits.tokens !== undefined && (atLimit ? tokens >= limits.tokens : tokens > limits.tokens)) {
       throw new BudgetExceeded(scope, spent.costUsd, { tokens: limits.tokens, spentTokens: tokens });
     }
   }

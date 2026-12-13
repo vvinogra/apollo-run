@@ -69,12 +69,16 @@ actions (`no-actions`: it only looked), a step marked `detoured`, a step with a 
 action (`not-replayable`), a step with a secret value (`secret`), and an invalid one.
 
 **Detours.** The runner marks a step `detoured` when its run went through a recovery that replay
-should not repeat, from the agent's events: any `action-failed` (an action the driver refused, that
-failed or timed out, a target that could not be verified, an action not performed because another
-app came in front, a grounding failure; the event does not tell these apart, so all are treated
-alike), and a `launch_app` of a test app while the last observed foreground app is outside the
-test's app ids after the step had been inside them (a relaunch after leaving the app; a step that
-starts outside, e.g. after `kill_app`, and launches the app is its own path and is stored). There
+should not repeat, from the agent's events: an `action-failed` whose `cause` says something may
+have reached the device or the screen left the app (`driver`: refused, failed or timed out;
+`foreground`: not performed because another app came in front), and a `launch_app` of a test app
+while the last observed foreground app is outside the test's app ids after the step had been
+inside them (a relaunch after leaving the app; a step that starts outside, e.g. after `kill_app`,
+and launches the app is its own path and is stored). An `action-failed` for an action that never
+reached the device (`grounding`, `validation`: the target could not be verified, `policy`: its
+text could not be resolved) is not a detour: the actions that did run are the step's path. With a
+vault, the foreground app in the events is scrubbed, so the app ids are scrubbed the same way
+before they are compared. Nothing is recorded when the budget's `dispose()` throws. There
 is no signal for an action that succeeded but landed somewhere unexpected and was corrected by later
 actions (a wrong tap followed by `back`): such a step's full path is stored and replayed, and the
 replayer's selector re-find (a re-found target or a miss and self-heal) guards each action.
@@ -91,7 +95,10 @@ name and re-read only when its stamp (inode, size, mtime, ctime) changes; `put` 
 `invalidateFrom` drop it.
 
 **Writes.** Temp file in the cache dir (`O_EXCL|O_NOFOLLOW`), fsync, rename over the target,
-fsync the dir (same as `writeAtomic` in reports). A failed write removes the temp file. Readers
+fsync the dir (same as `writeAtomic` in reports). A failed write removes the temp file; a temp
+file a crashed writer left behind (`.<name>.<pid>.<hex>.tmp`) is swept on the store's first write
+to the directory when its pid is not this process and is not alive or the file is over 10 minutes
+old (regular files matching the pattern only, never through a link). Readers
 see the old file or the new one. `put` and `invalidateFrom` never throw on a filesystem error:
 they warn once per file and report it (`written: false`, steps skipped as `write-failed`). A bad
 cache never fails a test.

@@ -92,10 +92,11 @@ async function readCache(root: string, testId = 't'): Promise<CacheFile | undefi
 }
 
 /** Run `t` on a fresh app (counter by default), advancing the fake clock whenever the test is idle. */
-async function run(t: CompiledTest, planner: FakeStep[], input: Partial<RunTestInput> = {}, app: FakeApp = new FakeApp(counterApp())): Promise<TestResult> {
+async function run(t: CompiledTest, planner: FakeStep[] | { planner: FakeStep[]; grounder?: FakeStep[] }, input: Partial<RunTestInput> = {}, app: FakeApp = new FakeApp(counterApp())): Promise<TestResult> {
   const clock = new FakeClock();
   const budget = new RunBudget({ clock }).startTest(t);
-  const llm = (meter: CostMeter) => fakeLlm({ planner }, { meter }).llm;
+  const script = Array.isArray(planner) ? { planner } : planner;
+  const llm = (meter: CostMeter) => fakeLlm(script, { meter }).llm;
   const pending = runTest({ test: t, driver: app, llm, budget, sink: { finish: () => {} }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...input });
   let settled = false;
   void pending.then(() => { settled = true; }, () => { settled = true; });
@@ -371,6 +372,46 @@ test('a launch_app recovery after the step left the app is not stored; a step th
   assert.equal(res2.status, 'passed', res2.message);
   const file = (await readCache(root2))!;
   assert.deepEqual(file.steps[0]!.actions.map((a) => a.action.type), ['launch_app', 'tap']);
+});
+
+test('an action that never reached the device (a grounding failure) is no detour: the step is stored', async (t) => {
+  const root = await tempRoot(t);
+  const { store } = fileCache(root);
+  // The first tap names an element the grounder cannot find: grounding fails, nothing is sent.
+  const missing = act({ type: 'tap', target: { description: 'a button that is not there' } });
+  const notFound = reply({ reason: 'not there', result: { status: 'not_found' } });
+  const res = await run(compiled([step('Tap Next')]), { planner: [missing, tap(), done()], grounder: [notFound] }, { cache: { store, appVersion: '1' } });
+  assert.equal(res.status, 'passed', res.message);
+  const file = (await readCache(root))!;
+  assert.deepEqual(file.steps.map((s) => s.actions.map((a) => a.action.type)), [['tap']]);
+});
+
+test('with a vault, a relaunch is still seen when the app id holds a vault value (ids compared scrubbed)', async (t) => {
+  const root = await tempRoot(t);
+  const { store } = await seeded(root, ['action:Tap Next'], [0]);
+  // The observation events reach the runner scrubbed: `com.${secrets.org}.shop`.
+  const vault = new SecretVault({ org: 'example' });
+  let taps = 0;
+  const app = new FakeApp(counterApp(), {
+    afterPerform: (a, action) => {
+      if (action.type === 'tap' && ++taps === 1) a.foreground = 'com.other.app';
+    },
+  });
+  const launch = act({ type: 'launch_app', appId: SHOP_APP });
+  const res = await run(compiled([step('Tap Next')]), [tap(), launch, tap(), done()], { vault, cache: { store, appVersion: '1' } }, app);
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(await readCache(root), undefined, 'the detoured step is not stored and its old entry is removed');
+});
+
+test('nothing is recorded when budget.dispose() throws', async (t) => {
+  const root = await tempRoot(t);
+  const { store } = fileCache(root);
+  const tc = compiled([step('Tap Next')]);
+  const budget = new RunBudget({ clock: new FakeClock() }).startTest(tc);
+  const dispose = budget.dispose.bind(budget);
+  budget.dispose = () => { dispose(); throw new Error('dispose failed'); };
+  await assert.rejects(run(tc, [tap(), done()], { budget, cache: { store, appVersion: '1' } }), /dispose failed/);
+  assert.deepEqual(await readdir(root), [], 'nothing written');
 });
 
 test('the screen in the key is the one the driver reports; with none, nothing is recorded (one warning per store)', async (t) => {

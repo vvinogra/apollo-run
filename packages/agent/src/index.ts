@@ -92,6 +92,7 @@ export {
   untilAborted,
   EDGE_INSET,
   SWIPE_MARGIN,
+  type ActionFailureCause,
   type FlashEvent,
   type FlashStepInput,
   type ShortSecretInfo,

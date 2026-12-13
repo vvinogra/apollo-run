@@ -148,7 +148,7 @@ test('pro: a missing element the re-ground cannot find fails like any target not
   assert.equal(res.status, 'passed', res.reason);
   assert.deepEqual(driver.performed, []);
   assert.deepEqual(validations(events), ['missing-not-found']);
-  assert.ok(events.some((e) => e.type === 'action-failed'));
+  assert.deepEqual(events.flatMap((e) => (e.type === 'action-failed' ? [e.cause] : [])), ['grounding']);
   assert.match(JSON.stringify(calls[2]!.options.prompt), /tap on Milk -> FAILED: target not found: element no longer on screen; re-ground: no Milk row/);
   assert.equal(res.usage.inputTokens, 400);
 });
@@ -404,7 +404,7 @@ test('pro: a permission dialog in front at validation time is not acted on, and 
   assert.equal(res.status, 'failed');
   assert.match(res.reason, /cannot pass while outside the app under test: "com.android.permissioncontroller"/);
   assert.deepEqual(validations(events), []);
-  assert.ok(events.some((e) => e.type === 'action-failed'));
+  assert.deepEqual(events.flatMap((e) => (e.type === 'action-failed' ? [e.cause] : [])), ['foreground']);
   // No grounder call; the planner saw the dialog and was told why nothing happened.
   assert.equal(calls.length, 2);
   assert.match(promptOf(calls[1]!), /Allow/);
@@ -470,6 +470,7 @@ test('pro: a timed-out fresh observe counts the action as failed instead of acti
   assert.deepEqual(validations(events), []);
   const failed = events.find((e) => e.type === 'action-failed');
   assert.match(failed?.type === 'action-failed' ? failed.error : '', /could not verify target Milk/);
+  assert.equal(failed?.type === 'action-failed' ? failed.cause : '', 'validation');
   assert.match(promptOf(calls[1]!), /tap on Milk -> FAILED: could not verify target Milk: fresh observation failed \(4 DEADLINE_EXCEEDED/);
 });
 
@@ -571,6 +572,7 @@ test('pro: a re-ground that throws an off-screen GroundingError fails the action
   assert.deepEqual(driver.performed, []);
   const failed = events.find((e) => e.type === 'action-failed');
   assert.match(failed?.type === 'action-failed' ? failed.error : '', /outside the 1080x2400 screen/);
+  assert.equal(failed?.type === 'action-failed' ? failed.cause : '', 'grounding');
   assert.equal(calls.length, 4);
   // Two planner turns, one grounder call and the verifier, 100 input tokens each: the grounder's usage once.
   assert.equal(res.usage.inputTokens, 400);

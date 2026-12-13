@@ -125,6 +125,8 @@ export function scrubEvents(onEvent: ((event: FlashEvent) => void) | undefined, 
     if ((event.type === 'secret-literal' || event.type === 'secret-too-short') && out.type === event.type && event.secret !== undefined) {
       out.secret = event.secret;
     }
+    // A fixed discriminant like `type`, not data: kept, so a secret equal to `driver` cannot garble it.
+    if (event.type === 'action-failed' && out.type === 'action-failed') out.cause = event.cause;
     // Judged on the event the loop emitted, not on the copy.
     if (options.dropScreenshots && event.type === 'observe' && out.type === 'observe') {
       out.observation = { ...out.observation, screenshot: new Uint8Array(0) };

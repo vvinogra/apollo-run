@@ -179,6 +179,9 @@ export const screenshotHash = (obs: Observation): string => createHash('sha256')
  * in `act` events still hold `${secrets.*}` placeholders, never the resolved values. Wrap a log or
  * report sink with scrubEvents (or pass FlashStepInput.secrets) to get every event deep-scrubbed.
  */
+/** Why an action failed (see the `action-failed` FlashEvent). */
+export type ActionFailureCause = 'grounding' | 'validation' | 'policy' | 'foreground' | 'driver';
+
 export type FlashEvent =
   | { type: 'observe'; observation: Observation; hash: string }
   | { type: 'plan'; decision: PlannerDecision; modelId: string }
@@ -186,7 +189,15 @@ export type FlashEvent =
   /** Pro only: the pre-action check of a grounded element against a fresh observation. */
   | { type: 'validate'; target: TargetRef; outcome: ValidateOutcome; reason?: string; grounding: TargetGrounding }
   | { type: 'act'; action: StepAction }
-  | { type: 'action-failed'; intent: ActionIntent; error: string }
+  /**
+   * An action of the step's plan that did not go through. `cause` says how far it got:
+   * `grounding` (no target could be resolved) and `validation` (the pre-action check could not
+   * take a fresh observation) and `policy` (its text could not be resolved, e.g. an undeclared
+   * secret) never reached the device; `foreground` means something else came in
+   * front before it was performed (not performed, but the screen left the app under test);
+   * `driver` means the driver refused, failed or timed out on it, so part of it may have run.
+   */
+  | { type: 'action-failed'; intent: ActionIntent; error: string; cause: ActionFailureCause }
   | { type: 'policy-violation'; decision: PlannerDecision; violation: string }
   | { type: 'stuck'; reason: string; noChange: number; repeats: number }
   /** Pro only: the independent verifier's verdict after the planner said done; reason and evidence scrubbed. */
@@ -880,7 +891,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               used++;
               note(historyLine(intent, `FAILED: ${error}`), 'failed');
               verified.push(verifierAction(intent, groundings, 'FAILED'));
-              input.onEvent?.({ type: 'action-failed', intent, error });
+              input.onEvent?.({ type: 'action-failed', intent, error, cause: 'validation' });
               continue;
             }
             // Not worth ending the step over: act on what was grounded, unchecked, and say so.
@@ -902,7 +913,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
               fingerprint = screenFingerprint(current);
               note(historyLine(intent, `FAILED: not performed, ${away}`), 'failed', `the next action must be launch_app of ${allowedApps.join(' or ')}`);
               verified.push(verifierAction(intent, groundings, 'FAILED'));
-              input.onEvent?.({ type: 'action-failed', intent, error: away });
+              input.onEvent?.({ type: 'action-failed', intent, error: away, cause: 'foreground' });
               continue;
             }
             input.onEvent?.({ type: 'observe', observation: fresh, hash: screenshotHash(fresh) });
@@ -929,7 +940,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         // After the swap: the entry records the screen the planner sees next.
         note(historyLine(intent, `FAILED: ${err.message}`), 'failed');
         verified.push(verifierAction(intent, groundings, 'FAILED'));
-        input.onEvent?.({ type: 'action-failed', intent, error: err.message });
+        input.onEvent?.({ type: 'action-failed', intent, error: err.message, cause: 'grounding' });
         continue; // plan again, on the latest screen
       }
       const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
@@ -944,15 +955,18 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
         used += deviceActionCount(action);
+        /** Set once the action is handed to the driver: from then on part of it may have run. */
+        let sent = false;
         try {
           if (action.type === 'wait') await sleep(action.ms, undefined, { signal });
           else {
-            const sent = resolvedForDevice(action, input.resolve);
-            secrets.noteAction(action, sent);
+            const resolved = resolvedForDevice(action, input.resolve);
+            secrets.noteAction(action, resolved);
             const text = literals && textOf(action);
             if (text) for (const secret of literals!(text)) input.onEvent?.({ type: 'secret-literal', secret });
             signal.throwIfAborted();
-            await untilAborted(driver.perform(sent, signal), signal);
+            sent = true;
+            await untilAborted(driver.perform(resolved, signal), signal);
           }
           done.push(action);
         } catch (err) {
@@ -960,7 +974,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           // A driver error may echo what it was sent, resolved secrets included: redacted, then scrubbed.
           failure = scrub(message(err));
           failed = action;
-          input.onEvent?.({ type: 'action-failed', intent, error: failure });
+          // Resolving its text (an undeclared secret, say) failed before the driver saw it: `policy`.
+          input.onEvent?.({ type: 'action-failed', intent, error: failure, cause: sent ? 'driver' : 'policy' });
           break;
         }
       }

@@ -79,9 +79,12 @@ import { cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptio
  * Replay cache: with `cache`, a test that passed has its action steps' resolved actions stored
  * (see recorder.ts) after `sink.finish` (and only when it succeeded), the write bounded by
  * `cache.writeTimeoutMs`; a test that did not pass stores nothing. Recording never changes the
- * result. A step whose run took a detour (an `action-failed` event: refused, failed or timed-out
- * action, or one not performed; or a `launch_app` of a test app after the step had been in the app
- * and left it) is not stored and its old entry is removed. The screen in the key is the one the
+ * result. A step whose run took a detour (an `action-failed` event whose cause says something may
+ * have reached the device or the screen left the app: `driver` (refused, failed or timed-out
+ * action) or `foreground` (not performed because another app came in front); or a `launch_app` of a
+ * test app after the step had been in the app and left it) is not stored and its old entry is
+ * removed. An action that was never sent (`grounding`, `validation`, `policy`) is not a detour.
+ * Nothing is recorded when `budget.dispose()` threw. The screen in the key is the one the
  * driver reports with the observation (`Observation.screen`); without one nothing is recorded.
  * Replay itself is not implemented yet.
  *
@@ -480,7 +483,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const detoured = new Set<number>();
   /** Per step: the last foreground app observed, and whether the step was ever seen inside a test app. */
   const foreground = new Map<number, { app: string; wasInside: boolean }>();
-  const isTestApp = (app: string): boolean => !!app && (input.appIds ?? []).includes(app);
+  /**
+   * With a vault, observation events reach the runner deep-scrubbed, foregroundApp included: an
+   * app id is compared in the same form, so a test app whose id holds a vault value still matches.
+   */
+  const testApps = new Set((input.appIds ?? []).map(scrub));
+  const isTestApp = (app: string): boolean => !!app && testApps.has(app);
   /** Watch an agent event of step `index` for the replay cache. */
   const noteForCache = (index: number, event: FlashEvent): void => {
     if (event.type === 'observe') {
@@ -492,7 +500,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const prev = foreground.get(index);
       foreground.set(index, { app, wasInside: (prev?.wasInside ?? false) || isTestApp(app) });
     } else if (event.type === 'action-failed') {
-      detoured.add(index);
+      // Only when something may have reached the device or the screen left the app: an action that
+      // was never sent (grounding, validation, policy) leaves the step's path as it was.
+      if (event.cause === 'driver' || event.cause === 'foreground') detoured.add(index);
     } else if (event.type === 'act' && event.action.type === 'launch_app' && input.appIds?.length) {
       // A relaunch after the step had been in the app and left it is a recovery, not the step's path.
       // (A step that starts outside the app, e.g. after kill_app, and launches it is its own path.)
@@ -845,7 +855,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   // After the result is reported and the budget released: a slow write (bounded by
   // `cache.writeTimeoutMs`) delays nothing the test reports and never fails it.
   const platform = input.platform ?? input.driver.device?.platform;
-  if (input.cache && result.status === 'passed' && platform && recorded.length === plan.length) {
+  // A budget that could not be released (disposeError) leaves the run in doubt: nothing is recorded.
+  if (input.cache && result.status === 'passed' && platform && recorded.length === plan.length && disposeError === undefined) {
     await recordPassedTest({ cache: input.cache, testId: test.id, platform, profile, steps: recorded });
   }
   if (disposeError !== undefined) throw disposeError;

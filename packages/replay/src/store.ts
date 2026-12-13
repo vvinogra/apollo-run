@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { constants as fsConstants, type BigIntStats, type Stats } from 'node:fs';
-import { lstat, mkdir, open, rename, rm, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rename, rm, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { PathEscapeError, openInside } from '@appolo/security';
 import { CACHE_SCHEMA_VERSION, cacheFileName, isUnversioned, type CacheScope } from './key.js';
@@ -364,9 +364,27 @@ export interface FileCacheOptions extends CacheOptions {
  * fsync, the directory is reopened with `O_DIRECTORY | O_NOFOLLOW` and must have the dev and inode
  * the walk saw, else the cache is refused.
  */
+/** A temp file `writeRaw` creates: `.<name>.<pid>.<12 hex>.tmp`. */
+const TEMP_FILE = /^\..+\.(\d+)\.[0-9a-f]{12}\.tmp$/;
+
+/** A temp file older than this is stale even when its pid is alive (the pid may have been reused). */
+export const STALE_TEMP_MS = 10 * 60_000;
+
+/** Whether process `pid` exists (EPERM: it does, owned by someone else). */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
 export class FileReplayCache extends BaseCache {
   readonly root: string;
   readonly #parts: readonly string[];
+  /** Set by the first write: stale temp files are swept once per store. */
+  #swept = false;
 
   constructor(root: string, options: FileCacheOptions) {
     if (typeof options?.redact !== 'function') throw new TypeError('FileReplayCache needs a redact function');
@@ -455,9 +473,39 @@ export class FileReplayCache extends BaseCache {
     }
   }
 
+  /**
+   * Remove temp files a crashed writer left behind: regular files (never links or directories)
+   * named like `writeRaw`'s temp files, of another process that is gone or older than
+   * STALE_TEMP_MS. Best effort: an error stops the sweep and never fails the write.
+   */
+  async #sweepStale(checked: { dir: string; id: DirIdentity }): Promise<void> {
+    const { dir } = checked;
+    try {
+      const now = Date.now();
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const m = TEMP_FILE.exec(entry.name);
+        if (!m || !entry.isFile()) continue;
+        const pid = Number(m[1]);
+        // pid 0 or below would address a process group in process.kill.
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) continue;
+        const st = await lstatOrUndefined(path.join(dir, entry.name));
+        if (!st || !st.isFile()) continue;
+        if (pidAlive(pid) && now - st.mtimeMs <= STALE_TEMP_MS) continue;
+        // rm never follows a link: a file swapped for one after the lstat loses the link only.
+        await this.#pinned(checked, () => rm(path.join(dir, entry.name), { force: true }));
+      }
+    } catch {
+      // Best effort: a sweep that fails leaves the files for the next run.
+    }
+  }
+
   protected async writeRaw(name: string, data: string): Promise<void> {
     const checked = (await this.#checkedDir(true))!;
     const { dir } = checked;
+    if (!this.#swept) {
+      this.#swept = true;
+      await this.#sweepStale(checked);
+    }
     const tmp = `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     const fh = await openInside(dir, [tmp], fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
     try {

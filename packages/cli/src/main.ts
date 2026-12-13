@@ -219,6 +219,14 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   const controller = new AbortController();
 
   let pool: CliPool | undefined;
+  // One releaseAll per run: started by a second signal or by the finally block, reused by the other.
+  let releasing: Promise<void> | undefined;
+  const releaseOnce = (): Promise<void> => {
+    releasing ??= Promise.resolve()
+      .then(() => pool?.releaseAll?.())
+      .catch(() => {});
+    return releasing;
+  };
   let interrupts = 0;
   let exited = false;
   const exitOnce = (): void => {
@@ -235,10 +243,10 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       stderr.write('\nappolo: exiting now\n');
       // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
       // A further signal exits at once; exitOnce keeps deps.exit to a single call.
-      const releasing = pool?.releaseAll?.();
-      if (!releasing) return exitOnce();
+      // releaseOnce runs releaseAll on a later tick, so a synchronous throw becomes a rejection.
+      if (!pool?.releaseAll) return exitOnce();
       const timer = setTimeout(exitOnce, RELEASE_ON_EXIT_MS);
-      void releasing.catch(() => {}).then(() => {
+      void releaseOnce().then(() => {
         clearTimeout(timer);
         exitOnce();
       });
@@ -357,6 +365,6 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     clearInterval(keepAlive);
     deps.signals.off('SIGINT', onSignal);
     deps.signals.off('SIGTERM', onSignal);
-    await pool?.releaseAll?.().catch(() => {});
+    await releaseOnce();
   }
 }

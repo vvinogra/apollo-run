@@ -21,9 +21,9 @@ const SECRET_PLACEHOLDER = /\$\{secrets\.[A-Za-z0-9_-]+\}/;
  * Each line goes through `scrub`, so a secret that leaked into screen text or a message is masked.
  * Creates `dir`.
  *
- * Screenshots are pixels and cannot be scrubbed. Once a written line holds a `${secrets.x}`
- * placeholder (a step whose text references a secret, a typed secret, or a secret value that
- * `scrub` masked), every later screenshot of the test is omitted: the event keeps
+ * Screenshots are pixels and cannot be scrubbed. Once a line holds a `${secrets.x}` placeholder
+ * (a step whose text references a secret, a typed secret, or a secret value that `scrub` masked),
+ * that line's own screenshot and every later one of the test is omitted: the event keeps
  * `{ omitted: 'secret', bytes }` and no file is written, since the secret may stay on screen.
  * Limitation: a secret the app shows without the test referencing or typing it, and without its
  * value appearing in any text the sink sees, is not detected, and such screenshots are kept.
@@ -36,6 +36,11 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   const files = [events];
   let shots = 0;
   let secretSeen = false;
+  // Pass 1 writes no files: every binary field becomes `{ bytes }`, so the scrubbed text can be
+  // checked for a secret placeholder before deciding whether this event's own screenshot is kept.
+  const sizes = (_key: string, value: unknown): unknown =>
+    value instanceof Uint8Array ? { bytes: value.byteLength } : value;
+  // Pass 2 writes or omits screenshots, using the decision from pass 1.
   const replacer = (key: string, value: unknown): unknown => {
     if (!(value instanceof Uint8Array)) return value;
     if (key !== 'screenshot') return { bytes: value.byteLength };
@@ -46,8 +51,8 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     return { file: name, bytes: value.byteLength };
   };
   const write = (record: unknown): void => {
+    if (!secretSeen && SECRET_PLACEHOLDER.test(scrub(JSON.stringify(record, sizes)))) secretSeen = true;
     const line = scrub(JSON.stringify(record, replacer));
-    if (SECRET_PLACEHOLDER.test(line)) secretSeen = true;
     appendFileSync(events, `${line}\n`);
   };
   const shown = (file: string): string => {

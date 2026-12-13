@@ -215,6 +215,19 @@ test('jsonlSink: a masked secret value also stops screenshots', async (t) => {
   assert.deepEqual((await readdir(dir)).sort(), ['events.jsonl', 'screenshot-0001.png']);
 });
 
+test('jsonlSink: an event whose own text reveals a secret keeps no screenshot', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-sink-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sink = jsonlSink(dir, { scrub: (s) => s.replaceAll('hunter2', '${secrets.pw}') });
+  const observation = { screenshot: new Uint8Array([1, 2, 3]), hierarchy: { text: 'password: hunter2' } };
+  sink.onEvent?.({ type: 'agent', index: 0, event: { type: 'observe', observation, hash: 'h' } } as never);
+  const line = (await readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim();
+  assert.match(line, /"screenshot":\{"omitted":"secret","bytes":3\}/);
+  assert.doesNotMatch(line, /hunter2/);
+  assert.deepEqual(await readdir(dir), ['events.jsonl']);
+  assert.deepEqual(sink.artifacts?.(), [path.join(dir, 'events.jsonl')]);
+});
+
 test('findWorkspace uses deps.home: a .appolo dir in the injected home is not a workspace', async (t) => {
   const w = await world(t, {});
   await mkdir(path.join(w.home, '.appolo', 'tests'), { recursive: true });

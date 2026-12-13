@@ -1,0 +1,101 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { loadProvidersConfig, type Env, type ProvidersConfig } from '@appolo/providers';
+import { YamlSource, isWithin, realpathOr, type Workspace } from '@appolo/spec';
+
+/**
+ * Where `appolo run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
+ * "LLM credentials"). Exactly one source is used, the first that applies:
+ *
+ *   1. `--models <file>`: trusted when the file is outside the workspace; a file inside the
+ *      workspace arrives through pull requests like the workspace config, so it is untrusted.
+ *      "Inside" is checked on the lexical path and on its realpath, against both the lexical and
+ *      the real workspace root, so a workspace symlink to an outside file is still untrusted.
+ *   2. The user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
+ *      `~/.config/appolo/config.yaml`): trusted. Its `models:` section (or, without one, the
+ *      whole file) is the models config. There is none when neither XDG_CONFIG_HOME nor the home
+ *      directory is an absolute path, and one inside the workspace (by the same check as
+ *      `--models`, e.g. HOME pointing into the checkout) is untrusted.
+ *   3. The `models:` section of the workspace `appolo.config.yaml`: untrusted. It may only name
+ *      credential env vars allowlisted in APPOLO_TRUSTED_CREDENTIAL_ENVS, and a non-vendor
+ *      `baseUrl` it sets gets no built-in key or ambient credentials (see @appolo/providers).
+ *
+ * Sources are not merged: a trust level belongs to a whole config, so mixing a trusted and an
+ * untrusted file would either leak trust to the workspace file or take it from the user's.
+ */
+export type ModelsConfigSourceKind = 'flag' | 'user' | 'workspace' | 'none';
+
+export interface ModelsConfigSource {
+  kind: ModelsConfigSourceKind;
+  file?: string;
+  trusted: boolean;
+}
+
+export interface LoadModelsConfigOptions {
+  /** `--models <file>`, resolved against `cwd`. */
+  flagPath?: string;
+  /** The user-level config file (see defaultUserConfigPath); none when undefined. */
+  userConfigPath?: string;
+  /** The workspace, when one was found. */
+  workspace?: Workspace;
+  env: Env;
+  cwd: string;
+}
+
+/**
+ * `$XDG_CONFIG_HOME/appolo/config.yaml` when XDG_CONFIG_HOME is an absolute path, else
+ * `<home>/.config/appolo/config.yaml` when `home` is an absolute path, else undefined: an empty or
+ * relative home would resolve against the cwd, which is usually the workspace.
+ */
+export function defaultUserConfigPath(env: Env, home: string | undefined): string | undefined {
+  const xdg = env.XDG_CONFIG_HOME;
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'appolo', 'config.yaml');
+  if (home && path.isAbsolute(home)) return path.join(home, '.config', 'appolo', 'config.yaml');
+  return undefined;
+}
+
+/** Whether `file` is inside the workspace: its lexical path or realpath, against the lexical or real root. */
+async function insideWorkspace(workspace: Workspace | undefined, file: string): Promise<boolean> {
+  if (!workspace) return false;
+  const roots = [path.resolve(workspace.root), await realpathOr(workspace.root)];
+  const files = [path.resolve(file), await realpathOr(file)];
+  return roots.some((root) => files.some((f) => isWithin(root, f)));
+}
+
+async function isFile(p: string): Promise<boolean> {
+  return (await stat(p).catch(() => undefined))?.isFile() ?? false;
+}
+
+const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** The `models:` section of a file; with `wholeFileFallback`, a file without one is the section itself. */
+async function readModelsSection(file: string, wholeFileFallback: boolean): Promise<unknown> {
+  const { data } = await YamlSource.read(file);
+  if (data === null || data === undefined) return {};
+  if (!isMapping(data)) throw new Error(`${file}: must be a mapping`);
+  if ('models' in data) return data.models ?? {};
+  return wholeFileFallback ? data : {};
+}
+
+export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{ config: ProvidersConfig; source: ModelsConfigSource }> {
+  const load = async (file: string, trusted: boolean, kind: ModelsConfigSourceKind, wholeFile: boolean) => {
+    const raw = await readModelsSection(file, wholeFile);
+    try {
+      return { config: loadProvidersConfig(raw, opts.env, { trusted }), source: { kind, file, trusted } };
+    } catch (err) {
+      throw new Error(`${file}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+  };
+  if (opts.flagPath !== undefined) {
+    const file = path.resolve(opts.cwd, opts.flagPath);
+    if (!(await isFile(file))) throw new Error(`--models ${opts.flagPath}: file not found`);
+    return load(file, !(await insideWorkspace(opts.workspace, file)), 'flag', true);
+  }
+  const user = opts.userConfigPath;
+  if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {
+    return load(user, !(await insideWorkspace(opts.workspace, user)), 'user', true);
+  }
+  const wsConfig = opts.workspace?.configPath;
+  if (wsConfig && (await isFile(wsConfig))) return load(wsConfig, false, 'workspace', false);
+  return { config: loadProvidersConfig({}, opts.env, {}), source: { kind: 'none', trusted: false } };
+}

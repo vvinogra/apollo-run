@@ -47,9 +47,12 @@ export function workspaceAt(root: string, paths: WorkspacePaths = {}, configPath
 /**
  * Walk up from `start` to the first directory holding `.appolo/` or `appolo.config.yaml`.
  * `~/.appolo` alone does not make the home directory a workspace (it holds user-level state).
+ * `opts.home` overrides the home directory (tests, the CLI's injected deps).
  */
-export async function findWorkspace(start: string = process.cwd()): Promise<Workspace> {
-  const home = path.resolve(homedir());
+export async function findWorkspace(start: string = process.cwd(), opts: { home?: string } = {}): Promise<Workspace> {
+  // `opts.home` defaults to os.homedir(); an empty or relative home names no directory.
+  const homeRaw = opts.home ?? homedir();
+  const home = homeRaw && path.isAbsolute(homeRaw) ? path.resolve(homeRaw) : undefined;
   let dir = path.resolve(start);
   for (;;) {
     const configPath = path.join(dir, CONFIG_FILE);
@@ -176,7 +179,8 @@ export async function realpathOr(p: string): Promise<string> {
 
 export function isWithin(root: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(root), path.resolve(candidate));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // `..` as a whole segment only: `..models.yaml` is a file inside the root.
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /**

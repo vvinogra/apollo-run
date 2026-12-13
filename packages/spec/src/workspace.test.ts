@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { SpecError } from './errors.js';
 import { makeTree, yaml } from './test-helpers.js';
-import { assertWithin, findWorkspace, listTestFiles, sanitizeId, workspaceAt } from './workspace.js';
+import { assertWithin, findWorkspace, isWithin, listTestFiles, sanitizeId, workspaceAt } from './workspace.js';
 
 test('findWorkspace walks up to the directory holding .appolo/', async () => {
   const root = await makeTree({ '.appolo/tests/a.yaml': 'x', 'src/deep/file.txt': '' });
@@ -70,4 +70,18 @@ test('sanitizeId and assertWithin', () => {
   assert.doesNotThrow(() => assertWithin('/a/b', '/a/b/c', 'x'));
   assert.throws(() => assertWithin('/a/b', '/a/bc', 'x'), /x must stay inside/);
   assert.throws(() => assertWithin('/a/b', '/a/b/../c', 'x'), /must stay inside/);
+});
+
+test('isWithin treats `..` only as a whole path segment', () => {
+  const root = path.resolve('/ws/root');
+  assert.equal(isWithin(root, root), true, 'equal paths');
+  assert.equal(isWithin(`${root}/`, root), true, 'trailing slash on root');
+  assert.equal(isWithin(root, `${root}/`), true, 'trailing slash on candidate');
+  assert.equal(isWithin(`${root}/`, `${root}/a/b/`), true, 'nested, trailing slashes');
+  assert.equal(isWithin(root, path.join(root, '..')), false, '..');
+  assert.equal(isWithin(root, path.join(root, '../x')), false, '../x');
+  assert.equal(isWithin(root, path.resolve('/ws/rootx')), false, 'sibling sharing a prefix');
+  assert.equal(isWithin(root, path.join(root, '..x')), true, '..x is a name inside the root');
+  assert.equal(isWithin(root, path.join(root, '..models.yaml')), true, '..models.yaml');
+  assert.equal(isWithin(root, path.join(root, 'a/../../x')), false, 'escapes after normalisation');
 });

@@ -30,7 +30,7 @@ version will be supported.
 appolo-run runs on a developer machine or a CI runner, drives Android and iOS
 devices, and sends screenshots and screen text to an LLM. We treat as
 **untrusted**: everything the model returns, all text and UI on the app under
-test, test specs and env files from pull requests, device logs, and any
+test, test specs, env files and the workspace `appolo.config.yaml` from pull requests, device logs, and any
 process or web page on the same machine that can reach a local port.
 
 We protect against: shell injection on the host or the device, file access
@@ -76,6 +76,15 @@ enforced by lint and tests:
   (`allowHelperInstall: true` or `--allow-helper-install`) and only after their
   SHA-256 matches the pinned value (artemis #119). appolo-run never uninstalls
   another tool's packages.
+- **LLM credentials.** The workspace `appolo.config.yaml` is untrusted (it
+  arrives in pull requests). Its `models:` section may only name credential
+  env vars (`apiKeyEnv`, `headersEnv`) that a trusted source allowlists
+  (`APPOLO_TRUSTED_CREDENTIAL_ENVS`, or the CLI), and a `baseUrl` it sets that
+  is not the vendor's own endpoint disables the built-in key fallbacks
+  (`OPENAI_API_KEY`, ...) and is refused for Vertex AI and Bedrock (ambient
+  credentials). Base URLs from the environment and the user-level config
+  (`~/.config/appolo/config.yaml`, loaded with `trusted: true`) are trusted.
+  See `packages/providers/README.md`.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`

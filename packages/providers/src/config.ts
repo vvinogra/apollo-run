@@ -122,13 +122,70 @@ export type ProvidersConfig = z.output<typeof ProvidersConfig>;
 
 export type Env = Record<string, string | undefined>;
 
-/** Parse the `models:` section, then apply env overrides (`APPOLO_MODEL`, `APPOLO_MODEL_<ROLE>`, `APPOLO_LLM_TIMEOUT_MS`). */
-export function loadProvidersConfig(raw: unknown, env: Env = process.env): ProvidersConfig {
+/**
+ * Where a `models:` config came from, which decides which credentials it may reach.
+ *
+ * The workspace `appolo.config.yaml` arrives through pull requests like test specs do, so by
+ * default it is untrusted: it may not name arbitrary env vars as credentials (`apiKeyEnv`,
+ * `headersEnv`), and a `baseUrl` it sets turns off the built-in key fallbacks
+ * (`OPENAI_API_KEY`, ...) and ambient credentials (Vertex ADC, AWS keys). See SECURITY.md.
+ */
+export interface ConfigTrustOptions {
+  /**
+   * The config comes from a trusted source (the user's own `~/.config/appolo/config.yaml`,
+   * CLI flags), not the workspace. Everything it names is honoured.
+   */
+  trusted?: boolean;
+  /**
+   * Env var names an untrusted config may use in `apiKeyEnv` / `headersEnv`, on top of
+   * `APPOLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated) from the environment.
+   */
+  trustedCredentialEnvs?: readonly string[];
+}
+
+/** The trust a loaded config was given. */
+export interface ConfigTrust {
+  trusted: boolean;
+  credentialEnvs: ReadonlySet<string>;
+}
+
+const trustOf = new WeakMap<ProvidersConfig, ConfigTrust>();
+
+/** Env var that lists the credential env vars an untrusted (workspace) config may name. */
+export const TRUSTED_CREDENTIAL_ENVS_VAR = 'APPOLO_TRUSTED_CREDENTIAL_ENVS';
+
+function buildTrust(env: Env, opts: ConfigTrustOptions): ConfigTrust {
+  const names = new Set<string>(opts.trustedCredentialEnvs ?? []);
+  for (const n of (env[TRUSTED_CREDENTIAL_ENVS_VAR] ?? '').split(',')) {
+    const t = n.trim();
+    if (t) names.add(t);
+  }
+  return { trusted: opts.trusted === true, credentialEnvs: names };
+}
+
+/**
+ * The trust recorded for a config by `loadProvidersConfig`. A config that was not loaded
+ * through it (e.g. `ProvidersConfig.parse`) is untrusted, with the env allowlist only.
+ */
+export function configTrust(cfg: ProvidersConfig, env: Env = process.env): ConfigTrust {
+  return trustOf.get(cfg) ?? buildTrust(env, {});
+}
+
+/**
+ * Parse the `models:` section, then apply env overrides (`APPOLO_MODEL`, `APPOLO_MODEL_<ROLE>`,
+ * `APPOLO_LLM_TIMEOUT_MS`). The config is untrusted unless `trust.trusted` is set; see
+ * `ConfigTrustOptions`.
+ */
+export function loadProvidersConfig(raw: unknown, env: Env = process.env, trust: ConfigTrustOptions = {}): ProvidersConfig {
   const parsed = ProvidersConfig.safeParse(raw ?? {});
   if (!parsed.success) {
     throw new ConfigError(`Invalid models config: ${z.prettifyError(parsed.error)}`);
   }
   const cfg = parsed.data;
+  const t = buildTrust(env, trust);
+  trustOf.set(cfg, t);
+  // Fail early for credential names an untrusted config may not use.
+  for (const [name, settings] of Object.entries(cfg.providers)) checkCredentialNames(name, settings, t);
   if (env.APPOLO_MODEL) cfg.default = checkId(env.APPOLO_MODEL, 'APPOLO_MODEL');
   if (env.APPOLO_LLM_TIMEOUT_MS) {
     const n = Number(env.APPOLO_LLM_TIMEOUT_MS);
@@ -160,8 +217,58 @@ const DEFAULT_BASE_URLS: Partial<Record<ProviderKind, string>> = {
   ollama: 'http://localhost:11434/v1',
 };
 
+/**
+ * The vendor's own endpoint for each built-in provider. An untrusted config may spell these
+ * out without losing the built-in key fallback, since the key goes where it belongs.
+ */
+const VENDOR_BASE_URLS: Partial<Record<ProviderKind, readonly string[]>> = {
+  openai: ['https://api.openai.com/v1'],
+  anthropic: ['https://api.anthropic.com/v1'],
+  google: ['https://generativelanguage.googleapis.com/v1beta'],
+  ollama: ['http://localhost:11434/v1', 'http://127.0.0.1:11434/v1'],
+};
+
+function sameUrl(a: string, b: string): boolean {
+  const norm = (u: string): string => {
+    try {
+      return new URL(u).href.replace(/\/+$/, '');
+    } catch {
+      return u;
+    }
+  };
+  return norm(a) === norm(b);
+}
+
+function checkCredentialNames(provider: string, settings: ProviderSettings, trust: ConfigTrust): void {
+  if (trust.trusted) return;
+  const refs: Array<[string, string]> = [];
+  if (settings.apiKeyEnv) refs.push([`models.providers.${provider}.apiKeyEnv`, settings.apiKeyEnv]);
+  for (const [h, v] of Object.entries(settings.headersEnv ?? {})) refs.push([`models.providers.${provider}.headersEnv.${h}`, v]);
+  for (const [where, varName] of refs) {
+    if (!trust.credentialEnvs.has(varName)) {
+      throw new ConfigError(
+        `${where} names env var ${varName}, but the workspace config is untrusted and may only name credential env vars ` +
+        `you allow: set ${TRUSTED_CREDENTIAL_ENVS_VAR}=${varName} (comma-separated), or move this provider to your user config ` +
+        '(~/.config/appolo/config.yaml). See SECURITY.md.',
+      );
+    }
+  }
+}
+
+/** Resolved provider: kind, settings, and whether ambient credentials may be sent. */
+export interface ResolvedProvider {
+  kind: ProviderKind;
+  settings: ProviderSettings;
+  /**
+   * Whether built-in key env vars (`OPENAI_API_KEY`, ...) and ambient credentials (Vertex ADC,
+   * AWS keys) may be sent. False when an untrusted config moved the provider to a base URL that
+   * is not the vendor's own.
+   */
+  ambientCredentials: boolean;
+}
+
 /** Resolve which provider kind and settings a provider name maps to. */
-export function resolveProvider(name: string, cfg: ProvidersConfig, env: Env): { kind: ProviderKind; settings: ProviderSettings } {
+export function resolveProvider(name: string, cfg: ProvidersConfig, env: Env): ResolvedProvider {
   const settings = cfg.providers[name] ?? {};
   const builtIn = (PROVIDER_KINDS as readonly string[]).includes(name) ? (name as ProviderKind) : undefined;
   const kind = settings.type ?? builtIn;
@@ -171,11 +278,21 @@ export function resolveProvider(name: string, cfg: ProvidersConfig, env: Env): {
   if (settings.type && builtIn && settings.type !== builtIn) {
     throw new ConfigError(`models.providers.${name}.type cannot change a built-in provider`);
   }
+  const trust = configTrust(cfg, env);
+  checkCredentialNames(name, settings, trust);
   const baseUrl = settings.baseUrl ?? envBaseUrl(kind, name, env) ?? DEFAULT_BASE_URLS[kind];
   if (kind === 'openai-compatible' && !baseUrl) {
     throw new ConfigError(`Provider "${name}" is OpenAI-compatible and needs a baseUrl (config or OPENAI_BASE_URL).`);
   }
-  return { kind, settings: { ...settings, ...(baseUrl ? { baseUrl } : {}) } };
+  const fileUrl = settings.baseUrl;
+  const ambientCredentials = trust.trusted || !fileUrl || (VENDOR_BASE_URLS[kind] ?? []).some((u) => sameUrl(u, fileUrl));
+  if (!ambientCredentials && (kind === 'google-vertex' || kind === 'amazon-bedrock')) {
+    throw new ConfigError(
+      `models.providers.${name}.baseUrl: the workspace config is untrusted and may not send ${kind} credentials to ${fileUrl}; ` +
+      'set the endpoint in your user config (~/.config/appolo/config.yaml) or the environment instead. See SECURITY.md.',
+    );
+  }
+  return { kind, settings: { ...settings, ...(baseUrl ? { baseUrl } : {}) }, ambientCredentials };
 }
 
 function envBaseUrl(kind: ProviderKind, name: string, env: Env): string | undefined {
@@ -200,13 +317,14 @@ export function resolveRoleModel(role: Role, cfg: ProvidersConfig, env: Env = pr
   const id = rc.model ?? cfg.default;
   if (!id) throw new ConfigError(`No model for role "${role}": set models.roles.${role}.model or models.default (or APPOLO_MODEL).`);
   const { provider, model } = parseModelId(id);
-  const { kind, settings } = resolveProvider(provider, cfg, env);
+  const { kind, settings, ambientCredentials } = resolveProvider(provider, cfg, env);
   const headers = resolveHeaders(provider, settings, env);
   return {
     id,
     provider,
     kind,
     model,
+    ambientCredentials,
     ...(settings.baseUrl ? { baseUrl: settings.baseUrl } : {}),
     ...(headers ? { headers } : {}),
     ...(rc.reasoningEffort ? { reasoningEffort: rc.reasoningEffort } : {}),

@@ -38,7 +38,7 @@ export type ModelFactory = (ref: ModelRef, settings: ProviderSettings, env: Env,
  * named endpoint (`my-gateway/...`), so a key is only sent to the host it belongs to.
  */
 function apiKey(ref: ModelRef, settings: ProviderSettings, env: Env, ...fallbacks: string[]): string | undefined {
-  const builtIn = ref.provider === ref.kind;
+  const builtIn = usesBuiltInKeys(ref);
   const names = settings.apiKeyEnv ? [settings.apiKeyEnv] : builtIn ? fallbacks : [];
   for (const n of names) {
     const v = env[n];
@@ -47,10 +47,18 @@ function apiKey(ref: ModelRef, settings: ProviderSettings, env: Env, ...fallback
   return undefined;
 }
 
+/**
+ * Built-in key env vars are read only for the built-in provider itself, and only when its base
+ * URL is trusted (the vendor's own, or set via env / trusted config): `ref.ambientCredentials`.
+ */
+function usesBuiltInKeys(ref: ModelRef): boolean {
+  return ref.provider === ref.kind && ref.ambientCredentials === true;
+}
+
 function requireKey(ref: ModelRef, settings: ProviderSettings, env: Env, ...names: string[]): string {
   const key = apiKey(ref, settings, env, ...names);
   if (!key) {
-    const hint = settings.apiKeyEnv ?? (ref.provider === ref.kind ? names.join(' or ') : `models.providers.${ref.provider}.apiKeyEnv`);
+    const hint = settings.apiKeyEnv ?? (usesBuiltInKeys(ref) ? names.join(' or ') : `models.providers.${ref.provider}.apiKeyEnv`);
     throw new ConfigError(`${ref.provider}: missing API key; set ${hint}`);
   }
   return key;
@@ -77,6 +85,10 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env, warn = def
   const capabilities = capabilitiesFor(ref.kind, ref, settings);
   const headers = ref.headers;
   const baseURL = ref.baseUrl;
+  if (baseURL && ref.ambientCredentials !== true && (ref.kind === 'google-vertex' || ref.kind === 'amazon-bedrock')) {
+    // These authenticate with ambient credentials (ADC, AWS keys) that must not reach an untrusted endpoint.
+    throw new ConfigError(`${ref.provider}: refusing to send ${ref.kind} credentials to an untrusted baseUrl (${baseURL})`);
+  }
   let model: LanguageModel;
   switch (ref.kind) {
     case 'anthropic':

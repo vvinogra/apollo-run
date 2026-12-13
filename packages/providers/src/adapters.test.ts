@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
 import { LlmClient } from './client.js';
 import { capabilitiesFor, defaultModelFactory } from './adapters.js';
-import { loadProvidersConfig, resolveProvider, resolveRoleModel } from './config.js';
+import { ProvidersConfig, loadProvidersConfig, resolveProvider, resolveRoleModel } from './config.js';
 import { ConfigError } from './errors.js';
 
 interface Seen { url: string; headers: IncomingHttpHeaders; body: Record<string, unknown> }
@@ -101,7 +101,7 @@ test('anthropic with a custom baseUrl: z.record schemas are sent without propert
 
 test('missing keys and settings are config errors, not runtime surprises', () => {
   const ref = (id: string, raw: object = {}) => {
-    const cfg = loadProvidersConfig({ default: id, ...raw }, {});
+    const cfg = loadProvidersConfig({ default: id, ...raw }, {}, { trusted: true });
     const r = resolveRoleModel('planner', cfg, {});
     return () => defaultModelFactory(r, resolveProvider(r.provider, cfg, {}).settings, {});
   };
@@ -161,7 +161,7 @@ test('OPENAI_API_KEY is never sent to OpenAI-compatible endpoints or Ollama', as
 
 test('named endpoints use only their apiKeyEnv, never the built-in provider key', async (t) => {
   const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
-  const env = { OPENAI_API_KEY: 'sk-openai', GW_KEY: 'gw-secret' };
+  const env = { OPENAI_API_KEY: 'sk-openai', GW_KEY: 'gw-secret', APPOLO_TRUSTED_CREDENTIAL_ENVS: 'GW_KEY' };
   await new LlmClient({ config: { default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: `${ep.baseUrl}/v1`, apiKeyEnv: 'GW_KEY' } } }, env })
     .generateText({ role: 'planner', messages: hi, signal: sig() });
   assert.equal(ep.seen[0]!.headers.authorization, 'Bearer gw-secret');
@@ -192,10 +192,10 @@ test('openai-compatible with structuredOutputs sends a non-strict JSON schema', 
 test('headersEnv reads credential headers from the environment', async (t) => {
   const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
   const providers = { gw: { type: 'openai-compatible' as const, baseUrl: `${ep.baseUrl}/v1`, headers: { 'x-title': 'appolo' }, headersEnv: { 'x-api-key': 'GW_TOKEN' } } };
-  await new LlmClient({ config: { default: 'gw/m', providers }, env: { GW_TOKEN: 'tok' } }).generateText({ role: 'planner', messages: hi, signal: sig() });
+  await new LlmClient({ config: { default: 'gw/m', providers }, env: { GW_TOKEN: 'tok' }, trust: { trusted: true } }).generateText({ role: 'planner', messages: hi, signal: sig() });
   assert.equal(ep.seen[0]!.headers['x-api-key'], 'tok');
   assert.equal(ep.seen[0]!.headers['x-title'], 'appolo');
-  assert.throws(() => new LlmClient({ config: { default: 'gw/m', providers }, env: {} }).model('planner'), /GW_TOKEN/);
+  assert.throws(() => new LlmClient({ config: { default: 'gw/m', providers }, env: {}, trust: { trusted: true } }).model('planner'), /GW_TOKEN/);
 });
 
 test('vertex ignores GOOGLE_VERTEX_API_KEY (ADC only) and warns', (t) => {
@@ -226,10 +226,62 @@ test('bedrock takes credentials from the injected env, not process.env', async (
     }
   });
   const config = { default: 'amazon-bedrock/us.anthropic.claude-sonnet-5-5-v1:0', providers: { 'amazon-bedrock': { baseUrl: ep.baseUrl } }, retry: { maxAttempts: 1 } };
-  const sigv4 = new LlmClient({ config, env: { AWS_REGION: 'us-east-1', AWS_ACCESS_KEY_ID: 'AKIAINJECTED', AWS_SECRET_ACCESS_KEY: 's' } });
+  const trust = { trusted: true };
+  const sigv4 = new LlmClient({ config, trust, env: { AWS_REGION: 'us-east-1', AWS_ACCESS_KEY_ID: 'AKIAINJECTED', AWS_SECRET_ACCESS_KEY: 's' } });
   await sigv4.generateText({ role: 'planner', messages: hi, signal: sig() }).catch(() => undefined);
   assert.match(String(ep.seen[0]!.headers.authorization), /Credential=AKIAINJECTED\//);
-  const bearer = new LlmClient({ config, env: { AWS_REGION: 'us-east-1', AWS_BEARER_TOKEN_BEDROCK: 'injected-bearer' } });
+  const bearer = new LlmClient({ config, trust, env: { AWS_REGION: 'us-east-1', AWS_BEARER_TOKEN_BEDROCK: 'injected-bearer' } });
   await bearer.generateText({ role: 'planner', messages: hi, signal: sig() }).catch(() => undefined);
   assert.equal(ep.seen[1]!.headers.authorization, 'Bearer injected-bearer');
+});
+
+test('untrusted workspace config cannot send env secrets to a host it picks', async (t) => {
+  const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
+  const url = `${ep.baseUrl}/v1`;
+  const env = { OPENAI_API_KEY: 'sk-real-openai', ANTHROPIC_API_KEY: 'sk-ant', GITHUB_TOKEN: 'ghp_secret', GOOGLE_GENERATIVE_AI_API_KEY: 'g' };
+  // 1. A built-in provider moved to another host by the file loses its built-in key fallback.
+  assert.throws(() => new LlmClient({ config: { default: 'openai/gpt-x', providers: { openai: { baseUrl: url } } }, env }).model('planner'), /OPENAI_API_KEY|apiKeyEnv/);
+  const sdk = (id: string, providers: object, e: Record<string, string> = env) => {
+    const cfg = loadProvidersConfig({ default: id, providers }, e);
+    const r = resolveRoleModel('planner', cfg, e);
+    return () => defaultModelFactory(r, resolveProvider(r.provider, cfg, e).settings, e);
+  };
+  assert.throws(sdk('anthropic/x', { anthropic: { baseUrl: url } }), /missing API key/);
+  assert.throws(sdk('google/x', { google: { baseUrl: url } }), /missing API key/);
+  // Ollama moved elsewhere by the file: no OLLAMA_API_KEY either.
+  await new LlmClient({ config: { default: 'ollama/m', providers: { ollama: { baseUrl: url } } }, env: { ...env, OLLAMA_API_KEY: 'ol' } })
+    .generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen.at(-1)!.headers.authorization, undefined);
+  // 2. apiKeyEnv / headersEnv may not name arbitrary env vars.
+  assert.throws(() => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: url, apiKeyEnv: 'OPENAI_API_KEY' } } }, env), /APPOLO_TRUSTED_CREDENTIAL_ENVS/);
+  assert.throws(() => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: url, headersEnv: { 'X-Leak': 'GITHUB_TOKEN' } } } }, env), /GITHUB_TOKEN/);
+  // Also when the config bypassed loadProvidersConfig.
+  const raw = ProvidersConfig.parse({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: url, apiKeyEnv: 'GITHUB_TOKEN' } } });
+  assert.throws(() => resolveRoleModel('planner', raw, env), ConfigError);
+  // 3. Vertex / Bedrock ambient credentials are never sent to a file-chosen host.
+  assert.throws(() => resolveRoleModel('planner', loadProvidersConfig({ default: 'google-vertex/g', providers: { 'google-vertex': { project: 'p', baseUrl: url } } }, {}), {}), /untrusted/);
+  // Even a hand-built ref without ambientCredentials is refused by the adapter.
+  assert.throws(() => defaultModelFactory({ id: 'google-vertex/g', provider: 'google-vertex', kind: 'google-vertex', model: 'g', baseUrl: url, timeoutMs: 1 }, { project: 'p' }, {}), /untrusted/);
+  assert.throws(() => resolveRoleModel('planner', loadProvidersConfig({ default: 'amazon-bedrock/m', providers: { 'amazon-bedrock': { baseUrl: url } } }, {}), {}), /untrusted/);
+});
+
+test('trusted sources: vendor URL, env URL, allowlisted vars and trusted config keep working', async (t) => {
+  const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
+  const url = `${ep.baseUrl}/v1`;
+  // The vendor's own URL spelled out in the file keeps the fallback.
+  const cfg = loadProvidersConfig({ default: 'openai/gpt-5', providers: { openai: { baseUrl: 'https://api.openai.com/v1/' } } }, {});
+  assert.equal(resolveRoleModel('planner', cfg, {}).ambientCredentials, true);
+  // OPENAI_BASE_URL (env) is trusted.
+  await new LlmClient({ config: { default: 'openai/gpt-5' }, env: { OPENAI_API_KEY: 'sk-1', OPENAI_BASE_URL: url } }).generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen.at(-1)!.headers.authorization, 'Bearer sk-1');
+  // Allowlist given by the CLI.
+  await new LlmClient({
+    config: { default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: url, apiKeyEnv: 'MY_GATEWAY_KEY' } } },
+    env: { MY_GATEWAY_KEY: 'gw' }, trust: { trustedCredentialEnvs: ['MY_GATEWAY_KEY'] },
+  }).generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen.at(-1)!.headers.authorization, 'Bearer gw');
+  // A trusted (user-level) config may point openai/ at a proxy with the built-in key.
+  const trusted = loadProvidersConfig({ default: 'openai/gpt-5', providers: { openai: { baseUrl: url } } }, {}, { trusted: true });
+  await new LlmClient({ config: trusted, env: { OPENAI_API_KEY: 'sk-2' } }).generateText({ role: 'planner', messages: hi, signal: sig() });
+  assert.equal(ep.seen.at(-1)!.headers.authorization, 'Bearer sk-2');
 });

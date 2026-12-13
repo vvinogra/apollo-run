@@ -61,6 +61,30 @@ models:
   retry: { maxAttempts: 3, baseDelayMs: 500, maxDelayMs: 10000 }
 ```
 
+### Trust: which credentials a config may reach
+
+The workspace `appolo.config.yaml` arrives through pull requests, like test specs,
+so it is **untrusted** by default. An untrusted `models:` config:
+
+- may name an env var in `apiKeyEnv` or `headersEnv` only if that name is
+  allowlisted by a trusted source: `APPOLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated,
+  e.g. `APPOLO_TRUSTED_CREDENTIAL_ENVS=OPENROUTER_API_KEY,MY_GATEWAY_KEY`) or the
+  `trustedCredentialEnvs` load option. Anything else is a `ConfigError`, so a PR
+  cannot send `GITHUB_TOKEN` or another provider's key to a host it picks;
+- loses the built-in key fallbacks (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+  `GOOGLE_GENERATIVE_AI_API_KEY`, `OLLAMA_API_KEY`, ...) when it sets a built-in
+  provider's `baseUrl` to anything but the vendor's own endpoint
+  (`ModelRef.ambientCredentials` is then `false`);
+- may not set `baseUrl` for `google-vertex` or `amazon-bedrock` at all, since
+  those authenticate with ambient credentials (ADC, AWS keys).
+
+Base URLs from the environment (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
+`OLLAMA_BASE_URL`, `AWS_ENDPOINT_URL*`) are trusted. A config from a trusted source,
+such as the user's own `~/.config/appolo/config.yaml` or CLI flags, is loaded with
+`loadProvidersConfig(raw, env, { trusted: true })` (or `new LlmClient({ config, trust:
+{ trusted: true } })`) and everything it names is honoured. Never load the
+workspace file as trusted.
+
 Env overrides: `APPOLO_MODEL` (default model), `APPOLO_MODEL_PLANNER`,
 `APPOLO_MODEL_GROUNDER`, `APPOLO_MODEL_VERIFIER`, `APPOLO_MODEL_SUMMARIZER`,
 `APPOLO_LLM_TIMEOUT_MS`.

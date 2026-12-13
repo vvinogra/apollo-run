@@ -29,6 +29,13 @@ export interface ModelRef {
   /** Model part of the id, as the provider expects it. */
   model: string;
   baseUrl?: string;
+  /**
+   * Whether the built-in key env vars (`OPENAI_API_KEY`, ...) and ambient credentials may be
+   * sent for this model. `resolveRoleModel` sets it to false when an untrusted (workspace)
+   * config points a built-in provider at a base URL that is not the vendor's own.
+   * Treated as false when absent.
+   */
+  ambientCredentials?: boolean;
   headers?: Record<string, string>;
   reasoningEffort?: ReasoningEffort;
   timeoutMs: number;

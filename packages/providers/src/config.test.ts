@@ -37,7 +37,7 @@ test('custom endpoint: OpenAI-compatible baseUrl and headers from config', () =>
   const cfg = loadProvidersConfig({
     default: 'openrouter/anthropic/claude-sonnet-5-5',
     providers: { openrouter: { type: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', headers: { 'X-Title': 'appolo' }, apiKeyEnv: 'OPENROUTER_API_KEY' } },
-  }, {});
+  }, {}, { trusted: true });
   const ref = resolveRoleModel('planner', cfg, { OPENAI_BASE_URL: 'http://ignored' });
   assert.equal(ref.kind, 'openai-compatible');
   assert.equal(ref.baseUrl, 'https://openrouter.ai/api/v1');
@@ -90,7 +90,7 @@ test('credential headers cannot be literal values in the file; headersEnv names 
     );
   }
   assert.throws(() => loadProvidersConfig({ providers: { gw: { headersEnv: { Authorization: 'not a var' } } } }, {}), ConfigError);
-  const cfg = loadProvidersConfig({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headersEnv: { Authorization: 'GW_AUTH' } } } }, {});
+  const cfg = loadProvidersConfig({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headersEnv: { Authorization: 'GW_AUTH' } } } }, { APPOLO_TRUSTED_CREDENTIAL_ENVS: 'OTHER, GW_AUTH' });
   assert.deepEqual(resolveRoleModel('planner', cfg, { GW_AUTH: 'Bearer t' }).headers, { Authorization: 'Bearer t' });
   assert.throws(() => resolveRoleModel('planner', cfg, {}), /GW_AUTH is not set/);
 });

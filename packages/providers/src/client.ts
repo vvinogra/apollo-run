@@ -9,7 +9,7 @@ import {
 } from 'ai';
 import type { z } from 'zod';
 import { CostMeter, type CallOutcome, type CallRecord, type Reservation, type SpendEstimate } from './budget.js';
-import { MAX_TIMEOUT_MS, loadProvidersConfig, resolveProvider, resolveRoleModel, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
+import { MAX_TIMEOUT_MS, configTrust, loadProvidersConfig, resolveProvider, resolveRoleModel, type ConfigTrustOptions, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
 import { defaultModelFactory, type AdapterWarn, type CacheStyle, type ModelFactory, type ResolvedModel } from './adapters.js';
 import { createDeadline } from './deadline.js';
 import { ConfigError, LlmAbortedError, LlmError, LlmProviderError, LlmTimeoutError, StructuredOutputError, type BudgetExceeded } from './errors.js';
@@ -72,6 +72,12 @@ export interface ClientRuntime {
 
 export interface LlmClientOptions {
   config?: ProvidersConfig | ProvidersConfigInput;
+  /**
+   * Trust for `config` (see `ConfigTrustOptions` and SECURITY.md). Defaults to untrusted, like a
+   * workspace `appolo.config.yaml`; a config already loaded with `loadProvidersConfig` keeps the
+   * trust it was given unless this is set.
+   */
+  trust?: ConfigTrustOptions;
   env?: Env;
   /** Shared across the run; defaults to a new meter with no limits. */
   meter?: CostMeter;
@@ -155,7 +161,7 @@ export class LlmClient implements ModelRouter {
 
   constructor(opts: LlmClientOptions = {}) {
     this.env = opts.env ?? process.env;
-    this.config = loadProvidersConfig(opts.config ?? {}, this.env);
+    this.config = loadProvidersConfig(opts.config ?? {}, this.env, opts.trust ?? inheritedTrust(opts.config, this.env));
     this.meter = opts.meter ?? new CostMeter();
     this.factory = opts.modelFactory ?? defaultModelFactory;
     this.runtime = {
@@ -410,6 +416,13 @@ function flag(out: RawOutcome): { budgetExceeded?: BudgetExceeded } {
 
 function sum(calls: CallRecord[]): Usage {
   return calls.reduce((acc, c) => addUsage(acc, c.usage), emptyUsage());
+}
+
+/** The trust `loadProvidersConfig` recorded for an already-loaded config, if any. */
+function inheritedTrust(config: LlmClientOptions['config'], env: Env): ConfigTrustOptions {
+  if (!config) return {};
+  const t = configTrust(config as ProvidersConfig, env);
+  return { trusted: t.trusted, trustedCredentialEnvs: [...t.credentialEnvs] };
 }
 
 /** Build a client from the `models:` config section and the environment. */

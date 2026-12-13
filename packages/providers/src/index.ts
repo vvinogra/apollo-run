@@ -12,6 +12,10 @@ export {
   loadProvidersConfig,
   parseModelId,
   resolveRoleModel,
+  configTrust,
+  TRUSTED_CREDENTIAL_ENVS_VAR,
+  type ConfigTrust,
+  type ConfigTrustOptions,
   type ProvidersConfigInput,
   type Env,
 } from './config.js';

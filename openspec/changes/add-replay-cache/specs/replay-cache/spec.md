@@ -36,10 +36,10 @@ When a test passes, the runner SHALL store each action step's resolved actions u
 
 #### Scenario: Failing test
 - **WHEN** a test fails
-- **THEN** nothing is written to the cache, except entries of steps that self-healed before the failure
+- **THEN** nothing is written to the cache, except entries of steps that self-healed before the failure (written after the test)
 
 ### Requirement: Self-heal
-When a cached step misses, the agent SHALL run that step live and, as soon as the step passes, replace only that step's entry under the same key with its replayed and live actions, even if a later step fails. A step that fails, is cancelled, or takes a detour SHALL leave the old entry. The result SHALL count healed steps.
+When a cached step misses, the agent SHALL run that step live and, if it passes, replace only that step's entry under the same key with its replayed and live actions, even if a later step fails. The step carrying the expected-state check SHALL heal only if the `expected_state` assertions after it pass. A step that fails, is cancelled, takes a detour, or whose entry the cache would refuse (a secret value) SHALL leave the old entry. The result SHALL count healed steps.
 
 #### Scenario: Button renamed
 - **WHEN** a cached button text changed
@@ -52,6 +52,25 @@ When a cached step misses, the agent SHALL run that step live and, as soon as th
 #### Scenario: Healed step fails live
 - **WHEN** a step misses and then fails live
 - **THEN** its old entry is kept
+
+#### Scenario: Expected-state assertion fails
+- **WHEN** the step carrying the expected-state check misses and passes live, and an `expected_state` assertion then fails
+- **THEN** that step's old entry is kept
+
+#### Scenario: Secret in the healed path
+- **WHEN** a healed step's actions hold a secret value
+- **THEN** nothing is written for it and its old entry is kept
+
+### Requirement: Heal write after the test
+Heals SHALL be written after the test's result is reported, in the same bounded write as a green run's recording, so a slow or failed write SHALL NOT change the test's result or time budget. A test stopped by a run cancel SHALL write no heal.
+
+#### Scenario: Slow cache write
+- **WHEN** writing a heal takes longer than the test has left
+- **THEN** the test's result and duration are those of its steps, and the write is bounded and may land later
+
+#### Scenario: Run cancelled after a heal
+- **WHEN** a step heals and the run is cancelled during a later step
+- **THEN** nothing is written
 
 ### Requirement: Invalidation
 Editing a step's text SHALL invalidate that step's cache entry and the entries after it.

@@ -69,7 +69,7 @@ export interface TestBudgetReport {
   retriedDurationMs?: number;
   /** The test's last retry was stopped by the run's cost limit (its failed result before that stands). Counted in `stoppedByRunLimit`. */
   retryStoppedByRunLimit?: boolean;
-  /** When the replay cache was read: action steps replayed from it (`hits`), run live (`misses`) and, of those, self-healed (`healed`). */
+  /** When the replay cache was read: action steps replayed from it (`hits`), run live (`misses`) and, of those, self-healed (`healed`: heals the write after the test stored). */
   cache?: { hits: number; misses: number; healed: number };
 }
 
@@ -140,7 +140,7 @@ export function testBudgetReport(result: TestResult, limits: EffectiveBudget): T
   if (result.retriedActions) report.retriedActions = result.retriedActions;
   if (result.retriedDurationMs) report.retriedDurationMs = result.retriedDurationMs;
   if (result.retryStoppedByRunLimit) report.retryStoppedByRunLimit = true;
-  if (result.cache) report.cache = { ...result.cache };
+  if (result.cache) report.cache = { hits: result.cache.hits, misses: result.cache.misses, healed: result.cache.healed ?? 0 };
   if (result.reason) report.stop = { reason: result.reason, ...(result.budgetScope ? { scope: result.budgetScope } : {}) };
   if (td) {
     report.teardown = {

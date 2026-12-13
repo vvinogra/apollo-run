@@ -3,7 +3,7 @@
  * @appolo/assertions against fresh observations from `driver.waitForStable`, polling until it
  * passes or its timeout (default 5 s) runs out. No model is involved.
  */
-import { SelectorSyntaxError, findNodes, shownText, waitForAssertion } from '@appolo/assertions';
+import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, shownText, waitForAssertion } from '@appolo/assertions';
 import type { Driver, Observation, UiNode } from '@appolo/devices';
 import type { Assertion, SourceRef } from '@appolo/spec';
 import type { Clock } from './budget.js';
@@ -61,6 +61,13 @@ export interface AssertionRunnerOptions {
    * instead of being aborted. Default 250 ms.
    */
   stableMarginMs?: number;
+  /**
+   * Least time an observation gets before it is abandoned, even past the timeout, so the poll that
+   * lands on the deadline still yields a reading (`waitForAssertion`'s `finalReadingMs`). Its
+   * settle wait is still capped by the time actually left, so at the deadline it is a single
+   * capture. Default 1000 ms.
+   */
+  finalReadingMs?: number;
 }
 
 export const DEFAULT_ASSERTION_TIMEOUT_MS = 5_000;
@@ -118,7 +125,10 @@ export function assertionDiff(assertion: Assertion, obs: Observation | undefined
  * that keeps animating the driver hands back its latest frame (`stable: false`) in time rather than
  * being aborted. A reading is an observation with a non-empty hierarchy (any observation for
  * `app_in_foreground`). A pass on a frame that was not stable counts only once the next reading
- * confirms it; the wait may run up to one poll interval past the timeout for that reading. A
+ * confirms it; the wait may run up to one poll interval past the timeout for that reading. An
+ * observation that starts with less than `finalReadingMs` left (the poll that lands on the
+ * deadline) is a single capture that may take up to `finalReadingMs`, even past the timeout, so a
+ * failing assertion ends `failed` with a diff rather than `error` from an observe cut to 0 ms. A
  * failure whose final attempt was a reading is `failed` with a diff from that reading. It is
  * `error` when no reading ever came back (driver errors, observes that time out, a screen that
  * never loads), when the final attempt was no reading (the message says how many earlier readings
@@ -143,6 +153,8 @@ export function createAssertionRunner(opts: AssertionRunnerOptions = {}): Assert
   checkAssertionDuration('pollMs', pollMs);
   checkAssertionDuration('stableCapMs', stableCapMs);
   checkAssertionDuration('stableMarginMs', marginMs);
+  const finalReadingMs = opts.finalReadingMs ?? DEFAULT_FINAL_READING_MS;
+  checkAssertionDuration('finalReadingMs', finalReadingMs);
   return async (assertion, { driver, signal, clock, scrub }) => {
     const observer = {
       // budgetMs is the time left before this observation's deadline (waitForAssertion tracks it,
@@ -155,7 +167,7 @@ export function createAssertionRunner(opts: AssertionRunnerOptions = {}): Assert
     const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
     try {
       const r = await waitForAssertion(observer, assertion, {
-        timeoutMs, pollMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}),
+        timeoutMs, pollMs, finalReadingMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}),
       });
       if (r.passed) return { passed: true, message: r.reason, attempts: r.attempts };
       if (r.unconfirmed) {

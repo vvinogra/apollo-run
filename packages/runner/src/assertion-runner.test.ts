@@ -108,10 +108,10 @@ test('quoted node text in diffs is clipped to 200 characters with "…"', async 
 });
 
 test('createAssertionRunner rejects bad durations with a RangeError', () => {
-  for (const o of [{ timeoutMs: 0 }, { timeoutMs: -1 }, { timeoutMs: NaN }, { pollMs: Infinity }, { stableCapMs: -5 }, { stableMarginMs: -1 }]) {
+  for (const o of [{ timeoutMs: 0 }, { timeoutMs: -1 }, { timeoutMs: NaN }, { pollMs: Infinity }, { stableCapMs: -5 }, { stableMarginMs: -1 }, { finalReadingMs: -1 }]) {
     assert.throws(() => createAssertionRunner(o), RangeError, JSON.stringify(o));
   }
-  assert.doesNotThrow(() => createAssertionRunner({ timeoutMs: 1, pollMs: 0, stableCapMs: 0, stableMarginMs: 0 }));
+  assert.doesNotThrow(() => createAssertionRunner({ timeoutMs: 1, pollMs: 0, stableCapMs: 0, stableMarginMs: 0, finalReadingMs: 0 }));
 });
 
 test('a pass still unconfirmed at the deadline is error, not a failure with a contradictory diff', async () => {
@@ -163,6 +163,28 @@ test('an animating screen whose assertion holds passes on a short timeout: waitF
   const clock = new FakeClock();
   const r = await check({ visible: 'Home' }, animatingDriver(clock, ['Loading']).driver, { timeoutMs: 2_300 }, clock);
   assert.deepEqual([r.passed, r.error, r.diff?.actual], [false, undefined, 'not visible']);
+});
+
+test('a failing assertion on a driver whose capture takes 300 ms is failed with a diff, not error', async () => {
+  // The poll that lands on the deadline has ~0 ms left; it must still get time for a capture.
+  const slowDriver = (clock: FakeClock): Driver => ({
+    waitForStable: ({ signal }: { signal?: AbortSignal } = {}) => new Promise<StableObservation>((resolve, reject) => {
+      const h = clock.setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(frame(['Loading'])); }, 300);
+      const onAbort = (): void => { clock.clearTimeout(h); reject(signal!.reason); };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }),
+  } as unknown as Driver);
+  const clock = new FakeClock();
+  const r = await check({ visible: 'Home' }, slowDriver(clock), { timeoutMs: 1_000 }, clock);
+  assert.equal(r.error, undefined, r.message);
+  assert.equal(r.passed, false);
+  assert.deepEqual(r.diff, { selector: 'Home', expected: 'visible', actual: 'not visible' });
+  assert.ok(clock.t <= 2_000, `done at ${clock.t}`);
+  // With no floor the last capture is cut to 0 ms and the test is error.
+  const clock0 = new FakeClock();
+  const r0 = await check({ visible: 'Home' }, slowDriver(clock0), { timeoutMs: 1_000, finalReadingMs: 0 }, clock0);
+  assert.equal(r0.error, true);
+  assert.match(r0.message, /earlier readings? succeeded/);
 });
 
 test('with a real clock, a ref\'d handle keeps the process alive while an assertion waits', () => {

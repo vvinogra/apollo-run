@@ -185,29 +185,89 @@ test('transient observe errors are retried until the deadline; only abort rethro
   assert.match(r2.reason, /^observe failed: adb gone after 600 ms/);
 });
 
-test('a hung observe is cut off at timeoutMs and fails with "timed out"', async () => {
+test('a hung observe is cut off at max(timeoutMs, finalReadingMs) and fails with "timed out"', async () => {
   let seen: AbortSignal | undefined;
   const hung: Pick<Driver, 'observe'> = { observe: (s) => { seen = s; return new Promise(() => {}); } };
-  const t0 = Date.now();
-  const r = await waitForAssertion(hung, { visible: 'X' }, { timeoutMs: 50 });
-  assert.ok(Date.now() - t0 < 1000);
-  assert.equal(r.passed, false);
-  assert.match(r.reason, /timed out/);
-  assert.equal(seen?.aborted, true);
+  for (const [timeoutMs, finalReadingMs, cut] of [[50, 0, 50], [50, 120, 120]] as const) {
+    seen = undefined;
+    const t0 = Date.now();
+    const r = await waitForAssertion(hung, { visible: 'X' }, { timeoutMs, finalReadingMs });
+    const took = Date.now() - t0;
+    assert.ok(took >= cut - 5 && took < cut + 900, `${timeoutMs}/${finalReadingMs}: took ${took} ms`);
+    assert.equal(r.passed, false);
+    assert.match(r.reason, /timed out/);
+    assert.equal((seen as AbortSignal | undefined)?.aborted, true);
+  }
   // Caller abort during a hung observe still rejects with the caller's reason.
   const ac = new AbortController();
   setTimeout(() => ac.abort(new Error('stop')), 10);
   await assert.rejects(waitForAssertion(hung, { visible: 'X' }, { timeoutMs: 5000, signal: ac.signal }), /stop/);
 });
 
-test('timeoutMs must be finite and > 0, pollMs finite and >= 0', async () => {
+test('timeoutMs must be finite and > 0, pollMs and finalReadingMs finite and >= 0', async () => {
   const d = fakeDevice(() => obs([]));
-  for (const opts of [{ timeoutMs: 0 }, { timeoutMs: NaN }, { timeoutMs: -1 }, { timeoutMs: Infinity }, { pollMs: NaN }, { pollMs: -5 }]) {
+  for (const opts of [
+    { timeoutMs: 0 }, { timeoutMs: NaN }, { timeoutMs: -1 }, { timeoutMs: Infinity }, { pollMs: NaN }, { pollMs: -5 },
+    { finalReadingMs: -1 }, { finalReadingMs: Infinity },
+  ]) {
     await assert.rejects(waitForAssertion(d.driver, { visible: 'X' }, opts), RangeError, JSON.stringify(opts));
   }
   assert.deepEqual(d.observed, []);
   const ok = fakeDevice(() => obs([node({ text: 'X' })]));
   assert.equal((await waitForAssertion(ok.driver, { visible: 'X' }, { timeoutMs: 1, pollMs: 0, now: ok.now, sleep: ok.sleep })).passed, true);
+});
+
+/** Fake clock with timers that fire as time advances; `observe` takes `observeMs` and honours its signal. */
+function slowDevice(screen: Observation, observeMs: number) {
+  let t = 0;
+  let id = 0;
+  const pending = new Map<number, { at: number; fn: () => void }>();
+  const advance = (ms: number): void => {
+    t += ms;
+    for (const [k, tm] of [...pending].sort((a, b) => a[1].at - b[1].at)) {
+      if (tm.at > t) break;
+      pending.delete(k);
+      tm.fn();
+    }
+  };
+  const timers = {
+    setTimeout: (fn: () => void, ms: number): unknown => { pending.set(++id, { at: t + ms, fn }); return id; },
+    clearTimeout: (h: unknown): void => { pending.delete(h as number); },
+  };
+  const budgets: number[] = [];
+  const observed: number[] = [];
+  const driver: Observer = {
+    observe: async (signal, budgetMs) => {
+      observed.push(t);
+      budgets.push(budgetMs!);
+      advance(observeMs);
+      signal?.throwIfAborted();
+      return screen;
+    },
+  };
+  return { driver, observed, budgets, timers, now: () => t, sleep: async (ms: number) => { advance(ms); } };
+}
+
+test('final reading: an observe that takes 300 ms still reads at the deadline, so a failing assertion fails', async () => {
+  const d = slowDevice(obs([node({ text: 'Loading' })]), 300);
+  const r = await waitForAssertion(d.driver, { visible: 'Home' }, { timeoutMs: 1000, pollMs: 300, now: d.now, sleep: d.sleep, timers: d.timers });
+  assert.equal(r.passed, false);
+  assert.deepEqual(d.observed, [0, 600, 1000]); // 0-300, sleep, 600-900, sleep 100, 1000-1300
+  assert.deepEqual(d.budgets, [1000, 400, 0]); // told the time left; abandoned only after max(left, 1000 ms)
+  assert.deepEqual([r.readings, r.lastWasReading, r.attempts, r.elapsedMs], [3, true, 3, 1300]);
+  assert.match(r.reason, /"Home" is not visible after 1300 ms \(3 attempts\)/);
+  // Without the floor the last observe has 0 ms and times out: no reading.
+  const d0 = slowDevice(obs([node({ text: 'Loading' })]), 300);
+  const r0 = await waitForAssertion(d0.driver, { visible: 'Home' },
+    { timeoutMs: 1000, pollMs: 300, finalReadingMs: 0, now: d0.now, sleep: d0.sleep, timers: d0.timers });
+  assert.deepEqual([r0.passed, r0.lastWasReading], [false, false]);
+  assert.match(r0.reason, /^observe timed out after/);
+  // An observe slower than the floor is still abandoned (at start + finalReadingMs).
+  const d2 = slowDevice(obs([node({ text: 'Loading' })]), 300);
+  const r2 = await waitForAssertion(d2.driver, { visible: 'Home' },
+    { timeoutMs: 1000, pollMs: 300, finalReadingMs: 200, now: d2.now, sleep: d2.sleep, timers: d2.timers });
+  assert.equal(r2.lastWasReading, false);
+  assert.match(r2.reason, /^observe timed out after/);
 });
 
 test('checked and text_equals fail on an ambiguous selector, listing up to 3 matches', () => {

@@ -63,6 +63,12 @@ export interface WaitOptions extends EvaluateOptions {
   timeoutMs?: number;
   /** Delay between observations. Default 300 ms. */
   pollMs?: number;
+  /**
+   * Least time any observe may take before it is abandoned, even past the deadline: the poll that
+   * lands on the deadline has (almost) no time left, and a real capture is not instant. Default
+   * 1000 ms; must be >= 0 (0: an observe gets only the time left, as before).
+   */
+  finalReadingMs?: number;
   signal?: AbortSignal;
   /** Clock and sleep, for tests. Default `Date.now` and a sleep on `timers`. */
   now?: () => number;
@@ -70,6 +76,9 @@ export interface WaitOptions extends EvaluateOptions {
   /** Timers for the observe deadline and the default sleep. Default the global timers. */
   timers?: Timers;
 }
+
+/** Default `finalReadingMs`: the least time an observe gets, even when it starts at the deadline. */
+export const DEFAULT_FINAL_READING_MS = 1000;
 
 /** Longest node text quoted in a message or diff; longer text is cut and ends with "…". */
 export const MAX_SHOWN_TEXT = 200;
@@ -178,10 +187,13 @@ type ObserveOutcome = { obs: Observation } | { timedOut: true } | { error: strin
 
 /**
  * One `observe`, bounded by the caller's signal and `ms` of real time. A hung
- * observe is abandoned (its signal aborts) rather than awaited. Caller abort
- * rethrows; any other failure is returned so polling can go on.
+ * observe is abandoned (its signal aborts) rather than awaited. `budgetMs` is what the
+ * observer is told it has (the time left before the deadline); `ms` may be longer. Caller
+ * abort rethrows; any other failure is returned so polling can go on.
  */
-async function observeWithin(driver: Observer, ms: number, timers: Timers, signal?: AbortSignal): Promise<ObserveOutcome> {
+async function observeWithin(
+  driver: Observer, ms: number, budgetMs: number, timers: Timers, signal?: AbortSignal,
+): Promise<ObserveOutcome> {
   const ac = new AbortController();
   let timedOut = false;
   ms = Math.max(0, ms);
@@ -192,7 +204,7 @@ async function observeWithin(driver: Observer, ms: number, timers: Timers, signa
     ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true });
   });
   try {
-    return { obs: await Promise.race([driver.observe(ac.signal, ms), aborted]) };
+    return { obs: await Promise.race([driver.observe(ac.signal, Math.max(0, budgetMs)), aborted]) };
   } catch (e) {
     if (signal?.aborted) throw signal.reason;
     if (timedOut) return { timedOut: true };
@@ -206,9 +218,14 @@ async function observeWithin(driver: Observer, ms: number, timers: Timers, signa
 /**
  * Observe and evaluate until the assertion passes or `timeoutMs` runs out. The
  * last sleep is shortened so one observation lands on the deadline, so a screen
- * that settles within the timeout passes. Each observe gets only the time left
- * before the deadline (passed to it as `budgetMs`); one that does not return in
- * time fails with "timed out".
+ * that settles within the timeout passes. Each observe is told the time left
+ * before the deadline (as `budgetMs`, so a settle wait can return early) but is
+ * abandoned only after `max(time left, finalReadingMs)`: the poll that lands on the
+ * deadline has about 0 ms left, and without this floor a real driver's capture would
+ * always time out there, turning a plain failure into "no reading". So an observe that
+ * starts near the deadline may end up to `finalReadingMs` past it; one that does not
+ * return by then fails with "timed out". (The alternative, starting the last poll
+ * `finalReadingMs` early, would miss a screen that settles just before the deadline.)
  * A failing observe or an empty hierarchy is not a reading: polling goes on
  * (`app_in_foreground` reads only the foreground app, so for it any observation is
  * a reading). A `not_visible` passes only after two consecutive readings at least
@@ -216,22 +233,26 @@ async function observeWithin(driver: Observer, ms: number, timers: Timers, signa
  * with `stable: false` passes only once the next reading passes too. While a pass is
  * waiting for its confirming reading the sleep is never shortened, so when the pass
  * comes less than `pollMs` before the deadline the wait may run past it, by at most
- * one poll interval: the confirming observation must be done by `timeoutMs + pollMs`.
+ * one poll interval: the confirming observation starts by `timeoutMs + pollMs` and is
+ * done by then or `finalReadingMs` after it starts, whichever is later. In all, the wait
+ * ends by `timeoutMs + pollMs + finalReadingMs` (`timeoutMs + finalReadingMs` without a
+ * pending confirmation).
  * A pass that is still unconfirmed when time runs out returns `passed: false` with
  * `unconfirmed: true` (no verdict). The observe
  * deadline and the default sleep run on `timers`. Abort rejects with the signal's reason;
- * a malformed selector, a `timeoutMs` that is not > 0 or a `pollMs` that is not >= 0
- * throws before the device is touched.
+ * a malformed selector, a `timeoutMs` that is not > 0 or a `pollMs` or `finalReadingMs`
+ * that is not >= 0 throws before the device is touched.
  */
 export async function waitForAssertion(
   driver: Observer,
   assertion: Assertion,
   opts: WaitOptions = {},
 ): Promise<WaitResult> {
-  const { timeoutMs = 5000, pollMs = 300, signal, now = Date.now, timers = globalTimers } = opts;
+  const { timeoutMs = 5000, pollMs = 300, finalReadingMs = DEFAULT_FINAL_READING_MS, signal, now = Date.now, timers = globalTimers } = opts;
   const sleep = opts.sleep ?? sleepOn(timers);
   checkDuration('timeoutMs', timeoutMs, true);
   checkDuration('pollMs', pollMs);
+  checkDuration('finalReadingMs', finalReadingMs);
   for (const s of selectorsOf(assertion)) parseSelector(s);
   const needsConfirm = 'not_visible' in assertion;
   const start = now();
@@ -250,11 +271,14 @@ export async function waitForAssertion(
   for (;;) {
     signal?.throwIfAborted();
     attempts++;
-    const out = await observeWithin(driver, deadline - (now() - start), timers, signal);
+    const startedAt = now() - start;
+    const left = deadline - startedAt;
+    const limitMs = Math.max(left, finalReadingMs);
+    const out = await observeWithin(driver, limitMs, left, timers, signal);
     let elapsedMs = now() - start;
     if ('timedOut' in out) {
       lastWasReading = false;
-      return { passed: false, reason: `observe timed out ${after(Math.max(elapsedMs, deadline))}`, ...progress(elapsedMs) };
+      return { passed: false, reason: `observe timed out ${after(Math.max(elapsedMs, startedAt + limitMs))}`, ...progress(elapsedMs) };
     }
     let r: AssertionResult;
     /** This reading passed but still needs confirming. */

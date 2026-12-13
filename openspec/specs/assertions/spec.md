@@ -58,11 +58,18 @@ A pass SHALL rest on more than one frame when one frame could mislead. A `not_vi
 - **THEN** the assertion does not pass on that frame
 
 ### Requirement: Confirmation near the deadline
-While a pass waits for its confirming reading the poll interval SHALL NOT be shortened, so the wait MAY run past the timeout by at most one poll interval to take that reading. A pass still unconfirmed when time runs out SHALL be an error ("could not confirm"), not a failure.
+While a pass waits for its confirming reading the poll interval SHALL NOT be shortened, so the wait MAY run past the timeout by at most one poll interval to take that reading (plus the final-reading budget for that observation). A pass still unconfirmed when time runs out SHALL be an error ("could not confirm"), not a failure.
 
 #### Scenario: Pass at the deadline
 - **WHEN** an assertion first passes on its last reading before the timeout and cannot be confirmed
 - **THEN** the test is error with cause assertion and no diff
+
+### Requirement: Final reading at the deadline
+Every observation SHALL get at least a final-reading budget (`finalReadingMs`, default 1000 ms) before it is abandoned, even when it starts at or near the deadline, so the poll that lands on the deadline can complete a capture. That observation MAY end past the timeout by at most the final-reading budget (after any confirmation overrun), and its settle wait SHALL still be capped by the time actually left before the deadline, so an observation that starts at the deadline is a single capture.
+
+#### Scenario: Slow capture at the deadline
+- **WHEN** an assertion never holds and each capture takes 300 ms, with a 1 s timeout
+- **THEN** the test is failed with a diff, not error
 
 ### Requirement: Settle waits fit the timeout
 Each settle wait (`waitForStable`) SHALL be capped to the time left before the observation's deadline, less a margin for the final observe, so a screen that keeps animating yields its latest frame (`stable: false`) instead of an aborted observation.

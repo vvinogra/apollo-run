@@ -5,10 +5,11 @@
 // yields an action or a verdict, and a turn that yields neither is an error that ends the step (artemis
 // #217/#226 looped forever on no-tool turns); swipes are computed from a direction inside the screen instead of
 // a grounded scroll; one AbortSignal reaches every observe, model call, device action and wait; an action
-// policy built from the test's app ids is enforced on every planner turn, and leaving the app fails the step.
+// policy built from the test's app ids is enforced on every planner turn, and outside the app only launch_app of a
+// test app may follow; resolved secrets are redacted from device-side text.
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { LlmProviderError, StructuredOutputError, type Usage } from '@appolo/providers';
+import { LlmError, type Usage } from '@appolo/providers';
 import type { Driver, DriverAction, Observation, PermissionState, Platform, Point, UiNode } from '@appolo/devices';
 import type { ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
@@ -66,9 +67,15 @@ export function swipePoints(direction: 'up' | 'down' | 'left' | 'right', screen:
   return { from: clampToScreen(pair.from, screen), to: clampToScreen(pair.to, screen) };
 }
 
-/** A screen-sized region centred on `p`: a swipe through a visually grounded point (no bounds known). */
+/**
+ * A region for a swipe through a visually grounded point (no bounds known): half the screen in each
+ * dimension, centred on `p` and shifted to lie inside the screen, so the swipe never starts at an edge.
+ */
 export function regionAround(p: Point, screen: ScreenSize): UiNode['bounds'] {
-  return { x: p.x - screen.width / 2, y: p.y - screen.height / 2, width: screen.width, height: screen.height };
+  const width = screen.width / 2;
+  const height = screen.height / 2;
+  const fit = (centre: number, size: number, total: number) => Math.min(total - size, Math.max(0, centre - size / 2));
+  return { x: fit(p.x, width, screen.width), y: fit(p.y, height, screen.height), width, height };
 }
 
 type PermissionsIntent = Extract<ActionIntent, { type: 'set_permissions' }>;
@@ -135,12 +142,13 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
 }
 
 /**
- * Selector that lets replay find the grounded element again. Its text and label pass through
- * `scrub`, like everything else the step keeps, so a secret shown on screen is not stored.
+ * Selector that lets replay find the grounded element again. A text or label that `scrub` changes
+ * holds a secret: it is left out (a scrubbed text would not match the screen on replay anyway).
  */
 export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
-  const text = node.text ? scrub(node.text) : undefined;
-  const label = node.label ? scrub(node.label) : undefined;
+  const keep = (t: string | undefined) => (t && scrub(t) === t ? t : undefined);
+  const text = keep(node.text);
+  const label = keep(node.label);
   return {
     ...(node.id ? { id: node.id } : {}),
     ...(text ? { text } : {}),
@@ -178,8 +186,9 @@ export interface FlashStepInput {
   maxActions: number;
   /**
    * The app ids of the test (the app under test first). They are the only apps `launch_app`,
-   * `kill_app` and `set_permissions` may name, and, when not empty, the foreground app must be one
-   * of them after every action (unless `allow.leaveApp`).
+   * `kill_app` and `set_permissions` may name, and, when not empty (and unless `allow.leaveApp`),
+   * while the foreground app is not one of them the only action allowed is `launch_app` of one of
+   * them and the step cannot pass.
    */
   appIds?: readonly string[];
   /** Opt-ins beyond the app under test; everything here defaults to denied. See ActionPolicy. */
@@ -188,7 +197,7 @@ export interface FlashStepInput {
   /**
    * Resolves placeholders such as `${secrets.password}` in the text of `input_text` and the url of
    * `deep_link`. Applied only to the action handed to `driver.perform`: events, history and
-   * `ResolvedAction`s keep the placeholder.
+   * `ResolvedAction`s keep the placeholder, and the resolved values are redacted from driver errors.
    */
   resolve?: (text: string) => string;
   platform?: Platform;
@@ -229,6 +238,39 @@ export function resolvedForDevice(action: DriverAction, resolve?: (text: string)
 }
 
 /**
+ * Remembers the values `resolve` put into what the driver received, and redacts them (as `***`,
+ * longest first) from device-side text: a driver error may echo what it was sent, and the screen
+ * may show what was typed, and the caller's scrub may not know these values.
+ */
+export class SecretRedactor {
+  private readonly values = new Set<string>();
+
+  /** Record what resolving `sent` changed compared to `template`: the whole value and the substituted middle. */
+  note(template: string, sent: string): void {
+    if (template === sent) return;
+    this.values.add(sent);
+    let start = 0;
+    while (start < template.length && start < sent.length && template[start] === sent[start]) start++;
+    let end = 0;
+    while (end < template.length - start && end < sent.length - start && template[template.length - 1 - end] === sent[sent.length - 1 - end]) end++;
+    const middle = sent.slice(start, sent.length - end);
+    if (middle) this.values.add(middle);
+  }
+
+  /** Record the resolved fields of a driver action against the action with placeholders. */
+  noteAction(original: DriverAction, sent: DriverAction): void {
+    if (original.type === 'input_text' && sent.type === 'input_text') this.note(original.text, sent.text);
+    if (original.type === 'deep_link' && sent.type === 'deep_link') this.note(original.url, sent.url);
+  }
+
+  redact(text: string): string {
+    let out = text;
+    for (const v of [...this.values].sort((a, b) => b.length - a.length)) out = out.replaceAll(v, '***');
+    return out;
+  }
+}
+
+/**
  * `promise`, or a rejection with the signal's reason as soon as it aborts: a driver that ignores
  * the signal must not hold the step after an abort.
  */
@@ -252,7 +294,7 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
 
 /** Usage a model error reports for calls that were charged before it failed. */
 const usageOfError = (err: unknown): Usage | undefined =>
-  err instanceof StructuredOutputError || err instanceof LlmProviderError || err instanceof GroundingError ? err.usage : undefined;
+  err instanceof LlmError || err instanceof GroundingError ? err.usage : undefined;
 
 /** One compact history line for the planner: what was done and how it went. */
 function historyLine(intent: ActionIntent, result: string): string {
@@ -266,12 +308,12 @@ function historyLine(intent: ActionIntent, result: string): string {
  * when the planner named an index that was in the element list shown to it (that node is used
  * directly; the planner already matched it against the same observation).
  */
-async function groundTargets(intent: ActionIntent, observation: Observation, input: FlashStepInput, usage: StepResult['usage']): Promise<TargetGrounding[]> {
+async function groundTargets(intent: ActionIntent, observation: Observation, input: FlashStepInput, scrub: Scrub, usage: StepResult['usage']): Promise<TargetGrounding[]> {
   const targets = targetsOf(intent);
   if (targets.length === 0) return [];
   const plannerListed = formatObservation(observation, {
     mode: 'planner',
-    ...(input.scrub ? { scrub: input.scrub } : {}),
+    scrub,
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   }).listed;
@@ -291,7 +333,7 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
         observation,
         signal: input.signal,
         ...(input.platform ? { platform: input.platform } : {}),
-        ...(input.scrub ? { scrub: input.scrub } : {}),
+        scrub,
         ...(input.limits ? { limits: input.limits } : {}),
         ...(input.testId !== undefined ? { testId: input.testId } : {}),
         ...(input.step !== undefined ? { step: input.step } : {}),
@@ -317,8 +359,14 @@ async function groundTargets(intent: ActionIntent, observation: Observation, inp
  * so the planner can try something else.
  *
  * When the test has app ids (and `allow.leaveApp` is not set), the foreground app is checked on
- * the first observation and after every action: an app outside the list, or an unknown (empty)
- * foreground app, fails the step.
+ * the first observation and after every action. Outside the app (another app, or an unknown/empty
+ * foreground app, which is what iOS reports for SpringBoard) is not a failure by itself, because a
+ * step may start on the home screen or follow kill_app with launch_app. But while outside, the
+ * only action allowed is `launch_app` of one of the app ids: any other action fails the step
+ * before it is performed, and so does a `done` verdict (a step cannot pass outside the app).
+ *
+ * Values that `resolve` substituted are redacted from driver errors and from every text the step
+ * keeps or shows the models, on top of `scrub`.
  */
 export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const { goal, driver, llm, signal, maxActions } = input;
@@ -329,15 +377,19 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const actions: ResolvedAction[] = [];
   const history: string[] = [];
   const result = (status: StepResult['status'], reason: string): StepResult => ({ status, reason, actions, usage });
-  const scrub = input.scrub ?? ((t: string) => t);
+  const secrets = new SecretRedactor();
+  const userScrub = input.scrub ?? ((t: string) => t);
+  /** The caller's scrub, after the resolved secrets this step sent are redacted. */
+  const scrub: Scrub = (t) => userScrub(secrets.redact(t));
   /** Why the observation is outside the app under test, or undefined when it is fine or not judged. */
   const outsideApp = (obs: Observation, when: string): string | undefined => {
     if (policy.allowLeaveApp || allowedApps.length === 0) return undefined;
-    // iOS reports "" for any app it was not told about, Android when it cannot tell: not a pass.
+    // iOS reports "" for any app it was not told about (SpringBoard included), Android when it cannot tell.
     if (!obs.foregroundApp) return `foreground app unknown ${when} (allowed: ${allowedApps.join(', ')})`;
     if (allowedApps.includes(obs.foregroundApp)) return undefined;
-    return `left the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
+    return `outside the app under test: ${JSON.stringify(obs.foregroundApp)} is in the foreground ${when} (allowed: ${allowedApps.join(', ')})`;
   };
+  const relaunches = (intent: ActionIntent): boolean => intent.type === 'launch_app' && allowedApps.includes(intent.appId);
   const stable = (): Promise<Observation> => untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
   // TODO(add-agent-loop 1.6): no-progress guard (same hash or identical action N times -> stuck).
   // TODO(add-agent-loop 1.5): compress history once prompts approach the token budget.
@@ -346,11 +398,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   try {
     signal.throwIfAborted();
     let current: Observation = await stable();
-    const atStart = outsideApp(current, 'at the start of the step');
-    if (atStart) {
-      input.onEvent?.({ type: 'observe', observation: current, hash: screenshotHash(current) });
-      return result('failed', atStart);
-    }
+    /** Set while the foreground app is outside the app ids: only launch_app of one of them may follow. */
+    let outside = outsideApp(current, 'at the start of the step');
+    if (outside) history.push(`${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}`);
     for (;;) {
       const before = screenshotHash(current);
       input.onEvent?.({ type: 'observe', observation: current, hash: before });
@@ -360,7 +410,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
           llm, goal, history, observation: current, signal, policy,
           ...(previous ? { previousObservation: previous } : {}),
           ...(input.platform ? { platform: input.platform } : {}),
-          ...(input.scrub ? { scrub: input.scrub } : {}),
+          scrub,
           ...(input.limits ? { limits: input.limits } : {}),
           ...(input.testId !== undefined ? { testId: input.testId } : {}),
           ...(input.step !== undefined ? { step: input.step } : {}),
@@ -376,17 +426,23 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
       const d = planned.decision.decision;
       // TODO(add-agent-loop 1.4): in pro, the verdict comes from the verifier, not the planner.
-      if (d.status === 'done') return result('passed', d.reason);
+      if (d.status === 'done') {
+        if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);
+        return result('passed', d.reason);
+      }
       if (d.status === 'failed') return result('failed', d.reason);
       if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`);
       signal.throwIfAborted();
 
       const intent = d.action;
+      if (outside && !relaunches(intent)) {
+        return result('failed', `${outside}; only launch_app of ${allowedApps.join(' or ')} may follow, the planner chose ${intent.type}`);
+      }
       let steps: StepAction[];
       let groundings: TargetGrounding[];
       try {
         // TODO(add-agent-loop 1.3): in pro, validate the target still exists before acting.
-        groundings = await groundTargets(intent, current, input, usage);
+        groundings = await groundTargets(intent, current, input, scrub, usage);
         steps = intentToAction(intent, groundings, current);
       } catch (err) {
         if (!(err instanceof GroundingError)) throw err;
@@ -408,11 +464,15 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         used += deviceActionCount(action);
         try {
           if (action.type === 'wait') await sleep(action.ms, undefined, { signal });
-          else await untilAborted(driver.perform(resolvedForDevice(action, input.resolve), signal), signal);
+          else {
+            const sent = resolvedForDevice(action, input.resolve);
+            secrets.noteAction(action, sent);
+            await untilAborted(driver.perform(sent, signal), signal);
+          }
           done.push(action);
         } catch (err) {
           if (signal.aborted) throw err;
-          // A driver error may echo what it was sent, resolved secrets included.
+          // A driver error may echo what it was sent, resolved secrets included: redacted, then scrubbed.
           failure = scrub(message(err));
           input.onEvent?.({ type: 'action-failed', intent, error: failure });
           break;
@@ -426,15 +486,16 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         const selector = node && action === done[0] && action.type !== 'input_text' ? selectorOf(node, scrub) : undefined;
         actions.push({ action, ...(selector ? { selector } : {}), before, after });
       }
-      history.push(historyLine(intent, failure ? `FAILED: ${failure}` : before === after ? 'done, screen unchanged' : 'done'));
-      // A hostile screen or a wrong tap can leave the app under test; the step must not go on elsewhere.
-      const left = outsideApp(current, `after ${intent.type}`);
-      if (left) return result('failed', left);
+      // A hostile screen, a wrong tap or kill_app can leave the app under test: from there only
+      // launch_app of a test app may follow (checked on the next planner turn).
+      outside = outsideApp(current, `after ${intent.type}`);
+      const outcome = failure ? `FAILED: ${failure}` : before === after ? 'done, screen unchanged' : 'done';
+      history.push(historyLine(intent, outside ? `${outcome}; ${outside}; the next action must be launch_app of ${allowedApps.join(' or ')}` : outcome));
     }
   } catch (err) {
     const charged = usageOfError(err);
     if (charged) add(usage, charged);
     if (signal.aborted) return result('error', 'aborted');
-    return result('error', message(err));
+    return result('error', scrub(message(err)));
   }
 }

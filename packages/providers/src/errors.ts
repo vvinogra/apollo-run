@@ -11,6 +11,12 @@ export type LlmErrorCode =
 
 export class LlmError extends Error {
   readonly code: LlmErrorCode;
+  /**
+   * Usage of the requests of the same call that were answered and charged before it failed (a
+   * structured call whose repair retry failed, timed out, was aborted or hit the budget; or every
+   * attempt of an invalid structured output). Undefined when nothing was charged.
+   */
+  usage?: Usage;
   constructor(code: LlmErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = 'LlmError';
@@ -41,11 +47,6 @@ export class LlmProviderError extends LlmError {
   readonly statusCode?: number;
   readonly attempts: number;
   readonly transient: boolean;
-  /**
-   * Usage of the earlier requests of the same call that were answered and charged (a structured
-   * call that failed on its repair retry). Undefined when nothing was charged.
-   */
-  usage?: Usage;
   constructor(message: string, opts: { cause?: unknown; statusCode?: number; attempts: number; transient: boolean; usage?: Usage }) {
     super('provider', message, { cause: opts.cause });
     this.name = 'LlmProviderError';
@@ -62,8 +63,7 @@ export class StructuredOutputError extends LlmError {
   readonly validationErrors: string[];
   /** Raw text of the last attempt. */
   readonly lastText: string;
-  /** Usage of every attempt: the replies were paid for and charged even though they were invalid. */
-  readonly usage?: Usage;
+  // `usage` (on LlmError) holds every attempt: the replies were paid for even though they were invalid.
   constructor(validationErrors: string[], lastText: string, usage?: Usage) {
     super('invalid-output', `Model output failed schema validation after ${validationErrors.length} attempt(s): ${validationErrors.at(-1) ?? ''}`);
     this.name = 'StructuredOutputError';

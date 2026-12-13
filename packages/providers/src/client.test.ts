@@ -243,6 +243,14 @@ test('structured call errors carry the usage of the replies that were paid for',
     assert.deepEqual([err.usage?.inputTokens, err.usage?.outputTokens], [10, 3]);
   }
   {
+    // The repair retry times out: the first reply is still reported on the timeout error.
+    const fake = fakeFactory({ 'anthropic/m': [{ text: '{"act":"swipe","x":1,"y":2}', inputTokens: 10, outputTokens: 3 }, 'hang'] });
+    const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+    const err = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20 }).catch((e: unknown) => e);
+    assert.ok(err instanceof LlmTimeoutError);
+    assert.deepEqual([err.usage?.inputTokens, err.usage?.outputTokens], [10, 3]);
+  }
+  {
     // Nothing was answered: no usage.
     const fake = fakeFactory({ 'anthropic/m': [apiError(400)] });
     const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });

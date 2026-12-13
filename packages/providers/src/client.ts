@@ -249,8 +249,9 @@ export class LlmClient implements ModelRouter {
       try {
         out = await this.request(opts, messages, { output, providerSchema }, attempt, calls);
       } catch (err) {
-        // The repair retry failed: the first reply was still paid for; report it with the error.
-        if (err instanceof LlmProviderError && calls.length > 0 && !err.usage) err.usage = sum(calls);
+        // The repair retry failed (provider error, timeout, abort, budget): the first reply was
+        // still paid for; report it with the error.
+        if (err instanceof LlmError && calls.length > 0 && !err.usage) err.usage = sum(calls);
         throw err;
       }
       // Prefer the SDK's structured output text (the final answer) over all text parts, which

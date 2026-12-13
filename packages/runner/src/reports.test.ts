@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PathEscapeError } from '@appolo/security';
-import { junitXml, runSummaryMarkdown, writeReports, type ReportRun, type ReportTest } from './reports.js';
+import { junitXml, runSummaryJson, runSummaryMarkdown, writeReports, type ReportRun, type ReportTest } from './reports.js';
 import { runBudgetReport, testBudgetReport } from './budget-report.js';
 import type { TestResult } from './run-test.js';
 
@@ -127,7 +127,7 @@ test('nasty strings are escaped: control chars, ]]>, quotes, emoji, lone surroga
   assert.equal(failure.attrs.message, cleaned, 'attribute keeps tabs and newlines through character references');
   assert.ok(failure.text.startsWith(cleaned));
   assert.equal(tc.attrs.name, `id ${cleaned}`);
-  assert.equal(tc.attrs.classname, 'f]]>"<.yaml');
+  assert.equal(tc.attrs.file, 'f]]>"<.yaml');
   assert.ok(xml.includes('\u{1F680}'), 'astral characters pass through');
   assert.ok(child(tc, 'system-out')!.text.startsWith('[[ATTACHMENT|shots/a\uFFFDb'), 'newlines in an attachment path do not split the line');
   assert.equal(child(tc, 'system-out')!.text.split('\n').length, 1);
@@ -181,10 +181,10 @@ test('params rows become separate testcases named with their row', () => {
     result({ testId: 'auth/logout[0]', params: { user: 'a' } }),
   ]));
   const tcs = cases(xml);
-  assert.deepEqual(tcs.map((t) => [t.attrs.name, t.attrs.classname, t.attrs.time]), [
-    ['auth/login[0] [user=a, zip=1]', 'auth/login.yaml', '1.234'],
-    ['auth/login[1] [user=b, zip=2]', 'auth/login.yaml', '1.234'],
-    ['auth/logout[0] [user=a]', 'auth/logout', '1.234'],
+  assert.deepEqual(tcs.map((t) => [t.attrs.name, t.attrs.classname, t.attrs.file, t.attrs.time]), [
+    ['auth/login[0] [user=a, zip=1]', 'auth.login', 'auth/login.yaml', '1.234'],
+    ['auth/login[1] [user=b, zip=2]', 'auth.login', 'auth/login.yaml', '1.234'],
+    ['auth/logout[0] [user=a]', 'auth.logout', undefined, '1.234'],
   ]);
 });
 
@@ -203,25 +203,25 @@ test('snapshot: output is deterministic', () => {
     result({ testId: 'auth/login[0]', file: 'auth/login.yaml', params: { user: 'a' }, artifacts: ['auth/login[0]/1.png'], flaky: true }),
     result({ testId: 'cart', file: 'cart.yaml', status: 'failed', cause: 'assertion', message: 'cart total is "$3" & <b>', durationMs: 20_500, diff: { expected: '$4', actual: '$3' } }),
     result({ testId: 'pay', file: 'pay.yaml', status: 'error', reason: 'budget', budgetScope: 'test', message: 'cost limit $1.00 reached' }),
-  ], { notStarted: [{ testId: 'refund', notStarted: 'cancelled' }] });
+  ], { notStarted: [{ testId: 'refund', notStarted: 'cancelled' }], filePathPrefix: 'e2e/tests' });
   const xml = junitXml(input);
   assert.equal(xml, junitXml(structuredClone(input)));
   assert.equal(xml, `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="appolo" tests="4" failures="1" errors="1" skipped="1" time="5.000">
   <testsuite name="appolo" tests="4" failures="1" errors="1" skipped="1" time="5.000" timestamp="2026-12-13T10:00:00">
-    <testcase name="auth/login[0] [user=a]" classname="auth/login.yaml" time="1.234">
+    <testcase name="auth/login[0] [user=a]" classname="auth.login" file="e2e/tests/auth/login.yaml" time="1.234">
       <properties>
         <property name="flaky" value="true"/>
         <property name="artifact" value="auth/login[0]/1.png"/>
       </properties>
       <system-out>[[ATTACHMENT|auth/login[0]/1.png]]</system-out>
     </testcase>
-    <testcase name="cart" classname="cart.yaml" time="20.500">
+    <testcase name="cart" classname="cart" file="e2e/tests/cart.yaml" time="20.500">
       <failure message="cart total is &quot;$3&quot; &amp; &lt;b&gt;" type="assertion">cart total is "$3" &amp; &lt;b&gt;
 expected: $4
 actual: $3</failure>
     </testcase>
-    <testcase name="pay" classname="pay.yaml" time="1.234">
+    <testcase name="pay" classname="pay" file="e2e/tests/pay.yaml" time="1.234">
       <error message="cost limit $1.00 reached" type="budget">cost limit $1.00 reached
 reason: budget (test)</error>
     </testcase>
@@ -247,11 +247,12 @@ test('markdown summary: table with status, reason, duration, cost and budget lin
   const rows = md.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Test') && !l.startsWith('| ---'));
   assert.equal(rows.length, 5);
   for (const r of rows) assert.equal(r.split(/(?<!\\)\|/).length, 7, `five cells in ${r}`);
-  assert.equal(rows[0], '| login | passed |  | 1s | $0.12 |');
-  assert.equal(rows[1], '| a\\|b | failed | stuck: line1 line2 \\| pipe &lt;script&gt;x&lt;/script&gt; \\*bold\\* \\`code\\` | 1s | $0.12 |');
-  assert.equal(rows[2], '| pay | error | budget (run): run limit | 1s | $0.12 |');
+  // Failures and errors first, then not started, flaky, passed.
+  assert.equal(rows[0], '| a\\|b | failed | stuck: line1 line2 \\| pipe &lt;script&gt;x&lt;/script&gt; \\*bold\\* \\`code\\` | 1s | $0.12 |');
+  assert.equal(rows[1], '| pay | error | budget (run): run limit | 1s | $0.12 |');
+  assert.equal(rows[2], '| later | skipped | not started: the run reached its cost limit | - | - |');
   assert.equal(rows[3], '| flaky | flaky |  | 1s | $0.12 |');
-  assert.equal(rows[4], '| later | skipped | not started: the run reached its cost limit | - | - |');
+  assert.equal(rows[4], '| login | passed |  | 1s | $0.12 |');
   assert.match(md, /\*\*5 tests\*\*: 2 passed, 1 flaky, 1 failed, 1 errors, 1 skipped in 5s, \$0\.48/);
   assert.ok(md.includes('### Budget\n\n```text\n'));
   assert.ok(md.includes('run  $0.48 / $5.00 (9%)'));
@@ -281,7 +282,9 @@ test('writeReports creates the dir and writes junit.xml and summary.md atomicall
     const xml = await readFile(out.junit, 'utf8');
     assert.equal(cases(xml)[0]!.attrs.name, 'second');
     assert.match(await readFile(out.summary, 'utf8'), /\| second \| passed/);
-    assert.deepEqual((await readdir(dir)).sort(), ['junit.xml', 'summary.md'], 'no temp files left behind');
+    assert.deepEqual((await readdir(dir)).sort(), ['junit.xml', 'summary.json', 'summary.md'], 'no temp files left behind');
+    assert.equal(out.json, path.join(dir, 'summary.json'));
+    assert.equal(JSON.parse(await readFile(out.json, 'utf8')).tests[0].id, 'second');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -300,7 +303,7 @@ test('writeReports: a failed rename leaves the old file and no temp file', async
   }
 });
 
-test('writeReports refuses a junit.xml symlink that leaves the artifacts dir', async () => {
+test('writeReports replaces a junit.xml symlink that leaves the artifacts dir, without writing through it', async () => {
   const root = await tempDir();
   try {
     const dir = path.join(root, 'artifacts');
@@ -308,9 +311,236 @@ test('writeReports refuses a junit.xml symlink that leaves the artifacts dir', a
     const outside = path.join(root, 'outside.txt');
     await writeFile(outside, 'untouched');
     await symlink(outside, path.join(dir, 'junit.xml'));
-    await assert.rejects(writeReports(dir, run([result()])), PathEscapeError);
+    const out = await writeReports(dir, run([result()]));
     assert.equal(await readFile(outside, 'utf8'), 'untouched');
-    assert.deepEqual(await readdir(dir), ['junit.xml']);
+    assert.ok(!(await lstat(path.join(dir, 'junit.xml'))).isSymbolicLink(), 'the link itself was replaced');
+    assert.equal(cases(await readFile(out.junit, 'utf8'))[0]!.attrs.name, 'login');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('writeReports replaces a junit.xml symlink to another file in the dir, leaving that file alone', async () => {
+  const root = await tempDir();
+  try {
+    await writeFile(path.join(root, 'other.txt'), 'precious');
+    await symlink('other.txt', path.join(root, 'junit.xml'));
+    await writeReports(root, run([result()]));
+    assert.equal(await readFile(path.join(root, 'other.txt'), 'utf8'), 'precious');
+    assert.ok(!(await lstat(path.join(root, 'junit.xml'))).isSymbolicLink());
+    assert.deepEqual((await readdir(root)).sort(), ['junit.xml', 'other.txt', 'summary.json', 'summary.md']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('writeReports returns paths under the dir as given, not its realpath', async () => {
+  const root = await tempDir();
+  try {
+    const real = path.join(root, 'real');
+    await mkdir(real);
+    const link = path.join(root, 'link');
+    await symlink(real, link);
+    const out = await writeReports(link, run([result()]));
+    assert.deepEqual(out, { junit: path.join(link, 'junit.xml'), summary: path.join(link, 'summary.md'), json: path.join(link, 'summary.json') });
+    assert.deepEqual((await readdir(real)).sort(), ['junit.xml', 'summary.json', 'summary.md']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// ---- Review fixes ----
+
+/** Whether `name args` runs (the tool is on PATH). */
+function tool(name: string, args: string[]): boolean {
+  try {
+    execFileSync(name, args, { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('markdown cells neutralise mentions, issue refs, math and autolinks', () => {
+  const nasty = 'cc @octocat fixes #1 owner/repo#3 $\\sqrt{x}$ $$y$$ https://evil.example/x WWW.evil.example';
+  const md = runSummaryMarkdown(run([result({ testId: nasty, status: 'failed', message: nasty })]));
+  const row = md.split('\n').find((l) => l.startsWith('| cc'))!.split(' | ').slice(0, 3).join(' | '); // the Cost cell has its own $
+  for (const raw of ['@', '://', 'www.', 'WWW.']) assert.ok(!row.includes(raw), `no raw ${raw}`);
+  assert.ok(!/#(?!\d+;)/.test(row.replace(/&#\d+;/g, '')), 'every # is part of a character reference');
+  assert.ok(!/(?<!\\)\$/.test(row), 'every $ is escaped');
+  assert.ok(row.includes('cc &#64;octocat fixes &#35;1 owner/repo&#35;3 \\$\\\\sqrt{x}\\$ \\$\\$y\\$\\$ https&#58;//evil.example/x WWW&#46;evil.example'));
+  assert.ok(md.startsWith('## appolo\n'));
+});
+
+test('markdown cells render as plain text under pandoc (gfm with math)', { skip: !tool('pandoc', ['--version']) && 'pandoc not on PATH' }, () => {
+  const nasty = 'cc @octocat #1 $x$ https://evil.example/x www.evil.example <b>hi</b> *em* [l](https://x)';
+  const md = runSummaryMarkdown(run([result({ testId: nasty, status: 'failed', message: nasty })]));
+  const page = execFileSync('pandoc', ['-f', 'gfm+tex_math_dollars', '-t', 'html', '--wrap=none'], { input: md, encoding: 'utf8' });
+  const html = page.slice(page.indexOf('<tbody>')); // the totals line is bold on purpose
+  assert.ok(!/<a\b/.test(html), `no links in ${html}`);
+  assert.ok(!html.includes('class="math'), 'no math');
+  assert.ok(!/<(b|em|strong)>/.test(html), 'no inline markup');
+  assert.ok(html.includes('cc @octocat #1 $x$ https://evil.example/x www.evil.example &lt;b&gt;hi&lt;/b&gt; *em* [l](https://x)'), 'the text reads back as written');
+});
+
+test('params labels cap each value at 40 code points and the label at 120', () => {
+  const long = '\u{1F680}'.repeat(100);
+  const xml = junitXml(run([result({ testId: 'p[0]', params: { user: long, b: 'x'.repeat(50), c: 'y'.repeat(50), d: 'z' } })]));
+  const name = cases(xml)[0]!.attrs.name!;
+  const label = name.slice('p[0] ['.length, -1);
+  assert.equal(Array.from(label).length, 120);
+  assert.ok(label.startsWith(`user=${'\u{1F680}'.repeat(39)}…, b=${'x'.repeat(39)}…, c=`));
+  assert.ok(label.endsWith('…'));
+  const short = junitXml(run([result({ testId: 'q', params: { a: '1', b: 'x'.repeat(40) } })]));
+  assert.equal(cases(short)[0]!.attrs.name, `q [a=1, b=${'x'.repeat(40)}]`, 'values at the cap are not cut');
+});
+
+test('markdown: the Test cell is shortened', () => {
+  const md = runSummaryMarkdown(run([result({ testId: 'x'.repeat(1000) })]));
+  const row = md.split('\n').find((l) => l.startsWith('| xx'))!;
+  const cell = row.split(' | ')[0]!.slice(2);
+  assert.equal(Array.from(cell).length, 160);
+  assert.ok(cell.endsWith('…'));
+});
+
+test('markdown: rows are capped, failures first, and 5,000 tests stay under 1 MiB', () => {
+  const heavy = `${'@#$|<&'.repeat(200)}\u{1F680}`;
+  const tests = Array.from({ length: 5000 }, (_, i) => result({
+    testId: `t${i} ${heavy}`, params: { p: heavy, q: heavy }, message: heavy,
+    ...(i % 1000 === 7 ? { status: 'failed' as const } : i % 1000 === 8 ? { status: 'error' as const, reason: 'timeout' as const } : {}),
+  }));
+  const md = runSummaryMarkdown(run(tests));
+  assert.ok(Buffer.byteLength(md) < 1024 * 1024, `${Buffer.byteLength(md)} bytes`);
+  const rows = md.split('\n').filter((l) => l.startsWith('| t'));
+  assert.equal(rows.length, 200);
+  // In input order: t7 failed, t8 error, t1007 failed, ...
+  assert.deepEqual(rows.slice(0, 10).map((r) => r.split(' | ')[1]), Array.from({ length: 10 }, (_, i) => (i % 2 ? 'error' : 'failed')));
+  assert.ok(rows[10]!.includes(' | passed | '));
+  assert.ok(md.includes('\n4800 passed tests not shown.\n'));
+  assert.match(md, /\*\*5000 tests\*\*: 4990 passed, 5 failed, 5 errors/);
+
+  const small = runSummaryMarkdown(run([result({ testId: 'a' }), result({ testId: 'b', status: 'failed', message: 'x' }), result({ testId: 'c' })], { notStarted: [{ testId: 'd', notStarted: 'budget' }] }), { maxRows: 1 });
+  assert.deepEqual(small.split('\n').filter((l) => /^\| [a-d] /.test(l)).map((l) => l[2]), ['b']);
+  assert.ok(small.includes('\n3 tests not shown: 1 skipped, 2 passed.\n'));
+});
+
+test('invalid startedAt and NaN or Infinity durations', () => {
+  const tests = [result({ durationMs: Number.NaN }), result({ testId: 'inf', durationMs: Number.POSITIVE_INFINITY })];
+  const xml = junitXml(run(tests, { startedAt: 'not a date', durationMs: Number.NaN }));
+  const suite = parseXml(xml).children[0]!;
+  assert.equal(suite.attrs.timestamp, undefined);
+  assert.equal(suite.attrs.time, '0.000');
+  assert.deepEqual(suite.children.map((c) => c.attrs.time), ['0.000', '0.000']);
+  const md = runSummaryMarkdown(run(tests, { startedAt: 'not a date', durationMs: Number.POSITIVE_INFINITY }));
+  assert.ok(!md.includes('no limit'));
+  assert.match(md, /in —, /);
+  assert.ok(md.includes('| login | passed |  | — | $0.12 |'));
+  assert.ok(md.includes('| inf | passed |  | — | $0.12 |'));
+  const json = runSummaryJson(run(tests, { startedAt: 'not a date', durationMs: Number.NaN }));
+  assert.equal(json.startedAt, null);
+  assert.equal(json.durationMs, null);
+  assert.deepEqual(json.tests.map((t) => t.durationMs), [null, null]);
+});
+
+test('budgetScope actions is reported', () => {
+  const t = result({ testId: 'acts', status: 'error', reason: 'budget', budgetScope: 'actions', message: 'action total reached' });
+  const err = child(cases(junitXml(run([t])))[0]!, 'error')!;
+  assert.equal(err.attrs.type, 'budget');
+  assert.match(err.text, /\nreason: budget \(actions\)$/);
+  assert.ok(runSummaryMarkdown(run([t])).includes('| acts | error | budget (actions): action total reached |'));
+  assert.equal(runSummaryJson(run([t])).tests[0]!.budgetScope, 'actions');
+});
+
+test('not-started tests keep their file and params', () => {
+  const input = run([], { notStarted: [{ testId: 'auth/login[1]', file: 'auth/login.yaml', params: { user: 'b' }, notStarted: 'budget' }], filePathPrefix: 'tests' });
+  const tc = cases(junitXml(input))[0]!;
+  assert.deepEqual(tc.attrs, { name: 'auth/login[1] [user=b]', classname: 'auth.login', file: 'tests/auth/login.yaml', time: '0.000' });
+  assert.ok(child(tc, 'skipped'));
+  assert.ok(runSummaryMarkdown(input).includes('| auth/login\\[1\\] \\[user=b\\] | skipped |'));
+  const j = runSummaryJson(input).tests[0]!;
+  assert.deepEqual([j.file, j.params, j.status, j.type], ['tests/auth/login.yaml', { user: 'b' }, 'skipped', 'budget']);
+});
+
+test('flaky tests get one Surefire flakyFailure per earlier attempt; failed reruns get rerunFailure', () => {
+  const xml = junitXml(run([
+    result({ testId: 'f', flaky: true, flakyFailures: ['attempt 1: "x" <not> found', 'attempt 2: timeout'] }),
+    result({ testId: 'g', status: 'failed', message: 'still bad', flakyFailures: ['attempt 1: bad'] }),
+  ]));
+  const [f, g] = cases(xml);
+  assert.deepEqual(f!.children.filter((c) => c.name === 'flakyFailure').map((c) => [c.attrs.message, c.attrs.type, c.text]), [
+    ['attempt 1: "x" <not> found', 'flaky', 'attempt 1: "x" <not> found'],
+    ['attempt 2: timeout', 'flaky', 'attempt 2: timeout'],
+  ]);
+  assert.ok(!child(f!, 'failure'), 'a flaky pass is still a pass');
+  assert.deepEqual(g!.children.map((c) => c.name), ['failure', 'rerunFailure']);
+  assert.equal(parseXml(xml).children[0]!.attrs.failures, '1');
+  assert.deepEqual(runSummaryJson(run([result({ flaky: true, flakyFailures: ['a'] })])).tests[0]!.flakyFailures, ['a']);
+});
+
+test('summary.json: deterministic run data from the same input, no step text', () => {
+  const tests = [
+    result({ testId: 'auth/login[0]', file: 'auth/login.yaml', params: { user: 'a' }, artifacts: ['a.png'], flaky: true, steps: [failedStep('stuck')] }),
+    result({ testId: 'cart', status: 'failed', cause: 'assertion', message: 'total', diff: { expected: '$4', actual: '$3' } }),
+    result({ testId: 'pay', status: 'error', reason: 'budget', budgetScope: 'run', message: 'run limit' }),
+  ];
+  const limits = { timeoutMs: 1000, maxCostUsd: 1, maxActionsPerStep: 1, maxActionsPerTest: 1 };
+  const budget = runBudgetReport(tests.map((t) => testBudgetReport(t, limits)), { maxCostUsd: Number.POSITIVE_INFINITY });
+  const input = { ...run(tests, { notStarted: [{ testId: 'later', notStarted: 'cancelled' as const }], filePathPrefix: 'e2e' }), budget };
+  const json = runSummaryJson(input);
+  assert.equal(JSON.stringify(json), JSON.stringify(runSummaryJson(structuredClone(input))));
+  assert.ok(!JSON.stringify(json).includes('must not appear'));
+  assert.deepEqual({ ...json, tests: undefined }, {
+    schemaVersion: 1, suiteName: 'appolo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
+    totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1 },
+    costUsd: 0.36, tests: undefined, budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
+  });
+  assert.deepEqual(json.tests[0], {
+    id: 'auth/login[0]', name: 'auth/login[0] [user=a]', file: 'e2e/auth/login.yaml', params: { user: 'a' }, status: 'flaky',
+    type: null, reason: null, budgetScope: null, message: 'all steps passed', durationMs: 1234, costUsd: 0.12, artifacts: ['a.png'], flakyFailures: [],
+  });
+  assert.deepEqual(json.tests.map((t) => [t.id, t.status, t.type, t.reason, t.budgetScope]), [
+    ['auth/login[0]', 'flaky', null, null, null],
+    ['cart', 'failed', 'assertion', null, null],
+    ['pay', 'error', 'budget', 'budget', 'run'],
+    ['later', 'skipped', 'cancelled', null, null],
+  ]);
+  const keys = (o: object): string[] => Object.keys(o);
+  assert.deepEqual(keys(json.tests[3]!), keys(json.tests[0]!), 'every test has the same fields');
+});
+
+test('the XML also parses with a real XML parser (xmllint or python3)', (t) => {
+  const nasty = 'a\u0000b\u0008c ]]> <tag attr="x"> & \'q\' \u{1F680} \uD800 ￾ tab\there\nline2\r\n';
+  const xml = junitXml(run([
+    result({ testId: `id ${nasty}`, status: 'failed', message: nasty, file: `f]]>"<.yaml`, params: { p: nasty }, artifacts: [`shots/${nasty}.png`], flakyFailures: [nasty] }),
+    result({ testId: 'e', status: 'error', reason: 'budget', budgetScope: 'actions', message: nasty }),
+  ], { notStarted: [{ testId: 'n', notStarted: 'budget', params: { p: nasty } }] }));
+  let checked = 0;
+  if (tool('xmllint', ['--version'])) {
+    execFileSync('xmllint', ['--noout', '-'], { input: xml });
+    checked++;
+  }
+  if (tool('python3', ['-I', '-c', 'pass'])) {
+    const out = execFileSync('python3', ['-I', '-c', [
+      'import sys, json, xml.etree.ElementTree as E',
+      'r = E.fromstring(sys.stdin.buffer.read())',
+      'print(json.dumps([[tc.get("name"), [c.tag for c in tc]] for tc in r.iter("testcase")]))',
+    ].join('\n')], { input: xml, encoding: 'utf8' });
+    const ours = cases(xml).map((tc) => [tc.attrs.name, tc.children.map((c) => c.name)]);
+    assert.deepEqual(JSON.parse(out), ours, 'python reads the same names and children as the test checker');
+    checked++;
+  }
+  if (!checked) t.skip('neither xmllint nor python3 on PATH');
+});
+
+test('concurrent writeReports leave complete files and no temp files', async () => {
+  const root = await tempDir();
+  try {
+    await Promise.all(Array.from({ length: 30 }, (_, i) => writeReports(root, run([result({ testId: `t${i}` })]))));
+    assert.deepEqual((await readdir(root)).sort(), ['junit.xml', 'summary.json', 'summary.md']);
+    const name = cases(await readFile(path.join(root, 'junit.xml'), 'utf8'))[0]!.attrs.name!;
+    assert.match(name, /^t\d+$/);
+    assert.match(await readFile(path.join(root, 'summary.md'), 'utf8'), /\| t\d+ \| passed/);
+    assert.match(JSON.parse(await readFile(path.join(root, 'summary.json'), 'utf8')).tests[0].id, /^t\d+$/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

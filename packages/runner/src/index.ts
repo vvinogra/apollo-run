@@ -36,16 +36,22 @@ export {
   type TestBudgetReport,
 } from './budget-report.js';
 export {
+  DEFAULT_MAX_ROWS,
   JUNIT_FILE,
   SUMMARY_FILE,
+  SUMMARY_JSON_FILE,
   errorType,
   failureType,
   junitXml,
+  runSummaryJson,
   runSummaryMarkdown,
   writeReports,
   type ReportNotStarted,
+  type ReportOptions,
   type ReportRun,
   type ReportTest,
+  type RunSummaryJson,
+  type RunSummaryJsonTest,
 } from './reports.js';
 export {
   DEFAULT_GRACE_MS,

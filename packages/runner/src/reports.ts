@@ -1,19 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
+import path from 'node:path';
 import { openInside, safeJoin } from '@appolo/security';
 import { formatBudgetSummary, formatDuration, formatUsd, type NotStartedTest, type RunBudgetReport } from './budget-report.js';
 import type { TestResult } from './run-test.js';
 
 /**
- * Run reports for CI: JUnit XML (`junit.xml`) and a Markdown summary for the GitHub step summary
- * (`summary.md`).
+ * Run reports for CI: JUnit XML (`junit.xml`), a Markdown summary for the GitHub step summary
+ * (`summary.md`) and a machine-readable run summary (`summary.json`).
  *
  * What goes in: test ids, file paths and params rows (from the compiled spec), fixed codes (status,
  * reason, budget scope, cause), numbers, artifact paths the runner wrote, and the result's
- * `message` and assertion `diff`, which runTest has already scrubbed. Step text and step messages
- * are never copied. Output is a pure function of the input (no clock, no environment), in the
- * order the tests are given, so it can be snapshotted and shards can be merged before rendering.
+ * `message`, assertion `diff` and `flakyFailures`, which runTest has already scrubbed. Step text
+ * and step messages are not read from `steps`: they reach a report only through the scrubbed
+ * result message. Output is a pure function of the input (no clock, no environment), so it can be
+ * snapshotted and shards can be merged before rendering. JUnit XML and JSON keep the order the
+ * tests are given; the Markdown table lists failures and errors first.
  */
 
 /** One executed test (or params row), as the report writers need it. A TestResult fits. */
@@ -34,6 +37,8 @@ export interface ReportTest extends Pick<TestResult, 'testId' | 'status' | 'mess
   artifacts?: readonly string[];
   /** Failed, then passed on a retry. */
   flaky?: boolean;
+  /** Messages of earlier failed attempts (scrubbed), oldest first. JUnit gets one Surefire `<flakyFailure>` (or `<rerunFailure>`) each. */
+  flakyFailures?: readonly string[];
 }
 
 /** A test the run did not start. */
@@ -49,7 +54,19 @@ export interface ReportRun {
   startedAt: Date | number | string;
   durationMs: number;
   notStarted?: readonly ReportNotStarted[];
+  /**
+   * The tests dir relative to the repo root (POSIX, e.g. `e2e/tests`). Prefixed to each test's
+   * `file` in the JUnit `file` attribute and in `summary.json`, so CI can link the file.
+   */
+  filePathPrefix?: string;
 }
+
+export interface ReportOptions {
+  /** Most rows in the Markdown table (default 200). Failures and errors come first; the rest are counted. */
+  maxRows?: number;
+}
+
+export const DEFAULT_MAX_ROWS = 200;
 
 // ---- Shared helpers ----
 
@@ -77,16 +94,37 @@ function isoTimestamp(at: Date | number | string): string {
   return Number.isNaN(d.getTime()) ? '' : d.toISOString().replace(/\.\d{3}Z$/, '');
 }
 
-/** ` [k=v, k2=v2]`, in the row's key order, or empty. */
+/** At most `max` code points; a cut string ends in `…`. */
+function truncate(s: string, max: number): string {
+  const cps = Array.from(s);
+  return cps.length > max ? `${cps.slice(0, max - 1).join('')}\u2026` : s;
+}
+
+export const MAX_PARAM_VALUE = 40;
+export const MAX_PARAMS_LABEL = 120;
+
+/** ` [k=v, k2=v2]`, in the row's key order, or empty. Each value is cut at 40 code points, the list at 120. */
 function paramsLabel(params: Readonly<Record<string, string>> | undefined): string {
   if (!params) return '';
   const entries = Object.entries(params);
-  return entries.length ? ` [${entries.map(([k, v]) => `${k}=${v}`).join(', ')}]` : '';
+  if (!entries.length) return '';
+  return ` [${truncate(entries.map(([k, v]) => `${k}=${truncate(v, MAX_PARAM_VALUE)}`).join(', '), MAX_PARAMS_LABEL)}]`;
 }
 
-const caseName = (t: { testId: string; params?: Readonly<Record<string, string>> | undefined }): string => t.testId + paramsLabel(t.params);
-/** The file path, or the id without its `[row]` suffix. */
-const className = (t: { testId: string; file?: string | undefined }): string => t.file ?? t.testId.replace(/\[\d+\]$/, '');
+type Named = { testId: string; params?: Readonly<Record<string, string>> | undefined; file?: string | undefined };
+
+const caseName = (t: Named): string => t.testId + paramsLabel(t.params);
+/** The id without its `[row]` suffix (ids carry no `.yaml`), with `/` as `.`: `auth/login[0]` is `auth.login`. */
+const className = (t: Named): string => t.testId.replace(/\[\d+\]$/, '').replace(/\.ya?ml$/i, '').replace(/\//g, '.');
+/** The test file, repo-relative when the run gives `filePathPrefix`. */
+function filePath(t: Named, prefix: string | undefined): string | undefined {
+  if (t.file === undefined) return undefined;
+  return prefix ? path.posix.join(prefix.replace(/\\/g, '/'), t.file) : t.file;
+}
+const caseAttrs = (t: Named, prefix: string | undefined, ms: number): Record<string, string> => {
+  const file = filePath(t, prefix);
+  return { name: caseName(t), classname: className(t), ...(file !== undefined ? { file } : {}), time: seconds(ms) };
+};
 
 /**
  * Why a `failed` test failed: `assertion` when an assert decided it, else the failing step's own
@@ -124,8 +162,8 @@ function detailBody(t: ReportTest): string {
   return lines.join('\n');
 }
 
-function testcase(t: ReportTest): string {
-  const out = [`    <testcase${attrs({ name: caseName(t), classname: className(t), time: seconds(t.durationMs) })}>`];
+function testcase(t: ReportTest, prefix: string | undefined): string {
+  const out = [`    <testcase${attrs(caseAttrs(t, prefix, t.durationMs))}>`];
   const props: [string, string][] = [];
   if (t.flaky) props.push(['flaky', 'true']);
   for (const a of t.artifacts ?? []) props.push(['artifact', a]);
@@ -139,6 +177,10 @@ function testcase(t: ReportTest): string {
   } else if (t.status === 'error') {
     out.push(`      <error${attrs({ message: t.message, type: errorType(t) })}>${xmlText(detailBody(t))}</error>`);
   }
+  // Surefire: earlier failed attempts of a test that passed on a rerun are `flakyFailure`; of one
+  // that still failed, `rerunFailure`.
+  const rerun = t.status === 'passed' ? 'flakyFailure' : 'rerunFailure';
+  for (const m of t.flakyFailures ?? []) out.push(`      <${rerun}${attrs({ message: m, type: 'flaky' })}>${xmlText(m)}</${rerun}>`);
   if (t.artifacts?.length) {
     // Jenkins (junit-attachments) and GitLab read `[[ATTACHMENT|path]]` lines from system-out.
     const lines = t.artifacts.map((a) => `[[ATTACHMENT|${a.replace(/[\r\n]/g, ' ')}]]`);
@@ -148,9 +190,9 @@ function testcase(t: ReportTest): string {
   return out.join('\n');
 }
 
-function skippedcase(t: ReportNotStarted): string {
+function skippedcase(t: ReportNotStarted, prefix: string | undefined): string {
   return [
-    `    <testcase${attrs({ name: caseName(t), classname: className(t), time: seconds(0) })}>`,
+    `    <testcase${attrs(caseAttrs(t, prefix, 0))}>`,
     `      <skipped${attrs({ message: notStartedText(t) })}/>`,
     '    </testcase>',
   ].join('\n');
@@ -158,11 +200,13 @@ function skippedcase(t: ReportNotStarted): string {
 
 /**
  * JUnit XML for a run: one `<testsuite>` in a `<testsuites>` root, one `<testcase>` per test or
- * params row (name `<testId> [k=v, ...]`, classname the test file, time in seconds). `failed`
- * becomes `<failure type="assertion|stuck|verifier|max-actions|step">`, `error` becomes
+ * params row (name `<testId> [k=v, ...]`, classname the id with `/` as `.`, `file` the test file
+ * (under `filePathPrefix` when given), time in seconds). `failed` becomes
+ * `<failure type="assertion|stuck|verifier|max-actions|step">`, `error` becomes
  * `<error type="<reason>">`, a test that did not start becomes `<skipped>`. A flaky test gets a
- * `flaky` property; each artifact gets an `artifact` property and an `[[ATTACHMENT|path]]` line in
- * `<system-out>`. No CDATA: text is escaped, and characters XML 1.0 forbids become U+FFFD.
+ * `flaky` property and a Surefire `<flakyFailure>` per earlier attempt in `flakyFailures`; each
+ * artifact gets an `artifact` property and an `[[ATTACHMENT|path]]` line in `<system-out>`. No
+ * CDATA: text is escaped, and characters XML 1.0 forbids become U+FFFD.
  */
 export function junitXml(run: ReportRun): string {
   const notStarted = run.notStarted ?? [];
@@ -178,8 +222,8 @@ export function junitXml(run: ReportRun): string {
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<testsuites${attrs({ name: run.suiteName, ...counts })}>`,
     `  <testsuite${attrs({ name: run.suiteName, ...counts, ...(timestamp ? { timestamp } : {}) })}>`,
-    ...run.tests.map(testcase),
-    ...notStarted.map(skippedcase),
+    ...run.tests.map((t) => testcase(t, run.filePathPrefix)),
+    ...notStarted.map((t) => skippedcase(t, run.filePathPrefix)),
     '  </testsuite>',
     '</testsuites>',
     '',
@@ -188,19 +232,27 @@ export function junitXml(run: ReportRun): string {
 
 // ---- Markdown summary ----
 
-/** One table cell: one line, no HTML, no table or inline markup. */
+/**
+ * One table cell: one line, no HTML, no table or inline markup, no math, and nothing GitHub turns
+ * into a mention, issue reference or autolink (`@`, `#`, `://`, `www.` are character references).
+ */
 function mdCell(s: string): string {
   return s
     .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/[\\|*_`[\]~]/g, (c) => `\\${c}`);
+    .replace(/[\\|*_`[\]~$]/g, (c) => `\\${c}`)
+    // One pass: the references themselves contain `#`.
+    .replace(/[@#]/g, (c) => (c === '@' ? '&#64;' : '&#35;'))
+    .replace(/:\/\//g, '&#58;//')
+    .replace(/(www)\./gi, '$1&#46;');
 }
 
 const MAX_MESSAGE = 200;
-const shorten = (s: string): string => {
-  const cps = Array.from(s);
-  return cps.length > MAX_MESSAGE ? `${cps.slice(0, MAX_MESSAGE - 1).join('')}\u2026` : s;
-};
+const MAX_TEST_CELL = 160;
+const shorten = (s: string): string => truncate(s, MAX_MESSAGE);
+
+/** A duration cell; a missing or broken number is `—`, never `no limit`. */
+const durationCell = (ms: number): string => (Number.isFinite(ms) ? formatDuration(ms) : '\u2014');
 
 /** A fence longer than any backtick run in `body`, so the body cannot close it. */
 function fenced(body: string): string {
@@ -220,13 +272,21 @@ function reasonCell(t: ReportTest): string {
   return `${code}: ${shorten(t.message)}`;
 }
 
+/** Table order: failed and errors, then not started, flaky, passed; input order within each. */
+function rowRank(status: string): number {
+  return status === 'failed' || status === 'error' ? 0 : status === 'skipped' ? 1 : status === 'flaky' ? 2 : 3;
+}
+
 /**
  * Markdown for `$GITHUB_STEP_SUMMARY`: a heading, a totals line, a table of tests (status, reason,
  * duration, cost; not-started tests as `skipped`), and, when a budget report is given, its
  * formatBudgetSummary lines in a code block. Every cell is one line with `|`, Markdown and HTML
- * escaped.
+ * escaped, and cut to a fixed length. The table lists failures and errors first and has at most
+ * `maxRows` rows (default 200); a line counts the rest, so 5,000 tests stay well under GitHub's
+ * 1 MiB step summary limit.
  */
-export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }): string {
+export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }, options: ReportOptions = {}): string {
+  const maxRows = Math.max(0, Math.floor(options.maxRows ?? DEFAULT_MAX_ROWS));
   const notStarted = run.notStarted ?? [];
   const n = (s: ReportTest['status']): number => run.tests.filter((t) => t.status === s).length;
   const flaky = run.tests.filter((t) => t.status === 'passed' && t.flaky).length;
@@ -238,33 +298,165 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
     `${n('error')} errors`,
     `${notStarted.length} skipped`,
   ].join(', ');
+  const rows = [
+    ...run.tests.map((t) => ({ status: statusLabel(t), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(t.durationMs)} | ${formatUsd(testCost(t))} |` })),
+    ...notStarted.map((t) => ({ status: 'skipped', render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(notStartedText(t))} | - | - |` })),
+  ].map((r, i) => ({ ...r, i })).sort((a, b) => rowRank(a.status) - rowRank(b.status) || a.i - b.i);
+  const shown = rows.slice(0, maxRows);
+  const hidden = rows.slice(maxRows);
   const lines = [
-    `## ${mdCell(run.suiteName)}`,
+    `## ${mdCell(truncate(run.suiteName, MAX_MESSAGE))}`,
     '',
-    `**${run.tests.length + notStarted.length} tests**: ${totals} in ${formatDuration(run.durationMs)}, ${formatUsd(cost)}`,
+    `**${run.tests.length + notStarted.length} tests**: ${totals} in ${durationCell(run.durationMs)}, ${formatUsd(cost)}`,
     '',
     '| Test | Status | Reason | Duration | Cost |',
     '| --- | --- | --- | ---: | ---: |',
-    ...run.tests.map((t) => `| ${mdCell(caseName(t))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${formatDuration(t.durationMs)} | ${formatUsd(testCost(t))} |`),
-    ...notStarted.map((t) => `| ${mdCell(caseName(t))} | skipped | ${mdCell(notStartedText(t))} | - | - |`),
+    ...shown.map((r) => r.render()),
   ];
+  if (hidden.length) {
+    const byStatus = new Map<string, number>();
+    for (const r of hidden) byStatus.set(r.status, (byStatus.get(r.status) ?? 0) + 1);
+    const only = byStatus.size === 1 ? [...byStatus.keys()][0] : undefined;
+    lines.push('', only
+      ? `${hidden.length} ${only} tests not shown.`
+      : `${hidden.length} tests not shown: ${[...byStatus].map(([s, k]) => `${k} ${s}`).join(', ')}.`);
+  }
   if (run.budget) lines.push('', '### Budget', '', fenced(formatBudgetSummary(run.budget)));
   lines.push('');
   return lines.join('\n');
+}
+
+// ---- JSON summary ----
+
+/** `summary.json`: the run as data. Every field comes from the same input as the other reports. */
+export interface RunSummaryJson {
+  schemaVersion: 1;
+  suiteName: string;
+  /** ISO 8601 UTC, or null when `startedAt` is not a valid time. */
+  startedAt: string | null;
+  /** null when not a finite number. */
+  durationMs: number | null;
+  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
+  costUsd: number;
+  tests: RunSummaryJsonTest[];
+  budget?: { costUsd: number; limitUsd: number | null; exceeded: boolean; actionsUsed: number };
+}
+
+export interface RunSummaryJsonTest {
+  id: string;
+  name: string;
+  file: string | null;
+  params: Record<string, string> | null;
+  status: 'passed' | 'flaky' | 'failed' | 'error' | 'skipped';
+  /** failureType for `failed`, errorType for `error`, the not-started reason for `skipped`, else null. */
+  type: string | null;
+  reason: string | null;
+  budgetScope: string | null;
+  message: string | null;
+  durationMs: number | null;
+  costUsd: number | null;
+  artifacts: string[];
+  flakyFailures: string[];
+}
+
+const finite = (n: number): number | null => (Number.isFinite(n) ? n : null);
+
+/** The run summary as plain data, tests in input order, then the tests that did not start. */
+export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): RunSummaryJson {
+  const notStarted = run.notStarted ?? [];
+  const n = (s: ReportTest['status']): number => run.tests.filter((t) => t.status === s).length;
+  const started = isoTimestamp(run.startedAt);
+  const params = (p: Readonly<Record<string, string>> | undefined): Record<string, string> | null =>
+    p ? Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) : null;
+  const tests: RunSummaryJsonTest[] = [
+    ...run.tests.map((t): RunSummaryJsonTest => ({
+      id: t.testId,
+      name: caseName(t),
+      file: filePath(t, run.filePathPrefix) ?? null,
+      params: params(t.params),
+      status: statusLabel(t) as RunSummaryJsonTest['status'],
+      type: t.status === 'failed' ? failureType(t) : t.status === 'error' ? errorType(t) : null,
+      reason: t.reason ?? null,
+      budgetScope: t.budgetScope ?? null,
+      message: t.message,
+      durationMs: finite(t.durationMs),
+      costUsd: finite(testCost(t)),
+      artifacts: [...(t.artifacts ?? [])],
+      flakyFailures: [...(t.flakyFailures ?? [])],
+    })),
+    ...notStarted.map((t): RunSummaryJsonTest => ({
+      id: t.testId,
+      name: caseName(t),
+      file: filePath(t, run.filePathPrefix) ?? null,
+      params: params(t.params),
+      status: 'skipped',
+      type: t.notStarted,
+      reason: null,
+      budgetScope: null,
+      message: notStartedText(t),
+      durationMs: null,
+      costUsd: null,
+      artifacts: [],
+      flakyFailures: [],
+    })),
+  ];
+  return {
+    schemaVersion: 1,
+    suiteName: run.suiteName,
+    startedAt: started ? `${started}Z` : null,
+    durationMs: finite(run.durationMs),
+    totals: {
+      tests: run.tests.length + notStarted.length,
+      passed: n('passed'),
+      flaky: run.tests.filter((t) => t.status === 'passed' && t.flaky).length,
+      failed: n('failed'),
+      errors: n('error'),
+      skipped: notStarted.length,
+    },
+    costUsd: finite(run.tests.reduce((sum, t) => sum + testCost(t), 0)) ?? 0,
+    tests,
+    ...(run.budget ? {
+      budget: {
+        costUsd: run.budget.cost.used,
+        limitUsd: finite(run.budget.cost.limit),
+        exceeded: run.budget.cost.exceeded,
+        actionsUsed: run.budget.actionsUsed,
+      },
+    } : {}),
+  };
 }
 
 // ---- Writing ----
 
 export const JUNIT_FILE = 'junit.xml';
 export const SUMMARY_FILE = 'summary.md';
+export const SUMMARY_JSON_FILE = 'summary.json';
+
+const IGNORED_DIR_SYNC = new Set(['EINVAL', 'EISDIR', 'EPERM', 'EBADF', 'ENOTSUP']);
+
+/** fsync a directory so a rename in it survives a crash. Platforms that cannot (Windows, some FS) are ignored. */
+async function syncDir(dir: string): Promise<void> {
+  let fh;
+  try {
+    fh = await open(dir, fsConstants.O_RDONLY);
+    await fh.sync();
+  } catch (err) {
+    if (!IGNORED_DIR_SYNC.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
+  } finally {
+    await fh?.close();
+  }
+}
 
 /**
  * Write `data` to `dir/name` atomically: a new temp file in `dir` (opened inside it with
- * O_EXCL|O_NOFOLLOW), fsync'd, then renamed over `name`. Readers see the old file or the new one,
- * never a partial one. A failure removes the temp file and leaves any old file as it was.
+ * O_EXCL|O_NOFOLLOW), fsync'd, then renamed over `name`, then the dir fsync'd. Readers see the old
+ * file or the new one, never a partial one. A failure removes the temp file and leaves any old
+ * file as it was. rename replaces a symlink at `name` without following it, so whatever it pointed
+ * to (inside `dir` or not) is never written. Returns `dir/name` as the caller gave `dir`.
  */
 async function writeAtomic(dir: string, name: string, data: string): Promise<string> {
-  const target = safeJoin(dir, name);
+  const realDir = safeJoin(dir, '.');
+  const target = path.join(realDir, name);
   const tmp = `.${name}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   const fh = await openInside(dir, [tmp], fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o644);
   try {
@@ -274,25 +466,28 @@ async function writeAtomic(dir: string, name: string, data: string): Promise<str
     } finally {
       await fh.close();
     }
-    await rename(safeJoin(dir, tmp), target);
+    await rename(path.join(realDir, tmp), target);
   } catch (err) {
-    await rm(safeJoin(dir, tmp), { force: true });
+    await rm(path.join(realDir, tmp), { force: true });
     throw err;
   }
-  return target;
+  await syncDir(realDir);
+  return path.join(dir, name);
 }
 
 /**
- * Write `junit.xml` and `summary.md` into the artifacts dir `dir` (created if missing), each
- * atomically. Returns their paths. A path that leaves `dir` (a symlink planted at `junit.xml`)
- * is a PathEscapeError.
+ * Write `junit.xml`, `summary.md` and `summary.json` into the artifacts dir `dir` (created if
+ * missing), each atomically. Returns their paths (under `dir` as given). A symlink at one of those
+ * names is replaced, not followed.
  */
 export async function writeReports(
   dir: string,
   run: ReportRun & { budget?: RunBudgetReport },
-): Promise<{ junit: string; summary: string }> {
+  options: ReportOptions = {},
+): Promise<{ junit: string; summary: string; json: string }> {
   await mkdir(dir, { recursive: true });
   const junit = await writeAtomic(dir, JUNIT_FILE, junitXml(run));
-  const summary = await writeAtomic(dir, SUMMARY_FILE, runSummaryMarkdown(run));
-  return { junit, summary };
+  const summary = await writeAtomic(dir, SUMMARY_FILE, runSummaryMarkdown(run, options));
+  const json = await writeAtomic(dir, SUMMARY_JSON_FILE, `${JSON.stringify(runSummaryJson(run), null, 2)}\n`);
+  return { junit, summary, json };
 }

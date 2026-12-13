@@ -32,6 +32,8 @@ export interface UiNode {
   scrollable?: boolean;
   editable?: boolean;
   selected?: boolean;
+  /** Android `is_visible_to_user`, kept only when the driver reports it. */
+  visibleToUser?: boolean;
   hint?: string;
   children: number[];
 }

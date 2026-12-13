@@ -106,6 +106,8 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
     if (firstBool(json, ['is_scrollable', 'isScrollable'])) node.scrollable = true;
     if (firstBool(json, ['is_editable', 'isEditable']) || node.role === 'text_field' || node.role === 'secure_text_field') node.editable = true;
     if (firstBool(json, ['is_selected', 'isSelected'])) node.selected = true;
+    const visibleToUser = firstBool(json, ['is_visible_to_user', 'isVisibleToUser']);
+    if (visibleToUser !== undefined) node.visibleToUser = visibleToUser;
     const hint = first(json, ['hintText', 'placeholderValue', 'hint'], str);
     if (hint) node.hint = hint;
     return node;

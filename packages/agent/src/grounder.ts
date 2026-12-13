@@ -143,5 +143,13 @@ export async function ground(input: GroundInput): Promise<GroundResult> {
     ...(input.testId !== undefined ? { testId: input.testId } : {}),
     ...(input.step !== undefined ? { step: input.step } : {}),
   });
-  return { ...toGrounding(res.value, input.observation, obs.listed), modelId: res.modelId, usage: res.usage, attempts: res.attempts };
+  let grounding: Grounding;
+  try {
+    grounding = toGrounding(res.value, input.observation, obs.listed);
+  } catch (err) {
+    // The call was made and charged: keep its usage with the error so the step still reports it.
+    if (err instanceof GroundingError && !err.usage) throw new GroundingError(err.code, err.message, res.usage);
+    throw err;
+  }
+  return { ...grounding, modelId: res.modelId, usage: res.usage, attempts: res.attempts };
 }

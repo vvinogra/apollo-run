@@ -98,6 +98,15 @@ test('visual fallback without any screen size is a GroundingError', async () => 
   await assert.rejects(ground({ llm, intent, observation: observation([], null), signal: signal() }), (e: unknown) => e instanceof GroundingError && e.code === 'no-screen-size');
 });
 
+test('a GroundingError after the model call carries the usage of that call', async () => {
+  const { llm } = fakeLlm({ grounder: [reply({ reason: 'x', result: { status: 'point', x: 500, y: 500 } })] });
+  const err = await ground({ llm, intent, observation: observation([], null), signal: signal() }).catch((e: unknown) => e);
+  assert.ok(err instanceof GroundingError);
+  assert.equal(err.code, 'no-screen-size');
+  assert.deepEqual([err.usage?.inputTokens, err.usage?.outputTokens], [100, 20]);
+  assert.equal(err.usage?.costUsd, llm.total().costUsd);
+});
+
 test('out-of-range coordinates fail validation, get one repair retry, then surface StructuredOutputError', async () => {
   const { llm, calls } = fakeLlm({
     grounder: [reply({ reason: 'x', result: { status: 'point', x: 1500, y: 20 } }), reply({ reason: 'x', result: { status: 'point', x: 50, y: -3 } })],

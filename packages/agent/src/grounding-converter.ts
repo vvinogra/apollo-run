@@ -2,6 +2,7 @@
 // Source: packages/goal-executor/src/GrounderResponseConverter.ts.
 // Changes: visual answers are normalised 0-1000 coordinates (google/artemis style, Apache-2.0) converted with a
 // single division by 1000; indices resolve by each node's own index, not by list position; errors are thrown.
+import type { Usage } from '@appolo/providers';
 import type { Point, UiNode } from '@appolo/devices';
 
 /** Normalised coordinate range of visual answers: (0,0) top-left, (1000,1000) bottom-right. */
@@ -10,8 +11,16 @@ export const NORMALIZED_MAX = 1000;
 export class GroundingError extends Error {
   override readonly name = 'GroundingError';
   constructor(
-    readonly code: 'unknown-index' | 'no-bounds' | 'out-of-range' | 'no-screen-size' | 'off-screen',
+    readonly code:
+      | 'unknown-index'
+      | 'no-bounds'
+      | 'out-of-range'
+      | 'no-screen-size'
+      | 'off-screen'
+      | 'not-found',
     message: string,
+    /** Usage of a model call that was made (and charged) before the answer turned out unusable. */
+    readonly usage?: Usage,
   ) {
     super(message);
   }

@@ -20,14 +20,18 @@ export {
   type Env,
 } from './config.js';
 export { CostMeter, type BudgetLimits, type CallRecord, type CallOutcome, type CostSummary, type Reservation, type SpendEstimate } from './budget.js';
+export { estimateTokens, CHARS_PER_TOKEN, IMAGE_TOKENS, type TokenEstimateOptions } from './estimate.js';
 export { modelQuirks, type ModelQuirks } from './models.js';
 export { DEFAULT_PRICING, lookupPrice, costOf, type PriceLookup } from './pricing.js';
-export { toProviderJsonSchema, extractJson, validateOutput } from './schema.js';
+export { toProviderJsonSchema, extractJson, jsonInstruction, validateOutput } from './schema.js';
 export { classifyError, backoffDelay } from './retry.js';
 export { defaultModelFactory, capabilitiesFor, type ModelFactory, type ResolvedModel, type ProviderCapabilities, type CacheStyle, type AdapterWarn } from './adapters.js';
 export {
   LlmClient,
   createLlmClient,
+  REPAIR_ERROR_MAX_CHARS,
+  REPAIR_MAX_CHARS,
+  REPAIR_REPLY_MAX_CHARS,
   type CallOptions,
   type StructuredCallOptions,
   type TextResult,

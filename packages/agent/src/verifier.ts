@@ -68,6 +68,11 @@ export interface VerifyInput {
    */
   finished?: Observation;
   /**
+   * Whether `finished` is shown with its screenshot (default true). False: its element list only,
+   * which the context budget falls back to when the prompt would not fit otherwise.
+   */
+  finishedScreenshot?: boolean;
+  /**
    * The screen just before the step's last device action, when an action ran. Sent as an element list
    * only (no screenshot), so the verifier can tell which messages are new: a toast already there before
    * the action is no evidence that the action worked.
@@ -137,6 +142,9 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
   }
   const finished = format(input.finished);
+  if (input.finishedScreenshot === false) {
+    return [{ type: 'text', text: `${head}\n\nScreen when the agent finished (element list only, no screenshot):\n${finished.text}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];
+  }
   return [
     { type: 'text', text: `${head}\n\nScreen when the agent finished:\n${finished.text}\n\nScreenshot when the agent finished:` },
     finished.image,

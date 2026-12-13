@@ -26,17 +26,34 @@ export const GrounderReply = z.object({
 });
 export type GrounderReply = z.infer<typeof GrounderReply>;
 
+/** Most listed indices named in the error for an unlisted index (the ones nearest to it). */
+export const NEARBY_INDICES = 20;
+
 /**
  * GrounderReply restricted to the indices listed in this call. An unlisted index then fails
  * validation, so the providers repair retry gets a chance to fix it before it becomes an error.
+ * The error names how many indices were listed and up to NEARBY_INDICES of them nearest to the
+ * rejected one, never the whole list: the repair retry caps the error text (REPAIR_ERROR_MAX_CHARS).
  * The refinement is not part of the JSON schema, which stays the same for every call.
  */
 export function grounderReplyFor(listed: ReadonlyMap<number, UiNode>) {
-  return GrounderReply.refine((r) => r.result.status !== 'index' || listed.has(r.result.index), {
-    message: listed.size
-      ? `result.index must be one of the listed element indices: ${[...listed.keys()].join(', ')}`
-      : 'no elements are listed: answer with a point or not_found',
-    path: ['result', 'index'],
+  const indices = [...listed.keys()].sort((a, b) => a - b);
+  return GrounderReply.superRefine((r, ctx) => {
+    if (r.result.status !== 'index' || listed.has(r.result.index)) return;
+    const wrong = r.result.index;
+    const nearby = indices
+      .map((i) => ({ i, d: Math.abs(i - wrong) }))
+      .sort((a, b) => a.d - b.d || a.i - b.i)
+      .slice(0, NEARBY_INDICES)
+      .map(({ i }) => i)
+      .sort((a, b) => a - b);
+    ctx.addIssue({
+      code: 'custom',
+      path: ['result', 'index'],
+      message: indices.length
+        ? `result.index must be one of the ${indices.length} indices listed in the Elements list (nearest listed: ${nearby.join(', ')})`
+        : 'no elements are listed: answer with a point or not_found',
+    });
   });
 }
 
@@ -117,14 +134,16 @@ export function toGrounding(reply: GrounderReply, observation: Observation, list
   return { kind: 'point', point: normalizedToPoint(r, screen), normalized: { x: r.x, y: r.y }, reason: reply.reason };
 }
 
-/** Locate the target: element index first, normalised visual point when it is not listed. */
-export async function ground(input: GroundInput): Promise<GroundResult> {
+/** The grounder's user message and the elements it lists (the indices a reply may name). */
+export function grounderMessage(input: Omit<GroundInput, 'llm' | 'signal'>): { content: MessagePart[]; listed: ReadonlyMap<number, UiNode> } {
   const scrub = input.scrub ?? ((t: string) => t);
   const obs = formatObservation(input.observation, {
     mode: 'grounder',
     scrub,
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
+    // The planner's index guess is always listed, so a trimmed list cannot hide the planner's target.
+    ...(input.intent.index != null ? { pin: [input.intent.index] } : {}),
   });
   const target = [
     `Target: ${scrub(input.intent.description)}`,
@@ -132,12 +151,17 @@ export async function ground(input: GroundInput): Promise<GroundResult> {
     // A guess the grounder cannot see in its own list would only mislead it.
     input.intent.index != null && obs.listed.has(input.intent.index) ? `Planner's index guess: ${input.intent.index}` : undefined,
   ].filter(Boolean).join('\n');
-  const content: MessagePart[] = [{ type: 'text', text: `${target}\n\n${obs.text}\n\nScreenshot:` }, obs.image];
+  return { content: [{ type: 'text', text: `${target}\n\n${obs.text}\n\nScreenshot:` }, obs.image], listed: obs.listed };
+}
+
+/** Locate the target: element index first, normalised visual point when it is not listed. */
+export async function ground(input: GroundInput): Promise<GroundResult> {
+  const { content, listed } = grounderMessage(input);
   const res = await input.llm.generateStructured({
     role: 'grounder',
     system: grounderSystemPrompt(input.platform),
     messages: [{ role: 'user', content }],
-    schema: grounderReplyFor(obs.listed),
+    schema: grounderReplyFor(listed),
     schemaName: 'grounder_reply',
     signal: input.signal,
     ...(input.testId !== undefined ? { testId: input.testId } : {}),
@@ -145,7 +169,7 @@ export async function ground(input: GroundInput): Promise<GroundResult> {
   });
   let grounding: Grounding;
   try {
-    grounding = toGrounding(res.value, input.observation, obs.listed);
+    grounding = toGrounding(res.value, input.observation, listed);
   } catch (err) {
     // The call was made and charged: keep its usage with the error so the step still reports it.
     if (err instanceof GroundingError && !err.usage) throw new GroundingError(err.code, err.message, res.usage);

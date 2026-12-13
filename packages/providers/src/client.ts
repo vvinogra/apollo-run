@@ -12,6 +12,7 @@ import { CostMeter, type CallOutcome, type CallRecord, type Reservation, type Sp
 import { MAX_TIMEOUT_MS, configTrust, loadProvidersConfig, resolveProvider, resolveRoleModel, type ConfigTrustOptions, type Env, type ProvidersConfig, type ProvidersConfigInput } from './config.js';
 import { defaultModelFactory, type AdapterWarn, type CacheStyle, type ModelFactory, type ResolvedModel } from './adapters.js';
 import { createDeadline } from './deadline.js';
+import { estimateTokens } from './estimate.js';
 import { ConfigError, LlmAbortedError, LlmError, LlmProviderError, LlmTimeoutError, StructuredOutputError, type BudgetExceeded } from './errors.js';
 import { modelQuirks } from './models.js';
 import { costOf, lookupPrice, toUsage, type PriceLookup } from './pricing.js';
@@ -103,20 +104,37 @@ interface SendSettings {
 
 /** Output tokens assumed for the budget estimate when no maxOutputTokens is set. */
 const DEFAULT_OUTPUT_ESTIMATE = 1024;
-/** Rough token cost of one image in the budget estimate. */
-const IMAGE_TOKEN_ESTIMATE = 1600;
 
-function estimateInputTokens(system: string, messages: ChatMessage[]): number {
-  let chars = system.length;
-  let images = 0;
-  for (const m of messages) {
-    if (typeof m.content === 'string') chars += m.content.length;
-    else for (const p of m.content) {
-      if (p.type === 'text') chars += p.text.length;
-      else images++;
-    }
-  }
-  return Math.ceil(chars / 4) + images * IMAGE_TOKEN_ESTIMATE;
+/** Most characters of the rejected reply echoed back in the repair retry. */
+export const REPAIR_REPLY_MAX_CHARS = 2000;
+/** Most characters of the validation error text in the repair retry. */
+export const REPAIR_ERROR_MAX_CHARS = 400;
+/**
+ * Most characters the repair retry adds on top of the original messages: the echoed reply and the
+ * error text at their caps, their cut markers, and the fixed wording around them. A caller that
+ * budgets its prompt keeps room for this (see the agent's context budget).
+ */
+export const REPAIR_MAX_CHARS = REPAIR_REPLY_MAX_CHARS + REPAIR_ERROR_MAX_CHARS + 200;
+
+/** `text` cut to `max` characters, with a marker giving its full length. */
+export function capText(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…(${text.length} chars)`;
+}
+
+const TRUNCATED_NOTE = '\nThe reply was cut off at the output token limit; answer more concisely.';
+
+/**
+ * The two messages of the repair retry: the rejected reply (capped at REPAIR_REPLY_MAX_CHARS, so a
+ * runaway reply cannot blow the context) and the validation error (capped at REPAIR_ERROR_MAX_CHARS,
+ * the truncation note included). Together at most REPAIR_MAX_CHARS characters.
+ */
+export function repairTurn(reply: string, error: string, truncated: boolean): ChatMessage[] {
+  const note = truncated ? TRUNCATED_NOTE : '';
+  const shown = capText(error, REPAIR_ERROR_MAX_CHARS - note.length) + note;
+  return [
+    { role: 'assistant', content: reply ? capText(reply, REPAIR_REPLY_MAX_CHARS) : '(empty reply)' },
+    { role: 'user', content: `Your previous reply was rejected.\n${shown}\nReply again with only the corrected JSON.` },
+  ];
 }
 
 function cacheOptions(style: CacheStyle): Record<string, Record<string, unknown>> | undefined {
@@ -262,14 +280,10 @@ export class LlmClient implements ModelRouter {
         return { value: result.value, text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls, attempts: attempt, ...flag(out) };
       }
       const truncated = out.finishReason === 'length';
-      const error = truncated ? `${result.error}\nThe reply was cut off at the output token limit; answer more concisely.` : result.error;
+      const error = truncated ? `${result.error}${TRUNCATED_NOTE}` : result.error;
       errors.push(error);
       if (attempt === 2) throw new StructuredOutputError(errors, out.text, sum(calls));
-      messages = [
-        ...opts.messages,
-        { role: 'assistant', content: out.text || '(empty reply)' },
-        { role: 'user', content: `Your previous reply was rejected.\n${error}\nReply again with only the corrected JSON.` },
-      ];
+      messages = [...opts.messages, ...repairTurn(out.text, result.error, truncated)];
     }
     throw new LlmError('invalid-output', 'unreachable');
   }
@@ -305,7 +319,8 @@ export class LlmClient implements ModelRouter {
     if (ref.kind === 'openai-compatible' || ref.kind === 'ollama') providerOptions.openaiCompatible = { strictJsonSchema: false };
 
     // Hold the estimated cost while the call is in flight, so parallel calls cannot overspend.
-    const inputTokens = estimateInputTokens(system, messages);
+    // chars/4 (not the context budget's safer 3.5): this estimate only reserves spend.
+    const inputTokens = estimateTokens(system, messages, { charsPerToken: 4 });
     const outputTokens = maxOutputTokens ?? DEFAULT_OUTPUT_ESTIMATE;
     const estimate: SpendEstimate = {
       tokens: inputTokens + outputTokens,

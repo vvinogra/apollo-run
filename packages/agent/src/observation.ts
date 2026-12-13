@@ -133,7 +133,18 @@ export function listPriority(n: UiNode, screen: { width: number; height: number 
 /** Text and image parts describing one observation for the planner or the grounder. */
 export function formatObservation(
   obs: Observation,
-  opts: { mode: ObservationMode; scrub?: Scrub; limits?: ObservationLimits; platform?: Platform },
+  opts: {
+    mode: ObservationMode;
+    scrub?: Scrub;
+    limits?: ObservationLimits;
+    platform?: Platform;
+    /**
+     * Indices always listed when their node passes the filter (keepNode, on screen), whatever the
+     * limits: picked ahead of the edge-band priority. The grounder pins the planner's target index,
+     * so trimming the list for the context budget cannot hide the element the planner meant.
+     */
+    pin?: readonly number[];
+  },
 ): FormattedObservation {
   const scrub = opts.scrub ?? ((t: string) => t);
   const maxElements = opts.limits?.maxElements ?? (opts.mode === 'planner' ? 80 : 200);
@@ -143,15 +154,20 @@ export function formatObservation(
   // Hidden (visibleToUser false) and zero-size nodes go in keepNode; off-screen ones here, when the size is known.
   const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode) && (!size || onScreen(n, size)));
   // Pick what fits by priority (stable sort keeps reading order within a priority), then list in reading order.
-  const order = kept.map((n, i) => ({ n, i, p: listPriority(n, size) })).sort((a, b) => a.p - b.p || a.i - b.i);
+  // Pinned nodes come first and are listed even past the limits.
+  const pin = new Set(opts.pin ?? []);
+  const order = kept
+    .map((n, i) => ({ n, i, p: pin.has(n.index) ? -1 : listPriority(n, size) }))
+    .sort((a, b) => a.p - b.p || a.i - b.i);
   const picked: { n: UiNode; i: number; line: string }[] = [];
   let chars = 0;
-  for (const { n, i } of order) {
-    if (picked.length >= maxElements) break;
+  for (const { n, i, p } of order) {
+    const pinned = p < 0;
+    if (!pinned && picked.length >= maxElements) break;
     // Only free-text values are scrubbed (inside formatNode); the structural text (indices, bounds,
     // flags) never is, so a short numeric secret cannot corrupt an index or a coordinate.
     const line = formatNode(n, opts.mode, scrub, maxField);
-    if (chars + line.length + 1 > maxChars) break;
+    if (!pinned && chars + line.length + 1 > maxChars) break;
     picked.push({ n, i, line });
     chars += line.length + 1;
   }

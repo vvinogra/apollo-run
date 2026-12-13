@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { StructuredOutputError, toProviderJsonSchema } from '@appolo/providers';
-import { ground, grounderSystemPrompt, GrounderReply, toGrounding } from '../grounder.js';
+import { REPAIR_ERROR_MAX_CHARS, StructuredOutputError, toProviderJsonSchema, validateOutput } from '@appolo/providers';
+import { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, GrounderReply, NEARBY_INDICES, toGrounding } from '../grounder.js';
 import { formatObservation } from '../observation.js';
+import { fitGrounderPrompt, MIN_ELEMENTS, REPAIR_RESERVE } from '../context.js';
 import { GroundingError } from '../grounding-converter.js';
 import { fakeLlm, GROUNDER_MODEL, node, observation, promptOf, reply, signal } from './support.js';
 
@@ -46,7 +47,7 @@ test('an index that was not listed fails validation, so the repair retry can fix
   const res = await ground({ llm, intent, observation: observation([search, hidden]), signal: signal() });
   assert.equal(res.kind === 'element' && res.index, 12);
   assert.equal(res.attempts, 2);
-  assert.match(promptOf(calls[1]!), /result\.index must be one of the listed element indices: 12/);
+  assert.match(promptOf(calls[1]!), /result\.index must be one of the 1 indices listed in the Elements list \(nearest listed: 12\)/);
 });
 
 test('an unlisted index twice surfaces StructuredOutputError; toGrounding alone throws GroundingError', async () => {
@@ -135,4 +136,42 @@ test('secret values in the hierarchy and target never reach the grounder', async
   const { llm, calls } = fakeLlm({ grounder: [reply({ reason: 'card field', result: { status: 'index', index: 20 } })] });
   await ground({ llm, intent: { description: 'the field showing 4111111111111111' }, observation: observation([card]), signal: signal(), scrub });
   assert.doesNotMatch(promptOf(calls[0]!), /4111/);
+});
+
+test('the unlisted-index error stays under the repair error cap with 200 elements, naming the nearest listed indices', () => {
+  const nodes = Array.from({ length: 200 }, (_, i) => node({ index: 1000 + i * 3, role: 'android.widget.Button', text: `B${i}`, bounds: { x: 0, y: 300 + i * 5, width: 100, height: 5 } }));
+  const listed = formatObservation(observation(nodes), { mode: 'grounder' }).listed;
+  assert.equal(listed.size, 200);
+  const res = validateOutput(grounderReplyFor(listed), JSON.stringify({ reason: 'x', result: { status: 'index', index: 1301 } }));
+  assert.ok(!res.ok);
+  assert.ok(res.error.length < REPAIR_ERROR_MAX_CHARS, `${res.error.length} chars: ${res.error}`);
+  assert.match(res.error, /result\.index must be one of the 200 indices listed in the Elements list/);
+  const nearby = /nearest listed: ([\d, ]+)\)/.exec(res.error)![1]!.split(', ').map(Number);
+  assert.equal(nearby.length, NEARBY_INDICES);
+  assert.ok(nearby.includes(1300) && nearby.includes(1303));
+  assert.deepEqual(nearby, [...nearby].sort((a, b) => a - b));
+  // A listed index passes; with nothing listed the message asks for a point.
+  assert.ok(validateOutput(grounderReplyFor(listed), JSON.stringify({ reason: 'x', result: { status: 'index', index: 1300 } })).ok);
+  const empty = validateOutput(grounderReplyFor(new Map()), JSON.stringify({ reason: 'x', result: { status: 'index', index: 1 } }));
+  assert.ok(!empty.ok && /no elements are listed: answer with a point or not_found/.test(empty.error));
+});
+
+test('a trimmed grounder list still lists the planner\'s target index', () => {
+  // 60 rows: a small budget trims the list to MIN_ELEMENTS, which would leave out row 50.
+  const rows = Array.from({ length: 60 }, (_, i) => node({ index: 500 + i, role: 'android.widget.Button', text: `Row ${i} ${'w'.repeat(60)}`, bounds: { x: 0, y: 300 + i * 30, width: 1080, height: 30 } }));
+  const obs = observation(rows);
+  const input = { intent: { description: 'row 50', action: 'tap' as const }, observation: obs, platform: 'android' as const };
+  const full = fitGrounderPrompt(input);
+  assert.ok(full.ok);
+  const small = { maxPromptTokens: full.tokens - 600 + REPAIR_RESERVE };
+  const unpinned = fitGrounderPrompt(input, small);
+  assert.ok(unpinned.ok, unpinned.ok ? '' : unpinned.reason);
+  assert.ok(unpinned.value.limits?.maxElements !== undefined && unpinned.value.limits.maxElements >= MIN_ELEMENTS && unpinned.value.limits.maxElements < 60);
+  assert.ok(!grounderMessage({ ...input, ...unpinned.value }).listed.has(550));
+  const guess = { ...input, intent: { ...input.intent, index: 550 } };
+  const fit = fitGrounderPrompt(guess, small);
+  assert.ok(fit.ok, fit.ok ? '' : fit.reason);
+  const msg = grounderMessage({ ...guess, ...fit.value });
+  assert.ok(msg.listed.has(550));
+  assert.match((msg.content[0] as { text: string }).text, /Planner's index guess: 550/);
 });

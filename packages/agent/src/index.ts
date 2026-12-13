@@ -65,7 +65,7 @@ export {
   type PlanResult,
   type StructuredLlm,
 } from './planner.js';
-export { ground, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
+export { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
 export {
   flashPolicy,
@@ -85,3 +85,24 @@ export {
 export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';
 export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';
+export {
+  checkContextOptions,
+  compactHistory,
+  estimatePrompt,
+  fitGrounderPrompt,
+  fitPlannerPrompt,
+  fitVerifierPrompt,
+  shortenTurn,
+  DEFAULT_KEEP_RECENT,
+  DEFAULT_MAX_PROMPT_TOKENS,
+  HISTORY_TEXT_MAX_CHARS,
+  MESSAGE_CHARS_PER_TOKEN,
+  MIN_ELEMENTS,
+  MIN_KEEP_RECENT,
+  REPAIR_RESERVE,
+  type CompactedHistory,
+  type ContextOptions,
+  type ContextReduction,
+  type Fit,
+  type HistoryTurn,
+} from './context.js';

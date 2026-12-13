@@ -224,7 +224,17 @@ function match(a: readonly string[]): Match | null {
       return null;
     case 'input':
       if (sub === 'keyevent' && n === 3 && KEYCODE_RE.test(a[2]!)) return { pkgs: [] };
-      if (sub === 'text' && n === 3 && isTypedText(a[2]!)) return { pkgs: [] };
+      if (sub === 'text' && n === 3 && isTypedText(a[2]!)) {
+        // Text is passed as `input text` expects it: callers encode spaces as %s
+        // themselves (the host never types through adb; the driver does).
+        // `input` may parse a leading '-' as an option ("-5", "--help"), and
+        // `--` is not honoured on every Android release. Such text must go
+        // through the driver's EnterText RPC, which pastes it.
+        if (a[2]!.startsWith('-')) {
+          throw new CommandNotAllowed(`input text cannot type text starting with '-' (${JSON.stringify(a[2])}); use the driver's EnterText`, a);
+        }
+        return { pkgs: [] };
+      }
       if (sub === 'tap' && n === 4 && a.slice(2).every(re(UINT_RE))) return { pkgs: [] };
       if (sub === 'swipe' && (n === 6 || n === 7) && a.slice(2).every(re(UINT_RE))) return { pkgs: [] };
       return null;

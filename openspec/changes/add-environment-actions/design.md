@@ -18,11 +18,11 @@ prompt, log, event or report. Non-goals: physical-device biometrics, iOS network
 | Action | Android emulator | iOS simulator |
 | --- | --- | --- |
 | `biometric enroll` | not possible from the host: the AVD needs a PIN and an enrolled finger 1 (the CI job enrolls it); error explains | `notifyutil -s com.apple.BiometricKit.enrollmentChanged 1` + `-p` (via `simctl spawn`) |
-| `biometric match` / `no_match` | `adb emu finger touch 1` / `finger touch 2` (finger 2 is never enrolled) | `notifyutil -p com.apple.BiometricKit_Sim.{pearl,fingerTouch}.{match,nomatch}` (both posted; the one the device has answers) |
-| `set_network offline` / `online` | `svc wifi` + `svc data` disable/enable | unsupported (host network) |
-| `set_network` profile | `adb emu network speed <preset>` + `network delay <preset>` | unsupported |
+| `biometric match` / `no_match` | `adb emu finger touch 1` / `finger touch 2` (finger 2 is never enrolled); first `dumpsys fingerprint` must show an enrolled finger, else `DriverActionError` (a touch with nothing enrolled does nothing) | `notifyutil -p com.apple.BiometricKit_Sim.{pearl,fingerTouch}.{match,nomatch}` (both posted; the one the device has answers) |
+| `set_network offline` / `online` | `svc wifi` + `svc data` disable/enable; refused on wireless-adb serials (`ip:port`), where it would cut the session | unsupported (host network) |
+| `set_network` profile | `adb emu network speed <preset>` + `network delay <preset>`; speed `gsm hscsd gprs edge umts hsdpa lte evdo full`, delay `gprs edge umts none` | unsupported |
 | `send_push` | `cmd notification post -t <title> appolo <body>` (shell notification), or with `android_action` an `am broadcast -p <app> -a <action> --es title … --es body … --es <k> <v>` to the app's debug receiver | `simctl push <udid> <bundle> -` with the APNs JSON on stdin |
-| `inject_image camera` | `adb emu virtualscene-image wall <abs path>` (AVD camera set to virtualscene) | unsupported (no camera) |
+| `inject_image camera` | `adb emu virtualscene-image wall <abs path>`; the AVD's back camera must be `virtualscene` (`hw.camera.back=virtualscene`, set by the CI AVD and documented; the host cannot query it, so an end-to-end QR decode test on the emulator proves it). The path is read by the emulator on the adb host, so a remote adb server (`ADB_SERVER_HOST`) is refused | unsupported (no camera) |
 | `inject_image gallery` | `adb push <file> /sdcard/Pictures/appolo/<name>` + media scan broadcast | `simctl addmedia <udid> <file>` |
 
 `adb emu` takes host-side arguments that the emulator console parses, so it gets its own
@@ -47,14 +47,23 @@ Compiled to `ResolvedStep { kind: 'device' }`. The runner performs it without th
 fails the step like a failed assertion. `save_as` names a runtime secret; the compiler adds it to
 the test's secret names so later steps may write `${secrets.<name>}`.
 
+**Push payloads.** On Android without `android_action` the notification comes from the shell package, not the app: it tests notification UI only, and `data` is refused there. iOS payloads are capped at 4 KB (APNs limit).
+
 **OTP.** `@appolo/otp` exports `totp(seed, {digits, period, algorithm, now})` (RFC 6238, base32
 seed, tested against the RFC vectors) and `InboxProvider` with `waitForCode({to?, subject?,
-pattern, since, timeoutMs, signal})`. Providers: Mailpit (`GET /api/v1/messages`, self-hosted, used
-in tests with a local HTTP fake) and Mailosaur (`/api/messages/await`, API key from the vault).
+pattern, since, timeoutMs, signal})`. Providers: Mailpit (`GET /api/v1/search?query=...` to find the message, then
+`GET /api/v1/message/{ID}` for its body; self-hosted, used in tests with a local HTTP fake) and
+Mailosaur (`POST /api/messages/await?server=<id>` with the search criteria in the body, API key
+from the vault). TOTP waits for the next period when fewer than 5 s are left in the current one,
+and the seed's name is added to the test's secret names like any other secret.
 Inbox config lives in the env file under `inboxes:`; API keys are `${secrets.x}` references. The
-default pattern is the first 4-8 digit run. Codes go into the vault with `SecretVault.setRuntime`
-(short values allowed: scrubbing is exact-match on the code, and the code is also scrubbed from
-results by value).
+default pattern is the first 4-8 digit run. The compiler lists `save_as` names separately as
+`CompiledTest.runtimeSecrets`; `vault.forTest(secrets, { runtime })` accepts them without a value.
+`setRuntime(name, value)` writes into a per-test overlay of that scoped vault (never the shared
+state), so codes do not leak across tests or shards, and the overlay is dropped with the scoped
+vault. Resolving a runtime name before it is set is a clear error. Scrubbers read the live value
+set on every call, so a code set mid-test is redacted from then on (tested). The default pattern
+needs at least 4 digits, above the vault's minimum scrubbable length.
 
 ## Risks / Trade-offs
 
@@ -64,3 +73,6 @@ results by value).
   that need the app's own handler use `android_action` and a debug receiver.
 - Short OTP codes can collide with on-screen text when scrubbing; scrubbing only redacts, so the
   cost is a redacted number in a report.
+- Offline mode and network capture: with capture on, traffic goes through `adb reverse`, which
+  survives `svc wifi/data disable`. `set_network offline` therefore also clears `http_proxy`, and
+  `online` restores it, so offline is really offline (see add-network-capture).

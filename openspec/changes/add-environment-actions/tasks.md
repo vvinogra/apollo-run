@@ -29,7 +29,7 @@
 - [ ] 5.1 `inject_image` driver action: emulator virtual scene, gallery on both platforms
 - [ ] 5.2 Tests: path validation, commands, fakes
 
-## 6. DSL step
+## 6. DSL step (filed as a new child bead of appolo-biy)
 
 - [ ] 6.1 `device:` step in the schema and compiler, `save_as` adds runtime secret names
 - [ ] 6.2 Runner executes `device:` steps without the model

@@ -18,8 +18,11 @@ const ANSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b
 // C0 controls except tab and newline, DEL, C1 controls.
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
-// Bidirectional overrides and isolates (Trojan Source) and zero-width joiners used to hide text.
-const BIDI_RE = /[‪-‮⁦-⁩‎‏؜]/g;
+// Bidirectional marks, overrides and isolates (Trojan Source), and invisible
+// characters used to hide or split text: zero-width space/non-joiner/joiner
+// (U+200B-U+200D), word joiner and invisible operators (U+2060-U+2064),
+// Mongolian vowel separator (U+180E) and the BOM / zero-width no-break space (U+FEFF).
+const BIDI_RE = /[\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 
 export interface TerminalSanitizeOptions {
   /** Keep `\n` (default true). When false, newlines become spaces. */
@@ -30,7 +33,7 @@ export interface TerminalSanitizeOptions {
 
 /**
  * Strip ANSI escape sequences, control characters (incl. `\r`, which can
- * overwrite earlier output) and bidi overrides from untrusted text before
+ * overwrite earlier output), bidi overrides and zero-width characters from untrusted text before
  * printing it, so a screen label or model reply cannot rewrite the terminal,
  * set its title, or plant hyperlinks.
  */

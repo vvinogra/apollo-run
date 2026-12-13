@@ -17,8 +17,8 @@ function get(port: number, path: string, headers: Record<string, string> = {}, m
   });
 }
 
-async function withServer(fn: (port: number, auth: LocalAuth) => Promise<void>): Promise<void> {
-  const auth = createLocalAuth();
+async function withServer(fn: (port: number, auth: LocalAuth) => Promise<void>, opts: Parameters<typeof createLocalAuth>[0] = {}): Promise<void> {
+  const auth = createLocalAuth(opts);
   const server: Server = createServer((req, res) => {
     if (!auth.guard(req, res)) return;
     res.end('secret page');
@@ -91,4 +91,59 @@ test('binding is loopback-only unless allowRemote is explicit', async () => {
   assert.equal(assertLoopbackBind('0.0.0.0', { allowRemote: true, warn: (m) => warnings.push(m) }), '0.0.0.0');
   assert.equal(warnings.length, 1);
   await assert.rejects(listenLocal(createServer(), { host: '0.0.0.0' }), /refusing to bind/);
+});
+
+async function login(port: number, auth: LocalAuth): Promise<string> {
+  const first = await get(port, `/?token=${auth.token}`);
+  assert.equal(first.status, 302);
+  return String(first.headers['set-cookie']).split(';')[0]!;
+}
+
+test('the session cookie is a separate random id, never the master token', () => withServer(async (port, auth) => {
+  const cookie = await login(port, auth);
+  assert.ok(!cookie.includes(auth.token), cookie);
+  assert.notEqual(cookie, await login(port, auth));
+  assert.equal((await get(port, '/', { cookie })).status, 200);
+  // The raw token in the cookie is no longer a credential.
+  assert.equal((await get(port, '/', { cookie: `${auth.cookieName}=${auth.token}` })).status, 401);
+}));
+
+test('requests from another localhost port are refused (Sec-Fetch-Site same-site / cross-site)', () => withServer(async (port, auth) => {
+  const cookie = await login(port, auth);
+  assert.equal((await get(port, '/api/run', { cookie, 'sec-fetch-site': 'same-site' })).status, 403);
+  assert.equal((await get(port, '/api/run', { cookie, 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal((await get(port, '/api/run', { cookie, 'sec-fetch-site': 'same-origin' })).status, 200);
+  assert.equal((await get(port, '/api/run', { cookie, 'sec-fetch-site': 'none' })).status, 200);
+  assert.equal((await get(port, '/api/run', { cookie, origin: 'http://127.0.0.1:9', 'sec-fetch-site': 'same-site' }, 'POST')).status, 403);
+}));
+
+test('cookie-authenticated state-changing requests need our own Origin', () => withServer(async (port, auth) => {
+  const cookie = await login(port, auth);
+  assert.equal((await get(port, '/api/run', { cookie }, 'POST')).status, 403);
+  assert.equal((await get(port, '/api/run', { cookie, origin: `http://127.0.0.1:${port}` }, 'POST')).status, 200);
+  // Bearer API clients (curl, MCP) send no Origin and stay allowed.
+  assert.equal((await get(port, '/api/run', { authorization: `Bearer ${auth.token}` }, 'POST')).status, 200);
+}));
+
+test('browserSessions: false is Bearer-only', () => withServer(async (port, auth) => {
+  assert.equal((await get(port, `/?token=${auth.token}`)).status, 401);
+  assert.equal((await get(port, '/', { authorization: `Bearer ${auth.token}` })).status, 200);
+}, { browserSessions: false }));
+
+test('the token-stripping redirect never becomes protocol-relative', () => withServer(async (port, auth) => {
+  for (const p of [`/.//evil.test/?token=${auth.token}`, `//evil.test/?token=${auth.token}`, `/%2F/evil.test/?token=${auth.token}`]) {
+    const r = await get(port, p);
+    assert.equal(r.status, 302, p);
+    const loc = String(r.headers.location);
+    assert.ok(loc.startsWith('/') && !loc.startsWith('//') && !loc.startsWith('/\\'), `${p} -> ${loc}`);
+  }
+}));
+
+test('loopback bind checks every octet', () => {
+  assert.equal(assertLoopbackBind('127.0.0.1'), '127.0.0.1');
+  assert.equal(assertLoopbackBind('127.255.255.254'), '127.255.255.254');
+  assert.equal(assertLoopbackBind('::ffff:127.0.0.1'), '::ffff:127.0.0.1');
+  for (const bad of ['127.999.0.1', '127.0.0.256', '127.0.0.01', '127.1', '127.0.0.1.5', '::ffff:127.0.0.300']) {
+    assert.throws(() => assertLoopbackBind(bad), /refusing to bind/, bad);
+  }
 });

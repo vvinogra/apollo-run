@@ -7,7 +7,7 @@ dependencies. Threat model and reporting: [SECURITY.md](../../SECURITY.md).
 | --- | --- | --- |
 | `process.ts` | `run`, `runChecked`, `RunOptions`, `RunResult` | artemis #55, #99, #139; finalrun #158 |
 | `adb-policy.ts` | `AdbShellPolicy`, `assertAllowedAdbShell`, `adbShellArgs`, `CommandNotAllowed`, `isPackageName`, `assertPackageName`, `assertDeepLink`, `quoteForDeviceShell` | artemis #55, #259 |
-| `paths.ts` | `safeJoin`, `runDir`, `assertRunId`, `assertEnvName`, `assertSafeRelativePath`, `PathEscapeError` | finalrun #129 |
+| `paths.ts` | `safeJoin`, `openInside`, `runDir`, `assertRunId`, `assertEnvName`, `assertSafeRelativePath`, `PathEscapeError` | finalrun #129 |
 | `escape.ts` | `escapeHtml`, `sanitizeForTerminal` | finalrun #129 |
 | `redact.ts` | `redact`, `createRedactor`, `REDACTED` | secrets in logs |
 | `http-auth.ts` | `createLocalAuth`, `assertLoopbackBind`, `listenLocal` | artemis unauthenticated console/API |
@@ -24,6 +24,19 @@ Arguments are an array; there is never a shell. NUL bytes and non-strings
 throw `TypeError` before spawning. `maxOutputBytes` (default 16 MiB) caps each
 stream; `signal` kills the child and rejects with `AbortError`; `timeoutMs`
 kills it and resolves with `timedOut: true` (`runChecked` rejects).
+
+On POSIX the child runs in its own process group, so a timeout or abort
+kills the whole tree (grandchildren included): SIGTERM, then SIGKILL after
+`killGraceMs` (default 2 s). The promise settles at most about
+`killGraceMs + 0.5 s` after the kill even if an escaped process still holds
+stdout open. On Windows the tree is killed with `taskkill /T /F`. Because the
+child has its own group, a terminal Ctrl+C does not reach it directly: CLIs
+abort their `AbortSignal` on SIGINT (groups still running when this process
+exits are SIGKILLed).
+
+`runChecked` puts the command line and stderr in its error. Pass
+`redactor: createRedactor(secrets)` when an argument can hold a secret
+(`input text <password>`); without it each argument is cut to 200 characters.
 
 ## Device commands
 
@@ -65,14 +78,24 @@ const file = safeJoin(root, assertSafeRelativePath(userPath));
 
 `safeJoin` rejects absolute parts and `..` escapes, then resolves the real
 path of the longest existing ancestor so a symlink cannot lead out of the
-root. Limit: a symlink planted between the check and the open is not caught.
+root. Dangling symlinks are followed to where a write would land, so
+`root/link -> /outside/new-file` is rejected too. Run ids and env names may
+not end in `.` or be Windows device names (`CON`, `NUL.txt`, `COM1`, ...).
+
+Limit: a symlink planted between the check and the open is not caught.
+`openInside(root, parts, flags?)` narrows that window: it checks with
+`safeJoin` and opens the last component with `O_NOFOLLOW`, so a symlink
+planted there fails with `ELOOP`.
 
 ## Escaping and redaction
 
 `escapeHtml` escapes `& < > " ' \``. `sanitizeForTerminal` removes ANSI
 CSI/OSC/DCS sequences, C0/C1 control characters (keeps `\n` and `\t`; `\r`
-is removed), and bidi overrides. `redact(text, secrets)` replaces each
-secret of 3+ characters, longest first, including its URL-encoded forms.
+is removed), bidi overrides and zero-width characters (U+200B-U+200D,
+U+2060, U+FEFF). `redact(text, secrets)` replaces each secret of 3+
+characters, longest first, including its URL-encoded, form-encoded
+(`URLSearchParams`), JSON-escaped and HTML-escaped forms and, for secrets of
+6+ bytes, its base64/base64url forms at any byte offset (HTTP Basic auth).
 
 ## Local HTTP
 
@@ -84,10 +107,16 @@ console.log(auth.urlFor(url)); // http://127.0.0.1:PORT/?token=...
 ```
 
 `guard` answers 403 on a Host or Origin that is not this loopback server
-(DNS rebinding) or a cross-site fetch, 401 without a valid token, and on the
-first `GET ?token=` sets an `HttpOnly; SameSite=Strict` cookie and redirects
-to the same URL without the token. API clients send `Authorization: Bearer`.
-`assertLoopbackBind` refuses `0.0.0.0`/`::`/LAN addresses unless
+(DNS rebinding), or on a `Sec-Fetch-Site` other than `same-origin`/`none`
+(another localhost port is `same-site`, and is refused); 401 without a valid
+token. The first `GET ?token=` sets an `HttpOnly; SameSite=Strict` cookie
+holding a fresh random session id (never the token itself, since cookies are
+sent to every localhost port) and redirects to the same path without the
+token (leading slashes collapsed, so it cannot become `//other.host`).
+Cookie-authenticated requests other than GET/HEAD also need a matching
+`Origin`. API clients send `Authorization: Bearer`; `browserSessions: false`
+makes a server Bearer-only. `assertLoopbackBind` refuses `0.0.0.0`/`::`/LAN
+addresses (and malformed ones such as `127.999.0.1`) unless
 `allowRemote: true`, which emits a warning.
 
 ## Helper installs
@@ -105,12 +134,18 @@ policy.assertMayUninstall(pkg); // throws for anything that is not ours
 - `exec`/`execSync` imports, bare `exec(`/`execSync(` calls, `cp.exec(`,
   `*.execSync(`, `require('child_process').exec`;
 - any `shell` property that is not literally `false`;
-- spawning a shell interpreter directly (`spawn('sh', ...)`, `run('bash', ...)`, `execFile('cmd.exe', ...)`);
+- spawning a shell interpreter directly, by name, path or template literal
+  (`spawn('sh', ...)`, `spawn('/bin/sh', ...)`, ``spawn(`sh`)``, `run('bash', ...)`,
+  `execFile('cmd.exe', ...)`) or through a wrapper (`spawn('env', ['sh', '-c', ...])`,
+  `nohup`, `xargs`, `sudo`, ...);
+- computed option keys in a spawn call (`spawn(f, a, { [k]: true })`);
+- interpolated strings after `'shell'` in an adb argument list
+  (``execFile('adb', ['shell', `monkey -p ${p}`])``, `'x' + p`): build them with `AdbShellPolicy`;
 - `dangerouslySetInnerHTML` (JSX attribute, object key, member access),
   `innerHTML`/`outerHTML` assignment, `insertAdjacentHTML`, `document.write`;
 - `eval`, `new Function`, string `setTimeout`.
 
 Limits: the rules are syntactic. They do not follow aliases (`const e = cp.exec; e(...)`),
-computed keys (`{ [k]: true }`), a shell name held in a variable, or an
+computed keys outside a spawn call (`const o = { [k]: true }`), a shell name held in a variable, or an
 `exec` method on an object not named like `child_process`. Review still
 matters; the rules catch the common spellings.

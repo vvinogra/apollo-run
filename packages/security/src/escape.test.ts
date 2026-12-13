@@ -33,3 +33,39 @@ test('redact replaces secrets longest first, including URL-encoded forms', () =>
   assert.equal(redact('regex chars a.*b stay literal axxb', ['a.*b']), 'regex chars *** stay literal axxb');
   assert.equal(createRedactor(['hunter2'])('pw hunter2'), 'pw ***');
 });
+
+test('sanitizeForTerminal strips zero-width and invisible characters', () => {
+  assert.equal(sanitizeForTerminal('a​b‌c‍d﻿e⁠f᠎g'), 'abcdefg');
+});
+
+test('redact covers form, JSON, HTML and base64 encodings of a secret', () => {
+  const sec = "p@ss!(w)~d'*";
+  for (const [label, text] of [
+    ['form', new URLSearchParams({ p: sec }).toString()],
+    ['form lower-case', new URLSearchParams({ p: sec }).toString().toLowerCase()],
+    ['json', JSON.stringify({ p: sec })],
+    ['html', `<td>${escapeHtml(sec)}</td>`],
+  ] as const) {
+    const out = redact(text, [sec]);
+    assert.ok(out.includes('***'), `${label}: ${out}`);
+    assert.ok(!out.includes('ss!') && !out.includes('ss%21') && !out.includes('ss%2') , `${label} leaked: ${out}`);
+  }
+  const quoted = 'a"b\\c/d';
+  assert.equal(redact(JSON.stringify({ p: quoted }), [quoted]), '{"p":"***"}');
+  assert.equal(redact('{"p":"a\\"b\\\\c\\/d"}', [quoted]), '{"p":"***"}');
+  assert.equal(redact(`<i>${escapeHtml('x<y&z"q')}</i>`, ['x<y&z"q']), '<i>***</i>');
+  assert.equal(redact('<i>it&#x27;s&#34;</i>', ['it\'s"']), '<i>***</i>');
+  // HTTP Basic auth: the password sits at any byte offset inside base64(user:password).
+  for (const user of ['u', 'us', 'usr', 'user']) {
+    const pw = 'hunter22-secret';
+    const b64 = Buffer.from(`${user}:${pw}`).toString('base64');
+    const out = redact(`Authorization: Basic ${b64}`, [pw]);
+    assert.ok(out.includes('***'), out);
+    const left = out.slice('Authorization: Basic '.length).split('***').join('');
+    assert.ok(left.length <= 12, `too much base64 left (${left}) for ${user}`);
+    const url = Buffer.from(`${user}:${pw}?>?>`).toString('base64url');
+    assert.ok(redact(url, [pw]).includes('***'), `base64url ${user}`);
+  }
+  // Short secrets skip base64 matching so logs are not shredded.
+  assert.equal(redact('YWJj', ['abc']), 'YWJj');
+});

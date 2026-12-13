@@ -50,27 +50,36 @@ enforced by lint and tests:
 
 - **No shell.** Host processes are spawned with argument arrays only
   (`run()`); `exec`, `execSync`, `shell: true` and spawning `sh`/`cmd`
-  directly fail lint. Fixes the artemis adb and notifier injections (#55, #99,
-  #139).
-- **Device command allowlist.** Every `adb shell` command must match
-  `AdbShellPolicy` (fixed commands, validated package names, deep links and
-  numbers) and is quoted for the device shell. The model never gets raw
-  `adb shell`; a run can be locked to the app under test (artemis #259).
+  (by name, by path or through `env`-style wrappers) fail lint. Fixes the
+  artemis adb and notifier injections (#55, #99, #139). A timeout or abort
+  kills the child's whole process tree.
+- **Device command allowlist.** Device commands go through `AdbShellPolicy`
+  in `@appolo/devices`: every `adb shell` command must match the policy
+  (fixed commands, validated package names, deep links and numbers) and is
+  quoted for the device shell. The model never gets raw `adb shell`; a run
+  can be locked to the app under test (artemis #259). Lint also rejects
+  interpolated strings after `'shell'` in an adb argument list.
 - **Path containment.** Run ids, env names and relative paths are validated,
-  and artifact paths go through `safeJoin`, which resolves symlinks (finalrun
-  #129).
+  and artifact paths go through `safeJoin`, which resolves symlinks,
+  including dangling ones (finalrun #129).
 - **Escaping.** Report HTML is escaped (`escapeHtml`); no
   `dangerouslySetInnerHTML`/`innerHTML` (lint). Untrusted text is passed
   through `sanitizeForTerminal` before printing.
 - **Local HTTP.** Report and API servers bind `127.0.0.1`/`::1` only
   (`0.0.0.0` needs an explicit `allowRemote` and logs a warning), require a
   random per-session token (Bearer header, or `?token=` once, exchanged for an
-  `HttpOnly; SameSite=Strict` cookie), and check Host and Origin.
+  `HttpOnly; SameSite=Strict` cookie holding a separate session id), check
+  Host and Origin, refuse requests from other origins including other
+  localhost ports (`Sec-Fetch-Site`), and require a matching Origin for
+  cookie-authenticated writes.
 - **Helper installs.** Driver helpers are installed only with consent
   (`allowHelperInstall: true` or `--allow-helper-install`) and only after their
   SHA-256 matches the pinned value (artemis #119). appolo-run never uninstalls
   another tool's packages.
-- **Secrets.** Known secret values are replaced with `***` (plain and
-  URL-encoded) before logging (`redact`).
-- **Supply chain.** GitHub Actions are pinned to commit SHAs (artemis #164,
-  checked in CI) and workflows run with `contents: read`.
+- **Secrets.** Known secret values are replaced with `***` (plain, URL- and
+  form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
+- **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`
+  actions to image digests (artemis #164, checked in CI for workflows and
+  `.github/actions/`); workflows run with `contents: read`. CI tools such as
+  the OpenSpec CLI are exact-version devDependencies locked in
+  `package-lock.json`, not fetched with `npx`.

@@ -18,6 +18,12 @@ export interface LocalAuthOptions {
   port?: number;
   /** Extra Host names to accept besides 127.0.0.1, localhost and ::1. */
   allowedHosts?: string[];
+  /**
+   * Allow browser sessions: `?token=` on a GET is exchanged for a session
+   * cookie (default true). Set false for API-only servers, which then accept
+   * the Bearer header only.
+   */
+  browserSessions?: boolean;
 }
 
 export type AuthDecision =
@@ -40,6 +46,8 @@ export interface LocalAuth {
 }
 
 const LOOPBACK_NAMES = ['127.0.0.1', 'localhost', '::1'];
+/** Browser sessions kept per server; the oldest is dropped beyond this. */
+const MAX_SESSIONS = 64;
 
 function digest(s: string): Buffer {
   return createHash('sha256').update(s, 'utf8').digest();
@@ -69,6 +77,22 @@ export function createLocalAuth(opts: LocalAuthOptions = {}): LocalAuth {
   const token = opts.token ?? randomBytes(32).toString('base64url');
   if (token.length < 16 || /[^A-Za-z0-9_-]/.test(token)) throw new Error('local auth token must be >= 16 url-safe characters');
   let port = opts.port;
+  const browserSessions = opts.browserSessions !== false;
+  // Cookie values are separate random session ids, never the master token:
+  // a cookie is sent to every port on localhost, so another local server the
+  // browser visits would otherwise receive the token itself.
+  const sessions = new Set<string>();
+  const newSession = (): string => {
+    const id = randomBytes(32).toString('base64url');
+    sessions.add(id);
+    if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.values().next().value as string);
+    return id;
+  };
+  const hasSession = (id: string): boolean => {
+    let ok = false;
+    for (const s of sessions) if (safeEqual(id, s)) ok = true;
+    return ok;
+  };
   const names = new Set([...LOOPBACK_NAMES, ...(opts.allowedHosts ?? []).map((h) => h.toLowerCase())]);
 
   const hostOk = (name: string, p: number | undefined): boolean =>
@@ -96,25 +120,41 @@ export function createLocalAuth(opts: LocalAuthOptions = {}): LocalAuth {
         const oport = o.port ? Number(o.port) : o.protocol === 'https:' ? 443 : 80;
         if (o.protocol !== 'http:' || !hostOk(oname, oport)) return { ok: false, status: 403, reason: 'bad origin' };
       }
-      if (req.headers['sec-fetch-site'] === 'cross-site') return { ok: false, status: 403, reason: 'cross-site request' };
+      // Fetch metadata: only our own origin or a typed/bookmarked navigation.
+      // `same-site` is another port on localhost, i.e. another local server.
+      const site = req.headers['sec-fetch-site'];
+      if (site !== undefined && site !== 'same-origin' && site !== 'none') {
+        return { ok: false, status: 403, reason: `${String(site)} request` };
+      }
 
       const authz = req.headers.authorization;
       if (authz !== undefined) {
+        // Bearer is for API clients; browsers cannot attach it cross-origin
+        // without a CORS preflight, which this server never approves.
         const m = /^Bearer\s+(\S+)$/i.exec(authz);
         return m && safeEqual(m[1]!, token) ? { ok: true } : { ok: false, status: 401, reason: 'bad token' };
       }
+      if (!browserSessions) return { ok: false, status: 401, reason: 'missing token' };
+      const safeMethod = req.method === 'GET' || req.method === 'HEAD';
       const cookie = readCookie(req.headers.cookie, auth.cookieName);
-      if (cookie !== undefined && safeEqual(cookie, token)) return { ok: true };
+      if (cookie !== undefined && hasSession(cookie)) {
+        // Cookies ride along on requests other local pages trigger, so a
+        // state-changing request must also prove it comes from our own page.
+        if (!safeMethod && origin === undefined) return { ok: false, status: 403, reason: 'missing origin' };
+        return { ok: true };
+      }
 
       const url = new URL(req.url ?? '/', 'http://localhost');
       const q = url.searchParams.get('token');
-      if (q !== null && (req.method === 'GET' || req.method === 'HEAD') && safeEqual(q, token)) {
+      if (q !== null && safeMethod && safeEqual(q, token)) {
         url.searchParams.delete('token');
         return {
           ok: true,
-          setCookie: `${auth.cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/`,
-          // Strip the token from the address bar, history and Referer.
-          redirectTo: url.pathname + url.search,
+          setCookie: `${auth.cookieName}=${newSession()}; HttpOnly; SameSite=Strict; Path=/`,
+          // Strip the token from the address bar, history and Referer. Collapse
+          // leading slashes so `//evil.test/` cannot become a protocol-relative
+          // redirect off this server.
+          redirectTo: url.pathname.replace(/^[/\\]+/, '/') + url.search,
         };
       }
       return { ok: false, status: 401, reason: q !== null || cookie !== undefined ? 'bad token' : 'missing token' };
@@ -151,9 +191,18 @@ export interface BindOptions {
   warn?: (message: string) => void;
 }
 
+/** 127.x.y.z with every octet a decimal 0-255 without leading zeros. */
+function isLoopbackV4(h: string): boolean {
+  const parts = h.split('.');
+  return parts.length === 4 && parts[0] === '127'
+    && parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
 function isLoopback(host: string): boolean {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase();
-  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h) || /^::ffff:127(\.\d{1,3}){3}$/.test(h);
+  if (h === 'localhost' || h === '::1') return true;
+  if (h.startsWith('::ffff:')) return isLoopbackV4(h.slice('::ffff:'.length));
+  return isLoopbackV4(h);
 }
 
 /**

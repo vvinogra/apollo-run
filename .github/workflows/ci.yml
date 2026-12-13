@@ -26,9 +26,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: node scripts/check-pinned-actions.mjs
+      - run: npm run check:actions
       - run: npm run lint
       - run: npm run check:attribution
       - run: npm run build
       - run: npm test
-      - run: npx -y @fission-ai/openspec@2 validate --all --strict
+      # openspec is a pinned devDependency (package-lock.json), not fetched with npx.
+      - run: npm run spec:validate

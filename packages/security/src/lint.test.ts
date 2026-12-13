@@ -51,6 +51,24 @@ test('rejects spawning a shell interpreter directly', async () => {
   await assertRejected("declare const sec: { run(f: string, a: string[]): void };\nsec.run('bash', ['-c', 'id']);");
 });
 
+test('rejects shells given by path, template literal, wrapper or computed option key', async () => {
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn('/bin/sh', ['-c', `x ${process.argv[2]}`]);");
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn('/usr/bin/env', ['bash', '-c', 'x']);");
+  await assertRejected("import { execFile } from 'node:child_process';\nexecFile('C:\\\\Windows\\\\System32\\\\cmd.exe', ['/c', 'dir']);");
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn(`sh`, ['-c', 'x']);");
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn('env', ['sh', '-c', 'x']);");
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn('env', ['-i', 'PATH=/bin', '/bin/bash', '-c', 'x']);");
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn('nohup', ['zsh', '-c', 'x']);");
+  await assertRejected("import { spawn } from 'node:child_process';\nconst k = 'shell';\nspawn('adb', [], { [k]: true });");
+  await assertRejected("import * as cp from 'node:child_process';\ncp['exec']('ls');");
+});
+
+test('rejects interpolated strings passed to adb shell', async () => {
+  await assertRejected("import { execFile } from 'node:child_process';\nexecFile('adb', ['shell', `monkey -p ${process.argv[2]}`]);");
+  await assertRejected("import { spawn } from 'node:child_process';\nspawn('adb', ['-s', 'x', 'shell', 'am', 'start', '-n', process.argv[2] + '/.Main']);");
+  await assertRejected("declare const sec: { run(f: string, a: string[]): void };\nsec.run('/opt/sdk/platform-tools/adb', ['shell', `pm clear ${'x'}`]);");
+});
+
 test('rejects dangerouslySetInnerHTML and raw HTML sinks', async () => {
   await assertRejected('export const el = <div dangerouslySetInnerHTML={{ __html: "x" }} />;', 'tsx');
   await assertRejected('export const props = { dangerouslySetInnerHTML: { __html: "x" } };');
@@ -69,6 +87,8 @@ test('rejects eval and new Function', async () => {
 test('accepts the sanctioned patterns', async () => {
   await assertAccepted("import { spawn, execFile } from 'node:child_process';\nspawn('adb', ['-s', 'x', 'shell', 'getprop'], { shell: false });\nexecFile('adb', ['devices']);");
   await assertAccepted("export const m = /a(b)/.exec('ab');");
+  await assertAccepted("import { spawn } from 'node:child_process';\nspawn('env', ['node', 'x.js']);\nspawn('adb', ['shell', 'getprop']);\nspawn('adb', ['push', `${'a'}/b`, '/sdcard/b']);\nspawn('shellcheck', ['x.sh']);");
+  await assertAccepted("declare const policy: { shellArgs(a: string[]): string[] };\nimport { spawn } from 'node:child_process';\nspawn('adb', ['-s', 'x', ...policy.shellArgs(['pm', 'clear', 'a.b'])]);");
   await assertAccepted("declare const re: RegExp;\nexport const m = re.exec('ab');");
   await assertAccepted("declare const el: { textContent: string };\nel.textContent = '<b>x</b>';");
   await assertAccepted('export const el = <div title="x">{"<b>text</b>"}</div>;', 'tsx');

@@ -4,7 +4,8 @@ The simulator adapter (`IosSimulatorDriver`) and the native runner exist. The AD
 `docs/adr/0001-ios-real-device-transport.md` compares WebDriverAgent with our own runner and picks our own runner.
 
 Supported versions: macOS with Xcode 15 or newer (devicectl), and devices on iOS/iPadOS 18 or newer: the runner's
-`IPHONEOS_DEPLOYMENT_TARGET` is 18.0 (devicectl itself lists iOS 17+ devices). libimobiledevice 1.3.0 or newer for `iproxy` and `idevicesyslog`.
+`IPHONEOS_DEPLOYMENT_TARGET` is 18.0 (devicectl itself lists iOS 17+ devices). libusbmuxd 2.0.2 or newer for `iproxy` and libimobiledevice 1.3.0 or
+newer for `idevicesyslog` (Homebrew `libimobiledevice` installs both).
 
 ## Goals / Non-Goals
 
@@ -27,8 +28,9 @@ farms.
   (Wi-Fi only, Developer Mode off or unknown, missing fields) → `offline`. A device below iOS 18 is `offline`, because the runner cannot install there.
 - **Starting the runner.** For each session the host writes a private copy (mode 0600, in the driver's temp dir) of
   the `.xctestrun` produced by the device build. Because the copy lives elsewhere, every `__TESTROOT__` (which
-  xcodebuild resolves to the directory of the `.xctestrun` file) and every relative path is replaced with the
-  absolute build-products directory. Both FormatVersion 1 (one dict per test target at the top level) and
+  xcodebuild resolves to the directory of the `.xctestrun` file) and every relative path is resolved against the
+  absolute build-products directory (`__TESTHOST__`-relative paths stay as they are; xcodebuild resolves them from
+  the test host). Both FormatVersion 1 (one dict per test target at the top level) and
   FormatVersion 2 (`TestConfigurations[].TestTargets[]`) are handled. The copy has `port`, `appoloToken` and `appoloDeviceId` added to the test
   target's `EnvironmentVariables` and `TestingEnvironmentVariables`. It runs
   `xcodebuild test-without-building -xctestrun <copy> -destination id=<udid> -resultBundlePath <temp>`. Writing the

@@ -47,7 +47,8 @@ copy, never through command-line arguments.
 
 #### Scenario: Paths in the session copy
 - **WHEN** the host writes the per-session `.xctestrun` copy
-- **THEN** it contains no `__TESTROOT__` placeholder and every bundle path in it is absolute
+- **THEN** it contains no `__TESTROOT__` placeholder, and every path that is neither absolute nor `__TESTHOST__`-relative
+  is resolved against the build-products directory
 
 #### Scenario: Runner left over from an earlier session
 - **WHEN** a runner process from an earlier session is still running on the device

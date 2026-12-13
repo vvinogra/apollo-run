@@ -4,7 +4,7 @@
 - Date: 2026-12-13
 - Beads: `appolo-a2g.1` (this decision), `appolo-a2g.2` (signing docs), `appolo-a2g.3` (app metadata); epic `appolo-a2g`
 - OpenSpec change: `add-ios-real-devices` (details in its `design.md`)
-- Versions: Xcode 15+ (devicectl), iOS/iPadOS 18+ devices (the runner's deployment target; devicectl itself needs iOS 17+), libimobiledevice 1.3.0+
+- Versions: Xcode 15+ (devicectl), iOS/iPadOS 18+ devices (the runner's deployment target; devicectl itself needs iOS 17+), libusbmuxd 2.0.2+ (`iproxy`), libimobiledevice 1.3.0+ (`idevicesyslog`)
 - Upstream reference: google/artemis PR #175 (native iOS through simctl, WebDriverAgent and devicectl; not merged)
 
 ## Context
@@ -50,14 +50,14 @@ Build the same `appolo-ios-test` runner for `iphoneos`, sign it with the user's 
   The port and session token go into a per-session copy of the `.xctestrun` (its `EnvironmentVariables`), so they
   stay out of `argv`. `TEST_RUNNER_<name>` variables would also work in principle, but their forwarding has been
   unreliable in some Xcode versions, and Appium's prebuilt-WDA flow edits the `.xctestrun` for the same reason.
-- `iproxy -s 127.0.0.1 <host port>:<device port> -u <udid>` (libimobiledevice, over usbmux): forward a Mac loopback
+- `iproxy -s 127.0.0.1 <host port>:<device port> -u <udid>` (libusbmuxd): forward a Mac loopback
   port to the runner's loopback port on the device. The runner keeps binding `127.0.0.1` only.
 
 - For: one native runner and one protocol for simulator and device; the agent, selectors, replay and reports work
   unchanged; devicectl and xcodebuild are Apple's supported tools; the security properties we already have (loopback
   bind, session token, identity check, consent and checksums for helpers) carry over.
 - Against: `xcodebuild` start-up is slow (tens of seconds) and must stay alive for the session; `iproxy` is an extra
-  host dependency (Homebrew `libimobiledevice`); video recording has no simctl equivalent.
+  host dependency (libusbmuxd, installed with Homebrew `libimobiledevice`); video recording has no simctl equivalent.
 
 ### Transport alternatives considered inside option B
 
@@ -101,7 +101,7 @@ Details that follow from it:
 - Cloud sessions and the Linux CI job cannot reach a real device. Unit tests cover the adapter with fake processes,
   the macOS CI job compiles the device build of the runner without signing, and a manual real-device checklist in
   `docs/ios-real-devices.md` is run before a release.
-- `iproxy` and `idevicesyslog` (libimobiledevice) become documented requirements for real devices only.
+- `iproxy` (libusbmuxd) and `idevicesyslog` (libimobiledevice; Homebrew `libimobiledevice` installs both) become documented requirements for real devices only.
 - Devices below iOS 18 are listed but never ready until the runner's deployment target is lowered (follow-up).
 - Devices must be connected by cable (usbmux); Wi-Fi-only devices are listed but never ready.
 - Video recording on real devices is out of scope until there is a supported capture path.

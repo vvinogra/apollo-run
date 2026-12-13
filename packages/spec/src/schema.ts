@@ -82,6 +82,12 @@ const ENV_REFERENCE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
 export const EnvFile = z.strictObject({
   /** App identifiers per platform: Android package name, iOS bundle id. */
   app: z.strictObject({ android: z.string().min(1).optional(), ios: z.string().min(1).optional() }).default({}),
+  /**
+   * The app build under test per platform: a file (`.apk`, `.ipa`) or an `.app` bundle directory,
+   * relative to the env file. Its sha256 pins the replay cache to that build; without it the CLI
+   * does not read the cache.
+   */
+  app_file: z.strictObject({ android: z.string().min(1).optional(), ios: z.string().min(1).optional() }).default({}),
   variables: z.record(z.string(), Scalar).default({}),
   /** Values are `${ENV_VAR}` references. They never reach a prompt; the agent sees placeholders. */
   secrets: z

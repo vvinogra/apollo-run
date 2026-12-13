@@ -1,3 +1,4 @@
+import { actionable } from '@appolo/agent';
 import type { Point, UiNode } from '@appolo/devices';
 import type { CachedSelector } from './schema.js';
 
@@ -12,8 +13,15 @@ export type RefindResult = { ok: true; node: UiNode } | { ok: false; reason: str
 
 export interface RefindOptions {
   /**
+   * The live screen size (the driver's, else `screenSize` of the observation). Required: only nodes
+   * the live agent could act on are candidates (`actionable`: shown to the user, non-zero size,
+   * overlapping the screen) whose centre, where replay taps, lies on the screen. Unknown: a miss.
+   */
+  screen: Screen | undefined;
+  /**
    * The point the action was recorded at, scaled to the live screen: a tie-break among several
-   * matches (the one whose bounds contain it).
+   * matches (the one whose bounds contain it), and the context a selector with no text and no label
+   * needs (the match must contain it).
    */
   point?: Point;
   /**
@@ -25,40 +33,55 @@ export interface RefindOptions {
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
 
+/** Whether the live agent could act on `n` and a tap on its centre lands on the screen. */
+function candidate(n: UiNode, screen: Screen): boolean {
+  const c = centreOf(n);
+  return actionable(n, screen) && c.x >= 0 && c.y >= 0 && c.x < screen.width && c.y < screen.height;
+}
+
 /**
- * Find the live node a cached selector names. Every identifying field the selector stored (`id`,
- * `text`, `label`) must equal the node's, and `role` too when stored: a renamed or relabelled
- * element is a miss, never a guess. Among several matches, the one at the stored `index` wins,
- * else the one whose bounds contain `options.point`; still more than one is ambiguous (a miss). A
- * selector with only a role (and index) matches only on the same screen, at the same index and
- * holding the point. A disabled or zero-area match is a miss.
+ * Find the live node a cached selector names. Only candidates count: nodes the live agent could act
+ * on (see `RefindOptions.screen`), so a hidden or off-screen duplicate is never tapped, and when the
+ * visible one is gone it is a miss. Every identifying field the selector stored (`id`, `text`,
+ * `label`) must equal the node's, and `role` too when stored: a renamed or relabelled element is a
+ * miss, never a guess. Among several matches, the one at the stored `index` wins, else the one whose
+ * bounds contain `options.point`; still more than one is ambiguous (a miss). A selector with no text
+ * and no label (an id alone: list rows share resource ids) needs context: the match must contain
+ * `options.point` (no point, a miss). A selector with only a role (and index) matches only on the
+ * same screen, at the same index and holding the point. A disabled match is a miss.
  */
-export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], options: RefindOptions = {}): RefindResult {
+export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], options: RefindOptions): RefindResult {
+  const { screen } = options;
+  if (!screen || !(screen.width > 0 && screen.height > 0)) return { ok: false, reason: 'the live screen size is unknown' };
+  const live = hierarchy.filter((n) => candidate(n, screen));
   const strong = selector.id !== undefined || selector.text !== undefined || selector.label !== undefined;
+  const named = selector.text !== undefined || selector.label !== undefined;
   let found: UiNode | undefined;
   if (strong) {
-    const matches = hierarchy.filter((n) => (selector.id === undefined || n.id === selector.id)
+    const matches = live.filter((n) => (selector.id === undefined || n.id === selector.id)
       && (selector.text === undefined || n.text === selector.text)
       && (selector.label === undefined || n.label === selector.label)
       && (selector.role === undefined || n.role === selector.role));
-    if (matches.length === 0) return { ok: false, reason: `no element matches ${describe(selector)}` };
+    if (matches.length === 0) return { ok: false, reason: `no visible element matches ${describe(selector)}` };
     if (matches.length === 1) found = matches[0];
     else {
       const sameIndex = matches.filter((n) => n.index === selector.index);
       const holding = options.point ? matches.filter((n) => inside(options.point!, n.bounds)) : [];
       if (sameIndex.length === 1) found = sameIndex[0];
       else if (holding.length === 1) found = holding[0];
-      else return { ok: false, reason: `${matches.length} elements match ${describe(selector)}` };
+      else return { ok: false, reason: `${matches.length} visible elements match ${describe(selector)}` };
+    }
+    if (found && !named && !(options.point && inside(options.point, found.bounds))) {
+      return { ok: false, reason: `the element matching ${describe(selector)} is not where the action was recorded (a selector with no text or label needs the recorded point)` };
     }
   } else {
     if (!options.sameScreen) return { ok: false, reason: 'the selector has no id, text or label and the screen differs' };
-    const at = hierarchy.find((n) => n.index === selector.index && (selector.role === undefined || n.role === selector.role));
-    if (!at || (options.point && !inside(options.point, at.bounds))) return { ok: false, reason: `no element matches ${describe(selector)}` };
+    const at = live.find((n) => n.index === selector.index && (selector.role === undefined || n.role === selector.role));
+    if (!at || !options.point || !inside(options.point, at.bounds)) return { ok: false, reason: `no visible element matches ${describe(selector)} at the recorded point` };
     found = at;
   }
-  if (!found) return { ok: false, reason: `no element matches ${describe(selector)}` };
+  if (!found) return { ok: false, reason: `no visible element matches ${describe(selector)}` };
   if (!found.enabled) return { ok: false, reason: `the element matching ${describe(selector)} is disabled` };
-  if (found.bounds.width <= 0 || found.bounds.height <= 0) return { ok: false, reason: `the element matching ${describe(selector)} has no area` };
   return { ok: true, node: found };
 }
 

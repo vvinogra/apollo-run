@@ -5,7 +5,7 @@ import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/provider
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
-import { cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptions } from './recorder.js';
+import { appBinaryHashFor, cacheStepText, recordPassedTest, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
 
 /**
@@ -89,27 +89,33 @@ import { replayStep } from './replayer.js';
  * Nothing is recorded when `budget.dispose()` threw. The screen in the key is the one the
  * driver reports with the observation (`Observation.screen`); without one nothing is recorded.
  *
- * Replay: in the cache's `replay` mode (the default; never with `--no-cache` or `--update-cache`),
+ * Replay: in the cache's `replay` mode (the default; never with `--no-cache` or `--update-cache`,
+ * nor with `cache.requireAppBinaryHash` and no build hash for the test's platform),
  * before each action step of the main sequence (setup and steps; never the check-only step,
  * assertions or teardown) runTest builds the recorder's scope and chained key and looks the step
  * up. The scope's screen is the first one the driver reported in the test (an earlier step's, else
  * a stable observation taken at the step's start, which is also the step's first observation); no
  * reported screen, no replay. On a hit the entry's actions are replayed with no model call (see
- * replayer.ts: selector re-find, screen checks, the live agent's policy and outside-app rule,
+ * replayer.ts: visible-only selector re-find with context, settled-screen and on-screen checks,
+ * cached actions limited to what the live planner can emit, its policy and outside-app rule,
  * secrets resolved only for the driver), their `observe` and `act` events emitted as `agent`
  * events with `source: 'cache'` (scrubbed with the vault like live ones), and the step passes
  * with the replayed actions as its result (so a green run records exactly them). The step that
  * carries the expected-state check replays its actions and then runs the check live, as a
  * check-only step ("Verify (observe only): …", pro: with the verifier), whose verdict is the
- * step's; if that check acts, the step is not recorded. A miss at any action (no entry, selector
+ * step's; if that check acts, the step is not recorded; if it does not pass, its message says the
+ * actions were replayed from the cache and suggests `--update-cache`. A miss at any action (no entry, selector
  * missing or ambiguous, screen mismatch, policy, unresolved secret, driver failure, too few actions
  * left) stops the replay and the step runs live from the current screen with what is left of its
  * action cap; its result holds the replayed actions, then the live ones. Caveat: after a partial
  * replay the planner starts from a screen part-way through the step (it sees the step's goal and
  * that screen, not the replayed actions). A driver failure during replay marks the step detoured.
  * Replayed actions count toward the step's and the test's action budgets and cost nothing; the
- * signal is checked before each action. Each looked-up step gets a `replay` event and
- * `StepRecord.replay`; `TestResult.cache` counts steps replayed (`hits`) and run live (`misses`).
+ * signal is checked before each action. Each looked-up step gets one `replay` result event (`hit`
+ * or `miss`) and `StepRecord.replay`, preceded, when an entry was found, by a `replay` `attempt`
+ * event before the replayed actions' events; `TestResult.cache` counts steps replayed (`hits`) and
+ * not replayed (`misses`: run live, or aborted during the lookup or the replay). Every text a
+ * replay puts in a reason, miss reason or message goes through the vault's scrub.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -278,7 +284,13 @@ export type TestEvent =
   | { type: 'step-start'; index: number; kind: ResolvedStep['kind']; text: string; source: SourceRef }
   /** `source: 'cache'`: an observation or action of a replayed step (no model involved). */
   | { type: 'agent'; index: number; event: FlashEvent; source?: 'cache' }
-  /** The replay cache was read for an action step: replayed (`hit`) or run live (`miss`, with the scrubbed reason). */
+  /**
+   * The replay cache for an action step. `attempt`: an entry was found and its actions are about to
+   * be replayed (before their `agent` events). Then exactly one result for every looked-up step:
+   * replayed (`hit`) or run live (`miss`, with the scrubbed reason; no entry, a miss part-way, or an
+   * abort during the replay), after the replayed actions' events and before any live ones.
+   */
+  | { type: 'replay'; index: number; status: 'attempt' }
   | { type: 'replay'; index: number; status: 'hit' | 'miss'; actions: number; reason?: string }
   | { type: 'step-end'; step: StepRecord }
   | { type: 'assertion'; assertion: AssertionRecord };
@@ -339,6 +351,8 @@ export interface RunTestInput {
   teardownMaxCostUsd?: number;
   /** The replay cache. Omitted: nothing is recorded (`--no-cache`). */
   cache?: TestCacheOptions;
+  /** `driver.waitForStable` settings for every step: the live loop's, replay's and the replay scope's first observation. */
+  stable?: { pollMs?: number; capMs?: number };
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -546,8 +560,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   /** The main sequence as the recorder sees it (teardown excluded). */
   const recorded: RecordedStep[] = [];
   /** The cache is read (replay mode): never with `--no-cache` (no cache) or `--update-cache`. */
-  const cacheReads = !!input.cache && (input.cache.mode ?? 'replay') === 'replay';
   const cachePlatform = input.platform ?? input.driver.device?.platform;
+  const cacheReads = !!input.cache && (input.cache.mode ?? 'replay') === 'replay'
+    && (!input.cache.requireAppBinaryHash || (!!cachePlatform && !!appBinaryHashFor(input.cache, cachePlatform)));
   const cacheCount = { hits: 0, misses: 0 };
   /** The scope and the plan's chained keys, once known; null when they cannot be (no reported screen): no replay. */
   let replayScope: { scope: CacheScope; keys: string[] } | null | undefined;
@@ -596,7 +611,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     if (!screen) {
       // The step's first observation: the one the recorder would take the screen from.
       signal.throwIfAborted();
-      first = await untilAborted(driver.waitForStable({ signal }), signal);
+      first = await untilAborted(driver.waitForStable({ ...input.stable, signal }), signal);
       const reported = first.screen;
       if (reported && reported.width > 0 && reported.height > 0) screen = { width: reported.width, height: reported.height };
     }
@@ -609,7 +624,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       testId: test.id,
       platform: cachePlatform,
       appVersion: cache.appVersion ?? UNKNOWN_APP_VERSION,
-      ...(cache.appBinaryHash ? { appBinaryHash: cache.appBinaryHash } : {}),
+      ...(appBinaryHashFor(cache, cachePlatform) ? { appBinaryHash: appBinaryHashFor(cache, cachePlatform)! } : {}),
       screen,
     };
     replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
@@ -645,7 +660,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         entry = await input.cache!.store.get(found.scope, found.keys[index]!);
       }
     } catch (err) {
-      if (stepSignal.aborted) throw err;
+      if (stepSignal.aborted) {
+        note('miss', 0, 'aborted before the replay');
+        throw err;
+      }
       why = `cache lookup failed: ${messageOf(err)}`;
     }
     if (!entry) {
@@ -665,6 +683,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       emit({ type: 'agent', index, event, source: 'cache' });
     };
     const checks = planned.expected !== undefined;
+    emit({ type: 'replay', index, status: 'attempt' });
     const outcome = await replayStep({
       entry,
       driver,
@@ -675,10 +694,12 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(resolve ? { resolve } : {}),
       ...(input.vault ? { scrub } : {}),
       ...(first ? { first } : {}),
+      ...(input.stable ? { stable: input.stable } : {}),
       onEvent: input.vault ? scrubEvents(onEvent, scrub)! : onEvent,
     });
     const used = outcome.used;
     if (outcome.kind === 'aborted') {
+      note('miss', outcome.actions.length, 'aborted during the replay');
       return { status: 'error', reason: 'aborted', actions: outcome.actions, actionsUsed: used, usage: zero() };
     }
     if (outcome.kind === 'hit') {
@@ -689,14 +710,17 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       const check = await live(maxActions - used, true);
       // The check was told to observe only: if it acted, the step's path is not the cached one.
       if (check.actions.length) detoured.add(index);
-      return { ...check, actions: [...outcome.actions, ...check.actions], actionsUsed: used + (check.actionsUsed ?? check.actions.length) };
+      const reason = check.status === 'passed'
+        ? check.reason
+        : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --update-cache to record the step live again)`;
+      return { ...check, reason: scrub(reason), actions: [...outcome.actions, ...check.actions], actionsUsed: used + (check.actionsUsed ?? check.actions.length) };
     }
     note('miss', outcome.actions.length, outcome.reason);
     if (outcome.detoured) detoured.add(index);
     if (used === 0) return live(maxActions);
     if (maxActions - used < 1) {
       return {
-        status: 'failed', cause: 'max-actions', reason: `max actions (${maxActions}) reached while replaying: ${outcome.reason}`,
+        status: 'failed', cause: 'max-actions', reason: scrub(`max actions (${maxActions}) reached while replaying: ${outcome.reason}`),
         actions: outcome.actions, actionsUsed: used, usage: zero(),
       };
     }
@@ -766,6 +790,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         profile,
         ...(input.appIds ? { appIds: input.appIds } : {}),
         ...(input.platform ? { platform: input.platform } : {}),
+        ...(input.stable ? { stable: input.stable } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
         onEvent: (event) => {
           noteForCache(index, event);

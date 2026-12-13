@@ -14,6 +14,7 @@ import {
   type SuiteTestOptions,
 } from '@appolo/runner';
 import { MAX_RETRIES, findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { hashAppBuild } from './app-hash.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
 
@@ -95,6 +96,11 @@ Run options:
   --no-cache               Do not read or write the replay cache (.appolo/cache)
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
+
+Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
+model call. The cache is read only when the env file names the app build under test
+(app_file.android / app_file.ios), whose sha256 pins every entry to that build; otherwise it is
+only written.
   -h, --help               Show this help
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
@@ -119,9 +125,10 @@ export interface RunOptions {
   device?: string;
   models?: string;
   /**
-   * Replay cache: `record` (default) stores the steps of passing tests, `update` (`--update-cache`)
-   * also drops entries past a test's last step, `off` (`--no-cache`) neither reads nor writes.
-   * Replay itself is not implemented yet, so nothing is read in any mode.
+   * Replay cache: `replay` (default) replays cached steps and stores the steps of passing tests;
+   * it reads only when the env's `app_file` gives the build for the platform (its sha256 is in the
+   * key), else it only stores. `update` (`--update-cache`) never reads, stores, and drops entries
+   * past a test's last step. `off` (`--no-cache`) neither reads nor writes.
    */
   cache: 'replay' | 'update' | 'off';
   help: boolean;
@@ -374,11 +381,37 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
     // Both the store's and the recorder's warnings go to stderr, scrubbed.
     const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
+    // The app version is unknown here, so the cache is read only for a platform whose build file
+    // (the env's app_file) was hashed: its sha256 is in every key, so a new build misses.
+    const appBinaryHash: Partial<Record<'android' | 'ios', string>> = {};
+    if (workspace && opts.cache !== 'off' && plan) {
+      const appFile = plan.env.appFile ?? {};
+      const platforms = opts.platform ? [opts.platform] : (['android', 'ios'] as const).filter((p) => app[p] || appFile[p]);
+      const unpinned: string[] = [];
+      for (const p of platforms.length ? platforms : (['android', 'ios'] as const)) {
+        const file = appFile[p];
+        if (!file) {
+          unpinned.push(`${p} (no app_file.${p})`);
+          continue;
+        }
+        try {
+          appBinaryHash[p] = await hashAppBuild(file);
+        } catch (err) {
+          unpinned.push(`${p} (app_file.${p} could not be read: ${messageOf(err)})`);
+        }
+      }
+      if (opts.cache === 'replay' && unpinned.length) {
+        cacheWarn(`replay cache: not read for ${unpinned.join(', ')}; steps are still recorded. Set app_file.<platform> in the env file`
+          + ' to the app build under test (.apk, .ipa or .app) so cached steps replay only on the build they were recorded on.');
+      }
+    }
     const cache = workspace && opts.cache !== 'off'
       ? {
         store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn }),
         mode: opts.cache,
         warn: cacheWarn,
+        appBinaryHash,
+        requireAppBinaryHash: true,
       }
       : undefined;
 

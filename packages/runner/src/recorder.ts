@@ -30,8 +30,17 @@ export interface TestCacheOptions {
   mode?: CacheMode;
   /** The app build's version. Default `unknown` (the store warns once). */
   appVersion?: string;
-  /** sha256 of the installed app binary, when known. */
-  appBinaryHash?: string;
+  /**
+   * sha256 of the app build under test, when known: one value, or one per platform (the test's
+   * platform picks it). Part of every key, so a new build misses everywhere.
+   */
+  appBinaryHash?: string | Partial<Record<Platform, string>>;
+  /**
+   * Read the cache (`replay` mode) only when `appBinaryHash` has a value for the test's platform;
+   * without one the cache is still written but never read. The CLI sets it: the app version is not
+   * known there, so only the build's hash ties a cached path to the build it was recorded on.
+   */
+  requireAppBinaryHash?: boolean;
   /**
    * Called when recording threw something the store does not absorb (a bug), timed out, or was
    * skipped for an unknown screen size. Recording never fails the test. Default: `process.emitWarning`.
@@ -39,6 +48,12 @@ export interface TestCacheOptions {
   warn?: (message: string) => void;
   /** Longest wait for the store's write; past it the test goes on (the write may still land). Default 5000 ms. */
   writeTimeoutMs?: number;
+}
+
+/** The build hash `cache` gives for `platform`, if any. */
+export function appBinaryHashFor(cache: Pick<TestCacheOptions, 'appBinaryHash'>, platform: Platform): string | undefined {
+  const h = cache.appBinaryHash;
+  return (typeof h === 'string' ? h : h?.[platform]) || undefined;
 }
 
 /** Default bound on one test's cache write. */
@@ -107,7 +122,7 @@ export function recordScope(input: Pick<RecordInput, 'cache' | 'testId' | 'platf
     testId: input.testId,
     platform: input.platform,
     appVersion: input.cache.appVersion ?? UNKNOWN_APP_VERSION,
-    ...(input.cache.appBinaryHash ? { appBinaryHash: input.cache.appBinaryHash } : {}),
+    ...(appBinaryHashFor(input.cache, input.platform) ? { appBinaryHash: appBinaryHashFor(input.cache, input.platform)! } : {}),
     screen,
   };
 }

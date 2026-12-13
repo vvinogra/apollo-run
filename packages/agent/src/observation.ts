@@ -114,6 +114,16 @@ export function onScreen(n: UiNode, screen: { width: number; height: number }): 
   return b.x < screen.width && b.y < screen.height && b.x + b.width > 0 && b.y + b.height > 0;
 }
 
+/**
+ * Whether the live agent could act on `n`: shown to the user (`visibleToUser` not false), of
+ * non-zero size, and overlapping the screen when its size is known. The filter behind the planner's
+ * and grounder's element lists (with `keepNode`) and the pro validator's candidates; replay's
+ * selector re-find uses it too, so it never acts on a node the live loop could not have chosen.
+ */
+export function actionable(n: UiNode, screen: { width: number; height: number } | undefined): boolean {
+  return n.visibleToUser !== false && n.bounds.width > 0 && n.bounds.height > 0 && (!screen || onScreen(n, screen));
+}
+
 /** Share of the screen height at the top and bottom where toolbars and tab bars live. */
 const EDGE_BAND = 0.12;
 

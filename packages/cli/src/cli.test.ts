@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, typ
 import type { Driver } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
+import { hashAppBuild } from './app-hash.js';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
@@ -417,7 +419,11 @@ test('replay cache: a passing test is recorded under .appolo/cache; --no-cache w
 });
 
 test('replay cache: a second run replays the passing test with no model calls and prints the counts', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const w = await world(t, {
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\napp_file:\n  android: ../../build/app.apk\n',
+    'build/app.apk': 'apk build 1',
+  });
   let calls = 0;
   w.deps.llm = (_config, meter) => {
     const fake = fakeLlm({ planner: [tap(), done()] }, { meter });
@@ -433,9 +439,67 @@ test('replay cache: a second run replays the passing test with no model calls an
   assert.equal(calls, 0, 'the second run makes no model call');
   assert.match(w.stdout.text, /^ {2}cache {2}1 replayed {2}0 live$/m);
   assert.match(w.stdout.text, /^cache {2}1 steps replayed {2}0 live$/m);
+  assert.doesNotMatch(w.stderr.text, /not read for/);
   // --update-cache never reads: the step runs live again.
   assert.equal(await main(['run', '--update-cache'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.ok(calls > 0);
+  // A new build (other bytes in app_file) misses: its hash is in the key.
+  await writeFile(path.join(w.root, 'build', 'app.apk'), 'apk build 2');
+  calls = 0;
+  w.stdout.text = '';
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.ok(calls > 0, 'the new build ran live');
+  assert.match(w.stdout.text, /^ {2}cache {2}0 replayed {2}1 live$/m);
+});
+
+test('replay cache: with no app_file the cache is written but never read, with one warning saying how to enable it', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
+  let calls = 0;
+  w.deps.llm = (_config, meter) => {
+    const fake = fakeLlm({ planner: [tap(), done()] }, { meter });
+    const generateStructured: typeof fake.llm.generateStructured = (...args) => { calls++; return fake.llm.generateStructured(...args); };
+    return { generateStructured };
+  };
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal((await readdir(path.join(w.root, '.appolo', 'cache'))).length, 2, 'recorded');
+  calls = 0;
+  w.stderr.text = '';
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.ok(calls > 0, 'not replayed');
+  assert.doesNotMatch(w.stdout.text, /replayed/);
+  const warnings = w.stderr.text.match(/replay cache: not read for/g) ?? [];
+  assert.equal(warnings.length, 1, w.stderr.text);
+  assert.match(w.stderr.text, /not read for android \(no app_file\.android\), ios \(no app_file\.ios\); steps are still recorded\. Set app_file\.<platform> in the env file/);
+  // A missing build file is no pin either.
+  await mkdir(path.join(w.root, '.appolo', 'env'), { recursive: true });
+  await writeFile(path.join(w.root, '.appolo', 'env', 'dev.yaml'), 'app_file:\n  android: nope.apk\n');
+  w.stderr.text = '';
+  assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.match(w.stderr.text, /not read for android \(app_file\.android could not be read: .*ENOENT/);
+});
+
+test('hashAppBuild: a file hashes its bytes; an .app directory hashes its files and their paths', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-hash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, 'a.apk'), 'abc');
+  assert.equal(await hashAppBuild(path.join(dir, 'a.apk')), createHash('sha256').update('abc').digest('hex'));
+  const app = path.join(dir, 'My.app');
+  await mkdir(path.join(app, 'sub'), { recursive: true });
+  await writeFile(path.join(app, 'Info.plist'), 'x');
+  await writeFile(path.join(app, 'sub', 'bin'), 'y');
+  const h1 = await hashAppBuild(app);
+  assert.match(h1, /^[0-9a-f]{64}$/);
+  assert.equal(await hashAppBuild(app), h1, 'stable');
+  await writeFile(path.join(app, 'sub', 'bin'), 'z');
+  assert.notEqual(await hashAppBuild(app), h1, 'content counts');
+  await rm(path.join(app, 'sub', 'bin'));
+  await writeFile(path.join(app, 'bin'), 'z');
+  const moved = await hashAppBuild(app);
+  await rm(path.join(app, 'bin'));
+  await writeFile(path.join(app, 'sub', 'bin'), 'z');
+  assert.notEqual(await hashAppBuild(app), moved, 'paths count');
+  await symlink(path.join(dir, 'a.apk'), path.join(app, 'link'));
+  await assert.rejects(hashAppBuild(app), /symbolic link/);
 });
 
 test('replay cache: the recorder\'s warnings reach stderr (a device that reports no screen size records nothing)', async (t) => {

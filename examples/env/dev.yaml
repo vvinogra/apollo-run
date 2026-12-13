@@ -3,6 +3,10 @@
 app:
   android: com.example.app
   ios: com.example.app
+# Optional: the app build under test, relative to this file. Its sha256 pins the replay cache to
+# that build; without it the cache is written but not read.
+# app_file:
+#   android: ../../app/build/outputs/apk/debug/app-debug.apk
 variables:
   base_url: https://dev.example.com
   promo_code: WELCOME10

@@ -7,10 +7,12 @@ import type { CostMeter } from '@appolo/providers';
 import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import { MemoryReplayCache, refind, stepKeys, type CacheScope, type CachedStep, type ReplayCache } from '@appolo/replay';
 import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
-import type { UiNode } from '@appolo/devices';
+import type { StepAction } from '@appolo/agent';
+import type { Driver, DriverAction, StableObservation, UiNode } from '@appolo/devices';
 import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget-report.js';
 import { cacheStepText, type CacheMode } from './recorder.js';
+import { cachedActionProblem, replayStep } from './replayer.js';
 import { runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 
 class FakeClock implements Clock {
@@ -81,15 +83,15 @@ interface Run { res: TestResult; calls: number; events: TestEvent[]; app: FakeAp
 async function run(
   t: CompiledTest,
   planner: FakeStep[],
-  input: Partial<RunTestInput> & { budgetConfig?: RunBudgetConfig; runSignal?: AbortSignal } = {},
+  input: Partial<RunTestInput> & { budgetConfig?: RunBudgetConfig; runSignal?: AbortSignal; verifier?: FakeStep[] } = {},
   app: FakeApp = new FakeApp(counterApp()),
 ): Promise<Run> {
   const clock = new FakeClock();
-  const { budgetConfig, runSignal, ...rest } = input;
+  const { budgetConfig, runSignal, verifier, ...rest } = input;
   const budget = new RunBudget({ clock, ...(budgetConfig ? { config: budgetConfig } : {}), ...(runSignal ? { signal: runSignal } : {}) }).startTest(t);
   let calls = 0;
   const llm = (meter: CostMeter) => {
-    const fake = fakeLlm({ planner, verifier: [] }, { meter });
+    const fake = fakeLlm({ planner, verifier: verifier ?? [] }, { meter });
     return new Proxy(fake.llm, {
       get(target, prop) {
         const v: unknown = Reflect.get(target, prop, target);
@@ -138,7 +140,7 @@ test('second run of an unchanged passing test makes no model calls for its steps
   const replayed = second.events.filter((e): e is Extract<TestEvent, { type: 'agent' }> => e.type === 'agent');
   assert.ok(replayed.length > 0 && replayed.every((e) => e.source === 'cache'), 'every agent event is marked as replayed');
   assert.deepEqual(replayed.filter((e) => e.event.type === 'act').map((e) => e.index), [0, 1]);
-  assert.deepEqual(second.events.filter((e) => e.type === 'replay').map((e) => e.type === 'replay' && [e.index, e.status, e.actions]), [[0, 'hit', 1], [1, 'hit', 1]]);
+  assert.deepEqual(second.events.filter((e) => e.type === 'replay').map((e) => e.type === 'replay' && [e.index, e.status, 'actions' in e ? e.actions : null]), [[0, 'attempt', null], [0, 'hit', 1], [1, 'attempt', null], [1, 'hit', 1]]);
   // The replayed step's record is what was replayed, and the green run records it again, unchanged.
   assert.deepEqual(second.res.steps[0]!.result!.actions.map((a) => [a.action, a.selector?.id]), [[{ type: 'tap', target: probe.centre('next') }, 'next']]);
   const after = JSON.parse([...store.raw.values()][0]!) as { steps: CachedStep[] };
@@ -161,7 +163,7 @@ test('a renamed button misses: only that step calls the model, and the cache is 
   assert.equal(second.res.status, 'passed', second.res.message);
   assert.equal(second.calls, 2, 'the planner ran for step 2 only (tap, done)');
   assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit', 'miss']);
-  assert.match(second.res.steps[1]!.replay!.reason!, /no element matches id "ten", text "Add ten"/);
+  assert.match(second.res.steps[1]!.replay!.reason!, /no visible element matches id "ten", text "Add ten"/);
   assert.equal(renamed.data.count, 11);
 
   const third = await run(tc, [], { cache }, new FakeApp(counterApp({ doneText: 'Plus ten' })));
@@ -318,7 +320,7 @@ test('a miss after some replayed actions runs the rest of the step live from the
   await seed(store, ['Tap Next then Add ten'], { screen: SCOPE.screen!, actions: [nextTap, gone] });
   const r = await run(compiled([step('Tap Next then Add ten')]), [tapTen(), done()], { cache: { store, appVersion: '1' } });
   assert.equal(r.res.status, 'passed', r.res.message);
-  assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 1, reason: 'action 2 (tap): no element matches id "gone", text "Gone"' });
+  assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 1, reason: 'action 2 (tap): no visible element matches id "gone", text "Gone"' });
   assert.equal(r.app.data.count, 11);
   assert.deepEqual(r.res.steps[0]!.result!.actions.map((a) => a.selector?.id), ['next', 'ten']);
   assert.equal(r.res.actionsUsed, 2);
@@ -367,15 +369,255 @@ test('the step carrying the expected-state check replays its actions, then runs 
 });
 
 test('refind: id, text and label must match; index then point break a tie', () => {
+  const screen = { width: 1000, height: 1000 };
   const n = (index: number, extra: Partial<UiNode>): UiNode => ({ index, role: 'button', bounds: { x: 0, y: index * 100, width: 100, height: 100 }, enabled: true, children: [], ...extra });
   const tree = [n(1, { id: 'a', text: 'OK' }), n(2, { id: 'a', text: 'OK' }), n(3, { text: 'Cancel' }), n(4, { id: 'b', text: 'Off', enabled: false })];
-  assert.equal(refind({ id: 'a', text: 'OK', index: 2 }, tree).ok && 2, 2);
-  const byPoint = refind({ id: 'a', text: 'OK', index: 9 }, tree, { point: { x: 50, y: 150 } });
+  assert.equal(refind({ id: 'a', text: 'OK', index: 2 }, tree, { screen }).ok && 2, 2);
+  const byPoint = refind({ id: 'a', text: 'OK', index: 9 }, tree, { screen, point: { x: 50, y: 150 } });
   assert.equal(byPoint.ok && byPoint.node.index, 1);
-  assert.match((refind({ id: 'a', text: 'OK', index: 9 }, tree) as { reason: string }).reason, /2 elements match/);
-  assert.match((refind({ id: 'a', text: 'Yes' }, tree) as { reason: string }).reason, /no element matches/);
-  assert.equal(refind({ text: 'Cancel', role: 'button' }, tree).ok, true);
-  assert.match((refind({ id: 'b' }, tree) as { reason: string }).reason, /disabled/);
-  assert.equal(refind({ role: 'button', index: 3 }, tree).ok, false, 'role-only needs the same screen');
-  assert.equal(refind({ role: 'button', index: 3 }, tree, { sameScreen: true, point: { x: 5, y: 305 } }).ok, true);
+  assert.match((refind({ id: 'a', text: 'OK', index: 9 }, tree, { screen }) as { reason: string }).reason, /2 visible elements match/);
+  assert.match((refind({ id: 'a', text: 'Yes' }, tree, { screen }) as { reason: string }).reason, /no visible element matches/);
+  assert.equal(refind({ text: 'Cancel', role: 'button' }, tree, { screen }).ok, true);
+  assert.match((refind({ id: 'b', text: 'Off' }, tree, { screen }) as { reason: string }).reason, /disabled/);
+  assert.equal(refind({ role: 'button', index: 3 }, tree, { screen }).ok, false, 'role-only needs the same screen');
+  assert.equal(refind({ role: 'button', index: 3 }, tree, { screen, sameScreen: true, point: { x: 5, y: 305 } }).ok, true);
+  assert.equal(refind({ role: 'button', index: 3 }, tree, { screen, sameScreen: true }).ok, false, 'role-only needs the point');
+  assert.match((refind({ text: 'Cancel' }, tree, { screen: undefined }) as { reason: string }).reason, /screen size is unknown/);
+});
+
+test('refind: hidden and off-screen duplicates are never candidates', () => {
+  const screen = { width: 1080, height: 2400 };
+  const node = (index: number, y: number, extra: Partial<UiNode> = {}): UiNode => ({ index, role: 'button', id: 'pay', text: 'Pay', bounds: { x: 0, y, width: 200, height: 100 }, enabled: true, children: [], ...extra });
+  const hidden = node(1, 100, { visibleToUser: false });
+  const offScreen = node(2, 2500);
+  const zero = node(4, 300, { bounds: { x: 0, y: 300, width: 0, height: 100 } });
+  const halfOff = node(5, 2380);
+  const visible = node(3, 600);
+  // The visible one present: it is the only candidate, so it wins even with another stored index.
+  const hit = refind({ id: 'pay', text: 'Pay', index: 1 }, [hidden, offScreen, visible, zero], { screen });
+  assert.equal(hit.ok && hit.node.index, 3);
+  // The visible one gone: the hidden, off-screen, zero-size and centre-off-screen duplicates are a miss, never tapped.
+  for (const dup of [hidden, offScreen, zero, halfOff]) {
+    const r = refind({ id: 'pay', text: 'Pay', index: dup.index }, [dup], { screen, point: { x: 100, y: dup.bounds.y + 50 }, sameScreen: true });
+    assert.equal(r.ok, false, `node ${dup.index}`);
+  }
+});
+
+test('refind: a selector with no text and no label needs the recorded point inside the match', () => {
+  const screen = { width: 1080, height: 2400 };
+  const row = (index: number, y: number): UiNode => ({ index, role: 'button', id: 'delete', bounds: { x: 800, y, width: 200, height: 100 }, enabled: true, children: [] });
+  // One row left of a list: the same resource id, but elsewhere than the recorded tap.
+  assert.match((refind({ id: 'delete', index: 7 }, [row(7, 1200)], { screen, point: { x: 900, y: 350 } }) as { reason: string }).reason, /not where the action was recorded/);
+  assert.equal(refind({ id: 'delete', index: 7 }, [row(7, 1200)], { screen }).ok, false, 'no point: no context, a miss');
+  const at = refind({ id: 'delete', index: 7 }, [row(7, 300)], { screen, point: { x: 900, y: 350 } });
+  assert.equal(at.ok && at.node.index, 7);
+  // A text is context enough: a single match elsewhere is the same element moved.
+  const named = refind({ id: 'delete', text: 'Delete' }, [{ ...row(7, 1200), text: 'Delete' }], { screen, point: { x: 900, y: 350 } });
+  assert.equal(named.ok, true);
+});
+
+// ---- Review fixes: candidates, context, strict cached actions, settled screens, events, secrets ----
+
+const nextTapAction = () => ({ action: { type: 'tap' as const, target: probe.centre('next') }, selector: { id: 'next', text: 'Next', role: 'button', index: NEXT }, before: 'a', after: 'b' });
+
+/** A driver whose screen is `hierarchy` (stable unless told otherwise); records what it performs. */
+function stubDriver(hierarchy: UiNode[], opts: { stable?: boolean; app?: string } = {}) {
+  const performed: DriverAction[] = [];
+  const obs = (): StableObservation => ({
+    screenshot: new Uint8Array([1, 2, 3]), hierarchy, foregroundApp: opts.app ?? SHOP_APP, takenAt: 1, screen: { width: 1080, height: 2400 },
+    stable: opts.stable ?? true, waitedMs: 0, polls: 1,
+  });
+  const driver: Driver = {
+    device: { id: 'stub', platform: 'android', kind: 'emulator', name: 'stub', osVersion: '14' },
+    observe: async () => obs(),
+    waitForStable: async () => obs(),
+    perform: async (a) => { performed.push(a); },
+    startRecording: async () => {},
+    stopRecording: async () => {},
+    dispose: async () => {},
+  };
+  return { driver, performed };
+}
+
+const entryOf = (actions: CachedStep['actions']): CachedStep => ({ index: 0, key: '0'.repeat(64), screen: { width: 1080, height: 2400 }, actions });
+const replayOn = (driver: Driver, actions: CachedStep['actions']) => replayStep({
+  entry: entryOf(actions), driver, signal: new AbortController().signal, maxActions: 10, appIds: [SHOP_APP], onEvent: () => {},
+});
+const button = (index: number, extra: Partial<UiNode>): UiNode => ({ index, role: 'button', id: 'next', text: 'Next', bounds: { x: 60, y: 600, width: 960, height: 140 }, enabled: true, children: [], ...extra });
+
+test('replay never taps a hidden or off-screen duplicate: with the visible target gone it is a miss', async () => {
+  const tap = { action: { type: 'tap' as const, target: { x: 540, y: 670 } }, selector: { id: 'next', text: 'Next', role: 'button', index: 3 }, before: 'a', after: 'b' };
+  for (const dup of [button(3, { visibleToUser: false }), button(3, { bounds: { x: 60, y: 2600, width: 960, height: 140 } })]) {
+    const { driver, performed } = stubDriver([dup]);
+    const out = await replayOn(driver, [tap]);
+    assert.equal(out.kind, 'miss');
+    assert.match(out.kind === 'miss' ? out.reason : '', /no visible element matches/);
+    assert.deepEqual(performed, [], 'nothing was tapped');
+  }
+  // Next to a hidden copy, the visible one is tapped (at its own centre).
+  const { driver, performed } = stubDriver([button(3, { visibleToUser: false, bounds: { x: 0, y: 100, width: 100, height: 100 } }), button(4, {})]);
+  assert.equal((await replayOn(driver, [tap])).kind, 'hit');
+  assert.deepEqual(performed, [{ type: 'tap', target: { x: 540, y: 670 } }]);
+});
+
+test('an id-only cached selector whose single match is elsewhere is a miss', async () => {
+  const tap = { action: { type: 'tap' as const, target: { x: 900, y: 350 } }, selector: { id: 'delete', role: 'button', index: 7 }, before: 'a', after: 'b' };
+  const { driver, performed } = stubDriver([button(7, { id: 'delete', text: undefined, bounds: { x: 800, y: 1200, width: 200, height: 100 } })]);
+  const out = await replayOn(driver, [tap]);
+  assert.match(out.kind === 'miss' ? out.reason : '', /not where the action was recorded/);
+  assert.deepEqual(performed, []);
+});
+
+test('cachedActionProblem: only what the live planner could emit, under the live policy', () => {
+  const policy = { appIds: [SHOP_APP] };
+  const bad: [unknown, RegExp][] = [
+    [{ type: 'launch_app', appId: SHOP_APP, permissions: { camera: 'grant' } }, /launch_app with permissions/],
+    [{ type: 'launch_app', appId: SHOP_APP, args: { debug: '1' } }, /launch_app with args/],
+    [{ type: 'launch_app', appId: SHOP_APP, clearState: true }, /refused by policy: launch_app with clearState is not allowed/],
+    [{ type: 'wait', ms: 60_000 }, /wait of 60000 ms/],
+    [{ type: 'wait', ms: 0 }, /wait of 0 ms/],
+    [{ type: 'tap', target: { x: 1, y: 1 }, repeat: 50 }, /repeat 50/],
+    [{ type: 'long_press', target: { x: 1, y: 1 }, durationMs: 60_000 }, /durationMs/],
+    [{ type: 'erase_text', count: 10_000 }, /count 10000/],
+    [{ type: 'swipe', from: { x: 1, y: 1 }, to: { x: 2, y: 2 }, durationMs: 5 }, /swipe duration/],
+    [{ type: 'set_location', lat: 100, lon: 0 }, /location outside/],
+    [{ type: 'deep_link', url: 'app://x' }, /deep_link is not allowed/],
+    [{ type: 'set_permissions', appId: SHOP_APP, permissions: { camera: 'grant' } }, /set_permissions is not allowed/],
+    [{ type: 'kill_app', appId: 'com.other' }, /kill_app on "com.other" is not allowed/],
+    [{ type: 'teleport' }, /cannot emit "teleport"/],
+  ];
+  for (const [action, why] of bad) assert.match(cachedActionProblem(action as StepAction, policy) ?? '', why, JSON.stringify(action));
+  for (const ok of [{ type: 'launch_app', appId: SHOP_APP }, { type: 'wait', ms: 30_000 }, { type: 'tap', target: { x: 1, y: 1 }, repeat: 3 }, { type: 'input_text', text: 'x' }, { type: 'back' }]) {
+    assert.equal(cachedActionProblem(ok as StepAction, policy), undefined, JSON.stringify(ok));
+  }
+  assert.equal(cachedActionProblem({ type: 'launch_app', appId: SHOP_APP, clearState: true }, { ...policy, allowClearState: true }), undefined);
+});
+
+test('a cached launch_app with permissions is a miss and is never sent', async () => {
+  const store = newStore();
+  await seed(store, ['Open the app'], { screen: SCOPE.screen!, actions: [{ action: { type: 'launch_app', appId: SHOP_APP, permissions: { camera: 'grant' } }, before: 'a', after: 'b' }] });
+  const r = await run(compiled([step('Open the app')]), [done()], { cache: { store, appVersion: '1' } });
+  assert.equal(r.res.steps[0]!.replay!.status, 'miss');
+  assert.match(r.res.steps[0]!.replay!.reason!, /action 1 \(launch_app\): launch_app with permissions/);
+  assert.ok(!r.app.performed.some((a) => a.type === 'launch_app'));
+});
+
+test('an unsettled screen before a selector action is a miss; the step\'s stable options reach every waitForStable', async () => {
+  class Unsettled extends FakeApp {
+    readonly opts: unknown[] = [];
+    override async waitForStable(o?: { signal?: AbortSignal }): Promise<StableObservation> {
+      this.opts.push(o);
+      return { ...await super.waitForStable(o), stable: false };
+    }
+  }
+  const store = newStore();
+  await seed(store, ['Tap Next'], { screen: SCOPE.screen!, actions: [nextTapAction()] });
+  const app = new Unsettled(counterApp());
+  const stable = { pollMs: 7, capMs: 70 };
+  const r = await run(compiled([step('Tap Next')]), [tapNext(), done()], { cache: { store, appVersion: '1' }, stable }, app);
+  assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 0, reason: 'action 1 (tap): the screen did not settle before the action' });
+  assert.equal(r.app.data.count, 1, 'one tap: the live one');
+  assert.ok(app.opts.length > 1);
+  for (const o of app.opts) assert.deepEqual({ pollMs: (o as typeof stable).pollMs, capMs: (o as typeof stable).capMs }, stable);
+});
+
+test('a driver error echoing a secret is scrubbed everywhere, including the max-actions reason', async () => {
+  const store = newStore();
+  const vault = new SecretVault({ password: 'hunter2-secret' });
+  const text = 'Type ${secrets.password}';
+  await seed(store, [text], { screen: SCOPE.screen!, actions: [{ action: { type: 'input_text', text: '${secrets.password}' }, before: 'a', after: 'b' }] });
+  const app = new FakeApp(counterApp(), { beforePerform: (_a, action) => { throw new Error(`refused to type ${action.type === 'input_text' ? action.text : ''}`); } });
+  const r = await run(compiled([step(text)], { secrets: ['password'] }), [], {
+    vault, cache: { store, appVersion: '1' }, budgetConfig: { caps: { maxActionsPerTest: 1 } },
+  }, app);
+  assert.equal(app.performed.length, 1, 'the device got the action');
+  assert.equal(r.res.steps[0]!.result!.cause, 'max-actions');
+  assert.match(r.res.steps[0]!.result!.reason, /max actions \(1\) reached while replaying: .*refused to type \$\{secrets\.password\}/);
+  const shown = JSON.stringify({ events: r.events, result: r.res }, (_k, v: unknown) => (v instanceof Uint8Array ? undefined : v));
+  assert.doesNotMatch(shown, /hunter2-secret/);
+});
+
+test('replay events: attempt before the replayed actions, one result after; no entry is just a miss; an abort counts', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next')]);
+  const first = await run(tc, [tapNext(), done()], { cache });
+  const kinds = (events: TestEvent[]) => events.filter((e) => e.type === 'replay' || e.type === 'agent' || e.type === 'step-end')
+    .map((e) => (e.type === 'replay' ? `replay:${e.status}` : e.type === 'agent' ? `${e.source ?? 'live'}:${e.event.type}` : e.type));
+  const firstKinds = kinds(first.events);
+  assert.equal(firstKinds[0], 'replay:miss', 'no entry: the result comes before the live events');
+  assert.ok(!firstKinds.includes('replay:attempt'));
+  assert.equal(firstKinds.filter((k) => k.startsWith('replay:')).length, 1);
+
+  const second = await run(tc, [], { cache });
+  assert.deepEqual(kinds(second.events), ['replay:attempt', 'cache:observe', 'cache:act', 'cache:observe', 'replay:hit', 'step-end']);
+
+  // Cancelled mid-replay: the step still gets its result and is counted.
+  const store2 = newStore();
+  await seed(store2, ['Tap Next twice'], { screen: SCOPE.screen!, actions: [nextTapAction(), nextTapAction()] });
+  const ctrl = new AbortController();
+  const app = new FakeApp(counterApp(), { afterPerform: () => ctrl.abort() });
+  const r = await run(compiled([step('Tap Next twice')]), [], { cache: { store: store2, appVersion: '1' }, runSignal: ctrl.signal }, app);
+  assert.deepEqual(r.res.cache, { hits: 0, misses: 1 });
+  assert.deepEqual(r.res.steps[0]!.replay, { status: 'miss', actions: 0, reason: 'aborted during the replay' });
+  const k = kinds(r.events);
+  assert.equal(k[0], 'replay:attempt');
+  assert.equal(k.filter((x) => x === 'replay:miss').length, 1);
+});
+
+test('a live check that fails after a replay hit says the step was replayed and suggests --update-cache', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next')], { expected_state: [step('The counter shows 1')] });
+  assert.equal((await run(tc, [tapNext(), done()], { cache })).res.status, 'passed');
+  const failed = reply({ ...base, decision: { status: 'failed', reason: 'the counter shows 2' } });
+  const r = await run(tc, [failed], { cache });
+  assert.equal(r.res.steps[0]!.replay!.status, 'hit');
+  assert.equal(r.res.status, 'failed');
+  assert.match(r.res.message, /the counter shows 2 \(the step's actions were replayed from the replay cache .*rerun with --update-cache/);
+});
+
+test('outside-app rule during replay: a foreground switch mid-replay is a miss and no further cached action is sent', async () => {
+  const store = newStore();
+  await seed(store, ['Tap Next twice'], { screen: SCOPE.screen!, actions: [nextTapAction(), nextTapAction()] });
+  let switched = false;
+  const app = new FakeApp(counterApp(), { afterPerform: (a) => { if (!switched) { switched = true; a.foreground = 'com.android.launcher'; } } });
+  const r = await run(compiled([step('Tap Next twice')]), [act({ type: 'launch_app', appId: SHOP_APP }), done()], { cache: { store, appVersion: '1' } }, app);
+  assert.equal(r.res.steps[0]!.replay!.status, 'miss');
+  assert.match(r.res.steps[0]!.replay!.reason!, /action 2 \(tap\): the foreground app "com.android.launcher" is not a test app/);
+  assert.equal(app.performed.filter((a) => a.type === 'tap').length, 1, 'the second cached tap was never sent');
+});
+
+test('a live check that acts after a replay hit marks the step detoured: its entry is dropped', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next'), step('Tap Add ten')], { expected_state: [step('The counter shows 11')] });
+  assert.equal((await run(tc, [tapNext(), done(), tapTen(), done()], { cache })).res.status, 'passed');
+  const r = await run(tc, [tapNext(), done()], { cache });
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.deepEqual(r.res.steps.map((s) => s.replay?.status), ['hit', 'hit']);
+  const third = await run(tc, [tapTen(), done()], { cache });
+  assert.deepEqual(third.res.steps.map((s) => s.replay?.status), ['hit', 'miss']);
+  assert.equal(third.res.steps[1]!.replay!.reason, 'no cached entry for this step');
+});
+
+test('pro: the step carrying the expected-state check replays its actions, then the verifier judges it live', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Tap Next')], { expected_state: [step('The counter shows 1')] });
+  const pass = reply({ verdict: 'pass', reason: 'counter shows 1', evidence: 'Count: 1' });
+  const first = await run(tc, [tapNext(), done()], { cache, profile: 'pro', verifier: [pass, pass] });
+  assert.equal(first.res.status, 'passed', first.res.message);
+  const r = await run(tc, [done()], { cache, profile: 'pro', verifier: [pass, pass] });
+  assert.equal(r.res.status, 'passed', r.res.message);
+  assert.deepEqual(r.res.cache, { hits: 1, misses: 0 });
+  assert.equal(r.app.data.count, 1);
+  assert.ok(r.calls >= 1 && r.calls < first.calls, `the check ran live (${r.calls} calls, ${first.calls} on the first run)`);
+  const live = r.events.filter((e) => e.type === 'agent' && e.source === undefined).map((e) => e.type === 'agent' && e.event.type);
+  assert.ok(live.includes('verify'), JSON.stringify(live));
+
+  const fail = reply({ verdict: 'fail', reason: 'counter shows 0', evidence: 'Count: 0' });
+  const failed = await run(tc, [done()], { cache, profile: 'pro', verifier: [fail, fail] });
+  assert.equal(failed.res.status, 'failed');
+  assert.match(failed.res.message, /replayed from the replay cache/);
 });

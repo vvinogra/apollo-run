@@ -1,0 +1,9 @@
+app:
+  android: com.example.app.staging
+  ios: com.example.app.staging
+variables:
+  base_url: https://staging.example.com
+  promo_code: STAGING
+secrets:
+  email: ${STAGING_TEST_EMAIL}
+  password: ${STAGING_TEST_PASSWORD}

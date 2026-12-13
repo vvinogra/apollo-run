@@ -1,0 +1,16 @@
+name: Unlock with Face ID
+tags: [auth]
+platforms: [ios]          # skipped, with a reason, when the device is Android
+setup:
+  - flow: open-app
+  - flow: login
+    with:
+      email: ${secrets.email}
+      password: ${secrets.password}
+      remember_me: true
+steps:
+  - Enable Face ID in Settings > Security
+  - Send the app to the background and reopen it
+  - Approve the Face ID prompt
+  - assert:
+      visible: "Home"

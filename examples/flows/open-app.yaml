@@ -1,0 +1,4 @@
+description: Start from a clean, signed-out app
+steps:
+  - Launch the app with cleared state
+  - Dismiss any onboarding or permission dialogs

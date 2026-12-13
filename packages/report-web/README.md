@@ -16,8 +16,11 @@ await report.close();
 
 - `summary.json` (`runSummaryJson` in `@appolo/runner`) at the top of `dir`, and in each direct
   subdirectory whose name is a valid run id, so several runs can be kept side by side.
-- `tests/<id>/events.jsonl` or `attempts/<n>/<id>/events.jsonl` (the CLI sink), found through the
-  test's `artifacts` in the summary, and the `screenshot-NNNN.png` files next to it.
+- `tests/<id>/events.jsonl` and, for a retried test, `attempts/<n>/<id>/events.jsonl` (the CLI
+  sink), found through the test's `artifacts` in the summary, and the `screenshot-NNNN.png` files
+  next to each. A retried test gets one tab per attempt; it opens on the attempt the summary's result
+  comes from (the last one whose `result` line has the summary's status, else the last).
+  When an events file cannot be loaded, the test view says so and still shows the test's result.
 
 ## Layout
 
@@ -31,9 +34,12 @@ await report.close();
 
 Loopback only, per-session token (`@appolo/security` `createLocalAuth`), GET and HEAD only. Files
 are served from `dir` only, through `openInside` (no `..`, encoded or not, no symlink out of the
-dir, no directory listings), and only with an allowlisted type: never HTML, SVG or scripts. Every
-response carries a Content-Security-Policy that allows same-origin scripts, styles and images only;
-the page has no inline script or style.
+dir, no directory listings), and only with an allowlisted type: never HTML, SVG or scripts. Files
+are opened non-blocking, so a FIFO is refused instead of hanging the request, and exactly the size
+they had when the response started is sent: a file that grows meanwhile sends no extra bytes, and
+one that shrinks closes the connection. Every response carries a Content-Security-Policy that
+allows same-origin scripts, styles and images only and requires Trusted Types for script and HTML
+sinks; the page has no inline script or style.
 
 ## Not yet
 

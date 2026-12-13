@@ -6,9 +6,9 @@
 // segment, `.`/`..`/dot-file segments refused, and opened through openInside (safeJoin plus
 // O_NOFOLLOW), so neither `..` (plain or encoded) nor a symlink leaves the dir (finalrun #129); only
 // allowlisted artifact types are served, never HTML, SVG or scripts; error pages carry no paths;
-// every response has a Content-Security-Policy; hash routes instead of an SPA fallback; no byte
-// ranges yet.
-import { constants as fsConstants } from 'node:fs';
+// every response has a Content-Security-Policy (Trusted Types required); files are opened
+// non-blocking (a FIFO is refused, not waited on) and exactly the stat'ed size is sent, the
+// connection closed when the file shrank; hash routes instead of an SPA fallback; no byte ranges yet.
 import { readFile, stat, type FileHandle } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -16,7 +16,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createLocalAuth, listenLocal, openInside } from '@appolo/security';
 import { isSafeSegment } from './app/model.js';
-import { listRuns } from './runs.js';
+import { READ_FLAGS, listRuns } from './runs.js';
 
 export interface ServeReportOptions {
   /** The artifacts dir (`appolo run --artifacts`): its summary.json, or its subdirectories' ones. */
@@ -38,7 +38,10 @@ export interface ReportServer {
   close(): Promise<void>;
 }
 
-/** Same-origin scripts, styles, images and fetches only; no inline script or style, no framing. */
+/**
+ * Same-origin scripts, styles, images and fetches only; no inline script or style, no framing, and
+ * Trusted Types required for DOM sinks that take script or HTML (the app uses none of them).
+ */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
@@ -49,6 +52,7 @@ export const CONTENT_SECURITY_POLICY = [
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
+  "require-trusted-types-for 'script'",
 ].join('; ');
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -126,26 +130,38 @@ async function sendArtifact(res: ServerResponse, head: boolean, dir: string, res
   }
   let fh: FileHandle;
   try {
-    // safeJoin (lexical and realpath containment) and O_NOFOLLOW on the last component.
-    fh = await openInside(dir, parts, fsConstants.O_RDONLY);
+    // safeJoin (lexical and realpath containment) and O_NOFOLLOW on the last component; O_NONBLOCK
+    // so a FIFO does not hang the request.
+    fh = await openInside(dir, parts, READ_FLAGS);
   } catch {
     notFound(res, head);
     return;
   }
   try {
     const st = await fh.stat();
-    // A directory opens too: never list it.
+    // A directory or FIFO opens too: never list or read it.
     if (!st.isFile()) {
       notFound(res, head);
       return;
     }
     // TODO(appolo-gqi.4): byte ranges (206) so the browser can seek in recordings.
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': String(st.size) });
-    if (head) {
+    if (head || st.size === 0) {
       res.end();
       return;
     }
-    await pipeline(fh.createReadStream({ autoClose: false }), res).catch(() => res.destroy());
+    // Exactly the declared bytes: a file that grows meanwhile (a run still writing events.jsonl)
+    // must not push extra bytes into the keep-alive connection, and one that shrank must not leave
+    // the client waiting for bytes that never come.
+    const body = fh.createReadStream({ start: 0, end: st.size - 1, autoClose: false });
+    try {
+      await pipeline(body, res, { end: false });
+    } catch {
+      res.destroy();
+      return;
+    }
+    if (body.bytesRead === st.size) res.end();
+    else res.destroy();
   } finally {
     await fh.close();
   }

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { request } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { appendFile, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { Agent, request, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { listRuns } from './runs.js';
+import { listRuns, readFileInside } from './runs.js';
 import { CONTENT_SECURITY_POLICY, serveReport, type ReportServer } from './server.js';
 import { PNG, RUN, writeRun } from './test-helpers.js';
 
@@ -94,6 +95,7 @@ test('serves the app with a CSP and no inline scripts', async () => {
   assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
   assert.equal(page.headers['content-security-policy'], CONTENT_SECURITY_POLICY);
   assert.match(CONTENT_SECURITY_POLICY, /script-src 'self'/);
+  assert.match(CONTENT_SECURITY_POLICY, /require-trusted-types-for 'script'/);
   assert.doesNotMatch(CONTENT_SECURITY_POLICY, /unsafe-inline|unsafe-eval/);
   assert.equal(page.headers['x-content-type-options'], 'nosniff');
   const html = page.body.toString('utf8');
@@ -185,4 +187,110 @@ test('404 for unknown routes and files, 405 for writes', async () => {
   assert.equal(post.status, 405);
   assert.equal(post.headers.allow, 'GET, HEAD');
   assert.equal((await get('/', { method: 'DELETE' })).status, 405);
+});
+
+test('an empty artifact is served with Content-Length 0', async () => {
+  const file = path.join(dir, 'tests', 'login', 'empty.log');
+  await writeFile(file, '');
+  try {
+    const r = await get('/files/tests/login/empty.log');
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['content-length'], '0');
+    assert.equal(r.body.length, 0);
+  } finally {
+    await rm(file);
+  }
+});
+
+/**
+ * GET `rawPath` on `agent`; once the headers are in and before the body is read, `meanwhile` runs.
+ * Big files make the server stop on backpressure long before it reaches their end, so `meanwhile`
+ * changes the file while it is being sent.
+ */
+function getWhile(agent: Agent, rawPath: string, meanwhile: () => Promise<void>): Promise<{ res: IncomingMessage; body: Buffer; complete: boolean; reused: boolean; closedAfterMs: number }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: server.port, path: rawPath, agent, headers: { authorization: `Bearer ${TOKEN}` } }, (res) => {
+      res.pause();
+      meanwhile().then(() => {
+        const since = Date.now();
+        const chunks: Buffer[] = [];
+        let done = false;
+        const finish = (): void => {
+          if (done) return;
+          done = true;
+          resolve({ res, body: Buffer.concat(chunks), complete: res.complete, reused: req.reusedSocket, closedAfterMs: Date.now() - since });
+        };
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', finish);
+        // The server cut the connection: `aborted` / ECONNRESET, then close.
+        res.on('error', () => undefined);
+        res.on('close', finish);
+        res.resume();
+      }, reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+const BIG = 32 * 1024 * 1024;
+
+test('a file that grows while it is sent: exactly Content-Length bytes, and the keep-alive connection stays usable', async () => {
+  const file = path.join(dir, 'tests', 'login', 'growing.log');
+  const original = Buffer.alloc(BIG, 'a');
+  await writeFile(file, original);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const first = await getWhile(agent, '/files/tests/login/growing.log', () => appendFile(file, Buffer.alloc(1024 * 1024, 'b')));
+    assert.equal(first.res.statusCode, 200);
+    assert.equal(first.res.headers['content-length'], String(BIG));
+    assert.equal(first.complete, true);
+    assert.equal(first.body.length, BIG);
+    assert.ok(first.body.equals(original), 'only the bytes that were there when the response started');
+    // The next request goes over the same connection and is answered normally: no stray bytes of
+    // the grown file are read as its response.
+    const second = await getWhile(agent, '/files/summary.json', async () => undefined);
+    assert.equal(second.reused, true);
+    assert.equal(second.res.statusCode, 200);
+    assert.equal(JSON.parse(second.body.toString('utf8')).suiteName, 'smoke');
+  } finally {
+    agent.destroy();
+    await rm(file);
+  }
+});
+
+test('a file truncated while it is sent: the connection is closed, not left waiting for the missing bytes', async () => {
+  const file = path.join(dir, 'tests', 'login', 'shrinking.log');
+  await writeFile(file, Buffer.alloc(BIG, 'a'));
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const r = await getWhile(agent, '/files/tests/login/shrinking.log', () => truncate(file, 0));
+    assert.equal(r.res.headers['content-length'], String(BIG));
+    assert.equal(r.complete, false);
+    assert.ok(r.body.length < BIG);
+    // At once, not when the server's keep-alive timeout (5 s) would drop the idle connection.
+    assert.ok(r.closedAfterMs < 2500, `closed after ${r.closedAfterMs} ms`);
+  } finally {
+    agent.destroy();
+    await rm(file);
+  }
+});
+
+test('a FIFO is never opened for reading: 404 at once, and listRuns skips one', { skip: process.platform === 'win32', timeout: 10_000 }, async () => {
+  const fifo = path.join(dir, 'tests', 'login', 'pipe.png');
+  const fifoRun = path.join(dir, 'fifo-run');
+  await mkdir(fifoRun);
+  execFileSync('mkfifo', [fifo]);
+  execFileSync('mkfifo', [path.join(fifoRun, 'summary.json')]);
+  try {
+    assert.equal((await get('/files/tests/login/pipe.png')).status, 404);
+    assert.equal((await get('/files/tests/login/pipe.png', { method: 'HEAD' })).status, 404);
+    assert.equal((await get('/files/fifo-run/summary.json')).status, 404);
+    await assert.rejects(readFileInside(dir, ['fifo-run', 'summary.json'], 1024), /not a regular file/);
+    assert.deepEqual((await listRuns(dir)).map((x) => x.id), ['nightly-2', '.']);
+    assert.equal((await get('/api/runs')).status, 200);
+  } finally {
+    await rm(fifo);
+    await rm(fifoRun, { recursive: true });
+  }
 });

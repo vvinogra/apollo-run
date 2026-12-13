@@ -7,6 +7,10 @@ The report SHALL list the runs in an artifacts dir (its `summary.json` and those
 - **WHEN** the user opens a failed test
 - **THEN** its first step that did not pass is selected and that step's screenshots, actions and message are shown
 
+#### Scenario: Open a retried test
+- **WHEN** the user opens a test that ran more than once
+- **THEN** the attempt the summary's result comes from is shown, with a link to each other attempt
+
 #### Scenario: Screen text with markup
 - **WHEN** a step message contains `<img src=x onerror=alert(1)>`
 - **THEN** the report shows those characters and creates no element from them

@@ -4,7 +4,9 @@ export {
   parseSummary,
   parseJsonl,
   buildTimeline,
-  eventsPath,
+  testAttempts,
+  findReportedAttempt,
+  reportedResultStatus,
   fileUrl,
   parseRoute,
   runOutcome,
@@ -20,4 +22,5 @@ export {
   type TimelineStep,
   type Shot,
   type Route,
+  type Attempt,
 } from './app/model.js';

@@ -2,16 +2,19 @@
 // report server (same origin, session cookie) and renders a view. Loaded as
 // <script type="module" src="/app/main.js">; no inline script, so the CSP can forbid them.
 import {
-  EVENTS_FILE,
   SUMMARY_FILE,
+  attemptDir,
   buildTimeline,
-  eventsPath,
   fileUrl,
+  findReportedAttempt,
   parseJsonl,
   parseRoute,
   parseSummary,
+  testAttempts,
+  type Attempt,
   type RunListEntry,
   type RunSummary,
+  type TestTimeline,
 } from './model.js';
 import { renderMessage, renderRun, renderRunList, renderTest, type TestViewInput } from './views.js';
 
@@ -21,18 +24,37 @@ async function get(url: string): Promise<Response> {
   return res;
 }
 
-// Artifacts of a finished run do not change, so a page load fetches each file once.
-// TODO(appolo-gqi.3): drop cached files of a run that is still in progress when an SSE update arrives.
-const texts = new Map<string, Promise<string>>();
-function getText(url: string): Promise<string> {
-  let p = texts.get(url);
+/** One promise per key; a rejected one is dropped so the next view tries again. */
+function cached<T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> {
+  let p = cache.get(key);
   if (!p) {
-    p = get(url).then((r) => r.text());
-    p.catch(() => texts.delete(url));
-    texts.set(url, p);
+    p = load();
+    p.catch(() => cache.delete(key));
+    cache.set(key, p);
   }
   return p;
 }
+
+// Artifacts of a finished run do not change, so a page load fetches each file once.
+// TODO(appolo-gqi.3): drop cached files of a run that is still in progress when an SSE update arrives.
+const texts = new Map<string, Promise<string>>();
+const getText = (url: string): Promise<string> => cached(texts, url, () => get(url).then((r) => r.text()));
+
+interface LoadedEvents {
+  timeline: TestTimeline;
+  badLines: number;
+}
+const events = new Map<string, Promise<LoadedEvents>>();
+/** An attempt's events.jsonl, parsed once (picking the reported attempt reads it too). */
+function getEvents(runId: string, a: Attempt): Promise<LoadedEvents> {
+  const url = fileUrl(runId, a.events);
+  return cached(events, url, async () => {
+    const { records, badLines } = parseJsonl(await (await get(url)).text());
+    return { timeline: buildTimeline(records), badLines };
+  });
+}
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 async function loadRuns(): Promise<RunListEntry[]> {
   const body = (await (await get('/api/runs')).json()) as { runs?: RunListEntry[] };
@@ -63,11 +85,21 @@ async function show(root: HTMLElement): Promise<void> {
       const summary = await loadSummary(route.runId);
       const test = summary.tests.find((t) => t.id === route.testId);
       if (!test) throw new Error(`run ${route.runId} has no test ${route.testId}`);
-      const input: TestViewInput = { runId: route.runId, suiteName: summary.suiteName, test, step: route.step, shot: route.shot };
-      const rel = eventsPath(test);
-      if (rel) {
-        const { records, badLines } = parseJsonl(await getText(fileUrl(route.runId, rel)));
-        input.events = { timeline: buildTimeline(records), dir: rel.slice(0, -(EVENTS_FILE.length + 1)), badLines };
+      const attempts = testAttempts(test);
+      const runId = route.runId;
+      const input: TestViewInput = { runId, suiteName: summary.suiteName, test, attempts, step: route.step, shot: route.shot };
+      if (attempts.length > 0) {
+        const reported = await findReportedAttempt(test.status, attempts, async (a) => (await getEvents(runId, a)).timeline.result?.status);
+        const shown = route.attempt === undefined ? reported : attempts.find((a) => a.n === route.attempt);
+        input.attempt = route.attempt ?? shown?.n;
+        input.reportedAttempt = reported?.n;
+        // The test view still shows the summary's result and the attempt tabs when the events do not load.
+        try {
+          if (!shown) throw new Error(`this test has no attempt ${route.attempt}`);
+          input.events = { ...(await getEvents(runId, shown)), dir: attemptDir(shown) };
+        } catch (err) {
+          input.eventsError = errorText(err);
+        }
       }
       view = renderTest(document, input);
       document.title = `${test.name} · appolo report`;
@@ -75,7 +107,7 @@ async function show(root: HTMLElement): Promise<void> {
       view = renderMessage(document, 'Page not found.');
     }
   } catch (err) {
-    view = renderMessage(document, `Could not load the report: ${err instanceof Error ? err.message : String(err)}`);
+    view = renderMessage(document, `Could not load the report: ${errorText(err)}`);
   }
   if (mine !== generation) return;
   root.replaceChildren(view);

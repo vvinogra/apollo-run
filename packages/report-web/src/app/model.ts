@@ -162,21 +162,76 @@ export function fileUrl(runId: string, relPath: string): string {
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// ---- Attempts ----
+
+/** One run of a test that left an events.jsonl. */
+export interface Attempt {
+  /** 1 for the first run (`tests/<id>`), n for retry dir `attempts/<n>/<id>` (n = 2, 3, ...). */
+  n: number;
+  /** Its events.jsonl, relative to the run's dir. */
+  events: string;
+}
+
 /**
- * Where a test's events.jsonl is, relative to its run's dir. runSuite writes a test's artifacts
- * under `tests/<id>` and a retry's under `attempts/<n>/<id>`; the summary lists them relative to
- * the CLI's working dir (or absolute), so the run-relative tail is matched. The last listed
- * attempt is the one the result comes from. Undefined when the test lists no events file.
+ * The test's attempts, in order, from the events files in its artifacts. runSuite writes a test's
+ * artifacts under `tests/<id>` and a retry's under `attempts/<n>/<id>`; the summary lists them
+ * relative to the CLI's working dir (or absolute), so the run-relative tail is matched. Empty when
+ * the test lists no events file.
  */
-export function eventsPath(test: Pick<SummaryTest, 'id' | 'artifacts'>): string | undefined {
+export function testAttempts(test: Pick<SummaryTest, 'id' | 'artifacts'>): Attempt[] {
   const id = escapeRe(test.id);
-  const tail = new RegExp(`(?:^|/)((?:tests|attempts/[1-9][0-9]*)/${id}/${escapeRe(EVENTS_FILE)})$`);
-  let found: string | undefined;
+  const tail = new RegExp(`(?:^|/)((?:tests|attempts/([1-9][0-9]{0,8}))/${id}/${escapeRe(EVENTS_FILE)})$`);
+  const byN = new Map<number, Attempt>();
   for (const a of test.artifacts) {
     const m = tail.exec(a.replace(/\\/g, '/'));
-    if (m) found = m[1];
+    if (!m) continue;
+    const n = m[2] === undefined ? 1 : Number(m[2]);
+    if (!byN.has(n)) byN.set(n, { n, events: m[1]! });
   }
-  return found;
+  return [...byN.values()].sort((a, b) => a.n - b.n);
+}
+
+/**
+ * The status of the `result` line that the attempt the summary reports ends with: a flaky test's
+ * kept attempt passed. Undefined for a test that did not run.
+ */
+export function reportedResultStatus(status: TestStatus): 'passed' | 'failed' | 'error' | undefined {
+  if (status === 'skipped') return undefined;
+  return status === 'flaky' ? 'passed' : status;
+}
+
+/**
+ * The attempt the summary's result comes from. Usually the last, but when a retry ends in an exit-2
+ * result (cancel, the run cost limit, an error) runSuite keeps the failed attempt before it, and
+ * summary.json does not say which one it kept. So: the last attempt whose events.jsonl `result`
+ * has the status the summary implies (reportedResultStatus), else the last attempt. `resultStatus`
+ * loads an attempt's final status; attempts are asked from the last back and asking stops at the
+ * first match, so the usual case loads one file. A load that fails counts as no match. Undefined
+ * when there are no attempts.
+ */
+export async function findReportedAttempt(
+  status: TestStatus,
+  attempts: readonly Attempt[],
+  resultStatus: (a: Attempt) => Promise<string | undefined>,
+): Promise<Attempt | undefined> {
+  const want = reportedResultStatus(status);
+  if (want !== undefined) {
+    for (let i = attempts.length - 1; i >= 0; i--) {
+      let got: string | undefined;
+      try {
+        got = await resultStatus(attempts[i]!);
+      } catch {
+        got = undefined;
+      }
+      if (got === want) return attempts[i];
+    }
+  }
+  return attempts[attempts.length - 1];
+}
+
+/** The run-relative dir of an attempt: its screenshots sit next to its events.jsonl. */
+export function attemptDir(a: Attempt): string {
+  return a.events.slice(0, -(EVENTS_FILE.length + 1));
 }
 
 // ---- Hash routes ----
@@ -184,17 +239,19 @@ export function eventsPath(test: Pick<SummaryTest, 'id' | 'artifacts'>): string 
 export type Route =
   | { view: 'runs' }
   | { view: 'run'; runId: string }
-  | { view: 'test'; runId: string; testId: string; step?: number; shot?: number }
+  | { view: 'test'; runId: string; testId: string; attempt?: number; step?: number; shot?: number }
   | { view: 'not-found' };
 
 const enc = encodeURIComponent;
 
 export const runsRoute = (): string => '#/';
 export const runRoute = (runId: string): string => `#/run/${enc(runId)}`;
-export function testRoute(runId: string, testId: string, step?: number, shot?: number): string {
+/** A test, optionally one attempt of it (Attempt.n), a step of that attempt and a screenshot of the step. */
+export function testRoute(runId: string, testId: string, at: { attempt?: number; step?: number; shot?: number } = {}): string {
   let r = `${runRoute(runId)}/test/${enc(testId)}`;
-  if (step !== undefined) r += `/step/${step}`;
-  if (step !== undefined && shot !== undefined) r += `/shot/${shot}`;
+  if (at.attempt !== undefined) r += `/attempt/${at.attempt}`;
+  if (at.step !== undefined) r += `/step/${at.step}`;
+  if (at.step !== undefined && at.shot !== undefined) r += `/shot/${at.shot}`;
   return r;
 }
 
@@ -207,15 +264,26 @@ export function parseRoute(hash: string): Route {
     return { view: 'not-found' };
   }
   const n = (s: string | undefined): number | undefined => (s !== undefined && /^[0-9]{1,9}$/.test(s) ? Number(s) : undefined);
-  const [a, runId, b, testId, c, step, d, shot] = segs;
+  const [a, runId, b, testId, ...rest] = segs;
   if (segs.length === 0) return { view: 'runs' };
   if (a !== 'run' || runId === undefined) return { view: 'not-found' };
   if (segs.length === 2) return { view: 'run', runId };
   if (b !== 'test' || testId === undefined) return { view: 'not-found' };
-  if (segs.length === 4) return { view: 'test', runId, testId };
-  if (c !== 'step' || n(step) === undefined) return { view: 'not-found' };
-  if (segs.length === 6) return { view: 'test', runId, testId, step: n(step)! };
-  if (segs.length === 8 && d === 'shot' && n(shot) !== undefined) return { view: 'test', runId, testId, step: n(step)!, shot: n(shot)! };
+  const route: Extract<Route, { view: 'test' }> = { view: 'test', runId, testId };
+  // `[attempt/<n>][/step/<i>[/shot/<j>]]`, in this order.
+  if (rest[0] === 'attempt') {
+    const attempt = n(rest[1]);
+    if (attempt === undefined || attempt < 1) return { view: 'not-found' };
+    route.attempt = attempt;
+    rest.splice(0, 2);
+  }
+  if (rest.length === 0) return route;
+  const step = n(rest[1]);
+  if (rest[0] !== 'step' || step === undefined) return { view: 'not-found' };
+  route.step = step;
+  if (rest.length === 2) return route;
+  const shot = n(rest[3]);
+  if (rest.length === 4 && rest[2] === 'shot' && shot !== undefined) return { ...route, shot };
   return { view: 'not-found' };
 }
 

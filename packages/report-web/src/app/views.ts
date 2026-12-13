@@ -3,7 +3,8 @@
 // src/ui/components/TestDetailSection.tsx, StepButton.tsx and StatusPill.tsx (layout and class names).
 // Changes: plain DOM instead of React; every value from the artifacts goes into a text node (no
 // innerHTML or dangerouslySetInnerHTML, finalrun #129); step selection is a hash route instead of a
-// DOM controller; no video, device log, YAML snapshot or run context panels yet.
+// DOM controller; a retried test has one tab per attempt; no video, device log, YAML snapshot or run
+// context panels yet.
 import {
   defaultStep,
   fileUrl,
@@ -16,6 +17,7 @@ import {
   statusTone,
   testRoute,
   truncate,
+  type Attempt,
   type RunListEntry,
   type RunSummary,
   type Shot,
@@ -136,6 +138,12 @@ export interface TestViewInput {
   runId: string;
   suiteName: string;
   test: SummaryTest;
+  /** The test's attempts that left an events.jsonl, in order (testAttempts). */
+  attempts?: readonly Attempt[];
+  /** The attempt shown (Attempt.n): its events are `events`. */
+  attempt?: number;
+  /** The attempt the summary's result comes from (findReportedAttempt), when known. */
+  reportedAttempt?: number;
   /** Undefined when the test has no events file (not started, or written without the CLI sink). */
   events?: {
     timeline: TestTimeline;
@@ -144,8 +152,22 @@ export interface TestViewInput {
     /** Lines of events.jsonl that did not parse. */
     badLines: number;
   };
+  /** Set when the shown attempt's events.jsonl could not be loaded: why. */
+  eventsError?: string;
   step?: number;
   shot?: number;
+}
+
+/** One link per attempt when the test ran more than once; nothing otherwise. */
+function attemptTabs(doc: Doc, v: TestViewInput): HTMLElement | null {
+  const attempts = v.attempts ?? [];
+  if (attempts.length < 2) return null;
+  return h(doc, 'nav', { class: 'attempt-tabs', 'aria-label': 'Attempts' }, ...attempts.map((a) => {
+    const selected = a.n === v.attempt;
+    const attrs: Record<string, string> = { class: `attempt-tab${selected ? ' is-selected' : ''}`, href: testRoute(v.runId, v.test.id, { attempt: a.n }) };
+    if (selected) attrs['aria-current'] = 'page';
+    return h(doc, 'a', attrs, `Attempt ${a.n}`, a.n === v.reportedAttempt ? ' (reported)' : '');
+  }));
 }
 
 function shotPanel(doc: Doc, runId: string, dir: string, step: TimelineStep | undefined, shotIndex: number | undefined, route: (shot: number) => string): HTMLElement {
@@ -205,6 +227,8 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   const steps = events?.timeline.steps ?? [];
   const selectedIndex = v.step !== undefined && steps.some((s) => s.index === v.step) ? v.step : (events ? defaultStep(events.timeline) : undefined);
   const selected = steps.find((s) => s.index === selectedIndex);
+  // Links within a retried test name the attempt, so they stay on it.
+  const attempt = (v.attempts?.length ?? 0) > 1 ? v.attempt : undefined;
   const messages = [test.message, ...test.flakyFailures.map((m, i) => `Attempt ${i + 1}: ${m}`)].filter((m) => m !== '');
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, { href: runRoute(runId), label: 'Back to run' }, v.suiteName || 'Run', test.name, test.file ?? '', test.status),
@@ -214,14 +238,17 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
       metaCard(doc, 'Steps', `${steps.length} recorded`),
       metaCard(doc, 'File', test.file ?? 'NA')),
     messages.length ? h(doc, 'section', { class: `analysis-card ${statusTone(test.status)}` }, ...messages.map((m) => h(doc, 'p', { class: 'analysis-copy' }, m))) : null,
+    attemptTabs(doc, v),
     events?.badLines ? h(doc, 'div', { class: 'empty-panel' }, `${events.badLines} line(s) of events.jsonl could not be read.`) : null,
     // TODO(appolo-gqi.3): live progress (server-sent events) while the test runs; today a reload shows new steps.
     !events
-      ? h(doc, 'div', { class: 'empty-panel' }, 'No events were recorded for this test.')
+      ? h(doc, 'div', { class: 'empty-panel' }, v.eventsError !== undefined
+        ? `The events of this test could not be loaded: ${v.eventsError}`
+        : 'No events were recorded for this test.')
       : h(doc, 'section', { class: 'workspace' },
-        shotPanel(doc, runId, events.dir, selected, v.shot, (i) => testRoute(runId, test.id, selected?.index ?? 0, i)),
+        shotPanel(doc, runId, events.dir, selected, v.shot, (i) => testRoute(runId, test.id, { attempt, step: selected?.index ?? 0, shot: i })),
         h(doc, 'div', { class: 'tabs-panel' },
           h(doc, 'div', { class: 'timeline-scroll' },
             steps.length === 0 ? h(doc, 'div', { class: 'empty-panel' }, 'No steps were recorded for this test.') : null,
-            ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, s.index), s, s.index === selectedIndex))))));
+            ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, { attempt, step: s.index }), s, s.index === selectedIndex))))));
 }

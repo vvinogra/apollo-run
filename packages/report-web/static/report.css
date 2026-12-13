@@ -2,7 +2,7 @@
    Source: packages/report-web/src/ui/styles/shared.css, run-index.css and run-detail.css.
    Changes: a subset for the run list, run and test views; variables on :root instead of the
    embeddable .fr-report-ui scope; screenshot panel and thumbnails instead of the video player;
-   step rows are links; a flaky tone. */
+   step rows are links; a flaky tone; attempt tabs. */
 
 :root {
   --bg: #F4F7FE;
@@ -91,6 +91,12 @@ th { color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap
 .analysis-card.failure { border-color: rgba(238, 93, 80, 0.4); }
 .analysis-card.error, .analysis-card.flaky { border-color: rgba(255, 146, 12, 0.4); }
 .analysis-copy { margin: 0 0 6px; font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Attempts of a retried test */
+.attempt-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.attempt-tab { padding: 8px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text); font-size: 13px; font-weight: 600; }
+.attempt-tab:hover { text-decoration: none; background: var(--selected); }
+.attempt-tab.is-selected { border-color: var(--accent); color: var(--accent); }
 
 /* Workspace: screenshot left, steps right */
 .workspace {

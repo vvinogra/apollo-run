@@ -6,16 +6,24 @@ import { ROOT_RUN_ID, SUMMARY_FILE, compareRuns, parseSummary, toRunListEntry, t
 /** summary.json files larger than this are not read. */
 export const MAX_SUMMARY_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Open flags for files from the artifacts dir: read-only and non-blocking, so a FIFO (or another
+ * special file) planted there opens at once and is then refused by the isFile check instead of
+ * blocking a libuv thread until a writer shows up. O_NONBLOCK does not change reads of regular files.
+ */
+export const READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+
 /** runSuite's own per-test trees: never a run of their own. */
 const NOT_RUNS = new Set(['tests', 'attempts']);
 
 /**
  * Read a regular file below `root`. The path, and every symlink on it, must stay inside `root`
- * (safeJoin), and the last component is opened with O_NOFOLLOW. Throws otherwise, when it is not a
- * regular file, or when it is larger than `maxBytes`.
+ * (safeJoin), and the last component is opened with O_NOFOLLOW and O_NONBLOCK (a FIFO is refused,
+ * not waited on). Throws otherwise, when it is not a regular file, or when it is larger than
+ * `maxBytes`.
  */
 export async function readFileInside(root: string, parts: readonly string[], maxBytes: number): Promise<Buffer> {
-  const fh = await openInside(root, parts, fsConstants.O_RDONLY);
+  const fh = await openInside(root, parts, READ_FLAGS);
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new Error('not a regular file');

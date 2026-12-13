@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
-import { buildTimeline, parseSummary, type RunListEntry } from './app/model.js';
+import { buildTimeline, parseSummary, testAttempts, type RunListEntry } from './app/model.js';
 import { renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
 import { HOSTILE, LOGIN_EVENTS, RUN } from './test-helpers.js';
 
@@ -36,6 +36,7 @@ const doc = {
 
 const nodes = (el: unknown): FakeNode[] => [...(el as FakeNode).walk()];
 const elements = (el: unknown, tag: string): FakeNode[] => nodes(el).filter((n) => n.tag === tag);
+const attemptTabs = (el: unknown): FakeNode[] => nodes(el).filter((n) => /^attempt-tab( |$)/.test(n.attrs.get('class') ?? ''));
 
 /** Hostile text only ever lands in text nodes; no element or event handler comes from data. */
 function assertInert(el: unknown): void {
@@ -112,4 +113,38 @@ test('test view without events', () => {
   const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[2]! });
   assert.match((el as unknown as FakeNode).textContent, /No events were recorded/);
   assert.equal(elements(el, 'img').length, 0);
+});
+
+test('test view: events that could not be loaded leave the test view with a notice', () => {
+  const flaky = summary.tests[1]!;
+  const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: flaky, attempts: testAttempts(flaky), attempt: 2, reportedAttempt: 2, eventsError: `/files/x/events.jsonl: 500 ${HOSTILE}` });
+  assertInert(el);
+  const text = (el as unknown as FakeNode).textContent;
+  assert.match(text, /The events of this test could not be loaded: \/files\/x\/events\.jsonl: 500/);
+  assert.doesNotMatch(text, /No events were recorded/);
+  // The rest of the test view is still there: header, result and attempt tabs.
+  assert.match(text, /auth\/signup/);
+  assert.match(text, /Attempt 1: first attempt failed/);
+  assert.equal(attemptTabs(el).length, 2);
+});
+
+test('test view of a retried test: one tab per attempt, links stay on the shown attempt', () => {
+  const flaky = summary.tests[1]!;
+  const attempts = testAttempts(flaky);
+  const timeline = buildTimeline(LOGIN_EVENTS);
+  const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: flaky, attempts, attempt: 1, reportedAttempt: 2, events: { timeline, dir: 'tests/auth/signup[0]', badLines: 0 }, step: 0 });
+  for (const a of elements(el, 'a')) assert.match(a.attrs.get('href')!, /^#\//);
+  const tabs = attemptTabs(el);
+  assert.deepEqual(tabs.map((t) => [t.attrs.get('href'), t.attrs.get('class'), t.attrs.get('aria-current'), t.textContent]), [
+    ['#/run/./test/auth%2Fsignup%5B0%5D/attempt/1', 'attempt-tab is-selected', 'page', 'Attempt 1'],
+    ['#/run/./test/auth%2Fsignup%5B0%5D/attempt/2', 'attempt-tab', undefined, 'Attempt 2 (reported)'],
+  ]);
+  const steps = nodes(el).filter((n) => n.attrs.get('class')?.startsWith('step-button')).map((s) => s.attrs.get('href'));
+  assert.deepEqual(steps, ['#/run/./test/auth%2Fsignup%5B0%5D/attempt/1/step/0', '#/run/./test/auth%2Fsignup%5B0%5D/attempt/1/step/1']);
+  assert.ok(elements(el, 'a').some((a) => a.attrs.get('href') === '#/run/./test/auth%2Fsignup%5B0%5D/attempt/1/step/0/shot/0'));
+  assert.deepEqual(elements(el, 'img').map((i) => i.attrs.get('src'))[0], '/files/tests/auth/signup%5B0%5D/screenshot-0002.png');
+  // A test that ran once has no tabs and no attempt in its links.
+  const once = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, attempts: testAttempts(summary.tests[0]!), attempt: 1, reportedAttempt: 1, events: { timeline, dir: 'tests/login', badLines: 0 } });
+  assert.equal(attemptTabs(once).length, 0);
+  assert.ok(nodes(once).filter((n) => n.attrs.get('class')?.startsWith('step-button')).every((n) => !n.attrs.get('href')!.includes('/attempt/')));
 });

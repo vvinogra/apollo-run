@@ -6,14 +6,18 @@ import {
   compareRuns,
   defaultStep,
   describeAction,
-  eventsPath,
+  attemptDir,
   fileUrl,
+  findReportedAttempt,
   formatDuration,
   parseJsonl,
   parseRoute,
   parseSummary,
+  reportedResultStatus,
   runOutcome,
+  testAttempts,
   testRoute,
+  type Attempt,
   type RunListEntry,
 } from './app/model.js';
 import { HOSTILE, LOGIN_EVENTS, RUN } from './test-helpers.js';
@@ -66,17 +70,67 @@ test('compareRuns: newest first, runs without a time last', () => {
   assert.deepEqual(runs.sort(compareRuns).map((x) => x.id), ['new', 'old', 'bad', 'none']);
 });
 
-test('eventsPath finds the run-relative events file of the last attempt', () => {
+test('testAttempts lists the run-relative events file of each attempt, in order', () => {
   const s = parseSummary(runSummaryJson(RUN))!;
-  assert.equal(eventsPath(s.tests[0]!), 'tests/login/events.jsonl');
-  assert.equal(eventsPath(s.tests[1]!), 'attempts/2/auth/signup[0]/events.jsonl');
-  assert.equal(eventsPath(s.tests[2]!), undefined);
-  // Absolute paths (artifacts dir outside the working dir) and Windows separators.
-  assert.equal(eventsPath({ id: 'a', artifacts: ['C:\\ci\\out\\tests\\a\\events.jsonl'] }), 'tests/a/events.jsonl');
-  assert.equal(eventsPath({ id: 'a', artifacts: ['/abs/out/attempts/3/a/events.jsonl'] }), 'attempts/3/a/events.jsonl');
-  // Another test's file, a lookalike id, or a regex-looking id do not match.
-  assert.equal(eventsPath({ id: 'a', artifacts: ['out/tests/ab/events.jsonl', 'out/tests/x/a/events.jsonl.bak'] }), undefined);
-  assert.equal(eventsPath({ id: 'a.b', artifacts: ['out/tests/axb/events.jsonl'] }), undefined);
+  assert.deepEqual(testAttempts(s.tests[0]!), [{ n: 1, events: 'tests/login/events.jsonl' }]);
+  assert.deepEqual(testAttempts(s.tests[1]!), [
+    { n: 1, events: 'tests/auth/signup[0]/events.jsonl' },
+    { n: 2, events: 'attempts/2/auth/signup[0]/events.jsonl' },
+  ]);
+  assert.deepEqual(testAttempts(s.tests[2]!), []);
+  assert.equal(attemptDir(testAttempts(s.tests[1]!)[1]!), 'attempts/2/auth/signup[0]');
+  // Absolute paths (artifacts dir outside the working dir) and Windows separators; listed out of
+  // order or twice, attempts still come out once each, by number.
+  assert.deepEqual(testAttempts({ id: 'a', artifacts: ['C:\\ci\\out\\tests\\a\\events.jsonl'] }), [{ n: 1, events: 'tests/a/events.jsonl' }]);
+  assert.deepEqual(testAttempts({ id: 'a', artifacts: ['/abs/out/attempts/10/a/events.jsonl', '/abs/out/attempts/3/a/events.jsonl', 'x/tests/a/events.jsonl', 'y/tests/a/events.jsonl'] }).map((a) => [a.n, a.events]), [
+    [1, 'tests/a/events.jsonl'],
+    [3, 'attempts/3/a/events.jsonl'],
+    [10, 'attempts/10/a/events.jsonl'],
+  ]);
+  // Another test's file, a lookalike id, a regex-looking id or attempt 0 do not match.
+  assert.deepEqual(testAttempts({ id: 'a', artifacts: ['out/tests/ab/events.jsonl', 'out/tests/x/a/events.jsonl.bak', 'out/attempts/0/a/events.jsonl', 'out/attempts/02/a/events.jsonl'] }), []);
+  assert.deepEqual(testAttempts({ id: 'a.b', artifacts: ['out/tests/axb/events.jsonl'] }), []);
+});
+
+test('reportedResultStatus: the result line the kept attempt ends with', () => {
+  assert.equal(reportedResultStatus('passed'), 'passed');
+  assert.equal(reportedResultStatus('flaky'), 'passed');
+  assert.equal(reportedResultStatus('failed'), 'failed');
+  assert.equal(reportedResultStatus('error'), 'error');
+  assert.equal(reportedResultStatus('skipped'), undefined);
+});
+
+test('findReportedAttempt: the last attempt whose result matches the summary, loading from the last back', async () => {
+  const attempts: Attempt[] = [1, 2, 3].map((n) => ({ n, events: n === 1 ? 'tests/a/events.jsonl' : `attempts/${n}/a/events.jsonl` }));
+  const find = async (status: Parameters<typeof findReportedAttempt>[0], results: Record<number, string | undefined | Error>, list = attempts) => {
+    const asked: number[] = [];
+    const found = await findReportedAttempt(status, list, async (a) => {
+      asked.push(a.n);
+      const r = results[a.n];
+      if (r instanceof Error) throw r;
+      return r;
+    });
+    return { n: found?.n, asked };
+  };
+  // Usual case: the last attempt is the reported one, and only its file is read.
+  assert.deepEqual(await find('failed', { 1: 'failed', 2: 'failed', 3: 'failed' }), { n: 3, asked: [3] });
+  // Flaky: the last attempt passed.
+  assert.deepEqual(await find('flaky', { 1: 'failed', 2: 'failed', 3: 'passed' }), { n: 3, asked: [3] });
+  // A retry that ended in an error (cancel, run cost limit, driver failure) leaves the failed
+  // attempt before it as the result: that one is picked, not the last.
+  assert.deepEqual(await find('failed', { 1: 'failed', 2: 'failed', 3: 'error' }), { n: 2, asked: [3, 2] });
+  // A file that cannot be read, or has no result line, is no match.
+  assert.deepEqual(await find('failed', { 1: 'failed', 2: undefined, 3: new Error('404') }), { n: 1, asked: [3, 2, 1] });
+  // No attempt matches: the last.
+  assert.deepEqual(await find('error', { 1: 'failed', 2: 'failed', 3: 'failed' }), { n: 3, asked: [3, 2, 1] });
+  // A loader that throws synchronously counts as no match too.
+  assert.equal((await findReportedAttempt('passed', attempts, (a) => {
+    if (a.n === 3) throw new Error('sync');
+    return Promise.resolve('passed');
+  }))?.n, 2);
+  // Not run, or no attempts.
+  assert.deepEqual(await find('skipped', {}), { n: 3, asked: [] });
+  assert.deepEqual(await find('failed', {}, []), { n: undefined, asked: [] });
 });
 
 test('fileUrl encodes each segment and refuses ones that leave the dir', () => {
@@ -95,9 +149,16 @@ test('routes round-trip, ids with slashes and specials included', () => {
   assert.deepEqual(parseRoute('#/run/.'), { view: 'run', runId: '.' });
   const id = 'auth/sign up[0]#?';
   assert.deepEqual(parseRoute(testRoute('nightly', id)), { view: 'test', runId: 'nightly', testId: id });
-  assert.deepEqual(parseRoute(testRoute('.', id, 3)), { view: 'test', runId: '.', testId: id, step: 3 });
-  assert.deepEqual(parseRoute(testRoute('.', id, 3, 1)), { view: 'test', runId: '.', testId: id, step: 3, shot: 1 });
-  for (const bad of ['#/nope', '#/run/a/x', '#/run/a/test/b/step/-1', '#/run/a/test/b/step/1/shot', '#/run/%E0%A4%A', '#/run/a/test/b/step/1/shot/2/x']) {
+  assert.deepEqual(parseRoute(testRoute('.', id, { step: 3 })), { view: 'test', runId: '.', testId: id, step: 3 });
+  assert.deepEqual(parseRoute(testRoute('.', id, { step: 3, shot: 1 })), { view: 'test', runId: '.', testId: id, step: 3, shot: 1 });
+  assert.equal(testRoute('.', 'a', { attempt: 2, step: 3, shot: 1 }), '#/run/./test/a/attempt/2/step/3/shot/1');
+  assert.deepEqual(parseRoute(testRoute('.', id, { attempt: 2 })), { view: 'test', runId: '.', testId: id, attempt: 2 });
+  assert.deepEqual(parseRoute(testRoute('.', id, { attempt: 2, step: 3 })), { view: 'test', runId: '.', testId: id, attempt: 2, step: 3 });
+  assert.deepEqual(parseRoute(testRoute('.', id, { attempt: 2, step: 3, shot: 1 })), { view: 'test', runId: '.', testId: id, attempt: 2, step: 3, shot: 1 });
+  for (const bad of [
+    '#/nope', '#/run/a/x', '#/run/a/test/b/step/-1', '#/run/a/test/b/step/1/shot', '#/run/%E0%A4%A', '#/run/a/test/b/step/1/shot/2/x',
+    '#/run/a/test/b/attempt', '#/run/a/test/b/attempt/0', '#/run/a/test/b/attempt/x', '#/run/a/test/b/step/1/attempt/2', '#/run/a/test/b/attempt/2/attempt/3',
+  ]) {
     assert.deepEqual(parseRoute(bad), { view: 'not-found' }, bad);
   }
 });

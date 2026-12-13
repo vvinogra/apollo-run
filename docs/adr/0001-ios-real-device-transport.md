@@ -4,7 +4,7 @@
 - Date: 2026-12-13
 - Beads: `appolo-a2g.1` (this decision), `appolo-a2g.2` (signing docs), `appolo-a2g.3` (app metadata); epic `appolo-a2g`
 - OpenSpec change: `add-ios-real-devices` (details in its `design.md`)
-- Versions: Xcode 15+ (devicectl), iOS/iPadOS 17+ devices (CoreDevice), libimobiledevice 1.3.0+
+- Versions: Xcode 15+ (devicectl), iOS/iPadOS 18+ devices (the runner's deployment target; devicectl itself needs iOS 17+), libimobiledevice 1.3.0+
 - Upstream reference: google/artemis PR #175 (native iOS through simctl, WebDriverAgent and devicectl; not merged)
 
 ## Context
@@ -102,5 +102,6 @@ Details that follow from it:
   the macOS CI job compiles the device build of the runner without signing, and a manual real-device checklist in
   `docs/ios-real-devices.md` is run before a release.
 - `iproxy` and `idevicesyslog` (libimobiledevice) become documented requirements for real devices only.
+- Devices below iOS 18 are listed but never ready until the runner's deployment target is lowered (follow-up).
 - Devices must be connected by cable (usbmux); Wi-Fi-only devices are listed but never ready.
 - Video recording on real devices is out of scope until there is a supported capture path.

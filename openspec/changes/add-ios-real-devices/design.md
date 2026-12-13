@@ -3,8 +3,8 @@
 The simulator adapter (`IosSimulatorDriver`) and the native runner exist. The ADR in
 `docs/adr/0001-ios-real-device-transport.md` compares WebDriverAgent with our own runner and picks our own runner.
 
-Supported versions: macOS with Xcode 15 or newer (devicectl), and devices on iOS/iPadOS 17 or newer (CoreDevice;
-devicectl does not list older devices). libimobiledevice 1.3.0 or newer for `iproxy` and `idevicesyslog`.
+Supported versions: macOS with Xcode 15 or newer (devicectl), and devices on iOS/iPadOS 18 or newer: the runner's
+`IPHONEOS_DEPLOYMENT_TARGET` is 18.0 (devicectl itself lists iOS 17+ devices). libimobiledevice 1.3.0 or newer for `iproxy` and `idevicesyslog`.
 
 ## Goals / Non-Goals
 
@@ -12,7 +12,7 @@ devicectl does not list older devices). libimobiledevice 1.3.0 or newer for `ipr
 fail early and clearly when the device or the app file cannot work; keep the host's security rules (argument arrays,
 loopback bind, session token, consent and checksums for helpers).
 
-**Non-Goals:** video recording on devices, Wi-Fi-only devices (usbmux needs a cable), devices below iOS 17, device
+**Non-Goals:** video recording on devices, Wi-Fi-only devices (usbmux needs a cable), devices below iOS 18, device
 farms.
 
 ## Decisions
@@ -24,9 +24,12 @@ farms.
   iOS). A device is `ready` when `connectionProperties.pairingState == "paired"`,
   `connectionProperties.transportType == "wired"` and `deviceProperties.developerModeStatus == "enabled"`. The tunnel
   state is not required, because devicectl brings the tunnel up on demand. Not paired → `unauthorized`; anything else
-  (Wi-Fi only, Developer Mode off or unknown, missing fields) → `offline`. A device below iOS 17 is never `ready`.
+  (Wi-Fi only, Developer Mode off or unknown, missing fields) → `offline`. A device below iOS 18 is `offline`, because the runner cannot install there.
 - **Starting the runner.** For each session the host writes a private copy (mode 0600, in the driver's temp dir) of
-  the `.xctestrun` produced by the device build, with `port`, `appoloToken` and `appoloDeviceId` added to the test
+  the `.xctestrun` produced by the device build. Because the copy lives elsewhere, every `__TESTROOT__` (which
+  xcodebuild resolves to the directory of the `.xctestrun` file) and every relative path is replaced with the
+  absolute build-products directory. Both FormatVersion 1 (one dict per test target at the top level) and
+  FormatVersion 2 (`TestConfigurations[].TestTargets[]`) are handled. The copy has `port`, `appoloToken` and `appoloDeviceId` added to the test
   target's `EnvironmentVariables` and `TestingEnvironmentVariables`. It runs
   `xcodebuild test-without-building -xctestrun <copy> -destination id=<udid> -resultBundlePath <temp>`. Writing the
   values into the `.xctestrun` does not depend on `TEST_RUNNER_*` forwarding, which has been unreliable in some Xcode
@@ -37,8 +40,9 @@ farms.
 - **Forward.** `iproxy -s 127.0.0.1 <hostPort>:<devicePort> -u <udid>`. If iproxy exits, setup fails with
   `DriverNotReadyError` reason `process_exited` and iproxy's output tail.
 - **Leftover runners.** Before starting and on cleanup, the host lists processes with
-  `devicectl device info processes` and terminates any whose executable is inside the runner bundle
-  (`devicectl device process terminate --pid`). Killing `xcodebuild` alone does not always end the runner.
+  `devicectl device info processes` and terminates any whose executable path contains the runner
+  bundle's path on the device, which comes from the runner app's `url` in `devicectl device info apps` (matched by its
+  bundle id, `app.appolo.iosUITests.xctrunner`), with `devicectl device process terminate --pid`. Killing `xcodebuild` alone does not always end the runner.
 - **Device management:** `devicectl` for listing devices, installing (`.ipa` or `.app`), uninstalling, listing apps
   and processes. Its JSON goes to a private temp file (`--json-output <file>`), which is read and deleted.
 - **App metadata:** a small zip reader and a binary/XML plist parser in TypeScript (no new dependencies) read
@@ -46,6 +50,10 @@ farms.
   tested on Linux. `installApp(path, { expectedBundleId })` on both iOS adapters validates first.
 - **Logs.** `idevicesyslog -u <udid>` streams the device log to the capture file. If it is missing, log capture fails
   with a named `DriverActionError`.
+- **Readiness through the forward.** iproxy accepts a host connection before the device port listens and then
+  closes it, so the readiness poll treats connection resets and early EOF as "not ready yet", not as a failure.
+- **Checksums.** The user signs the device runner, so its hash cannot be pinned in the repo. The build writes the
+  sidecar manifest as for simulators; it only catches products that changed or got corrupted between build and run.
 - **Identity.** After readiness the host checks the session token (gRPC `UNAUTHENTICATED` → `identity_mismatch`) and
   the device id the runner reports. The id is the one the host passed in, so it proves which session started the
   runner, not which hardware it runs on; the per-UDID forward is what ties the port to the device.
@@ -61,7 +69,7 @@ On the simulator these actions run on the host through simctl. On a device:
 | `set_locale` | runner `SetLocale` (applies to apps launched from then on) |
 | `kill_app` | runner `KillApp` (`XCUIApplication.terminate`) |
 | `launch_app` | runner `LaunchApp`; then installed app ids are re-sent from `devicectl device info apps` |
-| `launch_app` with `clearState` | uninstall and reinstall when this driver installed the app from a file; otherwise `DriverActionError` |
+| `launch_app` with `clearState` | uninstall and reinstall when this driver installed the app from a file; otherwise `DriverActionError`. Keychain items survive a reinstall on iOS, as on the simulator path |
 | `launch_app` with `permissions`, `set_permissions` | `DriverActionError` (no `simctl privacy`; XCTest can only reset, not grant) |
 | `set_location` | `DriverActionError` (follow-up: `XCUIDevice.location` in the runner) |
 | `startRecording` | `DriverActionError` (no supported capture path) |
@@ -72,7 +80,8 @@ On the simulator these actions run on the host through simctl. On a device:
 - `xcodebuild` start-up is slow; the readiness budget for devices is larger (default 120 s) and shared across one
   restart, as for simulators.
 - Common start failures (device locked, developer profile not trusted, Developer Disk Image not mounted, signing
-  errors) surface as `process_exited` with xcodebuild's output tail; known messages are mapped to a hint, and
+  errors) surface as `process_exited` with xcodebuild's output tail; known messages are mapped to a hint (unit tested
+  with output fixtures), and
   `docs/ios-real-devices.md` lists them under troubleshooting.
 - `devicectl` JSON is not a stable public schema: the parser reads only the fields it needs and treats missing ones as
   "not ready" instead of crashing.

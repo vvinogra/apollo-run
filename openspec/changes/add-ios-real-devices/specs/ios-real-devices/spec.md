@@ -2,7 +2,8 @@
 
 ### Requirement: Real device discovery
 The device list SHALL include physical iOS devices found with `devicectl`, with `kind: 'physical'` and the hardware
-UDID as id, and SHALL mark a device `ready` only when it is paired, connected by cable and has Developer Mode enabled.
+UDID as id, and SHALL mark a device `ready` only when it is paired, connected by cable, has Developer Mode enabled and
+runs iOS/iPadOS 18 or newer.
 
 #### Scenario: Phone without Developer Mode
 - **WHEN** a paired iPhone is connected by cable but Developer Mode is off
@@ -19,6 +20,10 @@ UDID as id, and SHALL mark a device `ready` only when it is paired, connected by
 #### Scenario: Not paired
 - **WHEN** a connected iPhone has not trusted this Mac
 - **THEN** discovery lists it as `unauthorized`
+
+#### Scenario: iOS too old for the runner
+- **WHEN** a paired, cabled iPhone with Developer Mode on runs iOS 17.5
+- **THEN** discovery lists it as `offline` and the pool does not lease it
 
 #### Scenario: Xcode tools missing
 - **WHEN** `xcrun devicectl` is not installed
@@ -37,7 +42,12 @@ copy, never through command-line arguments.
 #### Scenario: Runner never starts
 - **WHEN** `xcodebuild` exits before the runner answers
 - **THEN** setup fails with `DriverNotReadyError` reason `process_exited` and the xcodebuild output tail in the message,
-  and the forward, the processes and the session's temp files are removed
+  and a hint when the output matches a known cause (device locked, developer profile not trusted, Developer Disk
+  Image not mounted, signing), and the forward, the processes and the session's temp files are removed
+
+#### Scenario: Paths in the session copy
+- **WHEN** the host writes the per-session `.xctestrun` copy
+- **THEN** it contains no `__TESTROOT__` placeholder and every bundle path in it is absolute
 
 #### Scenario: Runner left over from an earlier session
 - **WHEN** a runner process from an earlier session is still running on the device
@@ -48,7 +58,7 @@ copy, never through command-line arguments.
 - **THEN** neither argument list contains the session token
 
 ### Requirement: Honest device actions
-Each action the simulator adapter handles on the host SHALL have a defined device behaviour (a runner RPC, a devicectl
+Each action the simulator adapter handles on the host SHALL have a defined device behaviour (a runner RPC, a host tool
 command or an error). An action with no device equivalent SHALL fail with a `DriverActionError` that names the action
 and says it is not supported on real iOS devices, and SHALL NOT report success.
 
@@ -81,7 +91,7 @@ error when `idevicesyslog` is not installed.
 - **THEN** it fails with a `DriverActionError` that names the missing tool
 
 ### Requirement: App metadata validation before install
-Before installing an app on an iOS simulator or device, the host SHALL read the app's `Info.plist` and SHALL refuse
+Before installing the app under test on an iOS simulator or device, the host SHALL read the app's `Info.plist` and SHALL refuse
 the install, with a message naming the problem, when the file is not a valid `.ipa` or `.app`, the build targets the
 other kind of device (simulator vs device), the app's minimum OS version is above the device's OS version, or the
 bundle id differs from the expected one (finalrun-agent #103, #112).
@@ -91,7 +101,7 @@ bundle id differs from the expected one (finalrun-agent #103, #112).
 - **THEN** the install is refused before any device command runs
 
 #### Scenario: Minimum OS too high
-- **WHEN** the app needs iOS 18.0 and the device runs iOS 17.5
+- **WHEN** the app needs iOS 26.0 and the device runs iOS 18.5
 - **THEN** the install is refused and the message names both versions
 
 #### Scenario: Bundle id mismatch

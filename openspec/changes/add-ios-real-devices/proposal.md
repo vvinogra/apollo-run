@@ -17,12 +17,12 @@ metadata before installing it; both were closed without merging.
   app install entry point to the iOS adapters.
 - Document signing, provisioning and a manual real-device checklist, and fail CI on committed signing material.
 
-Requires Xcode 15+ and devices on iOS/iPadOS 17+, connected by cable.
+Requires Xcode 15+ and devices on iOS/iPadOS 18+ (the runner's deployment target), connected by cable.
 
 ## Out of scope
 
 - Video recording and simulated location on real devices (no supported path yet).
-- Devices below iOS 17 and Wi-Fi-only devices.
+- Devices below iOS 18 (lowering the runner's deployment target is a follow-up).
 - Android APK metadata validation (follow-up bead).
 - Starting XCTest without Xcode (private testmanagerd protocol), Wi-Fi-only devices without usbmux, and cloud device
   farms.
@@ -38,5 +38,5 @@ Requires Xcode 15+ and devices on iOS/iPadOS 17+, connected by cable.
 
 `packages/devices` (new `ios/devicectl.ts`, `ios/IosDeviceDriver.ts`, `ios/app-metadata.ts`, discovery and default
 pool), `drivers/ios` (runner reports the device id it was started for), `scripts/build-drivers-ios.sh` (device build),
-`docs/`. Tracked in beads under epic `appolo-a2g`: `appolo-a2g.1` (transport, adapter), `appolo-a2g.2` (signing
+`docs/`, a repo check for signing material and the CI workflow that runs it. Tracked in beads under epic `appolo-a2g`: `appolo-a2g.1` (transport, adapter), `appolo-a2g.2` (signing
 docs), `appolo-a2g.3` (app metadata).

@@ -1,7 +1,8 @@
 import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
-import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
+import type { CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
+import { createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 
 /**
@@ -52,7 +53,19 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
  * last action step of `steps`: in flash appended to its goal ("Then verify (observe only, take no
  * action): …"), in pro also as the verifier's `expected`. With no action step in `steps`, a
  * check-only step (goal "Verify (observe only): …") runs after the steps to judge them. `assert`
- * entries go to the assertion runner.
+ * entries run after all of that.
+ *
+ * Assertions: every `assert:` (in setup, steps, expected_state or teardown) runs where it appears
+ * in the sequence, through `input.assertions` (default: `createAssertionRunner`, which polls
+ * `driver.waitForStable` until the check passes or `assertionTimeoutMs`, default 5 s, runs out, on
+ * the budget's clock and signal). Assertions beat model verdicts: a failing assertion makes the test
+ * `failed` with `cause: 'assertion'`, the assertion's message and a scrubbed `diff`, whatever the
+ * planner or verifier said about earlier steps. A passing assertion never rescues a failed or error
+ * step, since the sequence stops at the first step that does not pass. An assertion that cannot be
+ * evaluated (invalid selector, no reading from the driver, a runner that throws) is `error` with
+ * `cause: 'assertion'`. An abort during an assertion is a budget stop like any other (reason
+ * `timeout`, `budget` or `cancelled`). Each assertion is listed in `TestResult.assertions` (teardown's
+ * in `teardown.steps` only) and emitted as an `assertion` event after its `step-end`.
  *
  * Secrets: with a vault, every message runTest builds (step messages, thrown errors, assertion
  * messages, the test's message) goes through `vault.scrub`, which masks every vault value.
@@ -64,21 +77,25 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, 
 
 export type Usage = StepResult['usage'];
 
-/** Outcome of one deterministic check. */
-export interface AssertionOutcome {
-  passed: boolean;
-  message: string;
-}
+/** Where an executed step came from. */
+export type StepPhase = 'setup' | 'steps' | 'check' | 'expected' | 'teardown';
 
-/**
- * Evaluates an `assert:` step or expected_state entry. TODO(appolo-720.3): the runner's assertion
- * engine plugs in here. Without one, a test that contains an assertion ends as `error`: it is
- * never reported passed with its assertions unchecked.
- */
-export type AssertionRunner = (
-  assertion: Assertion,
-  ctx: { driver: Driver; signal: AbortSignal; source: SourceRef },
-) => Promise<AssertionOutcome>;
+/** One evaluated `assert:` entry. */
+export interface AssertionRecord {
+  /** The step's `StepRecord.index`. */
+  index: number;
+  phase: StepPhase;
+  /** The assertion as JSON (scrubbed). */
+  text: string;
+  source: SourceRef;
+  status: 'passed' | 'failed' | 'error';
+  message: string;
+  durationMs: number;
+  /** Observations taken, when the runner reported it. */
+  attempts?: number;
+  /** On a failure: selector, expected and actual (scrubbed). */
+  diff?: AssertionDiff;
+}
 
 export interface StepRecord {
   /**
@@ -96,6 +113,8 @@ export interface StepRecord {
   result?: StepResult;
   /** Tokens and cost the step reported. */
   usage: Usage;
+  /** For assert steps: attempts and, on failure, the diff. */
+  assertion?: Pick<AssertionRecord, 'attempts' | 'diff'>;
   /** What the run's meter charged this test while the step ran (includes calls the step could not report, e.g. after an abort). */
   meteredCostUsd: number;
   actionsUsed: number;
@@ -136,6 +155,12 @@ export interface TeardownResult {
 export interface TestResult {
   testId: string;
   status: 'passed' | 'failed' | 'error';
+  /** `assertion` when an `assert:` decided the outcome: it failed, or could not be evaluated. */
+  cause?: 'assertion';
+  /** On an assertion failure: what the assertion wanted and what the screen showed (scrubbed). */
+  diff?: AssertionDiff;
+  /** Every assertion the test's own sequence evaluated, in order (teardown's are in `teardown.steps`). */
+  assertions: AssertionRecord[];
   /**
    * Set when the test's budget signal fired (and on a `failed` verdict when the budget also
    * tripped), when the action total ran out (`budget`), or when a setup step did not pass (`setup`).
@@ -176,7 +201,8 @@ export interface TestResult {
 export type TestEvent =
   | { type: 'step-start'; index: number; kind: ResolvedStep['kind']; text: string; source: SourceRef }
   | { type: 'agent'; index: number; event: FlashEvent }
-  | { type: 'step-end'; step: StepRecord };
+  | { type: 'step-end'; step: StepRecord }
+  | { type: 'assertion'; assertion: AssertionRecord };
 
 /** Where a test's events and final result go (report, logs, JUnit). */
 export interface ArtifactSink {
@@ -216,7 +242,10 @@ export interface RunTestInput {
   platform?: Platform;
   /** The env vault; the test's declared secrets (`test.secrets`) are typed from it, and every runner message is scrubbed with it. */
   vault?: SecretVault;
+  /** Evaluates `assert:` entries. Default: `createAssertionRunner({ timeoutMs: assertionTimeoutMs })`. */
   assertions?: AssertionRunner;
+  /** How long the default assertion runner waits for an assertion to hold. Default 5000 ms. */
+  assertionTimeoutMs?: number;
   /** How long to wait for an aborted step to settle before giving up on it. Default 2000 ms. */
   graceMs?: number;
   /** Teardown's own time limit. Default 30000 ms. */
@@ -311,7 +340,7 @@ async function settle<T>(
 /** One entry of the executed sequence. */
 interface Planned {
   step: ResolvedStep;
-  phase: 'setup' | 'steps' | 'check' | 'expected' | 'teardown';
+  phase: StepPhase;
   /** The goal given to the agent, when it differs from the step text. */
   goal?: string;
   /** Pro: shown to the verifier. */
@@ -340,10 +369,24 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const graceMs = input.graceMs ?? DEFAULT_GRACE_MS;
   const teardownTimeoutMs = input.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS;
   const profile = input.profile ?? 'flash';
+  const assertionRunner = input.assertions
+    ?? createAssertionRunner(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
   const scrub = (text: string): string => (input.vault ? input.vault.scrub(text) : text);
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
   let llm: StructuredLlm | undefined;
   const steps: StepRecord[] = [];
+  const assertions: AssertionRecord[] = [];
+  /** Record an assert step's result and emit it, after its step-end. */
+  const noteAssertion = (record: StepRecord, phase: StepPhase): AssertionRecord | undefined => {
+    if (record.kind !== 'assert') return undefined;
+    const a: AssertionRecord = {
+      index: record.index, phase, text: record.text, source: record.source,
+      status: record.status === 'passed' || record.status === 'failed' ? record.status : 'error',
+      message: record.message, durationMs: record.durationMs, ...record.assertion,
+    };
+    emit({ type: 'assertion', assertion: a });
+    return a;
+  };
   const usage = zero();
   let actionsUsed = 0;
   let deviceSettled = true;
@@ -362,7 +405,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const abortInfo = (): Pick<TestResult, 'reason' | 'budgetScope'> => (signal.aborted
     ? { ...(budget.reason ? { reason: budget.reason } : {}), ...(budget.budgetScope ? { budgetScope: budget.budgetScope } : {}) }
     : {});
-  type Outcome = Pick<TestResult, 'status' | 'message' | 'reason' | 'budgetScope'>;
+  type Outcome = Pick<TestResult, 'status' | 'message' | 'reason' | 'budgetScope' | 'cause' | 'diff'>;
   const aborted = (): Outcome => ({
     status: 'error',
     message: scrub(signal.reason instanceof TestAbortedError ? signal.reason.message : `test ${test.id} aborted`),
@@ -411,14 +454,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
     let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
     if (step.kind === 'assert') {
-      if (!input.assertions) {
-        record.message = 'assertions are not run yet (no assertion runner); the test cannot pass unchecked';
-        return done();
-      }
-      const runner = input.assertions;
       promise = Promise.resolve()
-        .then(() => runner(step.assert, { driver, signal: stepSignal, source: step.source }))
-        .then((r) => ({ status: r.passed ? 'passed' : 'failed', message: r.message }));
+        .then(() => assertionRunner(step.assert, { driver, signal: stepSignal, source: step.source, clock: budget.clock }))
+        .then((r) => {
+          record.assertion = {
+            ...(r.attempts !== undefined ? { attempts: r.attempts } : {}),
+            ...(r.diff ? { diff: { ...(r.diff.selector !== undefined ? { selector: scrub(r.diff.selector) } : {}), expected: scrub(r.diff.expected), actual: scrub(r.diff.actual) } } : {}),
+          };
+          return { status: r.error ? 'error' : r.passed ? 'passed' : 'failed', message: r.message };
+        });
     } else {
       if (ctx.maxActions < 1) {
         actionsExhausted = true;
@@ -451,7 +495,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       return done();
     }
     if (!s.ok) {
-      record.message = stepSignal.aborted ? 'aborted' : messageOf(s.error);
+      record.message = stepSignal.aborted ? 'aborted' : step.kind === 'assert' ? `assertion could not be evaluated: ${messageOf(s.error)}` : messageOf(s.error);
       return done();
     }
     const { status, message, result } = s.value;
@@ -516,22 +560,28 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       addUsage(usage, record.usage);
       actionsUsed += record.actionsUsed;
       emit({ type: 'step-end', step: record });
+      const noted = noteAssertion(record, planned.phase);
+      if (noted) assertions.push(noted);
       if (record.status === 'passed') continue;
       const where = `step ${index + 1} (${record.text}): ${record.message}`;
+      // An assert decided the outcome (unless the budget stopped it): it failed or could not be evaluated.
+      const byAssertion = record.kind === 'assert' && (record.status === 'failed' || !signal.aborted)
+        ? { cause: 'assertion' as const, ...(record.assertion?.diff ? { diff: record.assertion.diff } : {}) }
+        : {};
       if (actionsExhausted) {
         outcome = { status: 'error', reason: 'budget', budgetScope: 'actions', message: where };
       } else if (record.status === 'failed') {
         // A failed verdict stays failed; the budget abort, if any, is noted beside it.
         outcome = planned.phase === 'setup'
-          ? { status: 'error', reason: 'setup', message: `setup ${where}` }
-          : { status: 'failed', message: where, ...abortInfo() };
+          ? { status: 'error', reason: 'setup', message: `setup ${where}`, ...byAssertion }
+          : { status: 'failed', message: where, ...abortInfo(), ...byAssertion };
       } else if (signal.aborted) {
         outcome = { ...aborted(), message: scrub(`${aborted().message}; ${where}`) };
       } else if (planned.phase === 'setup') {
-        outcome = { status: 'error', reason: 'setup', message: `setup ${where}` };
+        outcome = { status: 'error', reason: 'setup', message: `setup ${where}`, ...byAssertion };
       } else {
         // Inconclusive or error: no verdict.
-        outcome = { status: 'error', message: where };
+        outcome = { status: 'error', message: where, ...byAssertion };
       }
       break;
     }
@@ -615,6 +665,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           teardown.steps.push(record);
           addUsage(tdUsage, record.usage);
           emit({ type: 'step-end', step: record });
+          noteAssertion(record, 'teardown');
           if (record.status !== 'passed') {
             const why = tdSignal.aborted ? `${tdStopped().message}; ` : '';
             teardown = withStop({
@@ -638,6 +689,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const result: TestResult = {
     testId: test.id,
     ...outcome,
+    assertions,
     steps,
     usage,
     meteredCostUsd,

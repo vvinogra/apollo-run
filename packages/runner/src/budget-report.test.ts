@@ -15,7 +15,7 @@ function step(index: number, costUsd: number, actionsUsed: number, durationMs: n
 function result(over: Partial<TestResult> = {}): TestResult {
   return {
     testId: 'checkout.yaml', status: 'passed', message: 'all steps passed (token=hunter2)', steps: [step(0, 0.3, 20, 50_000), step(1, 0.12, 11, 22_000)],
-    usage: zero, meteredCostUsd: 0.42, costByRole: { grounder: 0.1, planner: 0.32 }, actionsUsed: 31, durationMs: 72_000, deviceSettled: true, ...over,
+    usage: zero, meteredCostUsd: 0.42, costByRole: { grounder: 0.1, planner: 0.32 }, actionsUsed: 31, durationMs: 72_000, deviceSettled: true, assertions: [], ...over,
   };
 }
 

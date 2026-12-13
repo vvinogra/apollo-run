@@ -42,9 +42,9 @@ export {
   expectedText,
   runTest,
   type ArtifactSink,
-  type AssertionOutcome,
-  type AssertionRunner,
+  type AssertionRecord,
   type RunTestInput,
+  type StepPhase,
   type StepRecord,
   type TeardownResult,
   type TestBudgetScope,
@@ -52,6 +52,17 @@ export {
   type TestResult,
   type TestResultReason,
 } from './run-test.js';
+export {
+  DEFAULT_ASSERTION_TIMEOUT_MS,
+  assertionDiff,
+  createAssertionRunner,
+  defaultAssertionRunner,
+  type AssertionContext,
+  type AssertionDiff,
+  type AssertionOutcome,
+  type AssertionRunner,
+  type AssertionRunnerOptions,
+} from './assertion-runner.js';
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 

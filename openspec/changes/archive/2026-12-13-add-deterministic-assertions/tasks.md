@@ -4,5 +4,5 @@
 
 - [x] 1.1 Selector engine
 - [x] 1.2 Assertion evaluators
-- [ ] 1.3 Integration with runner verdicts
+- [x] 1.3 Integration with runner verdicts
 - [x] 1.4 Unit tests

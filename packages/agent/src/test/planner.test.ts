@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StructuredOutputError, toProviderJsonSchema } from '@appolo/providers';
-import { plan, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError } from '../planner.js';
+import { DEVICE_SETTINGS_ACTIONS, plan, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError } from '../planner.js';
 import { ACTION_VARIANTS, ActionIntent, actionCatalog } from '../intents.js';
 import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from './support.js';
 
@@ -135,6 +135,61 @@ test('policy rules: app ids, deep links, permissions, clearState, allowed action
   const { llm } = fakeLlm({ planner: [reply({ ...base, decision: { status: 'act', action: { type: 'kill_app', appId: 'com.other' } } })] });
   const res = await plan({ llm, goal: 'g', observation: screen, signal: signal() });
   assert.equal(res.decision.decision.status, 'act');
+});
+
+test('set_permissions rejects a permission named twice', () => {
+  const perms = (list: unknown[]) => ActionIntent.safeParse({ type: 'set_permissions', appId: 'com.example.app', permissions: list });
+  assert.equal(perms([{ permission: 'camera', state: 'grant' }, { permission: 'location', state: 'deny' }]).success, true);
+  const dup = perms([{ permission: 'camera', state: 'grant' }, { permission: 'Camera ', state: 'deny' }]);
+  assert.equal(dup.success, false);
+  assert.match(JSON.stringify(dup.error?.issues), /same permission twice/);
+  assert.equal(perms([]).success, false);
+});
+
+test('policy: leaving the app and device settings are refused unless allowed (table)', () => {
+  const p = { appIds: ['com.example.app'] };
+  const leave = { ...p, allowLeaveApp: true };
+  const settings = { ...p, allowDeviceSettings: true };
+  const key = (k: string) => ({ type: 'press_key', key: k });
+  const cases: Array<[string, unknown, Parameters<typeof policyViolation>[1], RegExp | undefined]> = [
+    ['home refused', { type: 'home' }, p, /home is not allowed: leaving the app/],
+    ['home allowed', { type: 'home' }, leave, undefined],
+    ['key home refused', key('home'), p, /press_key "home" is not allowed: leaving the app/],
+    ['key app_switch refused', key('app_switch'), p, /leaving the app/],
+    ['key App-Switch normalised', key('App-Switch'), p, /leaving the app/],
+    ['key KEYCODE_HOME normalised', key('KEYCODE_HOME'), p, /leaving the app/],
+    ['key search refused', key('search'), p, /leaving the app/],
+    ['key assist refused', key('assist'), p, /leaving the app/],
+    ['key lock refused', key('lock'), p, /leaving the app/],
+    ['key search allowed', key('search'), leave, undefined],
+    ['key enter in-app', key('enter'), p, undefined],
+    ['key backspace in-app', key('backspace'), p, undefined],
+    ['back in-app', { type: 'back' }, p, undefined],
+    ['rotate refused', { type: 'rotate', orientation: 'landscape' }, p, /rotate is not allowed: device settings/],
+    ['set_locale refused', { type: 'set_locale', locale: 'es-ES' }, p, /set_locale is not allowed: device settings/],
+    ['set_location refused', { type: 'set_location', lat: 1, lon: 2 }, p, /set_location is not allowed: device settings/],
+    ['set_appearance refused', { type: 'set_appearance', mode: 'dark' }, p, /set_appearance is not allowed: device settings/],
+    ['rotate allowed', { type: 'rotate', orientation: 'landscape' }, settings, undefined],
+    ['set_locale allowed', { type: 'set_locale', locale: 'es-ES' }, settings, undefined],
+    ['settings flag does not allow leaving', { type: 'home' }, settings, /leaving the app/],
+    ['leave flag does not allow settings', { type: 'set_appearance', mode: 'dark' }, leave, /device settings/],
+    ['empty policy refuses too', { type: 'home' }, {}, /leaving the app/],
+  ];
+  for (const [name, action, policy, expected] of cases) {
+    const got = policyViolation(ActionIntent.parse(action), policy);
+    if (expected) assert.match(got ?? '', expected, name);
+    else assert.equal(got, undefined, name);
+  }
+});
+
+test('policy prompt lists leaving the app and device settings', async () => {
+  const { llm, calls } = fakeLlm({ planner: [reply({ ...base, decision: { status: 'act', action: { type: 'back' } } })] });
+  await plan({ llm, goal: 'g', observation: screen, signal: signal(), policy: { appIds: ['com.example.app'], allowDeviceSettings: true } });
+  const sent = promptOf(calls[0]!);
+  assert.match(sent, /\* leave the app \(home, press_key home \/ app_switch[^)]*\): no/);
+  assert.match(sent, /\* device settings \(rotate, set_location, set_appearance, set_locale\): yes/);
+  // Every device-wide settings intent in the catalog is covered by the policy.
+  for (const t of ['rotate', 'set_location', 'set_appearance', 'set_locale']) assert.ok(DEVICE_SETTINGS_ACTIONS.includes(t as never), t);
 });
 
 test('secrets: real values are scrubbed from goal, history and screen; placeholders reach the model verbatim', async () => {

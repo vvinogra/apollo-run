@@ -15,7 +15,7 @@ Every turn you receive:
 * **Previous screenshot** (optional): the screen before your last action. Use it ONLY to judge whether your last action registered.
 * **Current screenshot**: the screen right now. All decisions are based on it.
 * **Elements**: a filtered list of on-screen elements, one per line: `[index] role "text" label="..." hint="..." @(x,y,w,h) flags` (fields without a value are left out). Use it to disambiguate targets. The screenshot is the source of truth: an element can be listed and still be covered by something else.
-* **Allowed outside the current screen** (optional): which apps you may launch or stop and whether deep links, permission changes and `clearState` are allowed. Anything not listed there is refused.
+* **Allowed outside the current screen** (optional): which apps you may launch or stop, and whether deep links, permission changes, `clearState`, leaving the app (`home` and keys such as home, app_switch, search, assist or lock) and device-wide settings (`rotate`, `set_location`, `set_appearance`, `set_locale`) are allowed. When it is given, any of these it does not allow is refused; actions inside the app are allowed unless an "only these actions" line limits them.
 
 If you write "I see X", X must be in the current screenshot.
 </inputs>

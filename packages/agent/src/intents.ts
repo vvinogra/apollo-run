@@ -76,7 +76,9 @@ export const ACTION_VARIANTS = [
     appId: nonEmpty('appId'),
     permissions: z
       .array(z.object({ permission: nonEmpty('permission'), state: z.enum(['grant', 'deny']) }))
-      .refine((list) => list.length > 0, 'permissions must not be empty'),
+      .refine((list) => list.length > 0, 'permissions must not be empty')
+      // One entry per permission: two entries for the same name would leave the final state to driver order.
+      .refine((list) => new Set(list.map((p) => p.permission.trim().toLowerCase())).size === list.length, 'permissions must not name the same permission twice'),
   }),
   v('wait', 'Wait for loading to finish, at most 30 s (not a device action).', { seconds: inRange('seconds', 0, 30, { exclusiveMin: true }) }),
 ] as const;

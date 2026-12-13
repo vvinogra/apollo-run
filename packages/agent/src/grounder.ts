@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { MessagePart, Usage } from '@appolo/providers';
 import type { Observation, Platform, Point, UiNode } from '@appolo/devices';
 import type { ActionIntentType, TargetRef } from './intents.js';
-import { formatObservation, onScreen, screenSize, type ObservationLimits, type Scrub } from './observation.js';
+import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
 import { centerOf, GroundingError, NORMALIZED_MAX, normalizedToPoint, resolveIndex } from './grounding-converter.js';
 import type { StructuredLlm } from './planner.js';
 import { renderPrompt } from './prompts.js';
@@ -80,19 +80,35 @@ export function grounderSystemPrompt(platform?: Platform): string {
 }
 
 /**
- * Turn a validated reply into a device point. An index must be one that was listed to the model,
- * and its center must lie on the screen when the screen size is known; a visual answer is scaled
- * with the observation's screen size.
+ * Turn a validated reply into a device point. An index must be one that was listed to the model.
+ * When the screen size is known, the element's bounds are clipped to the screen and the point is
+ * the center of the visible part, so a partly visible element is still tapped on screen; an element
+ * with no visible part is a GroundingError. A visual answer is scaled with the observation's screen size.
  */
 export function toGrounding(reply: GrounderReply, observation: Observation, listed: ReadonlyMap<number, UiNode>): Grounding {
   const r = reply.result;
   if (r.status === 'not_found') return { kind: 'not_found', reason: reply.reason };
   if (r.status === 'index') {
     const node = resolveIndex(r.index, listed);
-    const point = centerOf(node);
+    let point = centerOf(node);
     const screen = screenSize(observation);
-    if (screen && !onScreen({ ...node, bounds: { ...point, width: 1, height: 1 } }, screen)) {
-      throw new GroundingError('off-screen', `element [${node.index}] center (${point.x},${point.y}) is outside the ${screen.width}x${screen.height} screen`);
+    if (screen) {
+      const b = node.bounds;
+      const left = Math.max(0, b.x);
+      const top = Math.max(0, b.y);
+      const right = Math.min(screen.width, b.x + b.width);
+      const bottom = Math.min(screen.height, b.y + b.height);
+      if (!(right > left && bottom > top)) {
+        throw new GroundingError(
+          'off-screen',
+          `element [${node.index}] bounds (${b.x},${b.y},${b.width}x${b.height}) are outside the ${screen.width}x${screen.height} screen`,
+        );
+      }
+      // Center of the visible part, kept within the last pixel row and column.
+      point = {
+        x: Math.min(screen.width - 1, Math.round((left + right) / 2)),
+        y: Math.min(screen.height - 1, Math.round((top + bottom) / 2)),
+      };
     }
     return { kind: 'element', point, index: node.index, node, reason: reply.reason };
   }

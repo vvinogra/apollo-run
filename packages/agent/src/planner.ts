@@ -2,7 +2,7 @@
 // Source: packages/goal-executor/src/ai/AIAgent.ts (planner call) and src/ai/schemas.ts (PLANNER_SCHEMA).
 // Changes: one Zod schema produces the validator, the JSON schema the providers send and the action catalog
 // in the prompt (finalrun kept the prompt and schema in sync by hand); calls go through LlmClient with role
-// `planner` and an AbortSignal; an optional action policy limits device-wide actions.
+// `planner` and an AbortSignal; an optional action policy limits actions outside the app under test.
 import { z } from 'zod';
 import type { LlmClient, MessagePart, Usage } from '@appolo/providers';
 import type { Observation, Platform } from '@appolo/devices';
@@ -34,14 +34,19 @@ export type PlannerDecision = z.infer<typeof PlannerDecision>;
 
 /**
  * Limits on what the planner may do beyond the app under test. Model output is shaped by untrusted
- * on-screen text, so a hostile screen could steer it to launch another app or open a URL; the policy
- * is checked on every decision, after validation.
+ * on-screen text, so a hostile screen could steer it to launch another app, open a URL, leave the
+ * app or change device settings; the policy is checked on every decision, after validation.
  *
  * When a policy is given, everything it does not allow is refused:
  * - `launch_app`, `kill_app` and `set_permissions` only for an id in `appIds` (none when empty or absent);
  * - `deep_link` only with `allowDeepLinks`, `set_permissions` only with `allowSetPermissions`,
  *   `launch_app` with `clearState: true` only with `allowClearState`;
- * - with `allowedActions`, only those action types at all.
+ * - leaving the app (`home`, and `press_key` with a key in LEAVE_APP_KEYS such as home, app_switch,
+ *   search, assist or lock) only with `allowLeaveApp`;
+ * - device-wide settings (DEVICE_SETTINGS_ACTIONS: `rotate`, `set_location`, `set_appearance`,
+ *   `set_locale`) only with `allowDeviceSettings`;
+ * - with `allowedActions`, only those action types at all (in addition to the rules above).
+ * In-app actions (tap, input_text, swipe, back, other keys, wait, ...) are always allowed.
  * Without a policy nothing is checked.
  */
 export interface ActionPolicy {
@@ -49,8 +54,20 @@ export interface ActionPolicy {
   allowDeepLinks?: boolean;
   allowSetPermissions?: boolean;
   allowClearState?: boolean;
+  /** Allow `home` and `press_key` with a key that leaves the app (LEAVE_APP_KEYS). */
+  allowLeaveApp?: boolean;
+  /** Allow actions that change device-wide settings (DEVICE_SETTINGS_ACTIONS). */
+  allowDeviceSettings?: boolean;
   allowedActions?: readonly ActionIntentType[];
 }
+
+/** Intents that change a device-wide setting rather than the app under test. */
+export const DEVICE_SETTINGS_ACTIONS: readonly ActionIntentType[] = ['rotate', 'set_location', 'set_appearance', 'set_locale'];
+
+/** `press_key` keys (normalised: lower case, `_` for spaces and dashes, no `keycode_` prefix) that leave the app. */
+export const LEAVE_APP_KEYS: readonly string[] = ['home', 'app_switch', 'recents', 'search', 'assist', 'voice_assist', 'lock', 'power', 'sleep'];
+
+const normalizeKey = (key: string): string => key.trim().toLowerCase().replace(/[\s-]+/g, '_').replace(/^keycode_/, '');
 
 /** Why the policy refuses this action, or undefined when it is allowed. */
 export function policyViolation(action: ActionIntent, policy: ActionPolicy): string | undefined {
@@ -62,6 +79,13 @@ export function policyViolation(action: ActionIntent, policy: ActionPolicy): str
   if (action.type === 'deep_link' && !policy.allowDeepLinks) return 'deep_link is not allowed';
   if (action.type === 'set_permissions' && !policy.allowSetPermissions) return 'set_permissions is not allowed';
   if (action.type === 'launch_app' && action.clearState && !policy.allowClearState) return 'launch_app with clearState is not allowed';
+  if (!policy.allowLeaveApp) {
+    if (action.type === 'home') return 'home is not allowed: leaving the app';
+    if (action.type === 'press_key' && LEAVE_APP_KEYS.includes(normalizeKey(action.key))) {
+      return `press_key ${JSON.stringify(action.key)} is not allowed: leaving the app`;
+    }
+  }
+  if (!policy.allowDeviceSettings && DEVICE_SETTINGS_ACTIONS.includes(action.type)) return `${action.type} is not allowed: device settings`;
   return undefined;
 }
 
@@ -95,7 +119,7 @@ export interface PlanInput {
   limits?: ObservationLimits;
   testId?: string;
   step?: string;
-  /** Restricts device-wide actions; see ActionPolicy. Absent: no restriction. */
+  /** Restricts actions outside the app under test; see ActionPolicy. Absent: no restriction. */
   policy?: ActionPolicy;
 }
 
@@ -148,12 +172,15 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
 
 function describePolicy(p: ActionPolicy): string {
   const apps = p.appIds?.length ? p.appIds.join(', ') : 'none';
+  const yn = (b: boolean | undefined) => (b ? 'yes' : 'no');
   return [
     `launch_app / kill_app / set_permissions: ${apps}`,
-    `deep_link: ${p.allowDeepLinks ? 'yes' : 'no'}`,
-    `set_permissions: ${p.allowSetPermissions ? 'yes' : 'no'}`,
-    `clearState: ${p.allowClearState ? 'yes' : 'no'}`,
-    p.allowedActions ? `actions: ${p.allowedActions.join(', ')}` : undefined,
+    `deep_link: ${yn(p.allowDeepLinks)}`,
+    `set_permissions: ${yn(p.allowSetPermissions)}`,
+    `clearState: ${yn(p.allowClearState)}`,
+    `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
+    `device settings (${DEVICE_SETTINGS_ACTIONS.join(', ')}): ${yn(p.allowDeviceSettings)}`,
+    p.allowedActions ? `only these actions: ${p.allowedActions.join(', ')}` : undefined,
   ].filter(Boolean).map((l) => `* ${l}`).join('\n');
 }
 

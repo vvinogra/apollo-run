@@ -24,10 +24,15 @@ class StepDriver implements Driver {
   readonly device: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14' };
   readonly performed: DriverAction[] = [];
   private i = 0;
-  constructor(private readonly make: (i: number) => Observation = (i) => screen(i)) {}
+  /** `fail`: every action still moves to the next screen, then throws this message (a driver failure). */
+  constructor(private readonly make: (i: number) => Observation = (i) => screen(i), private readonly fail?: string) {}
   async observe(): Promise<Observation> { return this.make(this.i); }
   async waitForStable(): Promise<StableObservation> { return { ...(await this.observe()), stable: true, waitedMs: 0, polls: 1 }; }
-  async perform(action: DriverAction): Promise<void> { this.performed.push(action); this.i++; }
+  async perform(action: DriverAction): Promise<void> {
+    this.performed.push(action);
+    this.i++;
+    if (this.fail !== undefined) throw new Error(this.fail);
+  }
   async startRecording(): Promise<void> {}
   async stopRecording(): Promise<void> {}
   async dispose(): Promise<void> {}
@@ -379,6 +384,31 @@ test('shortenTurn cuts the action and the result to HISTORY_TEXT_MAX_CHARS each 
   assert.equal(compactHistory([short], 1).recent[0], `${short.line}; ${turn.hint}`);
 });
 
+test('a long history line is scrubbed before it is cut, so no part of a secret straddling the cut leaks', () => {
+  const secret = 'S3cr3tT0kenValue1234';
+  const scrub = (t: string) => t.split(secret).join('***');
+  // The secret starts 490 characters into the result part and runs past the 500-character cut.
+  const reason = `${'x'.repeat(490 - 'FAILED: target not found: '.length)}${secret}${'y'.repeat(4000)}`;
+  const turn: HistoryTurn = { line: `tap on Login -> FAILED: target not found: ${reason}`, outcome: 'failed' };
+  // Cut first, the line would keep the secret's first 10 characters, which the scrub no longer matches.
+  const at = turn.line.lastIndexOf(' -> ') + 4;
+  assert.equal(turn.line.slice(at + 490, at + HISTORY_TEXT_MAX_CHARS), secret.slice(0, 10));
+  const short = shortenTurn(turn, scrub);
+  assert.doesNotMatch(short.line, /S3cr3t/);
+  assert.match(short.line, /x\*\*\*y+…\(\d+ chars\)$/);
+  // Through fitPlannerPrompt and the planner message, with the step's scrub.
+  const input = { goal: 'g', observation: screen(1), previousObservation: screen(0), platform: 'android' as const, policy: { appIds: [] }, scrub };
+  const turns: HistoryTurn[] = [0, 1, 2].map(() => ({ ...turn }));
+  const smallest = fitPlannerPrompt({ ...input, previousObservation: undefined, limits: { maxElements: MIN_ELEMENTS } }, [shortenTurn(turn, scrub)]);
+  assert.ok(smallest.ok);
+  const fit = fitPlannerPrompt(input, turns, { ...cap(smallest.tokens + 500), keepRecent: 2 });
+  assert.ok(fit.ok, fit.ok ? '' : fit.reason);
+  assert.equal(fit.reduced?.shortened, 2);
+  const text = JSON.stringify(plannerMessage({ ...input, ...fit.value }));
+  assert.match(text, /…\(\d+ chars\)/);
+  assert.doesNotMatch(text, /S3cr3t/);
+});
+
 test('long history lines are cut only as a last resort; the goal is never cut', () => {
   const input = { goal: 'g', observation: screen(1), previousObservation: screen(0), platform: 'android' as const, policy: { appIds: [] } };
   const turns: HistoryTurn[] = [0, 1, 2].map((i) => ({ line: `input_text "${String(i).repeat(6000)}" -> done`, outcome: 'ok' }));
@@ -398,25 +428,31 @@ test('long history lines are cut only as a last resort; the goal is never cut', 
 });
 
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {
-  // Room for one turn's prompt without the previous screenshot and a few hundred tokens of history: one
-  // 3000-character line (about 1200 tokens) only fits once it is cut.
+  // Room for one turn's prompt without the previous screenshot and a few hundred tokens of history.
+  // Every action fails with a 3000-character driver error (about 1200 tokens), so each line's result part (the text after
+  // ` -> `) is cut: a hint inlined in the line would be cut with it. Kept apart (HistoryTurn.hint), it survives.
   const floor = fitPlannerPrompt({ goal: 'g', observation: screen(0), platform: 'android', policy: { appIds: ['com.example.app'] } }, []);
   assert.ok(floor.ok);
   const budget = floor.tokens + 600;
-  const typing = (i: number) => act({ type: 'input_text', text: `${i}${'y'.repeat(3000)}` });
+  const driverError = `device rejected the input: ${'e'.repeat(3000)}`;
+  const typing = (i: number) => act({ type: 'input_text', text: `${i}` });
+  const lastText = (calls: Recorded[]) => {
+    const prompt = calls.at(-1)!.options.prompt as { role: string; content: string | { type: string; text?: string }[] }[];
+    return prompt.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : m.content.map((p) => p.text ?? '').join(''))).join('\n');
+  };
   {
     // The screen never changes: the guard trips after 4 actions and the planner's next turn must give a verdict.
     const { llm, calls } = fakeLlm({ planner: [typing(1), typing(2), typing(3), typing(4), failedVerdict('stuck')] });
     const events: FlashEvent[] = [];
     const res = await runFlashStep({
-      goal: 'g', driver: new StepDriver(() => screen(0)), llm, signal: new AbortController().signal, maxActions: 10, platform: 'android',
+      goal: 'g', driver: new StepDriver(() => screen(0), driverError), llm, signal: new AbortController().signal, maxActions: 10, platform: 'android',
       context: { ...cap(budget), keepRecent: 1 }, onEvent: (e) => events.push(e),
     });
     assert.equal(res.status, 'failed', res.reason);
     assert.ok(events.some((e) => e.type === 'stuck'));
-    const last = JSON.stringify(calls.at(-1)!.options.prompt);
+    const last = lastText(calls);
     assert.match(last, /Earlier \(entries 1-\d+, details not shown\)/);
-    assert.match(last, /…\(\d+ chars\)/, 'the long line was cut');
+    assert.match(last, /FAILED: device rejected the input: e+…\(\d+ chars\)/, 'the long driver error was cut');
     assert.match(last, /no more actions are allowed: answer done or failed/);
     assert.ok(events.some((e) => e.type === 'context' && e.shortened !== undefined));
     for (const call of calls) assert.ok(sentTokens(call) <= budget);
@@ -425,15 +461,17 @@ test('stuck and outside-app hints survive compaction and line cutting in the loo
     // The third action lands in the browser: the planner is told only launch_app may follow.
     const browser: Observation = { ...screen(9), foregroundApp: 'com.android.chrome' };
     const { llm, calls } = fakeLlm({ planner: [typing(1), typing(2), typing(3), failedVerdict('left the app')] });
+    const events: FlashEvent[] = [];
     const res = await runFlashStep({
-      goal: 'g', appIds: ['com.example.app'], driver: new StepDriver((i) => (i >= 3 ? browser : screen(i))), llm, signal: new AbortController().signal,
-      maxActions: 10, platform: 'android', context: { ...cap(budget), keepRecent: 1 },
+      goal: 'g', appIds: ['com.example.app'], driver: new StepDriver((i) => (i >= 3 ? browser : screen(i)), driverError), llm, signal: new AbortController().signal,
+      maxActions: 10, platform: 'android', context: { ...cap(budget), keepRecent: 1 }, onEvent: (e) => events.push(e),
     });
     assert.equal(res.status, 'failed', res.reason);
-    const last = JSON.stringify(calls.at(-1)!.options.prompt);
+    const last = lastText(calls);
     assert.match(last, /Earlier \(entries 1-\d+, details not shown\)/);
-    assert.match(last, /…\(\d+ chars\)/, 'the long line was cut');
+    assert.match(last, /FAILED: device rejected the input: e+…\(\d+ chars\)/, 'the long driver error was cut');
     assert.match(last, /the next action must be launch_app of com\.example\.app/);
+    assert.ok(events.some((e) => e.type === 'context' && e.shortened !== undefined));
     for (const call of calls) assert.ok(sentTokens(call) <= budget);
   }
 });

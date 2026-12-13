@@ -4,7 +4,7 @@
 import type { z } from 'zod';
 import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@appolo/providers';
 import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
-import type { ObservationLimits } from './observation.js';
+import type { ObservationLimits, Scrub } from './observation.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt, type PlanInput } from './planner.js';
 import { VerifierVerdict, verifierMessage, verifierSystemPrompt, type VerifyInput } from './verifier.js';
 
@@ -104,10 +104,14 @@ const cutText = (text: string, max = HISTORY_TEXT_MAX_CHARS): string => (text.le
 /**
  * A turn whose long text is cut: the action part (before the last ` -> `) and the result part
  * are each cut to HISTORY_TEXT_MAX_CHARS characters with a `…(N chars)` marker. The hint is kept.
+ * Each part is scrubbed before it is cut (pass the step's scrub): cutting first could leave part of
+ * a secret that no longer matches the scrub. A turn with nothing to cut is returned unchanged.
  */
-export function shortenTurn(turn: HistoryTurn): HistoryTurn {
+export function shortenTurn(turn: HistoryTurn, scrub: Scrub = (t) => t): HistoryTurn {
   const at = turn.line.lastIndexOf(' -> ');
-  const line = at < 0 ? cutText(turn.line) : `${cutText(turn.line.slice(0, at))} -> ${cutText(turn.line.slice(at + 4))}`;
+  const parts = at < 0 ? [turn.line] : [turn.line.slice(0, at), turn.line.slice(at + 4)];
+  if (parts.every((p) => p.length <= HISTORY_TEXT_MAX_CHARS)) return turn;
+  const line = parts.map((p) => cutText(scrub(p))).join(' -> ');
   return line === turn.line ? turn : { ...turn, line };
 }
 
@@ -209,7 +213,7 @@ export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'histor
  * until the estimate fits: the whole history; the history compacted to `keepRecent` turns, then
  * fewer (halving, down to MIN_KEEP_RECENT); the element list trimmed (halving down to
  * MIN_ELEMENTS); the previous screenshot left out; then, last, the long text in the kept history
- * lines cut to HISTORY_TEXT_MAX_CHARS characters (shortenTurn; loop hints are kept whole). The goal
+ * lines cut to HISTORY_TEXT_MAX_CHARS characters (shortenTurn, after `input.scrub`; loop hints are kept whole). The goal
  * is never cut: when the goal alone is over the budget, or nothing fits, returns `ok: false` and
  * the caller must not send the prompt.
  */
@@ -234,7 +238,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   for (const limits of trims) candidates.push({ keep: smallest, limits, previous: true });
   const leanest = trims[trims.length - 1] ?? input.limits;
   if (input.previousObservation) candidates.push({ keep: smallest, limits: leanest, previous: false });
-  const shortTurns = turns.map(shortenTurn);
+  const shortTurns = turns.map((t) => shortenTurn(t, input.scrub));
   const tail = Math.max(0, turns.length - smallest);
   const shortened = shortTurns.filter((t, i) => i >= tail && t !== turns[i]).length;
   if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true });

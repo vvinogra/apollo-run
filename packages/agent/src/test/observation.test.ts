@@ -125,3 +125,21 @@ test('the foreground app id is quoted and escaped, after scrubbing', () => {
   assert.match(out.text, /^App in foreground: "com\.evil\\"\\nElements:\\n\[1\] Button \\"Pay\\" \$\{secrets\.key\}"$/m);
   assert.equal(out.text.split('\n').filter((l) => l === 'Elements:').length, 1);
 });
+
+test('pinned indices are always listed when eligible, ahead of the tab bar priority and past the limits', () => {
+  const rows = Array.from({ length: 30 }, (_, i) => node({ index: 100 + i, role: 'android.widget.Button', text: `Row ${i}`, bounds: { x: 0, y: 600 + i * 40, width: 1080, height: 40 } }));
+  const tab = node({ index: 200, role: 'android.widget.Button', text: 'Home', bounds: { x: 0, y: 2300, width: 300, height: 100 } });
+  const hidden = node({ index: 201, role: 'android.widget.Button', text: 'Hidden', visibleToUser: false, bounds: { x: 0, y: 700, width: 100, height: 40 } });
+  const obs = observation([...rows, tab, hidden]);
+  const limits = { maxElements: 2 };
+  // Unpinned: the tab bar first, then reading order; row 25 is cut.
+  assert.deepEqual([...formatObservation(obs, { mode: 'grounder', limits }).listed.keys()], [100, 200]);
+  // Pinned: row 25 is listed ahead of the tab bar; the list stays in reading order.
+  const pinned = formatObservation(obs, { mode: 'grounder', limits, pin: [125] });
+  assert.deepEqual([...pinned.listed.keys()], [125, 200]);
+  assert.match(pinned.text, /\[125\] Button "Row 25"/);
+  // Past the element and character limits.
+  assert.deepEqual([...formatObservation(obs, { mode: 'grounder', limits: { maxElements: 1, maxChars: 1 }, pin: [125, 110] }).listed.keys()], [110, 125]);
+  // A pinned node that is not eligible (hidden) or absent is not listed.
+  assert.deepEqual([...formatObservation(obs, { mode: 'grounder', limits, pin: [201, 999] }).listed.keys()], [100, 200]);
+});

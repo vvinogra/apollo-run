@@ -9,11 +9,24 @@
  * the SHA-256 of the lines `<sha256 of file>  <relative path>\n` for every
  * regular file, sorted by path (byte order, `/` separators); symlinks are not
  * followed. scripts/build-drivers-*.sh compute exactly this.
+ *
+ * Trust: the sidecar manifest sits next to the artifact, so whoever can replace
+ * the artifact can replace the manifest too. It only detects corruption (a
+ * truncated download, a stale build), not tampering. Tamper protection comes
+ * from hashes outside the artifact's folder: an explicit value from the
+ * environment, or `PINNED_CHECKSUMS` compiled into this package at release
+ * (`scripts/pin-helper-checksums.mjs`), which take precedence over the sidecar.
+ *
+ * To close the gap between hashing and installing (TOCTOU), the artifact is
+ * first copied into a private temp dir (`mkdtemp`, mode 0700); the copy is
+ * hashed and the copy is what gets installed.
  */
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { IntegrityError, type InstallPolicy } from '@appolo/security';
+import { PINNED_CHECKSUMS } from './pinned-checksums.js';
 
 export const CHECKSUM_MANIFEST = 'appolo-checksums.json';
 
@@ -42,13 +55,24 @@ export async function sha256Artifact(path: string, signal?: AbortSignal): Promis
   return tree.digest('hex');
 }
 
+/** Keys of the helper artifacts in `PINNED_CHECKSUMS`. */
+export type HelperArtifactKey = 'android-driver' | 'android-test' | 'ios-runner';
+
 /**
- * Expected checksum for an artifact: the explicit value if given, else the
- * entry for its file name in `appolo-checksums.json` next to it. Undefined
- * when nothing is pinned (a dev build without a manifest).
+ * Expected checksum for an artifact, in order of trust: the explicit value
+ * (from the environment) if given; else the hash pinned into this package for
+ * `opts.key`; else the entry for its file name in `appolo-checksums.json` next
+ * to it (corruption check only, see above). Undefined when nothing is pinned
+ * (a dev build without a manifest).
  */
-export function expectedChecksum(artifact: string, explicit?: string): string | undefined {
+export function expectedChecksum(
+  artifact: string,
+  explicit?: string,
+  opts: { key?: HelperArtifactKey; pinned?: Readonly<Partial<Record<HelperArtifactKey, string>>> } = {},
+): string | undefined {
   if (explicit) return explicit.trim().toLowerCase();
+  const pinned = opts.key ? (opts.pinned ?? PINNED_CHECKSUMS)[opts.key] : undefined;
+  if (pinned) return pinned.trim().toLowerCase();
   const manifest = join(dirname(artifact), CHECKSUM_MANIFEST);
   if (!existsSync(manifest)) return undefined;
   try {
@@ -57,6 +81,34 @@ export function expectedChecksum(artifact: string, explicit?: string): string | 
     return typeof v === 'string' ? v.trim().toLowerCase() : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Copy an artifact into a fresh private temp dir: regular files and
+ * directories only (symlinks are skipped, as the tree hash skips them), so the
+ * copy is exactly what gets hashed. Returns the copy and a disposer.
+ */
+function privateCopy(src: string): { path: string; dispose: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-helper-'));
+  const dest = join(dir, basename(src));
+  try {
+    const st = lstatSync(src);
+    if (st.isDirectory()) copyTree(src, dest);
+    else if (st.isFile()) copyFileSync(src, dest);
+    else throw new IntegrityError(`${src} is not a regular file or directory`);
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  return { path: dest, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+function copyTree(src: string, dest: string): void {
+  mkdirSync(dest, { mode: 0o700 });
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    if (entry.isDirectory()) copyTree(join(src, entry.name), join(dest, entry.name));
+    else if (entry.isFile()) copyFileSync(join(src, entry.name), join(dest, entry.name));
   }
 }
 
@@ -83,9 +135,11 @@ export function helperInstallFromEnv(env: NodeJS.ProcessEnv = process.env): Requ
 
 /**
  * Install one helper: consent first, then the checksum, then `install`.
- * Files go through InstallPolicy.installVerified; an `.app` directory is
- * checked with the tree hash. Without a pinned checksum the install needs
- * `allowUnverified`.
+ * With a pinned checksum, the artifact is copied to a private temp dir, the
+ * copy is hashed (files through InstallPolicy.installVerified, an `.app`
+ * directory with the tree hash) and the copy is installed, so the artifact
+ * cannot be swapped between check and install. Without a pinned checksum the
+ * install needs `allowUnverified`.
  */
 export async function installHelper(
   policy: InstallPolicy,
@@ -103,11 +157,22 @@ export async function installHelper(
     await install(artifact.file);
     return;
   }
-  if (!lstatSync(artifact.file).isDirectory()) {
-    await policy.installVerified({ ...artifact, sha256 }, install, signal);
-    return;
+  const copy = privateCopy(artifact.file);
+  try {
+    if (!lstatSync(copy.path).isDirectory()) {
+      try {
+        await policy.installVerified({ ...artifact, file: copy.path, sha256 }, install, signal);
+      } catch (e) {
+        // Name the artifact the user knows, not our private copy.
+        if (e instanceof IntegrityError) throw new IntegrityError(e.message.split(copy.path).join(artifact.file));
+        throw e;
+      }
+      return;
+    }
+    const got = await sha256Artifact(copy.path, signal);
+    if (got !== sha256) throw new IntegrityError(`SHA-256 mismatch for ${artifact.file}: expected ${sha256}, got ${got}`);
+    await install(copy.path);
+  } finally {
+    copy.dispose();
   }
-  const got = await sha256Artifact(artifact.file, signal);
-  if (got !== sha256) throw new IntegrityError(`SHA-256 mismatch for ${artifact.file}: expected ${sha256}, got ${got}`);
-  await install(artifact.file);
 }

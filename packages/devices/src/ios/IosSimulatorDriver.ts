@@ -54,7 +54,7 @@ export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'
 export function resolveIosArtifacts(env: NodeJS.ProcessEnv = process.env): IosDriverArtifacts {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
   const runnerApp = env['APPOLO_IOS_RUNNER_APP'] ?? join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/appolo-ios-test-Runner.app');
-  return { runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_RUNNER_SHA256']) };
+  return { runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_RUNNER_SHA256'], { key: 'ios-runner' }) };
 }
 
 export class IosSimulatorDriver extends GrpcDriverBase {

@@ -74,7 +74,11 @@ enforced by lint and tests:
   cookie-authenticated writes.
 - **Helper installs.** Driver helpers are installed only with consent
   (`allowHelperInstall: true` or `--allow-helper-install`) and only after their
-  SHA-256 matches the pinned value (artemis #119). appolo-run never uninstalls
+  SHA-256 matches the pinned value (artemis #119). Hashes compiled into the
+  package (or given in the environment) take precedence over the
+  `appolo-checksums.json` next to the artifact, which only detects
+  corruption. The verified bytes are a private copy, which is what gets
+  installed (no swap between check and install). appolo-run never uninstalls
   another tool's packages.
 - **LLM credentials.** The workspace `appolo.config.yaml` is untrusted (it
   arrives in pull requests). Its `models:` section may only name credential

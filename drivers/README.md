@@ -40,6 +40,16 @@ value (artemis #119). A dev build without a manifest additionally needs
 `APPOLO_ANDROID_DRIVER_SHA256`, `APPOLO_ANDROID_TEST_SHA256` and
 `APPOLO_IOS_RUNNER_SHA256` override the manifest.
 
+The manifest sits next to the artifacts, so anyone who can replace an artifact
+can rewrite it too: it only detects corruption (a truncated copy, a stale
+build), not tampering. For tamper protection a release compiles the hashes into
+`@appolo/devices` (`node scripts/pin-helper-checksums.mjs --android-driver <apk>
+--android-test <apk> --ios-runner <app>`, which writes
+`packages/devices/src/core/pinned-checksums.ts`; empty in development). Order of
+precedence: the env variables above, then the compiled-in hashes, then the
+manifest. The host copies each artifact into a private temp dir, hashes the copy
+and installs the copy, so it cannot be swapped between check and install.
+
 ## Session token and identity
 
 The host generates a random token per driver and passes it at launch

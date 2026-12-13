@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DriverNotReadyError } from '../types.js';
 import { Adb } from '../android/adb.js';
 import { PortAllocator } from '../core/ports.js';
-import { CHECKSUM_MANIFEST, expectedChecksum, sha256Artifact } from '../core/integrity.js';
+import { CHECKSUM_MANIFEST, expectedChecksum, installHelper, sha256Artifact } from '../core/integrity.js';
+import { InstallPolicy } from '@appolo/security';
 import { ANDROID_HIERARCHY, FakeHost, FakeRpc, IOS_HIERARCHY } from '../testing/fakes.js';
 import { artifactsDir, makeAndroid, makeIos } from './helpers.js';
 
@@ -263,6 +264,42 @@ test('helper install checks the pinned SHA-256; without one it needs an explicit
   await good.driver.start();
   assert.equal(good.host.adbCommands().filter((c) => c.startsWith('install')).length, 2);
   await good.driver.dispose();
+});
+
+test('pinned hashes compiled into the package take precedence over the sidecar manifest', () => {
+  const art = artifactsDir();
+  writeFileSync(join(art.dir, CHECKSUM_MANIFEST), JSON.stringify({ 'driver.apk': sha('tampered') }));
+  // An attacker who replaced the APK also rewrote the manifest next to it; the pinned hash wins.
+  assert.equal(expectedChecksum(art.driverApk, undefined, { key: 'android-driver', pinned: { 'android-driver': sha('apk') } }), sha('apk'));
+  assert.equal(expectedChecksum(art.driverApk, undefined, { key: 'android-driver', pinned: {} }), sha('tampered'), 'dev build: sidecar only');
+  assert.equal(expectedChecksum(art.driverApk, sha('env').toUpperCase(), { key: 'android-driver', pinned: { 'android-driver': sha('apk') } }), sha('env'), 'explicit env value first');
+});
+
+test('the helper installed is a private copy of what was hashed (no swap between check and install)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-toctou-'));
+  const apk = join(dir, 'driver.apk');
+  writeFileSync(apk, 'apk');
+  const policy = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], cliFlag: true });
+  let installed = '';
+  await installHelper(policy, { packageId: 'dev.appolo.driver', file: apk, sha256: sha('apk') }, false, async (f) => {
+    assert.notEqual(f, apk, 'installs a copy, not the original path');
+    writeFileSync(apk, 'evil'); // swapped right after the check
+    installed = readFileSync(f, 'utf8');
+  });
+  assert.equal(installed, 'apk', 'the verified bytes were installed');
+  // Bundles too, and symlinks (not covered by the tree hash) are not copied.
+  const app = join(dir, 'Runner.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), 'plist');
+  symlinkSync('/etc/hostname', join(app, 'link'));
+  const tree = await sha256Artifact(app);
+  let copied: string[] = [];
+  await installHelper(new InstallPolicy({ ownPackages: ['dev.appolo.runner'], cliFlag: true }), { packageId: 'dev.appolo.runner', file: app, sha256: tree }, false, async (f) => {
+    assert.notEqual(f, app);
+    copied = readdirSync(f);
+  });
+  assert.deepEqual(copied, ['Info.plist']);
+  await assert.rejects(installHelper(policy, { packageId: 'dev.appolo.driver', file: apk, sha256: sha('apk') }, false, async () => undefined), (e: Error) => e.message.includes(apk) && /mismatch/.test(e.message));
 });
 
 test('iOS runner bundle is checked with the tree hash the build script writes', async () => {

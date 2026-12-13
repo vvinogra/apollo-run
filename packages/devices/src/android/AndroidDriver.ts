@@ -69,8 +69,8 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
   return {
     driverApk,
     testApk,
-    driverSha256: expectedChecksum(driverApk, env['APPOLO_ANDROID_DRIVER_SHA256']),
-    testSha256: expectedChecksum(testApk, env['APPOLO_ANDROID_TEST_SHA256']),
+    driverSha256: expectedChecksum(driverApk, env['APPOLO_ANDROID_DRIVER_SHA256'], { key: 'android-driver' }),
+    testSha256: expectedChecksum(testApk, env['APPOLO_ANDROID_TEST_SHA256'], { key: 'android-test' }),
   };
 }
 

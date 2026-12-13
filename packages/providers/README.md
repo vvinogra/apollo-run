@@ -155,11 +155,15 @@ const { value, usage } = await llm.generateStructured({
 
 `CostMeter` holds every call for a run. Before each request `LlmClient` reserves the
 call's estimated cost (input estimated from the prompt, plus `maxOutputTokens`, or
-1024 output tokens when unset) with `reserve()`. A call is refused with
-`BudgetExceeded` (`scope: 'test' | 'run'`) once a limit is reached, or when spend plus
-the reservations of other in-flight calls plus its own estimate would pass the limit;
-a call with nothing else in flight is admitted until the limit is reached. This keeps
-parallel calls from all starting against the same remaining budget; overspend is
+1024 output tokens when unset) with `await reserve(testId, estimate, signal)`. A call
+is refused with `BudgetExceeded` (`scope: 'test' | 'run'`) only once actual spend
+reaches a limit. When spend plus the reservations of other in-flight calls plus its
+own estimate would pass the limit, the call waits (in order, cancelled by its
+`AbortSignal` with `LlmAbortedError`) until those calls settle, then is admitted or
+refused based on what they actually spent; a call with nothing else in flight is
+admitted until the limit is reached. `tryReserve()` is the non-waiting form (returns
+`undefined` when the call does not fit yet). This keeps parallel calls from all
+starting against the same remaining budget; overspend is
 bounded by how far the estimate is off. When a reply takes the test or run past its
 limit it was already paid for, so it is still returned, with `result.budgetExceeded`
 set; the next call is refused before spending. `charge()` (for usage made outside the

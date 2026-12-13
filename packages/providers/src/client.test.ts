@@ -277,7 +277,7 @@ test('timeouts above the timer limit are config errors, not 1 ms timeouts', asyn
   assert.equal(fake.calls.length, 0);
 });
 
-test('budget: parallel calls reserve their estimated cost and cannot all start under one limit', async () => {
+test('budget: parallel calls reserve their estimated cost, queue, and cannot all start under one limit', async () => {
   // ~1M input tokens per prompt on Opus 5.5 ($4/M input) against a $5 run limit.
   const prompt = 'x'.repeat(4_000_000);
   const fake = fakeFactory({ 'anthropic/claude-opus-5-5': Array.from({ length: 5 }, () => ({ text: 'hi', inputTokens: 1_000_000, outputTokens: 0 })) });
@@ -286,11 +286,15 @@ test('budget: parallel calls reserve their estimated cost and cannot all start u
   const rs = await Promise.allSettled(Array.from({ length: 5 }, () => client.generateText({ role: 'planner', messages: [{ role: 'user', content: prompt }], signal: signal() })));
   const ok = rs.filter((r) => r.status === 'fulfilled');
   const refused = rs.filter((r) => r.status === 'rejected' && r.reason instanceof BudgetExceeded);
-  assert.equal(ok.length, 1);
-  assert.equal(refused.length, 4);
-  assert.equal(fake.calls.length, 1, 'refused calls never reach the provider');
-  assert.equal(meter.total().costUsd, 4);
-  assert.equal(meter.calls().length, 1, 'every billed request has its result returned');
+  // The first call runs; the others wait for it rather than failing with $0 spent. With $4 of $5
+  // spent the next one runs alone (overshoot bounded by one call); the rest then see the
+  // limit reached and are refused.
+  assert.equal(ok.length, 2);
+  assert.equal(refused.length, 3);
+  assert.equal(fake.calls.length, 2, 'refused calls never reach the provider');
+  assert.equal(meter.total().costUsd, 8);
+  assert.equal(meter.calls().length, 2, 'every billed request has its result returned');
+  assert.ok(rs.some((r) => r.status === 'fulfilled' && r.value.budgetExceeded), 'the overshooting reply reports the overrun');
 });
 
 test('timed-out and aborted requests are recorded with their outcome', async () => {

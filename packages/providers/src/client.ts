@@ -303,7 +303,7 @@ export class LlmClient implements ModelRouter {
       tokens: inputTokens + outputTokens,
       costUsd: costOf({ inputTokens, outputTokens, cachedInputTokens: 0, cacheWriteTokens: 0 }, price.price),
     };
-    const reservation = this.meter.reserve(opts.testId, estimate);
+    const reservation = await this.meter.reserve(opts.testId, estimate, opts.signal);
     const deadline = createDeadline(timeoutMs, opts.signal, `${opts.role} call to ${ref.id}`);
     let settled = false;
 

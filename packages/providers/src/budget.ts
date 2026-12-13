@@ -1,4 +1,4 @@
-import { BudgetExceeded, type BudgetScope } from './errors.js';
+import { BudgetExceeded, LlmAbortedError, type BudgetScope } from './errors.js';
 import { addUsage, emptyUsage, type Role, type Usage } from './types.js';
 
 export interface BudgetLimits {
@@ -79,6 +79,13 @@ interface Bucket {
   records: CallRecord[];
 }
 
+interface Waiter {
+  testId: string | undefined;
+  estimate: SpendEstimate;
+  resolve(r: Reservation): void;
+  reject(e: unknown): void;
+}
+
 const newBucket = (): Bucket => ({ spent: emptyUsage(), reservedUsd: 0, reservedTokens: 0, inFlight: 0, records: [] });
 
 /**
@@ -86,9 +93,11 @@ const newBucket = (): Bucket => ({ spent: emptyUsage(), reservedUsd: 0, reserved
  *
  * Concurrency: `reserve` holds the estimated cost of each in-flight call, so parallel calls
  * cannot all start against the same remaining budget. A call is admitted when spend plus
- * reservations plus its own estimate fits under the limit; a call with nothing else in flight
- * is admitted whenever the limit is not yet reached (so a large `maxOutputTokens` cannot wedge
- * a serial run), which bounds overspend to the overshoot of a single call.
+ * reservations plus its own estimate fits under the limit; otherwise it waits (FIFO, cancelled
+ * by its AbortSignal) until in-flight calls settle. BudgetExceeded is thrown only from actual
+ * spend, never from reservations. A call with nothing else in flight is admitted whenever the
+ * limit is not yet reached (so a large `maxOutputTokens` cannot wedge a serial run), which
+ * bounds overspend to the overshoot of a single call.
  *
  * `charge` records a call and throws `BudgetExceeded` if a limit is now exceeded.
  * `settle` records a call without throwing and reports whether a limit is now exceeded, so a
@@ -101,6 +110,7 @@ export class CostMeter {
   private defaultTestLimits: BudgetLimits;
   private readonly testLimits = new Map<string, BudgetLimits>();
   private seq = 0;
+  private readonly waiters: Waiter[] = [];
 
   constructor(limits: { run?: BudgetLimits; perTest?: BudgetLimits } = {}) {
     this.runLimits = limits.run ?? {};
@@ -110,12 +120,15 @@ export class CostMeter {
   /** Set or change limits (the runner sets these from the test spec and CLI flags). */
   setRunLimits(limits: BudgetLimits): void {
     this.runLimits = limits;
+    this.wake();
   }
   setDefaultTestLimits(limits: BudgetLimits): void {
     this.defaultTestLimits = limits;
+    this.wake();
   }
   setTestLimits(testId: string, limits: BudgetLimits): void {
     this.testLimits.set(testId, limits);
+    this.wake();
   }
 
   private limitsFor(testId: string): BudgetLimits {
@@ -139,14 +152,55 @@ export class CostMeter {
 
   /**
    * `check`, then hold `estimate` against the run and test until the call is settled or
-   * released. Throws BudgetExceeded when the limit is reached, or when other in-flight calls
-   * already hold enough that this one would not fit.
+   * released. If other in-flight calls already hold enough that this one would not fit, waits
+   * for them to settle. Rejects with BudgetExceeded once actual spend reaches a limit, and with
+   * LlmAbortedError when `signal` aborts while waiting.
    */
-  reserve(testId: string | undefined, estimate: SpendEstimate): Reservation {
+  reserve(testId: string | undefined, estimate: SpendEstimate, signal?: AbortSignal): Promise<Reservation> {
+    if (signal?.aborted) return Promise.reject(new LlmAbortedError(signal.reason));
+    try {
+      if (this.waiters.length === 0) {
+        const r = this.tryReserve(testId, estimate);
+        if (r) return Promise.resolve(r);
+      } else {
+        this.check(testId);
+      }
+    } catch (e) {
+      return Promise.reject(e);
+    }
+    return new Promise<Reservation>((resolve, reject) => {
+      const waiter: Waiter = {
+        testId,
+        estimate,
+        resolve: (r) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(r);
+        },
+        reject: (e) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(e);
+        },
+      };
+      const onAbort = (): void => {
+        const i = this.waiters.indexOf(waiter);
+        if (i >= 0) this.waiters.splice(i, 1);
+        waiter.reject(new LlmAbortedError(signal?.reason));
+        this.wake();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  /**
+   * Synchronous `reserve`: the reservation, or undefined when in-flight reservations leave no
+   * room right now. Throws BudgetExceeded only when actual spend has reached a limit.
+   */
+  tryReserve(testId: string | undefined, estimate: SpendEstimate): Reservation | undefined {
     this.check(testId);
-    this.admit('run', this.run, this.runLimits, estimate);
     const tb = testId !== undefined ? this.bucket(testId) : undefined;
-    if (tb && testId !== undefined) this.admit('test', tb, this.limitsFor(testId), estimate);
+    if (!this.fits(this.run, this.runLimits, estimate)) return undefined;
+    if (tb && testId !== undefined && !this.fits(tb, this.limitsFor(testId), estimate)) return undefined;
     const hold = (b: Bucket, sign: 1 | -1): void => {
       b.reservedUsd += sign * estimate.costUsd;
       b.reservedTokens += sign * estimate.tokens;
@@ -163,19 +217,38 @@ export class CostMeter {
         open = false;
         hold(this.run, -1);
         if (tb) hold(tb, -1);
+        this.wake();
       },
     };
   }
 
-  private admit(scope: BudgetScope, b: Bucket, limits: BudgetLimits, est: SpendEstimate): void {
-    if (b.inFlight === 0) return; // the at-limit check already passed; a lone call may proceed
-    if (limits.usd !== undefined && b.spent.costUsd + b.reservedUsd + est.costUsd > limits.usd) {
-      throw new BudgetExceeded(scope, b.spent.costUsd, { usd: limits.usd });
+  /** Admit queued calls, in order, that now fit; fail those whose budget is now spent. */
+  private wake(): void {
+    for (let i = 0; i < this.waiters.length;) {
+      const w = this.waiters[i]!;
+      let r: Reservation | undefined;
+      try {
+        r = this.tryReserve(w.testId, w.estimate);
+      } catch (e) {
+        this.waiters.splice(i, 1);
+        w.reject(e);
+        continue;
+      }
+      if (!r) {
+        i++;
+        continue;
+      }
+      this.waiters.splice(i, 1);
+      w.resolve(r);
     }
+  }
+
+  private fits(b: Bucket, limits: BudgetLimits, est: SpendEstimate): boolean {
+    if (b.inFlight === 0) return true; // the at-limit check already passed; a lone call may proceed
+    if (limits.usd !== undefined && b.spent.costUsd + b.reservedUsd + est.costUsd > limits.usd) return false;
     const tokens = b.spent.inputTokens + b.spent.outputTokens;
-    if (limits.tokens !== undefined && tokens + b.reservedTokens + est.tokens > limits.tokens) {
-      throw new BudgetExceeded(scope, b.spent.costUsd, { tokens: limits.tokens, spentTokens: tokens });
-    }
+    if (limits.tokens !== undefined && tokens + b.reservedTokens + est.tokens > limits.tokens) return false;
+    return true;
   }
 
   /** Record a call, then throw BudgetExceeded if it took the test or run over its limit. */
@@ -190,10 +263,12 @@ export class CostMeter {
    * returns the BudgetExceeded error when the call took the test or run over its limit.
    */
   settle(reservation: Reservation | undefined, record: Omit<CallRecord, 'seq'>): { record: CallRecord; exceeded?: BudgetExceeded } {
-    reservation?.release();
     const full: CallRecord = { ...record, seq: ++this.seq };
     this.add(this.run, full);
     if (full.testId !== undefined) this.add(this.bucket(full.testId), full);
+    // Release after recording the spend, so queued calls see it.
+    if (reservation) reservation.release();
+    else this.wake();
     const exceeded = this.over('run', this.run.spent, this.runLimits)
       ?? (full.testId !== undefined ? this.over('test', this.total(full.testId), this.limitsFor(full.testId)) : undefined);
     return exceeded ? { record: full, exceeded } : { record: full };

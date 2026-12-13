@@ -32,6 +32,12 @@ export interface ResolvedAction {
   selector?: Selector;
   before: string; // screenshot hash
   after: string;
+  /**
+   * `false` when the stored action is not what replay should send: its typed text or url went
+   * through a scrub other than the vault's (the caller's scrub, or `***` for a value resolved
+   * outside the vault), so resolving it again would not give what was typed. Absent means replayable.
+   */
+  replayable?: boolean;
 }
 
 export interface Agent {
@@ -79,10 +85,11 @@ export {
   SWIPE_MARGIN,
   type FlashEvent,
   type FlashStepInput,
+  type ShortSecretInfo,
   type TargetGrounding,
   type ValidateOutcome,
 } from './flash.js';
-export { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecrets, type StepSecretsSource } from './secrets.js';
+export { scrubEvents, secretsForStep, MIN_REFUSED_LITERAL_LENGTH, type ScrubEventsOptions, type StepSecrets, type StepSecretsSource } from './secrets.js';
 export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';
 export { screenFingerprint, isOpaqueHierarchy, NoProgressGuard, DEFAULT_MAX_NO_CHANGE, DEFAULT_MAX_REPEATS, type ProgressOptions, type Stuck } from './progress.js';

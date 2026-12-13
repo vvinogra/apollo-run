@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SecretVault } from '@appolo/spec';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@appolo/devices';
-import { runFlashStep, SecretRedactor, selectorOf, type FlashEvent } from '../flash.js';
+import { runFlashStep, SecretRedactor, selectorOf, type FlashEvent, type ShortSecretInfo } from '../flash.js';
+import type { Scrub } from '../observation.js';
 import { scrubEvents, secretsForStep } from '../secrets.js';
 import { fakeLlm, node, observation, reply } from './support.js';
 
@@ -56,7 +57,9 @@ test('secretsForStep resolves only the declared secrets and scrubs every vault v
 test('the redactor keeps placeholder tokens whole', () => {
   const r = new SecretRedactor();
   r.note('${secrets.pin}', 'pin');
-  assert.equal(r.redact('typed ${secrets.pin}: pin'), 'typed ${secrets.pin}: ***');
+  assert.equal(r.redact('typed ${secrets.pin}: pin'), 'typed ${secrets.pin}: ${secrets.pin}');
+  r.note('a ${secrets.x} b ${secrets.y}', 'a xxx b yyy');
+  assert.equal(r.redact('a xxx b yyy, xxx b yyy, ${secrets.x}'), '***, ***, ${secrets.x}');
 });
 
 test('scrubEvents deep-scrubs a copy and leaves the original event and screenshot alone', () => {
@@ -188,9 +191,10 @@ test('a caller scrub that rewrites part of a resolved value does not defeat the 
   assert.deepEqual(driver.performed, [{ type: 'input_text', text: VALUE }]);
   const failed = events.find((e) => e.type === 'action-failed');
   assert.ok(failed && failed.type === 'action-failed');
-  assert.equal(failed.error, 'refused ***');
-  assert.equal(res.reason, 'saw ***');
-  assert.ok(!JSON.stringify(res).includes('Pass####word'));
+  // A value resolved from a single placeholder reads as that placeholder.
+  assert.equal(failed.error, 'refused ${secrets.p}');
+  assert.equal(res.reason, 'saw ${secrets.p}');
+  assert.ok(!JSON.stringify(res).includes('Pass####word') && !JSON.stringify(res).includes(VALUE));
 });
 
 test('vault values become their placeholders, not ***, in text the step keeps', async () => {
@@ -204,12 +208,12 @@ test('vault values become their placeholders, not ***, in text the step keeps', 
   assert.equal(failed.error, 'refused user ${secrets.pin}');
   assert.equal(res.reason, 'shows user ${secrets.pin}');
 
-  // The redactor skips what the caller's scrub maps back to the template, and keeps what it does not.
-  const r = new SecretRedactor(secretsForStep(vault(), ['pin']).scrub);
+  // The redactor maps a value resolved from a single placeholder back to it, whatever the caller's scrub does.
+  const r = new SecretRedactor();
   r.note('user ${secrets.pin}', `user ${PIN}`);
-  assert.equal(r.redact(`user ${PIN}`), `user ${PIN}`);
+  assert.equal(r.redact(`user ${PIN}`), 'user ${secrets.pin}');
   r.note('${secrets.x}', 'not-in-vault');
-  assert.equal(r.redact('a not-in-vault b'), 'a *** b');
+  assert.equal(r.redact('a not-in-vault b'), 'a ${secrets.x} b');
 });
 
 test('scrubEvents keeps keys and type discriminants when a vault value is "type" or "observe"', () => {
@@ -241,12 +245,26 @@ test('a short secret (allowShortSecrets) is typed but not redacted from events, 
   assert.deepEqual(driver.performed, [{ type: 'input_text', text: SHORT }]);
   assert.equal(res.status, 'passed', res.reason);
   assert.equal(res.reason, 'typed pe');
-  assert.ok(events.every((e) => !JSON.stringify(e).includes('***') && JSON.stringify(e).includes('"type":"')));
+  assert.ok(events.every((e) => !JSON.stringify(e).includes('***')));
   assert.ok(events.some((e) => e.type === 'observe' && e.observation.hierarchy.some((n) => n.text === 'type here')));
+  // The step says once that the value is not redacted, by name, never by value.
+  assert.deepEqual(events.filter((e) => e.type === 'secret-too-short'), [{ type: 'secret-too-short', secret: 'pin', length: 2 }]);
 
-  const r = new SecretRedactor();
+  // A record keyed by the short value keeps its key.
+  const got: FlashEvent[] = [];
+  scrubEvents((e) => got.push(e), secretsForStep(v, ['pin']).scrub)!({ type: 'act', action: { type: 'launch_app', appId: 'com.example.app', args: { [SHORT]: SHORT } } });
+  assert.ok(got[0]!.type === 'act' && got[0]!.action.type === 'launch_app');
+  assert.deepEqual(got[0]!.action.args, { [SHORT]: SHORT });
+
+  const short: ShortSecretInfo[] = [];
+  const r = new SecretRedactor({ onTooShort: (info) => short.push(info) });
   r.note('${secrets.pin}', SHORT);
+  r.note('${secrets.pin}', SHORT);
+  r.note('id ${secrets.a}${secrets.b}', 'id xy');
   assert.equal(r.redact('type pe'), 'type pe');
+  // Once per value; a value from more than one placeholder is reported by length only.
+  assert.deepEqual(short, [{ secret: 'pin', length: 2 }, { length: 2 }]);
+  assert.ok(!JSON.stringify(short).includes(SHORT));
 });
 
 test('with secrets, the literal value of an undeclared secret is not typed, and actions in the result are scrubbed', async () => {
@@ -293,12 +311,108 @@ test('scrubEvents copies Maps, Sets, Errors, Dates and typed arrays like scrubDe
   assert.equal(error.message, `bad ${PIN}`, 'the original was changed');
 });
 
-test('the redactor re-sorts its values after a new note', () => {
+test('the redactor re-sorts its values after a new note, and a value inside another is matched whole', () => {
   const r = new SecretRedactor();
   r.note('${secrets.a}', 'abc');
-  assert.equal(r.redact('abcdef'), '***def');
+  assert.equal(r.redact('abcdef'), '${secrets.a}def');
   r.note('${secrets.b}', 'abcdef');
-  assert.equal(r.redact('abcdef abc'), '*** ***');
+  assert.equal(r.redact('abcdef abc'), '${secrets.b} ${secrets.a}');
+});
+
+test('the redactor redacts in one pass: a later value never corrupts a token put in for an earlier one', () => {
+  const r = new SecretRedactor();
+  r.note('${secrets.pin}', `pin${PIN}`);
+  // A value that the replacement token itself contains.
+  r.note('${secrets.word}', 'secrets');
+  r.note('x ${secrets.a} y ${secrets.b}', 'x one y two');
+  assert.equal(r.redact(`pin${PIN} secrets x one y two`), '${secrets.pin} ${secrets.word} ***');
+});
+
+test('the redactor masks a value that an exact-match or word-boundary caller scrub misses', async () => {
+  const exact: Scrub = (t) => (t === PIN ? '${secrets.pin}' : t);
+  const wordBoundary: Scrub = (t) => t.replace(new RegExp(`\\b${PIN}\\b`, 'g'), '${secrets.pin}');
+  for (const scrub of [exact, wordBoundary]) {
+    const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: '${secrets.pin}', target: null }), done(`Your PIN is ${PIN}, id${PIN}`)] });
+    const driver = new FakeDriver([login(), observation([node({ text: `Your PIN is ${PIN}` }), node({ index: 2, id: `id${PIN}` })])]);
+    const events: FlashEvent[] = [];
+    const res = await run({ driver, llm, resolve: (t) => t.replaceAll('${secrets.pin}', PIN), scrub, onEvent: (e) => events.push(e) });
+    assert.equal(res.status, 'passed', res.reason);
+    assert.equal(res.reason, 'Your PIN is ${secrets.pin}, id${secrets.pin}');
+    // Redaction is direct too.
+    const r = new SecretRedactor();
+    r.note('${secrets.pin}', PIN);
+    const step: Scrub = (t) => r.redact(scrub(r.redact(t)));
+    assert.equal(step(`Your PIN is ${PIN}`), 'Your PIN is ${secrets.pin}');
+    assert.equal(step(`id${PIN}`), 'id${secrets.pin}');
+    assert.equal(step(`PIN:${PIN}x`), 'PIN:${secrets.pin}x');
+  }
+});
+
+test('resolve refuses only a whole-token raw value of 8+ characters of an undeclared secret', () => {
+  const v = new SecretVault({ adminUser: 'admin', otp: '1234', pin: PIN, apiKey: 'k3y/ABCDEFGH' });
+  const s = secretsForStep(v, ['pin']);
+  for (const text of ['administrator', 'call 555-1234', 'Order #12345', 'search admin panel', '${secrets.pin}', 'MTIzNA', 'xk3y/ABCDEFGH', 'k3y/ABCDEFGHI']) {
+    assert.doesNotThrow(() => s.resolve(text), text);
+  }
+  for (const text of ['k3y/ABCDEFGH', 'key: k3y/ABCDEFGH.', '(k3y/ABCDEFGH)']) {
+    assert.throws(() => s.resolve(text), /value of secret "apiKey", which this test does not declare; not typed/, text);
+  }
+  // Encoded forms are not refused.
+  assert.doesNotThrow(() => s.resolve(encodeURIComponent('k3y/ABCDEFGH')));
+  // Allowed literals are named, never shown; declared values are not.
+  assert.deepEqual(s.literals('administrator'), ['adminUser']);
+  assert.deepEqual(s.literals('call 555-1234'), ['otp']);
+  assert.deepEqual(s.literals(`pin ${PIN}`), []);
+  assert.deepEqual(s.literals('Order #12345'), ['otp']);
+
+  // A value a declared secret also has is typed and not warned about.
+  const shared = secretsForStep(new SecretVault({ a_shared: 'samepass1', b_mine: 'samepass1' }), ['b_mine']);
+  assert.equal(shared.resolve('samepass1'), 'samepass1');
+  assert.deepEqual(shared.literals('samepass1'), []);
+});
+
+test('with secrets, a short undeclared value in typed text is typed with a secret-literal warning that names it', async () => {
+  const v = new SecretVault({ adminUser: 'admin', pin: PIN });
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: 'administrator', target: null }), done('ok')] });
+  const driver = new FakeDriver([login()]);
+  const events: FlashEvent[] = [];
+  const res = await run({ driver, llm, secrets: { vault: v, testSecrets: ['pin'] }, onEvent: (e) => events.push(e) });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(driver.performed, [{ type: 'input_text', text: 'administrator' }]);
+  assert.deepEqual(events.filter((e) => e.type === 'secret-literal'), [{ type: 'secret-literal', secret: 'adminUser' }]);
+});
+
+test('result actions map only vault values to placeholders, and mark text another scrub changes as not replayable', async () => {
+  const { llm } = fakeLlm({
+    planner: [
+      act({ type: 'input_text', text: '${secrets.pin}', target: null }),
+      act({ type: 'input_text', text: `literal ${PIN}`, target: null }),
+      act({ type: 'input_text', text: 'Alice', target: null }),
+      done('ok'),
+    ],
+  });
+  const res = await run({
+    driver: new FakeDriver([login()]), llm, maxActions: 5,
+    secrets: { vault: vault(), testSecrets: ['pin'] },
+    scrub: (t) => t.replaceAll('Alice', '<name>'),
+  });
+  assert.equal(res.status, 'passed', res.reason);
+  assert.deepEqual(res.actions.map((a) => [a.action, a.replayable]), [
+    [{ type: 'input_text', text: '${secrets.pin}' }, undefined],
+    [{ type: 'input_text', text: 'literal ${secrets.pin}' }, undefined],
+    [{ type: 'input_text', text: '<name>' }, false],
+  ]);
+
+  // Without a vault: a placeholder is replayable; a resolved value typed literally is `***` and not.
+  const { llm: llm2 } = fakeLlm({
+    planner: [act({ type: 'input_text', text: '${secrets.p}', target: null }), act({ type: 'input_text', text: 'Pass1234word!', target: null }), done('ok')],
+  });
+  const res2 = await run({ driver: new FakeDriver([login()]), llm: llm2, resolve: (t) => t.replaceAll('${secrets.p}', 'Pass1234word') });
+  assert.equal(res2.status, 'passed', res2.reason);
+  assert.deepEqual(res2.actions.map((a) => [a.action, a.replayable]), [
+    [{ type: 'input_text', text: '${secrets.p}' }, undefined],
+    [{ type: 'input_text', text: '***' }, false],
+  ]);
 });
 
 test('selectorOf drops a role that the scrub changes', () => {
@@ -337,8 +451,8 @@ for (const mode of ['vault', 'resolve'] as const) {
     assert.deepEqual(driver.performed, [{ type: 'deep_link', url: sentUrl }, { type: 'deep_link', url: sentUrl }]);
     const failed = events.find((e) => e.type === 'action-failed');
     assert.ok(failed && failed.type === 'action-failed');
-    // The vault maps the url back to its template; without one, the redactor masks it.
-    const masked = mode === 'vault' ? template : '***';
+    // The vault maps the url back to its template; without one, the redactor maps the value back to its placeholder.
+    const masked = template;
     assert.equal(failed.error, `cannot open ${masked}`);
     assert.equal(res.reason, `opened ${masked}`);
     assert.deepEqual(res.actions.map((a) => a.action), [{ type: 'deep_link', url: template }]);

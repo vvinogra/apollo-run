@@ -1,4 +1,4 @@
-import type { SecretVault } from '@appolo/spec';
+import { secretPlaceholder, type SecretVault } from '@appolo/spec';
 import type { FlashEvent } from './flash.js';
 import type { Scrub } from './observation.js';
 
@@ -6,6 +6,12 @@ import type { Scrub } from './observation.js';
 export interface StepSecrets {
   /** Resolves `${secrets.x}` for the device. Throws for any secret the test did not declare. */
   resolve: (text: string) => string;
+  /**
+   * Names (never values) of the undeclared vault secrets whose value, or an encoded form of it,
+   * appears in `text` without making `resolve` refuse it (see secretsForStep). A value that a
+   * declared secret also has is not listed. runFlashStep emits a `secret-literal` event for each.
+   */
+  literals: (text: string) => string[];
   /** Replaces every secret value in the vault (and its encoded forms) with its placeholder. */
   scrub: Scrub;
 }
@@ -20,14 +26,28 @@ export interface StepSecretsSource {
 const SECRET_TOKEN = /\$\{secrets\.([A-Za-z0-9_-]+)\}/g;
 
 /**
- * `resolve` and `scrub` for a step, from the env vault and the test's declared secrets.
+ * Shortest raw value of an undeclared secret that `resolve` refuses to type. Shorter values (a
+ * user name `admin`, a PIN `1234`) collide with ordinary text: refusing them would block typing
+ * `administrator` or `call 555-1234`.
+ */
+export const MIN_REFUSED_LITERAL_LENGTH = 8;
+
+/** A `\w` neither before nor after: the value is a whole token of the text (or the whole text). */
+const wholeToken = (value: string): RegExp => new RegExp(`(?<!\\w)${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\w)`);
+
+/**
+ * `resolve`, `literals` and `scrub` for a step, from the env vault and the test's declared secrets.
  *
  * `resolve` uses `vault.forTest(testSecrets)`: only the secrets the test declared can be typed, so
  * a prompt-injected `${secrets.other}` throws instead of typing another test's secret. It also
- * throws when the text holds the literal value (or an encoded form) of a vault secret the test did
- * not declare, so a planner that read another test's secret off the screen cannot type it either;
- * inside runFlashStep either throw is a failed action and nothing is typed. This call throws at once
- * when a declared secret is unknown or has no value.
+ * throws when the text holds, as a whole token (bounded by non-word characters or the ends of the
+ * text), the raw value of a vault secret the test did not declare that is at least
+ * MIN_REFUSED_LITERAL_LENGTH characters long, so a planner that read another test's password off
+ * the screen cannot type it. Encoded forms are not checked, nor values that a declared secret
+ * also has. Any other appearance of an undeclared value (inside a word, a short value, an encoded
+ * form) is typed: `literals` names those secrets so the step can warn. Inside runFlashStep either
+ * throw is a failed action and nothing is typed. This call throws at once when a declared secret
+ * is unknown or has no value.
  *
  * `scrub` masks every value in the vault, not only the test's: a secret of another test (or a
  * shared account) that shows up on screen or in a driver error must not reach a prompt, log or
@@ -38,16 +58,38 @@ const SECRET_TOKEN = /\$\{secrets\.([A-Za-z0-9_-]+)\}/g;
 export function secretsForStep(vault: SecretVault, testSecrets: Iterable<string>): StepSecrets {
   const declared = new Set(testSecrets);
   const scoped = vault.forTest(declared);
+  /** Raw values by name. A scoped vault passed in resolves only its own scope: the rest are skipped. */
+  const values = new Map<string, string>();
+  for (const name of vault.names) {
+    try {
+      values.set(name, vault.resolve(secretPlaceholder(name)));
+    } catch {
+      // Outside the given vault's scope: it cannot be typed through this vault either.
+    }
+  }
+  const declaredValues = new Set([...declared].map((n) => values.get(n)).filter((v): v is string => v !== undefined));
+  /** Undeclared secrets refused as whole tokens: long enough, and not shared with a declared secret. */
+  const refused = [...values]
+    .filter(([name, value]) => !declared.has(name) && value.length >= MIN_REFUSED_LITERAL_LENGTH && !declaredValues.has(value))
+    .map(([name, value]) => ({ name, pattern: wholeToken(value) }));
   return {
     resolve: (text) => {
       // Placeholders first: an undeclared `${secrets.x}` gets the scoped vault's own error.
       const out = scoped.resolve(text);
-      for (const [, name] of vault.scrub(text).matchAll(SECRET_TOKEN)) {
-        if (!declared.has(name!)) {
+      for (const { name, pattern } of refused) {
+        if (pattern.test(text)) {
           throw new Error(`the text holds the value of secret "${name}", which this test does not declare; not typed`);
         }
       }
       return out;
+    },
+    literals: (text) => {
+      const names = new Set<string>();
+      for (const [, name] of vault.scrub(text).matchAll(SECRET_TOKEN)) {
+        const value = values.get(name!);
+        if (!declared.has(name!) && value !== undefined && !declaredValues.has(value)) names.add(name!);
+      }
+      return [...names].sort();
     },
     scrub: (text) => vault.scrub(text),
   };
@@ -70,7 +112,8 @@ export interface ScrubEventsOptions {
  * and `validate` groundings, planner decisions, actions, errors and reasons. Object keys are field
  * names and stay as they are, except the keys of the record-typed fields `args` and `permissions`
  * (launch_app, set_permissions), which are data. A `type` field is a discriminant and is never
- * scrubbed, so a secret whose value is `observe` or `type` cannot change an event's shape.
+ * scrubbed, so a secret whose value is `observe` or `type` cannot change an event's shape. The
+ * `secret` name of `secret-literal` and `secret-too-short` events is a name, not a value, and is kept.
  * Binary data (screenshots) is not scrubbed; see ScrubEventsOptions. The sink gets a copy: the event
  * the loop emitted is never changed. With no sink, returns undefined.
  */
@@ -78,6 +121,10 @@ export function scrubEvents(onEvent: ((event: FlashEvent) => void) | undefined, 
   if (!onEvent) return undefined;
   return (event) => {
     const out = scrubEventValue(event, scrub) as FlashEvent;
+    // A secret's name is not its value: kept, or a value inside the name (`admin` in `adminUser`) would garble it.
+    if ((event.type === 'secret-literal' || event.type === 'secret-too-short') && out.type === event.type && event.secret !== undefined) {
+      out.secret = event.secret;
+    }
     // Judged on the event the loop emitted, not on the copy.
     if (options.dropScreenshots && event.type === 'observe' && out.type === 'observe') {
       out.observation = { ...out.observation, screenshot: new Uint8Array(0) };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
 import { runFlashStep, type FlashEvent } from '../flash.js';
 import { isOpaqueHierarchy, NoProgressGuard, screenFingerprint } from '../progress.js';
-import { fakeLlm, node, observation, promptOf, reply } from './support.js';
+import { fakeLlm, node, observation, promptOf, reply } from '../testing/support.js';
 
 const shot = (n: number) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, n]);
 

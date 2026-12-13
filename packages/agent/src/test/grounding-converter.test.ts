@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { centerOf, GroundingError, normalizedToPoint, resolveIndex } from '../grounding-converter.js';
-import { node } from './support.js';
+import { node } from '../testing/support.js';
 
 const phone = { width: 1080, height: 2400 };
 

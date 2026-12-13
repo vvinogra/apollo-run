@@ -5,7 +5,7 @@ import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation }
 import { runFlashStep, SecretRedactor, selectorOf, type FlashEvent, type ShortSecretInfo } from '../flash.js';
 import type { Scrub } from '../observation.js';
 import { scrubEvents, secretsForStep } from '../secrets.js';
-import { fakeLlm, node, observation, reply } from './support.js';
+import { fakeLlm, node, observation, reply } from '../testing/support.js';
 
 const PIN = '482913';
 const OTHER = 'tok-other-999';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { StructuredOutputError, toProviderJsonSchema } from '@appolo/providers';
 import { DEVICE_SETTINGS_ACTIONS, plan, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError } from '../planner.js';
 import { ACTION_VARIANTS, ActionIntent, actionCatalog } from '../intents.js';
-import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from './support.js';
+import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from '../testing/support.js';
 
 const screen = observation([node({ index: 4, role: 'android.widget.Button', text: 'Sign in' })]);
 const base = { plan: '[→ Sign in]', think: 'The Sign in button is visible.' };

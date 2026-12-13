@@ -4,7 +4,7 @@ import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation }
 import { LlmError } from '@appolo/providers';
 import { runFlashStep, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VERIFIER_HISTORY_LINES, type VerifierAction } from '../verifier.js';
-import { fakeLlm, node, observation, promptOf, reply, signal, VERIFIER_MODEL } from './support.js';
+import { fakeLlm, node, observation, promptOf, reply, signal, VERIFIER_MODEL } from '../testing/support.js';
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 

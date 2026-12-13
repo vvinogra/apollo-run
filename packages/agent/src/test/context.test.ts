@@ -8,7 +8,7 @@ import {
 } from '../context.js';
 import { runFlashStep, type FlashEvent } from '../flash.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt } from '../planner.js';
-import { fakeLlm, observation, reply } from './support.js';
+import { fakeLlm, observation, reply } from '../testing/support.js';
 
 /** A screen with `n` buttons and a title naming `id`, and a screenshot unique to `id`. */
 function screen(id: number, n = 5): Observation {

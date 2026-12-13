@@ -4,7 +4,7 @@ import { DriverNotReadyError, type DeviceInfo, type Driver, type DriverAction, t
 import { runFlashStep, screenshotHash, UNVERIFIED_MAX_AGE_MS, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { contextSignature, sameBounds, sameElement, validateTarget } from '../validator.js';
 import type { StructuredLlm } from '../planner.js';
-import { fakeLlm, node, observation, promptOf, reply, VERIFIER_MODEL } from './support.js';
+import { fakeLlm, node, observation, promptOf, reply, VERIFIER_MODEL } from '../testing/support.js';
 
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
 import { CostMeter, LlmClient } from '@appolo/providers';
-import { fakeFactory, promptText, type FakeStep } from '@appolo/providers/dist/test-support/fake.js';
+import { fakeFactory, promptText, type FakeStep } from '@appolo/providers/testing';
 import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { SinkError, expectedText, runTest, type ArtifactSink, type TestEvent, type TestResult } from './run-test.js';

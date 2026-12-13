@@ -6,8 +6,8 @@ import { estimateTokens, jsonInstruction, CHARS_PER_TOKEN, IMAGE_TOKENS } from '
 import { SecretVault } from '@appolo/spec';
 import { runFlashStep, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { fitPlannerPrompt, MESSAGE_CHARS_PER_TOKEN, REPAIR_RESERVE } from '../context.js';
-import { fakeLlm, promptOf, reply, GROUNDER_MODEL, PLANNER_MODEL, VERIFIER_MODEL } from './support.js';
-import { FakeApp, loginApp, notesApp, shopApp, SHOP_APP } from './fake-app.js';
+import { fakeLlm, promptOf, reply, GROUNDER_MODEL, PLANNER_MODEL, VERIFIER_MODEL } from '../testing/support.js';
+import { FakeApp, loginApp, notesApp, shopApp, SHOP_APP } from '../testing/fake-app.js';
 
 type Thought = { plan: string; think: string };
 const base: Thought = { plan: '[→ step]', think: 'thinking' };

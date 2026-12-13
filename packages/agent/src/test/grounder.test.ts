@@ -5,7 +5,7 @@ import { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, Ground
 import { formatObservation } from '../observation.js';
 import { fitGrounderPrompt, MIN_ELEMENTS, REPAIR_RESERVE } from '../context.js';
 import { GroundingError } from '../grounding-converter.js';
-import { fakeLlm, GROUNDER_MODEL, node, observation, promptOf, reply, signal } from './support.js';
+import { fakeLlm, GROUNDER_MODEL, node, observation, promptOf, reply, signal } from '../testing/support.js';
 
 const search = node({ index: 12, role: 'android.widget.ImageButton', label: 'Search', bounds: { x: 900, y: 100, width: 120, height: 80 } });
 const title = node({ index: 13, role: 'android.widget.TextView', text: 'Inbox', bounds: { x: 0, y: 100, width: 600, height: 80 } });

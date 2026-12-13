@@ -1,4 +1,4 @@
-// The exit-code table in exit-codes.ts, row by row (openspec/changes/add-ci-reporting, "Exit codes").
+// The exit-code table in exit-codes.ts, row by row (openspec/specs/ci-reporting, "Exit codes").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EXIT_FAILED, EXIT_INFRA, EXIT_OK, exitCodeFor, testExitCode, type ExitTest, type RunProblemKind } from './exit-codes.js';

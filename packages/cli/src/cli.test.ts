@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import type { Driver } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
@@ -195,6 +195,146 @@ test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0
   script(z);
   assert.equal(await main(['run', '--retries', '0'], z.deps), 1, 'no retry: the failure stands');
   assert.equal(z.released.length, 1);
+});
+
+// ---- ci-reporting spec scenarios, end to end through `main` (the runner tests cover them on runSuite) ----
+
+interface SummaryJson {
+  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
+  tests: { id: string; status: string; reason: string | null; budgetScope: string | null }[];
+}
+const readSummary = async (w: World): Promise<SummaryJson> =>
+  JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as SummaryJson;
+
+/** A pool whose `n`-th acquire (1-based, in suite order with one shard) finds no device. */
+function poolWithoutDeviceFor(w: World, n: number): CliPool {
+  let calls = 0;
+  return {
+    list: async () => [],
+    acquire: async () => {
+      if (++calls === n) throw new Error('no device matches the filter');
+      return new FakeApp(counterApp());
+    },
+    release: async (d) => { w.released.push(d); },
+  };
+}
+
+/** True when `cmd args` runs; used to skip parser checks on machines without the tool. */
+function has(cmd: string, args: string[]): boolean {
+  try { execFileSync(cmd, args, { stdio: 'ignore' }); return true; } catch { return false; }
+}
+
+test('CI upload: artifacts/junit.xml (the default dir) exists and parses, with summary.md and summary.json beside it', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { b: [failed()] });
+  assert.equal(await main(['run'], w.deps), 1);
+  const art = path.join(w.root, 'artifacts');
+  const files = await readdir(art);
+  for (const f of ['junit.xml', 'summary.md', 'summary.json']) assert.ok(files.includes(f), `${f} in ${files.join(', ')}`);
+  const xml = await readFile(path.join(art, 'junit.xml'), 'utf8');
+  assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+  let parsed = 0;
+  if (has('python3', ['-I', '-c', 'pass'])) {
+    const out = execFileSync('python3', ['-I', '-c', [
+      'import sys, json, xml.etree.ElementTree as E',
+      'r = E.parse(sys.argv[1]).getroot()',
+      'print(json.dumps([r.tag, r.get("tests"), r.get("failures"), [[tc.get("name"), [c.tag for c in tc if c.tag in ("failure", "error", "skipped")]] for tc in r.iter("testcase")]]))',
+    ].join('\n'), path.join(art, 'junit.xml')], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(out), ['testsuites', '2', '1', [['a', []], ['b', ['failure']]]]);
+    parsed++;
+  }
+  if (has('xmllint', ['--version'])) {
+    execFileSync('xmllint', ['--noout', path.join(art, 'junit.xml')]);
+    parsed++;
+  }
+  if (!parsed) t.diagnostic('neither python3 nor xmllint on PATH: only the regex checks ran');
+  assert.match(await readFile(path.join(art, 'summary.md'), 'utf8'), /\| *b *\|/);
+});
+
+test('exit code: one of ten tests fails is 1, every test runs', async (t) => {
+  const files: Record<string, string> = {};
+  for (let i = 0; i < 10; i++) files[`.appolo/tests/t${i}.yaml`] = TEST_YAML(`T${i}`);
+  const w = await world(t, files, { t3: [failed()] });
+  assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0 });
+  assert.equal(w.released.length, 10);
+});
+
+test('exit code: a test stopped by its own cost limit (--max-cost-usd) is a test result, 1', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
+  // $1 per million input tokens: each of a's planner calls costs $0.02, over the $0.01 cap.
+  const tapDecision = { ...base, decision: { status: 'act', action: { type: 'tap', target: { description: 'the Next button', index: NEXT } } } };
+  const pricey: FakeStep = { text: JSON.stringify(tapDecision), inputTokens: 20_000 };
+  w.deps.llm = (_config, meter, test) => fakeLlm(
+    { planner: test.id === 'a' ? [pricey, pricey, done()] : [tap(), done()] },
+    { meter, pricing: { [PLANNER_MODEL]: { input: 1, output: 0 } } },
+  ).llm;
+  assert.equal(await main(['run', '--max-cost-usd', '0.01'], w.deps), 1, w.stderr.text + w.stdout.text);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'error', 'budget', 'test'], ['b', 'passed', null, null]]);
+});
+
+test('exit code: a test stopped by its action total (--max-actions) is 1', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { a: [tap(), tap(), tap(), done()] });
+  assert.equal(await main(['run', '--max-actions', '1'], w.deps), 1, w.stderr.text + w.stdout.text);
+  const [a] = (await readSummary(w)).tests;
+  assert.deepEqual([a!.status, a!.reason, a!.budgetScope], ['error', 'budget', 'actions']);
+});
+
+test('exit code: no device for one test is an infra error, the others still run, reports are written, 2', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B'), '.appolo/tests/c.yaml': TEST_YAML('C') });
+  w.deps.createPool = () => poolWithoutDeviceFor(w, 2);
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['b', 'error', 'infra'], ['c', 'passed', null]]);
+  assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /<testcase name="b"[^>]*>\s*<error/);
+});
+
+test('exit code: a failure and an infrastructure error together is 2', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { a: [failed()] });
+  w.deps.createPool = () => poolWithoutDeviceFor(w, 2);
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => x.status), ['failed', 'error']);
+});
+
+test('exit code: an empty selection is 2, and the reports are still written', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  w.deps.createPool = () => { throw new Error('no pool expected'); };
+  // An empty tests dir.
+  await rm(path.join(w.root, '.appolo', 'tests', 'a.yaml'));
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal((await readSummary(w)).totals.tests, 0);
+  await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+});
+
+test('retries exhausted: every attempt fails, the last is reported failed with rerun failures, exit 1', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  w.deps.llm = (_config, meter) => fakeLlm({ planner: [failed()] }, { meter }).llm;
+  assert.equal(await main(['run', '--retries', '2'], w.deps), 1, w.stderr.text + w.stdout.text);
+  assert.equal(w.released.length, 3, 'three attempts, three leases');
+  const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.equal([...junit.matchAll(/<rerunFailure/g)].length, 2, junit);
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 0, flaky: 0, failed: 1, errors: 0, skipped: 0 });
+});
+
+test('--shards 2 with one free device: every test still runs, one at a time', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B'), '.appolo/tests/c.yaml': TEST_YAML('C') });
+  let free = true;
+  const waiters: (() => void)[] = [];
+  let maxLeased = 0;
+  let leased = 0;
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => {
+      while (!free) await new Promise<void>((r) => waiters.push(r));
+      free = false;
+      maxLeased = Math.max(maxLeased, ++leased);
+      return new FakeApp(counterApp());
+    },
+    release: async (d) => { leased--; free = true; w.released.push(d); waiters.shift()?.(); },
+  });
+  assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(maxLeased, 1);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
 });
 
 test('usage errors exit 2 with a message; --help exits 0', async () => {

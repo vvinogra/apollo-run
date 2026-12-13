@@ -32,6 +32,10 @@ expected_state:
   - The home screen greets the signed-in user by first name
 ```
 
+## CI
+
+`appolo run` writes `junit.xml`, `summary.md` and `summary.json` and exits 0 (passed), 1 (a test failed) or 2 (config or infrastructure error). [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator and explains artifacts, retries, `--strict` and sharding.
+
 ## Developer setup
 
 Requirements: Node 22.12+, Android SDK (adb), Xcode for iOS.

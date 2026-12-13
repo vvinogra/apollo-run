@@ -1,6 +1,6 @@
 // runSuite end to end: compiled tests run (sequentially, or in shards) on fake devices (@appolo/agent/testing) with
 // a scripted fake planner, reports are written to a temp dir, and the exit code follows the table
-// in exit-codes.ts (openspec/changes/add-ci-reporting, "Exit codes").
+// in exit-codes.ts (openspec/specs/ci-reporting, "Exit codes").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
@@ -921,7 +921,7 @@ test('a runner error after the meter charged the attempt keeps that spend, teard
   close(json.budget!.costUsd, m.total().costUsd, 'budget cost is the run meter');
 });
 
-// ---- sharding (openspec/changes/add-ci-reporting, "Sharding") ----
+// ---- sharding (openspec/specs/ci-reporting, "Sharding") ----
 
 interface Devices {
   acquireDriver: RunSuiteInput['acquireDriver'];

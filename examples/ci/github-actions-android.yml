@@ -1,0 +1,94 @@
+# Example: run appolo tests on an Android emulator in GitHub Actions.
+#
+# Copy this file to .github/workflows/ in your app's repository and adjust the marked lines.
+# It is not run in the appolo-run repository itself. See examples/ci/README.md for exit codes,
+# artifacts, flaky tests and sharding.
+#
+# Assumes your repository:
+#   - lists the appolo CLI as a devDependency, so `npx appolo` runs the version in package-lock.json;
+#   - has an appolo workspace (appolo.config.yaml or .appolo/) whose `models:` section names a
+#     vendor model, e.g. `models: { default: anthropic/<model> }`;
+#   - has a repository secret ANTHROPIC_API_KEY (or the key for the provider you use).
+#
+# Every action is pinned to a full commit SHA; the comment names the release.
+name: appolo-android
+on:
+  push:
+    branches: [main]
+  # Pull requests from forks get no secrets, so their runs cannot call the model and fail.
+  # Never use pull_request_target here: it would run untrusted test specs with your secrets.
+  pull_request:
+  workflow_dispatch:
+# Least privilege: the job only reads the repository and uploads artifacts.
+permissions:
+  contents: read
+concurrency:
+  group: appolo-android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Build or download the APK under test here (adjust).
+      # - run: ./gradlew assembleDebug
+      # Hardware acceleration for the emulator on Linux runners.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run appolo tests on an emulator
+        id: appolo
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          # Only this step sees the key. appolo never prints it; do not echo it yourself.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          # Each line runs in its own `sh -c`. The appolo line records its exit code instead of
+          # failing here, so the reports are still summarised and the last step fails the job.
+          #   --max-cost-usd  caps each test's model spend (a test over it fails)
+          #   --retries 1     reruns a failed test once; a pass on the rerun is reported as flaky
+          #   --strict        (add it) to fail the job on flaky tests too
+          #   --shards N      runs N tests at once, one device each. This job starts one emulator,
+          #                   so keep the default of 1; use N with N emulators or devices attached.
+          script: |
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            npx appolo run --profile flash --max-cost-usd 0.50 --retries 1 --artifacts artifacts; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+      - name: Job summary
+        if: ${{ always() && hashFiles('artifacts/summary.md') != '' }}
+        run: cat artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload reports and per-test artifacts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appolo-artifacts
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+      # 0 passed, 1 a test failed, 2 config or infrastructure error (no device, bad config, ...).
+      - name: Fail the job on the appolo exit code
+        if: ${{ always() }}
+        env:
+          EXIT_CODE: ${{ steps.appolo.outputs.exit-code }}
+        run: |
+          case "$EXIT_CODE" in
+            0) echo "appolo: all tests passed" ;;
+            1) echo "::error::appolo: a test failed (exit code 1)"; exit 1 ;;
+            2) echo "::error::appolo: config or infrastructure error (exit code 2)"; exit 2 ;;
+            *) echo "::error::appolo did not report an exit code (the emulator step failed before it ran)"; exit 2 ;;
+          esac

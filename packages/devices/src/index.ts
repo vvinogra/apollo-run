@@ -19,6 +19,8 @@ export { CleanupStack, SignalCleanup, sharedSignalCleanup } from './core/cleanup
 export { PortAllocator, sharedPortAllocator } from './core/ports.js';
 export { pollUntilStable, hashScreenshot, DEFAULT_STABLE_CAP_MS, DEFAULT_STABLE_POLL_MS } from './core/stable.js';
 export { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from './core/readiness.js';
+export { systemClock } from './core/clock.js';
+export type { Clock } from './core/clock.js';
 export { parseHierarchy } from './core/hierarchy.js';
 export { quoteDeviceArg } from './core/quote.js';
 export type { Runner, Spawner, ChildHandle, HostProcess } from './core/process.js';

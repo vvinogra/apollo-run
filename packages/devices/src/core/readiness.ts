@@ -13,7 +13,10 @@ export interface ReadinessOptions {
   signal?: AbortSignal;
   /** Returns a message when the driver host process has died; polling stops at once. */
   processExited?: () => string | null;
+  /** Time source for the budget. Default: wall clock. */
   now?: () => number;
+  /** Wait between polls. Default: a real abortable timer. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -27,6 +30,7 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
   const timeoutMs = opts.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
   const pollMs = opts.pollMs ?? 500;
   const now = opts.now ?? Date.now;
+  const wait = opts.sleep ?? sleep;
   const started = now();
   let cause: ReadinessCause = 'timeout';
   let last = 'no response yet';
@@ -67,7 +71,7 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
     const left = timeoutMs - (now() - started);
     if (left <= 0) break;
     try {
-      await sleep(Math.min(pollMs, left), opts.signal);
+      await wait(Math.min(pollMs, left), opts.signal);
     } catch {
       continue;
     }

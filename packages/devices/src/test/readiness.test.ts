@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { awaitDriverReady } from '../core/readiness.js';
 import { DriverNotReadyError } from '../types.js';
-import { ANDROID_HIERARCHY, FakeRpc } from '../testing/fakes.js';
+import { ANDROID_HIERARCHY, FakeClock, FakeRpc } from '../testing/fakes.js';
 import { makeAndroid, makeIos } from './helpers.js';
 
 test('ready only after a real hierarchy read, not after a ping or screenshot', async () => {
@@ -40,12 +40,18 @@ test('default readiness timeout is 30 s', async () => {
   assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 30_000);
 });
 
+// The restart tests run the readiness budget on virtual time. On the wall clock
+// the first attempt uses up two thirds of the budget, and a stall of a few
+// tens of ms on a loaded machine left no time for the restart.
 test('stale UiAutomation on the second run: readiness fails, driver restarts the instrumentation once', async () => {
-  const { driver, rpc, host } = makeAndroid({ readinessTimeoutMs: 100 });
+  const clock = new FakeClock();
+  const { driver, rpc, host } = makeAndroid({ readinessTimeoutMs: 100, clock });
   rpc.on('getHierarchy', () => (host.spawned.length < 2
     ? { success: false, message: 'UiAutomation bound with id=-1', screenWidth: 0, screenHeight: 0 }
     : { success: true, hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 }));
+  const started = clock.now();
   await driver.start();
+  assert.ok(clock.now() - started <= 100, 'restarted and ready within the shared readiness deadline');
   const instr = host.spawned.filter((c) => c.args.includes('instrument'));
   assert.equal(instr.length, 2, 'instrumentation restarted once');
   assert.ok(instr[0]!.hasExited(), 'first instrumentation was killed');
@@ -58,9 +64,12 @@ test('stale UiAutomation on the second run: readiness fails, driver restarts the
 });
 
 test('readiness failure after the restart rejects with the cause and leaves nothing behind', async () => {
-  const { driver, rpc, host, ports } = makeAndroid({ readinessTimeoutMs: 50 });
+  const clock = new FakeClock();
+  const { driver, rpc, host, ports } = makeAndroid({ readinessTimeoutMs: 50, clock });
   rpc.on('getHierarchy', () => ({ success: false, message: 'still stale', screenWidth: 0, screenHeight: 0 }));
+  const started = clock.now();
   await assert.rejects(driver.start(), { name: 'DriverNotReadyError', reason: 'hierarchy_unavailable' });
+  assert.ok(clock.now() - started <= 50, 'both attempts within the one 50 ms budget');
   assert.equal(host.spawned.filter((c) => c.args.includes('instrument')).length, 2);
   assert.equal(host.forwards.size, 0, 'no adb forward left');
   assert.equal(ports.get('emulator-5554'), undefined, 'port released');

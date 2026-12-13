@@ -6,7 +6,8 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { RunOptions, RunResult } from '@appolo/security';
-import type { ChildHandle, Runner } from '../core/process.js';
+import { throwIfAborted, type ChildHandle, type Runner } from '../core/process.js';
+import type { Clock } from '../core/clock.js';
 import type { CallOptions, DriverConnectOptions, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
 import { SignalCleanup } from '../core/cleanup.js';
 import { PortAllocator } from '../core/ports.js';
@@ -210,4 +211,47 @@ export function fakeSignals(): { signals: SignalCleanup; emitter: EventEmitter; 
 
 export function testPorts(): PortAllocator {
   return new PortAllocator({ start: 50_000, end: 50_010, isBindable: async () => true });
+}
+
+/**
+ * Virtual time for deadline logic. `now()` moves only when code sleeps on this
+ * clock (`sleep(ms)` adds `ms`, then resolves on the next turn of the event
+ * loop) or the test calls `advance`. A readiness budget therefore plays out
+ * the same way however slow or loaded the machine is. Meant for code that
+ * sleeps on one path at a time: concurrent sleeps each move the clock.
+ */
+export class FakeClock implements Clock {
+  private t: number;
+  private readonly timers = new Set<{ at: number; controller: AbortController }>();
+
+  constructor(start = 1_700_000_000_000) { this.t = start; }
+
+  now(): number { return this.t; }
+
+  async sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    throwIfAborted(signal);
+    this.advance(ms);
+    await new Promise<void>((r) => setImmediate(r));
+    throwIfAborted(signal);
+  }
+
+  timeout(ms: number): AbortSignal {
+    const controller = new AbortController();
+    this.timers.add({ at: this.t + Math.max(0, ms), controller });
+    this.fire();
+    return controller.signal;
+  }
+
+  advance(ms: number): void {
+    this.t += Math.max(0, ms);
+    this.fire();
+  }
+
+  private fire(): void {
+    for (const timer of [...this.timers]) {
+      if (timer.at > this.t) continue;
+      this.timers.delete(timer);
+      timer.controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    }
+  }
 }

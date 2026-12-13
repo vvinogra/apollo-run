@@ -15,3 +15,11 @@ artifacts/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Native driver builds (scripts/build-drivers-*.sh)
+resources/
+drivers/android/.gradle/
+drivers/android/**/build/
+drivers/android/local.properties
+drivers/ios/.derived-data/
+drivers/ios/appolo-ios-test/Generated/

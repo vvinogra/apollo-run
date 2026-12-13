@@ -56,11 +56,20 @@ Each run SHALL write JUnit XML with one testcase per test (and per params row), 
 - **THEN** `artifacts/junit.xml` exists and parses
 
 ### Requirement: Flaky tagging
-A test that fails then passes on retry SHALL be reported as flaky, and `--strict` SHALL treat flaky as failed.
+A test that fails then passes on retry SHALL be reported as flaky, and `--strict` SHALL treat flaky as failed. A test is retried up to its `retries` count; `--retries N` overrides that count for every test.
 
 #### Scenario: Retry pass
 - **WHEN** first attempt fails, second passes
 - **THEN** report says flaky and exit code is 0
+
+#### Scenario: What is retried
+- **WHEN** a test with retries left ends as a test failure (failed, timeout, its own cost or action limit, a failed setup step)
+- **THEN** it runs again with a fresh test budget and device lease, unless the run is cancelled or at its cost limit
+- **AND** an infra error, cancel or run-limit stop is not retried
+
+#### Scenario: Retries exhausted
+- **WHEN** every attempt fails
+- **THEN** the last attempt is reported as failed, with the earlier attempts' messages as rerun failures, and exit code is 1
 
 ### Requirement: Sharding
 `--shards N` SHALL split tests across N leased devices and merge results into one report.

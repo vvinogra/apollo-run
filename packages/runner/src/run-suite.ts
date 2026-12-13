@@ -15,7 +15,7 @@ import {
   type TestBudget,
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
-import { exitCodeFor, type ExitCode, type RunProblem } from './exit-codes.js';
+import { EXIT_FAILED, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { writeReports, type ReportNotStarted, type ReportOptions, type ReportTest } from './reports.js';
 import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResult } from './run-test.js';
 
@@ -37,10 +37,21 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
  *      only once the test will run, so every sink that is created gets `finish` exactly once.
  *   5. Release the device with `{ reset: true }` when the result says `deviceSettled: false`
  *      (a driver call may still land on it), else `{ reset: false }`.
+ *   6. Retries: while the result is a test failure (`failed`, a timeout, the test's own cost or
+ *      action limit, a failed setup step: exit 1 in exit-codes.ts) and the test has retries left
+ *      (`input.retries`, else `test.retries`), run steps 3 to 5 again, if `canStartTest()` still
+ *      holds (no cancel, run cost limit not reached). Each attempt gets its own device lease, a
+ *      fresh test budget under the meter id `<id>#<n>` (the run budget is charged for all of them)
+ *      and its own sink. The final result is the last attempt's, with `attempts`, `flakyFailures`
+ *      (the earlier attempts' scrubbed messages, oldest first) and, when it passed, `flaky: true`.
+ *      A retry that cannot start because of a cancel or the run cost limit keeps the last result;
+ *      one that cannot start because of infrastructure (no device, sink) also adds a run problem.
  *
  * Per-test artifacts live in `<artifactsDir>/tests/<id>` (the id's `/` are subdirectories), apart
- * from the run's report files. runSuite does not create that directory: it passes it to the sink
- * factory, and a sink that writes files creates it. The sink's `artifacts()` paths go in the reports.
+ * from the run's report files; a retry's in `<artifactsDir>/attempts/<n>/<id>` (n = 2, 3, ...), a
+ * separate tree so no test id can collide with an attempt directory. runSuite does not create
+ * these directories: it passes them to the sink factory, and a sink that writes files creates
+ * them. The sinks' `artifacts()` paths (every attempt's, in order) go in the reports.
  *
  * Infrastructure failures never throw: `acquireDriver` or the sink factory throwing, an invalid
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
@@ -92,6 +103,8 @@ export interface RunSuiteInput {
   sink?(test: CompiledTest, dir: string): ArtifactSink;
   /** `--strict`: flaky counts as failed. */
   strict?: boolean;
+  /** Overrides every test's own `retries` (`--retries`). */
+  retries?: number;
   /** Problems found before the run (spec load errors); they make the exit code 2. */
   problems?: readonly RunProblem[];
   /** The tests dir relative to the repo root, for the reports' file paths. */
@@ -146,6 +159,24 @@ interface Entry {
 }
 
 type Acquired = { lease: DriverLease } | { error: unknown } | { cancelled: true };
+
+/** How one attempt at a test ended. */
+type Attempt =
+  | { kind: 'ran'; result: TestResult; artifacts: readonly string[] }
+  /** The run was cancelled or reached its cost limit before the attempt started. */
+  | { kind: 'not-started'; why: 'budget' | 'cancelled' }
+  /** Infrastructure: no device, the sink factory or startTest failed. */
+  | { kind: 'not-run'; problem: RunProblemKind; message: string }
+  /** runTest rejected with a programmer error (recorded in `programmerError`). */
+  | { kind: 'runner-error'; result: TestResult };
+
+/**
+ * Whether a finished attempt is retried: exactly the results that count as a test failure (exit 1
+ * in exit-codes.ts): `failed`, a timeout, the test's own cost or action limit, a failed setup step.
+ * A stop by the run's cost limit, a cancel, infra and other errors are not about the test, so a
+ * retry would not tell anything (and, for the first two, could not start).
+ */
+const retryable = (r: TestResult): boolean => testExitCode(r) === EXIT_FAILED;
 
 /** Run `input.tests` sequentially and write the run's reports. See the top of this file. */
 export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
@@ -202,6 +233,90 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     for (const test of input.tests) addInfra(test, `not run: ${err.message}`);
   }
 
+  /**
+   * One attempt at `test`: lease a device, start a fresh test budget (under `budgetId`), open the
+   * sink in `dir`, run it, release the device. Never throws: a programmer error is recorded in
+   * `programmerError` and returned as `runner-error`.
+   */
+  const runAttempt = async (rb: RunBudget, test: CompiledTest, budgetId: string, dir: () => string): Promise<Attempt> => {
+    const acquired = await acquire(test);
+    if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
+    if ('error' in acquired) {
+      if (signal?.aborted) return { kind: 'not-started', why: 'cancelled' };
+      return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
+    }
+    const { lease } = acquired;
+    let reset = false;
+    try {
+      let budget: TestBudget;
+      try {
+        budget = rb.startTest({ ...test, id: budgetId });
+      } catch (err) {
+        if (err instanceof RunBudgetExhaustedError) return { kind: 'not-started', why: err.reason };
+        return { kind: 'not-run', problem: 'config', message: `not run: ${messageOf(err)}` };
+      }
+      let sink: ArtifactSink | undefined;
+      try {
+        sink = input.sink?.(test, dir());
+      } catch (err) {
+        budget.dispose();
+        return { kind: 'not-run', problem: 'sink', message: `not run: artifact sink could not be created: ${messageOf(err)}` };
+      }
+      // Tracks whether runTest got as far as `finish`, so a programmer error finishes the sink only if it did not.
+      let finishCalled = false;
+      const tracked: ArtifactSink = {
+        ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
+        finish: (r) => {
+          finishCalled = true;
+          return sink?.finish(r);
+        },
+      };
+      let result: TestResult;
+      try {
+        result = await runTest({
+          ...testOptions,
+          test,
+          driver: lease.driver,
+          llm: (meter) => input.llm(meter, test),
+          budget,
+          sink: tracked,
+          ...(lease.platform ? { platform: lease.platform } : {}),
+        });
+      } catch (err) {
+        if (!(err instanceof SinkError)) {
+          reset = true;
+          budget.dispose();
+          programmerError = { error: err };
+          const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`));
+          if (sink && !finishCalled) {
+            try {
+              await sink.finish(infra);
+            } catch (finishErr) {
+              sinkProblem(test, finishErr);
+            }
+          }
+          return { kind: 'runner-error', result: infra };
+        }
+        result = err.result;
+        problems.push({ kind: 'sink', testId: test.id, message: scrub(err.message) });
+      }
+      let artifacts: readonly string[] | undefined;
+      try {
+        artifacts = sink?.artifacts?.();
+      } catch (err) {
+        sinkProblem(test, err);
+      }
+      reset = !result.deviceSettled;
+      return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };
+    } finally {
+      try {
+        await lease.release({ reset });
+      } catch (err) {
+        problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
+      }
+    }
+  };
+
   if (run) {
     const seen = new Set<string>();
     const duplicate = input.tests.map((t) => {
@@ -209,7 +324,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       seen.add(t.id);
       return dup;
     });
-    for (const [i, test] of input.tests.entries()) {
+    tests: for (const [i, test] of input.tests.entries()) {
       if (duplicate[i]) {
         addInfra(test, `not run: duplicate test id ${test.id} (ids must be unique in a run)`);
         continue;
@@ -225,89 +340,52 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         addInfra(test, `not run: ${messageOf(err)}`);
         continue;
       }
-      const acquired = await acquire(test);
-      if ('cancelled' in acquired) {
-        skip(test, 'cancelled');
-        continue;
-      }
-      if ('error' in acquired) {
-        if (signal?.aborted) skip(test, 'cancelled');
-        else addInfra(test, `not run: no device: ${messageOf(acquired.error)}`, limits);
-        continue;
-      }
-      const { lease } = acquired;
-      let reset = false;
-      try {
-        let budget: TestBudget;
-        try {
-          budget = run.startTest(test);
-        } catch (err) {
-          if (err instanceof RunBudgetExhaustedError) skip(test, err.reason);
-          else addInfra(test, `not run: ${messageOf(err)}`, limits);
-          continue;
+      const retries = input.retries ?? test.retries;
+      const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? retries : 0);
+      const earlier: TestResult[] = [];
+      const artifacts: string[] = [];
+      let last: TestResult | undefined;
+      for (let n = 1; n <= maxAttempts; n++) {
+        // A retry starts only when the run could start a new test: not after a cancel or once the
+        // run's cost limit is reached. The failed attempt's result then stands.
+        if (n > 1 && !run.canStartTest()) break;
+        const segments = test.id.split('/');
+        const dir = (): string =>
+          n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
+        const attempt = await runAttempt(run, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
+        if (attempt.kind === 'runner-error') {
+          entries.push({ test, result: attempt.result, limits });
+          for (const rest of input.tests.slice(i + 1)) skip(rest, 'aborted');
+          break tests;
         }
-        let sink: ArtifactSink | undefined;
-        try {
-          sink = input.sink?.(test, safeJoin(path.join(input.artifactsDir, 'tests'), ...test.id.split('/')));
-        } catch (err) {
-          budget.dispose();
-          addInfra(test, `not run: artifact sink could not be created: ${messageOf(err)}`, limits);
-          continue;
-        }
-        // Tracks whether runTest got as far as `finish`, so a programmer error finishes the sink only if it did not.
-        let finishCalled = false;
-        const tracked: ArtifactSink = {
-          ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
-          finish: (r) => {
-            finishCalled = true;
-            return sink?.finish(r);
-          },
-        };
-        let result: TestResult;
-        try {
-          result = await runTest({
-            ...testOptions,
-            test,
-            driver: lease.driver,
-            llm: (meter) => input.llm(meter, test),
-            budget,
-            sink: tracked,
-            ...(lease.platform ? { platform: lease.platform } : {}),
-          });
-        } catch (err) {
-          if (!(err instanceof SinkError)) {
-            reset = true;
-            budget.dispose();
-            programmerError = { error: err };
-            const infra = addInfra(test, `runner error: ${messageOf(err)}`, limits);
-            if (sink && !finishCalled) {
-              try {
-                await sink.finish(infra);
-              } catch (finishErr) {
-                sinkProblem(test, finishErr);
-              }
-            }
-            for (const rest of input.tests.slice(i + 1)) skip(rest, 'aborted');
-            break;
+        if (attempt.kind !== 'ran') {
+          if (n === 1) {
+            if (attempt.kind === 'not-started') skip(test, attempt.why);
+            else addInfra(test, attempt.message, limits);
+            continue tests;
           }
-          result = err.result;
-          problems.push({ kind: 'sink', testId: test.id, message: scrub(err.message) });
+          // A retry that could not start keeps the last attempt's result. Cancel and the run's
+          // cost limit are already in the report; an infrastructure failure is a run problem.
+          if (attempt.kind === 'not-run') {
+            problems.push({ kind: attempt.problem, testId: test.id, message: scrub(`retry ${n - 1} of test ${test.id} ${attempt.message}`) });
+          }
+          break;
         }
-        let artifacts: readonly string[] | undefined;
-        try {
-          artifacts = sink?.artifacts?.();
-        } catch (err) {
-          sinkProblem(test, err);
-        }
-        entries.push({ test, result, limits, ...(artifacts?.length ? { artifacts: [...artifacts] } : {}) });
-        reset = !result.deviceSettled;
-      } finally {
-        try {
-          await lease.release({ reset });
-        } catch (err) {
-          problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
-        }
+        if (last) earlier.push(last);
+        last = attempt.result;
+        artifacts.push(...attempt.artifacts);
+        if (!retryable(last)) break;
       }
+      if (!last) continue;
+      const result: TestResult = earlier.length
+        ? {
+          ...last,
+          attempts: earlier.length + 1,
+          ...(last.status === 'passed' ? { flaky: true } : {}),
+          flakyFailures: earlier.map((r) => scrub(r.message)),
+        }
+        : last;
+      entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
     }
   }
 

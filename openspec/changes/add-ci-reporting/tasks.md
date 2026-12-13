@@ -4,7 +4,7 @@
 
 - [x] 1.1 JUnit and summary writers
 - [x] 1.2 Exit codes
-- [ ] 1.3 Retries and flake state
+- [x] 1.3 Retries and flake state
 - [ ] 1.4 Sharding
 - [ ] 1.5 Example workflow
 - [ ] 1.6 Tests

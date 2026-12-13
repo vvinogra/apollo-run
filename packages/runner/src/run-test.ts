@@ -205,6 +205,12 @@ export interface TestResult {
   teardown?: TeardownResult;
   /** How many `sink.onEvent` calls threw (they are swallowed). Omitted when none did. */
   eventErrors?: number;
+  /** Set by runSuite when the test was retried: how many attempts ran (this result is the last). */
+  attempts?: number;
+  /** Set by runSuite: an earlier attempt failed and this one passed. */
+  flaky?: boolean;
+  /** Set by runSuite when the test was retried: the earlier attempts' messages (scrubbed), oldest first. */
+  flakyFailures?: string[];
 }
 
 export type TestEvent =

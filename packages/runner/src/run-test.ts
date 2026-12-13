@@ -1,8 +1,8 @@
 import { runFlashStep, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Platform } from '@appolo/devices';
-import { usdOver, type CostMeter } from '@appolo/providers';
+import { usdOver, usdReached, type CostMeter } from '@appolo/providers';
 import type { Assertion, CompiledTest, ResolvedStep, SecretVault, SourceRef } from '@appolo/spec';
-import { TestAbortedError, type AbortReason, type BudgetAbortScope, type TestBudget } from './budget.js';
+import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -31,19 +31,26 @@ import { TestAbortedError, type AbortReason, type BudgetAbortScope, type TestBud
  * If the step has still not settled after the grace period, a driver call may yet land on the
  * device after runTest returns: the result says `deviceSettled: false`, and a device pool MUST
  * reset or discard that device before giving it to another test. Teardown is skipped then too.
+ * The grace and teardown timers run on the budget's Clock (unref'd in the real clock, injectable
+ * in tests).
  *
- * Teardown runs after the main sequence whatever the outcome (pass, fail, setup error, abort). It
- * runs under the test's own signal when the test was not aborted; after an abort it gets a fresh
- * signal of `teardownTimeoutMs` (default 30 s), charged to the meter under `<testId>#teardown`
- * (so a test stopped at its cost limit can still clean up; the run limit still applies). Each
- * teardown step gets the per-step action cap; teardown actions are reported but do not count
- * against the test's action total. Teardown stops at its first non-passing step and is reported in
- * `teardown`; it never changes the test's verdict.
+ * Teardown runs after the main sequence whatever the outcome (pass, fail, setup error, timeout or
+ * cost abort), except after a run cancel: then it is skipped (`error`, "skipped: run cancelled"),
+ * since the run is shutting down. It runs under the test's own signal when the test was not
+ * aborted; after an abort it gets a fresh signal of `teardownTimeoutMs` (default 30 s), charged to
+ * the meter under `<testId>#teardown` with its own dollar cap, `teardownMaxCostUsd` (default: the
+ * test's `maxCostUsd`); reaching that cap aborts the fresh signal. So a test stopped at its cost
+ * limit can still clean up, but teardown cannot spend without bound (the run limit still applies
+ * too). Each teardown step gets the per-step action cap. Teardown actions, usage and spend are
+ * reported in `teardown` (`steps`, `usage`, `costUsd`) and are not part of the test's own
+ * `actionsUsed`, `usage` or `meteredCostUsd`. Teardown stops at its first non-passing step; it
+ * never changes the test's verdict.
  *
  * Expected state: the text entries of `expected_state` are judged in both profiles. They go to the
- * last action step of `steps`: in flash appended to its goal ("Then confirm: …"), in pro also as
- * the verifier's `expected`. With no action step in `steps`, a check-only step (goal "Confirm: …")
- * runs after the steps to judge them. `assert` entries go to the assertion runner.
+ * last action step of `steps`: in flash appended to its goal ("Then verify (observe only, take no
+ * action): …"), in pro also as the verifier's `expected`. With no action step in `steps`, a
+ * check-only step (goal "Verify (observe only): …") runs after the steps to judge them. `assert`
+ * entries go to the assertion runner.
  *
  * Secrets: with a vault, every message runTest builds (step messages, thrown errors, assertion
  * messages, the test's message) goes through `vault.scrub`, which masks every vault value.
@@ -102,7 +109,15 @@ export type TestBudgetScope = BudgetAbortScope | 'actions';
 export interface TeardownResult {
   status: 'passed' | 'failed' | 'error';
   message: string;
+  /** Teardown's steps, with their actions. These actions are not in `TestResult.actionsUsed`. */
   steps: StepRecord[];
+  /**
+   * What the meter charged while teardown ran: under `<testId>#teardown` after an abort, else under
+   * the test's own id (and so against its cost limit). Not part of `TestResult.meteredCostUsd`.
+   */
+  costUsd: number;
+  /** Sum of what the teardown steps reported. Not part of `TestResult.usage`. */
+  usage: Usage;
 }
 
 export interface TestResult {
@@ -117,10 +132,14 @@ export interface TestResult {
   budgetScope?: TestBudgetScope;
   message: string;
   steps: StepRecord[];
-  /** Sum of what the steps reported (teardown excluded). */
+  /** Sum of what the steps reported (teardown excluded: see `teardown.usage`). */
   usage: Usage;
-  /** This test's spend on the run meter (authoritative for the cost limit; teardown after an abort excluded). */
+  /**
+   * This test's spend on the run meter before teardown (authoritative for the cost limit).
+   * Teardown spend is in `teardown.costUsd`.
+   */
   meteredCostUsd: number;
+  /** Device actions of the test's own steps. Teardown actions are in `teardown.steps`, not here. */
   actionsUsed: number;
   durationMs: number;
   /**
@@ -183,6 +202,8 @@ export interface RunTestInput {
   graceMs?: number;
   /** Teardown's own time limit after an abort. Default 30000 ms. */
   teardownTimeoutMs?: number;
+  /** Teardown's own dollar cap after an abort (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
+  teardownMaxCostUsd?: number;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -242,7 +263,13 @@ async function drained(inFlight: Set<Promise<void>>): Promise<void> {
  * settle and for the driver calls in `inFlight` to finish. `beforeAbort` says whether it settled
  * before the signal fired.
  */
-async function settle<T>(promise: Promise<T>, signal: AbortSignal, graceMs: number, inFlight: Set<Promise<void>>): Promise<Settled<T>> {
+async function settle<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  graceMs: number,
+  inFlight: Set<Promise<void>>,
+  clock: Clock,
+): Promise<Settled<T>> {
   const box: { s: Settled<T> } = { s: { settled: false } };
   const tracked = promise.then(
     (value) => { box.s = { settled: true, ok: true, value, beforeAbort: !signal.aborted }; },
@@ -255,9 +282,9 @@ async function settle<T>(promise: Promise<T>, signal: AbortSignal, graceMs: numb
     void tracked.then(() => { signal.removeEventListener('abort', onAbort); resolve(); });
   });
   if (signal.aborted && (!box.s.settled || inFlight.size)) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([tracked.then(() => drained(inFlight)), new Promise<void>((r) => { timer = setTimeout(r, graceMs); })]);
-    clearTimeout(timer);
+    let timer: unknown;
+    await Promise.race([tracked.then(() => drained(inFlight)), new Promise<void>((r) => { timer = clock.setTimeout(r, graceMs); })]);
+    if (timer !== undefined) clock.clearTimeout(timer);
   }
   return box.s;
 }
@@ -396,7 +423,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       }).then((result) => ({ status: result.status, message: result.reason, result }));
     }
 
-    const s = await settle(promise, stepSignal, graceMs, inFlight);
+    const s = await settle(promise, stepSignal, graceMs, inFlight, budget.clock);
     // A driver call the step abandoned may still be running on the device.
     if (inFlight.size) settled = false;
     if (!s.settled) {
@@ -433,7 +460,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     return {
       step,
       phase: 'steps',
-      ...(profile === 'flash' ? { goal: `${text}\nThen confirm: ${expected}` } : {}),
+      ...(profile === 'flash' ? { goal: `${text}\nThen verify (observe only, take no action): ${expected}` } : {}),
       expected: expected!,
     };
   };
@@ -443,7 +470,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   ];
   if (expected !== undefined && lastStepAction < 0) {
     const first = test.expected_state.find((s) => s.kind === 'action')!;
-    plan.push({ step: { kind: 'action', text: expected, source: first.source }, phase: 'check', goal: `Confirm: ${expected}`, expected });
+    plan.push({ step: { kind: 'action', text: expected, source: first.source }, phase: 'check', goal: `Verify (observe only): ${expected}`, expected });
   }
   plan.push(...test.expected_state.filter((s) => s.kind === 'assert').map((step): Planned => ({ step, phase: 'expected' })));
 
@@ -493,25 +520,47 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   }
 
   // ---- Teardown ----
+  // The test's own spend, before teardown (which may still charge the test's id when not aborted).
+  const meteredCostUsd = budget.spentUsd();
   let teardown: TeardownResult | undefined;
   if (test.teardown.length) {
-    teardown = { status: 'passed', message: 'teardown passed', steps: [] };
-    if (!deviceSettled) {
-      teardown = { status: 'error', message: 'skipped: a step was still running on the device', steps: [] };
+    const skipped = (message: string): TeardownResult => ({ status: 'error', message, steps: [], costUsd: 0, usage: zero() });
+    if (budget.reason === 'cancelled') {
+      teardown = skipped('skipped: run cancelled');
+    } else if (!deviceSettled) {
+      teardown = skipped('skipped: a step was still running on the device');
     } else {
+      teardown = { status: 'passed', message: 'teardown passed', steps: [], costUsd: 0, usage: zero() };
       const fresh = signal.aborted;
       const controller = new AbortController();
-      const timer = fresh
-        ? setTimeout(() => controller.abort(new Error(`teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`)), teardownTimeoutMs)
-        : undefined;
-      const tdSignal = fresh ? controller.signal : signal;
       const tdTestId = fresh ? `${budget.testId}#teardown` : budget.testId;
+      let timer: unknown;
+      let offRecord: (() => void) | undefined;
+      if (fresh) {
+        const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
+        budget.meter.setTestLimits(tdTestId, { usd: capUsd });
+        offRecord = budget.meter.onRecord((r) => {
+          if (r.testId !== tdTestId || controller.signal.aborted) return;
+          const spent = budget.meter.total(tdTestId).costUsd;
+          if (usdReached(spent, capUsd)) {
+            controller.abort(new Error(`teardown of ${test.id} reached its cost limit: $${spent.toFixed(4)} of $${capUsd.toFixed(4)}`));
+          }
+        });
+        timer = budget.clock.setTimeout(
+          () => controller.abort(new Error(`teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`)),
+          teardownTimeoutMs,
+        );
+      }
+      const tdSignal = fresh ? controller.signal : signal;
+      const tdSpent = (): number => budget.meter.total(tdTestId).costUsd;
+      const spentBefore = tdSpent();
+      const tdUsage = zero();
       try {
         llm ??= typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
         for (const [i, step] of test.teardown.entries()) {
           const index = plan.length + i;
           if (tdSignal.aborted) {
-            teardown = { ...teardown, status: 'error', message: `teardown aborted before step ${i + 1}` };
+            teardown = { ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${messageOf(tdSignal.reason)}`) };
             break;
           }
           const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
@@ -519,22 +568,29 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
             testId: tdTestId,
             maxActions: perStep,
             testCapBinding: false,
-            spent: () => budget.meter.total(tdTestId).costUsd,
+            spent: tdSpent,
           });
           if (!settled) deviceSettled = false;
           teardown.steps.push(record);
-          actionsUsed += record.actionsUsed;
+          addUsage(tdUsage, record.usage);
           emit({ type: 'step-end', step: record });
           if (record.status !== 'passed') {
-            teardown = { ...teardown, status: record.status === 'failed' ? 'failed' : 'error', message: `teardown step ${i + 1} (${record.text}): ${record.message}` };
+            const why = fresh && tdSignal.aborted ? `${messageOf(tdSignal.reason)}; ` : '';
+            teardown = {
+              ...teardown,
+              status: record.status === 'failed' ? 'failed' : 'error',
+              message: scrub(`${why}teardown step ${i + 1} (${record.text}): ${record.message}`),
+            };
             break;
           }
         }
       } catch (err) {
         teardown = { ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) };
       } finally {
-        clearTimeout(timer);
+        if (timer !== undefined) budget.clock.clearTimeout(timer);
+        offRecord?.();
       }
+      teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage };
     }
   }
 
@@ -543,7 +599,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     ...outcome,
     steps,
     usage,
-    meteredCostUsd: budget.spentUsd(),
+    meteredCostUsd,
     actionsUsed,
     durationMs: budget.elapsedMs(),
     deviceSettled,

@@ -33,6 +33,17 @@ class FakeClock implements Clock {
   }
 }
 
+/** Advance `clock` by `stepMs` (letting microtasks and I/O run between) until `pending` settles. */
+async function driveClock<T>(clock: FakeClock, pending: Promise<T>, stepMs: number): Promise<T> {
+  let settled = false;
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  for (let i = 0; i < 1_000 && !settled; i++) {
+    await new Promise((r) => setImmediate(r));
+    if (!settled) clock.advance(stepMs);
+  }
+  return pending;
+}
+
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 const button: UiNode = { index: 1, role: 'android.widget.Button', text: 'Next', bounds: { x: 100, y: 200, width: 400, height: 100 }, enabled: true, children: [] };
 
@@ -115,8 +126,10 @@ test('slow test: a hung driver past timeout_s ends as error/timeout, promptly, w
   const pending = runTest({ test: s.t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, graceMs: 20 });
   await new Promise((r) => setImmediate(r));
   clock.advance(5_000);
-  const res = await pending;
+  // The grace period runs on the budget's clock too.
+  const res = await driveClock(clock, pending, 20);
   assert.ok(Date.now() - started < 1_000, 'returns promptly after the timeout and the grace period');
+  assert.equal(clock.t, 5_020, 'the grace timer ran on the injected clock');
   assert.equal(res.deviceSettled, false, 'the hung driver call may still land');
   assert.equal(res.status, 'error');
   assert.equal(res.reason, 'timeout');
@@ -214,7 +227,9 @@ test('budgetScope run: another test spending the run limit stops this one', asyn
   const driver = new FakeDriver();
   driver.hang = true;
   const { sink, finished } = recordingSink();
-  const pending = runTest({ test: t, driver, llm: factory, budget, sink, graceMs: 20 });
+  // The grace timer is unref'd and the hung driver holds nothing open: keep the loop alive meanwhile.
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const pending = runTest({ test: t, driver, llm: factory, budget, sink, graceMs: 20 }).finally(() => clearTimeout(keepAlive));
   await new Promise((r) => setImmediate(r));
   run.meter.settle(undefined, {
     modelId: PLANNER, role: 'planner', testId: 'other', attempt: 1,
@@ -232,7 +247,8 @@ test('run cancel: the test ends as error/cancelled', async () => {
   const run = new AbortController();
   const s = setup([tap()], { signal: run.signal });
   s.driver.hang = true;
-  const pending = runTest({ test: s.t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, graceMs: 20 });
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const pending = runTest({ test: s.t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, graceMs: 20 }).finally(() => clearTimeout(keepAlive));
   await new Promise((r) => setImmediate(r));
   run.abort(new Error('ctrl-c'));
   const res = await pending;
@@ -259,6 +275,7 @@ test('a passing test is passed and every step is reported', async () => {
   const res = await runTest({ test: s.t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
   assert.equal(res.status, 'passed', res.message);
   assert.equal(res.actionsUsed, 1);
+  assert.equal(res.deviceSettled, true);
   assert.equal(s.finished.length, 1);
 });
 
@@ -372,7 +389,7 @@ test('events from a step still unwinding after finish are dropped', async () => 
   const pending = runTest({ test: s.t, driver: s.driver, llm: s.factory, budget: s.budget, sink, graceMs: 20 });
   await new Promise((r) => setImmediate(r));
   clock.advance(1_000);
-  await pending;
+  await driveClock(clock, pending, 20);
   await new Promise((r) => setImmediate(r));
   assert.equal(afterFinish, 0);
 });
@@ -421,7 +438,7 @@ test('P3: flash judges expected_state text: it is appended to the last action st
   assert.equal(res.status, 'passed', res.message);
   const prompts = s.calls.map(promptText);
   assert.ok(!prompts[0]!.includes('cart shows 2'));
-  assert.ok(prompts[1]!.includes('Then confirm: The cart shows 2 items'));
+  assert.ok(prompts[1]!.includes('Then verify (observe only, take no action): The cart shows 2 items'));
   assert.deepEqual(res.steps.map((r) => r.text), ['one', 'two'], 'the record keeps the step text');
 });
 
@@ -432,11 +449,25 @@ test('P4: expected text with no action step gets a check-only step, in both prof
     const s = setup(profile === 'pro' ? [done(), verdict] : [done()], { test: t });
     const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, profile, assertions: async () => ({ passed: true, message: 'ok' }) });
     assert.equal(res.status, 'passed', res.message);
-    assert.deepEqual(res.steps.map((r) => [r.kind, r.text]), [['assert', '{"visible":"X"}'], ['action', 'Confirm: The cart shows 2 items']]);
+    assert.deepEqual(res.steps.map((r) => [r.kind, r.text]), [['assert', '{"visible":"X"}'], ['action', 'Verify (observe only): The cart shows 2 items']]);
     assert.ok(s.calls.length >= 1);
-    assert.ok(promptText(s.calls[0]!).includes('Confirm: The cart shows 2 items'));
+    assert.ok(promptText(s.calls[0]!).includes('Verify (observe only): The cart shows 2 items'));
     if (profile === 'pro') assert.ok(promptText(s.calls.at(-1)!).includes('The cart shows 2 items'), 'the verifier sees it');
   }
+});
+
+test('a check-only step passes on done with zero device actions', async () => {
+  const t = compiled([], { steps: [{ kind: 'assert', assert: { visible: 'X' }, source }], expected_state: [action('The cart shows 2 items')] });
+  const s = setup([done()], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, assertions: async () => ({ passed: true, message: 'ok' }) });
+  assert.equal(res.status, 'passed', res.message);
+  const check = res.steps[1]!;
+  assert.equal(check.status, 'passed');
+  assert.equal(check.result?.status, 'passed');
+  assert.equal(check.actionsUsed, 0);
+  assert.equal(check.result?.actions.length, 0);
+  assert.equal(s.driver.performed.length, 0, 'the check took no action on the device');
+  assert.equal(res.actionsUsed, 0);
 });
 
 test('a failing check-only step fails the test', async () => {
@@ -455,6 +486,22 @@ test('P5: teardown runs after a pass, and its steps are reported apart', async (
   assert.equal(res.teardown?.status, 'passed');
   assert.deepEqual(res.teardown?.steps.map((r) => [r.index, r.text]), [[1, 'Log out']]);
   assert.deepEqual(res.steps.map((r) => r.text), ['one']);
+  // Teardown usage and spend are reported apart from the test's own.
+  assert.equal(res.usage.inputTokens, 100);
+  assert.equal(res.teardown?.usage.inputTokens, 100);
+  assert.ok(Math.abs(res.teardown!.costUsd - 0.0001) < 1e-12);
+  assert.ok(Math.abs(res.meteredCostUsd - 0.0001) < 1e-12, 'teardown spend is not in the test spend');
+});
+
+test('teardown actions stay in teardown.steps and are not added to actionsUsed', async () => {
+  const t = compiled(['one'], { teardown: [action('Log out')] });
+  const s = setup([tap(), done(), tap(), tap(), done()], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
+  assert.equal(res.teardown?.steps[0]!.actionsUsed, 2);
+  assert.equal(res.actionsUsed, 1, 'only the test step\'s action');
+  assert.equal(s.driver.performed.length, 3);
 });
 
 test('teardown runs after a failure; a teardown failure annotates without changing the verdict', async () => {
@@ -486,9 +533,36 @@ test('teardown after a cost abort runs on a fresh signal, its own cap, charged a
   assert.equal(res.teardown?.steps[0]!.actionsUsed, 2, 'per-step cap, not the used-up test total');
   assert.equal(s.run.meter.calls('t#teardown').length, 3);
   assert.ok(Math.abs(res.meteredCostUsd - 1) < 1e-9, 'teardown spend is not the test spend');
+  assert.ok(Math.abs(res.teardown!.costUsd - 0.0003) < 1e-12);
+  assert.equal(res.teardown?.usage.inputTokens, 300);
+  assert.equal(res.actionsUsed, 0, 'the test\'s own step was stopped before acting; teardown\'s 2 actions are not added');
 });
 
-test('teardown after a timeout gets its own time limit', async () => {
+test('teardown after a cost abort is capped at the test\'s maxCostUsd (reviewer $9 probe)', async () => {
+  // Without a cap, three $3 teardown calls spent $9 against a $0.5 test.
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown: [action('Log out')] });
+  const s = setup([tap(1_000_000), tap(3_000_000), tap(3_000_000), done(3_000_000)], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.reason, 'budget');
+  assert.equal(s.run.meter.calls('t#teardown').length, 1, 'no model call after teardown reached its cap');
+  assert.ok(Math.abs(res.teardown!.costUsd - 3) < 1e-9, 'bounded by one call\'s overshoot');
+  assert.equal(res.teardown?.usage.inputTokens, 3_000_000);
+  assert.equal(res.teardown?.status, 'error');
+  assert.match(res.teardown!.message, /teardown of t reached its cost limit: \$3\.0000 of \$0\.5000/);
+  assert.equal(s.driver.performed.length, 0, 'no device action after the cap');
+  assert.ok(Math.abs(res.meteredCostUsd - 1) < 1e-9);
+});
+
+test('teardownMaxCostUsd sets teardown\'s own cap', async () => {
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown: [action('Log out')] });
+  const s = setup([tap(1_000_000), tap(3_000_000), done(3_000_000)], { test: t });
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, teardownMaxCostUsd: 10 });
+  assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
+  assert.equal(s.run.meter.calls('t#teardown').length, 2);
+  assert.ok(Math.abs(res.teardown!.costUsd - 6) < 1e-9);
+});
+
+test('teardown is skipped when a step is still running on the device after a timeout', async () => {
   const t = compiled(['one'], { timeout_s: 0.05, teardown: [action('Log out')] });
   const s = setup([tap(), tap()], { test: t });
   s.driver.hang = true;
@@ -498,6 +572,58 @@ test('teardown after a timeout gets its own time limit', async () => {
   assert.equal(res.deviceSettled, false);
   assert.equal(res.teardown?.status, 'error');
   assert.match(res.teardown!.message, /skipped/);
+});
+
+test('after a timeout, a step that settles within the grace lets teardown run on a fresh signal and pass', async () => {
+  const t = compiled(['one'], { timeout_s: 0.05, teardown: [action('Log out')] });
+  const s = setup([tap(), tap(), done()], { test: t });
+  // The second perform ignores its signal and lands after the timeout, within the grace.
+  let n = 0;
+  const orig = s.driver.perform.bind(s.driver);
+  s.driver.perform = async (a: DriverAction) => { if (++n === 2) await new Promise((r) => setTimeout(r, 120)); await orig(a); };
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink: s.sink, graceMs: 2_000 });
+  assert.equal(res.status, 'error');
+  assert.equal(res.reason, 'timeout');
+  assert.equal(res.deviceSettled, true);
+  assert.equal(res.teardown?.status, 'passed', res.teardown?.message);
+  assert.equal(res.teardown?.steps[0]!.status, 'passed');
+  assert.equal(s.run.meter.calls('t#teardown').length, 1, 'charged to the teardown id, on a fresh signal');
+});
+
+test('run cancel: teardown is skipped', async () => {
+  const run = new AbortController();
+  const t = compiled(['one'], { teardown: [action('Log out')] });
+  const s = setup([tap(), done(), done()], { test: t, signal: run.signal });
+  // Cancel the run as the step starts; the step settles at once, so the device is idle.
+  const sink: ArtifactSink = { onEvent: (e) => { if (e.type === 'step-start' && e.text === 'one') run.abort(new Error('ctrl-c')); }, finish: () => {} };
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, graceMs: 20 });
+  assert.equal(res.status, 'error');
+  assert.equal(res.reason, 'cancelled');
+  assert.equal(res.deviceSettled, true);
+  assert.equal(res.teardown?.status, 'error');
+  assert.equal(res.teardown?.message, 'skipped: run cancelled');
+  assert.deepEqual(res.teardown?.steps, []);
+  assert.equal(s.run.meter.calls('t#teardown').length, 0);
+  assert.equal(s.driver.performed.length, 0);
+});
+
+test('the teardown timer runs on the budget\'s clock', async () => {
+  const clock = new FakeClock();
+  const t = compiled(['one'], { max_cost_usd: 0.5, teardown: [action('Log out')] });
+  const s = setup([tap(1_000_000), tap()], { test: t, clock });
+  const orig = s.driver.observe.bind(s.driver);
+  let teardownStarted = false;
+  s.driver.waitForStable = async () => {
+    if (teardownStarted) return new Promise<never>(() => {});
+    return { ...(await orig()), stable: true, waitedMs: 0, polls: 1 };
+  };
+  const sink: ArtifactSink = { onEvent: (e) => { if (e.type === 'step-start' && e.text === 'Log out') teardownStarted = true; }, finish: () => {} };
+  const pending = runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, teardownTimeoutMs: 7_000, graceMs: 20 });
+  const res = await driveClock(clock, pending, 1_000);
+  assert.equal(res.teardown?.status, 'error');
+  assert.match(res.teardown!.message, /timed out after 7000 ms/);
+  assert.ok(clock.t >= 7_000, 'only the injected clock moved teardown along');
+  assert.equal(clock.pending, 0, 'teardown and grace timers were cleared');
 });
 
 test('teardown hanging after an abort is cut off by teardownTimeoutMs', async () => {
@@ -511,7 +637,8 @@ test('teardown hanging after an abort is cut off by teardownTimeoutMs', async ()
   };
   const sink: ArtifactSink = { onEvent: (e) => { if (e.type === 'step-start' && e.text === 'Log out') teardownStarted = true; }, finish: () => {} };
   const started = Date.now();
-  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, teardownTimeoutMs: 50, graceMs: 20 });
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const res = await runTest({ test: t, driver: s.driver, llm: s.factory, budget: s.budget, sink, teardownTimeoutMs: 50, graceMs: 20 }).finally(() => clearTimeout(keepAlive));
   assert.ok(Date.now() - started < 1_000);
   assert.equal(res.reason, 'budget');
   assert.equal(res.teardown?.status, 'error');

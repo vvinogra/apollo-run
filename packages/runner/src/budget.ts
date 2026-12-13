@@ -208,6 +208,8 @@ export interface TestBudget {
   readonly budgetScope: BudgetAbortScope | undefined;
   /** The run's meter. Charge this test's calls with `testId` set; its limit is already registered. */
   readonly meter: CostMeter;
+  /** The run's time source and timers (unref'd in the real clock); use it for any timer tied to this test. */
+  readonly clock: Clock;
   spentUsd(): number;
   elapsedMs(): number;
   /** Clear the timer and listeners. Does not abort. Safe to call twice. */
@@ -228,7 +230,7 @@ class ActiveTest implements TestBudget {
     readonly testId: string,
     readonly limits: EffectiveBudget,
     private readonly run: RunBudget,
-    private readonly clock: Clock,
+    readonly clock: Clock,
     private readonly runSignal: AbortSignal | undefined,
     private readonly onDispose: () => void,
   ) {

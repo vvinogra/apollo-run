@@ -172,3 +172,17 @@ test('permissions: grant, deny and unset reach the Android driver expanded; iOS 
   await android.driver.dispose();
   await ios.driver.dispose();
 });
+
+test('iOS runner that is up but never answers: the readiness error says so, with its output', async () => {
+  const { driver, rpc, host } = makeIos({ readinessTimeoutMs: 200 });
+  rpc.on('getHierarchy', () => {
+    host.spawned.at(-1)?.stdout.write('Waiting for the test bundle to load\n');
+    throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:47100'), { code: 14 });
+  });
+  await assert.rejects(driver.start(), (e: Error & { reason?: string }) => {
+    assert.equal(e.reason, 'grpc_unreachable');
+    assert.match(e.message, /ECONNREFUSED/);
+    assert.match(e.message, /XCTest runner is still running, its recent output: .*Waiting for the test bundle to load/);
+    return true;
+  });
+});

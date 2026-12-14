@@ -14,9 +14,9 @@
 
 ## 3. Network shaping and offline mode (appolo-biy.3)
 
-- [ ] 3.1 `set_network` driver action: Android svc wifi/data and emulator speed/delay; iOS unsupported error
-- [ ] 3.2 `set_network` intent as a device setting
-- [ ] 3.3 Tests: commands per mode, policy refusal, fake app offline banner end to end
+- [x] 3.1 `set_network` driver action: Android svc wifi/data and emulator speed/delay; iOS unsupported error
+- [x] 3.2 `set_network` intent as a device setting
+- [x] 3.3 Tests: commands per mode, policy refusal, fake app offline banner end to end
 
 ## 4. OTP and email inbox helpers (appolo-biy.4)
 

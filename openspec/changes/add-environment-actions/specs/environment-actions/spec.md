@@ -41,6 +41,10 @@ The driver SHALL switch an Android device offline and back online, and apply emu
 - **WHEN** capture is on and a test runs `network: offline`
 - **THEN** the device proxy is cleared too, so requests fail instead of reaching the host through the adb tunnel
 
+#### Scenario: Test ends while offline
+- **WHEN** a test ends, fails or is aborted with the device offline or a link preset applied
+- **THEN** the driver's cleanup turns wifi and data back on, restores the parked proxy if nothing replaced it, and resets the presets, so the next lease starts online
+
 #### Scenario: Model asks to go offline without permission
 - **WHEN** the planner picks `set_network` and the policy does not allow device settings
 - **THEN** the action is refused and nothing reaches the device

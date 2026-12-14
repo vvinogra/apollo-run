@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FINGER_HOLD_MS, fingerprintEnrolled } from '../android/AndroidDriver.js';
+import { FINGER_HOLD_MS, fingerprintEnrolled, isWirelessAdbSerial } from '../android/AndroidDriver.js';
 import { FakeClock, FakeHost } from '../testing/fakes.js';
 import { DriverActionError } from '../types.js';
 import { androidDevice, makeAndroid, makeIos } from './helpers.js';
@@ -237,4 +237,201 @@ test('ios push: simctl push with the APNs JSON on stdin, capped at 4 KB', async 
   } finally {
     await driver.dispose();
   }
+});
+
+test('android network: offline parks the capture proxy, online restores it; presets go to the console', async () => {
+  const host = new FakeHost();
+  let proxy = '127.0.0.1:8080';
+  host.hooks.push((c) => {
+    const cmd = c.args.join(' ');
+    if (cmd.endsWith('settings get global http_proxy')) return { code: 0, stdout: `${proxy}\n`, stderr: '' };
+    const m = / settings put global http_proxy (\S+)$/.exec(cmd);
+    if (m) { proxy = m[1]!; return { code: 0, stdout: '', stderr: '' }; }
+    return undefined;
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    const n = host.calls.length;
+    await driver.perform({ type: 'set_network', mode: 'offline' });
+    assert.equal(proxy, ':0', 'a loopback capture proxy would reach the host over adb reverse');
+    await driver.perform({ type: 'set_network', mode: 'online', speed: 'edge', delay: 'umts' });
+    assert.equal(proxy, '127.0.0.1:8080');
+    assert.deepEqual(host.calls.slice(n).map((c) => c.args.slice(2).join(' ')), [
+      'shell settings get global http_proxy',
+      'shell settings put global http_proxy :0',
+      'shell svc wifi disable',
+      'shell svc data disable',
+      'shell settings get global http_proxy',
+      'shell settings put global http_proxy 127.0.0.1:8080',
+      'shell svc wifi enable',
+      'shell svc data enable',
+      'emu network speed edge',
+      'emu network delay umts',
+    ]);
+    proxy = 'corp-proxy:3128';
+    await driver.perform({ type: 'set_network', mode: 'offline' });
+    assert.equal(proxy, 'corp-proxy:3128', 'only appolo\'s loopback proxy is touched');
+    await assert.rejects(driver.perform({ type: 'set_network' }), /nothing to change/);
+    await assert.rejects(driver.perform({ type: 'set_network', speed: 'warp' as never }), /unknown speed preset/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('network: physical, wireless-adb and iOS limits fail before any command', async () => {
+  const usb = makeAndroid({ device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
+  await usb.driver.start();
+  try {
+    await usb.driver.perform({ type: 'set_network', mode: 'offline' });
+    assert.ok(usb.host.adbCommands().includes('shell svc wifi disable'), 'offline works on a USB device');
+    await assert.rejects(usb.driver.perform({ type: 'set_network', speed: 'edge' }), /need an Android emulator/);
+  } finally {
+    await usb.driver.dispose();
+  }
+  const wifi = makeAndroid({ device: { ...androidDevice, id: '192.168.1.20:5555', kind: 'physical' } });
+  await wifi.driver.start();
+  try {
+    await assert.rejects(wifi.driver.perform({ type: 'set_network', mode: 'offline' }), /wireless adb/);
+    assert.ok(!wifi.host.adbCommands().some((c) => c.includes('svc')));
+  } finally {
+    await wifi.driver.dispose();
+  }
+  const ios = makeIos();
+  await ios.driver.start();
+  try {
+    await assert.rejects(ios.driver.perform({ type: 'set_network', mode: 'offline' }), /not supported on ios simulator/);
+  } finally {
+    await ios.driver.dispose();
+  }
+});
+
+function proxyHost(initial: string): { host: FakeHost; proxy: () => string; set: (p: string) => void } {
+  const host = new FakeHost();
+  let proxy = initial;
+  host.hooks.push((c) => {
+    const cmd = c.args.join(' ');
+    if (cmd.endsWith('settings get global http_proxy')) return { code: 0, stdout: `${proxy}\n`, stderr: '' };
+    const m = / settings put global http_proxy (\S+)$/.exec(cmd);
+    if (m) { proxy = m[1]!; return { code: 0, stdout: '', stderr: '' }; }
+    return undefined;
+  });
+  return { host, proxy: () => proxy, set: (p) => { proxy = p; } };
+}
+
+test('android network: dispose undoes offline, the parked proxy and link presets', async () => {
+  const { host, proxy } = proxyHost('127.0.0.1:8080');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await driver.perform({ type: 'set_network', mode: 'offline', speed: 'edge', delay: 'gprs' });
+  await driver.perform({ type: 'set_network', mode: 'offline' });
+  assert.equal(proxy(), ':0');
+  const n = host.calls.length;
+  await driver.dispose();
+  const after = host.adbCommands().slice(-(host.calls.length - n));
+  for (const c of ['shell svc wifi enable', 'shell svc data enable', 'shell settings put global http_proxy 127.0.0.1:8080', 'emu network speed full', 'emu network delay none']) {
+    assert.ok(after.includes(c), c);
+  }
+  assert.equal(proxy(), '127.0.0.1:8080', 'a second offline must not park :0 over the real proxy');
+});
+
+test('android network: back online with default presets leaves nothing to undo', async () => {
+  const { host } = proxyHost('null');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await driver.perform({ type: 'set_network', mode: 'online' });
+  await driver.perform({ type: 'set_network', mode: 'offline', speed: 'lte' });
+  await driver.perform({ type: 'set_network', mode: 'online', speed: 'full' });
+  const n = host.calls.length;
+  await driver.dispose();
+  assert.ok(!host.calls.slice(n).some((c) => /svc|network speed/.test(c.args.join(' '))));
+});
+
+test('android network: a failed offline puts the radios and the proxy back', async () => {
+  const { host, proxy } = proxyHost('127.0.0.1:8080');
+  host.hooks.unshift((c) => (c.args.join(' ').endsWith('svc data disable') ? { code: 1, stdout: '', stderr: 'boom' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }), DriverActionError);
+    assert.equal(proxy(), '127.0.0.1:8080');
+    assert.ok(host.adbCommands().includes('shell svc wifi enable'));
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android network: online keeps a proxy that changed while offline', async () => {
+  const { host, proxy, set } = proxyHost('127.0.0.1:8080');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await driver.perform({ type: 'set_network', mode: 'offline' });
+    set('127.0.0.1:9090');
+    await driver.perform({ type: 'set_network', mode: 'online' });
+    assert.equal(proxy(), '127.0.0.1:9090');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android network: an emulator console KO is a driver action error; bad delay is refused', async () => {
+  const host = new FakeHost();
+  host.hooks.push((c) => (c.args.includes('emu') ? { code: 0, stdout: 'KO: bad\n', stderr: '' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await assert.rejects(driver.perform({ type: 'set_network', speed: 'edge' }), DriverActionError);
+    await assert.rejects(driver.perform({ type: 'set_network', delay: 'warp' as never }), /unknown delay preset/);
+  } finally {
+    // The reset to `speed full` hits the same KO and is reported, not swallowed.
+    await assert.rejects(driver.dispose(), /cleanup network/);
+  }
+});
+
+test('wireless adb serials include mDNS wireless-debugging names', () => {
+  assert.ok(isWirelessAdbSerial('192.168.1.20:5555'));
+  assert.ok(isWirelessAdbSerial('adb-R58M123-AbCdEf._adb-tls-connect._tcp'));
+  assert.ok(isWirelessAdbSerial('adb-R58M123-AbCdEf._adb-tls-connect._tcp.'));
+  assert.ok(!isWirelessAdbSerial('emulator-5554'));
+  assert.ok(!isWirelessAdbSerial('R58M123'));
+});
+
+test('android network: dispose during an offline change waits for it and still brings the device back', async () => {
+  const { host, proxy } = proxyHost('127.0.0.1:8080');
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let entered!: () => void;
+  const inFlight = new Promise<void>((r) => { entered = r; });
+  host.hooks.unshift(async (c) => {
+    if (!c.args.join(' ').endsWith('svc wifi disable')) return undefined;
+    entered();
+    await gate;
+    return { code: 0, stdout: '', stderr: '' };
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const change = driver.perform({ type: 'set_network', mode: 'offline' });
+  await inFlight;
+  const disposing = driver.dispose();
+  release();
+  await change.catch(() => undefined);
+  await disposing;
+  const cmds = host.adbCommands();
+  const last = (c: string) => cmds.lastIndexOf(c);
+  assert.ok(last('shell svc wifi enable') > last('shell svc wifi disable'), 'the radio comes back after the in-flight disable');
+  assert.equal(proxy(), '127.0.0.1:8080');
+  await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }));
+});
+
+test('android network: a failed proxy restore on dispose still turns the radios back on', async () => {
+  const { host } = proxyHost('127.0.0.1:8080');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await driver.perform({ type: 'set_network', mode: 'offline' });
+  host.hooks.unshift((c) => (c.args.join(' ').endsWith('settings get global http_proxy') ? { code: 1, stdout: '', stderr: 'boom' } : undefined));
+  const n = host.calls.length;
+  await assert.rejects(driver.dispose(), /cleanup network/);
+  const after = host.calls.slice(n).map((c) => c.args.slice(2).join(' '));
+  assert.ok(after.includes('shell svc wifi enable') && after.includes('shell svc data enable'));
 });

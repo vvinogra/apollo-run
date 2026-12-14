@@ -174,6 +174,8 @@ test('policy: leaving the app and device settings are refused unless allowed (ta
     ['settings flag does not allow leaving', { type: 'home' }, settings, /leaving the app/],
     ['leave flag does not allow settings', { type: 'set_appearance', mode: 'dark' }, leave, /device settings/],
     ['empty policy refuses too', { type: 'home' }, {}, /leaving the app/],
+    ['set_network refused', { type: 'set_network', mode: 'offline' }, p, /set_network is not allowed: device settings/],
+    ['set_network allowed', { type: 'set_network', mode: 'online' }, settings, undefined],
     ['biometric refused', { type: 'biometric', result: 'match' }, p, /biometric is not allowed/],
     ['biometric not a device setting', { type: 'biometric', result: 'match' }, settings, /biometric is not allowed/],
     ['biometric allowed', { type: 'biometric', result: 'no_match' }, { ...p, allowBiometrics: true }, undefined],
@@ -190,9 +192,9 @@ test('policy prompt lists leaving the app and device settings', async () => {
   await plan({ llm, goal: 'g', observation: screen, signal: signal(), policy: { appIds: ['com.example.app'], allowDeviceSettings: true } });
   const sent = promptOf(calls[0]!);
   assert.match(sent, /\* leave the app \(home, press_key home \/ app_switch[^)]*\): no/);
-  assert.match(sent, /\* device settings \(rotate, set_location, set_appearance, set_locale\): yes/);
+  assert.match(sent, /\* device settings \(rotate, set_location, set_appearance, set_locale, set_network\): yes/);
   // Every device-wide settings intent in the catalog is covered by the policy.
-  for (const t of ['rotate', 'set_location', 'set_appearance', 'set_locale']) assert.ok(DEVICE_SETTINGS_ACTIONS.includes(t as never), t);
+  for (const t of ['rotate', 'set_location', 'set_appearance', 'set_locale', 'set_network']) assert.ok(DEVICE_SETTINGS_ACTIONS.includes(t as never), t);
 });
 
 test('secrets: real values are scrubbed from goal, history and screen; placeholders reach the model verbatim', async () => {

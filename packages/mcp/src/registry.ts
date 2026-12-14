@@ -1,0 +1,327 @@
+/**
+ * The tool registry: every MCP tool is a `ToolDefinition` with zod input and output schemas.
+ * Later tools (run, trace, host-agent, diagnose) are added to `BUILTIN_TOOLS` in `tools/index.ts`;
+ * `registerTools` wires each one to an `McpServer` the same way:
+ *
+ * - arguments are validated against `input` with unknown keys rejected at every level, before `run`
+ *   sees them (nested objects must be `z.strictObject`; registration fails otherwise);
+ * - `input` and `output` must convert to JSON Schema, as `tools/list` needs (no transforms in
+ *   `output`, no dates, a recursive schema through one shared `z.lazy`); registration fails otherwise;
+ * - every string value of the result is redacted first, then the result is validated against
+ *   `output` and keys it does not declare are dropped, so a tool cannot leak a field by accident.
+ *   Object keys are never renamed: a result with a secret in a key, or one that no longer matches
+ *   `output` once its secrets are masked, is a generic tool error (details, redacted, to stderr);
+ * - an error becomes a tool error result (`isError`) with a redacted message, never a stack;
+ * - `ctx.signal` aborts when the client cancels the call or the server shuts down, and shutdown
+ *   waits (bounded) for running calls to finish their cleanup.
+ */
+import type { Workspace } from '@appolo/spec';
+import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+
+/** Tool names: lower snake case, as the host shows them (`mcp__appolo__run_test`). */
+export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * MCP tool hints. All four are required so every tool states whether it changes anything (a
+ * device, files, budget) and whether it reaches outside the host. Hosts use them to decide
+ * what to confirm with the user; they are hints, not a security boundary.
+ */
+export interface ToolHints {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
+/** What a tool's `run` gets besides its arguments. */
+export interface ToolContext {
+  /** Aborted when the client cancels the call or the server shuts down. Pass it to long-running work. */
+  readonly signal: AbortSignal;
+  /**
+   * The appolo workspace, found upward from the server's working directory the way `appolo run`
+   * finds it. Rejects when there is none or its config is invalid. Nothing in it is executed.
+   */
+  workspace(): Promise<Workspace>;
+  /** Masks secret values; apply it to any free text a tool returns. */
+  redact(text: string): string;
+  /**
+   * Mask `value` from now on in every result, error message and log line of this server, e.g. a
+   * password read from the workspace's secrets file. Values shorter than 8 characters are ignored.
+   */
+  addSecret(value: string): void;
+  /** Names of the tools this server exposes, in registration order. */
+  readonly toolNames: readonly string[];
+}
+
+export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extends z.ZodObject = z.ZodObject> {
+  readonly name: string;
+  readonly title: string;
+  /** What the tool does and when to call it; hosts show it to the model. */
+  readonly description: string;
+  /**
+   * Arguments. Registered strict: unknown keys are an input error. The top level is made strict
+   * for you; a nested object must be `z.strictObject(...)` (or `.strict()`), or registration fails.
+   */
+  readonly input: In;
+  /**
+   * Result. Its strings are redacted, then it is validated and undeclared keys are dropped. What is
+   * sent must still match `output` (the SDK checks it again; transforms are refused at
+   * registration). Do not put free text in object keys: keys are not redacted, a key with a secret
+   * fails the call.
+   */
+  readonly output: Out;
+  readonly hints: ToolHints;
+  run(input: z.output<In>, ctx: ToolContext): Promise<z.input<Out>>;
+}
+
+/** A tool of any schema, for lists of tools. */
+export type AnyTool = ToolDefinition<z.ZodObject, z.ZodObject>;
+
+/** Identity, for type inference of `run`'s argument and result. */
+export function defineTool<In extends z.ZodObject, Out extends z.ZodObject>(tool: ToolDefinition<In, Out>): ToolDefinition<In, Out> {
+  return tool;
+}
+
+/**
+ * Tool calls still running. Shutdown aborts their signals, then waits for `settled()` (bounded by
+ * a timeout), so a tool can clean up (stop a device session, kill a child) before the process exits.
+ */
+export class InflightCalls {
+  readonly #calls = new Set<Promise<void>>();
+
+  /** Track `call` until it settles; returns it unchanged. */
+  track<T>(call: Promise<T>): Promise<T> {
+    const done = call.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#calls.add(done);
+    void done.then(() => this.#calls.delete(done));
+    return call;
+  }
+
+  /** Calls running now. */
+  get size(): number {
+    return this.#calls.size;
+  }
+
+  /** Resolves once no call is running, including calls that start while it waits. Never rejects. */
+  async settled(): Promise<void> {
+    while (this.#calls.size > 0) await Promise.allSettled([...this.#calls]);
+  }
+}
+
+/** What `registerTools` needs from the server. */
+export interface ToolHost {
+  workspace(): Promise<Workspace>;
+  /** Applied to every string of a successful result and to every error message and log line. */
+  redact(text: string): string;
+  /** Adds a secret to what `redact` masks (`ToolContext.addSecret`). */
+  addSecret(value: string): void;
+  /** Aborted at shutdown. Calls that arrive after it are refused without running. */
+  shutdown: AbortSignal;
+  /** Every call's `run` is tracked here, so shutdown can wait for it. */
+  inflight: InflightCalls;
+  /** One diagnostic line, to stderr. */
+  log(line: string): void;
+}
+
+export function registerTools(server: McpServer, tools: readonly AnyTool[], host: ToolHost): void {
+  const toolNames = tools.map((t) => t.name);
+  const seen = new Set<string>();
+  for (const tool of tools) {
+    if (!TOOL_NAME.test(tool.name)) throw new Error(`invalid MCP tool name "${tool.name}": use ${TOOL_NAME.source}`);
+    if (seen.has(tool.name)) throw new Error(`duplicate MCP tool "${tool.name}"`);
+    seen.add(tool.name);
+    const loose = nonStrictObjects(tool.input);
+    if (loose.length > 0) {
+      throw new Error(
+        `MCP tool "${tool.name}": nested input objects must reject unknown keys; use z.strictObject at ${loose.join(', ')}`,
+      );
+    }
+    // What tools/list will do; a schema it cannot convert would fail the listing of every tool.
+    for (const [io, schema] of [
+      ['input', tool.input.strict()],
+      ['output', tool.output],
+    ] as const) {
+      try {
+        z.toJSONSchema(schema, { target: 'draft-2020-12', io });
+      } catch (err) {
+        throw new Error(`MCP tool "${tool.name}": its ${io} schema cannot be converted to JSON Schema for tools/list: ${describe(err)}`);
+      }
+    }
+  }
+  for (const tool of tools) {
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.input.strict(),
+        outputSchema: tool.output,
+        annotations: { title: tool.title, ...tool.hints },
+      },
+      (args, sdk): Promise<CallToolResult> => {
+        if (host.shutdown.aborted) return Promise.resolve(toolError(`${tool.name} was not started: the server is shutting down`));
+        const ctx: ToolContext = {
+          signal: AbortSignal.any([sdk.mcpReq.signal, host.shutdown]),
+          workspace: host.workspace,
+          redact: host.redact,
+          addSecret: host.addSecret,
+          toolNames,
+        };
+        return host.inflight.track(callTool(tool, args, ctx, host));
+      },
+    );
+  }
+}
+
+/** One call: run, redact, validate. Never rejects: every failure is a tool error result. */
+async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: ToolHost): Promise<CallToolResult> {
+  let raw: unknown;
+  try {
+    raw = await tool.run(args as Record<string, unknown>, ctx);
+  } catch (err) {
+    const message = host.redact(describe(err));
+    host.log(`tool ${tool.name} failed: ${message}`);
+    return toolError(message);
+  }
+  // A bug in the tool, not the caller: details go to stderr only (host.log redacts the line), and
+  // the caller gets a generic message that cannot quote a value.
+  const invalid = (problem: string): CallToolResult => {
+    host.log(`tool ${tool.name} ${problem}`);
+    return toolError(`internal error: ${tool.name} produced an invalid result`);
+  };
+  // Redact before anything reads the result, so a schema failure never sees or reports a secret.
+  // Values only: renaming a key could merge two keys or break a schema.
+  let redacted: unknown;
+  try {
+    redacted = redactValues(toJson(raw), host.redact);
+  } catch (err) {
+    return invalid(`returned a result that is not JSON: ${describe(err)}`);
+  }
+  const parsed = await tool.output.safeParseAsync(redacted);
+  if (!parsed.success) return invalid(`returned a result that does not match its output schema: ${parsed.error.message}`);
+  // What goes on the wire: the declared keys only, as JSON, redacted again in case parsing
+  // rewrote a string (`.overwrite`).
+  let result: unknown;
+  try {
+    result = redactValues(toJson(parsed.data), host.redact);
+  } catch (err) {
+    return invalid(`returned a result that is not JSON: ${describe(err)}`);
+  }
+  if (!isPlainObject(result)) return invalid('returned a result that is not a JSON object');
+  const keyPath = secretKeyPath(result, host.redact, 'result');
+  if (keyPath !== undefined) return invalid(`returned an object key with a secret in it, at ${keyPath}`);
+  // The SDK validates structuredContent against `output` once more and would send its own message,
+  // which can quote a value. Fail here, generically, whenever it would fail there.
+  if (!(await tool.output.safeParseAsync(result)).success) {
+    return invalid('returned a result that does not match its output schema once its secrets are masked');
+  }
+  return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** `value` as JSON would carry it (`toJSON` applied, `undefined` members dropped). Throws if it is not JSON. */
+function toJson(value: unknown): unknown {
+  const text = JSON.stringify(value);
+  if (text === undefined) throw new Error(`${typeof value} is not a JSON value`);
+  return JSON.parse(text) as unknown;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** A JSON value with `redact` applied to every string value. Keys are kept as they are. */
+function redactValues(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactValues(item, redact));
+  if (isPlainObject(value)) {
+    // fromEntries defines own properties, so a `__proto__` key stays data.
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactValues(item, redact)]));
+  }
+  return value;
+}
+
+/** The path of the first object key in a JSON value that `redact` would change, if any. */
+function secretKeyPath(value: unknown, redact: (text: string) => string, path: string): string | undefined {
+  if (Array.isArray(value)) {
+    for (const [i, item] of value.entries()) {
+      const found = secretKeyPath(item, redact, `${path}[${i}]`);
+      if (found !== undefined) return found;
+    }
+  } else if (isPlainObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      const here = `${path}.${redact(key)}`;
+      if (redact(key) !== key) return here;
+      const found = secretKeyPath(item, redact, here);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+interface ZodNode {
+  _zod: { def: Record<string, unknown> & { type: string }; innerType?: unknown };
+}
+
+function isZodNode(value: unknown): value is ZodNode {
+  return typeof value === 'object' && value !== null && '_zod' in value && typeof (value as ZodNode)._zod?.def?.type === 'string';
+}
+
+/**
+ * Paths (`input.options.device`) of the objects nested in `input` that accept unknown keys (strip,
+ * loose or catchall). The walk follows every schema in each node's definition (optional, array,
+ * union, record, pipe, lazy, ...), so it needs no list of wrapper kinds. `input` itself is exempt:
+ * `registerTools` registers it `.strict()`.
+ *
+ * A lazy schema is resolved once per getter and its schema checked once, so a recursive one ends
+ * the walk even when each resolution builds new schemas (`const tree = () => z.strictObject({
+ * children: z.array(z.lazy(tree)) })`).
+ */
+function nonStrictObjects(input: z.ZodObject): string[] {
+  const found: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (node: ZodNode, path: string, root: boolean): void => {
+    if (seen.has(node)) return;
+    seen.add(node);
+    const def = node._zod.def;
+    if (def.type === 'lazy') {
+      if (seen.has(def.getter)) return;
+      seen.add(def.getter);
+      // zod's own resolution (cached on the definition): the schema calls are validated against.
+      const inner = node._zod.innerType;
+      if (isZodNode(inner)) visit(inner, path, false);
+      return;
+    }
+    if (def.type === 'object' && !root) {
+      const catchall = def.catchall;
+      if (!isZodNode(catchall) || catchall._zod.def.type !== 'never') found.push(path);
+    }
+    for (const [key, value] of Object.entries(def)) {
+      if (key === 'checks') continue; // refinements, not schemas
+      if (key === 'shape' && def.type === 'object') {
+        for (const [name, child] of Object.entries(value as Record<string, unknown>)) {
+          if (isZodNode(child)) visit(child, `${path}.${name}`, false);
+        }
+      } else if (isZodNode(value)) {
+        visit(value, key === 'element' ? `${path}[]` : key === 'valueType' ? `${path}.*` : path, false);
+      } else if (Array.isArray(value)) {
+        value.forEach((child, i) => {
+          if (isZodNode(child)) visit(child, key === 'items' ? `${path}[${i}]` : path, false);
+        });
+      }
+    }
+  };
+  visit(input as unknown as ZodNode, 'input', true);
+  return found;
+}
+
+function toolError(message: string): CallToolResult {
+  return { isError: true, content: [{ type: 'text', text: message }] };
+}

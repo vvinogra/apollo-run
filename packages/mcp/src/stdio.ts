@@ -1,0 +1,180 @@
+import { Console } from 'node:console';
+import type { Readable, Writable } from 'node:stream';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { PACKAGE_INFO } from './package-info.js';
+import { secretRedactor } from './redaction.js';
+import { InflightCalls } from './registry.js';
+import { createServer, type CreateServerOptions, type ServerDeps } from './server.js';
+
+/** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
+export const EXIT_OK = 0;
+export const EXIT_SIGHUP = 129;
+export const EXIT_SIGINT = 130;
+export const EXIT_SIGTERM = 143;
+
+/**
+ * How long shutdown waits for running tool calls to finish their cleanup and the server to close.
+ * After it, `runStdio` resolves anyway: a tool that ignores its signal cannot hold the process.
+ */
+export const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+
+/** The signals that shut the server down. SIGHUP is the host's terminal or session going away. */
+export type ShutdownSignal = 'SIGHUP' | 'SIGINT' | 'SIGTERM';
+
+/** Where SIGHUP/SIGINT/SIGTERM come from (process by default). */
+export interface SignalSource {
+  on(signal: ShutdownSignal, listener: () => void): unknown;
+  off(signal: ShutdownSignal, listener: () => void): unknown;
+}
+
+export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight'> {
+  stdin: Readable;
+  /** Protocol messages only. */
+  stdout: Writable;
+  signals: SignalSource;
+  /**
+   * Aborting it aborts every running tool's signal at once, with its reason: their abort listeners
+   * have run when `abort()` returns. It does not stop the server or wait for anything. The bin
+   * aborts it when the process crashes, just before it exits.
+   */
+  abort?: AbortSignal;
+}
+
+export interface StdioOptions extends CreateServerOptions {
+  closeTimeoutMs?: number;
+}
+
+/**
+ * Error codes of a write to a pipe whose reader is gone: what a host that exited looks like. They
+ * end the connection; they are never a crash.
+ */
+export const CLOSED_PIPE_CODES: ReadonlySet<string> = new Set(['EPIPE', 'ERR_STREAM_DESTROYED', 'EOF']);
+
+/** Whether `err` is a write to a closed pipe (`CLOSED_PIPE_CODES`). */
+export function isClosedPipeError(err: unknown): boolean {
+  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && CLOSED_PIPE_CODES.has(code);
+}
+
+/** The SDK's stdio transport, reporting when it closes, also when it closes itself. */
+class ObservedStdioTransport extends StdioServerTransport {
+  readonly #onClosed: () => void;
+
+  constructor(stdin: Readable, stdout: Writable, onClosed: () => void) {
+    super(stdin, stdout);
+    this.#onClosed = onClosed;
+  }
+
+  override async close(): Promise<void> {
+    await super.close();
+    this.#onClosed();
+  }
+}
+
+/**
+ * Serve MCP over stdin/stdout until the connection ends or SIGHUP, SIGINT or SIGTERM. The
+ * connection ends when stdin closes or fails, stdout fails (the host is gone: `EPIPE`), or the
+ * transport closes itself (a line over its size limit); each is a graceful shutdown that resolves
+ * `EXIT_OK`. A signal resolves 128 + its number. Both protocol eras are served (2025 `initialize`
+ * and 2026-07-28). Shutdown aborts every tool's signal, waits for the running tool calls to settle,
+ * closes the server and resolves with the exit code; the wait and the close together are bounded
+ * by `closeTimeoutMs`. A second signal resolves at once.
+ */
+export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<number> {
+  const redact = deps.redact ?? secretRedactor();
+  const log = (line: string): void => {
+    try {
+      deps.stderr.write(`appolo-mcp: ${redact(line)}\n`);
+    } catch {
+      // A log line that cannot be written must not stop the shutdown it reports.
+    }
+  };
+  const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
+  const shutdown = new AbortController();
+  const inflight = new InflightCalls();
+  return new Promise<number>((resolve) => {
+    let stopping = false;
+    let finished = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (code: number): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      deps.stdin.off('end', onStdinClosed);
+      deps.stdin.off('close', onStdinClosed);
+      deps.stdin.off('error', onStdinError);
+      deps.stdout.off('error', onStdoutError);
+      deps.signals.off('SIGHUP', onSighup);
+      deps.signals.off('SIGINT', onSigint);
+      deps.signals.off('SIGTERM', onSigterm);
+      deps.abort?.removeEventListener('abort', onAbort);
+      log(`exiting with code ${code}`);
+      resolve(code);
+    };
+    const stop = (code: number, reason: string): void => {
+      if (stopping) return;
+      stopping = true;
+      log(`shutting down: ${reason}`);
+      shutdown.abort(new Error(`appolo-mcp is shutting down: ${reason}`));
+      // Not unref'd: it is what ends a shutdown whose tool never settles and holds no handle.
+      timer = setTimeout(() => {
+        const running = inflight.size > 0 ? `${inflight.size} tool call(s) still running; ` : '';
+        log(`${running}shutdown did not finish within ${closeTimeoutMs} ms; exiting anyway`);
+        finish(code);
+      }, closeTimeoutMs);
+      void (async () => {
+        if (inflight.size > 0) log(`waiting up to ${closeTimeoutMs} ms for ${inflight.size} tool call(s) to finish`);
+        // Tools first, so a call's result can still be sent while the connection is open. The SDK
+        // sends a settled call's answer in microtasks; one macrotask later it has been written.
+        await inflight.settled();
+        await new Promise((resolve) => setImmediate(resolve));
+        // Read one macrotask after stop() at the earliest, so always after `handle` below is set.
+        await handle.close().catch((err: unknown) => log(`close failed: ${describe(err)}`));
+        finish(code);
+      })();
+    };
+    const onSignal = (code: number, name: string): void => {
+      if (!stopping) return stop(code, name);
+      log(`${name} again; exiting now`);
+      finish(code);
+    };
+    const onStdinClosed = (): void => stop(EXIT_OK, 'stdin closed');
+    const onStdinError = (err: unknown): void => stop(EXIT_OK, `stdin failed: ${describe(err)}`);
+    const onStdoutError = (err: unknown): void =>
+      stop(EXIT_OK, isClosedPipeError(err) ? `stdout closed: ${describe(err)}` : `stdout failed: ${describe(err)}`);
+    const onTransportClosed = (): void => stop(EXIT_OK, 'the stdio connection closed');
+    const onSighup = (): void => onSignal(EXIT_SIGHUP, 'SIGHUP');
+    const onSigint = (): void => onSignal(EXIT_SIGINT, 'SIGINT');
+    const onSigterm = (): void => onSignal(EXIT_SIGTERM, 'SIGTERM');
+    const onAbort = (): void => shutdown.abort(deps.abort?.reason);
+    // Before the transport attaches its own listeners, so the shutdown reason names the stream.
+    deps.stdin.on('end', onStdinClosed);
+    deps.stdin.on('close', onStdinClosed);
+    deps.stdin.on('error', onStdinError);
+    deps.stdout.on('error', onStdoutError);
+    deps.signals.on('SIGHUP', onSighup);
+    deps.signals.on('SIGINT', onSigint);
+    deps.signals.on('SIGTERM', onSigterm);
+    if (deps.abort?.aborted) onAbort();
+    else deps.abort?.addEventListener('abort', onAbort, { once: true });
+    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight }, options), {
+      transport: new ObservedStdioTransport(deps.stdin, deps.stdout, onTransportClosed),
+      onerror: (err) => log(`stdio: ${err.message}`),
+    });
+    // Logged after the listeners are attached: a host (or test) may signal as soon as it reads this.
+    log(`${PACKAGE_INFO.name} ${PACKAGE_INFO.version} serving MCP on stdio`);
+    if (deps.stdin.readableEnded || deps.stdin.destroyed) onStdinClosed();
+  });
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Point `console.*` at stderr, so stray logging (ours or a dependency's) cannot corrupt the
+ * protocol stream on stdout. The bin calls it first thing.
+ */
+export function routeConsoleToStderr(stderr: Writable = process.stderr): void {
+  globalThis.console = new Console({ stdout: stderr, stderr });
+}

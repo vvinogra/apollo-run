@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "build": "tsc -b packages/*",
-    "postbuild": "node packages/cli/scripts/chmod-bin.mjs",
+    "postbuild": "node packages/cli/scripts/chmod-bin.mjs && node packages/mcp/scripts/chmod-bin.mjs",
     "typecheck": "tsc -b packages/* --dry",
     "test": "npm run build && npm run test --workspaces --if-present",
     "lint": "eslint . --max-warnings 0",

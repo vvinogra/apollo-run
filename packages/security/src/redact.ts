@@ -61,19 +61,31 @@ function base64Cores(secret: string): string[] {
 }
 
 export function redact(text: string, secrets: Iterable<string | undefined | null>): string {
+  return redactForms(text, secretForms(secrets));
+}
+
+/**
+ * Every form of `secrets` that `redact` masks (the values and their encodings), longest first.
+ * Computing them is the costly part of redacting: compute once, then `redactForms` each text.
+ */
+export function secretForms(secrets: Iterable<string | undefined | null>): string[] {
   const all = new Set<string>();
   for (const s of secrets) {
     if (typeof s !== 'string' || s.length < MIN_SECRET_LENGTH) continue;
     for (const f of forms(s)) all.add(f);
   }
-  const ordered = [...all].sort((a, b) => b.length - a.length);
+  return [...all].sort((a, b) => b.length - a.length);
+}
+
+/** `text` with each of `ordered` (from `secretForms`, longest first) replaced by `REDACTED`. */
+export function redactForms(text: string, ordered: readonly string[]): string {
   let out = String(text);
   for (const s of ordered) out = out.split(s).join(REDACTED);
   return out;
 }
 
-/** A reusable redactor bound to a fixed set of secrets. */
+/** A reusable redactor bound to a fixed set of secrets. Their encoded forms are computed once. */
 export function createRedactor(secrets: Iterable<string | undefined | null>): (text: string) => string {
-  const list = [...secrets];
-  return (text) => redact(text, list);
+  const ordered = secretForms(secrets);
+  return (text) => redactForms(text, ordered);
 }

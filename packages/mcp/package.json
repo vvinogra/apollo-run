@@ -6,13 +6,25 @@
   "description": "MCP server: run tests, inspect traces, diagnose, plus host-agent observe/act mode that needs no API key.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "bin": {
+    "appolo-mcp": "dist/bin.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "postbuild": "node scripts/chmod-bin.mjs",
+    "pretest": "tsc -b tsconfig.json && node scripts/chmod-bin.mjs",
+    "test": "node --test 'dist/**/*.test.js'",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@appolo/devices": "0.0.0",
     "@appolo/runner": "0.0.0",
-    "@appolo/devices": "0.0.0"
+    "@appolo/security": "0.0.0",
+    "@appolo/spec": "0.0.0",
+    "@modelcontextprotocol/server": "^2.5.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0"
   }
 }

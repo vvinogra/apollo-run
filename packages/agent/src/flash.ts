@@ -152,7 +152,11 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
 /**
  * Selector that lets replay find the grounded element again. An id, text, label, hint or role that
  * `scrub` changes holds a secret: it is left out (a scrubbed value would not match the screen on
- * replay anyway). The hint names an empty field that has no id (its text is empty then).
+ * replay anyway). The hint names an empty field that has no id (its text is empty then). It is
+ * static per field template, like a resource id (list rows and code boxes share it), so replay needs
+ * the recorded point for it (`refind`). Some hints include the field's helper or error text, so they
+ * may change with its state (an error shown after a failed submit): a changed hint only makes
+ * replay miss and run the step live.
  */
 export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
   const keep = (t: string | undefined) => (t && scrub(t) === t ? t : undefined);

@@ -40,13 +40,14 @@ const Action = z.discriminatedUnion('type', [
 
 /**
  * What re-find needs: resource-id / accessibility id, text, content-desc, hint (a field's
- * placeholder), class, index, bounds. Every field is optional: an entry without `hint` reads as before.
+ * placeholder; never empty: `selectorOf` leaves an empty one out), class, index, bounds. Every field
+ * is optional: an entry without `hint` reads as before.
  */
 const CachedSelectorSchema = z.object({
   id: z.string().optional(),
   text: z.string().optional(),
   label: z.string().optional(),
-  hint: z.string().optional(),
+  hint: z.string().min(1).optional(),
   role: z.string().optional(),
   index: z.number().int().optional(),
   bounds: Bounds.optional(),

@@ -236,8 +236,12 @@ test('a selector\'s hint is stored, a hint holding a secret is refused like text
   delete file.steps[0]!.actions[0]!.selector!.hint;
   const parsed = parseCacheFile(JSON.stringify(file));
   assert.deepEqual(parsed.ok && parsed.file.steps[0]!.actions[0]!.selector, { role: 'text_field', index: 4 });
-  assert.equal(CACHE_SCHEMA_VERSION, 2);
-  assert.deepEqual(parseCacheFile(JSON.stringify({ ...file, schema: 1 })), { ok: false, reason: 'unknown schema version 1' });
+  const empty = structuredClone(file);
+  empty.steps[0]!.actions[0]!.selector!.hint = '';
+  assert.equal(parseCacheFile(JSON.stringify(empty)).ok, false, 'an empty hint is not a valid selector');
+  for (const old of new Set([1, CACHE_SCHEMA_VERSION - 1])) {
+    assert.deepEqual(parseCacheFile(JSON.stringify({ ...file, schema: old })), { ok: false, reason: `unknown schema version ${old}` });
+  }
 });
 
 test('programmer errors propagate; filesystem errors are absorbed', async () => {

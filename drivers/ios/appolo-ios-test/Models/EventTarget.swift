@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
+// Modified by appolo-run: renamed from finalrun to appolo; main-actor init for Swift 6; see drivers/README.md for changes.
 
 //
 //  EventTarget.swift
@@ -13,6 +13,8 @@ import XCTest
 
 struct EventTarget {
     let eventTarget: NSObject
+    // XCUIApplication is main-actor isolated in the Swift 6 language mode.
+    @MainActor
     init(bundleId: String) {
         let application = XCUIApplication(bundleIdentifier: bundleId)
         eventTarget = application.children(matching: .any).firstMatch

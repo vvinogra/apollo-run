@@ -37,6 +37,8 @@ test('readText: messages never quote screen text, on a read or on an ambiguous m
   const two = readText('contains:code', obs([node({ id: 'a', text: 'code 4821' }), node({ text: 'code 9930' })]));
   assert.doesNotMatch(two.reason, /4821|9930/);
   assert.match(two.reason, /ambiguous selector \(2 matches\): \S+#a, \S+$/);
+  const ids = readText('contains:code', obs([node({ id: 'pw-1', text: 'code' }), node({ id: 'pw-2', text: 'code' })]), { scrub: (s) => s.replaceAll('pw', '***') });
+  assert.match(ids.reason, /#\*\*\*-1, \S+#\*\*\*-2$/, 'ids go through scrub');
 });
 
 test('waitForText waits for the element and returns its value', async () => {

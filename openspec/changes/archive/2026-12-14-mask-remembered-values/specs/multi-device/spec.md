@@ -11,6 +11,10 @@ The runner SHALL replace every value a `remember` step stored in the test attemp
 - **WHEN** a `remember` selector matches two elements until the timeout
 - **THEN** the step fails with a message listing the matches' roles and ids, not their texts
 
+#### Scenario: Value on screen before it is remembered
+- **WHEN** a step before the `remember` step shows the value and its agent reasons about it
+- **THEN** the test result masks the value there too; agent events already sent before the read keep it
+
 #### Scenario: Short value
 - **WHEN** the remembered value has fewer than 3 characters
-- **THEN** it is not masked, since masking it would garble ordinary text
+- **THEN** it is not masked, since masking it would garble ordinary text; matching is exact (case and spacing included)

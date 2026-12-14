@@ -46,7 +46,10 @@ export class TestMemory {
   redact(text: string | undefined): string | undefined {
     if (!text || this.#masked.size === 0) return text;
     if (this.#pattern === undefined) {
-      const values = [...this.#masked.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+      // A value ending in `$` must not take the `$` of a placeholder token right after it (`US$` before
+      // `{memory.b}`): it is matched only where no `{` follows.
+      const values = [...this.#masked.keys()].sort((a, b) => b.length - a.length)
+        .map((v) => (v.endsWith('$') ? `${escapeRegExp(v)}(?!\\{)` : escapeRegExp(v)));
       // A placeholder token is matched whole and kept, so a value inside one (`code` in
       // `${memory.code}`) never garbles it; values cannot hold `${`, so no value starts a token.
       this.#pattern = new RegExp(`\\$\\{[A-Za-z]+\\.[A-Za-z0-9_-]+\\}|${values.join('|')}`, 'g');

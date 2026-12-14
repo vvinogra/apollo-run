@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  DeviceInfo, Driver, DriverAction, Observation, StableObservation, WaitForStableOptions,
+  DeviceInfo, Driver, DriverAction, Observation, PermissionState, StableObservation, WaitForStableOptions,
 } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
@@ -389,8 +389,9 @@ function round(p: { x: number; y: number }): { x: number; y: number } {
   return { x: Math.round(p.x), y: Math.round(p.y) };
 }
 
-export function toProtoPermissions(perms: Record<string, 'grant' | 'deny'>): Record<string, string> {
-  return Object.fromEntries(Object.entries(perms).map(([k, v]) => [k, v === 'grant' ? 'allow' : 'deny']));
+/** The driver protocol's permission values: "allow", "deny" or "unset" (proto/appolo/driver.proto). */
+export function toProtoPermissions(perms: Record<string, PermissionState>): Record<string, string> {
+  return Object.fromEntries(Object.entries(perms).map(([k, v]) => [k, v === 'grant' ? 'allow' : v === 'unset' ? 'unset' : 'deny']));
 }
 
 export function isDriverGone(e: unknown): boolean {

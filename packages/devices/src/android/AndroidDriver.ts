@@ -18,10 +18,10 @@ import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, isEmulatorSerial,
 } from '@appolo/security';
-import type { BiometricResult, DriverAction } from '../types.js';
+import type { BiometricResult, DriverAction, PermissionState } from '../types.js';
 import { assertPushContent } from '../core/push.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
-import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
+import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -38,6 +38,8 @@ export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
 const FIRST_ATTEMPT_SHARE = 1 / 2;
 /** Ports tried for the adb forward before giving up. */
 const FORWARD_ATTEMPTS = 5;
+/** A fully qualified Android permission, passed through as is. */
+const ANDROID_PERMISSION_NAME = /^android\.permission\.[A-Z][A-Z0-9_]*$/;
 
 export interface AndroidDriverArtifacts {
   driverApk: string;
@@ -534,22 +536,26 @@ export class AndroidDriver extends GrpcDriverBase {
     if (r.code !== 0 || /\bException\b|^Error|Unknown command|^usage:/im.test(out)) throw new DriverActionError('send_push', out.slice(0, 500) || `exit ${r.code}`);
   }
 
-  private async applyPermissions(appId: string, perms: Record<string, 'grant' | 'deny'>, signal?: AbortSignal): Promise<void> {
+  /**
+   * Set runtime permissions through the driver's SetPermissions RPC (appolo-9al.9), which runs
+   * `pm grant` / `pm revoke` / `pm clear-permission-flags` with the shell identity and then reads
+   * the result back from `dumpsys package`, so a permission that did not change fails the action.
+   * The host checks the app lock and expands portable names (`camera`, `location`) to Android
+   * permissions; the app's undeclared permissions are skipped by the driver.
+   */
+  private async applyPermissions(appId: string, perms: Record<string, PermissionState>, signal?: AbortSignal): Promise<void> {
     assertPackageName(appId);
     this.assertInsideLock('set_permissions', appId);
     const errors: string[] = [];
+    const expanded: Record<string, PermissionState> = {};
     for (const [name, state] of Object.entries(perms)) {
-      const targets = ANDROID_PERMISSIONS[name] ?? (name.startsWith('android.permission.') ? [name] : undefined);
+      const targets = ANDROID_PERMISSIONS[name] ?? (ANDROID_PERMISSION_NAME.test(name) ? [name] : undefined);
       if (!targets) { errors.push(`unknown permission ${name}`); continue; }
-      for (const perm of targets) {
-        const r = await this.adb.shell(this.serial, ['pm', state === 'grant' ? 'grant' : 'revoke', appId, perm], { signal });
-        const text = r.stdout + r.stderr;
-        if (r.code === 0 && !/Exception|Error/.test(text)) continue;
-        if (/has not requested permission|Unknown permission|not a changeable permission type/i.test(text)) continue;
-        errors.push(`${perm}: ${text.trim().slice(0, 200)}`);
-      }
+      for (const perm of targets) expanded[perm] = state;
     }
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
+    if (Object.keys(expanded).length === 0) return;
+    await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(expanded) }, signal, 30_000);
   }
 
   async startRecording(path: string): Promise<void> {

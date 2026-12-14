@@ -417,7 +417,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
         assertAppId(action.appId);
         return false;
       case 'set_permissions':
-        this.unsupported('set_permissions', 'XCTest can only reset permissions, not grant them, and there is no simctl privacy on a device');
+        this.unsupported('set_permissions', 'there is no simctl privacy on a device, and XCTest cannot grant or deny (its resetAuthorizationStatus could serve unset; not wired yet)');
         break;
       case 'set_location':
         this.unsupported('set_location', 'location simulation is only available on simulators for now');

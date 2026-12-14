@@ -214,14 +214,14 @@ test('set_permissions: the planner list becomes the driver object keyed by permi
   const intent = ActionIntent.parse({
     type: 'set_permissions',
     appId: 'com.example.app',
-    permissions: [{ permission: 'camera', state: 'grant' }, { permission: ' location ', state: 'deny' }],
+    permissions: [{ permission: 'camera', state: 'grant' }, { permission: ' location ', state: 'deny' }, { permission: 'microphone', state: 'unset' }],
   });
   const [action] = intentToAction(intent, [], observation([]));
   // Typed as the driver's own action, so a change to either shape fails the build here as well.
   const expected: Extract<DriverAction, { type: 'set_permissions' }> = {
     type: 'set_permissions',
     appId: 'com.example.app',
-    permissions: { camera: 'grant', location: 'deny' },
+    permissions: { camera: 'grant', location: 'deny', microphone: 'unset' },
   };
   assert.deepEqual(action, expected);
   assert.ok(action && action.type === 'set_permissions' && !Array.isArray(action.permissions));

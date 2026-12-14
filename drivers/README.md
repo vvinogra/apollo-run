@@ -121,7 +121,10 @@ Android:
   being a plain revoke; unknown states are errors. `pm` reports failures on
   stderr, which the driver reads on API 31+ (`executeShellCommandRwe`); on every
   API level it also reads the result back from `dumpsys package` and fails the
-  action if a permission or flag did not change.
+  action if a permission or flag did not change. The host sends every Android permission
+  change (`set_permissions`, `launch_app` permissions) through this RPC after
+  its app-lock check, expanding portable names such as `camera` to Android
+  permissions; on the iOS simulator `unset` is `simctl privacy reset`.
 
 iOS:
 

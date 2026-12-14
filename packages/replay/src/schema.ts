@@ -6,7 +6,7 @@ import { CACHE_SCHEMA_VERSION } from './key.js';
 const num = z.number().finite();
 const Point = z.object({ x: num, y: num });
 const Bounds = z.object({ x: num, y: num, width: num, height: num });
-const Permissions = z.record(z.string(), z.enum(['grant', 'deny']));
+const Permissions = z.record(z.string(), z.enum(['grant', 'deny', 'unset']));
 
 /** Every `StepAction` (driver actions plus `wait`). An unknown type fails the file, which reads as a miss. */
 const Action = z.discriminatedUnion('type', [

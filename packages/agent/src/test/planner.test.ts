@@ -45,6 +45,7 @@ test('every action kind validates, including non-target ones', () => {
     { type: 'back' },
     { type: 'deep_link', url: 'app://orders/${secrets.order}' },
     { type: 'set_permissions', appId: 'com.example', permissions: [{ permission: 'camera', state: 'grant' }] },
+    { type: 'set_permissions', appId: 'com.example', permissions: [{ permission: 'camera', state: 'unset' }] },
     { type: 'wait', seconds: 3 },
   ];
   for (const action of samples) assert.ok(PlannerDecision.safeParse({ ...base, decision: { status: 'act', action } }).success, JSON.stringify(action));
@@ -55,6 +56,7 @@ test('every action kind validates, including non-target ones', () => {
     { type: 'shell', cmd: 'rm' },
     { type: 'set_permissions', appId: 'com.example', permissions: { camera: 'grant' } },
     { type: 'set_permissions', appId: 'com.example', permissions: [] },
+    { type: 'set_permissions', appId: 'com.example', permissions: [{ permission: 'camera', state: 'ask' }] },
   ]) {
     assert.equal(PlannerDecision.safeParse({ ...base, decision: { status: 'act', action: bad } }).success, false, JSON.stringify(bad));
   }

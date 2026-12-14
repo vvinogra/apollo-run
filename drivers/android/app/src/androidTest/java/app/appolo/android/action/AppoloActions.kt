@@ -254,6 +254,7 @@ object AppoloActions {
 
     private val PM_FAILURE = Regex("Exception|Error|Unknown command|Unknown option|not a changeable permission|SecurityException", RegexOption.IGNORE_CASE)
     private const val NOT_REQUESTED = "has not requested permission"
+    private const val UNKNOWN_PERMISSION = "Unknown permission"
 
     /** A failure `pm` reported on stdout or stderr, or null. "has not requested permission" is not one. */
     private fun pmFailure(r: ShellResult): String? {
@@ -309,8 +310,12 @@ object AppoloActions {
                 errors.add("$name: unset needs Android 11 or newer (pm clear-permission-flags); use deny to revoke")
                 continue
             }
+            // A portable name may expand to permissions this API level does not define
+            // (POST_NOTIFICATIONS before 33): those are skipped. A full name the system does not know is an error.
+            val fromAlias = PERMISSIONS.containsKey(name)
             for (perm in targets) {
                 val failed = pmFailure(shellRwe("pm", if (state == "allow") "grant" else "revoke", packageName, perm))
+                if (failed != null && fromAlias && failed.contains(UNKNOWN_PERMISSION)) continue
                 if (failed != null) { errors.add("$perm: $failed"); continue }
                 if (state == "unset") {
                     val flagsFailed = pmFailure(shellRwe("pm", "clear-permission-flags", packageName, perm, "user-set", "user-fixed"))

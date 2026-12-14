@@ -166,6 +166,11 @@ test('sample app on Android: set_permissions grant, deny and unset (appolo-9al.9
 
     // A permission the app never declared is skipped, not an error.
     await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { microphone: 'grant' } });
+    // A full permission name the system does not define is an error (a typo must not pass silently).
+    await assert.rejects(
+      driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { 'android.permission.APPOLO_NOT_DEFINED': 'grant' } }),
+      /APPOLO_NOT_DEFINED/,
+    );
   } finally {
     await driver.dispose();
   }

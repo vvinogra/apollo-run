@@ -71,6 +71,9 @@ export interface StableObservation extends Observation {
 /**
  * `grant` and `deny` set the permission; `unset` returns it to "never asked", so the app's next
  * request shows the system prompt again (Android 11+ / API 30+, and the iOS simulator).
+ * On Android `deny` is a plain revoke: it sets no "don't ask again" flag, so the app may still
+ * prompt. `deny` and `unset` differ there only once the user has denied the permission themselves
+ * (`unset` also clears the user-set and user-fixed flags).
  */
 export type PermissionState = 'grant' | 'deny' | 'unset';
 

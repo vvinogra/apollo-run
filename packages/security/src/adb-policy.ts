@@ -22,7 +22,6 @@ export class CommandNotAllowed extends Error {
 export const PACKAGE_NAME_RE = /^[a-zA-Z]\w*(\.[a-zA-Z]\w*)+$/;
 const ACTIVITY_RE = /^\.?[a-zA-Z]\w*(\.[a-zA-Z_$][\w$]*)*$/;
 const INTENT_NAME_RE = /^[a-zA-Z]\w*(\.[a-zA-Z_]\w*)+$/;
-const PERMISSION_RE = /^[a-zA-Z]\w*(\.[a-zA-Z_]\w*)+$/;
 const EXTRA_KEY_RE = /^[a-zA-Z_][\w.]{0,127}$/;
 const PROP_RE = /^[a-zA-Z0-9_.-]{1,128}$/;
 const KEYCODE_RE = /^(KEYCODE_[A-Z0-9_]{1,40}|\d{1,3})$/;
@@ -235,7 +234,7 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'broadcast') return matchAppBroadcast(a.slice(2));
       return null;
     case 'pm':
-      if ((sub === 'grant' || sub === 'revoke') && n === 4 && isPackageName(a[2]!) && PERMISSION_RE.test(a[3]!)) return { pkgs: [a[2]!] };
+      // No pm grant/revoke: permissions go through the driver's SetPermissions RPC, which verifies them.
       if ((sub === 'clear' || sub === 'path') && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'list' && a[2] === 'packages' && a.slice(3).every(oneOf('-3', '-s', '-f', '-e', '-d')) && n <= 6) return { pkgs: [] };
       return null;

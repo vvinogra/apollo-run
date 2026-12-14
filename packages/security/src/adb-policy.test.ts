@@ -11,8 +11,6 @@ const allowed: string[][] = [
   ['am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d', 'myapp://item/42?a=1&b=2'],
   ['am', 'force-stop', 'com.example.app'],
   ['am', 'broadcast', '-a', 'android.intent.action.AIRPLANE_MODE', '--ez', 'state', 'true'],
-  ['pm', 'grant', 'com.example.app', 'android.permission.CAMERA'],
-  ['pm', 'revoke', 'com.example.app', 'android.permission.ACCESS_FINE_LOCATION'],
   ['pm', 'clear', 'com.example.app'],
   ['pm', 'path', 'com.example.app'],
   ['pm', 'list', 'packages'],
@@ -94,6 +92,8 @@ const denied: string[][] = [
   ['pm', 'uninstall', 'com.example.app'],
   ['pm', 'install', '/sdcard/x.apk'],
   ['pm', 'grant', 'com.app', 'android.permission.CAMERA; id'],
+  ['pm', 'grant', 'com.example.app', 'android.permission.CAMERA'], // the driver RPC does this, verified
+  ['pm', 'revoke', 'com.example.app', 'android.permission.ACCESS_FINE_LOCATION'],
   ['input', 'tap', '1', 'x'],
   ['input', 'tap', '1', '2', '3'],
   ['input', 'text', 'line1\nreboot'],

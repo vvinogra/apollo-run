@@ -194,7 +194,7 @@ test('policy prompt lists leaving the app and device settings', async () => {
   assert.match(sent, /\* leave the app \(home, press_key home \/ app_switch[^)]*\): no/);
   assert.match(sent, /\* device settings \(rotate, set_location, set_appearance, set_locale, set_network\): yes/);
   // Every device-wide settings intent in the catalog is covered by the policy.
-  for (const t of ['rotate', 'set_location', 'set_appearance', 'set_locale']) assert.ok(DEVICE_SETTINGS_ACTIONS.includes(t as never), t);
+  for (const t of ['rotate', 'set_location', 'set_appearance', 'set_locale', 'set_network']) assert.ok(DEVICE_SETTINGS_ACTIONS.includes(t as never), t);
 });
 
 test('secrets: real values are scrubbed from goal, history and screen; placeholders reach the model verbatim', async () => {

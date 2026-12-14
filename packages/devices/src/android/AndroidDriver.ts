@@ -94,6 +94,8 @@ export class AndroidDriver extends GrpcDriverBase {
   private logs: CaptureProcess | null = null;
   /** The capture proxy cleared by `set_network offline`, restored by `online`. */
   private parkedProxy: string | null = null;
+  private network: { offline: boolean; speed?: string; delay?: string } = { offline: false };
+  private dropNetworkCleanup: (() => void) | null = null;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -369,10 +371,12 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   /**
-   * Offline: `svc wifi disable` and `svc data disable`, and a loopback capture proxy (reached over
-   * `adb reverse`, which survives both) is cleared so the app really is offline; online undoes
-   * both. Speed and delay presets go to the emulator console. Refused over wireless adb, where
-   * turning wifi off would cut this very connection.
+   * Offline: a loopback capture proxy (reached over `adb reverse`, which survives the radios going
+   * down) is cleared so the app really is offline, then `svc wifi disable` and `svc data disable`.
+   * Online restores the proxy first, so no request slips past capture, then the radios. Speed and
+   * delay presets go to the emulator console. Going offline is refused over wireless adb, where it
+   * would cut this very connection. A cleanup entry undoes every change when the driver is
+   * disposed, so the next lease never inherits an offline device.
    */
   private async setNetwork(a: Extract<DriverAction, { type: 'set_network' }>, signal?: AbortSignal): Promise<void> {
     const s = this.serial;
@@ -382,28 +386,96 @@ export class AndroidDriver extends GrpcDriverBase {
     if ((a.speed !== undefined || a.delay !== undefined) && !isEmulatorSerial(s)) {
       throw new DriverActionError('set_network', `speed and delay presets need an Android emulator; ${s} is a physical device`);
     }
-    if (a.mode !== undefined && /:\d+$/.test(s)) {
+    if (a.mode === 'offline' && isWirelessAdbSerial(s)) {
       throw new DriverActionError('set_network', `${s} is connected over wireless adb: turning the network off would disconnect it`);
     }
     try {
       if (a.mode === 'offline') {
-        const proxy = (await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal })).trim();
-        if (/^127\.0\.0\.1:\d+$/.test(proxy)) {
-          await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal });
-          this.parkedProxy = proxy;
-        }
-        for (const radio of ['wifi', 'data']) await this.adb.shellChecked(s, ['svc', radio, 'disable'], { signal });
+        this.trackNetwork({ offline: true });
+        await this.goOffline(signal);
       } else if (a.mode === 'online') {
-        for (const radio of ['wifi', 'data']) await this.adb.shellChecked(s, ['svc', radio, 'enable'], { signal });
-        if (this.parkedProxy) {
-          await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', this.parkedProxy], { signal });
-          this.parkedProxy = null;
-        }
+        await this.goOnline({ signal });
+        this.trackNetwork({ offline: false });
       }
-      if (a.speed !== undefined) await this.adb.emu(s, ['network', 'speed', a.speed], { signal });
-      if (a.delay !== undefined) await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
+      if (a.speed !== undefined) {
+        this.trackNetwork({ speed: a.speed });
+        await this.adb.emu(s, ['network', 'speed', a.speed], { signal });
+      }
+      if (a.delay !== undefined) {
+        this.trackNetwork({ delay: a.delay });
+        await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
+      }
     } catch (e) {
       throw new DriverActionError('set_network', (e as Error).message, { cause: e });
+    }
+  }
+
+  /** Park a loopback proxy, then turn the radios off; on any failure put back what was changed. */
+  private async goOffline(signal?: AbortSignal): Promise<void> {
+    const s = this.serial;
+    const disabled: string[] = [];
+    let parkedNow = false;
+    try {
+      if (this.parkedProxy === null) {
+        const proxy = (await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal })).trim();
+        if (/^127\.0\.0\.1:\d+$/.test(proxy)) {
+          this.parkedProxy = proxy;
+          parkedNow = true;
+          await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal });
+        }
+      }
+      for (const radio of ['wifi', 'data']) {
+        disabled.push(radio);
+        await this.adb.shellChecked(s, ['svc', radio, 'disable'], { signal });
+      }
+    } catch (e) {
+      // Best effort and without the (possibly aborted) signal: leave the device as it was.
+      for (const radio of disabled) await this.adb.shellChecked(s, ['svc', radio, 'enable'], { timeoutMs: 10_000 }).catch(() => undefined);
+      if (parkedNow) await this.restoreProxy({ timeoutMs: 10_000 }).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  /** Proxy first, so nothing bypasses capture while the radios come back. */
+  private async goOnline(opts: { signal?: AbortSignal; timeoutMs?: number }): Promise<void> {
+    await this.restoreProxy(opts);
+    for (const radio of ['wifi', 'data']) await this.adb.shellChecked(this.serial, ['svc', radio, 'enable'], opts);
+  }
+
+  /** Put the parked proxy back only if nothing changed it since (capture may have stopped or moved). */
+  private async restoreProxy(opts: { signal?: AbortSignal; timeoutMs?: number }): Promise<void> {
+    const parked = this.parkedProxy;
+    if (parked === null) return;
+    const now = (await this.adb.shellChecked(this.serial, ['settings', 'get', 'global', 'http_proxy'], opts)).trim();
+    if (now === ':0' || now === 'null' || now === '') {
+      await this.adb.shellChecked(this.serial, ['settings', 'put', 'global', 'http_proxy', parked], opts);
+    }
+    this.parkedProxy = null;
+  }
+
+  /**
+   * Record a network change and keep one cleanup entry while anything differs from the default
+   * (online, speed full, delay none). The entry is registered before the change is made.
+   */
+  private trackNetwork(change: { offline?: boolean; speed?: string; delay?: string }): void {
+    Object.assign(this.network, change);
+    const dirty = this.network.offline || this.parkedProxy !== null
+      || (this.network.speed !== undefined && this.network.speed !== 'full')
+      || (this.network.delay !== undefined && this.network.delay !== 'none');
+    if (dirty && !this.dropNetworkCleanup) {
+      this.dropNetworkCleanup = this.cleanup.add('network', async () => {
+        this.dropNetworkCleanup = null;
+        const opts = { timeoutMs: 10_000 };
+        const errors: unknown[] = [];
+        await this.goOnline(opts).catch((e) => errors.push(e));
+        if (this.network.speed !== undefined && this.network.speed !== 'full') await this.adb.emu(this.serial, ['network', 'speed', 'full'], opts).catch((e) => errors.push(e));
+        if (this.network.delay !== undefined && this.network.delay !== 'none') await this.adb.emu(this.serial, ['network', 'delay', 'none'], opts).catch((e) => errors.push(e));
+        this.network = { offline: false };
+        if (errors.length > 0) throw errors[0];
+      });
+    } else if (!dirty && this.dropNetworkCleanup) {
+      this.dropNetworkCleanup();
+      this.dropNetworkCleanup = null;
     }
   }
 
@@ -530,4 +602,12 @@ export function fingerprintEnrolled(dumpsys: string, userId = 0): boolean {
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/**
+ * A serial reached over the network rather than USB: `host:port` from `adb connect`, or an
+ * Android 11+ wireless-debugging serial found over mDNS (`adb-<id>-<rand>._adb-tls-connect._tcp`).
+ */
+export function isWirelessAdbSerial(serial: string): boolean {
+  return /:\d+$/.test(serial) || /\._adb(-tls-connect)?\._tcp\.?$/.test(serial);
 }

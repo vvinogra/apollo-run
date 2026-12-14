@@ -92,17 +92,17 @@ export type DriverAction =
    */
   | { type: 'biometric'; result: BiometricResult }
   /**
+   * Network conditions (Android): `mode` turns wifi and mobile data off or on; `speed` and `delay`
+   * are emulator link presets. The iOS simulator shares the host's network: unsupported there.
+   */
+  | { type: 'set_network'; mode?: 'online' | 'offline'; speed?: NetworkSpeedPreset; delay?: NetworkDelayPreset }
+  /**
    * A push notification for `appId` (test-author only, never chosen by the model). iOS simulator:
    * delivered to the app with `simctl push`. Android: with `androidAction`, a broadcast with
    * `title`, `body` and `data` extras to the app's own exported (debug) receiver, which must exist;
    * without it, a notification posted by the shell (API 29+): it is attributed to Shell, tapping it
    * does not open the app, and `data` is refused.
    */
-  /**
-   * Network conditions (Android): `mode` turns wifi and mobile data off or on; `speed` and `delay`
-   * are emulator link presets. The iOS simulator shares the host's network: unsupported there.
-   */
-  | { type: 'set_network'; mode?: 'online' | 'offline'; speed?: NetworkSpeedPreset; delay?: NetworkDelayPreset }
   | { type: 'send_push'; appId: string; title: string; body: string; data?: Record<string, string>; androidAction?: string };
 
 export type BiometricResult = 'enroll' | 'match' | 'no_match';

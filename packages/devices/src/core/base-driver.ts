@@ -252,7 +252,7 @@ export abstract class GrpcDriverBase implements Driver {
         return;
       case 'kill_app': await this.write('killApp', { packageName: action.appId }, signal); return;
       case 'set_network':
-        throw new DriverActionError('set_network', `network conditions are not supported on ${this.device.platform} ${this.device.kind} devices (the iOS simulator uses the host's network)`);
+        throw new DriverActionError('set_network', `network conditions are not supported on ${this.device.platform} ${this.device.kind} devices${this.device.kind === 'simulator' ? " (the iOS simulator uses the host's network)" : ''}`);
       case 'send_push':
         throw new DriverActionError('send_push', `push notifications are not supported on ${this.device.platform} ${this.device.kind} devices`);
       case 'biometric':

@@ -30,12 +30,25 @@ export function truncate(s: string, max: number): string {
 
 // ---- Multi-device tests and shared memory ----
 
-/** A device role of a multi-device test (packages/spec RoleName), at most 64 characters here. Anything else is dropped. */
+/**
+ * The longest device role shown. packages/spec RoleName has no length cap; this bound is only
+ * there so a hostile file cannot fill a step row with one name. A longer role is left out.
+ */
+export const MAX_ROLE_NAME = 256;
+/** RoleName's pattern (packages/spec/src/schema.ts), bounded by MAX_ROLE_NAME. */
+const ROLE_NAME = new RegExp(`^[a-z][a-z0-9_-]{0,${MAX_ROLE_NAME - 1}}$`);
+
+/** A device role of a multi-device test (a valid RoleName of at most MAX_ROLE_NAME characters). Anything else is dropped. */
 export function deviceRole(v: unknown): string | undefined {
-  return typeof v === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(v) ? v : undefined;
+  return typeof v === 'string' && ROLE_NAME.test(v) ? v : undefined;
 }
 
-const MEMORY_KEY = '[A-Za-z0-9_-]{1,64}';
+/**
+ * A memory key: packages/spec MemoryName, any length. Every pattern that holds it is anchored (`^`)
+ * or starts with the literal `(remember `, and the key's characters exclude the `:` and space that
+ * follow it, so a match costs time linear in the message.
+ */
+const MEMORY_KEY = '[A-Za-z0-9_-]+';
 /**
  * The text runTest gives a `remember` step: `remember <as>: text of <selector>`, the selector as
  * written in the test (its `${memory.x}` still placeholders), so it holds no remembered value.
@@ -44,23 +57,35 @@ const REMEMBER_TEXT = new RegExp(`^remember (${MEMORY_KEY}): text of [\\s\\S]+$`
 /** Where a test or attempt message quotes a failed remember step: `step N (<its text>): <its message>`. */
 const QUOTED_REMEMBER = new RegExp(`\\(remember (${MEMORY_KEY}): text of `);
 const REMEMBER_PREFIX = new RegExp(`^remember ${MEMORY_KEY}: `);
+/**
+ * A JSON string, as the reader quotes the selector and the text it read (JSON.stringify). Its two
+ * branches start with different characters, so it matches one way only: linear time.
+ */
+const JSON_STRING = String.raw`"(?:[^"\\]|\\[\s\S])*"`;
 
 /**
  * Why a remember step did not pass, in fixed words chosen by the runner's message. That message is
  * never shown: it can hold the text read (a reading not yet confirmed, the matches of an ambiguous
  * selector) and earlier remembered values (the selector with `${memory.x}` filled in).
+ *
+ * Each pattern matches at the start of the message (after `remember <key>: `), and the reader's
+ * own words only after the quoted selector, so screen text that happens to hold a reason's words
+ * (in the selector, the text read or the matches listed) never picks a reason.
  */
 const REMEMBER_REASONS: readonly (readonly [RegExp, (m: RegExpExecArray) => string])[] = [
+  // MemoryError (packages/runner/src/memory.ts), the step's whole message: filling in the selector failed.
   [new RegExp(`^memory "(${MEMORY_KEY})" was not set`), (m) => `memory "${m[1]}" was not set (the step that remembers it did not run)`],
-  [/joins the text next to it into \$\{/, () => 'a remembered value would join its selector into a ${...} reference'],
+  [/^a remembered value joins the text next to it into \$\{/, () => 'a remembered value would join its selector into a ${...} reference'],
+  // runTest's own words: the step was aborted, or the text read cannot be kept.
   [/^aborted/, () => 'aborted'],
-  [/: ambiguous selector \(([0-9]{1,9}) matches\)/, (m) => `${m[1]} elements matched, not one`],
-  [/ not yet confirmed/, () => 'the text read was not confirmed by a second reading in time'],
-  [/ is not visible/, () => 'no element matched'],
-  [/ has no text/, () => 'the element has no text'],
-  [/could not read the screen/, () => 'the screen could not be read'],
-  [/invalid selector/, () => 'invalid selector'],
-  [/contains "\$\{", which is not allowed/, () => 'the text read contains "${", which is not allowed'],
+  [/^the text read contains "\$\{", which is not allowed/, () => 'the text read contains "${", which is not allowed'],
+  // The reader's (packages/runner createTextReader, packages/assertions readText).
+  [/^could not read the screen: /, () => 'the screen could not be read'],
+  [/^invalid selector: /, () => 'invalid selector'],
+  [new RegExp(`^${JSON_STRING}: ambiguous selector \\(([0-9]{1,9}) matches\\)`), (m) => `${m[1]} elements matched, not one`],
+  [new RegExp(`^${JSON_STRING} has text ${JSON_STRING} once(?: on a frame that was not stable)?, not yet confirmed`), () => 'the text read was not confirmed by a second reading in time'],
+  [new RegExp(`^${JSON_STRING} is not visible`), () => 'no element matched'],
+  [new RegExp(`^${JSON_STRING} has no text`), () => 'the element has no text'],
 ];
 
 /** A remember step's message as the report shows it: its key and a fixed reason, never a value. */
@@ -125,8 +150,11 @@ export interface CacheCounts {
 /** The run's spend against its cost limit (summary.json `budget`). */
 export interface RunBudget {
   costUsd: number;
-  /** null: no limit. */
-  limitUsd: number | null;
+  /**
+   * null: no limit (the runner writes null for one). undefined: unknown, when the file's value is
+   * not a dollar amount or null (or is missing); shown as NA, never as no limit.
+   */
+  limitUsd: number | null | undefined;
   exceeded: boolean;
   actionsUsed: number | null;
 }
@@ -191,7 +219,8 @@ function parseBudget(v: unknown): RunBudget | null {
   if (!isRec(v)) return null;
   const costUsd = usd(v.costUsd);
   if (costUsd === undefined) return null;
-  return { costUsd, limitUsd: usd(v.limitUsd) ?? null, exceeded: v.exceeded === true, actionsUsed: index(v.actionsUsed) ?? null };
+  const limitUsd = v.limitUsd === null ? null : usd(v.limitUsd);
+  return { costUsd, limitUsd, exceeded: v.exceeded === true, actionsUsed: index(v.actionsUsed) ?? null };
 }
 
 function parseTotals(v: unknown): RunTotals {
@@ -741,14 +770,14 @@ function parseResult(r: Rec): TimelineResult {
 }
 
 /**
- * What decided a finished step: its assertion, the verifier, a replay with no model call, a
- * budget stop (the first step that did not pass, when the attempt's result says the budget
- * stopped it), or the step's own verdict.
+ * What decided a finished step: a budget stop (the step in error the attempt's result says the
+ * budget stopped: an assertion cut short too, as it was never evaluated), its assertion, the
+ * verifier, a replay with no model call, or the step's own verdict.
  */
 function stepVerdict(s: TimelineStep, budgetStop: string | undefined): Verdict | undefined {
   if (s.status === 'unfinished') return undefined;
+  if (budgetStop !== undefined && s.status === 'error') return { source: 'budget', cause: budgetStop };
   if (s.kind === 'assert') return { source: 'assertion', cause: s.status === 'error' ? 'could not be evaluated' : null };
-  if (budgetStop !== undefined) return { source: 'budget', cause: budgetStop };
   if (s.cause === 'verifier' || (s.verify && s.status !== 'error')) return { source: 'verifier', cause: null };
   if (s.cache?.status === 'hit' && s.cost.modelCalls === 0 && s.status === 'passed') return { source: 'replay', cause: null };
   if (s.status === 'error') return { source: 'step', cause: causeText('error') };
@@ -914,10 +943,14 @@ export function formatUsdAgainst(used: number, limit: number, exceeded: boolean)
   return `$${used.toFixed(d)} / $${limit.toFixed(d)}`;
 }
 
-/** The run's spend: against its limit with a percent (rounded down, at most 99 until reached), or alone. */
+/**
+ * The run's spend: against its limit with a percent (rounded down, at most 99 until reached),
+ * against `NA` when the limit is unknown, or alone.
+ */
 export function formatRunCost(costUsd: number | null, budget: RunBudget | null): string {
   if (!budget) return formatUsd(costUsd);
   if (budget.limitUsd === null) return `${formatUsd(budget.costUsd)} (no limit)`;
+  if (budget.limitUsd === undefined) return `${formatUsd(budget.costUsd)} / ${formatUsd(undefined)}`;
   const shown = formatUsdAgainst(budget.costUsd, budget.limitUsd, budget.exceeded);
   if (budget.limitUsd <= 0) return shown;
   const p = Math.floor((budget.costUsd / budget.limitUsd) * 100 + 1e-9);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
-import { buildTimeline, parseSummary, testAttempts, toRunListEntry, type RunListEntry } from './app/model.js';
+import { buildTimeline, formatUsd, parseSummary, testAttempts, toRunListEntry, type RunListEntry } from './app/model.js';
 import { renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
 import { HOSTILE, LOGIN_EVENTS, PAIRING_EVENTS, PAIRING_RUN, REMEMBERED, RUN, SIGNUP_ATTEMPT_2_EVENTS } from './test-helpers.js';
 
@@ -174,6 +174,18 @@ test('run view: verdict source and cost per test, run cost against budget and ca
   assert.equal(c['Cost / budget'], '$0.07 / $0.10 (68%)');
   assert.equal(c['Replay cache'], '1 replayed · 3 live · 1 healed');
   assert.equal(byClass(el, 'over-budget').length, 0);
+});
+
+test('run view: a limit the file holds but not as a dollar amount shows as NA, not as no limit', () => {
+  const raw = JSON.parse(JSON.stringify(runSummaryJson(RUN))) as Record<string, unknown> & { budget: Record<string, unknown> };
+  raw.budget.limitUsd = 'unlimited';
+  const s = parseSummary(raw)!;
+  const c = cards(renderRun(doc, '.', s));
+  assert.equal(c['Cost / budget'], `${formatUsd(s.budget!.costUsd)} / NA`);
+  assert.equal(c.Cost, undefined);
+  raw.budget.limitUsd = null;
+  const none = cards(renderRun(doc, '.', parseSummary(raw)!));
+  assert.equal(none.Cost, `${formatUsd(s.budget!.costUsd)} (no limit)`);
 });
 
 test('run view of an older summary: no cost or cache cards it cannot fill', () => {

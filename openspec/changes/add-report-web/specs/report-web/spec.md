@@ -39,7 +39,8 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 
 #### Scenario: Remembered value
 - **WHEN** a `remember` step read `493817` and the runner's messages quote it
-- **THEN** the report shows the step's key and status and shows `493817` nowhere
+- **THEN** the viewer's pages show the step's key and status and show `493817` nowhere in the messages, step texts and timeline they build from `summary.json` and `events.jsonl`
+- **AND** the raw files served under `/files/` still hold the value as the runner wrote it, and so may the text of a later step that uses it as `${memory.x}` (its goal, reasoning or assertion message): hiding happens in the viewer only, and keeping the value out of the runner's files is tracked as `appolo-ins.5`
 
 ### Requirement: Local report server
 `serveReport` SHALL bind 127.0.0.1 by default and refuse non-loopback addresses, require the session token, answer only GET and HEAD, and serve only regular files inside the artifacts dir with an allowlisted type (never HTML, SVG or scripts). It SHALL send a Content-Security-Policy that allows only same-origin scripts and no inline script.

@@ -12,10 +12,11 @@ import {
   type TestEvent,
   type TestResult,
 } from '@appolo/runner';
-import { MAX_RETRIES, type CompiledTest, type ResolvedStep } from '@appolo/spec';
+import { MAX_RETRIES, MemoryName, RoleName, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import {
   MAX_ATTEMPTS,
   MAX_MODELS,
+  MAX_ROLE_NAME,
   buildTimeline,
   cacheBadge,
   compareRuns,
@@ -337,6 +338,22 @@ test('parseSummary drops bad cost, budget, cache and code fields', () => {
   // A budget without a limit, or a non-boolean `exceeded`.
   const n = parseSummary({ schemaVersion: 1, tests: [], budget: { costUsd: 0.5, limitUsd: null, exceeded: 'yes', actionsUsed: -1 } })!;
   assert.deepEqual(n.budget, { costUsd: 0.5, limitUsd: null, exceeded: false, actionsUsed: null });
+  assert.equal(formatRunCost(n.costUsd, n.budget), '$0.50 (no limit)');
+});
+
+test('parseSummary: a limit that is there but not a dollar amount is unknown, never "no limit"', () => {
+  for (const limitUsd of [-1, '1', 'none', true, {}, [1], undefined]) {
+    const s = parseSummary({ schemaVersion: 1, tests: [], costUsd: 0.5, budget: { costUsd: 0.5, limitUsd, exceeded: false, actionsUsed: 1 } })!;
+    assert.deepEqual(s.budget, { costUsd: 0.5, limitUsd: undefined, exceeded: false, actionsUsed: 1 }, String(limitUsd));
+    assert.equal(formatRunCost(s.costUsd, s.budget), '$0.50 / NA', String(limitUsd));
+    // Through /api/runs (JSON drops the undefined field) it stays unknown.
+    const [entry] = parseRunList(JSON.parse(JSON.stringify({ runs: [toRunListEntry('.', s)] })));
+    assert.equal(entry!.budget!.limitUsd, undefined);
+    assert.equal(formatRunCost(entry!.costUsd, entry!.budget), '$0.50 / NA');
+  }
+  // An exceeded run with an unknown limit still says so.
+  const over = parseSummary({ schemaVersion: 1, tests: [], budget: { costUsd: 2, limitUsd: -1, exceeded: true } })!;
+  assert.deepEqual([over.budget!.limitUsd, over.budget!.exceeded, formatRunCost(null, over.budget)], [undefined, true, '$2.00 / NA']);
 });
 
 test('parseRunList keeps only well-formed run entries', () => {
@@ -446,6 +463,23 @@ test('buildTimeline: the budget stop is the verdict of the step it stopped; step
   assert.deepEqual(buildTimeline([{ type: 'result', result: { status: 'error' } }]).result!.type, 'error');
   // A step still running has no verdict yet.
   assert.equal(buildTimeline([{ type: 'step-start', index: 0, kind: 'action', text: 'x' }]).steps[0]!.verdict, undefined);
+});
+
+test('buildTimeline: an assertion the budget cut short shows the budget stop, not the assertion', () => {
+  const assertEnd = (status: string) => ({ type: 'step-end', step: { index: 1, kind: 'assert', text: '{"visible":"id:done"}', status, message: 'aborted' } });
+  const steps = [{ type: 'step-end', step: { index: 0, kind: 'action', text: 'open', status: 'passed' } }];
+  const stopped = (reason: string | undefined, budgetScope?: string) => buildTimeline([
+    ...steps, assertEnd('error'), { type: 'result', result: { status: 'error', ...(reason ? { reason } : {}), ...(budgetScope ? { budgetScope } : {}) } },
+  ]).steps[1]!.verdict;
+  assert.deepEqual(stopped('budget', 'test'), { source: 'budget', cause: 'test cost limit' });
+  assert.deepEqual(stopped('timeout'), { source: 'budget', cause: 'timeout' });
+  assert.deepEqual(stopped('cancelled'), { source: 'budget', cause: 'run cancelled' });
+  // No budget stop: an assertion in error is its own verdict, one that could not be evaluated.
+  assert.deepEqual(stopped('infra'), { source: 'assertion', cause: 'could not be evaluated' });
+  assert.deepEqual(stopped(undefined), { source: 'assertion', cause: 'could not be evaluated' });
+  // An assertion that failed is the assertion's verdict, whatever the result says.
+  const failed = buildTimeline([...steps, assertEnd('failed'), { type: 'result', result: { status: 'error', reason: 'budget', budgetScope: 'run' } }]);
+  assert.deepEqual(failed.steps[1]!.verdict, { source: 'assertion', cause: null });
 });
 
 test('buildTimeline: cache records out of order or only in step-end, partial replays, bad values', () => {
@@ -573,6 +607,29 @@ test('rememberMessage: a fixed reason for each way runTest fails a remember step
   ] as const) {
     assert.equal(failed(runner), `could not remember code: ${shown}`, runner);
   }
+  // A reason is read only at the start of the message, after the quoted selector: the words of
+  // another reason in screen text (a value filled into the selector, the text read, the matches
+  // listed) do not pick it.
+  for (const [runner, shown] of [
+    ['remember code: "id:is not visible" has no text after 5000 ms (9 attempts)', 'the element has no text'],
+    ['remember code: "id:\\" is not visible" has no text after 5000 ms (9 attempts)', 'the element has no text'],
+    ['remember code: "id:a" has text "x: ambiguous selector (7 matches)" once, not yet confirmed after 9 ms (1 attempt)', 'the text read was not confirmed by a second reading in time'],
+    ['remember code: "id:a": ambiguous selector (2 matches): TextView "joins the text next to it into ${", TextView "could not read the screen" after 9 ms (1 attempt)', '2 elements matched, not one'],
+  ] as const) {
+    assert.equal(failed(runner), `could not remember code: ${shown}`, runner);
+  }
+  for (const runner of [
+    `remember code: "id:a" read "${v} is not visible, has no text, not yet confirmed"`,
+    `remember code: "id:a" has text "${v}" is not visible`,
+    `remember code: read "${v}": ambiguous selector (2 matches)`,
+    `remember code: ${v} joins the text next to it into \${x}, which is not allowed`,
+    `remember code: "${v}" could not read the screen: x`,
+    `remember code: ${v} contains "\${", which is not allowed`,
+    `remember code: "unterminated ${v} is not visible`,
+    `unexpected error: "id:${v}" is not visible`,
+  ]) {
+    assert.equal(failed(runner), 'could not remember code (the reason is not shown: it can hold screen text)', runner);
+  }
   // A message in no known form (a newer runner, an unexpected error): no reason at all.
   assert.equal(failed(`unexpected error: ${v}`), 'could not remember code (the reason is not shown: it can hold screen text)');
   assert.equal(failed(`memory "${HOSTILE}" was not set`), 'could not remember code (the reason is not shown: it can hold screen text)');
@@ -600,10 +657,79 @@ test('hideRememberReason: only the part a remember step wrote is replaced', () =
   assert.equal(hideRememberReason(`${long}x): ${v}`), `${long}x): could not remember a (the reason is not shown: it can hold screen text)`);
 });
 
+test('a memory key of any length (packages/spec MemoryName) keeps its reason, never its value', () => {
+  const key = `k${'ey_-9'.repeat(40)}`.slice(0, 200);
+  assert.equal(key.length, 200);
+  assert.ok(MemoryName.safeParse(key).success);
+  const v = REMEMBERED;
+  const text = `remember ${key}: text of id:row-\${memory.code}`;
+  const message = `remember ${key}: "id:row-${v}" is not visible after 5000 ms (9 attempts)`;
+  const t = buildTimeline([
+    { type: 'step-start', index: 0, kind: 'remember', text, device: 'bob' },
+    { type: 'step-end', step: { index: 0, kind: 'remember', status: 'failed', device: 'bob', message } },
+    { type: 'result', result: { status: 'failed', message: `step 1 (${text}): ${message}` } },
+  ]);
+  assert.deepEqual([t.steps[0]!.memoryKey, t.steps[0]!.text], [key, text]);
+  assert.equal(t.steps[0]!.message, `could not remember ${key}: no element matched`);
+  assert.equal(t.result!.message, `step 1 (${text}): could not remember ${key}: no element matched`);
+  assert.ok(!JSON.stringify(t).includes(v));
+  // In summary.json's test message and flakyFailures too.
+  const s = parseSummary({ schemaVersion: 1, tests: [{ id: 'pairing', status: 'flaky', message: `step 1 (${text}): ${message}`, flakyFailures: [`step 1 (${text}): ${message}`] }] })!;
+  assert.equal(s.tests[0]!.message, `step 1 (${text}): could not remember ${key}: no element matched`);
+  assert.deepEqual(s.tests[0]!.flakyFailures, [s.tests[0]!.message]);
+  assert.ok(!JSON.stringify(s).includes(v));
+  // As the name of a memory not set yet.
+  assert.equal(
+    rememberMessage('code', 'failed', `memory "${key}" was not set (the step that remembers it did not run)`),
+    `could not remember code: memory "${key}" was not set (the step that remembers it did not run)`,
+  );
+});
+
+test('the remember patterns take linear time, whatever the key length or the message', () => {
+  const n = 200_000;
+  const a = 'a'.repeat(n);
+  const quoted = 'step 1 (remember k: text of id:x): ';
+  const inputs = [
+    `(remember ${a}`,
+    `(remember ${a}: text of `,
+    `(remember a${'a'.repeat(1_000)}`.repeat(n / 1_000),
+    '(remember a'.repeat(n / 10),
+    '(remember (remember '.repeat(n / 20),
+    `remember ${a}`,
+    `remember ${a}: text of`,
+    `memory "${a}`,
+    `${quoted}remember ${a}`,
+    `${quoted}memory "${a}`,
+    `${quoted}remember k: "${'\\"'.repeat(n)}`,
+    `${quoted}remember k: "${'\\'.repeat(n)}`,
+    `${quoted}remember k: ${'"'.repeat(n)}`,
+    `${quoted}remember k: "${a}" has text "${'\\"'.repeat(n)}`,
+    `${quoted}remember k: "${a}" has text "${a}" once${' on a frame'.repeat(n / 10)}`,
+    `${quoted}remember k: "${a}": ambiguous selector (${'1'.repeat(n)}`,
+  ];
+  for (const input of inputs) {
+    const started = performance.now();
+    hideRememberReason(input);
+    rememberMessage('k', 'failed', input);
+    buildTimeline([
+      { type: 'step-start', index: 0, kind: 'remember', text: input },
+      { type: 'step-end', step: { index: 0, kind: 'remember', status: 'failed', message: input } },
+    ]);
+    const ms = performance.now() - started;
+    assert.ok(ms < 1_000, `${ms.toFixed(0)} ms for ${input.slice(0, 60)}`);
+  }
+});
+
 test('buildTimeline checks the device role and kind; a remember step in another form shows no text', () => {
   assert.equal(deviceRole('alice'), 'alice');
   assert.equal(deviceRole('b0b_2-x'), 'b0b_2-x');
-  for (const bad of ['Alice', '1bob', '', 'a'.repeat(65), `a${HOSTILE}`, 'a b', 7, null]) assert.equal(deviceRole(bad), undefined, String(bad));
+  // Any valid RoleName (no length cap there), up to the viewer's bound.
+  const long = `r${'ole_-9'.repeat(60)}`.slice(0, MAX_ROLE_NAME);
+  assert.equal(deviceRole(long), long);
+  for (const name of ['alice', 'b0b_2-x', 'a'.repeat(65), 'a'.repeat(200), long, 'Alice', '1bob', '', 'a b', '_a', 'a.b', `a${HOSTILE}`]) {
+    assert.equal(deviceRole(name) !== undefined, RoleName.safeParse(name).success, name);
+  }
+  for (const bad of ['Alice', '1bob', '', 'a'.repeat(MAX_ROLE_NAME + 1), `a${HOSTILE}`, 'a b', 7, null]) assert.equal(deviceRole(bad), undefined, String(bad));
   const t = buildTimeline([
     { type: 'step-start', index: 0, kind: 'remember', text: `remember the code ${REMEMBERED}`, device: HOSTILE },
     { type: 'step-end', step: { index: 0, kind: 'remember', status: 'passed', device: 'Alice', message: `remembered ${REMEMBERED}` } },

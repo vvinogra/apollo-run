@@ -72,9 +72,9 @@ function metaCard(doc: Doc, label: string, value: string, extraClass = ''): HTML
   return h(doc, 'div', { class: `detail-meta-card${extraClass ? ` ${extraClass}` : ''}` }, h(doc, 'strong', {}, label), h(doc, 'span', {}, value));
 }
 
-/** The run's spend (against its limit when it has one); flagged once the limit was reached. */
+/** The run's spend (against its limit when it has one, or `NA` when that is unknown); flagged once the limit was reached. */
 function runCostCard(doc: Doc, costUsd: number | null, budget: RunBudget | null): HTMLElement {
-  return metaCard(doc, budget?.limitUsd !== null && budget?.limitUsd !== undefined ? 'Cost / budget' : 'Cost', formatRunCost(costUsd, budget), budget?.exceeded ? 'over-budget' : '');
+  return metaCard(doc, budget && budget.limitUsd !== null ? 'Cost / budget' : 'Cost', formatRunCost(costUsd, budget), budget?.exceeded ? 'over-budget' : '');
 }
 
 /** A test's spend over every attempt, and the other attempts' share when it was retried. */

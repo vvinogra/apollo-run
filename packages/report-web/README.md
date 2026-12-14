@@ -45,7 +45,9 @@ never guessed.
 ## Multi-device tests and shared memory
 
 - **Device role**: each step of a multi-device test shows the role it ran on (`device` on its
-  `step-start` and `step-end` events; a role that is not a valid role name is left out).
+  `step-start` and `step-end` events; a role that is not a valid role name, or is longer than
+  256 characters, is left out: role names have no length cap, the bound only keeps one name from
+  filling a row).
 - **`remember` steps** show their kind, their text (`remember <key>: text of <selector>`, the
   selector as written, with `${memory.x}` placeholders) and their key, never the value read: it may
   be a secret. The runner's message for such a step can quote the value (its selector with earlier
@@ -55,6 +57,9 @@ never guessed.
   failed remember step. A remember step whose text is not in that form shows as `remember`.
 - A value a later step uses (`${memory.x}` in its goal or assertion) is not hidden: the text the
   agent typed, its reasoning and an assertion's message can hold it, as they can any other text.
+- The hiding happens in the viewer only. The runner's own files (`summary.json`, `events.jsonl`)
+  still hold the value, and the viewer serves them as they are under `/files/`. Keeping it out of
+  those files is a runner change, tracked as `appolo-ins.5`.
 
 ## Layout
 

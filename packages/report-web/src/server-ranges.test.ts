@@ -133,6 +133,22 @@ test('HEAD ignores Range: the whole file\'s headers, no body', async () => {
   assert.equal(past.status, 200);
 });
 
+test('a recording not kept yet (a dot-file, `.video.mp4.part`) is never served, with or without a range', async () => {
+  const part = path.join(dir, 'tests', 'login', '.video.mp4.part');
+  await writeFile(part, 'SECRET-FRAMES');
+  try {
+    for (const p of ['/files/tests/login/.video.mp4.part', '/files/tests/login/%2Evideo.mp4.part']) {
+      for (const headers of [{}, { range: 'bytes=0-3' }] as Record<string, string>[]) {
+        const r = await get(p, headers);
+        assert.equal(r.status, 404, `${p} ${JSON.stringify(headers)}`);
+        assert.doesNotMatch(r.body.toString('utf8'), /SECRET/);
+      }
+    }
+  } finally {
+    await rm(part);
+  }
+});
+
 test('a range of a symlink out of the dir, of a missing file and of a FIFO: 404', { timeout: 10_000 }, async () => {
   for (const p of ['/files/tests/login/leak.mp4', '/files/tests/login/missing.mp4', '/files/../outside/secret.mp4', '/files/tests/login']) {
     const r = await get(p, { range: 'bytes=0-3' });
@@ -247,13 +263,13 @@ test('EventsTail follows a growing events.jsonl through the server, fetching onl
     s = await tail.update();
     assert.deepEqual(s.records.map((r) => (r as { index: number }).index), [0, 1, 2, 3]);
     assert.equal(s.badLines, 0);
-    // From the newline before the unfinished line on: never the whole file again.
-    assert.equal(tail.received - before, 1 + Buffer.byteLength(third + line(3)));
+    // From the last complete line (checked to be the same) on: never the whole file again.
+    assert.equal(tail.received - before, Buffer.byteLength(line(1) + third + line(3)));
     assert.ok(tail.received - first < 3 * first);
-    // Nothing new: one byte (the newline).
+    // Nothing new: the last line only.
     const idle = tail.received;
     assert.equal((await tail.update()).records.length, 4);
-    assert.equal(tail.received - idle, 1);
+    assert.equal(tail.received - idle, Buffer.byteLength(line(3)));
     // Cut and written again shorter (416), then longer with other content: read whole again.
     await writeFile(file, line(9));
     s = await tail.update();

@@ -2,35 +2,70 @@
 // before the first step and stopped after teardown. Recording never changes a test's result: a
 // device that cannot record (a real iOS device), a recorder that fails or does not answer in time,
 // or no dir to record into is a `recording` warning event, and the test goes on.
-import { mkdir } from 'node:fs/promises';
+//
+// A video can show a secret, and pixels cannot be scrubbed, so a recording is only ever written
+// under a dot-name (`.video.mp4.part`, see videoPartFileName) that the report server never serves.
+// It becomes `video.mp4` only when the sink keeps it after a clean `video` event (the CLI's
+// jsonlSink, which also leaves it out once a line of the attempt held a secret). Every recording
+// that does not end with a `video` event (a failed or timed-out start or stop) has its file deleted
+// here. One that never reaches the sink at all (the process exited first) stays a dot-file, and the
+// sink deletes it when the attempt's dir is used again.
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Driver } from '@appolo/devices';
+import type { CompiledTest } from '@appolo/spec';
 import type { Clock } from './budget.js';
 
 /** The video of a one-device test, next to its events.jsonl. */
 export const VIDEO_FILE = 'video.mp4';
 /** How long one startRecording or stopRecording call may take before runTest stops waiting for it. */
 export const DEFAULT_RECORDING_TIMEOUT_MS = 10_000;
+/** The `recording` warning of a test that is not recorded because it uses secrets. */
+export const SECRET_TEST_NOT_RECORDED = 'not recorded: the test uses secrets';
 
 /** `video.mp4`, or `video-<role>.mp4` for a role of a multi-device test (a role name is a safe file name part). */
 export const videoFileName = (role?: string): string => (role ? `video-${role}.mp4` : VIDEO_FILE);
 
 /**
+ * The name `file` (a videoFileName) is recorded under until a sink keeps it: `.video.mp4.part`. A
+ * dot-name, which the report server refuses to serve, and not an `.mp4`.
+ */
+export const videoPartFileName = (file: string): string => `.${file}.part`;
+
+/** A recording's file before a sink kept it (videoPartFileName of a videoFileName). */
+export const VIDEO_PART_FILE = /^\.video(-[a-z][a-z0-9_-]*)?\.mp4\.part$/;
+
+/**
+ * The test uses secrets the vault holds (`${secrets.x}` in a step, a TOTP seed or inbox
+ * credentials a device step reads, or a one-time code it saves): it is not recorded, since every
+ * frame of the attempt would be kept and a secret may be on screen.
+ */
+export const usesSecrets = (test: Pick<CompiledTest, 'secrets' | 'deviceSecrets' | 'runtimeSecrets'>): boolean =>
+  test.secrets.length > 0 || !!test.deviceSecrets?.length || !!test.runtimeSecrets?.length;
+
+/**
  * A recording that ended cleanly, emitted after it stopped (after teardown, before the result):
- * its file in the attempt's dir, the role (multi-device), and when it started and stopped on the
- * budget's clock (epoch ms with the real clock), the same clock as each `step-start`'s `at`.
- * `startedAt` is taken when `startRecording` resolved: the first frame can be a few hundred ms
- * either side of it.
+ * its file in the attempt's dir (recorded as videoPartFileName(file) until the sink keeps it),
+ * the role (multi-device), and times on the budget's clock (epoch ms with the real clock), the
+ * same clock as each `step-start`'s `at`:
+ *
+ *   - `startedAt`: when `startRecording` resolved. The first frame is earlier (the recorder's
+ *     startup check takes a few hundred ms), so this is an upper bound of the video's start.
+ *   - `stopRequestedAt`: just before `stopRecording` was called. The last frame is at or after it,
+ *     so `stopRequestedAt - duration` is the video's start, within the stop's own delay; a viewer
+ *     takes the earlier of the two (absent from older runners: use `startedAt`).
+ *   - `stoppedAt`: when `stopRecording` resolved.
  */
 export interface VideoEvent {
   type: 'video';
   file: string;
   device?: string;
   startedAt: number;
+  stopRequestedAt?: number;
   stoppedAt: number;
 }
 
-/** A recording that did not start or did not stop cleanly (no `video` event for it then). Never fails the test. */
+/** A recording that did not start or did not stop cleanly, or was not made (no `video` event for it then). Never fails the test. */
 export interface RecordingEvent {
   type: 'recording';
   phase: 'start' | 'stop';
@@ -50,6 +85,10 @@ export interface RecordingOptions {
   dir: string | undefined;
   clock: Clock;
   timeoutMs: number;
+  /** The test's signal: once it fires, a start still pending is given up (and stopped later, like one that timed out). */
+  signal?: AbortSignal;
+  /** Stops the test's timeout clock while recordings start or stop; returns the resume (TestBudget.pauseTimeout). */
+  pauseTimeout?: () => () => void;
   emit(event: VideoEvent | RecordingEvent): void;
   /** Masks secret values in warning messages. */
   scrub(text: string): string;
@@ -62,20 +101,31 @@ export interface Recordings {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** `call()`, or a failure once `ms` have passed on `clock`. Never rejects. */
-async function bounded(call: () => Promise<unknown>, clock: Clock, ms: number): Promise<{ ok: true } | { ok: false; why: string; timedOut: boolean }> {
+type Bounded = { ok: true } | { ok: false; why: string; timedOut: boolean };
+
+/** `call()`, or a failure once `ms` have passed on `clock` or `signal` fired. Never rejects. */
+async function bounded(call: () => Promise<unknown>, clock: Clock, ms: number, signal?: AbortSignal): Promise<Bounded> {
   let timer: unknown;
+  let onAbort: (() => void) | undefined;
   // The real clock's timers are unref'd: hold the process while waiting on one.
   const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
   try {
     return await Promise.race([
-      Promise.resolve().then(call).then(() => ({ ok: true as const }), (err: unknown) => ({ ok: false as const, why: messageOf(err), timedOut: false })),
-      new Promise<{ ok: false; why: string; timedOut: boolean }>((resolve) => {
+      Promise.resolve().then(call).then((): Bounded => ({ ok: true }), (err: unknown): Bounded => ({ ok: false, why: messageOf(err), timedOut: false })),
+      new Promise<Bounded>((resolve) => {
         timer = clock.setTimeout(() => resolve({ ok: false, why: `no answer after ${ms} ms`, timedOut: true }), ms);
+      }),
+      new Promise<Bounded>((resolve) => {
+        if (!signal) return;
+        // Given up, not failed: the call may still succeed, so it is treated as timed out.
+        onAbort = () => resolve({ ok: false, why: `the test stopped first: ${messageOf(signal.reason)}`, timedOut: true });
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
       }),
     ]);
   } finally {
     if (timer !== undefined) clock.clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
     if (keepAlive) clearInterval(keepAlive);
   }
 }
@@ -86,8 +136,10 @@ const describe = (t: RecordingTarget): string => {
 };
 
 /**
- * Start recording every target into `dir`, at once. Resolves when each start has answered or
- * timed out; a failed one is a `recording` warning.
+ * Start recording every target into `dir`, at once, each into its part file. Resolves when each
+ * start has answered, timed out or been given up (the test's signal); a failed one is a
+ * `recording` warning. The test's timeout clock is paused meanwhile (`pauseTimeout`), and again
+ * while they stop.
  */
 export async function startRecordings(opts: RecordingOptions): Promise<Recordings> {
   const { clock, timeoutMs, emit, scrub } = opts;
@@ -100,32 +152,61 @@ export async function startRecordings(opts: RecordingOptions): Promise<Recording
     return none;
   }
   const dir = opts.dir;
-  try {
-    await mkdir(dir, { recursive: true });
-  } catch (err) {
-    warn('start', `screen recording did not start: the artifacts dir could not be created: ${messageOf(err)}`);
-    return none;
-  }
+  /** Delete a part file that will get no `video` event: it may be cut short, and a sink never sees it. */
+  const discard = async (file: string, role?: string): Promise<void> => {
+    try {
+      await rm(path.join(dir, videoPartFileName(file)), { force: true });
+    } catch (err) {
+      warn('stop', `the unfinished recording ${videoPartFileName(file)} could not be deleted: ${messageOf(err)}`, role);
+    }
+  };
+  const paused = async <T>(work: () => Promise<T>): Promise<T> => {
+    const resume = opts.pauseTimeout?.();
+    try {
+      return await work();
+    } finally {
+      resume?.();
+    }
+  };
   // One recording per driver: two roles leased the same device only in a misconfigured pool.
   const targets = opts.targets.filter((t, i) => opts.targets.findIndex((o) => o.driver === t.driver) === i);
-  const started = await Promise.all(targets.map(async (t) => {
-    const file = videoFileName(t.role);
-    const out = await bounded(() => t.driver.startRecording(path.join(dir, file)), clock, timeoutMs);
-    if (!out.ok) warn('start', `screen recording did not start on ${describe(t)}: ${out.why}`, t.role);
-    // A start that timed out may still begin: it is stopped too, but has no video event.
-    return { target: t, file, startedAt: out.ok ? clock.now() : undefined, stop: out.ok || out.timedOut };
-  }));
+  const started = await paused(async () => {
+    try {
+      await mkdir(dir, { recursive: true });
+    } catch (err) {
+      warn('start', `screen recording did not start: the artifacts dir could not be created: ${messageOf(err)}`);
+      return undefined;
+    }
+    // A test stopped before its recordings start (a run cancel) starts none.
+    if (opts.signal?.aborted) return [];
+    return Promise.all(targets.map(async (t) => {
+      const file = videoFileName(t.role);
+      const out = await bounded(() => t.driver.startRecording(path.join(dir, videoPartFileName(file))), clock, timeoutMs, opts.signal);
+      if (!out.ok) warn('start', `screen recording did not start on ${describe(t)}: ${out.why}`, t.role);
+      // A start that timed out may still begin: it is stopped too, but has no video event. One that
+      // failed may have left a file behind.
+      if (!out.ok && !out.timedOut) await discard(file, t.role);
+      return { target: t, file, startedAt: out.ok ? clock.now() : undefined, stop: out.ok || out.timedOut };
+    }));
+  });
+  if (!started) return none;
   return {
-    stop: async () => {
+    stop: () => paused(async () => {
       await Promise.all(started.filter((s) => s.stop).map(async (s) => {
+        const stopRequestedAt = clock.now();
         const out = await bounded(() => s.target.driver.stopRecording(), clock, timeoutMs);
-        if (s.startedAt === undefined) return;
-        if (!out.ok) {
-          warn('stop', `screen recording did not stop cleanly on ${describe(s.target)}: ${out.why}; its video is left out`, s.target.role);
+        if (s.startedAt === undefined || !out.ok) {
+          if (s.startedAt !== undefined && !out.ok) {
+            warn('stop', `screen recording did not stop cleanly on ${describe(s.target)}: ${out.why}; its video is left out`, s.target.role);
+          }
+          await discard(s.file, s.target.role);
           return;
         }
-        emit({ type: 'video', file: s.file, ...(s.target.role ? { device: s.target.role } : {}), startedAt: s.startedAt, stoppedAt: clock.now() });
+        emit({
+          type: 'video', file: s.file, ...(s.target.role ? { device: s.target.role } : {}),
+          startedAt: s.startedAt, stopRequestedAt, stoppedAt: clock.now(),
+        });
       }));
-    },
+    }),
   };
 }

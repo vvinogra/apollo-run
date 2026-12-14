@@ -18,7 +18,7 @@ import { InstallPolicy, assertDeepLink } from '@appolo/security';
 import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
-import { CaptureProcess } from '../core/capture.js';
+import { CaptureProcess, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
@@ -74,7 +74,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private runner: ChildHandle | null = null;
   private runnerLog = new LineRing(20);
   private port = 0;
-  private recorder: CaptureProcess | null = null;
+  private recording: ScreenRecording | null = null;
   private logs: CaptureProcess | null = null;
 
   constructor(opts: IosSimulatorDriverOptions) {
@@ -417,18 +417,28 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     }
   }
 
+  /**
+   * The recorder is known before its start settles: a stopRecording while it starts waits for the
+   * start, then stops it. stopRecording throws when the recorder did not stop cleanly (see
+   * ScreenRecording): the file may be cut short or unplayable.
+   */
   async startRecording(path: string): Promise<void> {
-    if (this.recorder?.running) throw new DriverActionError('startRecording', 'a recording is already running');
-    const rec = new CaptureProcess(this.spawn, 'simctl recordVideo');
-    this.cleanup.add('recording', () => rec.stop().then(() => undefined));
-    await rec.start('xcrun', ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path]);
-    this.recorder = rec;
+    if (this.recording?.active) throw new DriverActionError('startRecording', 'a recording is already running');
+    const recording = new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path] });
+    this.recording = recording;
+    try {
+      await recording.started;
+    } catch (err) {
+      if (this.recording === recording) this.recording = null;
+      throw err;
+    }
   }
 
   async stopRecording(): Promise<void> {
-    if (!this.recorder) return;
-    this.recorder = null;
-    await this.cleanup.runOne('recording');
+    const recording = this.recording;
+    if (!recording) return;
+    this.recording = null;
+    await recording.stop();
   }
 
   async startLogCapture(path: string): Promise<void> {

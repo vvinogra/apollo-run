@@ -388,6 +388,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     const events = jsonlSink(dir, {
       scrub,
       relativeTo: cwd,
+      // A video file the sink could not rename or delete is a warning on stderr.
+      warn: (m) => { stderr.write(`warning: ${scrub(`${test.id}: ${m}`)}\n`); },
       ...(opts.captureNetwork ? { resultArtifacts: (r: TestResult) => (r.network?.har ? [path.join(dir, r.network.har)] : []) } : {}),
     });
     if (!observer && !opts.recordVideo) return events;
@@ -396,7 +398,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       onEvent: (event) => {
         quietly(() => observer?.onEvent?.(test, event));
         events.onEvent?.(event);
-        // A recording warning (a device that cannot record, a recorder that failed) also goes to stderr.
+        // A recording warning (a device that cannot record, a recorder that failed, a test that uses secrets) also goes to stderr.
         if (opts.recordVideo && event.type === 'recording') stderr.write(`warning: ${scrub(`${test.id}: ${event.message}`)}\n`);
       },
       finish: async (result) => {

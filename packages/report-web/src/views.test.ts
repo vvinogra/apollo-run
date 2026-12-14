@@ -506,21 +506,24 @@ const loginView = (records: unknown[], at: { step?: number; shot?: number } = {}
   renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(records), dir: 'tests/login', badLines: 0 }, ...at });
 
 test('test view with a recording: the video from the selected step, its screen over it, each step\'s start in it', () => {
-  const el = loginView(recorded({ type: 'video', file: 'video.mp4', startedAt: T0, stoppedAt: T0 + 60_000 }), { step: 1 });
+  const el = loginView(recorded({ type: 'video', file: 'video.mp4', startedAt: T0, stopRequestedAt: T0 + 59_000, stoppedAt: T0 + 60_000 }), { step: 1 });
   assertInert(el, { shown: true });
   const [video, ...others] = elements(el, 'video');
   assert.equal(others.length, 0);
+  // The times the player places the steps with, once it knows the video's duration.
   assert.deepEqual(Object.fromEntries(video!.attrs), {
-    class: 'step-video', src: '/files/tests/login/video.mp4', preload: 'metadata', controls: '', 'aria-label': 'Recording, from step 2', 'data-seek': '6',
+    class: 'step-video', src: '/files/tests/login/video.mp4', preload: 'metadata', controls: '', 'aria-label': 'Recording, from step 2',
+    'data-started-at': String(T0), 'data-stop-requested-at': String(T0 + 59_000), 'data-step-at': String(T0 + 6000),
   });
   // Step 2's own screenshot was left out (a secret): the last one before it is shown over the video.
   const overlay = byClass(el, 'video-overlay');
   assert.deepEqual(overlay.map((n) => [n.tag, n.attrs.get('src')]), [['img', '/files/tests/login/screenshot-0002.png']]);
-  assert.deepEqual(byClass(el, 'step-button').map((b) => b.attrs.get('data-video-at')), ['1', '6']);
+  assert.deepEqual(byClass(el, 'step-button').map((b) => b.attrs.get('data-step-at')), [String(T0 + 1000), String(T0 + 6000)]);
   assert.equal(byClass(el, 'shot-thumb').filter((n) => n.attrs.get('class')!.includes('is-selected')).length, 0, 'no screenshot chosen');
   // The first step: its own first screenshot.
   const first = loginView(recorded({ type: 'video', file: 'video.mp4', startedAt: T0 }), { step: 0 });
-  assert.equal(elements(first, 'video')[0]!.attrs.get('data-seek'), '1');
+  assert.equal(elements(first, 'video')[0]!.attrs.get('data-step-at'), String(T0 + 1000));
+  assert.equal(elements(first, 'video')[0]!.attrs.has('data-stop-requested-at'), false, 'an older runner wrote none');
   assert.equal(byClass(first, 'video-overlay')[0]!.attrs.get('src'), '/files/tests/login/screenshot-0001.png');
   assert.deepEqual(byClass(first, 'shot-thumb').map((n) => n.attrs.get('href')), ['#/run/./test/login/step/0/shot/0', '#/run/./test/login/step/0/shot/1']);
 });
@@ -531,11 +534,11 @@ test('test view: a screenshot chosen shows it, with a link back to the recording
   assert.equal(byClass(el, 'shot')[0]!.attrs.get('src'), '/files/tests/login/screenshot-0002.png');
   const back = byClass(el, 'media-note');
   assert.deepEqual(back.map((n) => [n.tag, n.attrs.get('href'), n.textContent]), [['a', '#/run/./test/login/step/0', 'Play the recording from this step']]);
-  assert.ok(byClass(el, 'step-button').every((b) => !b.attrs.has('data-video-at')));
+  assert.ok(byClass(el, 'step-button').every((b) => !b.attrs.has('data-step-at')));
   // An older runner wrote no step times: the video plays from the start.
   const old = loginView([...LOGIN_EVENTS.slice(0, -1), { type: 'video', file: 'video.mp4', startedAt: T0 }, LOGIN_EVENTS.at(-1)], { step: 1 });
-  assert.equal(elements(old, 'video')[0]!.attrs.get('data-seek'), '0');
-  assert.ok(byClass(old, 'step-button').every((b) => !b.attrs.has('data-video-at')));
+  assert.equal(elements(old, 'video')[0]!.attrs.has('data-step-at'), false);
+  assert.ok(byClass(old, 'step-button').every((b) => !b.attrs.has('data-step-at')));
 });
 
 test('test view: a recording left out, or one that failed, is said so; without a recording nothing changes', () => {
@@ -561,11 +564,27 @@ test('test view of a multi-device test: the video of the selected step\'s role',
   const view = (step: number): unknown => renderTest(doc, { runId: '.', suiteName: 'smoke', test: parseSummary(runSummaryJson(PAIRING_RUN))!.tests[0]!, events: { timeline: buildTimeline(records), dir: 'tests/pairing', badLines: 0 }, step });
   const bob = view(1);
   assert.equal(elements(bob, 'video')[0]!.attrs.get('src'), '/files/tests/pairing/video-bob.mp4');
-  assert.equal(elements(bob, 'video')[0]!.attrs.get('data-seek'), '2.5');
+  assert.equal(elements(bob, 'video')[0]!.attrs.get('data-started-at'), String(T0 + 500));
+  assert.equal(elements(bob, 'video')[0]!.attrs.get('data-step-at'), String(T0 + 3000));
   assert.equal(byClass(bob, 'media-note').length, 0);
   const alice = view(0);
   assert.equal(elements(alice, 'video')[0]!.attrs.get('src'), '/files/tests/pairing/video-alice.mp4');
-  assert.equal(elements(alice, 'video')[0]!.attrs.get('data-seek'), '2');
-  // Times of every step, against the shown video.
-  assert.deepEqual(byClass(alice, 'step-button').map((b) => b.attrs.get('data-video-at')), ['2', '3', '4', '5', '6']);
+  assert.equal(elements(alice, 'video')[0]!.attrs.get('data-step-at'), String(T0 + 2000));
+  // Times of every step, for the shown video.
+  assert.deepEqual(byClass(alice, 'step-button').map((b) => b.attrs.get('data-step-at')), [0, 1, 2, 3, 4].map((i) => String(T0 + 2000 + 1000 * i)));
+});
+
+test('test view of a multi-device test: a role without a recording shows its own "No recording" note, never another role\'s video', () => {
+  const records = [
+    ...PAIRING_EVENTS.map((e) => ((e as { type?: string }).type === 'step-start' ? { ...(e as object), at: T0 + 2000 + 1000 * (e as { index: number }).index } : e)),
+    { type: 'video', file: 'video-alice.mp4', device: 'alice', startedAt: T0 },
+    { type: 'recording', phase: 'start', device: 'bob', message: 'screen recording did not start on role bob (iPhone-1): not supported on real iOS devices' },
+  ];
+  const view = (step: number): unknown => renderTest(doc, { runId: '.', suiteName: 'smoke', test: parseSummary(runSummaryJson(PAIRING_RUN))!.tests[0]!, events: { timeline: buildTimeline(records), dir: 'tests/pairing', badLines: 0 }, step });
+  const bob = view(1);
+  assert.equal(elements(bob, 'video').length, 0, 'not alice\'s screen');
+  assert.deepEqual(byClass(bob, 'media-note').map((n) => n.textContent), ['No recording: screen recording did not start on role bob (iPhone-1): not supported on real iOS devices']);
+  const alice = view(0);
+  assert.equal(elements(alice, 'video')[0]!.attrs.get('src'), '/files/tests/pairing/video-alice.mp4');
+  assert.equal(byClass(alice, 'media-note').length, 0, 'bob\'s note is not shown for alice');
 });

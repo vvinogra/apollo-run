@@ -33,14 +33,17 @@ const CONTENT_RANGE = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/;
 /**
  * One events.jsonl being written. Only complete lines are read: text after the last newline is a
  * line the writer has not finished, fetched again (from its start) next time. A later fetch asks
- * for `bytes=<offset - 1>-`: the byte before `offset` is the newline that ended the last line read,
- * so a file that was replaced or cut and written again (shorter: 416; another byte there) is told
- * apart from one that grew, and read whole again. A server that sends the whole file (200) instead
- * of the range is read whole too.
+ * for the bytes from the start of the last complete line read: that line, newline included, must
+ * come back the same, so a file that was replaced or cut and written again (shorter: 416; other
+ * bytes there, as a new run's first lines carry other times) is told apart from one that grew,
+ * and read whole again. A server that sends the whole file (200) instead of the range is read
+ * whole too.
  */
 export class EventsTail {
   /** Bytes of the file read so far: just past the last newline. */
   private offset = 0;
+  /** The last complete line read, its newline included (it ends at `offset`). */
+  private lastLine: Uint8Array = new Uint8Array(0);
   private records: unknown[] = [];
   private badLines = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -67,7 +70,8 @@ export class EventsTail {
 
   /** False when the file is not the one read so far: it must be read whole. */
   private async fetchAppended(): Promise<boolean> {
-    const from = this.offset - 1;
+    const known = this.lastLine;
+    const from = this.offset - known.byteLength;
     const res = await this.get(this.url, { Range: `bytes=${from}-` });
     if (res.status === 200) {
       this.take(await res.bytes(), 0, true);
@@ -83,7 +87,7 @@ export class EventsTail {
       return false;
     }
     const bytes = await res.bytes();
-    if (bytes[0] !== NEWLINE) return false;
+    if (bytes.byteLength < known.byteLength || known.some((b, i) => bytes[i] !== b)) return false;
     this.take(bytes, from, false);
     return true;
   }
@@ -106,6 +110,7 @@ export class EventsTail {
     this.received += bytes.byteLength;
     if (whole) {
       this.offset = 0;
+      this.lastLine = new Uint8Array(0);
       this.records = [];
       this.badLines = 0;
     }
@@ -116,5 +121,7 @@ export class EventsTail {
     for (const r of records) this.records.push(r);
     this.badLines += badLines;
     this.offset = start + end;
+    // The new last line starts after the newline before its own (end - 1 is its newline).
+    this.lastLine = bytes.slice(end >= 2 ? bytes.lastIndexOf(NEWLINE, end - 2) + 1 : 0, end);
   }
 }

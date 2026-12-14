@@ -56,6 +56,13 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   channel, recording, log capture) is registered before it is created. Ctrl-C,
   an aborted `AbortSignal`, a setup failure and `dispose()` run the same stack
   (finalrun #76, #142, #155, #157).
+- **Screen recording** (`ScreenRecording` in `core/capture.ts`): the recorder
+  is known as soon as its start is asked for, so `stopRecording` while the start
+  is still settling waits for it, then stops it (never a no-op that leaves it
+  running). `stopRecording` throws a `DriverActionError` when the recorder did
+  not stop cleanly on SIGINT (it needed SIGKILL, or had already ended on its own
+  with an error): the file may be cut short or unplayable, so a caller must not
+  keep it. Dispose stops a recording without throwing.
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
   fail with "not replayed" after the restart (finalrun #167). Restarts are

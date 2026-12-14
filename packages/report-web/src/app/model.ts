@@ -978,13 +978,23 @@ function parseNetwork(v: unknown): NetworkInfo | null {
 }
 
 /**
- * A screen recording of the attempt (`--record-video`), from its `video` event: a file next to
- * events.jsonl and when it started (the clock of the steps' `startedAt`), or one the sink left out
- * because a secret may be on screen. `device`: its role, in a multi-device test.
+ * A recording that can be played: a file next to events.jsonl and its times on the clock of the
+ * steps' `startedAt` (ms): `startedAt` when the recorder's start answered (an upper bound of the
+ * first frame), `stopRequestedAt` just before it was asked to stop (older runners: absent). See
+ * videoStartAt. `device`: its role, in a multi-device test.
  */
-export type TimelineVideo =
-  | { file: string; startedAt: number; device?: string }
-  | { omitted: true; device?: string };
+export interface PlayableVideo {
+  file: string;
+  startedAt: number;
+  stopRequestedAt?: number;
+  device?: string;
+}
+
+/**
+ * A screen recording of the attempt (`--record-video`), from its `video` event: one that can be
+ * played, or one the sink left out because a secret may be on screen.
+ */
+export type TimelineVideo = PlayableVideo | { omitted: true; device?: string };
 
 /** A recording that did not start or stop cleanly (`recording` event): there is no video for it. */
 export interface RecordingWarning {
@@ -1016,9 +1026,10 @@ function videoOf(r: Rec): TimelineVideo | undefined {
   const file = str(r.file);
   const m = file !== undefined ? VIDEO_FILE.exec(file) : null;
   const startedAt = num(r.startedAt);
+  const stopRequestedAt = num(r.stopRequestedAt);
   // The file names its role: never another role's (or a longer one than deviceRole takes).
   if (!m || startedAt === undefined || (m[1] ?? undefined) !== device || !isSafeSegment(file!)) return undefined;
-  return { file: file!, startedAt, ...role };
+  return { file: file!, startedAt, ...(stopRequestedAt !== undefined && stopRequestedAt >= startedAt ? { stopRequestedAt } : {}), ...role };
 }
 
 function shotOf(v: unknown): Shot | undefined {
@@ -1174,6 +1185,12 @@ export function buildTimeline(records: readonly unknown[]): TestTimeline {
       if (device) s.device = device;
       const at = num(r.at);
       if (at !== undefined) s.startedAt = at;
+    } else if (r.type === 'video' && r.omitted !== undefined && r.omitted !== 'secret') {
+      // The sink could not keep the file (`omitted: 'error'`): no video, and why.
+      const device = deviceRole(r.device);
+      if (recordingWarnings.length < MAX_VIDEOS) {
+        recordingWarnings.push({ message: truncate(str(r.message) ?? 'the video could not be kept', MAX_REASON_TEXT), ...(device ? { device } : {}) });
+      }
     } else if (r.type === 'video') {
       const v = videoOf(r);
       if (v && videos.length < MAX_VIDEOS) videos.push(v);
@@ -1288,16 +1305,38 @@ export const SEEK_AFTER_START_S = 0.05;
 /** A seek stays this far before the end: a seek to the very end shows no frame in some browsers. */
 export const SEEK_END_MARGIN_S = 0.05;
 
-/** The recording shown with `step`: its role's in a multi-device test, else the first. Undefined when the attempt has none. */
+/**
+ * The recording shown with `step`: its role's in a multi-device test (none when that role has no
+ * recording: never another role's screen), else the first. Undefined when there is none.
+ */
 export function videoForStep(t: TestTimeline, step: TimelineStep | undefined): TimelineVideo | undefined {
   const videos = t.videos ?? [];
-  return (step?.device !== undefined ? videos.find((v) => v.device === step.device) : undefined) ?? videos[0];
+  return step?.device !== undefined ? videos.find((v) => v.device === step.device) : videos[0];
+}
+
+/** The times of a recording videoStartAt needs. */
+export type VideoTiming = Pick<PlayableVideo, 'startedAt' | 'stopRequestedAt'>;
+
+/**
+ * When the video's first frame was taken, on the steps' clock (ms), once its `duration` (seconds)
+ * is known: its last frame is at or just after `stopRequestedAt`, so `stopRequestedAt - duration`,
+ * never later than `startedAt` (the start answered after the recorder began). Without a finite
+ * duration or `stopRequestedAt` (an older runner), `startedAt`: steps then show a little late.
+ */
+export function videoStartAt(video: VideoTiming, duration?: number): number {
+  if (video.stopRequestedAt === undefined || duration === undefined || !Number.isFinite(duration) || duration <= 0) return video.startedAt;
+  return Math.min(video.startedAt, video.stopRequestedAt - duration * 1000);
+}
+
+/** Where (seconds into the video) a step that started at `at` (ms) is, never before 0. `duration`: as for videoStartAt. */
+export function offsetIn(video: VideoTiming, at: number, duration?: number): number {
+  return Math.max(0, (at - videoStartAt(video, duration)) / 1000);
 }
 
 /** Where (seconds into `video`) step `s` started, never before 0; undefined when either time is not known. */
-export function stepOffset(s: Pick<TimelineStep, 'startedAt'>, video: TimelineVideo): number | undefined {
-  if (!('file' in video) || s.startedAt === undefined) return undefined;
-  return Math.max(0, (s.startedAt - video.startedAt) / 1000);
+export function stepOffset(s: Pick<TimelineStep, 'startedAt'>, video: TimelineVideo | VideoTiming, duration?: number): number | undefined {
+  if ('omitted' in video || s.startedAt === undefined) return undefined;
+  return offsetIn(video, s.startedAt, duration);
 }
 
 /** A step's start in a video, in seconds. */
@@ -1306,10 +1345,10 @@ export interface VideoMark {
   at: number;
 }
 
-/** Every step's start in `video` (steps of every role: they run one at a time), in time order. */
-export function videoMarks(t: TestTimeline, video: TimelineVideo): VideoMark[] {
+/** Every step's start in `video` (steps of every role: they run one at a time), in time order. `duration`: as for videoStartAt. */
+export function videoMarks(t: { steps: readonly Pick<TimelineStep, 'index' | 'startedAt'>[] }, video: TimelineVideo | VideoTiming, duration?: number): VideoMark[] {
   return t.steps.flatMap((s) => {
-    const at = stepOffset(s, video);
+    const at = stepOffset(s, video, duration);
     return at === undefined ? [] : [{ index: s.index, at }];
   }).sort((a, b) => a.at - b.at || a.index - b.index);
 }

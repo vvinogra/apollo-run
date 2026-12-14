@@ -223,6 +223,13 @@ export interface TestBudget {
   readonly clock: Clock;
   spentUsd(): number;
   elapsedMs(): number;
+  /**
+   * Stop the test's timeout clock until the returned function is called (screen recording start
+   * and stop, which are not the test's work). The time still counts in `elapsedMs`; cost limits
+   * and the run's cancel still fire. Calls nest; the returned function is safe to call twice.
+   * Optional: a budget without it keeps its clock running.
+   */
+  pauseTimeout?(): () => void;
   /** Clear the timer and listeners. Does not abort. Safe to call twice. */
   dispose(): void;
 }
@@ -234,6 +241,10 @@ class ActiveTest implements TestBudget {
   private readonly controller = new AbortController();
   private readonly startedAt: number;
   private timer: unknown;
+  /** When the timeout fires, on `clock`; with the clock paused, how long it had left. */
+  private deadline: number;
+  private remainingMs = 0;
+  private pauses = 0;
   private onRunAbort: (() => void) | undefined;
   private disposed = false;
 
@@ -247,10 +258,8 @@ class ActiveTest implements TestBudget {
   ) {
     this.signal = this.controller.signal;
     this.startedAt = clock.now();
-    this.timer = clock.setTimeout(
-      () => this.trip('timeout', `test ${testId} timed out after ${limits.timeoutMs} ms`),
-      limits.timeoutMs,
-    );
+    this.deadline = this.startedAt + limits.timeoutMs;
+    this.timer = clock.setTimeout(this.onTimeout, limits.timeoutMs);
     if (runSignal) {
       this.onRunAbort = (): void => this.trip('cancelled', `test ${testId} cancelled`, { cause: runSignal.reason });
       runSignal.addEventListener('abort', this.onRunAbort, { once: true });
@@ -259,6 +268,25 @@ class ActiveTest implements TestBudget {
 
   get meter(): CostMeter {
     return this.run.meter;
+  }
+
+  private readonly onTimeout = (): void => this.trip('timeout', `test ${this.testId} timed out after ${this.limits.timeoutMs} ms`);
+
+  pauseTimeout(): () => void {
+    if (this.disposed || this.signal.aborted) return () => {};
+    if (this.pauses++ === 0) {
+      this.remainingMs = Math.max(0, this.deadline - this.clock.now());
+      if (this.timer !== undefined) this.clock.clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      if (--this.pauses > 0 || this.disposed || this.signal.aborted) return;
+      this.deadline = this.clock.now() + this.remainingMs;
+      this.timer = this.clock.setTimeout(this.onTimeout, this.remainingMs);
+    };
   }
 
   spentUsd(): number {

@@ -39,19 +39,36 @@ class FakeFile {
 const line = (v: unknown): string => `${JSON.stringify(v)}\n`;
 const values = (r: readonly unknown[]): unknown[] => r.map((x) => (x as { n: unknown }).n);
 
-test('first the whole file, then ranges from the last newline; a partial line waits for its newline', async () => {
+test('first the whole file, then ranges from the last complete line; a partial line waits for its newline', async () => {
   const f = new FakeFile();
   f.append(line({ n: 1 }) + line({ n: 2 }));
   const tail = new EventsTail('/files/e.jsonl', f.get);
   assert.deepEqual(values((await tail.update()).records), [1, 2]);
   const end = f.content.length;
+  const last = line({ n: 2 }).length;
   f.append('{"n":');
   assert.deepEqual(values((await tail.update()).records), [1, 2]);
   f.append('3}\nnot json\n');
   const s = await tail.update();
   assert.deepEqual(values(s.records), [1, 2, 3]);
   assert.equal(s.badLines, 1);
-  assert.deepEqual(f.asked, [undefined, `bytes=${end - 1}-`, `bytes=${end - 1}-`]);
+  assert.deepEqual(f.asked, [undefined, `bytes=${end - last}-`, `bytes=${end - last}-`]);
+  // From the new last line (`not json`) on.
+  f.append(line({ n: 4 }));
+  assert.deepEqual(values((await tail.update()).records), [1, 2, 3, 4]);
+  assert.equal(f.asked.at(-1), `bytes=${f.content.length - line({ n: 4 }).length - 'not json\n'.length}-`);
+});
+
+test('a file written again with a newline where the old last line ended is still told apart: read whole', async () => {
+  const f = new FakeFile();
+  f.append(line({ type: 'step-start', at: 1000 }) + line({ type: 'step-end', at: 1500 }));
+  const tail = new EventsTail('/files/e.jsonl', f.get);
+  await tail.update();
+  // A new run in the same dir: same line lengths (so a newline at the same byte), other times.
+  f.content = Buffer.from(line({ type: 'step-start', at: 2000 }) + line({ type: 'step-end', at: 2500 }) + line({ type: 'result' }));
+  const s = await tail.update();
+  assert.deepEqual(s.records.map((r) => (r as { at?: number }).at), [2000, 2500, undefined], 'no line of the old file kept');
+  assert.equal(f.asked.at(-1), undefined, 'read whole');
 });
 
 test('a character cut by a fetch boundary is read whole once its line is complete', async () => {
@@ -74,8 +91,8 @@ test('a file cut shorter (416) or replaced in place is read whole again', async 
   await tail.update();
   f.content = Buffer.from(line({ n: 9 }));
   assert.deepEqual(values((await tail.update()).records), [9]);
-  assert.deepEqual(f.asked.slice(-2), [`bytes=${3 * line({ n: 1 }).length - 1}-`, undefined]);
-  // Same length as before plus one line, other content: the byte before the offset is no newline.
+  assert.deepEqual(f.asked.slice(-2), [`bytes=${2 * line({ n: 1 }).length}-`, undefined]);
+  // Same length as before plus one line, other content: the last line read is not there.
   f.content = Buffer.from(line({ n: 'xxxxxxxxxxxxxxx' }) + line({ n: 4 }));
   assert.deepEqual(values((await tail.update()).records), ['xxxxxxxxxxxxxxx', 4]);
 });
@@ -104,7 +121,7 @@ test('a failed fetch keeps what was read; the next one goes on from there', asyn
   await assert.rejects(tail.update(), /503/);
   f.mode = 'ranges';
   assert.deepEqual(values((await tail.update()).records), [1, 2]);
-  assert.equal(f.asked.at(-1), `bytes=${line({ n: 1 }).length - 1}-`);
+  assert.equal(f.asked.at(-1), 'bytes=0-');
 });
 
 test('one fetch at a time: a call during a fetch waits for it, then fetches what came since', async () => {
@@ -122,5 +139,5 @@ test('one fetch at a time: a call during a fetch waits for it, then fetches what
   release();
   assert.deepEqual(values((await first).records).slice(0, 2), [1, 2]);
   assert.deepEqual(values((await second).records), [1, 2]);
-  assert.deepEqual(f.asked, [undefined, `bytes=${2 * line({ n: 1 }).length - 1}-`]);
+  assert.deepEqual(f.asked, [undefined, `bytes=${line({ n: 1 }).length}-`]);
 });

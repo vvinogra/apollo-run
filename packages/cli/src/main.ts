@@ -134,8 +134,10 @@ Video (--record-video): each attempt's screen is recorded from before its first 
 its teardown, as video.mp4 (video-<role>.mp4 per role of a multi-device test) next to its
 events.jsonl, and the report viewer plays it in step with the steps. Android records with scrcpy
 (install it), iOS simulators with simctl; real iOS devices cannot record. A device that cannot
-record, or a recorder that fails, is a warning: the test runs and is judged the same. Like
-screenshots, a video is left out of the artifacts once the test references a secret.
+record, or a recorder that fails, is a warning: the test runs and is judged the same. A test
+that uses secrets is not recorded (a warning), and like screenshots a video is left out once any
+line of the attempt shows a secret; remembered values do not stop it. A recording is written as
+a dot-file and renamed to video.mp4 only once kept.
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;

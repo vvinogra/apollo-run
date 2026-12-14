@@ -97,9 +97,11 @@ is visible (and at once when the tab is shown again), and follows the run again 
 - A run written into a dir that still holds an older summary.json shows that summary until the new
   one replaces it.
 - The live test view reads an attempt's events.jsonl whole once, then only what was appended
-  (`src/app/events-tail.ts`): `Range: bytes=<offset - 1>-` from the newline that ended the last
-  line it read. A 416, or a range whose first byte is not that newline (the file was replaced, or
-  cut and written again), makes it read the file whole again, as does a server that answers 200.
+  (`src/app/events-tail.ts`): a `Range` from the start of the last complete line it read, which
+  must come back byte for byte. A 416, or a range that does not start with that line (the file
+  was replaced, or cut and written again, even with a newline at the same place), makes it read
+  the file whole again, as does a server that answers 200. A run that stopped writing (unfinished)
+  drops its tails, so a run written into the same dir later is read whole.
 
 ## Verdict, cost and cache
 
@@ -124,13 +126,19 @@ never guessed.
 
 `appolo run --record-video` records each attempt's screen, from before its first step to after its
 teardown, as `video.mp4` next to its events.jsonl (`video-<role>.mp4` per role of a multi-device
-test). Its `video` event gives the file and the time it started; each `step-start` gives `at`, the
-time the step started, on the same clock. The test view then shows the video instead of the
-screenshot:
+test). Its `video` event gives the file, `startedAt` (when the recorder's start answered) and
+`stopRequestedAt` (just before it was asked to stop); each `step-start` gives `at`, the time the
+step started, on the same clock. The test view then shows the video instead of the screenshot:
 
-- **Seek to the step**: selecting a step seeks the video to `at - startedAt`, plus 0.05 s (a seek
-  to the exact start can land on the frame before, or before the first keyframe), kept within
-  `[0, duration - 0.05]` (`seekTarget`). A multi-device step shows its role's video.
+- **Where a step is in the video**: the video's first frame is taken to be at `stopRequestedAt`
+  less the video's duration, once the browser knows it (`loadedmetadata`), never later than
+  `startedAt`, which comes after the recorder's own startup check (`videoStartAt`). Without a
+  finite duration, or from an older runner without `stopRequestedAt`, it is `startedAt`, and
+  steps show a little late.
+- **Seek to the step**: selecting a step seeks the video to the step's `at` less that start, plus
+  0.05 s (a seek to the exact start can land on the frame before, or before the first keyframe),
+  kept within `[0, duration - 0.05]` (`seekTarget`). A multi-device step shows its role's video;
+  a role without one shows its own "No recording" note, never another role's video.
 - **No black frame on seek** (finalrun #107): the step's screenshot (its first, else the last one
   before it) stays over the video until the seek has a decoded frame:
   `requestVideoFrameCallback` where the browser has it (or 1.5 s after `seeked` when the video has
@@ -142,10 +150,12 @@ screenshot:
   download the whole file; CSP `media-src 'self'`). A refresh after live events that shows the same
   video from the same step keeps the player, so a playing video is not cut off.
 - Choosing a screenshot (its thumbnail) shows that screenshot, with a link back to the video.
-- A recording the CLI left out because the test referenced a secret (`{ omitted: 'secret' }`), or
+- A recording the CLI left out because a secret may have been on screen (`{ omitted: 'secret' }`),
+  one it could not keep (`{ omitted: 'error' }`), one not made because the test uses secrets, or
   one that did not start or stop cleanly (a `recording` event: a real iOS device, scrcpy missing),
   is said so under the screenshots. Runs recorded by an older runner have no step times: the video
   then plays from its start.
+- A recording not kept yet is a dot-file (`.video.mp4.part`): `/files/` never serves it.
 - Only `video.mp4` and `video-<role>.mp4` (the role checked as for steps) next to the attempt's
   events.jsonl are played.
 

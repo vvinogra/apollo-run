@@ -26,13 +26,11 @@ import {
   runsRoute,
   statusLabel,
   statusTone,
-  stepOffset,
   testRoute,
   testVerdict,
   truncate,
   verdictLabel,
   videoForStep,
-  videoMarks,
   type Attempt,
   type NetworkInfo,
   type RunBudget,
@@ -303,11 +301,16 @@ function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
     return h(doc, 'img', { class: 'shot', src: url, alt: `Screenshot ${selected + 1} of step ${(step?.index ?? 0) + 1}` });
   };
   let media: HTMLElement;
-  if (showVideo) {
-    const offset = step && m.video ? stepOffset(step, m.video) : undefined;
+  if (showVideo && m.video && 'file' in m.video) {
     const label = step ? `Recording, from step ${step.index + 1}` : 'Recording';
+    // The times the player needs to place the steps once it knows the video's duration (VideoSync).
+    const attrs: Record<string, string> = {
+      class: 'step-video', src: m.videoUrl!, preload: 'metadata', controls: '', 'aria-label': label, 'data-started-at': String(m.video.startedAt),
+    };
+    if (m.video.stopRequestedAt !== undefined) attrs['data-stop-requested-at'] = String(m.video.stopRequestedAt);
+    if (step?.startedAt !== undefined) attrs['data-step-at'] = String(step.startedAt);
     media = h(doc, 'div', { class: 'media-shell has-video' },
-      h(doc, 'video', { class: 'step-video', src: m.videoUrl!, preload: 'metadata', controls: '', 'aria-label': label, 'data-seek': String(offset ?? 0) }),
+      h(doc, 'video', attrs),
       m.overlayUrl
         ? h(doc, 'img', { class: 'video-overlay', src: m.overlayUrl, alt: '' })
         : h(doc, 'div', { class: 'video-overlay empty-shot' }, 'Loading the video…'));
@@ -329,15 +332,15 @@ function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
     ...notes);
 }
 
-/** `videoAt`: where the step starts in the video shown (seconds), for the highlight of the step being played. */
-function stepButton(doc: Doc, href: string, step: TimelineStep, selected: boolean, videoAt?: number): HTMLElement {
+/** `timed`: the step's start is given (ms, `data-step-at`), for the player's highlight of the step being played. */
+function stepButton(doc: Doc, href: string, step: TimelineStep, selected: boolean, timed = false): HTMLElement {
   const glyph = step.status === 'passed' ? '✓' : step.status === 'unfinished' ? '…' : '!';
   const badges = [
     step.cache ? cacheBadgeEl(doc, step.cache) : null,
     step.cost.usd !== null ? h(doc, 'span', { class: 'cost-chip' }, formatUsd(step.cost.usd)) : null,
   ].filter((b): b is HTMLElement => b !== null);
   const attrs: Record<string, string> = { class: `step-button${selected ? ' is-selected' : ''}`, href, 'data-step-index': String(step.index) };
-  if (videoAt !== undefined) attrs['data-video-at'] = String(videoAt);
+  if (timed && step.startedAt !== undefined) attrs['data-step-at'] = String(step.startedAt);
   return h(doc, 'a', attrs,
     h(doc, 'div', { class: 'step-row' },
       h(doc, 'span', { class: `step-icon ${statusTone(step.status)}`, title: statusLabel(step.status) }, glyph),
@@ -428,7 +431,7 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
 }
 
 /** What the media panel needs of the attempt's recording for the selected step, and the steps' start in it. */
-function videoFor(v: TestViewInput, selected: TimelineStep | undefined): Pick<MediaInput, 'video' | 'videoUrl' | 'overlayUrl' | 'warnings'> & { marks?: Map<number, number> } {
+function videoFor(v: TestViewInput, selected: TimelineStep | undefined): Pick<MediaInput, 'video' | 'videoUrl' | 'overlayUrl' | 'warnings'> & { timed?: boolean } {
   const events = v.events;
   if (!events) return { video: undefined, videoUrl: undefined, overlayUrl: undefined, warnings: [] };
   const t = events.timeline;
@@ -454,7 +457,7 @@ function videoFor(v: TestViewInput, selected: TimelineStep | undefined): Pick<Me
       break;
     }
   }
-  return { video, videoUrl, overlayUrl, warnings, marks: new Map(videoMarks(t, video).map((m) => [m.index, m.at])) };
+  return { video, videoUrl, overlayUrl, warnings, timed: true };
 }
 
 export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
@@ -464,7 +467,7 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   const selected = steps.find((s) => s.index === selectedIndex);
   // Links within a retried test name the attempt, so they stay on it.
   const attempt = (v.attempts?.length ?? 0) > 1 ? v.attempt : undefined;
-  const { marks, ...recording } = videoFor(v, selected);
+  const { timed, ...recording } = videoFor(v, selected);
   const messages = v.live ? [] : [test.message, ...test.flakyFailures.map((m, i) => `Attempt ${i + 1}: ${m}`)].filter((m) => m !== '');
   const liveStatus = v.unfinished ? 'unfinished' : 'running';
   const meta = v.live
@@ -498,5 +501,5 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
         h(doc, 'div', { class: 'tabs-panel' },
           h(doc, 'div', { class: 'timeline-scroll' },
             steps.length === 0 ? h(doc, 'div', { class: 'empty-panel' }, v.live ? 'No steps were recorded yet.' : 'No steps were recorded for this test.') : null,
-            ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, { attempt, step: s.index }), s, s.index === selectedIndex, marks?.get(s.index)))))));
+            ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, { attempt, step: s.index }), s, s.index === selectedIndex, timed))))));
 }

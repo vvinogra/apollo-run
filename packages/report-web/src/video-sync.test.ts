@@ -14,6 +14,7 @@ import {
   stepOffset,
   videoForStep,
   videoMarks,
+  videoStartAt,
 } from './app/model.js';
 import { FRAME_FALLBACK_MS, FRAME_TIMEOUT_MS, HAVE_CURRENT_DATA, HAVE_METADATA, VideoSync, type VideoLike } from './app/video-sync.js';
 
@@ -25,13 +26,17 @@ test('buildTimeline: step start times, videos and recording warnings', () => {
   const t = buildTimeline([
     start(0, 1000), end(0), start(1, 4500), end(1),
     { type: 'step-start', index: 2, kind: 'action', text: 'x', at: 'soon' },
-    { type: 'video', file: 'video.mp4', startedAt: T0 + 400, stoppedAt: T0 + 9000 },
+    { type: 'video', file: 'video.mp4', startedAt: T0 + 400, stopRequestedAt: T0 + 8800, stoppedAt: T0 + 9000 },
     { type: 'recording', phase: 'start', message: `screen recording did not start on SIM-1: ${'x'.repeat(1000)}` },
+    { type: 'video', device: 'bob', omitted: 'error', message: 'the video could not be kept: ENOENT' },
   ]);
   assert.deepEqual(t.steps.map((s) => s.startedAt), [T0 + 1000, T0 + 4500, undefined]);
-  assert.deepEqual(t.videos, [{ file: 'video.mp4', startedAt: T0 + 400 }]);
-  assert.equal(t.recordingWarnings!.length, 1);
+  assert.deepEqual(t.videos, [{ file: 'video.mp4', startedAt: T0 + 400, stopRequestedAt: T0 + 8800 }]);
+  assert.equal(t.recordingWarnings!.length, 2);
   assert.ok(t.recordingWarnings![0]!.message.length <= 300);
+  assert.deepEqual(t.recordingWarnings![1], { message: 'the video could not be kept: ENOENT', device: 'bob' }, 'a video the sink could not keep is a warning, not a video');
+  // A stop request before the start is not one: left out.
+  assert.deepEqual(buildTimeline([{ type: 'video', file: 'video.mp4', startedAt: 5, stopRequestedAt: 4 }]).videos, [{ file: 'video.mp4', startedAt: 5 }]);
   // An attempt without them has neither field.
   const plain = buildTimeline([start(0, 0), end(0)]);
   assert.equal('videos' in plain, false);
@@ -69,6 +74,12 @@ test('offsets: a step\'s start in the video, the step playing at a time, the vid
   assert.equal(videoForStep(t, t.steps[0]), alice);
   assert.equal(videoForStep(t, undefined), alice, 'the first one when no step is chosen');
   assert.equal(videoForStep({ steps: [] }, undefined), undefined);
+  // A role without a recording gets none: never another role's screen.
+  const carol = { ...t.steps[0]!, device: 'carol' };
+  assert.equal(videoForStep(t, carol), undefined);
+  assert.equal(videoForStep({ steps: [], videos: [bob] }, t.steps[0]), undefined);
+  // A one-device test: its steps have no role, and get its video.
+  assert.equal(videoForStep({ steps: [], videos: [alice] }, { ...t.steps[0]!, device: undefined }), alice);
   assert.equal(stepOffset(t.steps[0]!, alice), 0.6);
   assert.equal(stepOffset(t.steps[0]!, bob), 0, 'a step before the recording started: its start');
   assert.equal(stepOffset({}, alice), undefined);
@@ -79,6 +90,19 @@ test('offsets: a step\'s start in the video, the step playing at a time, the vid
   assert.equal(stepAtTime(marks, 3), 2, 'two steps at once: the later one');
   assert.equal(stepAtTime(marks, 100), 3);
   assert.equal(stepAtTime(videoMarks(t, alice), 0.1), undefined, 'before the first step');
+});
+
+test('the video\'s start: its stop request less its duration, never after the start answered; without a duration, the start', () => {
+  const video = { file: 'video.mp4', startedAt: T0 + 1300, stopRequestedAt: T0 + 11_000 };
+  // The recorder began 300 ms before its start answered: the video is 10 s long.
+  assert.equal(videoStartAt(video, 10), T0 + 1000);
+  assert.equal(videoStartAt(video, 9), T0 + 1300, 'never later than when the start answered');
+  for (const d of [Number.NaN, Infinity, 0, -1, undefined]) assert.equal(videoStartAt(video, d), T0 + 1300, String(d));
+  assert.equal(videoStartAt({ startedAt: T0 }, 10), T0, 'an older runner wrote no stop request');
+  const step = { startedAt: T0 + 4000 };
+  assert.equal(stepOffset(step, video), 2.7, 'from the start that answered (upper bound)');
+  assert.equal(stepOffset(step, video, 10), 3, 'from the first frame, once the duration is known');
+  assert.deepEqual(videoMarks({ steps: [{ index: 0, startedAt: T0 + 1300 }, { index: 1, startedAt: T0 + 4000 }] }, video, 10), [{ index: 0, at: 0.3 }, { index: 1, at: 3 }]);
 });
 
 test('seekTarget: just after the start, within [0, duration - margin]', () => {
@@ -165,13 +189,16 @@ class Timers {
   }
 }
 
-const MARKS = [{ index: 0, at: 0 }, { index: 1, at: 3 }, { index: 2, at: 7.5 }];
+/** Steps 0, 1, 2 start 0, 3 and 7.5 s after the recording's start answered. */
+const STEPS = [{ index: 0, startedAt: T0 }, { index: 1, startedAt: T0 + 3000 }, { index: 2, startedAt: T0 + 7500 }];
 
-function setup(video: FakeVideo, offset = 3) {
+/** The video's start answered at T0; with `stopRequestedAt`, the stop was asked for then. */
+function setup(video: FakeVideo, offset = 3, stopRequestedAt?: number) {
   const overlay = { hidden: true };
   const timers = new Timers();
   const steps: (number | undefined)[] = [];
-  const sync = new VideoSync(video, overlay, timers, { offset, marks: MARKS, onStep: (i) => steps.push(i) });
+  const timing = { startedAt: T0, ...(stopRequestedAt !== undefined ? { stopRequestedAt } : {}) };
+  const sync = new VideoSync(video, overlay, timers, { timing, stepAt: T0 + offset * 1000, steps: STEPS, onStep: (i) => steps.push(i) });
   return { overlay, timers, steps, sync };
 }
 
@@ -293,4 +320,34 @@ test('VideoSync: the step being played follows timeupdate; announce reports it a
   assert.equal(video.count, 0, 'no listener left');
   video.playTo(5);
   assert.deepEqual(s.steps, [1, 2, 0, 0]);
+});
+
+test('VideoSync: the steps are placed from the video\'s duration once it is known: the stop request less the duration', () => {
+  // The recorder began 400 ms before its start answered: 12.4 s of video up to the stop request.
+  const video = new FrameVideo();
+  const s = setup(video, 3, T0 + 12_000);
+  assert.equal(s.sync.offset, 3, 'before the metadata: from the start that answered');
+  video.readyState = HAVE_METADATA;
+  video.duration = 12.4;
+  video.fire('loadedmetadata');
+  assert.equal(video.seeks.length, 1);
+  assert.ok(Math.abs(video.seeks[0]! - (3.4 + SEEK_AFTER_START_S)) < 1e-9, String(video.seeks[0]));
+  assert.deepEqual(s.sync.marks.map((m) => [m.index, Math.round(m.at * 1000) / 1000]), [[0, 0.4], [1, 3.4], [2, 7.9]]);
+  video.playTo(3.2);
+  assert.deepEqual(s.steps, [0], 'step 1 starts 3.4 s in, not 3 s');
+  video.playTo(3.4);
+  assert.deepEqual(s.steps, [0, 1]);
+
+  // A duration not known (a stream, NaN): the start that answered.
+  const live = new FrameVideo();
+  live.readyState = HAVE_METADATA;
+  live.duration = Infinity;
+  setup(live, 3, T0 + 12_000);
+  assert.deepEqual(live.seeks, [3 + SEEK_AFTER_START_S]);
+  // No selected step time: from the start of the video.
+  const none = new FrameVideo();
+  none.readyState = HAVE_METADATA;
+  none.duration = 10;
+  new VideoSync(none, { hidden: true }, new Timers(), { timing: { startedAt: T0 }, stepAt: undefined, steps: [], onStep: () => {} });
+  assert.deepEqual(none.seeks, [SEEK_AFTER_START_S]);
 });

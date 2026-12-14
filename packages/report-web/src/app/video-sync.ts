@@ -1,11 +1,14 @@
 // The video panel's player, apart from the DOM so it can be tested in Node with fakes: it seeks to
 // the selected step once the video's metadata is there, SEEK_AFTER_START_S past the step's start
-// and within the video (seekTarget), and keeps the step's screenshot over the video until the seek
+// and within the video (seekTarget). Where a step is in the video is known only then: the video's
+// start is its stop request less its duration (videoStartAt), so the steps' places are worked out
+// from the duration, not from when the recorder's start answered (which is late by the
+// recorder's own startup). It keeps the step's screenshot over the video until the seek
 // has a decoded frame (requestVideoFrameCallback where there is one, else `canplay` or data for the
 // position plus FRAME_FALLBACK_MS) or the video plays, so a seek never shows a black frame (the
 // problem of finalrun issue #107). While the video plays or is moved, it reports the step being
 // played (`timeupdate`). main.ts wires it to the rendered view.
-import { seekTarget, stepAtTime, type VideoMark } from './model.js';
+import { offsetIn, seekTarget, stepAtTime, videoMarks, type VideoMark, type VideoTiming } from './model.js';
 
 /** HTMLMediaElement.readyState values. */
 export const HAVE_METADATA = 1;
@@ -36,10 +39,12 @@ export interface VideoSyncDeps {
 }
 
 export interface VideoSyncOptions {
-  /** Where the selected step starts in the video, in seconds (stepOffset); 0 when not known. */
-  offset: number;
-  /** Every step's start in the video, in time order (videoMarks). */
-  marks: readonly VideoMark[];
+  /** The recording's times (its `video` event), on the steps' clock. */
+  timing: VideoTiming;
+  /** When the selected step started (ms, the steps' clock); undefined: not known, the video plays from its start. */
+  stepAt: number | undefined;
+  /** When each step started (ms, the steps' clock). */
+  steps: readonly { index: number; startedAt: number }[];
   /** The step being played changed: its index, or undefined before the first step. */
   onStep(index: number | undefined): void;
 }
@@ -56,6 +61,8 @@ export class VideoSync {
   private timer: unknown;
   private current: number | undefined;
   private reported = false;
+  /** videoMarks for the duration they were worked out with. */
+  private marksFor: { duration: number; marks: readonly VideoMark[] } | undefined;
 
   constructor(
     private readonly video: VideoLike,
@@ -71,9 +78,23 @@ export class VideoSync {
     if (video.readyState >= HAVE_METADATA) this.seek();
   }
 
+  /** Where the selected step starts in the video (seconds), as far as its duration is known now. */
+  get offset(): number {
+    return this.opts.stepAt === undefined ? 0 : offsetIn(this.opts.timing, this.opts.stepAt, this.video.duration);
+  }
+
   /** Where the seek goes now: just after the selected step's start, within the video. */
   get target(): number {
-    return seekTarget(this.opts.offset, this.video.duration);
+    return seekTarget(this.offset, this.video.duration);
+  }
+
+  /** Every step's start in the video (seconds), in time order, as far as its duration is known now. */
+  get marks(): readonly VideoMark[] {
+    const duration = this.video.duration;
+    if (!this.marksFor || !Object.is(this.marksFor.duration, duration)) {
+      this.marksFor = { duration, marks: videoMarks(this.opts, this.opts.timing, duration) };
+    }
+    return this.marksFor.marks;
   }
 
   /** Report the step being played again (to a view rendered anew around the same video). */
@@ -142,7 +163,7 @@ export class VideoSync {
   };
 
   private readonly onTime = (): void => {
-    const step = stepAtTime(this.opts.marks, this.video.currentTime);
+    const step = stepAtTime(this.marks, this.video.currentTime);
     if (this.reported && step === this.current) return;
     this.reported = true;
     this.current = step;

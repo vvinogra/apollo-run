@@ -84,6 +84,21 @@ Selecting a step SHALL show its screenshot, actions, verdict and cost and, when 
 - **WHEN** a test runs with `--record-video` on a device that cannot record
 - **THEN** the test's result is the one it gets without recording, and the report says why there is no video
 
+#### Scenario: Step times from the video's end
+- **WHEN** a recording's start answered 300 ms after its first frame
+- **THEN** the steps are placed from the stop request less the video's duration, not 300 ms late
+
+### Requirement: Recordings keep no secret
+A video that may show a secret SHALL NOT be kept under a name the report serves. A test that uses secrets SHALL NOT be recorded, and a recording SHALL be kept only after it stopped cleanly and no event of its attempt held a secret.
+
+#### Scenario: Test that uses a secret
+- **WHEN** a test that types `${secrets.password}` runs with `--record-video`
+- **THEN** no recording is made, and the report says the test was not recorded because it uses secrets
+
+#### Scenario: Exit before the video is kept
+- **WHEN** a second Ctrl-C exits the process while a recording is being finalised
+- **THEN** the file keeps a dot-name the report server does not serve, and the next run in that dir deletes it
+
 ### Requirement: Live progress
 While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress, or as unfinished once none of its events has changed for 10 minutes.
 

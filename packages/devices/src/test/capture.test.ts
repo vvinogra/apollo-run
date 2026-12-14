@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CaptureProcess } from '../core/capture.js';
+import { CaptureProcess, ScreenRecording } from '../core/capture.js';
+import { CleanupStack } from '../core/cleanup.js';
 import { LineRing } from '../core/process.js';
-import { FakeHost } from '../testing/fakes.js';
-import { makeIos, testTempDir } from './helpers.js';
+import { DriverActionError } from '../types.js';
+import { FakeHost, type FakeChild } from '../testing/fakes.js';
+import { makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 test('log capture: stop resolves only after the file is fully written (finalrun #177)', async () => {
   const host = new FakeHost();
@@ -77,4 +79,105 @@ test('a write error during capture kills the child and is reported by stop', { s
   await new Promise((r) => setTimeout(r, 50));
   assert.ok(child.hasExited(), 'child stopped after the write error');
   await assert.rejects(cap.stop(), /writing output failed/);
+});
+
+// ---- Screen recording: a stop during a pending start, and a stop that is not clean ----
+
+/** A child that ignores SIGINT, as a hung recorder does: only SIGKILL ends it. */
+function ignoreSigint(child: FakeChild): void {
+  const kill = child.kill.bind(child);
+  child.kill = (signal: NodeJS.Signals = 'SIGTERM'): boolean => {
+    if (signal !== 'SIGINT') return kill(signal);
+    child.signals.push(signal);
+    return true;
+  };
+}
+
+for (const platform of ['android', 'ios'] as const) {
+  test(`${platform}: stopRecording while the start is still settling waits for it, then stops the recorder`, async () => {
+    const { driver, host } = platform === 'android' ? makeAndroid() : makeIos();
+    await driver.start();
+    const before = host.spawned.length;
+    const starting = driver.startRecording(join(testTempDir('appolo-rec-'), '.video.mp4.part'));
+    const rec = host.spawned[before]!;
+    assert.ok(rec, 'the recorder is spawned at once');
+    assert.equal(rec.hasExited(), false);
+    // The runner gave up waiting for the start (or the test ended) and stops it.
+    await driver.stopRecording();
+    await starting;
+    assert.deepEqual(rec.signals, ['SIGINT'], 'stopped, not left running');
+    assert.ok(rec.hasExited());
+    await driver.stopRecording();
+    // A new recording can start once the last one stopped.
+    const again = driver.startRecording(join(testTempDir('appolo-rec-'), 'v.mp4'));
+    await assert.rejects(driver.startRecording(join(testTempDir('appolo-rec-'), 'w.mp4')), /already running/, 'a pending start counts as running');
+    await again;
+    await driver.stopRecording();
+    await driver.dispose();
+    assert.ok(host.spawned.every((c) => c.hasExited()));
+  });
+}
+
+test('a start that fails while a stop waits for it: the stop resolves, the start rejects, nothing stays registered', async () => {
+  const { driver, host } = makeAndroid();
+  await driver.start();
+  const before = host.spawned.length;
+  const starting = driver.startRecording('/tmp/appolo-x.mp4');
+  const rec = host.spawned[before]!;
+  setTimeout(() => { rec.stderr.write('ERROR: Could not find any ADB device\n'); rec.exit(1); }, 5);
+  const stopping = driver.stopRecording();
+  await assert.rejects(starting, /exited during startup: ERROR: Could not find any ADB device/);
+  await stopping;
+  await driver.dispose();
+});
+
+test('a recorder that ended on its own with an error: stopRecording throws a DriverActionError (the file may be broken)', async () => {
+  const { driver, host } = makeIos();
+  await driver.start();
+  const before = host.spawned.length;
+  await driver.startRecording(join(testTempDir('appolo-rec-'), '.video.mp4.part'));
+  host.spawned[before]!.exit(1);
+  await assert.rejects(driver.stopRecording(), (e: Error) => e instanceof DriverActionError && /simctl recordVideo did not stop cleanly/.test(e.message));
+  await driver.dispose();
+});
+
+test('CaptureProcess.stop: true on SIGINT, false when it took SIGKILL or the process had died with an error; concurrent stops share one', async () => {
+  const host = new FakeHost();
+  const clean = new CaptureProcess(host.spawn, 'scrcpy recording');
+  await clean.start('scrcpy', ['--record', 'x.mp4'], { settleMs: 5 });
+  const [a, b] = await Promise.all([clean.stop(20), clean.stop(20)]);
+  assert.deepEqual([a, b], [true, true]);
+  assert.deepEqual(host.spawned[0]!.signals, ['SIGINT'], 'one SIGINT for both calls');
+
+  const hung = new CaptureProcess(host.spawn, 'scrcpy recording');
+  await hung.start('scrcpy', ['--record', 'y.mp4'], { settleMs: 5 });
+  ignoreSigint(host.spawned[1]!);
+  const pending = hung.stop(20);
+  assert.equal(await hung.stop(20), false, 'a second call gets the first one\'s answer');
+  assert.equal(await pending, false);
+  assert.deepEqual(host.spawned[1]!.signals, ['SIGINT', 'SIGKILL']);
+
+  const died = new CaptureProcess(host.spawn, 'scrcpy recording');
+  await died.start('scrcpy', ['--record', 'z.mp4'], { settleMs: 5 });
+  host.spawned[2]!.exit(2);
+  assert.equal(await died.stop(20), false);
+});
+
+test('ScreenRecording: a recorder that needs SIGKILL fails the stop with a DriverActionError; dispose stops one without throwing', async () => {
+  const host = new FakeHost();
+  const cleanup = new CleanupStack();
+  const rec = new ScreenRecording({ spawn: host.spawn, label: 'scrcpy recording', cleanup, file: 'scrcpy', args: ['--record', 'x.mp4'], stopGraceMs: 20 });
+  ignoreSigint(host.spawned[0]!);
+  await rec.started;
+  assert.equal(rec.active, true);
+  await assert.rejects(rec.stop(), (e: Error) => e instanceof DriverActionError && /^stopRecording failed: scrcpy recording did not stop cleanly/.test(e.message));
+  assert.deepEqual(host.spawned[0]!.signals, ['SIGINT', 'SIGKILL']);
+  assert.equal(cleanup.size, 0);
+
+  const other = new ScreenRecording({ spawn: host.spawn, label: 'scrcpy recording', cleanup, file: 'scrcpy', args: ['--record', 'y.mp4'], stopGraceMs: 20 });
+  ignoreSigint(host.spawned[1]!);
+  await other.started;
+  assert.deepEqual(cleanup.names(), ['recording']);
+  assert.deepEqual(await cleanup.runAll(), [], 'dispose: no error, the recorder killed');
+  assert.ok(host.spawned[1]!.hasExited());
 });

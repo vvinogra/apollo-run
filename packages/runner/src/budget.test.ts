@@ -103,6 +103,38 @@ test('timeout trips the signal with reason timeout', () => {
   t.dispose();
 });
 
+test('pauseTimeout: the paused time does not count toward the timeout; pauses nest; the run\'s cancel still fires', () => {
+  const clock = new FakeClock();
+  const ac = new AbortController();
+  const run = new RunBudget({ clock, signal: ac.signal });
+  const t = run.startTest({ id: 'a', timeout_s: 5 });
+  clock.advance(1_000);
+  const resume = t.pauseTimeout!();
+  const inner = t.pauseTimeout!();
+  assert.equal(clock.pending, 0, 'no timer while paused');
+  clock.advance(60_000);
+  inner();
+  assert.equal(clock.pending, 0, 'still paused by the outer call');
+  resume();
+  resume();
+  assert.equal(clock.pending, 1);
+  clock.advance(3_999);
+  assert.equal(t.signal.aborted, false, '4 s of the 5 left after the pause');
+  clock.advance(1);
+  assert.equal(t.reason, 'timeout');
+  assert.equal(t.elapsedMs(), 65_000, 'elapsed time still counts the pause');
+  t.dispose();
+
+  const c = run.startTest({ id: 'b', timeout_s: 5 });
+  const resumeC = c.pauseTimeout!();
+  ac.abort(new Error('SIGINT'));
+  assert.equal(c.reason, 'cancelled');
+  resumeC();
+  assert.equal(clock.pending, 0, 'no timer once it tripped');
+  assert.equal(typeof c.pauseTimeout!(), 'function');
+  c.dispose();
+});
+
 test('test spend reaching max_cost_usd trips with reason budget', () => {
   const clock = new FakeClock();
   const run = new RunBudget({ clock });

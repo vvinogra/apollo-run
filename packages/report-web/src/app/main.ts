@@ -212,8 +212,10 @@ function onLiveEvent(runId: string, type: string, data: string): void {
       tails.clear();
       feed.follow(undefined);
     } else if (e.data.unfinished) {
-      // Stopped writing: nothing more will come.
+      // Stopped writing: nothing more will come. If it is written again, it may be a new run in
+      // the same dir: read its files whole.
       events.clear();
+      tails.clear();
       feed.follow(undefined);
     }
   } else {
@@ -286,7 +288,7 @@ function highlight(index: number | undefined): void {
 function attachVideo(view: HTMLElement): void {
   const video = view.querySelector<HTMLVideoElement>('video.step-video');
   const media = video?.closest('.media-shell') ?? undefined;
-  const key = video ? `${video.getAttribute('src') ?? ''} ${video.getAttribute('data-seek') ?? ''}` : undefined;
+  const key = video ? `${video.getAttribute('src') ?? ''} ${video.getAttribute('data-step-at') ?? ''}` : undefined;
   if (player && media && key === player.key && player.media.isConnected) {
     media.replaceWith(player.media);
     return;
@@ -294,13 +296,24 @@ function attachVideo(view: HTMLElement): void {
   player?.sync.dispose();
   player = undefined;
   if (!video || !media || key === undefined) return;
-  const marks = [...view.querySelectorAll('.step-button[data-video-at]')]
-    .map((el) => ({ index: Number(el.getAttribute('data-step-index')), at: Number(el.getAttribute('data-video-at')) }))
-    .filter((m) => Number.isSafeInteger(m.index) && Number.isFinite(m.at))
-    .sort((a, b) => a.at - b.at || a.index - b.index);
-  const offset = Number(video.getAttribute('data-seek'));
+  /** A time attribute (ms), when it is a number. */
+  const time = (el: Element, name: string): number | undefined => {
+    const raw = el.getAttribute(name);
+    const n = raw === null || raw === '' ? Number.NaN : Number(raw);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const steps = [...view.querySelectorAll('.step-button[data-step-at]')]
+    .map((el) => ({ index: Number(el.getAttribute('data-step-index')), startedAt: time(el, 'data-step-at') }))
+    .filter((m): m is { index: number; startedAt: number } => Number.isSafeInteger(m.index) && m.startedAt !== undefined);
+  const startedAt = time(video, 'data-started-at') ?? 0;
+  const stopRequestedAt = time(video, 'data-stop-requested-at');
   const overlay = media.querySelector<HTMLElement>('.video-overlay') ?? { hidden: true };
-  const sync = new VideoSync(video, overlay, timers, { offset: Number.isFinite(offset) ? offset : 0, marks, onStep: highlight });
+  const sync = new VideoSync(video, overlay, timers, {
+    timing: { startedAt, ...(stopRequestedAt !== undefined ? { stopRequestedAt } : {}) },
+    stepAt: time(video, 'data-step-at'),
+    steps,
+    onStep: highlight,
+  });
   player = { sync, media, key };
 }
 

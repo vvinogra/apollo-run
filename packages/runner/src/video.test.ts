@@ -4,7 +4,8 @@
 // one video per role; runSuite gives each attempt its own dir.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
@@ -16,7 +17,7 @@ import type { CompiledTest, ResolvedStep } from '@appolo/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 import { runSuite, type DriverLease } from './run-suite.js';
-import { VIDEO_FILE, videoFileName } from './video.js';
+import { SECRET_TEST_NOT_RECORDED, VIDEO_FILE, usesSecrets, videoFileName, videoPartFileName } from './video.js';
 
 const PLANNER = 'anthropic/fake-planner';
 const GROUNDER = 'google/fake-grounder';
@@ -55,16 +56,23 @@ async function driveClock<T>(clock: FakeClock, pending: Promise<T>, stepMs: numb
 const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
 const button: UiNode = { index: 1, role: 'android.widget.Button', text: 'Next', bounds: { x: 100, y: 200, width: 400, height: 100 }, enabled: true, children: [] };
 
-type RecordMode = 'ok' | 'unsupported' | 'fail-stop' | 'hang-start' | 'hang-stop';
+type RecordMode = 'ok' | 'unsupported' | 'fail-stop' | 'hang-start' | 'slow-start' | 'hang-stop';
 
-/** A driver that logs its recording calls into `log` (shared with the sink, so their order shows). */
+/**
+ * A driver that logs its recording calls into `log` (shared with the sink, so their order shows).
+ * Its recorder behaves like the real drivers': the file is created at the path as the start is
+ * asked for, a stop while the start is pending waits for it and then stops (a start that never
+ * settles is never stopped), and a stop that is not clean throws a DriverActionError.
+ */
 class FakeDriver implements Driver {
   readonly device: DeviceInfo;
   readonly performed: DriverAction[] = [];
   hang = false;
   record: RecordMode = 'ok';
   private i = 0;
-  constructor(readonly log: string[], id = 'emulator-5554') {
+  private starting: Promise<void> | undefined;
+  private file: string | undefined;
+  constructor(readonly log: string[], id = 'emulator-5554', private readonly clock?: Clock) {
     this.device = { id, platform: 'android', kind: 'emulator', name: id, osVersion: '14' };
   }
   async observe(): Promise<Observation> {
@@ -82,12 +90,25 @@ class FakeDriver implements Driver {
   async startRecording(p: string): Promise<void> {
     this.log.push(`start ${this.device.id} ${p}`);
     if (this.record === 'unsupported') throw new DriverActionError('startRecording', 'not supported on real iOS devices: there is no supported screen capture path');
-    if (this.record === 'hang-start') return new Promise<never>(() => {});
+    this.file = p;
+    // Synchronously, so a test never races the runner's own clean-up of the file.
+    writeFileSync(p, 'mp4-start');
+    this.starting = (async () => {
+      if (this.record === 'hang-start') await new Promise<never>(() => {});
+      // Past the runner's 100 ms bound, but within its stop's own 100 ms whenever the stop comes.
+      if (this.record === 'slow-start') await new Promise<void>((r) => this.clock!.setTimeout(r, 150));
+    })();
+    await this.starting;
   }
   async stopRecording(): Promise<void> {
+    const starting = this.starting;
+    if (!starting) return;
+    this.starting = undefined;
+    await starting;
     this.log.push(`stop ${this.device.id}`);
-    if (this.record === 'fail-stop') throw new Error('scrcpy recording: writing output failed: ENOSPC');
+    if (this.record === 'fail-stop') throw new DriverActionError('stopRecording', 'scrcpy recording: writing output failed: ENOSPC');
     if (this.record === 'hang-stop') return new Promise<never>(() => {});
+    appendFileSync(this.file!, '-finalised');
   }
   async dispose(): Promise<void> {}
 }
@@ -135,7 +156,7 @@ async function harness(planner: FakeStep[], t: CompiledTest = compiled(), opts: 
   const clock = new FakeClock();
   const run = new RunBudget({ clock, ...(opts.signal ? { signal: opts.signal } : {}) });
   const budget = run.startTest(t);
-  const driver = new FakeDriver(log);
+  const driver = new FakeDriver(log, 'emulator-5554', clock);
   const events: TestEvent[] = [];
   const finished: TestResult[] = [];
   const sink: ArtifactSink = {
@@ -165,14 +186,18 @@ test('a passing test: recording starts before the first step and stops after tea
   const r = await runTest(h.input());
   assert.equal(r.status, 'passed', r.message);
   assert.equal(r.teardown?.status, 'passed');
-  const file = path.join(h.dir, VIDEO_FILE);
-  assert.equal(h.log[0], `start emulator-5554 ${file}`, 'started before anything else');
+  const part = path.join(h.dir, '.video.mp4.part');
+  assert.equal(videoPartFileName(VIDEO_FILE), '.video.mp4.part');
+  assert.equal(h.log[0], `start emulator-5554 ${part}`, 'started before anything else, into a dot-file');
   await access(h.dir);
   const stop = h.log.indexOf('stop emulator-5554');
   assert.ok(stop > h.log.lastIndexOf('event step-end'), 'stopped after the last (teardown) step');
   assert.deepEqual(h.log.slice(stop), ['stop emulator-5554', 'event video', 'finish']);
   const [video] = ofType(h.events, 'video');
-  assert.deepEqual(video, { type: 'video', file: 'video.mp4', startedAt: video!.startedAt, stoppedAt: video!.stoppedAt });
+  assert.deepEqual(video, { type: 'video', file: 'video.mp4', startedAt: video!.startedAt, stopRequestedAt: video!.stopRequestedAt, stoppedAt: video!.stoppedAt });
+  assert.ok(video!.startedAt <= video!.stopRequestedAt! && video!.stopRequestedAt! <= video!.stoppedAt);
+  // The runner never renames it: only a sink that keeps the video does.
+  assert.deepEqual(await readdir(h.dir), ['.video.mp4.part']);
   const starts = ofType(h.events, 'step-start');
   assert.equal(starts.length, 2);
   for (const s of starts) {
@@ -247,8 +272,20 @@ test('a recorder that does not answer: each call is bounded, a warning, the test
   assert.equal(r.deviceSettled, true, 'a hung recorder is not a step still running');
   const warnings = ofType(h.events, 'recording');
   assert.deepEqual(warnings.map((w) => [w.phase, w.message]), [['start', 'screen recording did not start on emulator-5554: no answer after 100 ms']]);
-  assert.ok(h.log.includes('stop emulator-5554'), 'a start that timed out is stopped too');
   assert.deepEqual(ofType(h.events, 'video'), []);
+  assert.deepEqual(await readdir(h.dir), [], 'the file of a start that never answered is deleted');
+
+  // A start that answers late (as a real recorder's startup check can): it is stopped once it has
+  // started, and its file, which has no video event, is deleted.
+  const late = await harness([tap(), done()]);
+  t.after(() => cleanup(late));
+  late.driver.record = 'slow-start';
+  const lr = await driveClock(late.clock, runTest(late.input()), 50);
+  assert.equal(lr.status, 'passed', lr.message);
+  assert.ok(late.log.includes('stop emulator-5554'), 'a start that timed out is stopped too');
+  assert.deepEqual(ofType(late.events, 'recording').map((w) => w.phase), ['start']);
+  assert.deepEqual(ofType(late.events, 'video'), []);
+  assert.deepEqual(await readdir(late.dir), []);
 
   for (const mode of ['hang-stop', 'fail-stop'] as const) {
     const s = await harness([tap(), done()]);
@@ -260,7 +297,52 @@ test('a recorder that does not answer: each call is bounded, a warning, the test
     assert.equal(w?.phase, 'stop', mode);
     assert.match(w!.message, mode === 'hang-stop' ? /did not stop cleanly on emulator-5554: no answer after 100 ms; its video is left out/ : /ENOSPC; its video is left out/);
     assert.deepEqual(ofType(s.events, 'video'), [], `${mode}: no video event for a file that may be broken`);
+    assert.deepEqual(await readdir(s.dir), [], `${mode}: the file left by the failed stop is deleted`);
   }
+});
+
+test('a start that does not answer never fails the test: the test\'s timeout clock is paused while it waits; a cancel stops the wait', async (t) => {
+  // The start takes longer than the whole test may: still a warning only.
+  const h = await harness([tap(), done()], compiled({ timeout_s: 1 }));
+  t.after(() => cleanup(h));
+  h.driver.record = 'hang-start';
+  const r = await driveClock(h.clock, runTest(h.input({ recordingTimeoutMs: 5_000 })), 50);
+  assert.equal(r.status, 'passed', r.message);
+  assert.deepEqual(ofType(h.events, 'recording').map((w) => w.message), ['screen recording did not start on emulator-5554: no answer after 5000 ms']);
+
+  // The run is cancelled while the start hangs: no waiting out the recording timeout.
+  const ctrl = new AbortController();
+  const c = await harness([tap(), done()], compiled(), { signal: ctrl.signal });
+  t.after(() => cleanup(c));
+  c.driver.record = 'hang-start';
+  const input = c.input({ recordingTimeoutMs: 60_000 });
+  const onEvent = input.sink.onEvent!;
+  let warnedAt: number | undefined;
+  input.sink = { ...input.sink, onEvent: (e) => { onEvent(e); if (e.type === 'recording') warnedAt ??= c.clock.now(); } };
+  const pending = runTest(input);
+  while (!c.log.some((l) => l.startsWith('start '))) await new Promise((r) => setImmediate(r));
+  const cancelledAt = c.clock.now();
+  ctrl.abort(new Error('ctrl-c'));
+  const cr = await driveClock(c.clock, pending, 50);
+  assert.equal(cr.reason, 'cancelled');
+  assert.equal(warnedAt, cancelledAt, 'the start was given up at the cancel');
+  assert.match(ofType(c.events, 'recording')[0]!.message, /^screen recording did not start on emulator-5554: the test stopped first: /);
+});
+
+test('a test that uses secrets is not recorded: one warning, nothing started', async (t) => {
+  for (const extra of [{ secrets: ['password'] }, { deviceSecrets: ['totp_seed'] }, { runtimeSecrets: ['otp'] }] as Partial<CompiledTest>[]) {
+    const tt = compiled(extra);
+    assert.equal(usesSecrets(tt), true);
+    const h = await harness([tap(), done()], tt);
+    t.after(() => cleanup(h));
+    const r = await runTest(h.input());
+    assert.equal(r.status, 'passed', r.message);
+    assert.ok(!h.log.some((l) => l.startsWith('start ') || l.startsWith('stop ')), JSON.stringify(extra));
+    assert.deepEqual(ofType(h.events, 'recording'), [{ type: 'recording', phase: 'start', message: SECRET_TEST_NOT_RECORDED }]);
+    assert.equal(SECRET_TEST_NOT_RECORDED, 'not recorded: the test uses secrets');
+    assert.deepEqual(ofType(h.events, 'video'), []);
+  }
+  assert.equal(usesSecrets(compiled()), false);
 });
 
 test('no artifacts dir: one warning, nothing recorded', async (t) => {
@@ -282,8 +364,8 @@ test('a multi-device test: one video per role, video-<role>.mp4, each with its r
   const r = await runTest(h.input({ devices: { alice: { driver: h.driver }, bob: { driver: bob } } }));
   assert.equal(r.status, 'passed', r.message);
   assert.deepEqual(h.log.filter((l) => l.startsWith('start ')).sort(), [
-    `start SIM-1 ${path.join(h.dir, 'video-bob.mp4')}`,
-    `start emulator-5554 ${path.join(h.dir, 'video-alice.mp4')}`,
+    `start SIM-1 ${path.join(h.dir, '.video-bob.mp4.part')}`,
+    `start emulator-5554 ${path.join(h.dir, '.video-alice.mp4.part')}`,
   ]);
   assert.deepEqual(ofType(h.events, 'video').map((v) => [v.device, v.file]).sort(), [['alice', 'video-alice.mp4'], ['bob', 'video-bob.mp4']]);
   assert.equal(videoFileName('bob'), 'video-bob.mp4');
@@ -329,7 +411,7 @@ test('runSuite: each attempt records into its own dir, next to its events', asyn
   assert.equal(out.results[0]!.status, 'passed');
   assert.equal(out.results[0]!.flaky, true);
   assert.deepEqual(paths, [
-    path.join(dir, 'artifacts', 'tests', 'auth', 'login', VIDEO_FILE),
-    path.join(dir, 'artifacts', 'attempts', '2', 'auth', 'login', VIDEO_FILE),
+    path.join(dir, 'artifacts', 'tests', 'auth', 'login', '.video.mp4.part'),
+    path.join(dir, 'artifacts', 'attempts', '2', 'auth', 'login', '.video.mp4.part'),
   ]);
 });

@@ -10,7 +10,7 @@ import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, 
 import { replayStep } from './replayer.js';
 import { describeDeviceStep, runDeviceStep } from './device-step.js';
 import type { InboxConfig, InboxProvider } from '@appolo/otp';
-import { DEFAULT_RECORDING_TIMEOUT_MS, startRecordings, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
+import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -178,13 +178,20 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, startRecordings, type RecordingEvent, typ
  * Video (`recordVideo`): each device's screen is recorded into `artifactsDir` (`video.mp4`, or
  * `video-<role>.mp4` per role of a multi-device test), started once the test will run, before its
  * first step (setup included), and stopped after teardown, also after a failure, timeout or cancel.
- * Each start and stop call is bounded by `recordingTimeoutMs` (default 10 s) and made on the raw
- * driver, so a recorder never counts as a step's driver call still running. Recording never changes
- * the result: a device that cannot record (a real iOS device), a recorder that fails or does not
- * answer, or no `artifactsDir` is a `recording` warning event. A recording that stopped cleanly gets
- * a `video` event (its file, role, `startedAt`, `stoppedAt`) before the result; every `step-start`
- * carries `at`, on the same clock, so a viewer can find a step's time in the video. Starting and
- * stopping count toward the test's time (its timeout and `durationMs`).
+ * A test that uses secrets (`${secrets.x}`, device secrets, saved one-time codes) is not recorded:
+ * one `recording` warning, "not recorded: the test uses secrets". Each recording is written under a
+ * dot-name (`.video.mp4.part`) that a sink renames when it keeps the video (see video.ts); one that
+ * gets no `video` event has its file deleted. Each start and stop call is bounded by
+ * `recordingTimeoutMs` (default 10 s) and made on the raw driver, so a recorder never counts as a
+ * step's driver call still running; a start also gives up when the test's signal fires (a run
+ * cancel). Recording never changes the result: a device that cannot record (a real iOS device), a
+ * recorder that fails or does not answer, or no `artifactsDir` is a `recording` warning event. A
+ * recording that stopped cleanly gets a `video` event (its file, role, `startedAt`,
+ * `stopRequestedAt`, `stoppedAt`) before the result; every `step-start` carries `at`, on the same
+ * clock, so a viewer can find a step's time in the video. The test's timeout clock is paused while
+ * recordings start and stop (TestBudget.pauseTimeout), so a slow recorder never times a test out;
+ * that time still counts in `durationMs`. Remembered values (`${memory.x}`) do not stop a recording,
+ * as they do not stop screenshots: they are not secrets.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -1275,12 +1282,17 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const recordTargets = (): RecordingTarget[] => (multi
     ? test.devices!.map((d) => ({ driver: input.devices![d.role]!.driver, role: d.role }))
     : [{ driver: input.driver }]);
-  const recordings: Recordings | undefined = input.recordVideo && !blocked
+  // A test that uses secrets is not recorded at all: every frame would be kept, and pixels cannot be scrubbed.
+  const recordsVideo = input.recordVideo && !blocked && !usesSecrets(test);
+  if (input.recordVideo && !blocked && !recordsVideo) emit({ type: 'recording', phase: 'start', message: SECRET_TEST_NOT_RECORDED });
+  const recordings: Recordings | undefined = recordsVideo
     ? await startRecordings({
       targets: recordTargets(),
       dir: input.artifactsDir,
       clock: budget.clock,
       timeoutMs: input.recordingTimeoutMs ?? DEFAULT_RECORDING_TIMEOUT_MS,
+      signal,
+      ...(budget.pauseTimeout ? { pauseTimeout: () => budget.pauseTimeout!() } : {}),
       emit,
       scrub,
     })

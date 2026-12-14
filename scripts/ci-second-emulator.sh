@@ -46,5 +46,12 @@ done
 for key in window_animation_scale transition_animation_scale animator_duration_scale; do
   for _ in 1 2 3; do adb -s "$serial" shell settings put global "$key" 0 && break; sleep 2; done || true
 done
+# Two emulators share a few vCPUs, so a system process can be slow to answer right after boot:
+# its "isn't responding" dialog (foreground package "android") would sit on top of the app under
+# test. Hide crash/ANR dialogs on both emulators and close any already showing.
+for s in emulator-5554 "$serial"; do
+  adb -s "$s" shell settings put global hide_error_dialogs 1 || true
+  adb -s "$s" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
+done
 echo "$serial booted"
 adb devices

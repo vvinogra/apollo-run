@@ -18,8 +18,11 @@ export interface AndroidAppMetadata {
   /** android:versionCode (the lower 32 bits; versionCodeMajor is not read). */
   versionCode?: number;
   versionName?: string;
-  /** android:minSdkVersion; 1 when the manifest gives none, as Android assumes. */
-  minSdk: number;
+  /**
+   * android:minSdkVersion; 1 when the manifest gives none, as Android assumes. Undefined when it is
+   * a resource reference (not resolved here) or a preview codename: the API level is then not checked.
+   */
+  minSdk?: number;
   targetSdk?: number;
   /** Set when minSdkVersion is a preview codename (e.g. `VanillaIceCream`): installs only on that preview. */
   minSdkCodename?: string;
@@ -30,6 +33,11 @@ export interface AndroidAppMetadata {
   debuggable: boolean;
   /** The `split` attribute: this APK is a split of another app, not installable alone. */
   splitName?: string;
+  /**
+   * The base APK of a split set that needs its splits (`isSplitRequired`, `requiredSplitTypes`
+   * or the Play `com.android.vending.splits.required` meta-data): not installable alone.
+   */
+  requiresSplits: boolean;
 }
 
 /** Framework attribute ids (android.R.attr), stable even when attribute names are obfuscated. */
@@ -40,6 +48,9 @@ const ATTR = {
   targetSdkVersion: 0x01010270,
   debuggable: 0x0101000f,
   testOnly: 0x01010272,
+  isSplitRequired: 0x01010591,
+  name: 0x01010003,
+  value: 0x01010024,
 } as const;
 
 const MAX_MANIFEST = 8 * 1024 * 1024;
@@ -62,7 +73,10 @@ export function readAndroidAppMetadata(path: string): AndroidAppMetadata {
     ({ manifest, nativeAbis } = withZip(path, (zip) => {
       const entries = zip.entries();
       const names = new Set(entries.map((e) => e.name));
-      const entry = entries.find((e) => e.name === 'AndroidManifest.xml');
+      const manifests = entries.filter((e) => e.name === 'AndroidManifest.xml');
+      // Android refuses archives with duplicate names; reading one of them would check the wrong file.
+      if (manifests.length > 1) throw new AppMetadataError(path, ['not a valid APK: duplicate AndroidManifest.xml entries']);
+      const entry = manifests[0];
       if (!entry) {
         if (names.has('BundleConfig.pb') || names.has('base/manifest/AndroidManifest.xml')) {
           throw new AppMetadataError(path, ['an .aab app bundle cannot be installed directly; build an APK (or universal APK with bundletool) instead']);
@@ -97,9 +111,14 @@ export function readAndroidAppMetadata(path: string): AndroidAppMetadata {
   const usesSdk = root.children.find((c) => c.name === 'uses-sdk');
   const app = root.children.find((c) => c.name === 'application');
   const minRaw = usesSdk ? axmlAttr(usesSdk, 'minSdkVersion', ATTR.minSdkVersion) : undefined;
-  const minSdk = asInt(minRaw);
+  const minSdk = minRaw === undefined ? 1 : asInt(minRaw);
   const codename = minSdk === undefined && typeof minRaw === 'string' && minRaw !== '' ? minRaw : undefined;
-  const versionCode = asInt(axmlAttr(root, 'versionCode', ATTR.versionCode));
+  const code = asInt(axmlAttr(root, 'versionCode', ATTR.versionCode));
+  const versionCode = code === undefined ? undefined : code >>> 0;
+  const metaData = app ? app.children.filter((c) => c.name === 'meta-data') : [];
+  const requiresSplits = (app ? axmlAttr(app, 'isSplitRequired', ATTR.isSplitRequired) === true : false)
+    || asString(axmlAttr(root, 'requiredSplitTypes')) !== undefined
+    || metaData.some((m) => axmlAttr(m, 'name', ATTR.name) === 'com.android.vending.splits.required' && axmlAttr(m, 'value', ATTR.value) === true);
   const targetSdk = usesSdk ? asInt(axmlAttr(usesSdk, 'targetSdkVersion', ATTR.targetSdkVersion)) : undefined;
   const versionName = asString(axmlAttr(root, 'versionName', ATTR.versionName));
   const splitName = asString(axmlAttr(root, 'split'));
@@ -107,19 +126,22 @@ export function readAndroidAppMetadata(path: string): AndroidAppMetadata {
     packageName,
     ...(versionCode !== undefined ? { versionCode } : {}),
     ...(versionName !== undefined ? { versionName } : {}),
-    minSdk: minSdk ?? 1,
+    ...(minSdk !== undefined ? { minSdk } : {}),
     ...(targetSdk !== undefined ? { targetSdk } : {}),
     ...(codename ? { minSdkCodename: codename } : {}),
     nativeAbis,
     testOnly: app ? axmlAttr(app, 'testOnly', ATTR.testOnly) === true : false,
     debuggable: app ? axmlAttr(app, 'debuggable', ATTR.debuggable) === true : false,
     ...(splitName !== undefined ? { splitName } : {}),
+    requiresSplits,
   };
 }
 
 /** What the APK checks need to know about the device: its API level and supported ABIs (`ro.product.cpu.abilist`). */
 export interface AndroidTarget extends Pick<DeviceInfo, 'platform'> {
   apiLevel?: number;
+  /** `ro.build.version.codename` on a preview build (`REL` on releases). */
+  codename?: string;
   abis?: readonly string[];
 }
 
@@ -133,9 +155,12 @@ export function androidAppProblems(meta: AndroidAppMetadata, device: AndroidTarg
   const problems: string[] = [];
   if (device.platform !== 'android') problems.push(`the target is an ${device.platform} device, not Android`);
   if (meta.splitName) problems.push(`it is a split APK (${meta.splitName}) that only installs together with its base APK`);
+  if (meta.requiresSplits) problems.push('it is the base APK of a split set and needs its split APKs; build a universal APK (bundletool --mode=universal) instead');
   if (meta.minSdkCodename) {
-    problems.push(`it is built against the preview SDK ${meta.minSdkCodename} and installs only on that preview`);
-  } else if (device.apiLevel !== undefined && meta.minSdk > device.apiLevel) {
+    if (device.codename !== meta.minSdkCodename) {
+      problems.push(`it is built against the preview SDK ${meta.minSdkCodename} and installs only on that preview${device.codename && device.codename !== 'REL' ? ` (the device runs ${device.codename})` : ''}`);
+    }
+  } else if (device.apiLevel !== undefined && meta.minSdk !== undefined && meta.minSdk > device.apiLevel) {
     problems.push(`it needs Android API level ${meta.minSdk} or newer, but the device has API level ${device.apiLevel}`);
   }
   if (meta.nativeAbis.length > 0 && device.abis && device.abis.length > 0 && !meta.nativeAbis.some((a) => device.abis!.includes(a))) {

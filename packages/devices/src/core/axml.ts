@@ -55,6 +55,8 @@ const TYPE_INT_BOOLEAN = 0x12;
 const MAX_STRINGS = 200_000;
 const MAX_ELEMENTS = 200_000;
 const MAX_DEPTH = 256;
+/** No manifest string needs more; a longer one is a broken or hostile file. */
+const MAX_STRING_BYTES = 64 * 1024;
 
 function u16(buf: Buffer, off: number, end: number): number {
   if (off < 0 || off + 2 > end) throw new AxmlError('binary XML is truncated');
@@ -66,7 +68,14 @@ function u32(buf: Buffer, off: number, end: number): number {
   return buf.readUInt32LE(off);
 }
 
-function readStringPool(buf: Buffer, start: number, end: number): string[] {
+interface StringPool { count: number; get(i: number): string }
+
+/**
+ * Index a string pool; strings are decoded on first use and cached. Decoding all of them up
+ * front would let a tiny compressed manifest (many offsets pointing at one huge string) use
+ * gigabytes of memory.
+ */
+function readStringPool(buf: Buffer, start: number, end: number): StringPool {
   const headerSize = u16(buf, start + 2, end);
   const count = u32(buf, start + 8, end);
   const flags = u32(buf, start + 16, end);
@@ -76,8 +85,8 @@ function readStringPool(buf: Buffer, start: number, end: number): string[] {
   const base = start + stringsStart;
   if (count > 0 && (stringsStart < headerSize || base > end)) throw new AxmlError('string pool data is out of range');
   const utf8 = (flags & UTF8_FLAG) !== 0;
-  const strings: string[] = [];
-  for (let i = 0; i < count; i++) {
+  const cache = new Map<number, string>();
+  const decode = (i: number): string => {
     let p = base + u32(buf, start + headerSize + i * 4, end);
     if (utf8) {
       // Two lengths (UTF-16 units, then bytes), each 1 byte or 2 bytes with the high bit set.
@@ -87,20 +96,30 @@ function readStringPool(buf: Buffer, start: number, end: number): string[] {
       };
       len();
       const bytes = len();
-      if (p + bytes > end) throw new AxmlError('string pool entry is out of range');
-      strings.push(buf.toString('utf8', p, p + bytes));
-    } else {
-      let units = u16(buf, p, end);
-      p += 2;
-      if (units & 0x8000) {
-        units = ((units & 0x7fff) << 16) | u16(buf, p, end);
-        p += 2;
-      }
-      if (p + units * 2 > end) throw new AxmlError('string pool entry is out of range');
-      strings.push(buf.toString('utf16le', p, p + units * 2));
+      if (bytes > MAX_STRING_BYTES || p + bytes > end) throw new AxmlError('string pool entry is out of range');
+      return buf.toString('utf8', p, p + bytes);
     }
-  }
-  return strings;
+    let units = u16(buf, p, end);
+    p += 2;
+    if (units & 0x8000) {
+      units = ((units & 0x7fff) << 16) | u16(buf, p, end);
+      p += 2;
+    }
+    if (units * 2 > MAX_STRING_BYTES || p + units * 2 > end) throw new AxmlError('string pool entry is out of range');
+    return buf.toString('utf16le', p, p + units * 2);
+  };
+  return {
+    count,
+    get(i: number): string {
+      if (i >= count) throw new AxmlError(`string index ${i} is out of range`);
+      let s = cache.get(i);
+      if (s === undefined) {
+        s = decode(i);
+        cache.set(i, s);
+      }
+      return s;
+    },
+  };
 }
 
 function u8(buf: Buffer, off: number, end: number): number {
@@ -116,14 +135,9 @@ export function parseAxml(buf: Buffer): AxmlElement {
   const docSize = u32(buf, 4, end);
   if (docHeader < 8 || docSize > end || docSize < docHeader) throw new AxmlError('binary XML header is broken');
   const limit = docSize;
-  let strings: string[] = [];
+  let strings: StringPool = { count: 0, get: (i) => { throw new AxmlError(`string index ${i} is out of range`); } };
   let resIds: number[] = [];
-  const str = (i: number): string => {
-    if (i === NO_INDEX) return '';
-    const s = strings[i];
-    if (s === undefined) throw new AxmlError(`string index ${i} is out of range`);
-    return s;
-  };
+  const str = (i: number): string => (i === NO_INDEX ? '' : strings.get(i));
   const roots: AxmlElement[] = [];
   const stack: AxmlElement[] = [];
   let elements = 0;
@@ -185,6 +199,7 @@ export function parseAxml(buf: Buffer): AxmlElement {
     }
     off = chunkEnd;
   }
+  if (stack.length > 0) throw new AxmlError(`<${stack.at(-1)!.name}> is never closed`);
   if (roots.length !== 1) throw new AxmlError(roots.length === 0 ? 'document has no root element' : 'document has more than one root element');
   return roots[0]!;
 }

@@ -1,5 +1,5 @@
 import type { Driver, InstalledApp, Platform } from '@appolo/devices';
-import { DeviceSetupError } from '@appolo/runner';
+import { DeviceSetupError } from './run-suite.js';
 
 /**
  * Installs the env's app build (`app_file.<platform>`) on the devices a run leases, through the

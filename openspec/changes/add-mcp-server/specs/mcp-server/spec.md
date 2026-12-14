@@ -16,11 +16,30 @@ The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 prot
 - **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
 
 ### Requirement: Run from an agent
-The MCP server SHALL expose tools to start a run, poll it, stop it and read its trace.
+The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `appolo run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
 
 #### Scenario: Agent runs a test
 - **WHEN** the agent calls run_test
 - **THEN** it gets a run id and can poll status until done
+
+#### Scenario: Agent stops a run
+- **WHEN** the agent calls stop_run for a running run
+- **THEN** the current step finishes, no other test starts, the reports are written and the run ends cancelled
+
+### Requirement: Run limits
+Every run started from MCP SHALL have a run cost limit, by default the CLI's, and a call SHALL be refused when it asks for a higher limit than the user-level config allows. The server SHALL run one run at a time unless the user-level config allows more, SHALL share one device pool between runs, and at shutdown SHALL cancel its runs and release the pool.
+
+#### Scenario: Cost limit over the cap
+- **WHEN** run_test asks for a run cost limit above the server's limit
+- **THEN** the call is a tool error and nothing runs
+
+#### Scenario: Second run while one runs
+- **WHEN** a run is running and the agent calls run_suite
+- **THEN** the call is refused, naming the running run
+
+#### Scenario: Server shuts down mid-run
+- **WHEN** the host closes the server while a test runs
+- **THEN** the run is cancelled, its device released and the pool shut down before the server exits
 
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.

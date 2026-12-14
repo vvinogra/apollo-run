@@ -13,11 +13,8 @@ import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, typ
 import type { DeviceInfo, Driver, InstallAppOptions, InstalledApp, Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
-import { hashAppBuild } from './app-hash.js';
-import { versionLabel } from './app-install.js';
+import { defaultUserConfigPath, hashAppBuild, jsonlSink, loadModelsConfig, versionLabel } from '@appolo/runner';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
-import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
-import { jsonlSink } from './sink.js';
 
 function counterApp(): FakeAppSpec {
   return {
@@ -1006,6 +1003,15 @@ test('models config: user-level config is trusted, workspace config untrusted, -
   await writeFile(outside, 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
   const flag = await loadModelsConfig({ flagPath: outside, userConfigPath, workspace, env, cwd: w.root });
   assert.deepEqual(flag.source, { kind: 'flag', file: outside, trusted: true });
+});
+
+test('models config: a user config without models: is the models config itself, minus its mcp: section', async (t) => {
+  const w = await world(t, {});
+  const userConfigPath = path.join(w.home, 'config.yaml');
+  await writeFile(userConfigPath, 'default: openai/gpt-x\nmcp:\n  max_run_cost_usd: 50\n');
+  const loaded = await loadModelsConfig({ userConfigPath, env: {}, cwd: w.root });
+  assert.deepEqual(loaded.source, { kind: 'user', file: userConfigPath, trusted: true });
+  assert.equal(loaded.config.default, 'openai/gpt-x');
 });
 
 /** A pool whose acquire waits until the run is cancelled. */

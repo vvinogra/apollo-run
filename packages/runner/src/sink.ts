@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { ArtifactSink } from '@appolo/runner';
+import type { ArtifactSink } from './run-test.js';
 
 export interface JsonlSinkOptions {
   /** Masks secret values; applied to every line written. */

@@ -19,6 +19,12 @@
     },
     {
       "path": "../spec"
+    },
+    {
+      "path": "../agent"
+    },
+    {
+      "path": "../providers"
     }
   ]
 }

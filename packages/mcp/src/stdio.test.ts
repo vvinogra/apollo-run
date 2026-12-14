@@ -15,6 +15,7 @@ import { EXIT_CRASH, FLUSH_TIMEOUT_MS } from './main.js';
 import { PACKAGE_INFO } from './package-info.js';
 import { defineTool, type AnyTool } from './registry.js';
 import { EXIT_OK, EXIT_SIGHUP, EXIT_SIGINT, EXIT_SIGTERM, runStdio, type ShutdownSignal, type SignalSource } from './stdio.js';
+import { BUILTIN_TOOLS } from './tools/index.js';
 
 const BIN = fileURLToPath(new URL('./bin.js', import.meta.url));
 const FIXTURE_BIN = fileURLToPath(new URL('./fixtures/stdio-bin.js', import.meta.url));
@@ -153,7 +154,7 @@ for (const mode of ['legacy', 'modern'] as const) {
     const { tools } = await client.listTools();
     assert.deepEqual(
       tools.map((tool) => tool.name),
-      ['version'],
+      BUILTIN_TOOLS.map((tool) => tool.name),
     );
     const result = await client.callTool({ name: 'version', arguments: {} });
     assert.equal(result.isError, undefined);
@@ -184,7 +185,7 @@ test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', TIM
   const [list, call, bad, missing] = await Promise.all([child.response(2), child.response(3), child.response(4), child.response(5)]);
   assert.deepEqual(
     (list.result as { tools: { name: string }[] }).tools.map((tool) => tool.name),
-    ['version'],
+    BUILTIN_TOOLS.map((tool) => tool.name),
   );
   assert.equal((call.result as { isError?: boolean }).isError, undefined);
   assert.equal((bad.result as { isError?: boolean }).isError, true);

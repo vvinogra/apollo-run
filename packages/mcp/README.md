@@ -28,9 +28,66 @@ their abort listeners run, but does not wait for their cleanup.
 | Tool | Does | Hints |
 | --- | --- | --- |
 | `version` | Server and Node.js version, tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
+| `list_tests` | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, files that do not compile | read-only, idempotent, closed-world |
+| `run_test` | Start a run of tests (files, ids, directories or globs); returns its run id at once | destructive, open-world |
+| `run_suite` | Start a run of a suite by name, or of every test; `tests` narrows it | destructive, open-world |
+| `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
+| `stop_run` | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
 
-Planned (later beads): `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`,
-`diagnose`, `generate_test`, and host-agent `observe` / `act` (no API key needed).
+Planned (later beads): `inspect_trace`, `diagnose`, `generate_test`, and host-agent `observe` /
+`act` (no API key needed).
+
+### Runs
+
+A run is the run `appolo run` makes: `runFromOptions` in `@appolo/runner`, which the CLI calls too,
+with the same options (profile, platform, device, env, retries, shards, strict, per-test caps, run
+cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
+schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
+installs the env's `app_file` on each leased device whose driver can, once per device per run. Two CLI options are not
+tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in the workspace, so
+runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
+with the user's credentials, so only the user chooses it; runs use the user-level or workspace
+models config, as `appolo run` does without the flag). Envs and suites are taken by name only,
+tests by paths that stay inside the tests directory.
+
+- **Asynchronous.** `run_test` / `run_suite` return a run id (`20261214-093000-a1b2c3`) as soon as
+  the run is started. `get_run` polls it; with `waitS` (0 to 300) it holds the call until the run
+  ends or the time is up. While a call waits (`run_*` or `get_run` with `waitS`), the server sends
+  MCP progress notifications if the client gave a `progressToken`: an increasing counter and a line
+  such as `1/2 tests finished; running login (step 3: Tap Login)`. Notifications stop when the
+  call returns, as the protocol requires; after that, poll.
+- **Results.** State (`running`, `stopping`, `done`), outcome and `appolo run`'s exit code (0
+  passed, 1 failed, 2 error or cancelled), per-test verdicts as in `summary.json` (status, failure
+  type, message, time, cost, artifact paths), totals, the run's spend against its cost limit,
+  problems, report paths and the last 100 output lines. Paths are relative to the workspace root.
+  Messages are scrubbed with the env's vault, then go through the server's redactor.
+- **Limits.** Every run has a cost limit. By default it is 20 USD (the CLI's default), and a call
+  may set a lower one but not a higher one: the call is refused. One run at a time: a second
+  `run_*` call is refused while a run is running. Only the user changes these, in the `mcp:`
+  section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`, else
+  `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from):
+
+  ```yaml
+  mcp:
+    max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
+    max_concurrent_runs: 2   # runs at once, 1 to 8
+  ```
+
+  The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
+  in the checkout) is not trusted and its section is ignored; the workspace's
+  `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
+  apply without a restart.
+- **Devices.** One device pool per server, created when the first test needs a device and shared
+  by every run; each test releases its device when it ends, so an idle server holds none.
+- **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
+  test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
+  to every run, waits for them to end, then releases the device pool. The runs and the pool
+  release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
+  the process exits anyway).
+- **Secrets.** When a run is planned, the values of its env file's secrets are added to the
+  server's redactor (`ctx.addSecret`), so no later result, error or log line of any tool shows
+  them. `list_tests` loads the env against an empty environment and reads no secret at all.
+- **History.** The last 20 ended runs are kept in memory for `get_run`; their artifacts stay on disk.
 
 ### Adding a tool
 
@@ -51,7 +108,11 @@ Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOO
   shutdown the process waits for `run` to settle (at most 5 s), so clean up after the abort, then
   return or throw;
 - passes `ctx.addSecret(value)`: a secret the tool loads (from the workspace's secrets file, say) is
-  masked from then on in every result, error and log line.
+  masked from then on in every result, error and log line;
+- passes `ctx.progress(update)` when the client sent a `progressToken` (undefined otherwise): it
+  sends redacted progress notifications with an increasing `progress`, and nothing once the call
+  has returned;
+- passes `ctx.runs`, the server's `RunService` (runs and the device pool), one per process.
 
 Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
 `openWorldHint`) are required, so every tool states what it changes.
@@ -66,9 +127,15 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   paths will confine them to the workspace (`safeJoin`); processes are spawned with argument
   arrays, never shell strings, and device commands go through the adb allowlist
   (`@appolo/security`).
-- **Gating.** Today's only tool is read-only. Tools that run tests, drive a device or spend model
-  budget will declare `destructiveHint` / `openWorldHint` so hosts ask the user first, and will be
-  gated further (opt-in and budget caps) in their own beads. Hints are not a security boundary.
+- **Gating.** `run_test` and `run_suite` drive a real device (launch the app under test, tap,
+  type, change its state) and spend model money, so they declare `destructiveHint: true` and `openWorldHint: true`:
+  hosts ask the user before calling them unless the user allowed the tool. That permission is the
+  opt-in. There is no `confirm: true` argument: the model fills in arguments, so it would gate
+  nothing. What the server enforces itself, whatever the host does: every run has a cost limit no
+  higher than the user's (default 20 USD), at most one run at a time, no models-config path, and
+  env, suite and test arguments that cannot name a file outside the workspace. `stop_run` is not
+  marked destructive (stopping is the safe direction) and `get_run` / `list_tests` are read-only.
+  Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
   schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass
   through one redactor. It masks the values (8 chars or more) of credential-like env vars: names
@@ -89,4 +156,6 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a
   dev dependency, for tests only.
 - The tool set follows the ideas of artemis's MCP server (run, manage, device state, inspect trace,
-  diagnose). It is written from scratch in TypeScript; no artemis code is used.
+  diagnose). It is written from scratch in TypeScript; no artemis code is used. Where artemis has
+  one `manage_task` tool with an action argument (status, stop), this server has `get_run`
+  (read-only) and `stop_run`, so hosts can allow polling without allowing anything else.

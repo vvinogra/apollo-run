@@ -4,6 +4,7 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor } from './redaction.js';
 import { InflightCalls } from './registry.js';
+import { RunService } from './runs.js';
 import { createServer, type CreateServerOptions, type ServerDeps } from './server.js';
 
 /** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
@@ -27,7 +28,7 @@ export interface SignalSource {
   off(signal: ShutdownSignal, listener: () => void): unknown;
 }
 
-export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight'> {
+export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight' | 'runs'> {
   stdin: Readable;
   /** Protocol messages only. */
   stdout: Writable;
@@ -92,6 +93,16 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
   const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
+  // One for the process: runs outlive the calls that start them, and serveStdio may build two servers.
+  const runs = new RunService({
+    cwd: deps.cwd,
+    home: deps.home,
+    env: deps.env ?? process.env,
+    shutdown: shutdown.signal,
+    inflight,
+    log,
+    ...(options.runs ? { options: options.runs } : {}),
+  });
   return new Promise<number>((resolve) => {
     let stopping = false;
     let finished = false;
@@ -157,7 +168,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     deps.signals.on('SIGTERM', onSigterm);
     if (deps.abort?.aborted) onAbort();
     else deps.abort?.addEventListener('abort', onAbort, { once: true });
-    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight }, options), {
+    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight, runs }, options), {
       transport: new ObservedStdioTransport(deps.stdin, deps.stdout, onTransportClosed),
       onerror: (err) => log(`stdio: ${err.message}`),
     });

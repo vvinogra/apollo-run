@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import { createDevicePool, leasable, type DeviceInfo, type DevicePool } from '@appolo/devices';
+import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import {
   defaultUserConfigPath,
@@ -32,7 +32,9 @@ import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-confi
 
 /**
  * A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down, `leased`
- * (LocalDevicePool) tells host sessions which devices this process's runs hold.
+ * (LocalDevicePool) tells host sessions which devices this process's runs hold, and
+ * `quarantinedDevices` (DevicePool, LocalDevicePool) which devices it never leases again: the pool
+ * lives as long as the server, so a device whose reset failed stays unusable for runs and sessions.
  */
 export type McpPool = DevicePool & { releaseAll?(): Promise<void>; leased?(): string[] };
 
@@ -608,11 +610,11 @@ export class RunService {
    * device a selected test leases is looked at as the run leases it (deviceNeeds): of the run's
    * platform, else of the test's one platform (its single `platforms:` entry, or a role's), else of
    * the platforms its env names an app for (a device of another platform has no app to test), else
-   * of any platform. Only a device the pool would lease or wait for counts (`leasable`): a
+   * of any platform. Only a device the pool would lease or wait for counts (`usableDevices`): a
    * shut-down simulator or an unauthorized phone is no alternative, as an acquire never waits for
-   * it. When the held device is the only such device, the test would queue for it until
-   * release_device or the idle timeout, with nothing to say why. A platform with no usable device
-   * at all is not refused: the run skips that test (or, with a platform, fails it at once). A run
+   * it, nor a device the pool quarantined after a failed reset, as it never leases it again. When
+   * the held device is the only such device, the test would queue for it until release_device or
+   * the idle timeout, with nothing to say why. A platform with no usable device at all is not refused: the run skips that test (or, with a platform, fails it at once). A run
    * that cannot be planned is not refused either: it ends at once with the problem.
    */
   async #refuseIfHostHolds(request: RunRequest, workspace: Workspace): Promise<void> {
@@ -625,7 +627,8 @@ export class RunService {
     let devices: readonly DeviceInfo[];
     let plan: RunPlan;
     try {
-      devices = (await this.#pooled().list()).filter(leasable);
+      const pool = this.#pooled();
+      devices = usableDevices(await pool.list(), pool);
       plan = await planRun({
         workspace,
         selectors: request.tests,

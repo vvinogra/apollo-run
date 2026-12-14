@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import { DeviceResetError, leasable, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@appolo/devices';
+import { DeviceResetError, usableDevices, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
 import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@appolo/network';
 import { FileReplayCache } from '@appolo/replay';
@@ -38,8 +38,10 @@ import { jsonlSink } from './sink.js';
  *   else any device (deviceNeeds). Before any lease the pool is listed once: a test that needs a
  *   platform the pool lists no usable device of is skipped like a `--platform` skip, with why,
  *   instead of failing with "no device". A device counts when an acquire would lease it or wait
- *   for it (`leasable`: ready, booting or offline, busy or not); a shut-down simulator or an
- *   unauthorized, needs-action or unsupported device does not, as an acquire fails on it at once.
+ *   for it (`usableDevices`: ready, booting or offline, busy or not); a shut-down simulator or an
+ *   unauthorized, needs-action or unsupported device does not, as an acquire fails on it at once,
+ *   nor one the pool quarantined after a failed reset (a long-lived pool: the MCP server's). The
+ *   reason names the devices and what to do (`sim-1 is shut down: boot it first`).
  *   A pool that cannot list skips nothing; its leases say what is wrong. The listing is cancelled
  *   with the run (`signal`): the run then ends cancelled, as when it is cancelled later.
  * - A run that has nothing left to run (every test skipped, or left out by tag filters) has a
@@ -203,41 +205,67 @@ interface NoDeviceSkip extends SkippedTest {
   missing: Platform[];
 }
 
-/** How a device that cannot be leased is, in a few words (`sim-1 is shut down`; `3 shut down`). */
-const UNUSABLE: Partial<Record<NonNullable<DeviceInfo['state']>, [one: string, many: string]>> = {
-  shutdown: ['is shut down', 'shut down'],
-  unauthorized: ['is unauthorized', 'unauthorized'],
-  needs_action: ['needs action', 'needing action'],
-  unsupported: ['is not supported', 'not supported'],
-};
+/** Most devices a no-device skip reason names; the others are counted (`and 2 more`). */
+const MAX_NAMED_DEVICES = 3;
+/** Longest discovery reason (`stateReason`) a skip reason quotes. */
+const MAX_STATE_REASON = 100;
 
-/** Why the pool lists no usable device of `p`, given the devices it lists of `p` (none usable). */
-function noUsable(p: Platform, listed: readonly DeviceInfo[]): string {
-  const hint = "pass --platform to choose the run's platform";
-  if (listed.length === 0) return `no ${p} device connected (${hint})`;
-  const words = (d: DeviceInfo): [string, string] => UNUSABLE[d.state!] ?? [`is ${String(d.state)}`, String(d.state)];
-  let why: string;
-  if (listed.length === 1) why = `${listed[0]!.id} ${words(listed[0]!)[0]}`;
-  else {
-    const counts = new Map<string, number>();
-    for (const d of listed) counts.set(words(d)[1], (counts.get(words(d)[1]) ?? 0) + 1);
-    why = [...counts].map(([w, n]) => `${n} ${w}`).join(', ');
+/**
+ * A device that cannot be leased, in a few words, and what to do about it: discovery's
+ * `stateReason` (fixed strings in packages/devices, never the device's name), else a fixed hint.
+ */
+function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: string } {
+  if (quarantined) return { what: 'is quarantined', hint: 'its reset failed; check it, then restart the server to use it again' };
+  // One line, and short: the reason may quote what the device reports (its OS version).
+  const reason = d.stateReason?.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, MAX_STATE_REASON) || undefined;
+  switch (d.state) {
+    case 'shutdown': return { what: 'is shut down', hint: reason ?? 'boot it first' };
+    case 'unauthorized': return { what: 'is unauthorized', hint: reason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device') };
+    case 'needs_action': return { what: 'needs action', ...(reason ? { hint: reason } : {}) };
+    case 'unsupported': return { what: 'is not supported', ...(reason ? { hint: reason } : {}) };
+    default: return { what: `is ${String(d.state)}`, ...(reason ? { hint: reason } : {}) };
   }
-  return `no usable ${p} device connected (${why}; ${hint})`;
+}
+
+/**
+ * Why the pool lists no usable device of `p`, and what to do: `listed` are the devices it lists of
+ * `p` (none usable; `quarantined` ones it never leases again), `others` the platforms that have a
+ * usable device. Each device (the first MAX_NAMED_DEVICES) is named by id with its state and, the
+ * first time it comes up, its hint (`sim-1 is shut down: boot it first; sim-2 is shut down`).
+ */
+function noUsable(p: Platform, listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>, others: readonly Platform[]): string {
+  const todo = `connect or boot one${others.length === 1 ? `, or pass --platform ${others[0]} to run only the ${others[0]} tests` : ''}`;
+  if (listed.length === 0) return `no ${p} device connected; ${todo}`;
+  const hinted = new Set<string>();
+  const named = listed.slice(0, MAX_NAMED_DEVICES).map((d) => {
+    const { what, hint } = unusable(d, quarantined.has(d.id));
+    const key = `${what}: ${hint ?? ''}`;
+    const fresh = hint !== undefined && !hinted.has(key);
+    hinted.add(key);
+    return `${d.id} ${what}${fresh ? `: ${hint}` : ''}`;
+  });
+  if (listed.length > MAX_NAMED_DEVICES) named.push(`and ${listed.length - MAX_NAMED_DEVICES} more`);
+  return `no usable ${p} device (${named.join('; ')}); ${todo}`;
 }
 
 /**
  * Why a test is skipped on a run without a platform: a device it needs must be of a platform the
- * pool lists no usable device of (`listed`: every device it lists). Undefined when it can lease.
+ * pool lists no usable device of (`listed`: every device it lists; `quarantined`: those it never
+ * leases again). Undefined when it can lease.
  */
-function noDeviceSkip(test: CompiledTest, needs: readonly DeviceNeed[], listed: readonly DeviceInfo[]): NoDeviceSkip | undefined {
-  const usable = new Set(listed.filter(leasable).map((d) => d.platform));
+function noDeviceSkip(test: CompiledTest, needs: readonly DeviceNeed[], listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>): NoDeviceSkip | undefined {
+  const usable = new Set(usableDevices(listed, { quarantinedDevices: () => quarantined }).map((d) => d.platform));
   const short = needs.filter((n) => n.platform !== undefined && !usable.has(n.platform));
   if (!short.length) return undefined;
   const first = short[0]!;
   const p = first.platform!;
   const who = first.from === 'role' ? `device role "${first.role}" runs on ${p}` : `test runs on ${p} only`;
-  return { test, reason: `${who}; ${noUsable(p, listed.filter((d) => d.platform === p))}`, missing: [...new Set(short.map((n) => n.platform!))] };
+  const others = [...usable].filter((o) => o !== p);
+  return {
+    test,
+    reason: `${who}; ${noUsable(p, listed.filter((d) => d.platform === p), quarantined, others)}`,
+    missing: [...new Set(short.map((n) => n.platform!))],
+  };
 }
 
 /**
@@ -251,7 +279,7 @@ function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | 
     return {
       kind: 'no-device',
       message: `no test ran: every selected test is for a platform with no usable device connected (${platforms.join(', ')}); `
-        + 'connect or boot one, or pass --platform to choose the run\'s platform',
+        + 'connect or boot one (each skip reason says what to do with the devices that are connected)',
     };
   }
   if (plan.skipped.length) {
@@ -276,14 +304,17 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const problems: RunProblem[] = [];
 
   /**
-   * The devices the pool lists; undefined when it cannot list them (each lease then says why) or
-   * the run was cancelled meanwhile (the listing is cancelled with it; runSuite then ends the run
-   * as cancelled, starting no test).
+   * The devices the pool lists, and those it quarantined (a long-lived pool, the MCP server's, never
+   * leases again a device whose reset failed in an earlier run); undefined when it cannot list them
+   * (each lease then says why) or the run was cancelled meanwhile (the listing is cancelled with it;
+   * runSuite then ends the run as cancelled, starting no test).
    */
-  const listDevices = async (): Promise<DeviceInfo[] | undefined> => {
+  const listDevices = async (): Promise<{ devices: DeviceInfo[]; quarantined: ReadonlyMap<string, string> } | undefined> => {
     if (deps.signal?.aborted) return undefined;
     try {
-      return await deps.pool().list(deps.signal);
+      const pool = deps.pool();
+      const devices = await pool.list(deps.signal);
+      return { devices, quarantined: new Map(pool.quarantinedDevices?.() ?? []) };
     } catch {
       return undefined;
     }
@@ -295,7 +326,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   let platform = opts.platform;
   try {
     workspace = await findWorkspace(cwd, { home: deps.home });
-    if (!platform && opts.device !== undefined) platform = (await listDevices())?.find((d) => d.id === opts.device)?.platform;
+    if (!platform && opts.device !== undefined) platform = (await listDevices())?.devices.find((d) => d.id === opts.device)?.platform;
     plan = await planRun({
       workspace,
       selectors: opts.paths,
@@ -339,7 +370,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     const selected = plan.selected.map((test) => ({ test, needs: deviceNeeds(test) }));
     const listed = selected.some(({ needs }) => needs.some((n) => n.platform)) ? await listDevices() : undefined;
     if (listed && !deps.signal?.aborted) {
-      noDevice = selected.flatMap(({ test, needs }) => noDeviceSkip(test, needs, listed) ?? []);
+      noDevice = selected.flatMap(({ test, needs }) => noDeviceSkip(test, needs, listed.devices, listed.quarantined) ?? []);
       const skip = new Set(noDevice.map((s) => s.test));
       const skipped = noDevice.map(({ test, reason }): SkippedTest => ({ test, reason }));
       if (noDevice.length) plan = { ...plan, selected: plan.selected.filter((t) => !skip.has(t)), skipped: [...plan.skipped, ...skipped] };

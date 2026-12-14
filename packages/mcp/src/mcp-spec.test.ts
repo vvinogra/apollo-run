@@ -116,11 +116,14 @@
 // Scenario: Device used by a run
 //   packages/mcp/src/host.test.ts > host-agent: a device a run is using is refused; another one is leased
 //   packages/mcp/src/host.test.ts > host-agent: acquire_device is refused when a run uses the only usable device; a shut-down simulator is no free device
+// Scenario: Quarantined device
+//   packages/mcp/src/host.test.ts > host-agent: a device the pool quarantined after a failed reset is no usable device: acquire_device pins another free one, and it is no alternative to the held one
 // Scenario: Run behind the host session
 //   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds every device it could use
 //   packages/mcp/src/host.test.ts > host-agent: a run without a platform is refused when the host session holds every device of the platforms its env names an app for
 //   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds the only device of the platform one of its tests runs on, as the run selects its tests
 //   packages/mcp/src/host.test.ts > host-agent: a shut-down simulator or an unauthorized phone is no alternative to the device the host session holds: the run is refused; a booting simulator is one
+//   packages/mcp/src/host.test.ts > host-agent: a device the pool quarantined after a failed reset is no usable device: acquire_device pins another free one, and it is no alternative to the held one
 //   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
 // Scenario: Call cut short
 //   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back

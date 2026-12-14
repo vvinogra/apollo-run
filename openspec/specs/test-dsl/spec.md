@@ -58,7 +58,7 @@ The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip
 - **THEN** exit code is 2 and a spec problem on stderr and in `summary.json` names the filter and how many tests it left out
 
 ### Requirement: Platform with no device
-Without `--platform` and `--device`, a test whose `platforms` lists one platform SHALL run only on a device of it, and SHALL be skipped as for `--platform` when the device pool lists no usable device of that platform when the run is planned. A usable device is one a lease takes or waits for: ready, booting or offline, busy or not; a shut-down simulator or an unauthorized or needs-action device is not. A cancel during that listing SHALL cancel the run.
+Without `--platform` and `--device`, a test whose `platforms` lists one platform SHALL run only on a device of it, and SHALL be skipped as for `--platform` when the device pool lists no usable device of that platform when the run is planned. A usable device is one a lease takes or waits for: ready, booting or offline, busy or not; a shut-down simulator, an unauthorized or needs-action device, or one the pool quarantined is not. A cancel during that listing SHALL cancel the run.
 
 #### Scenario: iOS-only test with no iOS device
 - **WHEN** a test lists `platforms: [ios]`, the run names neither a platform nor a device, and the device pool knows only Android devices
@@ -67,7 +67,8 @@ Without `--platform` and `--device`, a test whose `platforms` lists one platform
 
 #### Scenario: Only shut-down simulators
 - **WHEN** a test lists `platforms: [ios]`, the run names neither a platform nor a device, and every iOS device the pool lists is a shut-down simulator or an unauthorized phone
-- **THEN** the test is skipped as when no iOS device is listed, with a reason that names why none is usable
+- **THEN** the test is skipped as when no iOS device is listed, with a reason that names why none is usable and what to do (boot the simulator, trust the phone)
+- **AND** the reason names at most three devices, by id and never by name, and suggests `--platform android` only when an Android device is usable
 
 #### Scenario: Booting simulator
 - **WHEN** the only iOS device is a simulator that is still booting when the run is planned

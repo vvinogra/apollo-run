@@ -59,7 +59,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@appolo/agent';
-import { leasable, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@appolo/devices';
+import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@appolo/devices';
 import type { Env } from '@appolo/providers';
 import { ALLOW_NAMES } from '@appolo/runner';
 import { createRedactor, REDACTED, secretForms } from '@appolo/security';
@@ -555,10 +555,10 @@ export class HostSessions {
   /**
    * The pool filter for this request: a matching device that no run of this server leases, by id
    * (when one is ready), so the acquire does not queue behind a run. Refused when every matching
-   * device the pool would lease or wait for (`leasable`: not a shut-down simulator) is leased by a
-   * run. Devices locked by another process are not visible here: the
-   * acquire then waits for them, bounded by HOST_ACQUIRE_TIMEOUT_MS. With `appPlatforms`, only
-   * devices of those platforms match (the platforms the session's app is for).
+   * device the pool would lease or wait for (`usableDevices`: not a shut-down simulator, nor one the
+   * pool quarantined after a failed reset) is leased by a run. Devices locked by another process
+   * are not visible here: the acquire then waits for them, bounded by HOST_ACQUIRE_TIMEOUT_MS. With
+   * `appPlatforms`, only devices of those platforms match (the platforms the session's app is for).
    */
   async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<DeviceFilter> {
     const platform = req.platform ?? (appPlatforms?.length === 1 ? appPlatforms[0] : undefined);
@@ -582,9 +582,10 @@ export class HostSessions {
       );
     }
     const leased = new Set(pool.leased?.() ?? []);
-    // A device the pool never waits for (shut down, unauthorized) is no alternative to a busy one.
+    // A device the pool never waits for (shut down, unauthorized) or never leases again (quarantined
+    // after its reset failed) is no alternative to a busy one, nor a device to pin.
     const busy = matching.filter((d) => leased.has(d.id));
-    const free = matching.filter((d) => !leased.has(d.id) && leasable(d));
+    const free = usableDevices(matching, pool).filter((d) => !leased.has(d.id));
     if (free.length === 0 && busy.length > 0) {
       const every = busy.length === matching.length ? 'every matching device' : 'every usable matching device';
       const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;

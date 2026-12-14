@@ -25,12 +25,15 @@ the device's platform, as the device pool lists it (a device it does not list is
 found` error). With neither, a test whose `platforms:` lists one platform (or a device role pinned
 to one) leases only a device of it; the devices are listed once before the first lease, and when
 none of that platform is usable, the test is skipped the same way, with the reason `test runs on
-ios only; no ios device connected (pass --platform to choose the run's platform)`. A device counts
-when a lease takes it or waits for it: ready, booting or offline, busy or not. A shut-down simulator
-(Xcode lists every one) or an unauthorized or needs-action device does not, as a lease fails on it
-at once; the reason then says so (`no usable ios device connected (sim-1 is shut down; ...)`). A
-skip never changes the exit code; a run whose every test was skipped has no tests and exits 2, with
-a problem that names the platforms with no usable device. Ctrl-C while the devices are listed
+ios only; no ios device connected; connect or boot one, or pass --platform android to run only the
+android tests` (the `--platform` hint only when the other platform has a usable device). A device
+counts when a lease takes it or waits for it: ready, booting or offline, busy or not. A shut-down
+simulator (Xcode lists every one) or an unauthorized or needs-action device does not, as a lease
+fails on it at once; the reason then names the devices (the first three, by id, never by name) and
+what to do about each (`no usable ios device (sim-1 is shut down: boot it first; phone-2 is
+unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip never
+changes the exit code; a run whose every test was skipped has no tests and exits 2, with a problem
+that names the platforms with no usable device. Ctrl-C while the devices are listed
 cancels the run without waiting for discovery to time out.
 
 Ctrl-C (or SIGTERM):

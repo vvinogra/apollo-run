@@ -369,18 +369,28 @@ export interface DeviceLease {
 }
 
 /** Device states the pool waits for; every other non-ready state fails acquire at once. */
-const TRANSIENT_STATES = new Set<DeviceInfo['state']>(['booting', 'offline']);
+const TRANSIENT_STATES: ReadonlySet<NonNullable<DeviceInfo['state']>> = new Set<NonNullable<DeviceInfo['state']>>(['booting', 'offline']);
 
 /**
- * Device states an acquire leases (`ready`, or no state) or waits for (TRANSIENT_STATES). A device
- * in any other state (shut down, unauthorized, needs action, unsupported) fails an acquire at once,
- * so it is no device to plan a run on, nor an alternative to a busy one.
+ * Device states an acquire leases (`ready`, also for a device with no state) or waits for
+ * (TRANSIENT_STATES, from which it is derived). A device in any other state (shut down,
+ * unauthorized, needs action, unsupported) fails an acquire at once, so it is no device to plan a
+ * run on, nor an alternative to a busy one.
  */
-export const LEASABLE_STATES: ReadonlySet<NonNullable<DeviceInfo['state']>> = new Set<NonNullable<DeviceInfo['state']>>(['ready', 'booting', 'offline']);
+export const LEASABLE_STATES: ReadonlySet<NonNullable<DeviceInfo['state']>> = new Set<NonNullable<DeviceInfo['state']>>(['ready', ...TRANSIENT_STATES]);
 
-/** Whether an acquire would lease `device` or wait for it (LEASABLE_STATES); quarantine is not looked at. */
+/** Whether an acquire would lease `device` or wait for it (LEASABLE_STATES); quarantine is not looked at (see usableDevices). */
 export function leasable(device: Pick<DeviceInfo, 'state'>): boolean {
   return LEASABLE_STATES.has(device.state ?? 'ready');
+}
+
+/**
+ * The devices of `devices` an acquire of `pool` would lease or wait for: `leasable` ones the pool
+ * has not quarantined (a device whose reset failed is never leased again by that pool).
+ */
+export function usableDevices<D extends Pick<DeviceInfo, 'id' | 'state'>>(devices: readonly D[], pool: Pick<DevicePool, 'quarantinedDevices'>): D[] {
+  const quarantined = pool.quarantinedDevices?.();
+  return devices.filter((d) => leasable(d) && !quarantined?.has(d.id));
 }
 
 function notReadyReason(d: DeviceInfo): string {
@@ -470,7 +480,7 @@ export class LocalDevicePool implements DevicePool {
         if (usable.length === 0) {
           // Waiting only makes sense for a device that may become ready by itself.
           const reasons = devices.map(notReadyReason).join('; ');
-          if (!devices.some((d) => TRANSIENT_STATES.has(d.state))) {
+          if (!devices.some((d) => d.state !== undefined && TRANSIENT_STATES.has(d.state))) {
             throw new Error(`no usable ${filter.platform ?? 'matching'} device: ${reasons}`);
           }
           notReadySince ??= Date.now();

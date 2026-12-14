@@ -840,13 +840,39 @@ test('status: without a platform, a test for a platform the pool lists no device
     { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
     { runs: { createPool: () => pool } },
   );
-  const reason = "test runs on ios only; no ios device connected (pass --platform to choose the run's platform)";
+  const reason = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
   const status = await call(w, 'run_suite', { waitS: 30 });
   assert.deepEqual([status.outcome, status.exitCode, lists], ['passed', 0, 1]);
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['face-id', 'skipped', 'platform']]);
   assert.equal(status.tests[1]!.message, reason);
   assert.deepEqual(status.totals, { tests: 2, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
   assert.ok(status.log.includes(`skipped face-id: ${reason}`), status.log.join('\n'));
+  assert.deepEqual(status.problems, []);
+});
+
+test('status: a device the server\'s pool quarantined after a failed reset is no usable device: a test for its platform is skipped, with why', async (t) => {
+  const emulator: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  // Discovery lists the simulator as ready, but the pool, which lives as long as the server, never leases it again.
+  const sim: DeviceInfo = { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' };
+  const pool: McpPool = {
+    list: async () => [emulator, sim],
+    quarantinedDevices: () => new Map([['sim-1', 'reset of sim-1 failed: simctl: timed out']]),
+    acquire: async (filter) => {
+      assert.notEqual(filter.platform, 'ios', 'no lease for iOS');
+      return Object.assign(new FakeApp(counterApp()), { device: emulator });
+    },
+    release: async () => undefined,
+  };
+  const w = await world(
+    t,
+    { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
+    { runs: { createPool: () => pool } },
+  );
+  const reason = 'test runs on ios only; no usable ios device (sim-1 is quarantined: its reset failed; check it, then restart the server to use it again); '
+    + 'connect or boot one, or pass --platform android to run only the android tests';
+  const status = await call(w, 'run_suite', { waitS: 30 });
+  assert.deepEqual([status.outcome, status.exitCode], ['passed', 0]);
+  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type, x.message]), [['a', 'passed', null, status.tests[0]!.message], ['face-id', 'skipped', 'platform', reason]]);
   assert.deepEqual(status.problems, []);
 });
 

@@ -2157,7 +2157,7 @@ async function statePool(t: { after(fn: () => Promise<void>): void }, devices: (
 
 test('test-dsl "iOS-only test on Android": skipped with its reason under --platform android, with --device of an Android device, and on a host with no iOS device', async (t) => {
   const iosReason = 'test runs on ios only; the device is android';
-  const noIos = "test runs on ios only; no ios device connected (pass --platform to choose the run's platform)";
+  const noIos = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
   const files = { '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.appolo/tests/a.yaml': TEST_YAML('A') };
   const filters: DeviceFilter[] = [];
   const w = await world(t, files);
@@ -2225,12 +2225,24 @@ test('test-dsl "iOS-only test on Android": skipped with its reason under --platf
 
 test('without a platform, only a device an acquire would lease or wait for counts: an iOS-only test is skipped when every iOS device is shut down, unauthorized or needs action', async (t) => {
   const files = { '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.appolo/tests/a.yaml': TEST_YAML('A') };
-  const phone = (id: string, state: DeviceInfo['state'], stateReason: string): DeviceInfo => ({ id, platform: 'ios', kind: 'physical', name: 'iPhone', osVersion: '18', state, stateReason });
+  // The device's name is the user's (and the device's) to set: a reason never quotes it.
+  const NAME = "Ada's iPhone";
+  const phone = (id: string, state: DeviceInfo['state'], stateReason?: string): DeviceInfo => ({ id, platform: 'ios', kind: 'physical', name: NAME, osVersion: '18', state, ...(stateReason ? { stateReason } : {}) });
+  // Each device is named with its state and what to do: discovery's reason, else a fixed hint, given once per state and hint.
   const cases: [DeviceInfo[], string][] = [
     // A Mac with Xcode lists every available simulator, shut down or not.
-    [[sim('sim-1', 'shutdown')], 'sim-1 is shut down'],
-    [[phone('phone-1', 'unauthorized', 'unlock the device and tap Trust')], 'phone-1 is unauthorized'],
-    [[sim('sim-1', 'shutdown'), sim('sim-2', 'shutdown'), phone('phone-1', 'needs_action', 'turn on Developer Mode')], '2 shut down, 1 needing action'],
+    [[sim('sim-1', 'shutdown')], 'sim-1 is shut down: boot it first'],
+    [[phone('phone-1', 'unauthorized', 'not paired: unlock the device and tap Trust')], 'phone-1 is unauthorized: not paired: unlock the device and tap Trust'],
+    [[phone('phone-1', 'unauthorized')], 'phone-1 is unauthorized: unlock the device and tap Trust'],
+    [
+      [sim('sim-1', 'shutdown'), sim('sim-2', 'shutdown'), phone('phone-1', 'needs_action', 'Developer Mode is off\n(Settings > Privacy & Security > Developer Mode)')],
+      'sim-1 is shut down: boot it first; sim-2 is shut down; phone-1 needs action: Developer Mode is off (Settings > Privacy & Security > Developer Mode)',
+    ],
+    // At most three devices are named; the others are counted.
+    [
+      [phone('phone-1', 'unsupported', "iOS 16.7 is older than the runner's minimum, iOS 17"), sim('sim-1', 'shutdown'), sim('sim-2', 'shutdown'), sim('sim-3', 'shutdown'), phone('phone-2', 'needs_action', 'connected over network; connect it with a cable')],
+      "phone-1 is not supported: iOS 16.7 is older than the runner's minimum, iOS 17; sim-1 is shut down: boot it first; sim-2 is shut down; and 2 more",
+    ],
   ];
   for (const [ios, why] of cases) {
     const w = await world(t, files);
@@ -2238,13 +2250,22 @@ test('without a platform, only a device an acquire would lease or wait for count
     const pool = await statePool(t, () => [EMU, ...ios], log);
     w.deps.createPool = () => pool;
     assert.equal(await main(['run'], w.deps), 0, why + w.stderr.text + w.stdout.text);
-    const reason = `test runs on ios only; no usable ios device connected (${why}; pass --platform to choose the run's platform)`;
+    const reason = `test runs on ios only; no usable ios device (${why}); connect or boot one, or pass --platform android to run only the android tests`;
     assert.deepEqual(log, ['lease emu-1'], 'the iOS-only test leased nothing');
     assert.ok(w.stdout.text.includes(`skipped ios-only: ${reason}\n`), w.stdout.text);
+    assert.ok(!w.stdout.text.includes(NAME), w.stdout.text);
     const s = await readSummary(w);
     assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type, x.message]), [['a', 'passed', null, s.tests[0]!.message], ['ios-only', 'skipped', 'platform', reason]]);
     assert.deepEqual(s.problems, []);
   }
+  // No usable device of the other platform either: --platform would not help, so the reason does not suggest it.
+  const none = await world(t, { '.appolo/tests/ios-only.yaml': files['.appolo/tests/ios-only.yaml'] });
+  const nonePool = await statePool(t, () => [sim('sim-1', 'shutdown')]);
+  none.deps.createPool = () => nonePool;
+  assert.equal(await main(['run'], none.deps), 2, none.stderr.text + none.stdout.text);
+  assert.deepEqual((await readSummary(none)).tests.map((x) => [x.id, x.status, x.message]), [
+    ['ios-only', 'skipped', 'test runs on ios only; no usable ios device (sim-1 is shut down: boot it first); connect or boot one'],
+  ]);
 });
 
 test('a run left with nothing to run names only the platforms that have no usable device', async (t) => {
@@ -2256,12 +2277,12 @@ test('a run left with nothing to run names only the platforms that have no usabl
   w.deps.createPool = () => pool;
   assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, []);
-  const why = "no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one, or pass --platform to choose the run's platform";
+  const why = 'no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one (each skip reason says what to do with the devices that are connected)';
   assert.ok(w.stderr.text.includes(`problem (no-device): ${why}\n`), w.stderr.text);
   const s = await readSummary(w);
   assert.deepEqual(s.problems, [{ kind: 'no-device', testId: null, message: why, warning: false }]);
   assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type, x.message]), [
-    ['pair', 'skipped', 'platform', 'device role "bob" runs on ios; no ios device connected (pass --platform to choose the run\'s platform)'],
+    ['pair', 'skipped', 'platform', 'device role "bob" runs on ios; no ios device connected; connect or boot one, or pass --platform android to run only the android tests'],
   ]);
 });
 
@@ -2293,7 +2314,7 @@ test('a cancel while the devices are listed before the first lease cancels the r
 });
 
 test('a test for a platform with no connected device is skipped with shards and retries too; when every test is, exit 2 with a problem that says why', async (t) => {
-  const noIos = "test runs on ios only; no ios device connected (pass --platform to choose the run's platform)";
+  const noIos = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
   const files = {
     '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nretries: 2\nsteps:\n  - Tap Next\n',
     '.appolo/tests/pair.yaml': 'name: P\ndevices:\n  alice: {}\n  bob: { platform: ios }\nsteps:\n  - Tap Next\n',
@@ -2307,7 +2328,7 @@ test('a test for a platform with no connected device is skipped with shards and 
   assert.deepEqual(filters, [{}, {}], 'only a and b leased');
   const s = await readSummary(w);
   assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['b', 'passed', null], ['ios-only', 'skipped', 'platform'], ['pair', 'skipped', 'platform']]);
-  assert.deepEqual(s.tests.slice(2).map((x) => x.message), [noIos, 'device role "bob" runs on ios; no ios device connected (pass --platform to choose the run\'s platform)']);
+  assert.deepEqual(s.tests.slice(2).map((x) => x.message), [noIos, 'device role "bob" runs on ios; no ios device connected; connect or boot one, or pass --platform android to run only the android tests']);
   assert.deepEqual(s.totals, { tests: 4, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
 
   // Every selected test is for iOS: no test ran, exit 2 as for an empty suite, and the problem says why.
@@ -2316,7 +2337,7 @@ test('a test for a platform with no connected device is skipped with shards and 
   only.deps.createPool = () => androidHost(filters);
   assert.equal(await main(['run', '--shards', '2'], only.deps), 2, only.stderr.text + only.stdout.text);
   assert.deepEqual(filters, []);
-  const why = "no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one, or pass --platform to choose the run's platform";
+  const why = 'no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one (each skip reason says what to do with the devices that are connected)';
   assert.ok(only.stderr.text.includes(`problem (no-device): ${why}\n`), only.stderr.text);
   const s2 = await readSummary(only);
   assert.deepEqual(s2.problems, [{ kind: 'no-device', testId: null, message: why, warning: false }]);

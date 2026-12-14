@@ -150,3 +150,23 @@ test('Android: a launch the app lock refuses is not recorded, so reset never tou
   assert.ok(!after.some((c) => c.includes('com.other.app') || c.includes('not a package')), after.join(' | '));
   assert.ok(after.includes('shell input keyevent KEYCODE_HOME'));
 });
+
+test('a lease lost while the reset runs stops the reset without blaming the device', async () => {
+  const lease = new AbortController();
+  const { driver, host } = makeAndroid({ leaseSignal: lease.signal });
+  await driver.start();
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  let hung = false;
+  host.hooks.push((call) => {
+    if (!call.args.includes('force-stop') || !call.args.includes('com.example.app')) return undefined;
+    hung = true;
+    const signal = call.opts?.signal;
+    // Hangs until aborted, as a stuck adb would.
+    return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  const disposing = driver.dispose({ reset: true });
+  while (!hung) await new Promise((r) => setTimeout(r, 5));
+  lease.abort(new Error('lock taken over'));
+  await disposing; // resolves: the device is someone else's now, not dirty
+  assert.ok(!host.adbCommands().includes('shell input keyevent KEYCODE_HOME'), 'nothing more was sent after the lease went');
+});

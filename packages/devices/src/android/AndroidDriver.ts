@@ -558,16 +558,16 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(expanded) }, signal, 30_000);
   }
 
-  /**
-   * Reset after the driver stopped (appolo-gmd.2): force-stop every app this session launched and
-   * press Home. Uses the base policy, not the app lock: the lock guards what a test may do, and a
-   * reset only stops apps the session itself started.
-   */
   protected assertLaunchable(appId: string): void {
     assertPackageName(appId);
     this.assertInsideLock('launch_app', appId);
   }
 
+  /**
+   * Reset after the driver stopped (appolo-gmd.2): force-stop every app this session launched and
+   * press Home. Uses the base policy, not the app lock: the lock guards what a test may do, and a
+   * reset only stops apps the session itself started.
+   */
   protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
     for (const app of apps) {
       assertPackageName(app);

@@ -53,6 +53,10 @@ export class GrpcDriverClient implements DriverRpc {
       'grpc.keepalive_time_ms': 10_000,
       'grpc.keepalive_timeout_ms': 5_000,
       'grpc.max_receive_message_length': 64 * 1024 * 1024,
+      // While the driver starts, connects fail and grpc-js backs off exponentially (up to 120 s by
+      // default), so a server that came up could go unnoticed for many seconds. Retry within 1 s.
+      'grpc.initial_reconnect_backoff_ms': 250,
+      'grpc.max_reconnect_backoff_ms': 1_000,
     });
   }
 

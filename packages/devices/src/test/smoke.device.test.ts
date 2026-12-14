@@ -18,6 +18,10 @@ async function smoke(driver: Driver): Promise<void> {
   assert.ok(obs.screenshot.length > 1000, 'real screenshot');
   assert.ok(obs.hierarchy.length > 0, 'real hierarchy');
   await driver.perform({ type: 'home' });
+  // Home (and on Android, Back) on the home screen change nothing on screen, and must still
+  // succeed. iOS has no system Back: its driver reports failure without a navigation bar.
+  await driver.perform({ type: 'home' });
+  if (driver.device.platform === 'android') await driver.perform({ type: 'back' });
   const stable = await driver.waitForStable({ capMs: 5_000 });
   assert.equal(typeof stable.stable, 'boolean');
 }

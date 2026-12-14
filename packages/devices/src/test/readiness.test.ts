@@ -35,9 +35,30 @@ test('readiness fails within the timeout with a named cause', async () => {
   await assert.rejects(awaitDriverReady(down, { platform: 'android', timeoutMs: 1_000, processExited: () => 'instrumentation crashed' }), { reason: 'process_exited' });
 });
 
-test('default readiness timeout is 30 s', async () => {
-  const { DEFAULT_READINESS_TIMEOUT_MS } = await import('../core/readiness.js');
-  assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 30_000);
+test('default readiness timeout is 60 s; APPOLO_READINESS_TIMEOUT_MS overrides it when valid', async () => {
+  const { DEFAULT_READINESS_TIMEOUT_MS, readinessTimeoutFromEnv } = await import('../core/readiness.js');
+  assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 60_000);
+  assert.equal(readinessTimeoutFromEnv({}), 60_000);
+  assert.equal(readinessTimeoutFromEnv({ APPOLO_READINESS_TIMEOUT_MS: '120000' }), 120_000);
+  for (const bad of ['', '0', '-5', '1.5', 'abc', '1e9']) assert.equal(readinessTimeoutFromEnv({ APPOLO_READINESS_TIMEOUT_MS: bad }), 60_000, bad);
+});
+
+test('each readiness poll waits at most 15 s, and never past the budget', async () => {
+  const { awaitDriverReady, READINESS_CALL_CAP_MS } = await import('../core/readiness.js');
+  let t = 0;
+  const timeouts: number[] = [];
+  const rpc = {
+    call: async (_m: string, _r: unknown, opts: { timeoutMs?: number }) => {
+      timeouts.push(opts.timeoutMs ?? -1);
+      t += opts.timeoutMs ?? 0; // every read hangs until its deadline
+      throw Object.assign(new Error('DEADLINE_EXCEEDED'), { code: 4 });
+    },
+  } as unknown as Parameters<typeof awaitDriverReady>[0];
+  await assert.rejects(awaitDriverReady(rpc, { platform: 'android', timeoutMs: 40_000, pollMs: 500, now: () => t, sleep: async (ms) => { t += ms; } }), /grpc_unreachable/);
+  assert.equal(timeouts[0], READINESS_CALL_CAP_MS);
+  assert.equal(READINESS_CALL_CAP_MS, 15_000);
+  assert.ok(timeouts.every((ms) => ms <= 15_000));
+  assert.ok(t <= 40_000 + 500, `stayed within the budget (${t} ms)`);
 });
 
 // The restart tests run the readiness budget on virtual time. On the wall clock

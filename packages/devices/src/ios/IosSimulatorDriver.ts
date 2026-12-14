@@ -18,7 +18,7 @@ import type { DriverAction, InstallAppOptions, InstalledApp } from '../types.js'
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
-import { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from '../core/readiness.js';
+import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
@@ -36,7 +36,8 @@ export interface IosDriverArtifacts {
 }
 
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
-const FIRST_ATTEMPT_SHARE = 2 / 3;
+// Half: a cold restart costs about as much as the first start (dex verification, first read).
+const FIRST_ATTEMPT_SHARE = 1 / 2;
 /** Ports tried when the one we picked turns out to serve another session's runner. */
 const PORT_ATTEMPTS = 3;
 
@@ -80,7 +81,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.spawn = opts.spawn ?? defaultSpawner;
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosArtifacts();
-    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
+    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
     this.readinessPollMs = opts.readinessPollMs ?? 500;
     const env = helperInstallFromEnv();
     this.helperInstall = { consent: opts.helperInstall?.consent ?? env.consent, allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };

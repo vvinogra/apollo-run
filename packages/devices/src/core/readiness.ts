@@ -4,7 +4,25 @@ import type { DriverRpc } from '../grpc/messages.js';
 import { parseHierarchy } from './hierarchy.js';
 import { sleep } from './process.js';
 
-export const DEFAULT_READINESS_TIMEOUT_MS = 30_000;
+/**
+ * 60 s: on a cold CI emulator the first start after an install spends ~10 s in dex verification
+ * and JIT before the server answers, and the first hierarchy read takes seconds more; a restart
+ * costs the same again. 30 s failed there (appolo-9al.8).
+ */
+export const DEFAULT_READINESS_TIMEOUT_MS = 60_000;
+/** Longest single GetHierarchy wait while polling: the first read on a cold driver is slow. */
+export const READINESS_CALL_CAP_MS = 15_000;
+
+/**
+ * The readiness budget: `APPOLO_READINESS_TIMEOUT_MS` when it is a positive whole number of
+ * milliseconds (a slow machine may need more, a fast one may want to fail sooner), else 60 s.
+ */
+export function readinessTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env['APPOLO_READINESS_TIMEOUT_MS']?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_READINESS_TIMEOUT_MS;
+  const ms = Number(raw);
+  return ms > 0 && Number.isSafeInteger(ms) ? ms : DEFAULT_READINESS_TIMEOUT_MS;
+}
 
 export interface ReadinessOptions {
   platform: Platform;
@@ -23,7 +41,7 @@ export interface ReadinessOptions {
  * Ready means a real hierarchy read succeeded: GetHierarchy returned success
  * and a payload that parses to at least one node. A gRPC ping or a screenshot
  * alone is not enough, because the server answers long before UiAutomation is
- * bound (finalrun #86/#142). Fails within `timeoutMs` (default 30 s) with a
+ * bound (finalrun #86/#142). Fails within `timeoutMs` (default 60 s) with a
  * named cause.
  */
 export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): Promise<void> {
@@ -41,7 +59,7 @@ export async function awaitDriverReady(rpc: DriverRpc, opts: ReadinessOptions): 
     const remaining = timeoutMs - (now() - started);
     if (remaining <= 0) break;
     try {
-      const res = await rpc.call('getHierarchy', {}, { timeoutMs: Math.min(5_000, Math.max(250, remaining)), signal: opts.signal });
+      const res = await rpc.call('getHierarchy', {}, { timeoutMs: Math.min(READINESS_CALL_CAP_MS, Math.max(250, remaining)), signal: opts.signal });
       if (!res.success) {
         cause = 'hierarchy_unavailable';
         last = res.message ?? 'GetHierarchy reported failure';

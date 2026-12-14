@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -47,6 +48,10 @@ import android.util.Base64
 import app.appolo.android.VERSION
 
 object DeviceActions {
+    /** How long Home waits for the launcher to come to the front. */
+    private const val HOME_TIMEOUT_MS = 3_000L
+    /** What getLauncherPackageName() returns when there is no real launcher to wait for. */
+    private val NOT_A_LAUNCHER = setOf("android", "com.android.settings")
 
     private const val DATA_TYPE_STRING = "String"
     private const val DATA_TYPE_BOOLEAN = "Boolean"
@@ -524,9 +529,23 @@ object DeviceActions {
         }
     }
 
-    fun goToHomeScreen() = uiDevice.pressHome()
+    /**
+     * UiDevice.pressHome()/pressBack() return true only when a window-content event follows the
+     * key, so pressing Home on the home screen (or Back with nothing to close) reported failure.
+     * The key press itself is what we promise: success is a delivered key event, and for Home
+     * the launcher must then be in front when it is known. With no default launcher the HOME
+     * intent resolves to the chooser ("android"), and early in boot to FallbackHome (Settings):
+     * then the launcher counts as unknown. Under the lock screen the launcher cannot come to
+     * the front, so Home reports failure there.
+     */
+    fun goToHomeScreen(): Boolean {
+        if (!uiDevice.pressKeyCode(KeyEvent.KEYCODE_HOME)) return false
+        val launcher = uiDevice.launcherPackageName
+        if (launcher == null || launcher in NOT_A_LAUNCHER) return true
+        return uiDevice.wait(Until.hasObject(By.pkg(launcher).depth(0)), HOME_TIMEOUT_MS) == true
+    }
 
-    fun pressBackButton() = uiDevice.pressBack()
+    fun pressBackButton(): Boolean = uiDevice.pressKeyCode(KeyEvent.KEYCODE_BACK)
 
     fun waitForAppLaunch(targetPackage: String, timeoutMs: Long): Boolean {
         return uiDevice.wait(Until.hasObject(By.pkg(targetPackage).depth(0)), timeoutMs)

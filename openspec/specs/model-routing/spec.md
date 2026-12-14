@@ -1,0 +1,54 @@
+# model-routing Specification
+
+## Purpose
+
+Model routing sends every LLM call through one client that picks the model for its role (planner, grounder, verifier, summarizer) from config, on any supported provider or OpenAI-compatible endpoint, with API keys going only to the host they belong to. Every call is bounded by a timeout and the test's abort signal, its structured output is checked against a schema (with one repair retry), and its tokens and dollar cost are charged to the test and run budgets and reported per step.
+
+## Requirements
+
+### Requirement: Per-role models
+The router SHALL resolve each role's model from config, falling back to a default model, and no package SHALL name a vendor directly.
+
+#### Scenario: Cheap grounder
+- **WHEN** config sets the grounder to a small model
+- **THEN** grounder calls use it and planner calls do not
+
+### Requirement: Custom endpoints
+An OpenAI-compatible model SHALL accept `baseUrl` and extra headers from config or `OPENAI_BASE_URL`.
+
+#### Scenario: Local Ollama
+- **WHEN** baseUrl points to a local Ollama server
+- **THEN** calls go there with no API key
+
+#### Scenario: Key stays with its host
+- **WHEN** `OPENAI_API_KEY` is set and a model uses an OpenAI-compatible endpoint or a named endpoint without `apiKeyEnv`
+- **THEN** the request carries no `OPENAI_API_KEY`
+
+#### Scenario: Untrusted workspace config
+- **WHEN** the workspace `appolo.config.yaml` names an env var in `apiKeyEnv` or `headersEnv` that is not allowlisted by `APPOLO_TRUSTED_CREDENTIAL_ENVS` or the CLI, or moves a built-in provider to a non-vendor `baseUrl`
+- **THEN** the named variable is refused with a config error, and no built-in key or ambient credential is sent to that URL
+
+### Requirement: Bounded calls
+Every call SHALL have a timeout and SHALL be cancelled when the test is aborted.
+
+#### Scenario: Hung provider
+- **WHEN** the provider never answers
+- **THEN** the call fails after the timeout and the step is marked error
+
+### Requirement: Cost accounting
+Each call's tokens and dollar cost SHALL be added to the test and run totals and written to the report.
+
+#### Scenario: Report shows cost
+- **WHEN** a test finishes
+- **THEN** its report lists tokens and cost per step
+
+#### Scenario: Parallel calls near the limit
+- **WHEN** several calls start at once and their estimated costs together exceed the remaining budget
+- **THEN** only the calls that fit start, and the others fail with a budget error before reaching the provider
+
+### Requirement: Schema-checked output
+Every structured response SHALL be validated against its Zod schema; an invalid response SHALL be retried once with the validation error, then fail the step.
+
+#### Scenario: Truncated JSON
+- **WHEN** the model returns cut-off JSON
+- **THEN** one retry happens with the error text

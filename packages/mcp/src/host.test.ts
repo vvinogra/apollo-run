@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@appolo/devices';
+import { DeviceResetError, parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@appolo/devices';
 import { findWorkspace } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
@@ -51,6 +51,8 @@ interface World {
   devices: DeviceInfo[];
   /** Android app locks the drivers were given (`setLockedPackage`), in order. */
   locks: { appId: string | undefined; schemes: string[] }[];
+  /** Devices the pool quarantined (a reset failed): as LocalDevicePool, it never leases them again. */
+  quarantined: Map<string, string>;
 }
 
 interface WorldOptions {
@@ -96,15 +98,21 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const devices = opts.devices ?? [{ id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }];
-  const w: World = { root, home, client: undefined as unknown as Client, shutdown, inflight, stderr, drivers: [], releases: [], resets: [], devices, locks: [] };
+  const w: World = { root, home, client: undefined as unknown as Client, shutdown, inflight, stderr, drivers: [], releases: [], resets: [], devices, locks: [], quarantined: new Map() };
   const leases = new Map<string, FakeApp>();
   const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id);
   const pool: McpPool = {
     list: async () => devices,
     leased: () => [...leases.keys()],
+    quarantinedDevices: () => w.quarantined,
     acquire: async (filter) => {
       await opts.beforeLease?.();
-      const device = devices.find((d) => matches(d, filter) && !leases.has(d.id) && (d.state ?? 'ready') === 'ready');
+      // As LocalDevicePool: a quarantined device is never leased; when it is every matching one, the acquire says so.
+      const candidates = devices.filter((d) => matches(d, filter));
+      if (candidates.length > 0 && candidates.every((d) => w.quarantined.has(d.id))) {
+        throw new DeviceResetError(candidates.map((d) => d.id).join(', '), `not leased again: ${candidates.map((d) => w.quarantined.get(d.id)).join('; ')}`);
+      }
+      const device = candidates.find((d) => !leases.has(d.id) && !w.quarantined.has(d.id) && (d.state ?? 'ready') === 'ready');
       if (!device) throw new Error(`no free device for ${JSON.stringify(filter)}`);
       const app = new FakeApp(opts.app?.() ?? loginApp({ email: EMAIL, password: PASSWORD }));
       const setLockedPackage = (appId: string | undefined, o?: { allowedSchemes?: readonly string[] }): void => {
@@ -1023,6 +1031,110 @@ test('host-agent: a run without a platform is refused when the host session hold
   const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['a.yaml'], env: 'both' });
   await call(w, 'stop_run', { runId: out.runId });
   await call(w, 'get_run', { runId: out.runId, waitS: 10 });
+});
+
+test('host-agent: a run is refused when the host session holds the only device of the platform one of its tests runs on, as the run selects its tests', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+  ];
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/suites/all.yaml': 'name: all\ntests: ["**/*.yaml"]\n',
+    '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/b.yaml': 'name: B\ntags: [ios]\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/pair.yaml': 'name: P\ntags: [pair]\ndevices:\n  alice: {}\n  bob: { platform: ios }\nsteps:\n  - Tap Next\n',
+  };
+  const w = await world(t, files, { devices, scripts: { a: ['hang'] } });
+  const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
+  const heldBy = `sim-1, is held by host session ${session} \\(acquire_device\\), so the run would wait for it; call release_device with session "${session}"`;
+  // The env names apps for both platforms, so the free emulator would do for a test of any platform; not for b, which runs on iOS only.
+  await refused(w, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), ${heldBy}`));
+  await refused(w, 'run_test', { tests: ['a.yaml', 'b.yaml'] }, /the only ios device \(test b runs on ios only\), sim-1, is held/);
+  await refused(w, 'run_test', { tests: ['pair.yaml'] }, /the only ios device \(device role "bob" of test pair runs on ios\), sim-1, is held/);
+  // The tests the run selects decide: its tags, and its platform (b is skipped on android).
+  await refused(w, 'run_suite', { suite: 'all', tags: ['ios'] }, /test b runs on ios only/);
+  await refused(w, 'run_suite', { suite: 'all', excludeTags: ['pair'] }, /test b runs on ios only/);
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+  for (const args of [{ tests: ['a.yaml'] }, { suite: 'all', excludeTags: ['ios', 'pair'] }, { suite: 'all', platform: 'android', excludeTags: ['pair'] }]) {
+    const { out } = await call<{ runId: string }>(w, 'run_suite', args);
+    await call(w, 'stop_run', { runId: out.runId });
+    await call(w, 'get_run', { runId: out.runId, waitS: 10 });
+  }
+});
+
+test('host-agent: a shut-down simulator or an unauthorized phone is no alternative to the device the host session holds: the run is refused; a booting simulator is one', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    // An acquire fails on these at once (it never waits for them), so a run cannot use them.
+    { id: 'sim-2', platform: 'ios', kind: 'simulator', name: 'iPhone SE', osVersion: '17.5', state: 'shutdown' },
+    { id: 'phone-1', platform: 'ios', kind: 'physical', name: 'iPhone', osVersion: '18.1', state: 'unauthorized', stateReason: 'unlock the device and tap Trust' },
+  ];
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+  };
+  const w = await world(t, files, { devices });
+  const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
+  assert.equal(w.drivers[0]!.device.id, 'sim-1');
+  await refused(w, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${session}`));
+  await refused(w, 'run_test', { tests: ['b.yaml'], platform: 'ios' }, /the only ios device, sim-1, is held by host session/);
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+  // A booting simulator is one the run waits for: the run is not refused.
+  devices.push({ id: 'sim-3', platform: 'ios', kind: 'simulator', name: 'iPhone 15', osVersion: '18.2', state: 'booting' });
+  const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
+  await call(w, 'stop_run', { runId: out.runId });
+  await call(w, 'get_run', { runId: out.runId, waitS: 10 });
+});
+
+test('host-agent: a device the pool quarantined after a failed reset is no usable device: acquire_device pins another free one, and it is no alternative to the held one', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emu-X', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'emu-Y', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+  ];
+  const w = await world(t, {}, { devices });
+  // Discovery still lists emu-X as ready, but its reset failed in an earlier run of this server.
+  w.quarantined.set('emu-X', 'reset of emu-X failed: adb: device offline');
+  const session = await acquire(w);
+  assert.equal(w.drivers[0]!.device.id, 'emu-Y', 'the free device, not the quarantined one, is pinned');
+  await call(w, 'release_device', { session });
+
+  // A run whose only other device of the platform is quarantined would queue behind the session: refused.
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+  };
+  const ios: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    { id: 'sim-2', platform: 'ios', kind: 'simulator', name: 'iPhone 15', osVersion: '18.2', state: 'ready' },
+  ];
+  const w2 = await world(t, files, { devices: ios });
+  w2.quarantined.set('sim-2', 'reset of sim-2 failed: simctl: timed out');
+  const held = await acquire(w2, { app: SHOP_APP, platform: 'ios' });
+  assert.equal(w2.drivers[0]!.device.id, 'sim-1');
+  await refused(w2, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${held}`));
+  assert.equal(w2.drivers.length, 1, 'no run leased a device');
+});
+
+test('host-agent: acquire_device is refused when a run uses the only usable device; a shut-down simulator is no free device', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    { id: 'sim-2', platform: 'ios', kind: 'simulator', name: 'iPhone SE', osVersion: '17.5', state: 'shutdown' },
+  ];
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+  };
+  const w = await world(t, files, { devices, scripts: { b: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
+  await until('the run to lease its device', () => w.drivers.length === 1);
+  assert.equal(w.drivers[0]!.device.id, 'sim-1');
+  await refused(w, 'acquire_device', { platform: 'ios', app: SHOP_APP }, /device sim-1 is in use by a run of this server; wait for the run to end \(get_run\) or stop it \(stop_run\)/);
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
 });
 
 /** An iOS screen as the XCUITest driver sends it, parsed by the real parser: the app's tree, then (`springboard`) a SpringBoard alert as a root of its own. */

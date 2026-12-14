@@ -7,7 +7,7 @@ CI reporting makes a run usable as a CI gate: `appolo run` writes JUnit XML and 
 ## Requirements
 
 ### Requirement: Exit codes
-The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on config or infrastructure errors. A test stopped by its own timeout, cost limit or action total counts as failed. Tests not started, a stop by the run's cost limit, a cancelled run, an empty suite, spec load, device and sink errors, and an assertion that cannot be evaluated count as infrastructure errors. When both apply, 2 wins.
+The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on config or infrastructure errors. A test stopped by its own timeout, cost limit or action total counts as failed. Tests not started, a stop by the run's cost limit, a cancelled run, an empty suite, spec load, device and sink errors, and an assertion that cannot be evaluated count as infrastructure errors. When both apply, 2 wins. A test skipped for the run's platform does not count.
 
 #### Scenario: One failure
 - **WHEN** one of ten tests fails
@@ -50,16 +50,34 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on confi
 - **WHEN** the selection holds no tests
 - **THEN** exit code is 2
 
+#### Scenario: Test skipped for the platform
+- **WHEN** `--platform android` skips a test whose `platforms` is `[ios]` and every other test passes
+- **THEN** exit code is 0
+
+#### Scenario: Every test skipped for the platform
+- **WHEN** `--platform android` skips every test the run selects
+- **THEN** no test runs and exit code is 2, as for an empty suite, with a problem that says why
+
+#### Scenario: Test skipped for a platform with no device
+- **WHEN** a run without `--platform` skips a test whose one platform has no usable device connected, and every other test passes
+- **THEN** exit code is 0, and the test is reported as skipped for the platform
+
 #### Scenario: Strict flaky
 - **WHEN** a flaky test is the only non-pass and `--strict` is set
 - **THEN** exit code is 1
 
 ### Requirement: JUnit
-Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths.
+Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths. A test that did not start or was skipped for the run's platform (or for a platform no usable device is connected for) SHALL be a skipped testcase with its reason, and `summary.json` and `summary.md` SHALL list and count it too.
 
 #### Scenario: CI upload
 - **WHEN** the run ends
 - **THEN** `artifacts/junit.xml` exists and parses
+
+#### Scenario: Platform skip in the reports
+- **WHEN** `--platform android` skips a test whose `platforms` is `[ios]`
+- **THEN** `junit.xml` has a testcase for it with `<skipped message="...">` saying why, counted in the suite's `skipped`
+- **AND** `summary.json` lists it with status `skipped`, type `platform` and that reason, counted in `totals.skipped` and `totals.platformSkipped`, and `summary.md` and the run's totals line count it
+- **AND** the reason is scrubbed of secret values like every other message
 
 ### Requirement: Flaky tagging
 A test that fails then passes on retry SHALL be reported as flaky, and `--strict` SHALL treat flaky as failed. A test is retried up to its `retries` count (at most 10); `--retries N` (0 to 10) overrides that count for every test. Reports SHALL count the cost and time of every attempt.
@@ -79,7 +97,7 @@ A test that fails then passes on retry SHALL be reported as flaky, and `--strict
 
 #### Scenario: Device still busy
 - **WHEN** a failed attempt leaves a driver call running on the device
-- **THEN** the test is not retried, its message says so, and the device is released for reset
+- **THEN** the device is released with reset, and the retry leases a device only once that reset is done
 
 #### Scenario: Retries exhausted
 - **WHEN** every attempt fails
@@ -99,3 +117,73 @@ A test that fails then passes on retry SHALL be reported as flaky, and `--strict
 #### Scenario: One device, two shards
 - **WHEN** only one device is free and the run uses `--shards 2`
 - **THEN** every test still runs, one at a time
+
+### Requirement: Device reset after a stopped test
+A test attempt that stopped part-way or may have left a driver call running (an error, timeout, cancel, cost or action limit, or a teardown that stopped part-way) SHALL release its device with reset. A pass or a failed verdict SHALL release it without reset. A device whose reset fails, or whose on-device driver cannot be confirmed stopped, SHALL NOT be leased again in that run.
+
+#### Scenario: Timeout
+- **WHEN** a test times out
+- **THEN** its device is released with reset before any later lease of it
+
+#### Scenario: Failed verdict
+- **WHEN** a test fails on an assertion or the agent's verdict
+- **THEN** its device is released without reset
+
+#### Scenario: Teardown stopped part-way
+- **WHEN** a test passes but its teardown ends in an error
+- **THEN** its device is released with reset
+
+#### Scenario: Reset fails
+- **WHEN** a device's reset fails, or its driver did not stop
+- **THEN** the device is quarantined, a warning naming it is in stderr, summary.json and JUnit, and the exit code does not change for it
+
+#### Scenario: No device left
+- **WHEN** every matching device is quarantined and a test waits for one
+- **THEN** that test is not run: no device, naming why each reset failed, and exit code is 2
+
+### Requirement: Agent opt-ins with trust rules
+`appolo run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps); MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. The MCP server SHALL NOT take opt-ins from tool input.
+
+#### Scenario: Flag
+- **WHEN** a run uses `--allow clear-state`
+- **THEN** a `launch_app` with clearState runs, and without it the policy refuses it
+
+#### Scenario: Unknown name
+- **WHEN** `--allow` names something not in the list
+- **THEN** it is a usage error listing the valid names
+
+#### Scenario: Config in the checkout
+- **WHEN** HOME or XDG_CONFIG_HOME points into the git checkout that holds the workspace, or the config is a symlink into it
+- **THEN** its `allow:` is ignored with a warning and its models config is untrusted
+
+#### Scenario: Workspace config that does not load
+- **WHEN** HOME is in the git checkout and the checkout's `appolo.config.yaml` does not load (`paths: 5`)
+- **THEN** the user config is judged against the directory the workspace would be loaded from and the cwd's checkout: its `allow:` grants nothing in a run, host mode or diagnose, with a warning saying why, and its models config is untrusted; outside any checkout it is trusted as before
+
+#### Scenario: Checkout without appolo files
+- **WHEN** the cwd is in a git checkout with no `.appolo/` or `appolo.config.yaml` and HOME is inside it
+- **THEN** the user config's `allow:` grants nothing, with a warning saying why, and its models config is untrusted; a user config outside the checkout grants its opt-ins
+
+#### Scenario: Home that is a copy of the checkout
+- **WHEN** HOME is, or is inside, a copy of the repository without `.git` (a container image): `appolo.config.yaml` in it, its `.appolo/` holding `tests/`, `flows/`, `env/` or `suites/`, or either marker above it, whatever the cwd
+- **THEN** a user config under it grants nothing, with a warning, and its models config is untrusted, though `~/.appolo/` alone still makes no workspace; a home whose `.appolo/` holds only user state is trusted
+
+#### Scenario: Legacy mcp.allow
+- **WHEN** the user-level config still has an `allow:` map under `mcp:`
+- **THEN** it is an error saying the opt-ins moved to the top-level `allow:` list with kebab-case names (`clear_state` is `clear-state`)
+
+#### Scenario: allow in a --models file
+- **WHEN** the `--models` file has an `allow:` key
+- **THEN** the file still loads as models config, and the `allow:` is ignored with a warning
+
+#### Scenario: MCP tool input
+- **WHEN** an MCP run tool call passes `allow`
+- **THEN** the call is refused as an unknown argument
+
+#### Scenario: One list for runs and host mode
+- **WHEN** the user-level config has `allow: [clear-state, other-apps]`
+- **THEN** a run's and a host session's clearState launch both reach the device and a host session may be for another app; the same list in the workspace config grants neither, with a warning
+
+#### Scenario: Unknown name in the config
+- **WHEN** the user-level `allow:` names something not in the list
+- **THEN** `appolo run`, an MCP run and acquire_device fail with the same message listing the valid names

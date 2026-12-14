@@ -12,8 +12,9 @@ import type { TestResult } from './run-test.js';
  * (`summary.md`) and a machine-readable run summary (`summary.json`).
  *
  * What goes in: test ids, file paths and params rows (from the compiled spec), fixed codes (status,
- * reason, budget scope, cause), numbers, artifact paths the runner wrote, and the result's
- * `message`, assertion `diff` and `flakyFailures`, which runTest has already scrubbed. Step text
+ * reason, budget scope, cause), numbers, artifact paths the runner wrote, the result's `message`,
+ * assertion `diff` and `flakyFailures`, which runTest has already scrubbed, and the `reason` of a
+ * test skipped for the run's platform, which runSuite has scrubbed. Step text
  * and step messages are not read from `steps`: they reach a report only through the scrubbed
  * result message. Output is a pure function of the input (no clock, no environment), so it can be
  * snapshotted and shards can be merged before rendering. JUnit XML and JSON keep the order the
@@ -56,6 +57,22 @@ export interface ReportNotStarted extends NotStartedTest {
   params?: Readonly<Record<string, string>>;
 }
 
+/**
+ * A test the run skipped before it began: its `platforms:` (or a device role's `platform`) exclude
+ * the run's platform (planRun's `skipped`). Reported as skipped with its reason, it never changes
+ * the exit code.
+ */
+export interface ReportSkipped {
+  testId: string;
+  /** Why, as planRun says it (`test runs on ios only; the device is android`), scrubbed. */
+  reason: string;
+  file?: string;
+  params?: Readonly<Record<string, string>>;
+}
+
+/** summary.json's `type` for a test skipped for the run's platform (ReportSkipped). */
+export const PLATFORM_SKIP_TYPE = 'platform';
+
 export interface ReportRun {
   suiteName: string;
   tests: readonly ReportTest[];
@@ -63,6 +80,8 @@ export interface ReportRun {
   startedAt: Date | number | string;
   durationMs: number;
   notStarted?: readonly ReportNotStarted[];
+  /** Tests skipped for the run's platform; listed after the tests that did not start. */
+  skipped?: readonly ReportSkipped[];
   /**
    * The tests dir relative to the repo root (POSIX, e.g. `e2e/tests`). Prefixed to each test's
    * `file` in the JUnit `file` attribute and in `summary.json`, so CI can link the file.
@@ -192,7 +211,7 @@ function systemErr(problems: readonly RunProblem[] | undefined, indent: string):
 
 /** The run's problems by test id; `undefined` holds those of no test (or of an id with no case). */
 function problemsByTest(run: ReportRun): Map<string | undefined, RunProblem[]> {
-  const ids = new Set([...run.tests, ...(run.notStarted ?? [])].map((t) => t.testId));
+  const ids = new Set([...run.tests, ...(run.notStarted ?? []), ...(run.skipped ?? [])].map((t) => t.testId));
   const by = new Map<string | undefined, RunProblem[]>();
   for (const p of run.problems ?? []) {
     const key = p.testId !== undefined && ids.has(p.testId) ? p.testId : undefined;
@@ -230,10 +249,11 @@ function testcase(t: ReportTest, prefix: string | undefined, problems?: readonly
   return out.join('\n');
 }
 
-function skippedcase(t: ReportNotStarted, prefix: string | undefined, problems?: readonly RunProblem[]): string {
+/** A test that did not run: one that did not start, or one skipped for the run's platform (`message` is why). */
+function skippedcase(t: Named, message: string, prefix: string | undefined, problems?: readonly RunProblem[]): string {
   return [
     `    <testcase${attrs(caseAttrs(t, prefix, 0))}>`,
-    `      <skipped${attrs({ message: notStartedText(t) })}/>`,
+    `      <skipped${attrs({ message })}/>`,
     ...systemErr(problems, '      '),
     '    </testcase>',
   ].join('\n');
@@ -244,7 +264,8 @@ function skippedcase(t: ReportNotStarted, prefix: string | undefined, problems?:
  * params row (name `<testId> [k=v, ...]`, classname the id with `/` as `.`, `file` the test file
  * (under `filePathPrefix` when given), time in seconds). `failed` becomes
  * `<failure type="assertion|stuck|verifier|max-actions|step">`, `error` becomes
- * `<error type="<reason>">`, a test that did not start becomes `<skipped>`. A flaky test gets a
+ * `<error type="<reason>">`, a test that did not start becomes `<skipped>`, and so does one skipped
+ * for the run's platform (its reason is the message; listed last). A flaky test gets a
  * `flaky` property and a Surefire `<flakyFailure>` per earlier attempt in `flakyFailures`; each
  * artifact gets an `artifact` property and an `[[ATTACHMENT|path]]` line in `<system-out>`. Each
  * run problem (warnings included, such as a device quarantined after its reset failed) is a line
@@ -254,11 +275,12 @@ function skippedcase(t: ReportNotStarted, prefix: string | undefined, problems?:
  */
 export function junitXml(run: ReportRun): string {
   const notStarted = run.notStarted ?? [];
+  const skipped = run.skipped ?? [];
   const counts = {
-    tests: run.tests.length + notStarted.length,
+    tests: run.tests.length + notStarted.length + skipped.length,
     failures: run.tests.filter((t) => t.status === 'failed').length,
     errors: run.tests.filter((t) => t.status === 'error').length,
-    skipped: notStarted.length,
+    skipped: notStarted.length + skipped.length,
     time: seconds(run.durationMs),
   };
   const timestamp = isoTimestamp(run.startedAt);
@@ -268,7 +290,8 @@ export function junitXml(run: ReportRun): string {
     `<testsuites${attrs({ name: run.suiteName, ...counts })}>`,
     `  <testsuite${attrs({ name: run.suiteName, ...counts, ...(timestamp ? { timestamp } : {}) })}>`,
     ...run.tests.map((t) => testcase(t, run.filePathPrefix, problems.get(t.testId))),
-    ...notStarted.map((t) => skippedcase(t, run.filePathPrefix, problems.get(t.testId))),
+    ...notStarted.map((t) => skippedcase(t, notStartedText(t), run.filePathPrefix, problems.get(t.testId))),
+    ...skipped.map((t) => skippedcase(t, t.reason, run.filePathPrefix, problems.get(t.testId))),
     ...systemErr(problems.get(undefined), '    '),
     '  </testsuite>',
     '</testsuites>',
@@ -318,14 +341,16 @@ function reasonCell(t: ReportTest): string {
   return `${code}: ${shorten(t.message)}`;
 }
 
-/** Table order: failed and errors, then not started, flaky, passed; input order within each. */
+/** Table order: failed and errors, then not started, flaky, passed, skipped for the platform; input order within each. */
 function rowRank(status: string): number {
   return status === 'failed' || status === 'error' ? 0 : status === 'skipped' ? 1 : status === 'flaky' ? 2 : 3;
 }
+const PLATFORM_SKIP_RANK = 4;
 
 /**
  * Markdown for `$GITHUB_STEP_SUMMARY`: a heading, a totals line, a table of tests (status, reason,
- * duration, cost; not-started tests as `skipped`), and, when a budget report is given, its
+ * duration, cost; not-started tests and tests skipped for the platform as `skipped`, the latter
+ * with reason `platform: <why>` and counted apart in the totals), and, when a budget report is given, its
  * formatBudgetSummary lines in a code block. Every cell is one line with `|`, Markdown and HTML
  * escaped, and cut to a fixed length. The table lists failures and errors first and has at most
  * `maxRows` rows (default 200); a line counts the rest, so 5,000 tests stay well under GitHub's
@@ -334,6 +359,7 @@ function rowRank(status: string): number {
 export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }, options: ReportOptions = {}): string {
   const maxRows = Math.max(0, Math.floor(options.maxRows ?? DEFAULT_MAX_ROWS));
   const notStarted = run.notStarted ?? [];
+  const skipped = run.skipped ?? [];
   const n = (s: ReportTest['status']): number => run.tests.filter((t) => t.status === s).length;
   const flaky = run.tests.filter((t) => t.status === 'passed' && t.flaky).length;
   const cost = run.tests.reduce((sum, t) => sum + testCost(t), 0);
@@ -342,18 +368,20 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
     ...(flaky ? [`${flaky} flaky`] : []),
     `${n('failed')} failed`,
     `${n('error')} errors`,
-    `${notStarted.length} skipped`,
+    // A platform skip: the run's platform, or one with no usable device (a run with no platform).
+    `${notStarted.length + skipped.length} skipped${skipped.length ? ` (${skipped.length} for their platform)` : ''}`,
   ].join(', ');
   const rows = [
-    ...run.tests.map((t) => ({ status: statusLabel(t), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(testDuration(t))} | ${formatUsd(testCost(t))} |` })),
-    ...notStarted.map((t) => ({ status: 'skipped', render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(notStartedText(t))} | - | - |` })),
-  ].map((r, i) => ({ ...r, i })).sort((a, b) => rowRank(a.status) - rowRank(b.status) || a.i - b.i);
+    ...run.tests.map((t) => ({ status: statusLabel(t), rank: rowRank(statusLabel(t)), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(testDuration(t))} | ${formatUsd(testCost(t))} |` })),
+    ...notStarted.map((t) => ({ status: 'skipped', rank: rowRank('skipped'), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(notStartedText(t))} | - | - |` })),
+    ...skipped.map((t) => ({ status: 'skipped', rank: PLATFORM_SKIP_RANK, render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(`${PLATFORM_SKIP_TYPE}: ${shorten(t.reason)}`)} | - | - |` })),
+  ].map((r, i) => ({ ...r, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
   const shown = rows.slice(0, maxRows);
   const hidden = rows.slice(maxRows);
   const lines = [
     `## ${mdCell(truncate(run.suiteName, MAX_MESSAGE))}`,
     '',
-    `**${run.tests.length + notStarted.length} tests**: ${totals} in ${durationCell(run.durationMs)}, ${formatUsd(cost)}`,
+    `**${run.tests.length + notStarted.length + skipped.length} tests**: ${totals} in ${durationCell(run.durationMs)}, ${formatUsd(cost)}`,
     '',
     '| Test | Status | Reason | Duration | Cost |',
     '| --- | --- | --- | ---: | ---: |',
@@ -382,7 +410,11 @@ export interface RunSummaryJson {
   startedAt: string | null;
   /** null when not a finite number. */
   durationMs: number | null;
-  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
+  /**
+   * `skipped` counts every test whose status is `skipped`: those that did not start (exit 2) and
+   * the `platformSkipped` ones, skipped for the run's platform (no effect on the exit code).
+   */
+  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number; platformSkipped: number };
   costUsd: number;
   /** The tests' replay-cache counts summed; null when no test read the cache. */
   cache: RunSummaryJsonCache | null;
@@ -419,7 +451,11 @@ export interface RunSummaryJsonTest {
   file: string | null;
   params: Record<string, string> | null;
   status: 'passed' | 'flaky' | 'failed' | 'error' | 'skipped';
-  /** failureType for `failed`, errorType for `error`, the not-started reason for `skipped`, else null. */
+  /**
+   * failureType for `failed`, errorType for `error`; for `skipped`, the not-started reason
+   * (`budget`, `cancelled`, `aborted`) or `platform` (skipped for the run's platform, with why in
+   * `message`); else null.
+   */
   type: string | null;
   reason: string | null;
   budgetScope: string | null;
@@ -450,9 +486,10 @@ function cacheTotals(tests: readonly ReportTest[]): RunSummaryJsonCache | null {
   return { hits: sum('hits'), misses: sum('misses'), healQueued: sum('healQueued'), healed: sum('healed') };
 }
 
-/** The run summary as plain data, tests in input order, then the tests that did not start. */
+/** The run summary as plain data, tests in input order, then the tests that did not start, then those skipped for the platform. */
 export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): RunSummaryJson {
   const notStarted = run.notStarted ?? [];
+  const skipped = run.skipped ?? [];
   const n = (s: ReportTest['status']): number => run.tests.filter((t) => t.status === s).length;
   const started = isoTimestamp(run.startedAt);
   const params = (p: Readonly<Record<string, string>> | undefined): Record<string, string> | null =>
@@ -494,6 +531,24 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       artifacts: [],
       flakyFailures: [],
     })),
+    ...skipped.map((t): RunSummaryJsonTest => ({
+      id: t.testId,
+      name: caseName(t),
+      file: filePath(t, run.filePathPrefix) ?? null,
+      params: params(t.params),
+      status: 'skipped',
+      type: PLATFORM_SKIP_TYPE,
+      reason: null,
+      budgetScope: null,
+      message: t.reason,
+      durationMs: null,
+      costUsd: null,
+      retriedCostUsd: null,
+      attempts: null,
+      cache: null,
+      artifacts: [],
+      flakyFailures: [],
+    })),
   ];
   return {
     schemaVersion: 1,
@@ -501,12 +556,13 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     startedAt: started ? `${started}Z` : null,
     durationMs: finite(run.durationMs),
     totals: {
-      tests: run.tests.length + notStarted.length,
+      tests: run.tests.length + notStarted.length + skipped.length,
       passed: n('passed'),
       flaky: run.tests.filter((t) => t.status === 'passed' && t.flaky).length,
       failed: n('failed'),
       errors: n('error'),
-      skipped: notStarted.length,
+      skipped: notStarted.length + skipped.length,
+      platformSkipped: skipped.length,
     },
     costUsd: finite(run.tests.reduce((sum, t) => sum + testCost(t), 0)) ?? 0,
     cache: cacheTotals(run.tests),

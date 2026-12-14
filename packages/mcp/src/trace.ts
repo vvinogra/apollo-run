@@ -1383,7 +1383,13 @@ function nextHint(
   if (steps.length > 1) tips.push(`Pass step (${steps[0]!.index}-${steps.at(-1)!.index}) to see another step.`);
   if (r.test.attempts > 1) tips.push(`Pass attempt (1-${r.test.attempts}) to see another attempt.`);
   if (!includeScreenshot && r.step?.screenshot?.path) tips.push('Pass includeScreenshot true to get the screenshot as an image.');
-  if (r.attempt === null) tips.push(r.test.status === 'skipped' ? 'The test did not start, so it has no trace.' : 'The test has no trace yet.');
+  if (r.attempt === null) {
+    tips.push(r.test.status !== 'skipped'
+      ? 'The test has no trace yet.'
+      : r.test.type === 'platform'
+        ? 'The test was skipped for its platform (its message says why), so it has no trace.'
+        : 'The test did not start, so it has no trace.');
+  }
   return tips.join(' ') || 'This is the whole trace.';
 }
 

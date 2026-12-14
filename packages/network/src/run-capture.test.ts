@@ -1,4 +1,4 @@
-// RunNetworkCapture (openspec/changes/add-network-capture): a fake mitmdump (test-support)
+// RunNetworkCapture (openspec/specs/network-capture): a fake mitmdump (test-support)
 // proxies real HTTP requests a fake device makes once its proxy is set; the session writes a
 // redacted network.har and returns its summary, and every mitmdump, raw HAR and CA is gone after
 // finish, abort, dispose or a process exit.

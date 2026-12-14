@@ -97,6 +97,8 @@ export interface RunBudgetReport {
   notStarted: NotStartedTest[];
   /** Tests not started because the run reached its cost limit. */
   notStartedByRunLimit: number;
+  /** Tests skipped for the run's platform (runSuite's `skipped`): never started, nothing spent. Absent when none. */
+  platformSkipped?: number;
   /**
    * Tests stopped mid-way by the run's cost limit (status `error`, `budget`, scope `run`), or whose
    * last retry was (`retryStoppedByRunLimit`). A `failed` verdict on its own is not counted.
@@ -294,7 +296,7 @@ function testLines(t: TestBudgetReport, idWidth: number): string[] {
  * Plain-text lines (joined with `\n`, no trailing newline), deterministic for a given report: one
  * line per test with cost, actions and time against its limits and its stop reason, then its
  * per-role cost, teardown and replay-cache counts on indented lines; for a run, the run total,
- * not-started count, replay-cache totals and top spenders last.
+ * not-started and platform-skipped counts, replay-cache totals and top spenders last.
  */
 export function formatBudgetSummary(report: TestBudgetReport | RunBudgetReport): string {
   if (!('tests' in report)) return testLines(report, width(oneLine(report.testId))).join('\n');
@@ -310,6 +312,7 @@ export function formatBudgetSummary(report: TestBudgetReport | RunBudgetReport):
     ...(report.notStartedByRunLimit ? [`${report.notStartedByRunLimit} not started (run limit)`] : []),
     ...(cancelled ? [`${cancelled} not started (cancelled)`] : []),
     ...(aborted ? [`${aborted} not started (runner error)`] : []),
+    ...(report.platformSkipped ? [`${report.platformSkipped} skipped (platform)`] : []),
   ].join('  '));
   if (report.cache) lines.push(`cache  ${report.cache.hits} steps replayed  ${report.cache.misses} live  ${report.cache.healed} healed`);
   if (report.topSpenders.length) {

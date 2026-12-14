@@ -27,7 +27,7 @@ export type { ZipEntry } from './core/zip.js';
 export { discoverDevices, discoverAndroid, discoverIos, discoverIosDevices } from './discovery.js';
 export { Devicectl, DevicectlError, MIN_IOS_DEVICE_MAJOR, assertUdid, deviceStateOf, notReadyReason, isDevicectlMissing, parseDevicectlDevices, parseDeviceApps, parseDeviceProcesses } from './ios/devicectl.js';
 export type { CoreDevice, DeviceApp, DeviceProcess, DevicectlOptions } from './ios/devicectl.js';
-export { LocalDevicePool, DeviceLock, DeviceLockLostError, PoolClosedError, defaultLockDir, processStartTime } from './pool.js';
+export { LocalDevicePool, DeviceLock, DeviceLockLostError, PoolClosedError, defaultLockDir, processStartTime, leasable, LEASABLE_STATES, usableDevices } from './pool.js';
 export type { LocalDevicePoolOptions, DeviceLockOptions, DeviceLease } from './pool.js';
 export { GrpcDriverBase } from './core/base-driver.js';
 export { CleanupStack, SignalCleanup, sharedSignalCleanup } from './core/cleanup.js';

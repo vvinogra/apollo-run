@@ -1,4 +1,4 @@
-// Network capture in runTest and runSuite (openspec/changes/add-network-capture, "HAR per test"):
+// Network capture in runTest and runSuite (openspec/specs/network-capture, "HAR per test"):
 // the hook starts before the first step on the default device, finishes after teardown with the
 // test's scrub, and its summary or problem reaches the result and the run's problems.
 import { test } from 'node:test';

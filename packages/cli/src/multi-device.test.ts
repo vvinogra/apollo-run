@@ -70,7 +70,8 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const leases: DeviceFilter[][] = [];
   const released: Driver[] = [];
   const pool: CliPool = {
-    list: async () => [],
+    // The devices as they are when the run is planned (a test may change them before it leases).
+    list: async () => [alice.device, bob.device],
     acquire: async () => { throw new Error('acquire is not used for multi-device tests'); },
     acquireMany: async (filters) => { leases.push([...filters]); return [alice, bob]; },
     release: async (d) => { released.push(d); },

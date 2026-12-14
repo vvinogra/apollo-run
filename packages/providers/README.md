@@ -9,7 +9,7 @@ This is the only package that imports vendor SDKs (the Vercel AI SDK `ai` and
 `@ai-sdk/*`). Other packages ask for a role (`planner`, `grounder`, `verifier`,
 `summarizer`) and never name a vendor; a test enforces that.
 
-Requirements: `openspec/changes/add-model-routing/specs/model-routing/spec.md`.
+Requirements: `openspec/specs/model-routing/spec.md`.
 
 ## Providers
 

@@ -2,7 +2,7 @@
 
 The appolo-run MCP server. A coding agent (Claude Code, Codex, Cursor, ...) starts it over stdio
 and calls its tools to run, inspect and fix mobile tests. Requirements:
-`openspec/changes/add-mcp-server/specs/mcp-server/spec.md`.
+`openspec/specs/mcp-server/spec.md`.
 
 ## Run
 
@@ -158,7 +158,7 @@ Planned (later beads): `generate_test`.
 ### Runs
 
 A run is the run `appolo run` makes: `runFromOptions` in `@appolo/runner`, which the CLI calls too,
-with the same options (profile, platform, device, env, retries, shards, strict, per-test caps, run
+with the same options (tags and excludeTags, profile, platform, device, env, retries, shards, strict, per-test caps, run
 cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
 schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
 installs the env's `app_file` on each leased device whose driver can, once per device per run. Two CLI options are not
@@ -235,10 +235,19 @@ tests by paths that stay inside the tests directory.
   where the `mcp:` limits came from. No tool argument grants any.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
-  releases its device when it ends, so an idle server holds none. A run whose every matching device
-  (the one it names, else every device of its platform, else of the platforms its env names an
-  app for: the env the run loads, read without secrets) is the one the host session holds is
-  refused, naming `release_device`, instead of waiting for it in silence.
+  releases its device when it ends, so an idle server holds none. A run is refused, naming
+  `release_device`, instead of waiting in silence, when the host session holds the device it names,
+  or when one of its tests (planned as the run plans them: tests, suite, tags, platform, env) could
+  use only the device the host session holds: every device of the run's platform, else of the
+  test's one platform (its single `platforms:` entry, or a device role's), else of the platforms
+  its env names an app for. Only a device the pool would lease or wait for counts (ready,
+  booting or offline, and not quarantined): a shut-down simulator, an unauthorized phone or a device
+  whose reset failed in an earlier run (the server's pool never leases it again) is no alternative
+  to the held device, and `acquire_device` neither counts it as a free device beside one a run uses
+  nor picks it. A test for a platform with no usable device at all is not refused: the run skips
+  it, as `appolo run` does, with a reason that says what to do (a quarantined device: check it,
+  then restart the server).
+  `stop_run` also cancels the run while it lists the devices before its first lease.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
   to every run and ends the host session (its device is released first), waits for them to end,
@@ -262,7 +271,7 @@ tests by paths that stay inside the tests directory.
 and answers in compact JSON. It reuses the report viewer's model (`@appolo/report-web`:
 `parseSummary`, `testAttempts`, `findReportedAttempt`, `buildTimeline`, `testVerdict`), so the
 agent sees what the viewer shows: the same verdict sources (`assertion`, `verifier`, `step`,
-`replay`, `budget`, `infra`), replay-cache and cost fields, and remember steps' values hidden the
+`replay`, `budget`, `infra`, `platform`), replay-cache and cost fields, and remember steps' values hidden the
 same way.
 
 - **Which run.** `runId` is an MCP run's id (`artifacts/mcp/<run id>/`, from this server or an

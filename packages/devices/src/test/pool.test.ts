@@ -5,7 +5,8 @@ import { existsSync, readFileSync, readdirSync, utimesSync, writeFileSync } from
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo, Driver } from '../types.js';
-import { DeviceLock, LocalDevicePool, PoolClosedError, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
+import { DeviceResetError } from '../types.js';
+import { DeviceLock, LEASABLE_STATES, LocalDevicePool, PoolClosedError, leasable, processStartTime, removeIfContent, removeIfOwned, usableDevices } from '../pool.js';
 // Every lock dir comes from testTempDir: several tests leave lock files behind on
 // purpose (owned by a fake "other process", or by a child that was killed), so
 // the dirs are removed after the file rather than relying on release().
@@ -214,6 +215,45 @@ test('acquire fails at once, with the reason, when matching devices exist but no
   await assert.rejects(poolWith([{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'x', osVersion: '18', state: 'shutdown' }]).acquire({ platform: 'ios' }), /sim-1 is shut down/);
   await assert.rejects(poolWith([{ id: 'R58M', platform: 'android', kind: 'physical', name: 'x', osVersion: '14', state: 'unauthorized' }]).acquire({ platform: 'android' }), /R58M is unauthorized/);
   assert.ok(Date.now() - started < 500);
+});
+
+test('leasable: exactly the states acquire leases or waits for; any other fails it at once', async () => {
+  const states: NonNullable<DeviceInfo['state']>[] = ['ready', 'offline', 'unauthorized', 'booting', 'shutdown', 'unsupported', 'needs_action'];
+  const outcomes: Record<string, string> = {};
+  for (const state of states) {
+    const device: DeviceInfo = { id: 'dev-1', platform: 'ios', kind: 'simulator', name: 'x', osVersion: '18', state };
+    const pool = poolWith([device], { notReadyTimeoutMs: 50 });
+    const outcome = await pool.acquire({ platform: 'ios' }).then(
+      async (d) => { await pool.release(d); return 'leased'; },
+      (e: unknown) => (/no usable ios device/.test((e as Error).message) ? 'failed at once' : 'waited'),
+    );
+    outcomes[state] = outcome;
+    assert.equal(leasable(device), outcome !== 'failed at once', `${state}: ${outcome}`);
+  }
+  // LEASABLE_STATES is ready plus the states acquire waits for, so the two cannot drift apart.
+  assert.deepEqual([...LEASABLE_STATES].sort(), ['booting', 'offline', 'ready']);
+  assert.deepEqual(states.filter((s) => outcomes[s] === 'waited').sort(), [...LEASABLE_STATES].filter((s) => s !== 'ready').sort());
+  assert.equal(outcomes['ready'], 'leased');
+  assert.equal(leasable({}), true, 'no state is ready');
+});
+
+test('usableDevices: a device the pool quarantined after a failed reset is not usable, however ready discovery lists it', async () => {
+  const list: DeviceInfo[] = [
+    { id: 'emu-X', platform: 'android', kind: 'emulator', name: 'x', osVersion: '14', state: 'ready' },
+    { id: 'emu-Y', platform: 'android', kind: 'emulator', name: 'y', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'z', osVersion: '18', state: 'shutdown' },
+  ];
+  const pool = poolWith(list, {
+    createDriver: async (d) => ({ ...fakeDriver(d, []), dispose: async (o?: { reset?: boolean }) => { if (o?.reset) throw new DeviceResetError(d.id, 'adb: device offline'); } }),
+  });
+  assert.deepEqual(usableDevices(list, pool).map((d) => d.id), ['emu-X', 'emu-Y']);
+  const x = await pool.acquire({ id: 'emu-X' });
+  await assert.rejects(pool.release(x, { reset: true }), DeviceResetError);
+  assert.deepEqual([...pool.quarantinedDevices().keys()], ['emu-X']);
+  assert.deepEqual(usableDevices(list, pool).map((d) => d.id), ['emu-Y'], 'the quarantined device is not usable');
+  await assert.rejects(pool.acquire({ id: 'emu-X' }), /reset of emu-X failed: not leased again/);
+  // A pool that quarantines nothing (no quarantinedDevices): only the state counts.
+  assert.deepEqual(usableDevices(list, {}).map((d) => d.id), ['emu-X', 'emu-Y']);
 });
 
 test('acquire waits for a booting device, but only up to notReadyTimeoutMs', async () => {

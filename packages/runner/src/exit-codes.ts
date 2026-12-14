@@ -28,6 +28,11 @@ import type { TestResult } from './run-test.js';
  * | run cancelled                                                        | 2    |
  * | a run problem: spec, config, device, release, sink, reports, retry  | 2    |
  * | no tests at all (empty suite)                                        | 2    |
+ * | skipped for its platform: excluded by the run's, or no usable device | none |
+ *
+ * A test skipped for its platform (its `platforms:` exclude the run's, or a run with no platform
+ * has no usable device of it) never ran and is not counted (runSuite does not pass it here); a run
+ * whose every test was skipped so has no tests: 2, as an empty suite.
  *
  * Why:
  * - A timeout or a test-level budget stop is 1: the test did not pass within the limits it
@@ -61,11 +66,11 @@ export interface ExitTest {
 
 /** A run-level problem that is not one test's result. Every kind is exit 2, unless it is a `warning`. */
 export type RunProblemKind =
-  /** The test files or suite could not be loaded or compiled (SpecError). */
+  /** The test files or suite could not be loaded or compiled (SpecError), or they leave no test to run. */
   | 'spec'
   /** Invalid run configuration (BudgetConfigError, bad flags). */
   | 'config'
-  /** No device matched, or the pool could not be reached. */
+  /** No device matched, or the pool could not be reached; or every test is for a platform with no usable device. */
   | 'no-device'
   /** Releasing, resetting or preparing a device (DeviceSetupError, such as an app install) failed. */
   | 'device'

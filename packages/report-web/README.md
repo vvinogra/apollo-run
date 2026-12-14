@@ -2,7 +2,7 @@
 
 Local report viewer for an `appolo run` artifacts dir: the runs it holds, each run's tests, and a
 test's step timeline with screenshots and, when the run was recorded (`appolo run --record-video`),
-its video in step with the steps. Requirements: `openspec/changes/add-report-web`.
+its video in step with the steps. Requirements: `openspec/specs/report-web/spec.md`.
 
 ```ts
 import { serveReport } from '@appolo/report-web';
@@ -108,7 +108,10 @@ is visible (and at once when the tab is shown again), and follows the run again 
 - **Decided by**: what settled each test's status, from summary.json's `type`, `reason` and
   `budgetScope` (`testVerdict`): an assertion, the pro verifier, the step's own verdict (with its
   cause: stuck, the step's action cap, a setup step, a model or device error), a budget stop
-  (timeout, cost or action limit, run cancel) or infrastructure. The shown attempt gets the same
+  (timeout, cost or action limit, run cancel), infrastructure, or the platform filter (a test whose
+  `platforms:` exclude the run's platform, or whose one platform has no usable device connected on a
+  run with no platform, type `platform`: listed as not executed with its reason,
+  counted in `totals.platformSkipped`, and never what makes a run an error). The shown attempt gets the same
   from its `result` line, and each step from its events: its assert, a `verify` event, a replay
   with no model call, or the budget stop that ended the attempt (on the main sequence's step it
   cut short, never on a teardown step, which runs under its own budget).

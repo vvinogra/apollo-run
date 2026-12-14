@@ -1,5 +1,5 @@
-// Scenario coverage for the report-web spec (openspec/changes/add-report-web/specs/report-web/spec.md,
-// openspec/specs/report-web/spec.md once the change is archived). Every scenario of the spec maps to
+// Scenario coverage for the report-web spec (openspec/specs/report-web/spec.md; the change
+// add-report-web is archived). Every scenario of the spec maps to
 // the tests that prove it, as `<path from the repo root> > <test name>`, the name being the test's
 // first argument as written (a template literal's `${...}` included). Scenarios are listed under
 // their requirement. The test at the end of this file checks the map: every scenario is listed, in
@@ -22,6 +22,9 @@
 // Scenario: Assertion failure
 //   packages/report-web/src/model.test.ts > testVerdict names what decided each status the runner reports
 //   scripts/e2e/report-web.test.mjs > report-web e2e: a failed test opens on the step that failed, said to be decided by an assertion; remembered values and secrets appear in no page and no response
+// Scenario: Skipped for the platform
+//   packages/report-web/src/model.test.ts > a test skipped for the platform: read with its reason, decided by the platform filter, and no error outcome unless nothing else ran
+//   packages/report-web/src/views.test.ts > a test skipped for the platform: listed with its reason, decided by the platform filter; counted apart in the run and the run list
 // Scenario: Replayed step
 //   packages/report-web/src/model.test.ts > buildTimeline: replayed, live and healed steps, their cost, models and verdicts
 //   scripts/e2e/report-web.test.mjs > report-web e2e: run list → run → test → timeline; a step shows its screenshot, verdict source, cost and cache hit
@@ -124,8 +127,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..', '..');
 /** This file, as the map names it. */
 const SELF = 'packages/report-web/src/report-web-spec.test.ts';
-/** The spec: the change's while it is proposed, the merged one once it is archived. */
-const SPECS = ['openspec/changes/add-report-web/specs/report-web/spec.md', 'openspec/specs/report-web/spec.md'];
+/** The spec (the add-report-web change is archived into it). */
+const SPECS = ['openspec/specs/report-web/spec.md'];
 
 /** `s` as regular expression source that matches it literally. */
 const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

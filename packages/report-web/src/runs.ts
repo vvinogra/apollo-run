@@ -266,7 +266,7 @@ async function readLiveRun(dir: string, id: string, parts: readonly string[], op
   const stopped = (await lastChange(dir, parts, attempts, since)) < since;
   return {
     id, suiteName: '', startedAt: null, durationMs: null, costUsd: null, budget: null,
-    totals: { tests, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 },
+    totals: { tests, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 },
     ...(stopped ? { unfinished: true as const } : { inProgress: true as const }),
   };
 }

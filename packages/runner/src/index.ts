@@ -40,6 +40,7 @@ export {
 export {
   DEFAULT_MAX_ROWS,
   JUNIT_FILE,
+  PLATFORM_SKIP_TYPE,
   SUMMARY_FILE,
   SUMMARY_JSON_FILE,
   errorType,
@@ -51,6 +52,7 @@ export {
   type ReportNotStarted,
   type ReportOptions,
   type ReportRun,
+  type ReportSkipped,
   type ReportTest,
   type RunSummaryJson,
   type RunSummaryJsonCache,
@@ -151,7 +153,9 @@ export {
 } from './allow.js';
 export {
   MAX_SHARDS,
+  deviceNeeds,
   runFromOptions,
+  type DeviceNeed,
   type RunFromOptions,
   type RunFromOptionsDeps,
   type RunFromOptionsResult,

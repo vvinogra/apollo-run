@@ -59,7 +59,7 @@ import {
   type StepAction,
   type TargetGrounding,
 } from '@appolo/agent';
-import type { DeviceFilter, DeviceInfo, Driver, Observation, Platform, Point, UiNode } from '@appolo/devices';
+import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@appolo/devices';
 import type { Env } from '@appolo/providers';
 import { ALLOW_NAMES } from '@appolo/runner';
 import { createRedactor, REDACTED, secretForms } from '@appolo/security';
@@ -555,14 +555,15 @@ export class HostSessions {
   /**
    * The pool filter for this request: a matching device that no run of this server leases, by id
    * (when one is ready), so the acquire does not queue behind a run. Refused when every matching
-   * device is leased by a run. Devices locked by another process are not visible here: the
-   * acquire then waits for them, bounded by HOST_ACQUIRE_TIMEOUT_MS. With `appPlatforms`, only
-   * devices of those platforms match (the platforms the session's app is for).
+   * device the pool would lease or wait for (`usableDevices`: not a shut-down simulator, nor one the
+   * pool quarantined after a failed reset) is leased by a run. Devices locked by another process
+   * are not visible here: the acquire then waits for them, bounded by HOST_ACQUIRE_TIMEOUT_MS. With
+   * `appPlatforms`, only devices of those platforms match (the platforms the session's app is for).
    */
   async #pick(pool: McpPool, req: AcquireRequest, signal: AbortSignal, appPlatforms?: readonly Platform[]): Promise<DeviceFilter> {
     const platform = req.platform ?? (appPlatforms?.length === 1 ? appPlatforms[0] : undefined);
     const filter: DeviceFilter = { ...(platform ? { platform } : {}), ...(req.deviceId ? { id: req.deviceId } : {}) };
-    const devices = await untilAborted(pool.list(), signal);
+    const devices = await untilAborted(pool.list(signal), signal);
     const named = devices.filter((d) => (!req.platform || d.platform === req.platform) && (!req.deviceId || d.id === req.deviceId));
     const matching = named.filter((d) => !appPlatforms || appPlatforms.includes(d.platform));
     if (matching.length === 0) {
@@ -581,9 +582,13 @@ export class HostSessions {
       );
     }
     const leased = new Set(pool.leased?.() ?? []);
-    const free = matching.filter((d) => !leased.has(d.id));
-    if (free.length === 0) {
-      const which = matching.length === 1 ? `device ${matching[0]!.id} is` : `every matching device (${matching.map((d) => d.id).join(', ')}) is`;
+    // A device the pool never waits for (shut down, unauthorized) or never leases again (quarantined
+    // after its reset failed) is no alternative to a busy one, nor a device to pin.
+    const busy = matching.filter((d) => leased.has(d.id));
+    const free = usableDevices(matching, pool).filter((d) => !leased.has(d.id));
+    if (free.length === 0 && busy.length > 0) {
+      const every = busy.length === matching.length ? 'every matching device' : 'every usable matching device';
+      const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;
       throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`);
     }
     const ready = free.find((d) => (d.state ?? 'ready') === 'ready');

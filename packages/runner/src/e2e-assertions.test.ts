@@ -1,5 +1,5 @@
 // End-to-end tests of deterministic assertions deciding test verdicts
-// (openspec/changes/add-deterministic-assertions): compiled tests run through runTest and the
+// (openspec/specs/assertions): compiled tests run through runTest and the
 // default assertion runner against a stateful fake app (@appolo/agent/testing) with a scripted fake
 // planner. Time is a fake clock, so the assertion's poll interval and timeout are deterministic.
 import { test } from 'node:test';

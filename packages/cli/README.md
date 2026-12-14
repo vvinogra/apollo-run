@@ -11,6 +11,31 @@ Runs the selected tests (all tests when no paths are given) and writes `junit.xm
 (default `./artifacts`). Run `appolo --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
 
+Selection: `--suite <name|file>` runs a suite, by name from the suites dir (`smoke` is
+`.appolo/suites/smoke.yaml`) or by a file path relative to the current directory (any value with a
+`/` or a `.yaml`/`.yml` ending: `--suite smoke.yaml` is `./smoke.yaml`); test paths, `--tag` and
+`--exclude-tag` narrow it. When the tag filters leave out every test, the run exits 2 with a `spec`
+problem such as `no test matches --tag nosuch (2 left out by tag filters)`.
+
+With `--platform`, a test whose `platforms:` exclude it is skipped: a `skipped <id>: <reason>` line
+on stdout, a `<skipped message="<reason>"/>` testcase in `junit.xml`, a `skipped` row in
+`summary.md` and an entry with status `skipped` and type `platform` in `summary.json` (counted in
+`totals.skipped` and `totals.platformSkipped`). `--device` without `--platform` does the same for
+the device's platform, as the device pool lists it (a device it does not list is a `device <id> not
+found` error). With neither, a test whose `platforms:` lists one platform (or a device role pinned
+to one) leases only a device of it; the devices are listed once before the first lease, and when
+none of that platform is usable, the test is skipped the same way, with the reason `test runs on
+ios only; no ios device connected; connect or boot one, or pass --platform android to run only the
+android tests` (the `--platform` hint only when the other platform has a usable device). A device
+counts when a lease takes it or waits for it: ready, booting or offline, busy or not. A shut-down
+simulator (Xcode lists every one) or an unauthorized or needs-action device does not, as a lease
+fails on it at once; the reason then names the devices (the first three, by id, never by name) and
+what to do about each (`no usable ios device (sim-1 is shut down: boot it first; phone-2 is
+unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip never
+changes the exit code; a run whose every test was skipped has no tests and exits 2, with a problem
+that names the platforms with no usable device. Ctrl-C while the devices are listed
+cancels the run without waiting for discovery to time out.
+
 Ctrl-C (or SIGTERM):
 
 - The first cancels the run (`appolo: cancelling the run (stopping the devices, writing

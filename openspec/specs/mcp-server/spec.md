@@ -1,0 +1,271 @@
+# mcp-server Specification
+
+## Purpose
+
+The MCP server lets a coding agent list, run, follow and stop appolo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe and act inside the workspace's apps unless the user opts in to others. It runs on stdio under user-level run limits and opt-ins, never types secrets, masks secrets and remembered values, and installs into common coding agents' MCP configs without disturbing them.
+
+## Requirements
+
+### Requirement: Stdio server
+The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 protocol revisions, SHALL write only JSON-RPC messages to stdout, SHALL validate every tool's arguments with a schema that rejects unknown keys, SHALL NOT return secret values, and SHALL exit when stdin closes or on SIGHUP, SIGINT or SIGTERM.
+
+#### Scenario: Host lists and calls tools
+- **WHEN** a host starts `appolo-mcp` in a project and calls `version`
+- **THEN** it gets the server version and the workspace root, and stdout carries nothing but JSON-RPC
+
+#### Scenario: Unknown argument
+- **WHEN** a tool is called with an argument it does not declare
+- **THEN** the call returns a tool error and the tool does not run
+
+#### Scenario: Host goes away
+- **WHEN** the host closes the server's stdin, or exits so that all of the server's pipes close
+- **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
+
+### Requirement: Run from an agent
+The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options, tag filters included), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `appolo run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
+
+#### Scenario: Agent runs a test
+- **WHEN** the agent calls run_test
+- **THEN** it gets a run id and can poll status until done
+
+#### Scenario: Agent stops a run
+- **WHEN** the agent calls stop_run for a running run
+- **THEN** the current step finishes, no other test starts, the reports are written and the run ends cancelled
+
+### Requirement: Run limits
+Every run started from MCP SHALL have a run cost limit, by default the CLI's, and a call SHALL be refused when it asks for a higher limit than the user-level config allows. The server SHALL run one run at a time unless the user-level config allows more, SHALL share one device pool between runs, and at shutdown SHALL cancel its runs and release the pool.
+
+#### Scenario: Cost limit over the cap
+- **WHEN** run_test asks for a run cost limit above the server's limit
+- **THEN** the call is a tool error and nothing runs
+
+#### Scenario: Second run while one runs
+- **WHEN** a run is running and the agent calls run_suite
+- **THEN** the call is refused, naming the running run
+
+#### Scenario: Server shuts down mid-run
+- **WHEN** the host closes the server while a test runs
+- **THEN** the run is cancelled, its device released and the pool shut down before the server exits
+
+### Requirement: Server cost total
+When the user-level config sets a cost total for the server, the runs of one server process SHALL NOT together be given more than it: a run's limit SHALL be lowered to what is left, and a call SHALL be refused when it asks for more than is left or nothing is left. Model calls in flight when a limit is reached are still charged, so a run MAY end over its limit and the runs over the total by as much.
+
+#### Scenario: Server total used up
+- **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_test
+- **THEN** the call is a tool error and nothing runs
+
+### Requirement: Trace inspection
+`inspect_trace` SHALL return, for one attempt of one test of a run (default: the attempt the summary's result comes from, as the report viewer picks it, else the last), the test verdict and its source, each step's status, verdict source, actions, cache use, cost, time and failure reason, and for one step (default: the first that did not pass) its recorded screen and screenshot. It SHALL read only files inside the run's directory and SHALL cap its output.
+
+#### Scenario: Agent inspects a failed test
+- **WHEN** the agent calls inspect_trace for a failed test without a step
+- **THEN** it gets every step's verdict source and failure reason, and the first step that did not pass with the screen's elements and its screenshot path
+
+#### Scenario: Retried test
+- **WHEN** the agent calls inspect_trace for a retried test without an attempt
+- **THEN** the attempt the summary's result comes from is shown (the last, unless a retry ended in an error and the failed attempt before it was kept), and passing attempt 1 shows the first
+
+#### Scenario: Run still running
+- **WHEN** the agent calls inspect_trace while the run is running
+- **THEN** it gets the trace so far, marked running, and a last line still being written is ignored
+
+#### Scenario: CLI run in progress
+- **WHEN** the agent calls inspect_trace with runId `cli` while a newer `appolo run` rewrites a test's events.jsonl and the older summary.json is still there
+- **THEN** the summary is ignored for that test, only the newer attempts are shown, and the run is marked unfinished
+
+#### Scenario: Path outside the run
+- **WHEN** a run or test id holds `..`, or a file of the run is a symlink out of its directory
+- **THEN** the call is a tool error and nothing outside the run's directory is read
+
+#### Scenario: Screenshot inline
+- **WHEN** the agent asks for the screenshot and it is at most 1.5 MiB
+- **THEN** it is sent as an image; a larger one is given by path only
+
+### Requirement: Trace masking
+`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list; any attempt's key the shown attempt's `memoryMasked` does not name counts as not confirmed.
+
+#### Scenario: Secret on the screen
+- **WHEN** the selected step's element list holds a secret value and the agent asks for its screenshot
+- **THEN** the element shows `***`, no part of the secret appears even where a text is cut, and the screenshot is not sent
+
+#### Scenario: Remembered value used later
+- **WHEN** a remember step read `493817` from a recorded screen and a later step typed it
+- **THEN** the trace shows `${memory.code}` wherever the value was (typed text, reasoning, element list, messages) and sends no screenshot of those steps
+
+#### Scenario: Value shown in another form
+- **WHEN** a later step types `${memory.code}` one digit per box and the next step on that device shows `493 817`
+- **THEN** neither step's screenshot is sent
+
+#### Scenario: Value not confirmed
+- **WHEN** a remember step's selector reads a text of the value's length on one recorded screen only and no later step uses the value
+- **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
+
+#### Scenario: Attempt the runner did not mask
+- **WHEN** attempt 1's events have no `memoryMasked` and attempt 2, which the runner masked, remembered `code`
+- **THEN** inspecting attempt 1 lists `code` in `unmaskedMemory` and sends no screenshot of it; once the runner masked attempt 1 for `code` too, nothing is listed; an older runner's `memoryMasked: true` counts as attempt 1's own keys only
+
+#### Scenario: Remask that failed
+- **WHEN** attempt 1's result line says `memoryMasked: ["code"]` and attempt 2 also remembered `token`
+- **THEN** inspecting attempt 1 lists `token`, not `code`, and sends no screenshot of it; a second call reads attempt 2 again only once its file changed
+
+### Requirement: Installer
+`appolo mcp install` SHALL add the server to a coding agent's MCP config (Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI), the user's unless the project scope is asked for, keeping every other byte, backing the file up to the user's state directory, writing atomically and changing nothing when run again. It SHALL write nothing when the file does not parse or a symlink leads outside home and the project. `uninstall` SHALL remove only its entry.
+
+#### Scenario: Merge into an existing config
+- **WHEN** the client's config holds other servers and the user runs install
+- **THEN** the appolo entry is added, every other byte of the file is unchanged and the previous file is saved under `~/.appolo/backups/`, never replacing an existing file
+
+#### Scenario: Malformed config
+- **WHEN** the config file is not valid JSON or TOML
+- **THEN** install fails and the file is not written
+
+#### Scenario: Symlink out of home
+- **WHEN** the config path is a symlink to a file outside the home directory and the project
+- **THEN** install refuses and nothing is written
+
+#### Scenario: No registry package
+- **WHEN** the user installs for any client
+- **THEN** the entry runs this checkout's node and CLI by absolute path, never a package fetched from a registry
+
+#### Scenario: Project scope
+- **WHEN** the user installs with `--scope project`
+- **THEN** the project file gets the entry, the command warns that it holds absolute paths on this machine and must not be committed, and no backup is left in the project
+
+#### Scenario: Skills
+- **WHEN** the user installs for Claude Code with `--with-skills`
+- **THEN** the appolo skills, ported from finalrun with their attribution, are copied to its skills folder
+
+#### Scenario: Linked skills
+- **WHEN** an installed skill's path leads through a symlink
+- **THEN** install and uninstall both follow it when it stays inside home or the project, both refuse it when it leads elsewhere, and neither writes or removes a file in the appolo-run checkout, so the bundled skill is never deleted
+
+#### Scenario: Private backups
+- **WHEN** `~/.appolo` or `~/.appolo/backups` is a symlink or belongs to another user
+- **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
+
+### Requirement: Host-agent mode
+`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
+
+#### Scenario: No API key
+- **WHEN** no provider key is set
+- **THEN** observe and act still work
+
+#### Scenario: Stale index
+- **WHEN** act names an element index and the screen no longer shows that element as the last observation did
+- **THEN** the call is a tool error and nothing is performed
+
+#### Scenario: Outside the app
+- **WHEN** act launches an app other than the session's, or asks for clearState without the user's opt-in
+- **THEN** the call is refused and nothing reaches the device
+
+#### Scenario: Device used by a run
+- **WHEN** a run of the server holds the only usable matching device (a shut-down simulator, or a device the server's pool quarantined after a failed reset, is none) and the agent calls acquire_device
+- **THEN** the call is refused, saying a run uses the device
+
+#### Scenario: Quarantined device
+- **WHEN** two matching devices are ready, the server's pool quarantined one after its reset failed, and the agent calls acquire_device
+- **THEN** the session leases the other device
+
+#### Scenario: Run behind the host session
+- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for; a shut-down simulator, an unauthorized phone or a quarantined device is none)
+- **THEN** the run is refused, naming release_device
+
+#### Scenario: Call cut short
+- **WHEN** an act call was cancelled after its time limit and its device action is still running
+- **THEN** the next observe or act waits briefly for it, else is refused, and nothing else reaches the device meanwhile
+
+#### Scenario: Idle session
+- **WHEN** a host session has no observe or act call for 10 minutes
+- **THEN** its device is released and later calls on it say the session ended
+
+### Requirement: Host session app
+A host session SHALL be for one of the workspace envs' apps; a session for another app SHALL need `other-apps`, one with no app `other-apps` or `leave-app`, in the user-level config's `allow:`, and system apps and browsers SHALL NOT be a session's app without `other-apps` even when an env names them.
+
+#### Scenario: Another app
+- **WHEN** acquire_device names an app that no workspace env has as its app, or a browser or the settings app that an env names, and the user's config does not allow other apps
+- **THEN** the call is refused and no device is leased
+
+#### Scenario: No app
+- **WHEN** acquire_device names no app, no env names one for the device's platform, and the user's config allows neither other apps nor leaving the app
+- **THEN** the call is refused and no device is leased
+
+#### Scenario: Opt-in in the workspace config
+- **WHEN** the workspace `appolo.config.yaml` has `allow: [other-apps, clear-state]`
+- **THEN** it grants nothing: acquire_device for another app is refused and act refuses clearState
+
+### Requirement: Host session boundary
+`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
+
+#### Scenario: Left the app
+- **WHEN** another app is in the foreground, even one that came to the front after the host's last observation, or an action touches the status or navigation bar
+- **THEN** the touch is refused, and outside the app every action but back and launching the session's app is refused until the app is back
+
+#### Scenario: Permission prompt
+- **WHEN** a permission prompt is in the foreground and the user's config does not allow setting permissions
+- **THEN** only back is performed on it
+
+#### Scenario: iOS system alert
+- **WHEN** a SpringBoard alert is shown over the session's app on iOS and the user's config does not allow setting permissions
+- **THEN** observe says a system dialog is in front, and act performs nothing until it is gone
+
+#### Scenario: Another app's window
+- **WHEN** on Android a touch of the action lands on a window of another package than the app's, the foreground's or a keyboard's, such as a heads-up notification
+- **THEN** the action is refused and nothing reaches the device
+
+#### Scenario: Share chooser
+- **WHEN** the android package is in the foreground and act taps anything but an app-not-responding or crash dialog's button
+- **THEN** the tap is refused and nothing reaches the device; back is performed
+
+#### Scenario: Tap brings another app to the front
+- **WHEN** input_text's tap on its field brings another app or a system dialog to the front
+- **THEN** the text is not typed and the result's error says why
+
+### Requirement: Host mode types no secrets
+Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal before any text is cut, and an observation in which any node's text was masked SHALL send no screenshot.
+
+#### Scenario: Secret on the screen
+- **WHEN** the screen shows the value of any env's secret, even a 6-digit one or on an element the element list leaves out
+- **THEN** the value is masked and no screenshot is sent
+
+#### Scenario: Secret across a refusal's cut
+- **WHEN** a refusal quotes an element whose text holds a secret value across the point where the text is cut
+- **THEN** no part of the value is in the refusal
+
+#### Scenario: Short secret inside a word
+- **WHEN** a secret value under 8 characters appears only next to a letter or digit (inside a longer word or id), or in a package name (the foreground app, an app a message names)
+- **THEN** it is not masked there, and the screenshot is sent unless something else on the screen is masked
+
+#### Scenario: Placeholder refused
+- **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
+- **THEN** the call is refused, saying to use a test with secrets and run_test, and nothing is typed or performed
+
+### Requirement: Diagnose
+`diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
+
+#### Scenario: No adb
+- **WHEN** adb is missing
+- **THEN** diagnose says so and how to install it
+
+#### Scenario: Unauthorized device
+- **WHEN** the only device is an Android device that is unauthorized
+- **THEN** the device check fails and says to accept the USB debugging prompt
+
+#### Scenario: Optional tool missing
+- **WHEN** mitmdump is missing
+- **THEN** its check is a warning with how to install it, and the result is still ok
+
+#### Scenario: Not a Mac
+- **WHEN** diagnose runs on Linux
+- **THEN** the Xcode, simulator and devicectl checks are skipped, and fail only when iOS was asked for
+
+#### Scenario: Hung tool
+- **WHEN** a host command does not answer within its timeout, or the checks do not finish within the diagnosis deadline
+- **THEN** its check says it timed out and diagnose still returns, with the checks that finished
+
+#### Scenario: Nothing can run
+- **WHEN** on a Mac an Android device is ready but the driver APKs are not built and no simulator is booted
+- **THEN** those checks fail and diagnose is not ok
+
+#### Scenario: Real iPhone only
+- **WHEN** on a Mac a real iPhone and its signed runner are ready but no simulator is booted and the simulator runner is not built
+- **THEN** the simulator checks only warn and diagnose is ok, also when iOS was asked for

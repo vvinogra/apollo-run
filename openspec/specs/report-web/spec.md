@@ -1,4 +1,10 @@
-## ADDED Requirements
+# report-web Specification
+
+## Purpose
+
+The report viewer shows runs, tests, attempts and steps (screenshots, actions, verdict and its source, cost, cache use) from a run's artifacts, follows a run in progress over server-sent events, and plays an attempt's recording in step with its steps. It is served read-only on loopback behind a session token and a strict Content-Security-Policy, keeps no recording that may show a secret or remembered value, and the pages it builds never show a remembered value.
+
+## Requirements
 
 ### Requirement: Report viewer
 The report SHALL list the runs in an artifacts dir (its `summary.json` and those of its direct subdirectories), a run's tests with status, duration and message, and a test's steps in order from its `events.jsonl` with status, message, actions and screenshots. Text from these files SHALL be rendered as text, never parsed as HTML.
@@ -16,11 +22,15 @@ The report SHALL list the runs in an artifacts dir (its `summary.json` and those
 - **THEN** the report shows those characters and creates no element from them
 
 ### Requirement: Verdict, cost and cache
-The report SHALL show what decided each test's status (assertion, verifier, step verdict, budget stop or infrastructure) and why; each test's cost over every attempt; the run's cost against its budget; replay-cache counts per test and run; and per step its cost and whether it was replayed, run live or healed. A field an older summary lacks SHALL be shown as unknown or left out, never guessed.
+The report SHALL show what decided each test's status (assertion, verifier, step verdict, budget stop, infrastructure or platform filter) and why; each test's cost over every attempt; the run's cost against its budget; replay-cache counts per test and run; and per step its cost and whether it was replayed, run live or healed. A field an older summary lacks SHALL be shown as unknown or left out, never guessed.
 
 #### Scenario: Assertion failure
 - **WHEN** a test failed because an `assert:` failed
 - **THEN** the report says an assertion decided it
+
+#### Scenario: Skipped for the platform
+- **WHEN** the run skipped a test because its `platforms` exclude the run's platform, or no usable device of its one platform was connected
+- **THEN** the run lists it as not executed, decided by the platform filter, with the reason, and the run is not shown as an error for it
 
 #### Scenario: Replayed step
 - **WHEN** a step's actions were replayed from the cache

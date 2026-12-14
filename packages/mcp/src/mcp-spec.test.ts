@@ -1,5 +1,5 @@
-// Scenario coverage for the mcp-server spec (openspec/changes/add-mcp-server/specs/mcp-server/spec.md,
-// openspec/specs/mcp-server/spec.md once the change is archived). Every scenario of the spec maps
+// Scenario coverage for the mcp-server spec (openspec/specs/mcp-server/spec.md; the change
+// add-mcp-server is archived). Every scenario of the spec maps
 // to the tests that prove it, as `<path from the repo root> > <test name>`, the name being the
 // test's first argument as written (a template literal's `${...}` included). Scenarios are listed
 // under their requirement, since two requirements have a scenario of the same name. The test at the
@@ -25,6 +25,7 @@
 // Requirement: Run from an agent
 // Scenario: Agent runs a test
 //   packages/mcp/src/runs.test.ts > run_test: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts
+//   packages/mcp/src/runs.test.ts > run_test and run_suite take tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem
 //   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
 // Scenario: Agent stops a run
 //   packages/mcp/src/runs.test.ts > stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released
@@ -114,9 +115,15 @@
 //   packages/mcp/src/host.test.ts > host-agent: the planner's policy refuses other apps, clearState, leaving the app, device settings and biometrics unless the user allows them
 // Scenario: Device used by a run
 //   packages/mcp/src/host.test.ts > host-agent: a device a run is using is refused; another one is leased
+//   packages/mcp/src/host.test.ts > host-agent: acquire_device is refused when a run uses the only usable device; a shut-down simulator is no free device
+// Scenario: Quarantined device
+//   packages/mcp/src/host.test.ts > host-agent: a device the pool quarantined after a failed reset is no usable device: acquire_device pins another free one, and it is no alternative to the held one
 // Scenario: Run behind the host session
 //   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds every device it could use
 //   packages/mcp/src/host.test.ts > host-agent: a run without a platform is refused when the host session holds every device of the platforms its env names an app for
+//   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds the only device of the platform one of its tests runs on, as the run selects its tests
+//   packages/mcp/src/host.test.ts > host-agent: a shut-down simulator or an unauthorized phone is no alternative to the device the host session holds: the run is refused; a booting simulator is one
+//   packages/mcp/src/host.test.ts > host-agent: a device the pool quarantined after a failed reset is no usable device: acquire_device pins another free one, and it is no alternative to the held one
 //   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
 // Scenario: Call cut short
 //   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back
@@ -190,8 +197,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..', '..');
 /** This file, as the map names it. */
 const SELF = 'packages/mcp/src/mcp-spec.test.ts';
-/** The spec: the change's while it is proposed, the merged one once it is archived. */
-const SPECS = ['openspec/changes/add-mcp-server/specs/mcp-server/spec.md', 'openspec/specs/mcp-server/spec.md'];
+/** The spec (the add-mcp-server change is archived into it). */
+const SPECS = ['openspec/specs/mcp-server/spec.md'];
 
 /** `s` as regular expression source that matches it literally. */
 const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -99,9 +99,15 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
     assert.deepEqual(result.steps.map((s) => s.device), ['alice', 'alice', 'bob', 'alice', 'bob', 'bob']);
     // The selector names the value itself, so reports mask it like the value (appolo-ins.5).
     assert.equal(result.steps[3]!.message, 'remembered entry (18 characters) from "text:${memory.entry}"');
-    // Events sent before the read (alice's Settings screen in step 1) keep it; from the read on it is masked.
+    // Events sent before the read keep it: alice's Settings screen in step 1, and the remember
+    // step's own step-start, whose selector is the test's text. Every event after that is masked.
     const readAt = events.findIndex((e) => e.type === 'step-start' && e.kind === 'remember');
-    assert.ok(!JSON.stringify({ result, later: events.slice(readAt) }).includes('Network & internet'), 'masked in the result and later events');
+    assert.ok(readAt > 0);
+    const later = events.slice(readAt + 1);
+    assert.ok(later.some((e) => e.type === 'agent' && e.event.type === 'observe'), 'bob\'s screens were observed after the read');
+    const leaked = later.filter((e) => JSON.stringify(e).includes('Network & internet')).map((e) => e.type === 'agent' ? `agent:${e.event.type}` : e.type);
+    assert.deepEqual(leaked, [], 'later events are masked');
+    assert.ok(!JSON.stringify(result).includes('Network & internet'), 'the result is masked');
     assert.equal(result.teardown?.status, 'passed', result.teardown?.message);
     assert.ok(result.deviceSettled);
     const starts = events.filter((e) => e.type === 'step-start').map((e) => (e as { device?: string }).device);

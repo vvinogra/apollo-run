@@ -1302,14 +1302,15 @@ test('a real run with a remember step: the runner\'s messages as they are today,
   const status = await run(w, { tests: ['pair'], waitS: 30 });
   assert.equal(status.outcome, 'passed', JSON.stringify(status));
 
-  // What the runner writes today: the remember message gives the length and the filled-in
-  // selector, the assertion message quotes its filled-in selector, and the value is in the file.
+  // What the runner writes today: the remember message gives the length and the selector, later
+  // messages and events keep ${memory.code}, and the value is in the file only in what was observed
+  // before the remember step read it.
   const raw = await readFile(path.join(w.root, 'artifacts', 'mcp', status.runId, 'tests', 'pair', 'events.jsonl'), 'utf8');
   const records = raw.trim().split('\n').map((line) => JSON.parse(line) as { type: string; step?: { kind: string; text: string; message: string } });
   const ends = records.filter((r) => r.type === 'step-end').map((r) => r.step!);
   assert.deepEqual([ends[2]?.kind, ends[2]?.text, ends[2]?.message], ['remember', 'remember code: text of id:pair_code', 'remembered code (6 characters) from "id:pair_code"']);
   assert.equal(ends[4]?.text, JSON.stringify({ visible: 'text:${memory.code}' }));
-  assert.match(ends[4]?.message ?? '', new RegExp(`^"text:${REMEMBERED}" is visible`));
+  assert.match(ends[4]?.message ?? '', /^"text:\$\{memory\.code\}" is visible/);
   assert.ok(raw.includes(REMEMBERED));
 
   for (let step = 0; step <= 4; step++) {

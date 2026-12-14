@@ -102,7 +102,7 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
       issues.push(
         source.issue(
           ['secrets', key],
-          `the value of ${envVar} is shorter than ${MIN_SCRUBBABLE_SECRET_LENGTH} characters and could not be scrubbed from logs; use a longer value or pass --allow-short-secrets`,
+          `the value of ${envVar} is shorter than ${MIN_SCRUBBABLE_SECRET_LENGTH} characters and could not be scrubbed from logs; use a longer value`,
         ),
       );
     }

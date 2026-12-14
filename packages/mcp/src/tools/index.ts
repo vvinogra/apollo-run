@@ -7,7 +7,7 @@ import { getRunTool, runSuiteTool, runTestTool, stopRunTool } from './run.js';
 import { versionTool } from './version.js';
 
 /**
- * The tools `createServer` exposes, in this order. Planned (later beads): generate_test.
+ * The tools `createServer` exposes, in this order.
  */
 export const BUILTIN_TOOLS: readonly AnyTool[] = [
   versionTool,

@@ -176,5 +176,6 @@ usage error.
 ## Installing the `appolo` command
 
 The build (`npm run build`) marks `dist/bin.js` executable. npm links the `appolo` bin at install
-time, before the first build: after a fresh `npm ci && npm run build`, run it as `npm exec appolo`
-or run `npm ci` again to relink it.
+time, and skips it while `dist/bin.js` does not exist yet: after a fresh `npm ci && npm run build`,
+run `node packages/cli/dist/bin.js`, or run `npm ci` again to link the bin, after which
+`npm exec appolo` works.

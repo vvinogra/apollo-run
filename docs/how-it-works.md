@@ -30,7 +30,8 @@ or `appolo.config.yaml`:
   cache/    the replay cache (written by runs)
 ```
 
-`appolo.config.yaml` can move those folders (`paths:`) and hold a `models:` section. The full
+`appolo.config.yaml` can move the tests, flows, env and suites folders (`paths:`; the cache stays
+in `.appolo/cache`) and hold a `models:` section. The full
 example workspace is in [`examples/`](../examples).
 
 ## 2. The test DSL
@@ -67,8 +68,9 @@ teardown:
 | `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
 | `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
 
-`expected_state` entries are checked at the end: text is judged by the agent (by an independent
-verifier in the `pro` profile), and `assert:` entries are checked deterministically.
+`expected_state` text entries are judged together with the last action step of `steps` (by the
+planner, or by the independent verifier in the `pro` profile), and its `assert:` entries are checked
+deterministically.
 
 References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
 never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
@@ -161,7 +163,8 @@ Details: [packages/devices/README.md](../packages/devices/README.md).
 ## 4. Models
 
 Every model call goes through `@appolo/providers`, which picks a model per role: `planner`,
-`grounder` and `verifier`. Model ids are `provider/model`: `anthropic/...`,
+`grounder` and `verifier` (`models.roles` also accepts `summarizer`, which nothing calls yet). There
+is no built-in default: set `models.default` (or `APPOLO_MODEL`), or a run stops with a config error. Model ids are `provider/model`: `anthropic/...`,
 `openai/...`, `google/...`, `google-vertex/...`, `amazon-bedrock/...`, `ollama/...`, or any
 OpenAI-compatible endpoint you name. API keys come from environment variables, never from a file.
 
@@ -208,12 +211,14 @@ short summary (with no model call), and each step has an action limit.
 
 ## 6. Budgets
 
-| Limit | Set with | When reached |
-| --- | --- | --- |
-| Test time | `timeout_s`, `--timeout-s` | the test stops with reason `timeout` (exit 1) |
-| Test cost | `max_cost_usd`, `--max-cost-usd` | the test stops with reason `budget` (exit 1) |
-| Device actions | `max_actions`, `--max-actions` | the test stops with reason `budget`, scope `actions` (exit 1) |
-| Run cost | `--max-run-cost-usd` (default $20) | running tests stop and no new test starts (exit 2) |
+| Limit | Set in the test | Capped from the CLI | When reached |
+| --- | --- | --- | --- |
+| Test time | `timeout_s` | `--timeout-s` | the test stops with reason `timeout` (exit 1) |
+| Test cost | `max_cost_usd` | `--max-cost-usd` | the test stops with reason `budget` (exit 1) |
+| Device actions | `max_actions` | `--max-actions` | the test stops with reason `budget`, scope `actions` (exit 1) |
+| Run cost | | `--max-run-cost-usd` (default $20) | running tests stop and no new test starts (exit 2) |
+
+A CLI cap only lowers a test's own limit, never raises it.
 
 Teardown runs under its own budget. Spend against each limit is in the reports.
 
@@ -243,9 +248,9 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | `junit.xml` | One testcase per test, with skips, failures, flaky reruns and warnings. |
 | `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. |
 | `summary.md` | The same as a Markdown table, for a CI job summary. |
-| `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus screenshots. Retries go under `attempts/<n>/`. |
-| `video.mp4` | With `--record-video`: the attempt's screen, in step with the events. |
-| `network.har` | With `--capture-network` (Android): the attempt's HTTP(S) traffic through mitmdump, redacted. |
+| `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
+| `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
+| `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
 
 Exit codes: `0` passed, `1` a test failed, `2` a config or infrastructure error (also a cancelled
 run, or a run where every test was skipped), `130` a second Ctrl-C. A test that passes on a retry
@@ -282,7 +287,9 @@ appolo run --allow biometrics,deep-links     # agent opt-ins for this run
 ```
 
 `appolo --help` lists every flag. The appolo packages are not published to npm: build from a
-checkout (`npm ci && npm run build`) and run `node packages/cli/dist/bin.js` or `npm exec appolo`.
+checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
+checkout `npm exec appolo` works once `npm ci` has run again after the first build, which links the
+bin.
 For CI, see [examples/ci](../examples/ci/README.md).
 
 ## 10. The MCP server

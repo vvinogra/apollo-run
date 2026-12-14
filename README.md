@@ -13,7 +13,7 @@ It runs today on Android emulators and devices, iOS simulators, and iPhones and 
 - **An agent loop** that observes, plans, grounds and acts, in a fast `flash` profile or a `pro` profile with pre-action validation and an independent verifier.
 - **Any model provider**: Anthropic, OpenAI, Google, Vertex AI, Bedrock, Ollama or any OpenAI-compatible endpoint, chosen per role.
 - **A replay cache**: passing steps replay with no model call, and a step whose screen changed runs live and heals its own entry.
-- **CI output**: JUnit XML, `summary.json`, `summary.md`, exit codes 0, 1 and 2, retries with flaky tagging, sharding across devices, time, cost and action budgets.
+- **CI output**: JUnit XML, `summary.json`, `summary.md`, CI exit codes, retries with flaky tagging, sharding across devices, time, cost and action budgets.
 - **Reports**: a local report viewer with step timelines, screenshots, video in step with the steps and Android network capture (HAR), with secrets masked.
 - **An MCP server** for coding agents: run YAML tests, or let the agent drive the device itself (host-agent mode, no API key).
 
@@ -39,7 +39,7 @@ The full DSL is in [docs/how-it-works.md](docs/how-it-works.md#2-the-test-dsl) a
 
 ## Install
 
-Requirements: Node 22.12+, the Android SDK (adb) for Android, Xcode 16+ for iOS.
+Requirements: Node 22.12+; for Android the Android SDK (adb) and JDK 17 to build the driver; for iOS Xcode 16+, `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2` (see [drivers/README.md](drivers/README.md)).
 
 ```bash
 git clone https://github.com/vvinogra/appolo-run && cd appolo-run
@@ -49,13 +49,20 @@ export APPOLO_ALLOW_HELPER_INSTALL=1    # consent to install the on-device drive
 export ANTHROPIC_API_KEY=...            # or another provider's key
 ```
 
-Then, from your app's appolo workspace:
+Name the model to use. There is no default, so without this `appolo run` stops with `No model for role "planner"` (exit 2). Put it in your user config, `~/.config/appolo/config.yaml`:
+
+```yaml
+models:
+  default: anthropic/claude-sonnet-5-5   # any provider/model; see packages/providers
+```
+
+`APPOLO_MODEL=anthropic/claude-sonnet-5-5` in the environment works too. Then, from your app's appolo workspace:
 
 ```bash
 node /path/to/appolo-run/packages/cli/dist/bin.js run --platform android
 ```
 
-Inside the checkout, `npm exec appolo -- run ...` works too. [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
+Inside the checkout, `npm exec appolo -- run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists). [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
 
 **Not on npm.** The `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
 
@@ -68,7 +75,7 @@ appolo run --suite smoke --platform ios      # a suite on iOS only
 appolo run --tag smoke --shards 2 --retries 1 --record-video
 ```
 
-`appolo run` writes `junit.xml`, `summary.md`, `summary.json` and per-test events, screenshots and videos to `./artifacts`, and exits 0 (passed), 1 (a test failed) or 2 (config or infrastructure error). `appolo --help` lists every flag. [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator, and [packages/cli](packages/cli/README.md) has the details of selection, opt-ins, device reset and video.
+`appolo run` writes `junit.xml`, `summary.md`, `summary.json` and per-test events, screenshots and videos to `./artifacts`, and exits 0 (passed), 1 (a test failed), 2 (config or infrastructure error, or a cancelled run) or 130 (a second Ctrl-C). `appolo --help` lists every flag. [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator, and [packages/cli](packages/cli/README.md) has the details of selection, opt-ins, device reset and video.
 
 ## Coding agents
 

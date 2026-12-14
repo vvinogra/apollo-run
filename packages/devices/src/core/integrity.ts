@@ -114,8 +114,7 @@ function copyTree(src: string, dest: string): void {
 
 export interface HelperInstallOptions {
   /**
-   * Explicit consent to install appolo-run's helper on the device
-   * (`allowHelperInstall: true` in config or `--allow-helper-install`).
+   * Explicit consent to install appolo-run's helper on the device.
    * Default: `APPOLO_ALLOW_HELPER_INSTALL=1` in the environment.
    */
   consent?: boolean;

@@ -85,7 +85,7 @@ enum AppoloActions {
             let key = keyboard.buttons[label]
             if key.exists && key.isHittable {
                 key.tap()
-                if keyboard.waitForNonExistence(withTimeout: 1.0) { return (true, "") }
+                if keyboard.waitForNonExistence(timeout: 1.0) { return (true, "") }
             }
         }
         return (false, "keyboard has no dismiss key; not pressing Return or dragging, which could change the app")

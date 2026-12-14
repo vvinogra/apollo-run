@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { Adb, parseAdbDevices } from '../android/adb.js';
 import { quoteDeviceArg, assertAppId } from '../core/quote.js';
@@ -49,4 +52,49 @@ test('discovery: adb devices and simctl list', async () => {
   ]);
   const missing = new Simctl(async () => { throw Object.assign(new Error('spawn xcrun ENOENT'), { code: 'ENOENT' }); });
   assert.deepEqual(await discoverIos(missing), []);
+});
+
+test('emulator console commands pass the console allowlist and report KO answers', async () => {
+  const host = new FakeHost();
+  const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
+  await adb.emu('emulator-5554', ['finger', 'touch', '1']);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'emulator-5554', 'emu', 'finger', 'touch', '1']);
+  await assert.rejects(adb.emu('emulator-5554', ['kill']), /command not allowed/);
+  await assert.rejects(adb.emu('R58M', ['finger', 'touch', '1']), /need an emulator/);
+  host.hooks.push(() => ({ code: 0, stdout: 'KO: bad file\n', stderr: '' }));
+  await assert.rejects(adb.emu('emulator-5554', ['virtualscene-image', 'wall', '/tmp/x.png']), /KO: bad file/);
+});
+
+test('media push and reverse forwards use fixed argument shapes', async () => {
+  const host = new FakeHost();
+  const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-adb-'));
+  try {
+    const png = join(dir, 'qr code.png');
+    writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]));
+    const fakePng = join(dir, 'credentials.png');
+    writeFileSync(fakePng, '[default]\naws_secret_access_key=x\n');
+    assert.equal(await adb.pushMedia('S', png, 'qr.png'), '/sdcard/Pictures/appolo/qr.png');
+    assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'push', realpathSync(png), '/sdcard/Pictures/appolo/qr.png']);
+    const before = host.calls.length;
+    await assert.rejects(adb.pushMedia('S', png, '../x.png'), /invalid media file name/);
+    await assert.rejects(adb.pushMedia('S', fakePng, 'x.png'), /not a PNG or JPEG/);
+    await assert.rejects(adb.pushMedia('S', 'rel.png', 'x.png'), /must be absolute/);
+    await assert.rejects(adb.pushMedia('S', join(dir, 'missing.png'), 'x.png'), /not found/);
+    await assert.rejects(adb.pushMedia('S', dir, 'x.png'), /not a regular file/);
+    assert.equal(host.calls.length, before, 'nothing ran for refused files');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await adb.reverse('S', 8080);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', 'tcp:8080', 'tcp:8080']);
+  await adb.removeReverse('S', 8080);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', '--remove', 'tcp:8080']);
+  await assert.rejects(adb.reverse('S', 0), /invalid port/);
+  host.hooks.push((c) => (c.args.includes('reverse') ? { code: 1, stdout: '', stderr: 'error: closed' } : undefined));
+  await assert.rejects(adb.removeReverse('S', 8080), /closed/);
+  host.hooks.push((c) => (c.args.includes('emu') ? { code: 1, stdout: '', stderr: 'error: no emulator' } : undefined));
+  await assert.rejects(adb.emu('emulator-5554', ['network', 'status']), /no emulator/);
+  assert.equal(adb.remoteServer, false);
+  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }).remoteServer, true);
 });

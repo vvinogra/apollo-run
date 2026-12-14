@@ -537,3 +537,13 @@ test('file: the first write sweeps stale temp files of dead or old writers, noth
   await new FileReplayCache(root, silent).put(scope, entries(scope, ['c']));
   assert.ok(!existsSync(at(dead)));
 });
+
+test('a cached set_permissions may unset a permission (appolo-9al.9)', async () => {
+  const { parseCacheFile } = await import('./schema.js');
+  const file = (state: string) => JSON.stringify({
+    schema: CACHE_SCHEMA_VERSION, testId: 't', platform: 'android', appVersion: '1',
+    steps: [{ index: 0, key: 'c'.repeat(64), actions: [{ action: { type: 'set_permissions', appId: 'app.x', permissions: { camera: state } }, before: 'a'.repeat(64), after: 'b'.repeat(64) }] }],
+  });
+  assert.equal(parseCacheFile(file('unset')).ok, true);
+  assert.equal(parseCacheFile(file('maybe')).ok, false);
+});

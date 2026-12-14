@@ -132,3 +132,41 @@ test('sample app on Android: clickable flag on buttons, toggles and a clickable 
     await driver.dispose();
   }
 });
+
+/** `dumpsys package` runtime state of one permission: granted and its flags. */
+async function permissionState(perm: string): Promise<{ granted: boolean; flags: string }> {
+  const { stdout } = await run('adb', ['-s', serial!, 'shell', 'dumpsys', 'package', SAMPLE]);
+  const runtime = stdout.slice(stdout.indexOf('runtime permissions:'));
+  const line = runtime.split('\n').find((l) => l.trim().startsWith(`${perm}:`));
+  assert.ok(line, `${perm} not in the runtime permissions of ${SAMPLE}`);
+  return { granted: /granted=true/.test(line), flags: /flags=\[([^\]]*)\]/.exec(line)?.[1]?.trim() ?? '' };
+}
+
+test('sample app on Android: set_permissions grant, deny and unset (appolo-9al.9)', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const camera = 'android.permission.CAMERA';
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  try {
+    await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { camera: 'grant' } });
+    assert.equal((await permissionState(camera)).granted, true);
+
+    await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { camera: 'deny' } });
+    assert.equal((await permissionState(camera)).granted, false);
+
+    // As if the user had denied it twice ("don't ask again"): unset must clear that.
+    await run('adb', ['-s', serial!, 'shell', 'pm', 'set-permission-flags', SAMPLE, camera, 'user-set', 'user-fixed']);
+    assert.match((await permissionState(camera)).flags, /USER_FIXED/);
+    await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { camera: 'unset' } });
+    const after = await permissionState(camera);
+    assert.equal(after.granted, false);
+    assert.doesNotMatch(after.flags, /USER_SET|USER_FIXED/);
+
+    // A permission the app never declared is skipped, not an error.
+    await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { microphone: 'grant' } });
+  } finally {
+    await driver.dispose();
+  }
+});

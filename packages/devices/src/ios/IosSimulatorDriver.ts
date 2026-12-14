@@ -14,7 +14,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
-import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
+import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
@@ -330,13 +330,15 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     }
   }
 
-  private async applyPermissions(appId: string, perms: Record<string, 'grant' | 'deny'>, signal?: AbortSignal): Promise<void> {
+  private async applyPermissions(appId: string, perms: Record<string, PermissionState>, signal?: AbortSignal): Promise<void> {
     assertAppId(appId);
     const errors: string[] = [];
     for (const [name, state] of Object.entries(perms)) {
       const service = SIMCTL_PRIVACY[name];
       if (!service) { errors.push(`permission ${name} cannot be set on the iOS simulator`); continue; }
-      const r = await this.simctl.run(['privacy', this.udid, state === 'grant' ? 'grant' : 'revoke', service, appId], { signal });
+      // `reset` returns the service to "not determined", so the app prompts again.
+      const verb = state === 'grant' ? 'grant' : state === 'unset' ? 'reset' : 'revoke';
+      const r = await this.simctl.run(['privacy', this.udid, verb, service, appId], { signal });
       if (r.code !== 0) errors.push(`${name}: ${r.stderr.trim().slice(0, 200)}`);
     }
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));

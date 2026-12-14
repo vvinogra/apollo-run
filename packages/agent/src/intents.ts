@@ -72,10 +72,10 @@ export const ACTION_VARIANTS = [
   v('set_locale', 'Change the device locale, e.g. "es-ES".', { locale: nonEmpty('locale') }),
   // An array, not a record: a record is an open object, which Anthropic native structured output
   // cannot represent (the model could only return `{}`).
-  v('set_permissions', 'Grant or deny app permissions, e.g. [{"permission":"camera","state":"grant"}].', {
+  v('set_permissions', 'Grant, deny or unset (back to never asked, so the app prompts again) app permissions, e.g. [{"permission":"camera","state":"grant"}].', {
     appId: nonEmpty('appId'),
     permissions: z
-      .array(z.object({ permission: nonEmpty('permission'), state: z.enum(['grant', 'deny']) }))
+      .array(z.object({ permission: nonEmpty('permission'), state: z.enum(['grant', 'deny', 'unset']) }))
       .refine((list) => list.length > 0, 'permissions must not be empty')
       // One entry per permission: two entries for the same name would leave the final state to driver order.
       .refine((list) => new Set(list.map((p) => p.permission.trim().toLowerCase())).size === list.length, 'permissions must not name the same permission twice'),

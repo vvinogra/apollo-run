@@ -68,7 +68,11 @@ export interface StableObservation extends Observation {
   polls: number;
 }
 
-export type PermissionState = 'grant' | 'deny';
+/**
+ * `grant` and `deny` set the permission; `unset` returns it to "never asked", so the app's next
+ * request shows the system prompt again (Android 11+ / API 30+, and the iOS simulator).
+ */
+export type PermissionState = 'grant' | 'deny' | 'unset';
 
 export type DriverAction =
   | { type: 'tap'; target: Point; repeat?: number }

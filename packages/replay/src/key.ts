@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { Platform } from '@appolo/devices';
 
-/** Bumped when the entry format or the key derivation changes; other versions read as a miss. */
-export const CACHE_SCHEMA_VERSION = 1;
+/**
+ * Bumped when the entry format, the key derivation or what drivers report changes; other versions
+ * read as a miss. 2: Android fields parse as `text_field` and an empty field reports a hint, not text.
+ */
+export const CACHE_SCHEMA_VERSION = 2;
 
 /** The app version to use when the build's version is not known. */
 export const UNKNOWN_APP_VERSION = 'unknown';

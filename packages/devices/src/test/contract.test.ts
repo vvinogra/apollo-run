@@ -82,7 +82,8 @@ test('launch_app reports failure honestly when the app never reaches the foregro
   await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.example.app', clearState: true, permissions: { camera: 'grant' } }), /not in foreground/);
   const cmds = host.adbCommands();
   assert.ok(cmds.includes('shell pm clear com.example.app'));
-  assert.ok(cmds.includes('shell pm grant com.example.app android.permission.CAMERA'));
+  const perms = rpc.calls.find((c) => c.method === 'setPermissions');
+  assert.deepEqual(perms?.req, { packageName: 'com.example.app', permissions: { 'android.permission.CAMERA': 'allow' } });
   await driver.dispose();
 });
 
@@ -122,9 +123,9 @@ test('environment actions: Android uses adb (quoted), iOS uses simctl', async ()
   const a = android.host.adbCommands();
   assert.ok(a.includes('shell cmd uimode night yes'));
   assert.ok(a.includes("shell am start -W -a android.intent.action.VIEW -d 'myapp://open?x=1&y=2'"), 'URL is quoted for the device shell');
-  assert.ok(a.includes('shell pm grant com.example.app android.permission.ACCESS_FINE_LOCATION'));
   assert.ok(a.includes('shell am force-stop com.example.app'));
   assert.ok(android.rpc.methods().includes('setLocale'));
+  assert.ok(android.rpc.methods().includes('setPermissions'), 'Android permissions go through the driver, which verifies them');
   const s = ios.host.simctlCommands();
   assert.ok(s.includes('simctl ui AAAA-BBBB appearance dark'));
   assert.ok(s.includes('simctl openurl AAAA-BBBB myapp://open?x=1&y=2'));
@@ -134,6 +135,40 @@ test('environment actions: Android uses adb (quoted), iOS uses simctl', async ()
   assert.ok(ios.rpc.methods().includes('setLocale'));
   await assert.rejects(android.driver.perform({ type: 'kill_app', appId: 'x; rm -rf /' }), /invalid package name/);
   await assert.rejects(ios.driver.perform({ type: 'set_locale', locale: 'de;reboot' }), /invalid locale/);
+  await android.driver.dispose();
+  await ios.driver.dispose();
+});
+
+test('permissions: grant, deny and unset reach the Android driver expanded; iOS maps unset to simctl reset (appolo-9al.9)', async () => {
+  const android = makeAndroid();
+  const ios = makeIos();
+  await android.driver.start();
+  await ios.driver.start();
+  const perms = { camera: 'grant', location: 'deny', microphone: 'unset' } as const;
+  await android.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: perms });
+  const req = android.rpc.calls.filter((c) => c.method === 'setPermissions').at(-1)?.req as { packageName: string; permissions: Record<string, string> };
+  assert.equal(req.packageName, 'com.example.app');
+  assert.deepEqual(req.permissions, {
+    'android.permission.CAMERA': 'allow',
+    'android.permission.ACCESS_FINE_LOCATION': 'deny',
+    'android.permission.ACCESS_COARSE_LOCATION': 'deny',
+    'android.permission.ACCESS_BACKGROUND_LOCATION': 'deny',
+    'android.permission.RECORD_AUDIO': 'unset',
+  });
+  assert.ok(!android.host.adbCommands().some((c) => c.includes('pm grant') || c.includes('pm revoke')), 'no second, unverified host path');
+  // A driver that could not apply them (e.g. unset before Android 11) fails the action.
+  android.rpc.on('setPermissions', () => ({ success: false, message: 'android.permission.RECORD_AUDIO: unset needs Android 11 or newer' }));
+  await assert.rejects(android.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: { microphone: 'unset' } }), /set_?[pP]ermissions failed: .*Android 11/);
+  await assert.rejects(android.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: { teleport: 'grant' } }), /unknown permission teleport/);
+  await assert.rejects(android.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: { 'android.permission.CAMERA;reboot': 'grant' } }), /unknown permission/);
+  android.driver.setLockedPackage('com.other.app');
+  await assert.rejects(android.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: { camera: 'grant' } }), /outside the locked app/);
+
+  await ios.driver.perform({ type: 'set_permissions', appId: 'com.example.app', permissions: perms });
+  const s = ios.host.simctlCommands();
+  assert.ok(s.includes('simctl privacy AAAA-BBBB grant camera com.example.app'));
+  assert.ok(s.includes('simctl privacy AAAA-BBBB revoke location-always com.example.app'));
+  assert.ok(s.includes('simctl privacy AAAA-BBBB reset microphone com.example.app'));
   await android.driver.dispose();
   await ios.driver.dispose();
 });

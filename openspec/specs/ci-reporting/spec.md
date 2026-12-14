@@ -79,7 +79,7 @@ A test that fails then passes on retry SHALL be reported as flaky, and `--strict
 
 #### Scenario: Device still busy
 - **WHEN** a failed attempt leaves a driver call running on the device
-- **THEN** the test is not retried, its message says so, and the device is released for reset
+- **THEN** the device is released with reset, and the retry leases a device only once that reset is done
 
 #### Scenario: Retries exhausted
 - **WHEN** every attempt fails

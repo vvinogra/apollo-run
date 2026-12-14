@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { CompiledTest } from '@appolo/spec';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { DeviceSetupError, runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
+import { DeviceSetupError, needsDeviceReset, runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
 import type { ArtifactSink, TestResult } from './run-test.js';
 import type { DriverAction } from '@appolo/devices';
 import type { RunSummaryJson } from './reports.js';
@@ -405,6 +405,7 @@ test('a cancel during runTest: that test is cancelled, later tests do not start'
   assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'error', 'cancelled']]);
   assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['b', 'cancelled'], ['c', 'cancelled']]);
   assert.deepEqual(h.acquired, ['a']);
+  assert.deepEqual(h.released, [{ testId: 'a', reset: true }], 'a cancelled test resets its device');
   assert.equal(h.finished.length, 1);
   assert.equal(out.cancelled, true);
   assert.equal(out.exitCode, 2);
@@ -831,29 +832,99 @@ test('a retried test whose attempts took time reports all of it in JUnit and sum
   assert.ok(time >= 0.04, `JUnit time covers both attempts, got ${time}`);
 });
 
-test('an attempt that left the device unsettled is not retried; the device is released with reset: true', async (t) => {
+test('an attempt that left the device unsettled is retried once its device has been reset (appolo-gmd.2)', async (t) => {
   const h = await harness([]);
   h.input = { ...h.input, tests: [{ ...withRetries('a', 2), timeout_s: 0.05 }, compiled('b')] };
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   let open!: () => void;
   const gate = new Promise<void>((r) => { open = r; });
-  const acquire = h.input.acquireDriver;
-  h.input.acquireDriver = async (test, signal) => {
-    const lease = await acquire(test, signal);
-    // a's tap ignores its signal and outlives the grace period.
-    if (test.id === 'a') lease.driver.perform = async () => { await gate; };
-    return lease;
+  const log: string[] = [];
+  let attempt = 0;
+  h.input.acquireDriver = async (test) => {
+    const n = test.id === 'a' ? ++attempt : 1;
+    log.push(`acquire ${test.id}#${n}`);
+    const driver = new FakeApp(counterApp());
+    // a's first tap ignores its signal and outlives the grace period.
+    if (test.id === 'a' && n === 1) driver.perform = async () => { await gate; };
+    return {
+      driver, platform: 'android',
+      release: async ({ reset }) => {
+        log.push(`release ${test.id}#${n}${reset ? ' reset' : ''}`);
+        // A reset takes a while: the next attempt must not lease before it is done.
+        if (reset) await sleepMs(20);
+        log.push(`released ${test.id}#${n}`);
+      },
+    };
   };
   const keepAlive = setTimeout(() => {}, 5_000);
   const out = await runSuite(h.input).finally(() => clearTimeout(keepAlive));
   open();
   const a = out.results[0]!;
-  assert.deepEqual([a.reason, a.deviceSettled, a.attempts], ['timeout', false, undefined]);
-  assert.match(a.message, /\(not retried: device still busy\)$/);
-  assert.deepEqual(h.acquired, ['a', 'b'], 'no second attempt');
-  assert.deepEqual(h.released, [{ testId: 'a', reset: true }, { testId: 'b', reset: false }]);
+  assert.deepEqual([a.status, a.flaky, a.attempts], ['passed', true, 2], a.message);
+  assert.match(a.flakyFailures![0]!, /time/);
+  assert.doesNotMatch(a.flakyFailures![0]!, /not retried/);
+  assert.deepEqual(log, ['acquire a#1', 'release a#1 reset', 'released a#1', 'acquire a#2', 'release a#2', 'released a#2', 'acquire b#1', 'release b#1', 'released b#1']);
   assert.deepEqual(out.problems, []);
-  assert.equal(out.exitCode, 1);
+  assert.equal(out.exitCode, 0);
+});
+
+test('needsDeviceReset: a stopped or unsettled test resets its device; a pass or a failed verdict does not', () => {
+  const r = (status: TestResult['status'], reason?: TestResult['reason'], deviceSettled = true): Pick<TestResult, 'status' | 'reason' | 'deviceSettled'> =>
+    ({ status, ...(reason ? { reason } : {}), deviceSettled });
+  assert.equal(needsDeviceReset(r('passed')), false);
+  assert.equal(needsDeviceReset(r('failed')), false, 'a failed verdict (the agent\'s or an assertion\'s)');
+  for (const reason of ['timeout', 'cancelled', 'budget', 'setup', 'infra'] as const) {
+    assert.equal(needsDeviceReset(r('error', reason)), true, reason);
+  }
+  assert.equal(needsDeviceReset(r('error')), true, 'a driver or model error');
+  assert.equal(needsDeviceReset(r('failed', 'timeout')), true, 'a failed verdict reached as the timer fired');
+  assert.equal(needsDeviceReset(r('passed', undefined, false)), true, 'a teardown step still running');
+  assert.equal(needsDeviceReset(r('failed', undefined, false)), true);
+});
+
+test('release: reset after a timeout, a cost limit or an error; not after a pass, a failed verdict or a failed assertion', async (t) => {
+  const assertion: CompiledTest = {
+    ...compiled('assertfail'),
+    steps: [
+      { kind: 'action', text: 'Tap Next', source },
+      { kind: 'assert', assert: { text_equals: { target: 'id:count', value: 'Count: 5' } }, source },
+    ],
+  };
+  const h = await harness([], {
+    fail: [failed()],
+    assertfail: [tap(), done()],
+    error: [],
+    cost: [tap(0.02), done()],
+  }, { testOptions: { appIds: [SHOP_APP], graceMs: 50, assertionTimeoutMs: 50 } });
+  h.input = {
+    ...h.input,
+    tests: [compiled('pass'), compiled('fail'), assertion, compiled('error'), { ...compiled('timeout'), timeout_s: 0.05 }, { ...compiled('cost'), max_cost_usd: 0.01 }],
+  };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    const lease = await acquire(test, signal);
+    // The timeout test's tap honours its signal: the device settles, but the test stopped part-way.
+    if (test.id === 'timeout') {
+      lease.driver.perform = (_a, s) => new Promise((_resolve, reject) => {
+        s?.addEventListener('abort', () => { reject(s.reason as Error); }, { once: true });
+      });
+    }
+    return lease;
+  };
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const out = await runSuite(h.input).finally(() => clearTimeout(keepAlive));
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason ?? r.cause ?? null, r.deviceSettled]), [
+    ['pass', 'passed', null, true],
+    ['fail', 'failed', null, true],
+    ['assertfail', 'failed', 'assertion', true],
+    ['error', 'error', null, true],
+    ['timeout', 'error', 'timeout', true],
+    ['cost', 'error', 'budget', true],
+  ]);
+  assert.deepEqual(h.released.map((r) => [r.testId, r.reset]), [
+    ['pass', false], ['fail', false], ['assertfail', false], ['error', true], ['timeout', true], ['cost', true],
+  ]);
 });
 
 test('a retry that ends in an error keeps the failed result and its earlier rerun failures, and adds a retry problem: exit 2', async (t) => {

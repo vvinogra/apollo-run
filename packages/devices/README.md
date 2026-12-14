@@ -72,7 +72,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   `launch_app` checks the app reached the foreground (artemis #234); a missing
   screenshot throws instead of returning a placeholder (artemis 1x1 PNG).
 - **Reset**: `pool.release(driver, { reset: true })` (the runner asks for it when
-  a driver call may still be running) stops the driver first, then force-stops
+  a driver call may still be running or the test stopped part-way) stops the driver first, then force-stops
   the apps the session launched and presses Home (iOS: `simctl terminate`). A
   failed reset rejects with `DeviceResetError` and quarantines the device: that
   pool never leases it again. A device whose lease was lost is never touched.

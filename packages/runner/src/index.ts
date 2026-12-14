@@ -112,6 +112,7 @@ export {
 } from './exit-codes.js';
 export {
   DeviceSetupError,
+  needsDeviceReset,
   runSuite,
   type DriverLease,
   type RunSuiteInput,

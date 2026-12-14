@@ -107,6 +107,14 @@ infrastructure errors (exit 2), with one warning; the device stays in the pool, 
 that leases it fails right after the driver starts, without a second install, while other devices
 go on. Drivers that cannot install (Android) expect the app installed already (adb install).
 
+Device reset: a test that stopped part-way or may have left a driver call running (a timeout, a
+cancel, a cost or action limit, any error) resets its device when it gives it back: the driver
+stops, the apps the test launched are force-stopped and the device goes to its home screen. A pass
+or a failed verdict (an assertion's or the agent's) leaves the device as it is. A retry starts only
+after that reset. A device whose reset fails is quarantined: one warning names it, and the run
+does not lease it again; a test left with no device to run on is "not run: no device" (exit 2),
+naming why the reset failed. A cleanup error alone is a warning; the device stays in use.
+
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;
 

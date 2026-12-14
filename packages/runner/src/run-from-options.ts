@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import type { DeviceFilter, DevicePool, Driver } from '@appolo/devices';
+import { DeviceResetError, type DeviceFilter, type DevicePool, type Driver } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
 import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@appolo/network';
 import { FileReplayCache } from '@appolo/replay';
@@ -195,7 +195,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
   // Both the store's and the recorder's warnings go to stderr, scrubbed.
-  const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
+  const warn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
+  const cacheWarn = warn;
   // The cache is read only for a platform whose build file (the env's app_file) was hashed: its
   // sha256 is in every key, so a new build misses (an installed app's version is not used: the
   // hash already tells builds apart). Each platform's build is hashed on first use (when a test
@@ -233,7 +234,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   // released after each such lease: the pool cannot set a device aside for the rest of the run, and
   // holding its lease would leave the other tests waiting forever when it is the only device. So a
   // later lease of it still gets a new, started driver from the pool, then fails here without a
-  // second install; the pool may hand the device to the next test again (it has no way to skip it).
+  // second install; the pool may hand the device to the next test again (it sets a device aside
+  // only when its reset fails).
   const installer = opts.install
     ? appInstaller({
       appFile: plan?.env.appFile ?? {},
@@ -254,6 +256,42 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     }
     : undefined;
 
+  /** Devices whose reset failed in this run, with why: the pool does not lease them again (appolo-gmd.2). */
+  const quarantined = new Map<string, string>();
+  /**
+   * Give a leased device back, resetting it when runSuite asks (a driver call may still be running,
+   * or the test stopped part-way). A failed reset (DeviceResetError) quarantines the device: the
+   * pool does not lease it again. A cleanup-only error (AggregateError) leaves it usable. Both are
+   * warnings and the run goes on; any other error is rethrown (runSuite makes it a `device`
+   * problem). `who` names the device in the warning.
+   */
+  const giveBack = async (p: DevicePool, driver: Driver, reset: boolean, testId: string, who = driver.device.id): Promise<void> => {
+    try {
+      await p.release(driver, { reset });
+    } catch (err) {
+      if (err instanceof DeviceResetError) {
+        quarantined.set(driver.device.id, err.message);
+        warn(`device ${who} is quarantined after test ${testId}, later tests do not use it: ${err.message}`);
+        return;
+      }
+      if (err instanceof AggregateError) {
+        warn(`releasing device ${who} after test ${testId}: ${err.message}`);
+        return;
+      }
+      throw err;
+    }
+  };
+  /**
+   * An acquire that found only quarantined devices rejects with DeviceResetError: say so, with why
+   * each reset failed (the test is then "not run: no device: every matching device is quarantined: ...").
+   */
+  const leaseError = (err: unknown): unknown => {
+    if (!(err instanceof DeviceResetError)) return err;
+    const why = err.deviceId.split(', ').map((id) => quarantined.get(id));
+    const reasons = why.every((w) => w !== undefined) ? why.join('; ') : err.message;
+    return new Error(`every matching device is quarantined: ${reasons}`, { cause: err });
+  };
+
   /**
    * A multi-device test: one device per role, all or none (`acquireMany`). A role's platform is
    * its own, else `--platform`, else the test's single `platforms:` entry, else any. Each role
@@ -273,9 +311,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       const platform = r.platform ?? opts.platform ?? single;
       return platform ? { platform } : {};
     });
-    const drivers = await p.acquireMany(filters, signal);
-    const releaseAll = async (): Promise<void> => {
-      const out = await Promise.allSettled(drivers.map((d) => p.release(d)));
+    const drivers = await p.acquireMany(filters, signal).catch((err: unknown) => { throw leaseError(err); });
+    // Every device is released (and, with `reset`, reset), even if one of them fails.
+    const releaseAll = async (reset: boolean): Promise<void> => {
+      const out = await Promise.allSettled(drivers.map((d, i) => giveBack(p, d, reset, test.id, `${roles[i]!.role} (${d.device.id})`)));
       const failed = out.flatMap((o, i) => (o.status === 'rejected' ? [`${roles[i]!.role} (${drivers[i]!.device.id}): ${messageOf(o.reason)}`] : []));
       if (failed.length) throw new Error(failed.join('; '));
     };
@@ -285,7 +324,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       const failed = installs.find((o): o is PromiseRejectedResult => o.status === 'rejected');
       if (failed) {
         // runSuite releases only the leases it gets: give the devices back here.
-        await releaseAll().catch((releaseErr: unknown) => {
+        await releaseAll(false).catch((releaseErr: unknown) => {
           stderr.write(`warning: ${scrub(`releasing the devices of ${test.id} after an install failed: ${messageOf(releaseErr)}`)}\n`);
         });
         throw failed.reason;
@@ -303,11 +342,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         driver: drivers[0]!,
         platform: drivers[0]!.device.platform,
         devices,
-        // TODO(reset): as for one device, releasing disposes each driver session but does not reset the device.
-        release: releaseAll,
+        release: ({ reset }) => releaseAll(reset),
       };
     } catch (err) {
-      await releaseAll().catch(() => {});
+      await releaseAll(false).catch(() => {});
       throw err;
     }
   };
@@ -370,7 +408,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const p = deps.pool();
       if (test.devices) return leaseRoles(p, test, signal);
-      const driver = await p.acquire(filter, signal);
+      const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
       // Hash this platform's build and install it before the test (and its budget) starts.
       // pinBuild never rejects; a failed install makes this test an infra error.
       try {
@@ -386,12 +424,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       return {
         driver,
         platform: driver.device.platform,
-        // TODO(reset): DevicePool has no reset/discard yet. Releasing disposes the driver session
-        // (LocalDevicePool.release), so a stray call cannot reach the next test through it, but the
-        // device itself is not reset when `reset` is true.
-        release: async () => {
-          await p.release(driver);
-        },
+        release: ({ reset }) => giveBack(p, driver, reset, test.id),
       };
     },
     llm,

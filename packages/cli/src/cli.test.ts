@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceInfo, Driver, InstallAppOptions, InstalledApp, Platform } from '@appolo/devices';
+import { DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
 import { defaultUserConfigPath, hashAppBuild, jsonlSink, loadModelsConfig, versionLabel } from '@appolo/runner';
@@ -364,6 +364,144 @@ test('--shards 2 with one free device: every test still runs, one at a time', as
   assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.equal(maxLeased, 1);
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
+});
+
+// ---- device reset (appolo-gmd.2) ----
+
+/** A test's perform that never lands: it waits for its signal, then rejects (the device settles). */
+const stuck = (app: FakeApp): void => {
+  app.perform = (_a, s) => new Promise((_resolve, reject) => {
+    s?.addEventListener('abort', () => { reject(s.reason as Error); }, { once: true });
+  });
+};
+
+/**
+ * A pool of one fake device that logs each lease (`acquire <n>`, 1-based) and release (`release`,
+ * `release reset`, then `released` once a reset, which takes 20 ms, is done). `prepare(app, n)` adjusts
+ * the n-th lease's driver; `fail(reset)` makes release reject.
+ */
+function loggingPool(log: string[], prepare: (app: FakeApp, n: number) => void = () => {}, fail?: (reset: boolean) => Error | undefined): CliPool {
+  let n = 0;
+  return {
+    list: async () => [],
+    acquire: async () => {
+      const app = new FakeApp(counterApp());
+      prepare(app, ++n);
+      log.push(`acquire ${n}`);
+      return app;
+    },
+    release: async (_d, opts) => {
+      log.push(opts?.reset ? 'release reset' : 'release');
+      if (opts?.reset) {
+        await new Promise((r) => setTimeout(r, 20));
+        log.push('released');
+      }
+      const err = fail?.(opts?.reset ?? false);
+      if (err) throw err;
+    },
+  };
+}
+
+test('device reset: a test that stopped part-way resets its device; a pass, a failed verdict or a failed assertion does not', async (t) => {
+  const w = await world(t, {
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+    '.appolo/tests/b.yaml': TEST_YAML('B'),
+    '.appolo/tests/c.yaml': 'name: C\nsteps:\n  - Tap Next\n  - assert: { text_equals: { target: "id:count", value: "Count: 9" } }\n',
+    '.appolo/tests/d.yaml': 'name: D\ntimeout_s: 0.1\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/e.yaml': TEST_YAML('E'),
+  }, { b: [failed()], e: [] });
+  w.deps.testOptions = { graceMs: 50, assertionTimeoutMs: 50 };
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 4) stuck(app); });
+  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [
+    ['a', 'passed', null], ['b', 'failed', null], ['c', 'failed', null], ['d', 'error', 'timeout'], ['e', 'error', null],
+  ]);
+  assert.deepEqual(log.filter((l) => l.startsWith('release ') || l === 'release'), ['release', 'release', 'release', 'release reset', 'release reset']);
+  assert.doesNotMatch(w.stderr.text, /warning|problem/);
+});
+
+test('device reset: a test cancelled by Ctrl-C resets its device', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app) => {
+    const perform = app.perform.bind(app);
+    app.perform = async (a, s) => { w.signals.emit('SIGINT'); await perform(a, s); };
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.match(w.stdout.text, /run cancelled/);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+});
+
+test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': 'name: A\ntimeout_s: 0.2\nsteps:\n  - Tap Next\n' });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 1) stuck(app); });
+  assert.equal(await main(['run', '--retries', '1'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released', 'acquire 2', 'release']);
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 1, flaky: 1, failed: 0, errors: 0, skipped: 0 });
+});
+
+test('device reset: a cleanup error on release (AggregateError) is a warning; the run goes on', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, () => {}, () => new AggregateError([new Error('logcat stop failed')], 'dispose fake-1: logcat stop failed'));
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['acquire 1', 'release', 'acquire 2', 'release']);
+  const warnings = w.stderr.text.match(/^warning: releasing device fake-1 after test [ab]: dispose fake-1: logcat stop failed$/gm) ?? [];
+  assert.equal(warnings.length, 2, w.stderr.text);
+  assert.doesNotMatch(w.stderr.text, /problem/);
+});
+
+/**
+ * A LocalDevicePool over Android emulators `ids` with fake drivers: a reset of a device in `broken`
+ * fails (DeviceResetError). Logs `lease <id>` and `dispose <id>[ reset]`.
+ */
+async function resettingPool(t: { after(fn: () => Promise<void>): void }, ids: string[], broken: ReadonlySet<string>, log: string[]): Promise<LocalDevicePool> {
+  const lockDir = await mkdtemp(path.join(tmpdir(), 'appolo-cli-locks-'));
+  t.after(() => rm(lockDir, { recursive: true, force: true }));
+  return new LocalDevicePool({
+    lockDir,
+    discover: async () => ids.map((id): DeviceInfo => ({ id, platform: 'android', kind: 'emulator', name: id, osVersion: '14', state: 'ready' })),
+    createDriver: async (device) => {
+      const app = new FakeApp(counterApp());
+      (app as { device: DeviceInfo }).device = device;
+      app.dispose = async (opts?: DisposeOptions) => {
+        log.push(`dispose ${device.id}${opts?.reset ? ' reset' : ''}`);
+        if (opts?.reset && broken.has(device.id)) throw new DeviceResetError(device.id, 'adb: device offline');
+      };
+      log.push(`lease ${device.id}`);
+      return app;
+    },
+  });
+}
+
+test('device reset: a failed reset quarantines the device with one warning; with no device left, later tests are "not run: no device", naming why', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { a: [] });
+  const log: string[] = [];
+  const pool = await resettingPool(t, ['emu-1'], new Set(['emu-1']), log);
+  w.deps.createPool = () => pool;
+  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never gets the quarantined device');
+  const warnings = w.stderr.text.match(/^warning: .*$/gm) ?? [];
+  assert.deepEqual(warnings, ['warning: device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb: device offline']);
+  assert.doesNotMatch(w.stderr.text, /problem \(device\)/, 'a quarantine is not a release problem');
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { id: string; status: string; reason: string | null; message: string }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
+  assert.equal(summary.tests[1]!.message, 'not run: no device: every matching device is quarantined: reset of emu-1 failed: adb: device offline');
+  assert.deepEqual([...pool.quarantinedDevices().keys()], ['emu-1']);
+});
+
+test('device reset: after a quarantine, later tests run on the devices that are left', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B'), '.appolo/tests/c.yaml': TEST_YAML('C') }, { a: [] });
+  const log: string[] = [];
+  const pool = await resettingPool(t, ['emu-1', 'emu-2'], new Set(['emu-1']), log);
+  w.deps.createPool = () => pool;
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset', 'lease emu-2', 'dispose emu-2', 'lease emu-2', 'dispose emu-2']);
+  assert.equal((w.stderr.text.match(/^warning: device emu-1 is quarantined after test a/gm) ?? []).length, 1, w.stderr.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'error'], ['b', 'passed'], ['c', 'passed']]);
 });
 
 test('usage errors exit 2 with a message; --help exits 0', async () => {

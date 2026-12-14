@@ -21,6 +21,15 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 A config file without a `models:` section is the models config itself, minus its `mcp:` section
 (the MCP server's run limits, see packages/mcp/README.md).
 
+Device reset: after a test that stopped part-way or may have left a driver call running (a timeout,
+a cancel, a cost or action limit, any error), the device is reset as it is given back
+(`pool.release(driver, { reset: true })`): the driver stops, the apps the test launched are
+force-stopped and the device goes to its home screen. A pass or a failed verdict (an assertion's or
+the agent's) gives the device back as it is. A retry leases a device only after that reset. When a
+reset fails, a warning names the device (and its role in a multi-device test) and the pool does not
+lease it again for the rest of the run; a test left with no device is `not run: no device` (exit 2),
+with why the reset failed. A cleanup error on release is only a warning: the device stays in use.
+
 Screenshots cannot be scrubbed. Once a test's events reference a secret (a step whose text uses
 `${secrets.x}`, a typed secret, or a masked secret value), its later screenshots are not written:
 the event records `{ omitted: 'secret' }`. A secret the app shows on its own, without the test

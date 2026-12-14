@@ -1,4 +1,10 @@
-## ADDED Requirements
+# replay-cache Specification
+
+## Purpose
+
+The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays them on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 screen units (px on Android, pt on iOS) on the screen, every stored id, text and label matching) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
+
+## Requirements
 
 ### Requirement: Replay without LLM
 A step with a valid cache entry SHALL replay its actions with no model call when every selector is re-found in the live hierarchy and every action passes the agent's action policy. A miss at any action SHALL run the step live from the current screen. Typed secrets SHALL be resolved only for the driver; events and the cache keep placeholders.
@@ -18,6 +24,10 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 #### Scenario: Hidden duplicate
 - **WHEN** the cached element is gone and only a hidden or off-screen element with the same selector remains
 - **THEN** nothing is tapped and the step runs live
+
+#### Scenario: Sliver of the target
+- **WHEN** the cached element shows less than 4x4 screen units (px on Android, pt on iOS) of itself on the screen (e.g. a row scrolled to the list's edge)
+- **THEN** nothing is tapped and the step runs live, where a grounding on that sliver is an error too
 
 #### Scenario: Cached action the live agent cannot emit
 - **WHEN** a cached action has fields or values the live planner never produces (e.g. `launch_app` with permissions) or the live policy refuses

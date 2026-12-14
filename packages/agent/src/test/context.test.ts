@@ -7,14 +7,18 @@ import {
   DEFAULT_MAX_PROMPT_TOKENS, HISTORY_TEXT_MAX_CHARS, MESSAGE_CHARS_PER_TOKEN, MIN_ELEMENTS, REPAIR_RESERVE, type HistoryTurn,
 } from '../context.js';
 import { runFlashStep, type FlashEvent } from '../flash.js';
+import { MIN_TARGET_SIZE } from '../observation.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt } from '../planner.js';
 import { fakeLlm, observation, reply } from '../testing/support.js';
 
-/** A screen with `n` buttons and a title naming `id`, and a screenshot unique to `id`. */
+/**
+ * A screen with `n` buttons and a title naming `id`, and a screenshot unique to `id`. The buttons
+ * are rows of the smallest size the agent taps (MIN_TARGET_SIZE), so hundreds fit on the screen.
+ */
 function screen(id: number, n = 5): Observation {
   const nodes: UiNode[] = [{ index: 0, role: 'android.widget.TextView', text: `Page ${id}`, bounds: { x: 0, y: 300, width: 1080, height: 80 }, enabled: true, children: [] }];
   for (let i = 1; i <= n; i++) {
-    nodes.push({ index: i, role: 'android.widget.Button', text: `Button ${i} with a fairly long label on page ${id}`, bounds: { x: 0, y: 400 + (i % 1500), width: 1080, height: 1 }, enabled: true, children: [] });
+    nodes.push({ index: i, role: 'android.widget.Button', text: `Button ${i} with a fairly long label on page ${id}`, bounds: { x: 0, y: 400 + MIN_TARGET_SIZE * (i % 500), width: 1080, height: MIN_TARGET_SIZE }, enabled: true, children: [] });
   }
   return { ...observation(nodes), screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, id & 0xff, id >> 8]) };
 }
@@ -241,10 +245,10 @@ test('estimatePrompt: system prompt and the full JSON instruction at 3.5 charact
   assert.ok(instruction.length > JSON.stringify(toProviderJsonSchema(PlannerDecision)).length + 50);
 });
 
-/** 400 buttons with 190-character labels, and limits that let them through whole. */
+/** 400 buttons with 190-character labels (rows of the smallest tappable size), and limits that let them through whole. */
 const wide = (): Observation => {
   const nodes: UiNode[] = [];
-  for (let i = 0; i < 400; i++) nodes.push({ index: i, role: 'android.widget.Button', text: `Button ${i} ${'w'.repeat(180)}`, bounds: { x: 0, y: 400 + i, width: 1080, height: 1 }, enabled: true, children: [] });
+  for (let i = 0; i < 400; i++) nodes.push({ index: i, role: 'android.widget.Button', text: `Button ${i} ${'w'.repeat(180)}`, bounds: { x: 0, y: 400 + MIN_TARGET_SIZE * i, width: 1080, height: MIN_TARGET_SIZE }, enabled: true, children: [] });
   return observation(nodes);
 };
 const wideLimits = { maxChars: 100_000, maxFieldChars: 200 };
@@ -368,8 +372,8 @@ test('a planner index inside the trimmed element list is used directly, with no 
   assert.equal(res.status, 'passed', res.reason);
   assert.ok(JSON.stringify(calls[0]!.options.prompt).includes('[3] Button'), 'index 3 is in the trimmed list');
   assert.equal(calls.filter(isGrounder).length, 0);
-  // [3] is at (0,403) 1080x1: the centre of its visible part.
-  assert.deepEqual(driver.performed, [{ type: 'tap', target: { x: 540, y: 404 } }]);
+  // [3] is at (0,412) 1080x4 (pixel rows 412-415): the tap is the middle of its visible part, inside it.
+  assert.deepEqual(driver.performed, [{ type: 'tap', target: { x: 540, y: 414 } }]);
   assert.ok(events.some((e) => e.type === 'ground' && e.grounding.kind === 'planner-index'));
 });
 

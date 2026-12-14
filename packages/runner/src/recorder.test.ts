@@ -1,7 +1,7 @@
-// The replay-cache recorder (openspec/changes/add-replay-cache, task 1.2): compiled tests run through
-// runTest against a stateful fake app (@appolo/agent/testing) with a scripted fake planner, and the
-// resolved actions of a passing test land in the file-backed cache with keys chained over the
-// executed sequence.
+// The replay-cache recorder (openspec/specs/replay-cache, "Record on green"; task 1.2 of the archived
+// change openspec/changes/archive/2026-12-13-add-replay-cache): compiled tests run through runTest
+// against a stateful fake app (@appolo/agent/testing) with a scripted fake planner, and the resolved
+// actions of a passing test land in the file-backed cache with keys chained over the executed sequence.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';

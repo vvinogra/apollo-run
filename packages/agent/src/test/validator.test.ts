@@ -97,6 +97,24 @@ test('validateTarget: in place, moved, missing, ambiguous', () => {
   assert.equal(sameBounds({ x: 0, y: 0, width: 10, height: 10 }, { x: 0, y: 9, width: 10, height: 10 }), false);
 });
 
+test('validateTarget: a sliver duplicate on the earlier screen makes the target one of several, so it is never moved', () => {
+  const milk = row(4, 'Milk', 600);
+  // A second "Milk" row shows 2 px at the bottom of the 2400 px screen: no tap target, but on screen.
+  const before = screen(1, [row(3, 'Bread', 400), milk, row(5, 'Milk', 2398)]);
+  // The list scrolled and one "Milk" row is in full view elsewhere: it may be the sliver's row.
+  const scrolled = validateTarget(milk, before, screen(2, [row(10, 'Milk', 200), row(11, 'Eggs', 400)]));
+  assert.equal(scrolled.status, 'missing');
+  assert.match(scrolled.status === 'missing' ? scrolled.reason : '', /one of several identical ones/);
+  // Nothing changed: ok in place, the surroundings being the same.
+  const same = validateTarget(milk, before, screen(3, [row(13, 'Bread', 400), row(14, 'Milk', 600), row(15, 'Milk', 2398)]));
+  assert.equal(same.status === 'ok' && same.node.index, 14);
+  // A hidden or wholly off-screen duplicate is not on the screen: the target was unique, so moved.
+  for (const other of [{ ...row(5, 'Milk', 1000), visibleToUser: false }, row(5, 'Milk', 2400)]) {
+    const moved = validateTarget(milk, screen(1, [row(3, 'Bread', 400), milk, other]), screen(2, [row(10, 'Milk', 200)]));
+    assert.equal(moved.status === 'moved' && moved.node.index, 10, JSON.stringify(other.bounds));
+  }
+});
+
 test('pro: a list scrolled between observe and act taps the element at its new point', async () => {
   const driver = new LiveDriver([listBefore(), after()], [listScrolled()]);
   const { res, calls, events } = await run(driver, { planner: [act({ type: 'tap', target: { description: 'Milk', index: 4 } }), done()] }, { profile: 'pro' });

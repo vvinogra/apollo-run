@@ -94,6 +94,24 @@ test('a partly visible element is tapped at the center of its visible part', () 
   );
 });
 
+test('a sliver below the minimum tap size is a GroundingError, as replay misses it', () => {
+  const sliverError = (dims: string) => (e: unknown) => e instanceof GroundingError && e.code === 'off-screen'
+    && e.message.endsWith(`shows only ${dims} on the screen; a tap target needs at least 4x4: swipe to bring it fully into view`);
+  // The last row of a scrolled list with its top pixel row left on screen: its point would be at the screen's edge.
+  const edge = node({ index: 44, role: 'Button', text: 'Row 9', bounds: { x: 0, y: 2399, width: 1080, height: 200 } });
+  assert.equal(formatObservation(observation([edge]), { mode: 'grounder' }).listed.size, 1, 'still listed: the model sees what is there');
+  assert.throws(() => toGrounding({ reason: 'x', result: { status: 'index', index: 44 } }, observation([edge]), new Map([[44, edge]])), sliverError('1080x1'));
+  // A 1 px divider wholly on the screen.
+  const divider = node({ index: 45, role: 'Button', text: 'Divider', bounds: { x: 0, y: 1000, width: 1080, height: 1 } });
+  assert.throws(() => toGrounding({ reason: 'x', result: { status: 'index', index: 45 } }, observation([divider]), new Map([[45, divider]])), sliverError('1080x1'));
+  // No screen size: the bounds count.
+  assert.throws(() => toGrounding({ reason: 'x', result: { status: 'index', index: 45 } }, observation([divider], null), new Map([[45, divider]])), sliverError('1080x1'));
+  // At the minimum it is tapped, inside its visible part (y 2396-2399).
+  const strip = node({ index: 46, role: 'Button', text: 'Row 8', bounds: { x: 0, y: 2396, width: 1080, height: 200 } });
+  const g = toGrounding({ reason: 'x', result: { status: 'index', index: 46 } }, observation([strip]), new Map([[46, strip]]));
+  assert.deepEqual(g.kind === 'element' && g.point, { x: 540, y: 2398 });
+});
+
 test('visual fallback without any screen size is a GroundingError', async () => {
   const { llm } = fakeLlm({ grounder: [reply({ reason: 'x', result: { status: 'point', x: 500, y: 500 } })] });
   await assert.rejects(ground({ llm, intent, observation: observation([], null), signal: signal() }), (e: unknown) => e instanceof GroundingError && e.code === 'no-screen-size');

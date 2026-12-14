@@ -145,14 +145,20 @@ Before each action the replayer checks four things:
   target that moved or disappeared misses. A selector-less action has nothing to compare, so its
   second observation must have settled.
 - *Re-find.* Only nodes the live agent could act on are candidates: `actionable`, the
-  planner's, grounder's and validator's filter (`visibleToUser` not false, non-zero size,
-  overlapping the screen). A swipe container may run past the screen edge. A hidden or off-screen duplicate is
-  never tapped, and when the visible target is gone the action misses. Every stored id, text and
+  validator's filter, which the grounder applies to its answer too (`visibleToUser` not false, at
+  least `MIN_TARGET_SIZE` = 4x4 screen units (px on Android, pt on iOS) of it on the screen). The
+  minimum is a fixed size, not a share of the node: a tall row mostly scrolled away still shows a
+  good strip to tap, while a 1-3 unit sliver at a list's edge is one unit of scroll or rounding
+  away from its neighbour. A sliver is a
+  grounding error live and a miss on replay. A swipe container may run past the screen edge. A
+  hidden or off-screen duplicate is never tapped, and when the visible target is gone the action
+  misses. Every stored id, text and
   label must match, so a renamed element misses. Index, then the recorded point (scaled to the
   live screen), break ties. A disabled or ambiguous match misses. A single match needs context:
   for a selector with no text and no label (an id alone, which list rows share) the match must
   contain the recorded point. A tap, long press, drag source or pinch then acts on the centre
-  of the node's bounds clipped to the screen (`visibleCentre`, as the live grounder taps), and
+  of the node's bounds clipped to the screen (`visibleCentre`, as the live grounder taps; the
+  middle rounded down, so it always lies inside the clipped part, even one 1 px wide), and
   every point it sends lies on the live screen.
 
 The cached `before` value is a hash of the screenshot bytes. It changes with every clock tick and

@@ -4,9 +4,10 @@ import { UNKNOWN_APP_VERSION, stepKeys, toCachedStep, type CacheScope, type PutR
 import type { ResolvedStep } from '@appolo/spec';
 
 /**
- * Recorder for the replay cache (openspec/changes/add-replay-cache, task 1.2). runTest notes every
- * step of the test's own sequence (setup, steps, the check-only step, expected_state assertions;
- * never teardown) as it runs; when the test passes, `recordPassedTest` stores the action steps'
+ * Recorder for the replay cache (openspec/specs/replay-cache, "Record on green"; task 1.2 of the
+ * archived change openspec/changes/archive/2026-12-13-add-replay-cache). runTest notes every step of
+ * the test's own sequence (setup, steps, the check-only step, expected_state assertions; never
+ * teardown) as it runs; when the test passes, `recordPassedTest` stores the action steps'
  * resolved actions in one `put`. A test that does not pass records nothing through it; the one
  * exception is self-heal (`healEntry`): a step whose cached entry missed and that then passed live
  * is queued while the test runs and replaces its own entry in the write after the test

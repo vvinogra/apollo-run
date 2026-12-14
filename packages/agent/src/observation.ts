@@ -115,31 +115,76 @@ export function onScreen(n: UiNode, screen: { width: number; height: number }): 
 }
 
 /**
- * The centre of the part of `n`'s bounds that lies on the screen, in whole pixels kept within the
- * last pixel row and column: where the live agent taps a node (the grounder's `toGrounding`, and
- * replay). Undefined when no part of the bounds lies on the screen.
+ * Smallest part of a node, in screen units (Android pixels, iOS points), that the agent acts on: the
+ * node's part on the screen must be at least this wide and this tall (`actionable`, `toGrounding`).
+ * A fixed size, not a share of the node: what decides whether a tap lands is the strip under the
+ * finger. A tall row mostly scrolled away but showing 150 px is a good target (a share would refuse
+ * it), while a 1-3 px sliver (the last row at a scrolled list's edge, a divider) is not: one pixel of
+ * scroll or rounding between the observation and the tap moves the touch onto its neighbour. The
+ * `visibleCentre` of a span of 4 lies 2 units from either edge, so it survives a 1 unit drift; 4 is
+ * still an order of magnitude below any real control (Android asks 48 dp for touch targets, iOS 44 pt).
  */
-export function visibleCentre(n: Pick<UiNode, 'bounds'>, screen: { width: number; height: number }): Point | undefined {
-  const b = n.bounds;
+export const MIN_TARGET_SIZE = 4;
+
+/** The part of `b` that lies on the screen as left, top, right, bottom; undefined when none does. */
+function clip(b: UiNode['bounds'], screen: { width: number; height: number }) {
   const left = Math.max(0, b.x);
   const top = Math.max(0, b.y);
   const right = Math.min(screen.width, b.x + b.width);
   const bottom = Math.min(screen.height, b.y + b.height);
-  if (!(right > left && bottom > top)) return undefined;
-  return {
-    x: Math.min(screen.width - 1, Math.round((left + right) / 2)),
-    y: Math.min(screen.height - 1, Math.round((top + bottom) / 2)),
-  };
+  return right > left && bottom > top ? { left, top, right, bottom } : undefined;
 }
 
 /**
- * Whether the live agent could act on `n`: shown to the user (`visibleToUser` not false), of
- * non-zero size, and overlapping the screen when its size is known. The filter behind the planner's
- * and grounder's element lists (with `keepNode`) and the pro validator's candidates; replay's
- * selector re-find uses it too, so it never acts on a node the live loop could not have chosen.
+ * Width and height of the part of `n`'s bounds on the screen (0x0 when none), or of the whole bounds
+ * when the screen size is unknown. Compared with MIN_TARGET_SIZE.
+ */
+export function visibleSize(n: Pick<UiNode, 'bounds'>, screen: { width: number; height: number } | undefined): { width: number; height: number } {
+  const b = n.bounds;
+  if (!screen) return { width: Math.max(0, b.width), height: Math.max(0, b.height) };
+  const v = clip(b, screen);
+  return v ? { width: v.right - v.left, height: v.bottom - v.top } : { width: 0, height: 0 };
+}
+
+/**
+ * The whole unit nearest the middle of the span [lo, hi), rounding down, kept inside the span: its
+ * first whole unit is ceil(lo), its last ceil(hi) - 1 (lo and hi - 1 for whole-unit bounds).
+ * Rounding half up instead puts the middle of a 1 px span [x, x + 1) on x + 1, outside it. Undefined
+ * when the span holds no whole unit (a fractional sliver).
+ */
+function middle(lo: number, hi: number): number | undefined {
+  const first = Math.ceil(lo);
+  const last = Math.ceil(hi) - 1;
+  if (!(first <= last)) return undefined;
+  return Math.min(last, Math.max(first, Math.floor((lo + hi) / 2)));
+}
+
+/**
+ * The centre of the part of `n`'s bounds that lies on the screen, in whole units, always inside that
+ * part (so within the last pixel row and column): where the live agent taps a node (the grounder's
+ * `toGrounding`, and replay). Undefined when no part of the bounds lies on the screen. Pure geometry:
+ * whether the part is big enough to tap is `actionable`'s question (MIN_TARGET_SIZE).
+ */
+export function visibleCentre(n: Pick<UiNode, 'bounds'>, screen: { width: number; height: number }): Point | undefined {
+  const v = clip(n.bounds, screen);
+  if (!v) return undefined;
+  const x = middle(v.left, v.right);
+  const y = middle(v.top, v.bottom);
+  return x === undefined || y === undefined ? undefined : { x, y };
+}
+
+/**
+ * Whether the live agent could act on `n`: shown to the user (`visibleToUser` not false), with at
+ * least MIN_TARGET_SIZE x MIN_TARGET_SIZE of it on the screen (of its bounds when the screen size is
+ * unknown). The pro validator's candidates and replay's selector re-find use it, and `toGrounding`
+ * refuses a node below the minimum the same way, so replay never acts on a node the live loop could
+ * not have acted on. The planner's and grounder's element lists (`keepNode`, on screen) still list a
+ * sliver: the model sees what is there, but a grounding on it is an error.
  */
 export function actionable(n: UiNode, screen: { width: number; height: number } | undefined): boolean {
-  return n.visibleToUser !== false && n.bounds.width > 0 && n.bounds.height > 0 && (!screen || onScreen(n, screen));
+  if (n.visibleToUser === false) return false;
+  const shown = visibleSize(n, screen);
+  return shown.width >= MIN_TARGET_SIZE && shown.height >= MIN_TARGET_SIZE;
 }
 
 /** Share of the screen height at the top and bottom where toolbars and tab bars live. */

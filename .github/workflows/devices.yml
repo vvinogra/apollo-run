@@ -1,8 +1,8 @@
 name: devices
 # On-device tests: the native drivers are built and the @appolo/devices smoke
-# tests run against a real Android emulator (and, in a later job, an iOS
-# simulator). Cloud dev sessions have no emulator, so this workflow is where the
-# drivers and every on-device test case are exercised.
+# tests run against a real Android emulator and an iOS simulator. Cloud dev
+# sessions have neither, so this workflow is where the drivers and every
+# on-device test case are exercised.
 #
 # Path filters keep emulator minutes for changes that can affect a device run.
 # Add a path here when a package starts driving devices.
@@ -203,3 +203,81 @@ jobs:
           path: device-artifacts/
           if-no-files-found: ignore
           retention-days: 7
+
+  ios-simulator:
+    name: iOS simulator smoke tests
+    # macOS minutes cost 10x Linux minutes on a private repository: this job runs only when the
+    # paths above changed, like the Android jobs.
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # Versions of the Swift code generators; they must match the swift-protobuf and
+      # grpc-swift-protobuf pins in drivers/ios/.../Package.resolved.
+      SWIFT_PROTOBUF_VERSION: 1.33.3
+      SWIFT_PROTOBUF_SHA: c169a5744230951031770e27e475ff6eefe51f9d
+      GRPC_SWIFT_PROTOBUF_VERSION: 2.1.2
+      GRPC_SWIFT_PROTOBUF_SHA: a1aa982cb2a276c72b478433eb75a4ec6508a277
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Select Xcode 16
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - run: brew install protobuf
+      - name: Cache Swift code generators
+        id: gen-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.appolo-swift-gen
+          key: swift-gen-${{ runner.os }}-${{ env.SWIFT_PROTOBUF_SHA }}-${{ env.GRPC_SWIFT_PROTOBUF_SHA }}
+      - name: Build protoc-gen-swift and protoc-gen-grpc-swift-2
+        if: ${{ steps.gen-cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.appolo-swift-gen/bin
+          src=$(mktemp -d)
+          git clone --depth 1 --branch "$SWIFT_PROTOBUF_VERSION" https://github.com/apple/swift-protobuf.git "$src/swift-protobuf"
+          # Tags can move: build only the reviewed commit.
+          test "$(git -C "$src/swift-protobuf" rev-parse HEAD)" = "$SWIFT_PROTOBUF_SHA"
+          swift build -c release --package-path "$src/swift-protobuf" --product protoc-gen-swift
+          cp "$src/swift-protobuf/.build/release/protoc-gen-swift" ~/.appolo-swift-gen/bin/
+          git clone --depth 1 --branch "$GRPC_SWIFT_PROTOBUF_VERSION" https://github.com/grpc/grpc-swift-protobuf.git "$src/grpc-swift-protobuf"
+          test "$(git -C "$src/grpc-swift-protobuf" rev-parse HEAD)" = "$GRPC_SWIFT_PROTOBUF_SHA"
+          swift build -c release --package-path "$src/grpc-swift-protobuf" --product protoc-gen-grpc-swift-2
+          cp "$src/grpc-swift-protobuf/.build/release/protoc-gen-grpc-swift-2" ~/.appolo-swift-gen/bin/
+      - run: echo "$HOME/.appolo-swift-gen/bin" >> "$GITHUB_PATH"
+      - name: Build the iOS driver
+        run: scripts/build-drivers-ios.sh
+      - run: npm ci
+      - run: npm run build
+      - name: Boot a simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available --json | node -e '
+            const d = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
+            const runtimes = Object.keys(d).filter((r) => r.includes("iOS")).sort().reverse();
+            for (const r of runtimes) { const p = d[r].find((x) => /^iPhone \d+$/.test(x.name)) ?? d[r].find((x) => x.name.startsWith("iPhone")); if (p) { console.log(p.udid); process.exit(0); } }
+            process.exit(1);')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Smoke tests on the simulator
+        env:
+          APPOLO_IOS_RUNNER_APP: ${{ github.workspace }}/resources/ios/appolo-ios-test-Runner.app
+          # Naming the simulator is consent to install the runner on this throwaway simulator.
+          APPOLO_SMOKE_IOS: ${{ steps.sim.outputs.udid }}
+        run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js'
+      - name: Simulator log on failure
+        if: ${{ failure() && steps.sim.outputs.udid != '' }}
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process CONTAINS "appolo" OR subsystem CONTAINS "appolo"' | tail -300

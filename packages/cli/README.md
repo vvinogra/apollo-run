@@ -114,6 +114,16 @@ A video holds every frame of the attempt and cannot be scrubbed:
 - Remembered values (`${memory.x}`) do not stop a recording, as they do not stop screenshots:
   they are not secrets.
 
+## `appolo mcp serve | install | uninstall`
+
+`appolo mcp serve [--workspace <dir>]` runs the MCP server (`@appolo/mcp`) on stdio: what a coding
+agent starts. `appolo mcp install --client <claude-code|codex|cursor|vscode|windsurf|gemini>
+[--scope project|user] [--dry-run] [--with-skills] [--npx]` adds it to that agent's MCP config,
+keeping every other entry and backing the file up to `<file>.bak`; `appolo mcp uninstall` removes
+it again. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
+details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2
+usage error.
+
 ## Installing the `appolo` command
 
 The build (`npm run build`) marks `dist/bin.js` executable. npm links the `appolo` bin at install

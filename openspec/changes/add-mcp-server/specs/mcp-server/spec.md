@@ -94,6 +94,25 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **WHEN** a remember step's selector reads a text of the value's length on one recorded screen only and no later step uses the value
 - **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
 
+### Requirement: Installer
+`appolo mcp install` SHALL add the server to a coding agent's MCP config (Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI), keeping every other entry, backing the file up first, writing atomically and changing nothing when run again. It SHALL write nothing when the file does not parse or a symlink leads outside the home directory and the project. `uninstall` SHALL remove only its entry.
+
+#### Scenario: Merge into an existing config
+- **WHEN** the client's config holds other servers and the user runs install
+- **THEN** the appolo entry is added, the other servers are unchanged and the previous file is saved as `<file>.bak`
+
+#### Scenario: Malformed config
+- **WHEN** the config file is not valid JSON or TOML
+- **THEN** install fails and the file is not written
+
+#### Scenario: Symlink out of home
+- **WHEN** the config path is a symlink to a file outside the home directory and the project
+- **THEN** install refuses and nothing is written
+
+#### Scenario: Skills
+- **WHEN** the user installs for Claude Code with `--with-skills`
+- **THEN** the appolo skills, ported from finalrun with their attribution, are copied to its skills folder
+
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config only, and a session SHALL be released on request, when idle and at shutdown.
 

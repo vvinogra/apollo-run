@@ -13,6 +13,10 @@ workspace upward from there, as `appolo run` does (the nearest `.appolo/` or `ap
 { "mcpServers": { "appolo": { "command": "appolo-mcp" } } }
 ```
 
+`appolo mcp serve` (the CLI, `@appolo/cli`) runs the same server; `--workspace <dir>` makes it look
+for the workspace from `<dir>` instead of its working directory (a `${...}` the host did not expand
+is ignored with a warning).
+
 It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools. It exits 0 when the
 host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connection closes itself (a
 line over the 10 MiB limit). It exits 129 on SIGHUP (the terminal or session went away), 130 on
@@ -22,6 +26,69 @@ second signal exits at once. A write to a closed stdout or stderr is never a cra
 the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
 (redacted) and always exits 1, within a second: it aborts every running tool's signal first, so
 their abort listeners run, but does not wait for their cleanup.
+
+## Install
+
+`appolo mcp install --client <client>` adds the server to a coding agent's MCP config;
+`appolo mcp uninstall --client <client>` takes it out again.
+
+```sh
+appolo mcp install --client claude-code                  # .mcp.json in the current directory
+appolo mcp install --client codex --scope user --dry-run # show the change to ~/.codex/config.toml
+appolo mcp install --client claude-code --with-skills    # also copy skills/appolo-* to .claude/skills
+appolo mcp uninstall --client cursor
+```
+
+| `--client` | `--scope project` (default) | `--scope user` | Entry |
+| --- | --- | --- | --- |
+| `claude-code` | `.mcp.json` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) | `mcpServers.appolo`: `type: stdio`, `command`, `args` |
+| `codex` | `.codex/config.toml` (trusted projects) | `~/.codex/config.toml` (`$CODEX_HOME`) | `[mcp_servers.appolo]`: `command`, `args` |
+| `cursor` | `.cursor/mcp.json` | `~/.cursor/mcp.json` | `mcpServers.appolo`: `command`, `args` + `--workspace ${workspaceFolder}` |
+| `vscode` | `.vscode/mcp.json` | the default profile's `mcp.json` (`~/.config/Code/User`, `$XDG_CONFIG_HOME`; macOS `~/Library/Application Support/Code/User`; Windows `%APPDATA%\Code\User`) | `servers.appolo`: `type: stdio`, `command`, `args` + `--workspace ${workspaceFolder}` |
+| `windsurf` | none | `~/.codeium/windsurf/mcp_config.json` (the default) | `mcpServers.appolo`: `command`, `args` |
+| `gemini` | `.gemini/settings.json` | `~/.gemini/settings.json` | `mcpServers.appolo`: `command`, `args` |
+
+The paths and formats match what `claude mcp add` writes and what the clients document (checked
+against the CodeGraph installer's targets). Cursor and VS Code may start a stdio server outside the
+project, so their entry passes `--workspace ${workspaceFolder}`, which both expand. Windsurf has no
+project config and no such variable here: if `version` finds no workspace, add
+`"--workspace", "<project dir>"` to the entry's `args`.
+
+**The server command.** By default the entry runs this checkout: the absolute path of the node
+binary that ran `appolo` and of `packages/cli/dist/bin.js`, with `mcp serve`. That works from a
+local checkout (after `npm run build`) and does not depend on `PATH`; run the install again after
+moving the checkout or switching node. `--npx` writes `npx -y @appolo/cli mcp serve` instead, for
+when the package is installed from a registry (it is not published yet); that entry is portable,
+so a project-scope file can be committed.
+
+**How files are edited.**
+- Only our entry changes. Other servers and settings stay; an existing `appolo` entry keeps the keys
+  you added (`env`, `disabled`, `alwaysAllow`, ...), and only its transport keys (`type`, `command`,
+  `args`, `url`, headers) are replaced. JSON files keep their indentation, line breaks and final
+  newline. In TOML, the `command` and `args` lines of `[mcp_servers.appolo]` are replaced (and
+  `url` and its header keys dropped) or the table is appended; every other byte, comments included,
+  stays. The TOML editor is a small dedicated scanner, not a TOML library: it follows keys,
+  strings, multi-line strings, arrays and inline tables and refuses a file it cannot follow, and it
+  refuses a server defined as an inline table, with dotted keys or in an array of tables.
+- A file that does not parse (JSON with comments or trailing commas included) is an error: nothing
+  is written. So is a JSON file whose servers key is not an object.
+- Running it again changes nothing when the entry is already there (no write, no backup).
+- Before a file is rewritten its content is saved to `<file>.bak` (the last backup is replaced).
+  Writes are atomic (a temp file in the same directory, then a rename) and keep the file's mode; a
+  new user-scope file is created `0600`. If the file changed between reading and writing (the client
+  wrote it meanwhile), nothing is written and you are asked to run again.
+- A path that goes through a symlink (the file or a directory above it) must lead inside your home
+  directory or the project; otherwise the command refuses. A dangling link, a directory or another
+  non-regular file in place of the config file is refused too.
+- Everything is planned before anything is written: a malformed file or a refused path stops the
+  command with nothing changed. `--dry-run` stops there and prints what would change: our entry
+  before and after, with the values of keys you added shown as `(kept)`, never their content.
+- `--with-skills` copies `skills/appolo-generate-test`, `appolo-test-and-fix` and `appolo-use-cli`
+  (ported from finalrun's skills) to Claude Code's skills folder: `.claude/skills/` (project) or
+  `~/.claude/skills/` (`$CLAUDE_CONFIG_DIR/skills`, user). An edited copy is backed up before it is
+  replaced. Other clients are skipped with a note: copy the folders yourself. `uninstall
+  --with-skills` removes copies identical to the bundled ones and leaves edited or symlinked ones.
+- Exit codes: 0 done (or nothing to do), 1 refused or failed, 2 usage error.
 
 ## Tools
 

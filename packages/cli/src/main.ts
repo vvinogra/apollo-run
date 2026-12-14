@@ -51,6 +51,14 @@ export interface CliDeps {
   testOptions?: Partial<SuiteTestOptions>;
   /** RunNetworkCapture options for `--capture-network` (tests: a fake mitmdump). */
   networkCapture?: RunFromOptionsDeps['networkCapture'];
+  /**
+   * `appolo mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
+   * server owns the process from then on and exits it itself, so the default never resolves.
+   */
+  serveMcp?(cwd: string): Promise<number>;
+  /** For `appolo mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
+  platform?: NodeJS.Platform;
+  nodePath?: string;
 }
 
 function defaultDeps(): CliDeps {
@@ -63,6 +71,13 @@ function defaultDeps(): CliDeps {
     signals: process,
     exit: (code) => process.exit(code),
     createPool: ({ signals }) => createDevicePool({ signals }),
+    serveMcp: async (cwd) => {
+      const { serveMcpProcess } = await import('@appolo/mcp');
+      serveMcpProcess({ cwd });
+      return new Promise<number>(() => {});
+    },
+    platform: process.platform,
+    nodePath: process.execPath,
   };
 }
 
@@ -74,6 +89,10 @@ export const USAGE = `Usage: appolo <command> [options]
 
 Commands:
   run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
+  mcp serve        Serve the MCP server on stdio (what a coding agent starts)
+  mcp install      Add the MCP server to a coding agent's config: --client claude-code, codex,
+                   cursor, vscode, windsurf or gemini (see "appolo mcp --help")
+  mcp uninstall    Remove it again
 
 Run options:
   --profile flash|pro      Agent profile (default flash)
@@ -288,6 +307,21 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
   if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
     deps[command === undefined ? 'stderr' : 'stdout'].write(USAGE);
     return command === undefined ? EXIT_USAGE : 0;
+  }
+  if (command === 'mcp') {
+    // Loaded on demand: `appolo run` does not need the MCP server and its SDK.
+    const { CLI_BIN, mcpCommand } = await import('./mcp-command.js');
+    return mcpCommand(rest, {
+      cwd: deps.cwd,
+      home: deps.home,
+      env: deps.env,
+      platform: deps.platform ?? process.platform,
+      stdout: deps.stdout,
+      stderr: deps.stderr,
+      serveMcp: deps.serveMcp ?? (() => Promise.reject(new Error('appolo mcp serve: no server'))),
+      nodePath: deps.nodePath ?? process.execPath,
+      cliBin: CLI_BIN,
+    });
   }
   if (command !== 'run') {
     deps.stderr.write(`appolo: unknown command "${command}"\n\n${USAGE}`);

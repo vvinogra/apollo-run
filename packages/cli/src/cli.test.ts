@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { CleanupStack, DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
+import { CleanupStack, DeviceResetError, LocalDevicePool, type DeviceFilter, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
 import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, parseAllow, versionLabel, type TestResult } from '@appolo/runner';
@@ -143,6 +143,16 @@ test('parseRunArgs: --retries takes a decimal integer from 0 to 10', () => {
     assert.throws(() => parseRunArgs([`--retries=${raw}`]), { name: 'UsageError', message: /--retries must be an integer from 0 to 10, got/ }, `"${raw}"`);
   }
   assert.match(USAGE, /--retries <n>/);
+});
+
+test('parseRunArgs: --suite, and --tag / --exclude-tag repeated or comma-separated', () => {
+  const o = parseRunArgs(['--suite', 'smoke', '--tag', 'fast,auth', '--tag', 'fast', '--exclude-tag', 'slow', '--exclude-tag', 'wip, flaky']);
+  assert.deepEqual([o.suite, o.tags, o.excludeTags], ['smoke', ['fast', 'auth'], ['slow', 'wip', 'flaky']]);
+  for (const k of ['suite', 'tags', 'excludeTags']) assert.equal(k in parseRunArgs([]), false, `${k} is absent unless given`);
+  for (const bad of [['--suite', ''], ['--tag', ''], ['--tag', 'a,,b'], ['--exclude-tag', ','], ['--tag']]) {
+    assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
+  }
+  for (const flag of ['--suite <name>', '--tag <list>', '--exclude-tag <list>']) assert.ok(USAGE.includes(flag), flag);
 });
 
 test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
@@ -2056,4 +2066,72 @@ test('bin: node dist/bin.js --help exits 0', () => {
   const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bin.js');
   const out = execFileSync(process.execPath, [bin, '--help'], { encoding: 'utf8' });
   assert.match(out, /Usage: appolo/);
+});
+
+// ---- test-dsl spec scenarios, end to end through `main` (the spec package tests cover planRun) ----
+
+test('test-dsl "Two rows": a test with two params rows runs twice, each row substituted and reported as its own case', async (t) => {
+  const yamlText = 'name: Search\nparams:\n  - { query: shoes }\n  - { query: hats }\nsteps:\n  - Search for ${params.query}\n';
+  const w = await world(t, { '.appolo/tests/search.yaml': yamlText });
+  const goals: string[] = [];
+  w.deps.llm = (_config, meter, test) => {
+    goals.push(test.steps.map((s) => (s.kind === 'action' ? s.text : '')).join('|'));
+    return fakeLlm({ planner: [done()] }, { meter }).llm;
+  };
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(goals, ['Search for shoes', 'Search for hats']);
+  const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.deepEqual([...junit.matchAll(/<testcase name="([^"]+)"/g)].map((m) => m[1]), ['search[0] [query=shoes]', 'search[1] [query=hats]']);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status]), [['search[0]', 'passed'], ['search[1]', 'passed']]);
+  assert.equal(summary.totals.tests, 2);
+});
+
+test('test-dsl "CLI tag with a suite": --suite smoke --tag fast runs only the tests tagged both; --exclude-tag narrows it too', async (t) => {
+  const files = {
+    '.appolo/suites/smoke.yaml': 'name: smoke\ntests: ["**/*.yaml"]\ntags: [smoke]\n',
+    '.appolo/tests/a.yaml': 'name: A\ntags: [smoke, fast]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/b.yaml': 'name: B\ntags: [smoke]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/c.yaml': 'name: C\ntags: [fast]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/d.yaml': 'name: D\ntags: [smoke, fast, slow]\nsteps:\n  - Tap Next\n',
+  };
+  const ran = async (args: string[]): Promise<string[]> => {
+    const w = await world(t, files);
+    assert.equal(await main(['run', ...args], w.deps), 0, w.stderr.text + w.stdout.text);
+    return (await readSummary(w)).tests.map((x) => x.id);
+  };
+  assert.deepEqual(await ran(['--suite', 'smoke']), ['a', 'b', 'd']);
+  assert.deepEqual(await ran(['--suite', 'smoke', '--tag', 'fast']), ['a', 'd']);
+  assert.deepEqual(await ran(['--suite', 'smoke', '--tag', 'fast', '--exclude-tag', 'slow']), ['a']);
+  // Without a suite, --tag keeps a test with any of the tags.
+  assert.deepEqual(await ran(['--tag', 'fast']), ['a', 'c', 'd']);
+});
+
+test('test-dsl "iOS-only test on Android": skipped with its reason under --platform android; without --platform it leases only an iOS device', async (t) => {
+  const files = { '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.appolo/tests/a.yaml': TEST_YAML('A') };
+  const w = await world(t, files);
+  const filters: DeviceFilter[] = [];
+  // An Android-only host: a lease for iOS finds no device.
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async (filter) => {
+      filters.push({ ...filter });
+      if (filter.platform === 'ios') throw new Error('no device matches the filter');
+      return new FakeApp(counterApp());
+    },
+    release: async (d) => { w.released.push(d); },
+  });
+  assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.match(w.stdout.text, /^skipped ios-only: test runs on ios only; the device is android$/m);
+  assert.deepEqual(filters, [{ platform: 'android' }], 'the skipped test leased nothing');
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed']]);
+
+  // No --platform: the run cannot skip it before it leases a device, but it never runs on Android.
+  filters.length = 0;
+  const w2 = await world(t, files);
+  w2.deps.createPool = w.deps.createPool;
+  assert.equal(await main(['run'], w2.deps), 2, 'no iOS device: the test is not run');
+  assert.deepEqual(filters, [{}, { platform: 'ios' }]);
+  const summary = await readSummary(w2);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['ios-only', 'error', 'infra']]);
 });

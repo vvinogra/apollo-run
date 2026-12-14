@@ -99,6 +99,9 @@ Run options:
   --strict                 Flaky tests count as failed
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's retries; 0 disables)
   --shards <n>             Run up to n tests at once, each on its own device, 1 to 32 (default 1); one merged report
+  --suite <name>           Run a suite (.appolo/suites/<name>.yaml); paths, --tag and --exclude-tag narrow it
+  --tag <list>             Only tests with one of these tags, comma-separated (repeat to add)
+  --exclude-tag <list>     Leave out tests with any of these tags, comma-separated (repeat to add); wins over --tag
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --env <name>             Env name or file (default: dev, or the only env)
   --max-cost-usd <usd>     Cap on each test's cost
@@ -191,6 +194,14 @@ function positiveNumber(flag: string, raw: string | undefined, integer = false):
   return n;
 }
 
+/** `--tag a,b --tag c`: every tag once, in order. An empty tag is a usage error. */
+function tagList(flag: string, raw: readonly string[] | undefined): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const tags = raw.flatMap((v) => v.split(',')).map((t) => t.trim());
+  if (tags.some((t) => t === '')) throw new UsageError(`--${flag} takes tag names, comma-separated; got "${raw.join('", "')}"`);
+  return [...new Set(tags)];
+}
+
 function retryCount(flag: string, raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const n = Number(raw);
@@ -232,6 +243,9 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         strict: { type: 'boolean' },
         retries: { type: 'string' },
         shards: { type: 'string' },
+        suite: { type: 'string' },
+        tag: { type: 'string', multiple: true },
+        'exclude-tag': { type: 'string', multiple: true },
         artifacts: { type: 'string' },
         env: { type: 'string' },
         'max-cost-usd': { type: 'string' },
@@ -269,6 +283,9 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     recordVideo: values['record-video'] ?? false,
     help: values.help ?? false,
   };
+  const suite = nonEmpty('suite', values.suite);
+  const tags = tagList('tag', values.tag);
+  const excludeTags = tagList('exclude-tag', values['exclude-tag']);
   const env = nonEmpty('env', values.env);
   const maxCostUsd = positiveNumber('max-cost-usd', values['max-cost-usd']);
   const maxRunCostUsd = positiveNumber('max-run-cost-usd', values['max-run-cost-usd']);
@@ -287,6 +304,9 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   }
   return {
     ...opts,
+    ...(suite !== undefined ? { suite } : {}),
+    ...(tags ? { tags } : {}),
+    ...(excludeTags ? { excludeTags } : {}),
     ...(env !== undefined ? { env } : {}),
     ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
     ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),

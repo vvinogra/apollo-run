@@ -1,0 +1,54 @@
+# test-dsl Specification
+
+## Purpose
+
+The test DSL is the YAML format of appolo tests: one schema-checked file per test with tags, platforms, params rows, budgets, retries and setup, steps, expected state and teardown made of natural-language steps, `assert:` blocks and reusable `flow:` calls. Env files supply app ids, variables and secrets, which reach the device only when typed and appear everywhere else as placeholders; suites, tags and platforms select what a run executes.
+
+## Requirements
+
+### Requirement: Test file schema
+The loader SHALL validate every test file against one Zod schema and report the file, line and field of each error.
+
+#### Scenario: Invalid field
+- **WHEN** a test has `retries: -1`
+- **THEN** the loader rejects the file and names `retries` and its line
+
+### Requirement: Data-driven tests
+A test with `params` SHALL run once per row, with `${params.x}` substituted, and each row SHALL be reported as its own test case.
+
+#### Scenario: Two rows
+- **WHEN** a test has two params rows
+- **THEN** two results appear, named with the row values
+
+### Requirement: Reusable flows
+A step `flow: <name>` SHALL inline the named flow file with its `with:` values, and a flow SHALL NOT include itself directly or indirectly.
+
+#### Scenario: Cycle
+- **WHEN** flow A calls B and B calls A
+- **THEN** the loader fails with the cycle path
+
+### Requirement: Secret placeholders
+Secrets SHALL be resolved only when text is typed on the device, and SHALL never appear in prompts, logs, reports or screenshots metadata.
+
+#### Scenario: Typing a password
+- **WHEN** a step enters `${secrets.password}`
+- **THEN** the prompt shows the placeholder and the device receives the real value
+
+#### Scenario: Secret the test does not reference
+- **WHEN** text typed for a test contains `${secrets.other}` and the test never references `other`
+- **THEN** typing fails instead of resolving the secret
+
+#### Scenario: Unset secret not used by the run
+- **WHEN** an env declares a secret whose environment variable is unset and no selected test references it
+- **THEN** the run is not failed by that secret
+
+### Requirement: Tag and platform filters
+The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip tests whose `platforms` exclude the device.
+
+#### Scenario: iOS-only test on Android
+- **WHEN** a test lists `platforms: [ios]` and the device is Android
+- **THEN** the test is reported as skipped
+
+#### Scenario: CLI tag with a suite
+- **WHEN** a suite selects tests tagged `smoke` and the run also passes `--tag fast`
+- **THEN** only tests tagged both `smoke` and `fast` run

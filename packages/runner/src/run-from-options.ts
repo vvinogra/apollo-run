@@ -36,8 +36,12 @@ export const MAX_SHARDS = 32;
 export interface RunFromOptions {
   /** Test files, directories or globs under the tests dir; none runs every test (or the suite's). */
   paths: readonly string[];
-  /** A suite name (`<suites dir>/<name>.yaml`) or file; `paths` then narrow its tests. */
+  /** A suite name (`<suites dir>/<name>.yaml`) or file; `paths`, `tags` and `excludeTags` then narrow its tests. */
   suite?: string;
+  /** Only tests with at least one of these tags (`--tag`); with a suite, a test must also match one of the suite's. */
+  tags?: readonly string[];
+  /** Leave out tests with any of these tags (`--exclude-tag`); wins over `tags`. */
+  excludeTags?: readonly string[];
   profile: Profile;
   /** Flaky tests count as failed. */
   strict: boolean;
@@ -158,6 +162,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       workspace,
       selectors: opts.paths,
       ...(opts.suite !== undefined ? { suite: opts.suite } : {}),
+      ...(opts.tags?.length ? { tags: opts.tags } : {}),
+      ...(opts.excludeTags?.length ? { excludeTags: opts.excludeTags } : {}),
       ...(opts.env !== undefined ? { env: opts.env } : {}),
       ...(opts.platform ? { platform: opts.platform } : {}),
       cwd,
@@ -445,7 +451,11 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const p = deps.pool();
       if (test.devices) return leaseRoles(p, test, signal);
-      const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
+      // With no --platform, a test whose `platforms:` lists one platform leases only a device of it,
+      // as a role does: it never runs on a platform it excludes. (With --platform, planRun skipped it.)
+      const single = test.platforms?.length === 1 ? test.platforms[0] : undefined;
+      const driver = await p.acquire(!opts.platform && single ? { ...filter, platform: single } : filter, signal)
+        .catch((err: unknown) => { throw leaseError(err); });
       // Hash this platform's build and install it before the test (and its budget) starts.
       // pinBuild never rejects; a failed install makes this test an infra error.
       try {

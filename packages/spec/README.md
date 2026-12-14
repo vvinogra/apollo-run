@@ -1,8 +1,8 @@
 # @appolo/spec
 
 The YAML test DSL for appolo-run: schema, loader, env files and secrets, params, sub-flows,
-suites, tags and platform filters. Requirements: `openspec/changes/add-test-dsl/` (later
-`openspec/specs/test-dsl/`). A full example workspace lives in [`examples/`](../../examples).
+suites, tags and platform filters. Requirements: `openspec/specs/test-dsl/spec.md`. A full
+example workspace lives in [`examples/`](../../examples).
 
 ## Workspace layout
 

@@ -1,4 +1,4 @@
-# Run with: appolo test --suite smoke
+# Run with: appolo run --suite smoke
 name: Smoke
 description: Fast checks for every build
 tests:

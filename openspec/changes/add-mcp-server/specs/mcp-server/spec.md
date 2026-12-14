@@ -76,7 +76,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** it is sent as an image; a larger one is given by path only
 
 ### Requirement: Trace masking
-`inspect_trace` SHALL mask every secret value the server knows and every remembered value it finds in the trace (read back from the screen its remember step read, or quoted filled in by a later remember step's selector) before any text is cut. It SHALL NOT send a screenshot of a step whose records had a value masked, nor of an attempt with a remembered value it could not find.
+`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut; shorter values are not masked. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list.
 
 #### Scenario: Secret on the screen
 - **WHEN** the selected step's element list holds a secret value and the agent asks for its screenshot
@@ -85,6 +85,14 @@ When the user-level config sets a cost total for the server, the runs of one ser
 #### Scenario: Remembered value used later
 - **WHEN** a remember step read `493817` from a recorded screen and a later step typed it
 - **THEN** the trace shows `${memory.code}` wherever the value was (typed text, reasoning, element list, messages) and sends no screenshot of those steps
+
+#### Scenario: Value shown in another form
+- **WHEN** a later step types `${memory.code}` one digit per box and the next step on that device shows `493 817`
+- **THEN** neither step's screenshot is sent
+
+#### Scenario: Value not confirmed
+- **WHEN** a remember step's selector reads a text of the value's length on one recorded screen only and no later step uses the value
+- **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
 
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.

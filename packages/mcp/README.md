@@ -129,9 +129,12 @@ same way.
   `--artifacts` (`artifacts/summary.json`). CLI runs written elsewhere (`--artifacts out/`, or from
   another directory) have no id the server can name safely and are not read; open them with the
   report viewer. `appolo run` does not clear `artifacts/`, so while a newer run writes it,
-  `summary.json` is still the last finished run's: when an events.jsonl of the test is newer than
-  `summary.json` (or as old and without its result line), the summary is ignored, only the
-  attempts that new are listed, and `runState` is `unfinished` (the test too).
+  `summary.json` is still the last finished run's: when an events.jsonl of the test written after
+  `summary.json` (or as it was) does not agree with it (an attempt the summary does not list, no
+  result line, or for the attempt the summary reports another status, via `reportedResultStatus`,
+  or message; for an earlier one a message not in its `flakyFailures`), the summary is ignored, only
+  the attempts that new are listed, and `runState` is `unfinished` (the test too). Copied artifacts,
+  whose times are all new, still read as the finished run they are.
 - **Which attempt and step.** `attempt` defaults to the one the summary's result comes from, as the
   viewer picks it (`findReportedAttempt`: the last attempt whose result has the status the summary
   implies, else the last; a retry that ended in an error keeps the failed attempt before it), and
@@ -146,15 +149,20 @@ same way.
   and for the selected step its message, planner reasoning, verifier verdict, cache lookup, cost
   and models, actions (40), assertions (10), the screen its last observation recorded as the
   agent's compact element list (`[12] button "Sign in" id="login" @(40,900,1000,120)`, at most 60
-  elements) and its last screenshot's path, relative to the workspace root. `next` says what to
-  pass to see more.
+  elements) and its last screenshot's path, relative to the workspace root; `unmaskedMemory`, the
+  keys of remembered values it could not find to mask (see below). `next` says what to pass to see
+  more.
 - **Screenshots.** With `includeScreenshot: true` the selected step's last screenshot is sent as an
   MCP image content block after the JSON, when it is a PNG or JPEG of at most 1.5 MiB; otherwise
   `screenshot.note` says why and the path is all there is. A screenshot the run left out (a secret
-  may have been on screen) stays left out. Pixels cannot be masked, so it is not sent either when
-  a secret or remembered value was masked in the step's records (its element list showed `***`),
-  or when the attempt has a remembered value that could not be found (see below); the registry
-  also drops a call's images whenever its redaction masked any string of the result.
+  may have been on screen) stays left out. Pixels cannot be masked, and a value can be on screen in
+  a form text masking does not see (a code typed one digit per box, shown as `493 817`), so it is
+  not sent either when the step's records hold a secret or remembered value (masked here or by the
+  runner, `***` or `${memory.x}`, or a `${memory.x}` / `${secrets.x}` placeholder the step uses),
+  nor for any later step on the same device (or after a passed remember step there), as the
+  runner's sink omits every screenshot after a secret; nor when the attempt has a remembered value
+  that could not be found (see below). The registry also drops a call's images whenever its
+  redaction masked any string of the result.
 - **Runs in progress.** Before summary.json is written the attempts are found where the runner
   writes them, only complete lines of events.jsonl are read (a last line still being written is
   ignored, lines that do not parse are counted in `badLines`), `runState` is `running` (or
@@ -184,11 +192,16 @@ same way.
   in the viewer. The runner does not write the value itself, but a later step that uses it
   (`${memory.code}`) types it, reasons about it and sees it on screen, so inspect_trace finds the
   values and masks them as `${memory.<key>}` everywhere (plain and encoded forms, before any text
-  is cut): it reads each passed remember step's selector, filled in as its message quotes it, back
-  on the last screen recorded on the step's device before it and the first after it (a text of the
-  length the message gives), and takes the values a later remember step's selector filled in.
-  Values shorter than 3 characters are not masked. A value that cannot be found that way (no such
-  screen was recorded) cannot be masked in the text; the attempt's screenshots are then not sent.
+  is cut). A passed remember step's value is a text of the length its message gives that a later
+  remember or assert step's selector filled in (as its message or assertion diff quotes it), that a
+  later step using `${memory.<key>}` typed, or that its selector (as its message quotes it, with the
+  values found so far filled into any `${memory.x}` a newer runner writes back) reads on the last
+  screen recorded on its device before it and the first after it, once confirmed: read on both,
+  read on one while the other shows `${memory.<key>}` (the newer runner masked it), or found in a
+  later step that uses the value. A text read but not confirmed (a `------` placeholder) is masked
+  all the same, and the value counts as not found. Values shorter than 3 characters are not masked.
+  A value not found (or past the 128 masked per call) may stay in the text: its key is listed in
+  `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent.
 
 ### Adding a tool
 

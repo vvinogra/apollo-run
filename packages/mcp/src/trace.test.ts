@@ -1,7 +1,8 @@
 // inspect_trace through an in-process MCP client: real runs (runFromOptions over a fake device and
-// scripted fake models) for finished, failing, retried and running tests, and hand-written
-// artifacts (shaped as the runner's sink writes them) for partial files, the CLI's run, verdict
-// sources, secrets, remembered values, screenshots, hostile paths and the output cap.
+// scripted fake models) for finished, failing, retried, running and remembering tests, and
+// hand-written artifacts (shaped as the runner's sink writes them, and as the newer runner of
+// appolo-ins.5 writes them) for partial files, the CLI's run, verdict sources, secrets, remembered
+// values, screenshots, hostile paths and the output cap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +22,7 @@ import { BUILTIN_TOOLS } from './tools/index.js';
 import {
   MAX_CONCURRENT_TRACES,
   MAX_INLINE_SCREENSHOT_BYTES,
+  MAX_MEMORY_VALUES,
   MAX_STEPS_LISTED,
   MAX_TRACE_OUTPUT_BYTES,
   Slots,
@@ -70,6 +72,8 @@ interface WorldOptions {
   script?: (testId: string, attempt: number) => FakeStep[];
   secrets?: string[];
   tools?: readonly AnyTool[];
+  /** The fake app each leased device runs; default counterApp. */
+  app?: () => FakeAppSpec;
 }
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string> = {}, opts: WorldOptions = {}): Promise<World> {
@@ -87,7 +91,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const attempts = new Map<string, number>();
   const pool: McpPool = {
     list: async () => [],
-    acquire: async () => new FakeApp(counterApp()),
+    acquire: async () => new FakeApp((opts.app ?? counterApp)()),
     release: async () => {},
     releaseAll: async () => {},
   };
@@ -495,7 +499,7 @@ test('secrets: a value the server knows is masked everywhere in the trace', asyn
   assert.deepEqual(result.content.map((c) => c.type), ['text']);
   assert.equal(out.step?.screenshot?.inline, false);
   assert.equal(out.step?.screenshot?.path, `artifacts/mcp/${RUN_A}/tests/login/screenshot-0001.png`);
-  assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: a secret or remembered value in this step's records was masked/);
+  assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: this step's records hold a secret or remembered value/);
 });
 
 test('secrets are masked before any text is cut: a secret straddling a length limit leaves no prefix', async (t) => {
@@ -747,7 +751,8 @@ test('remembered values: read back from the screen the remember step read, maske
   assert.match(out.attempt?.message ?? '', /field shows \$\{memory\.code\} but/);
   assert.deepEqual(result.content.map((c) => c.type), ['text'], 'the typed value is on screen: no image');
   assert.equal(out.step?.screenshot?.inline, false);
-  assert.match(out.step?.screenshot?.note ?? '', /remembered value in this step's records was masked/);
+  assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: this step's records hold a secret or remembered value/);
+  assert.deepEqual(out.unmaskedMemory, []);
 
   // The screen the value was read from: masked, and its screenshot withheld too.
   const first = await inspect(w, { runId: RUN_A, testId: 'login', step: 0, includeScreenshot: true });
@@ -758,7 +763,7 @@ test('remembered values: read back from the screen the remember step read, maske
   assert.equal(remember.out.step?.message, 'remembered code (the value is not shown: it may be a secret)');
 });
 
-test('remembered values: taken from a later selector that fills them in; one not found withholds every screenshot', async (t) => {
+test('remembered values: taken from a later selector that fills them in; later screenshots on the device that used it withheld', async (t) => {
   const w = await world(t);
   const typeText = 'Type ${memory.code} on bob';
   const events = [
@@ -786,11 +791,12 @@ test('remembered values: taken from a later selector that fills them in; one not
   }
   const typed = (await inspect(w, { runId: RUN_A, testId: 'login', step: 1 })).out;
   assert.deepEqual(typed.step?.actions, [{ text: 'input_text "${memory.code}"', cached: false }]);
-  // Step 3's own records hold no value, but the value remembered at step 0 was never found.
+  assert.deepEqual(typed.unmaskedMemory, [], 'found: step 2 quotes it filled in, step 1 typed it');
+  // Step 3's own records hold no value, but step 1 on bob used it before.
   const { out, result } = await inspect(w, { runId: RUN_A, testId: 'login', step: 3, includeScreenshot: true });
   assert.deepEqual(result.content.map((c) => c.type), ['text']);
   assert.equal(out.step?.screenshot?.inline, false);
-  assert.match(out.step?.screenshot?.note ?? '', /the value remembered at step 0 could not be found in this attempt's trace/);
+  assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: step 1 on this device held a secret or remembered value/);
 });
 
 test('runId "cli" while a newer appolo run writes artifacts/: the older summary is ignored and only the new attempts shown', async (t) => {
@@ -822,7 +828,7 @@ test('runId "cli" while a newer appolo run writes artifacts/: the older summary 
   assert.equal(out.attempt?.n, 1);
   assert.equal(out.attempt?.complete, false);
   assert.deepEqual(out.steps.map((s) => [s.index, s.status]), [[0, 'passed'], [1, 'unfinished']]);
-  assert.match(out.next, /summary\.json is older than this test's events/);
+  assert.match(out.next, /summary\.json does not match this test's events written after it/);
   await refused(w, { runId: 'cli', testId: 'login', attempt: 2 }, /has no attempt 2; its attempts: 1/);
 
   // A test the older summary does not list, already started by the new run.
@@ -943,4 +949,376 @@ test('Slots: at most MAX_CONCURRENT_TRACES reads at once; a waiter whose signal 
   const both = await Promise.all([slots.run(undefined, async () => 'a'), slots.run(undefined, async () => 'b')]);
   assert.deepEqual(both, ['a', 'b']);
   assert.equal(slots.waiting, 0);
+});
+
+test('Slots: a task that throws frees its slot for the next waiter', async () => {
+  const slots = new Slots(1);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const failing = slots.run(undefined, async () => {
+    await gate;
+    throw new Error('task failed');
+  });
+  const next = slots.run(undefined, async () => 'next ran');
+  assert.equal(slots.waiting, 1);
+  release();
+  await assert.rejects(failing, /task failed/);
+  assert.equal(await next, 'next ran');
+  assert.equal(slots.waiting, 0);
+  // A task that throws before returning its promise frees the slot too.
+  await assert.rejects(slots.run(undefined, () => { throw new Error('sync throw'); }), /sync throw/);
+  assert.equal(await slots.run(undefined, async () => 'still free'), 'still free');
+});
+
+// ---- Remembered values and screenshots ----
+
+/** A step-start or step-end on a device role. */
+function on(device: string, record: unknown): unknown {
+  const r = record as Record<string, unknown>;
+  return r.type === 'step-end' ? { ...r, step: { ...(r.step as object), device } } : { ...r, device };
+}
+const rememberText = (key: string, selector: string): string => `remember ${key}: text of ${selector}`;
+const rememberStart = (index: number, key: string, selector: string): unknown => start(index, rememberText(key, selector), 'remember');
+/** runTest's message for a passed remember step (packages/runner run-test.ts). */
+const rememberedMessage = (key: string, length: number, selector: string): string => `remembered ${key} (${length} characters) from ${JSON.stringify(selector)}`;
+const rememberEnd = (index: number, key: string, selector: string, length = 6, quoted = selector): unknown =>
+  end(index, rememberText(key, selector), 'passed', { kind: 'remember', message: rememberedMessage(key, length, quoted), meteredCostUsd: 0 });
+const textView = (index: number, extra: Record<string, unknown>): Record<string, unknown> => node(index, 'android.widget.TextView', extra);
+const PAIRING = [...SCREEN, textView(3, { id: 'pair_code', text: REMEMBERED })];
+
+async function shotOf(w: World, runId: string, step: number): Promise<{ out: TraceResult; all: string; inline: boolean; note: string | null }> {
+  const { out, result } = await inspect(w, { runId, testId: 'login', step, includeScreenshot: true });
+  const inline = result.content.some((c) => c.type === 'image');
+  assert.equal(out.step?.screenshot?.inline, inline);
+  return { out, all: JSON.stringify(result), inline, note: out.step?.screenshot?.note ?? null };
+}
+
+test('screenshots: withheld from the first step that holds a remembered value on, on that device, whatever form the screen shows', async (t) => {
+  const w = await world(t);
+  // bob types the code alice read, one digit per box; then the app shows it formatted.
+  const boxes = [...SCREEN, ...[...REMEMBERED].map((d, i) => node(3 + i, 'android.widget.EditText', { id: `box${i}`, text: d, editable: true }))];
+  const formatted = [...SCREEN, textView(3, { id: 'shown_code', text: `${REMEMBERED.slice(0, 3)} ${REMEMBERED.slice(3)}` })];
+  const typeText = 'Type ${memory.code} into the code boxes';
+  const events = [
+    on('alice', start(0, 'Open the pairing screen')), observe(0, shot(1), PAIRING), on('alice', end(0, 'Open the pairing screen', 'passed')),
+    on('alice', rememberStart(1, 'code', 'id:pair_code')), on('alice', rememberEnd(1, 'code', 'id:pair_code')),
+    on('alice', start(2, 'Wait for bob')), observe(2, shot(2), PAIRING), on('alice', end(2, 'Wait for bob', 'passed')),
+    on('bob', start(3, 'Open the code screen')), observe(3, shot(3)), on('bob', end(3, 'Open the code screen', 'passed')),
+    on('bob', start(4, typeText)), observe(4, shot(4), boxes), ...[...REMEMBERED].map((d) => act(4, { type: 'input_text', text: d })),
+    on('bob', end(4, typeText, 'passed')),
+    on('bob', start(5, 'Check the code')), observe(5, shot(5), formatted), on('bob', end(5, 'Check the code', 'passed')),
+    resultLine('login', 'passed', 'ok'),
+  ];
+  const files: Record<string, string | Buffer> = { 'tests/login/events.jsonl': jsonl(events) };
+  for (let n = 1; n <= 5; n++) files[`tests/login/screenshot-000${n}.png`] = PNG;
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, files, { status: 'passed', message: 'ok' });
+
+  // bob's screen before the code was used: sent.
+  const before = await shotOf(w, RUN_A, 3);
+  assert.equal(before.inline, true, before.note ?? '');
+  assert.deepEqual(before.out.unmaskedMemory, []);
+  // The digits typed one per box: no text was masked, but the step's own text uses the value.
+  const split = await shotOf(w, RUN_A, 4);
+  assert.equal(split.inline, false);
+  assert.match(split.note ?? '', /^not sent inline: this step's records hold a secret or remembered value/);
+  // `493 817` on a later screen: not masked in the text, but the screenshot follows step 4 on bob.
+  const shown = await shotOf(w, RUN_A, 5);
+  assert.equal(shown.inline, false);
+  assert.match(shown.note ?? '', /^not sent inline: step 4 on this device held a secret or remembered value/);
+  // alice: the screens that showed it, masked in the text.
+  for (const step of [0, 2]) {
+    const s = await shotOf(w, RUN_A, step);
+    assert.equal(s.inline, false);
+    assert.ok(!s.all.includes(REMEMBERED));
+    assert.ok(s.out.step?.observation?.elements.some((line) => line.includes('TextView "${memory.code}" id="pair_code"')));
+  }
+});
+
+test('screenshots: a step the newer runner already masked (appolo-ins.5 artifacts) is withheld, its value still found', async (t) => {
+  const w = await world(t);
+  const masked = '${memory.code}';
+  // The newer runner masks every event from the read on; the screen before it keeps the value.
+  const typed = [...SCREEN, textView(3, { id: 'pair_code', text: masked }), node(4, 'android.widget.EditText', { id: 'code_field', text: masked, editable: true })];
+  const typeText = 'Type ${memory.code} into the code field';
+  const failure = `the field shows ${masked} but Pair stays disabled`;
+  const events = [
+    start(0, 'Open the app'), observe(0, shot(1)), end(0, 'Open the app', 'passed'),
+    start(1, 'Open the pairing screen'), observe(1, shot(2), PAIRING), end(1, 'Open the pairing screen', 'passed'),
+    rememberStart(2, 'code', 'id:pair_code'), rememberEnd(2, 'code', 'id:pair_code'),
+    start(3, typeText), observe(3, shot(3), typed), plan(3, `Typing ${masked}`), act(3, { type: 'input_text', text: masked }),
+    end(3, typeText, 'failed', { message: failure }),
+    resultLine('login', 'failed', `step 4 (${typeText}): ${failure}`),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(events),
+    'tests/login/screenshot-0001.png': PNG, 'tests/login/screenshot-0002.png': PNG, 'tests/login/screenshot-0003.png': PNG,
+  }, { message: `step 4 (${typeText}): ${failure}` });
+
+  const typing = await shotOf(w, RUN_A, 3);
+  assert.equal(typing.inline, false, 'nothing was masked here, but the step holds ${memory.code}');
+  assert.match(typing.note ?? '', /^not sent inline: this step's records hold a secret or remembered value/);
+  assert.deepEqual(typing.out.unmaskedMemory, [], 'read before the step, and masked by the runner after it');
+  const read = await shotOf(w, RUN_A, 1);
+  assert.equal(read.inline, false);
+  assert.ok(!read.all.includes(REMEMBERED), read.all);
+  assert.equal((await shotOf(w, RUN_A, 0)).inline, true);
+});
+
+test('remembered values: a text of the length on one screen only is masked but not taken as found', async (t) => {
+  const w = await world(t);
+  const loading = '------';
+  const events = [
+    on('bob', start(0, 'Open the inbox')), observe(0, shot(1)), on('bob', end(0, 'Open the inbox', 'passed')),
+    on('alice', start(1, 'Open the pairing screen')), observe(1, shot(2), [...SCREEN, textView(3, { id: 'pair_code', text: loading })]),
+    on('alice', end(1, 'Open the pairing screen', 'passed')),
+    on('alice', rememberStart(2, 'code', 'id:pair_code')), on('alice', rememberEnd(2, 'code', 'id:pair_code')),
+    on('alice', start(3, 'Tap Done')), observe(3, shot(3)), on('alice', end(3, 'Tap Done', 'passed')),
+    resultLine('login', 'passed', 'ok'),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, { 'tests/login/events.jsonl': jsonl(events), 'tests/login/screenshot-0001.png': PNG }, { status: 'passed', message: 'ok' });
+  const inbox = await shotOf(w, RUN_A, 0);
+  assert.equal(inbox.inline, false, 'the value was not found: no screenshot of the attempt, on any device');
+  assert.match(inbox.note ?? '', /^not sent inline: the value remembered at step 2 could not be found/);
+  assert.deepEqual(inbox.out.unmaskedMemory, ['code']);
+  assert.match(inbox.out.next, /The value of \$\{memory\.code\} could not be found in the trace to mask it/);
+  const loadingStep = (await inspect(w, { runId: RUN_A, testId: 'login', step: 1 })).out;
+  assert.ok(loadingStep.step?.observation?.elements.some((line) => line.includes('TextView "${memory.code}" id="pair_code"')), 'the candidate is masked all the same');
+});
+
+test('remembered values: recovered from what a later step typed, or from an assertion message quoting its filled-in selector', async (t) => {
+  const w = await world(t);
+  const typeText = 'Type ${memory.code} on bob';
+  const typing = [
+    on('alice', rememberStart(0, 'code', 'id:pair_code')), on('alice', rememberEnd(0, 'code', 'id:pair_code')),
+    on('bob', start(1, 'Open the inbox')), observe(1, shot(1)), on('bob', end(1, 'Open the inbox', 'passed')),
+    on('bob', start(2, typeText)), plan(2, 'Typing the code alice read'),
+    act(2, { type: 'input_text', text: 'Bob' }), act(2, { type: 'input_text', text: REMEMBERED }), on('bob', end(2, typeText, 'passed')),
+    on('alice', start(3, 'Check the pairing')), observe(3, shot(2), [...SCREEN, textView(3, { text: `Paired with ${REMEMBERED}` })]),
+    on('alice', end(3, 'Check the pairing', 'passed')),
+    resultLine('login', 'passed', 'ok'),
+  ];
+  const assertText = JSON.stringify({ visible: 'id:row-${memory.code}' });
+  const notVisible = `"id:row-${REMEMBERED}" is not visible`;
+  const diff = { selector: `id:row-${REMEMBERED}`, expected: 'visible', actual: 'not visible' };
+  const asserting = [
+    on('alice', rememberStart(0, 'code', 'id:pair_code')), on('alice', rememberEnd(0, 'code', 'id:pair_code')),
+    on('bob', start(1, 'Open the inbox')), observe(1, shot(1)), on('bob', end(1, 'Open the inbox', 'passed')),
+    on('bob', start(2, assertText, 'assert')),
+    on('bob', end(2, assertText, 'failed', { kind: 'assert', message: notVisible, assertion: { attempts: 3, diff }, meteredCostUsd: 0 })),
+    { type: 'assertion', assertion: { index: 2, phase: 'steps', text: assertText, source, status: 'failed', message: notVisible, durationMs: 1, attempts: 3, diff } },
+    on('bob', start(3, 'Tap Retry')), observe(3, shot(2), [...SCREEN, textView(3, { text: `No row ${REMEMBERED}` })]), on('bob', end(3, 'Tap Retry', 'passed')),
+    resultLine('login', 'failed', `step 3 (${assertText}): ${notVisible}`),
+  ];
+  for (const [runId, events, summary] of [
+    [RUN_A, typing, { status: 'passed', message: 'ok' }],
+    [RUN_B, asserting, { message: `step 3 (${assertText}): ${notVisible}` }],
+  ] as const) {
+    await writeRun(w.root, `artifacts/mcp/${runId}`, { 'tests/login/events.jsonl': jsonl(events), 'tests/login/screenshot-0001.png': PNG }, summary);
+    for (const step of [0, 1, 2, 3]) {
+      const { out, result } = await inspect(w, { runId, testId: 'login', step });
+      assert.ok(!JSON.stringify(result).includes(REMEMBERED), `${runId} step ${step}: ${JSON.stringify(result)}`);
+      assert.deepEqual(out.unmaskedMemory, [], runId);
+    }
+    assert.equal((await shotOf(w, runId, 1)).inline, true, `${runId}: found, so bob's screen before it is sent`);
+  }
+  const typed = (await inspect(w, { runId: RUN_A, testId: 'login', step: 2 })).out;
+  assert.deepEqual(typed.step?.actions.map((a) => a.text), ['input_text "Bob"', 'input_text "${memory.code}"'], 'only a text of the length is taken');
+  assert.match((await inspect(w, { runId: RUN_B, testId: 'login' })).out.test.message ?? '', /"id:row-\$\{memory\.code\}" is not visible/);
+});
+
+test('remembered values: a later remember message that keeps ${memory.code} (newer runner) is read back with the values found so far', async (t) => {
+  const w = await world(t);
+  const echo = 'ECHO-77';
+  const rows = [...PAIRING, textView(4, { id: `row-${REMEMBERED}`, text: echo })];
+  const events = [
+    start(0, 'Open the app'), observe(0, shot(1)), end(0, 'Open the app', 'passed'),
+    start(1, 'Open the pairing screen'), observe(1, shot(2), PAIRING), end(1, 'Open the pairing screen', 'passed'),
+    rememberStart(2, 'code', 'id:pair_code'), rememberEnd(2, 'code', 'id:pair_code'),
+    start(3, 'Open the rows'), observe(3, shot(3), rows), end(3, 'Open the rows', 'passed'),
+    rememberStart(4, 'echo', 'id:row-${memory.code}'), rememberEnd(4, 'echo', 'id:row-${memory.code}', echo.length),
+    start(5, 'Tap Done'), observe(5, shot(4), rows), end(5, 'Tap Done', 'passed'),
+    resultLine('login', 'passed', 'ok'),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, { 'tests/login/events.jsonl': jsonl(events), 'tests/login/screenshot-0001.png': PNG }, { status: 'passed', message: 'ok' });
+  const first = await shotOf(w, RUN_A, 0);
+  assert.deepEqual(first.out.unmaskedMemory, []);
+  assert.equal(first.inline, true, first.note ?? '');
+  for (const step of [3, 5]) {
+    const s = await shotOf(w, RUN_A, step);
+    assert.ok(!s.all.includes(echo) && !s.all.includes(REMEMBERED), s.all);
+    assert.ok(s.out.step?.observation?.elements.some((line) => line.includes('TextView "${memory.echo}" id="row-${memory.code}"')), JSON.stringify(s.out.step?.observation));
+  }
+});
+
+test('remembered values: past MAX_MEMORY_VALUES a value is not masked, and its key is listed in unmaskedMemory', async (t) => {
+  const w = await world(t);
+  const count = MAX_MEMORY_VALUES + 2;
+  const value = (i: number): string => `v${String(i).padStart(5, '0')}`;
+  const keys = Array.from({ length: count }, (_, i) => `k${i}`);
+  const events: unknown[] = keys.flatMap((key, i) => [rememberStart(i, key, 'id:src'), rememberEnd(i, key, 'id:src')]);
+  // One selector fills every value in; the runner quotes it filled in.
+  const selector = `id:${keys.map((key) => `\${memory.${key}}`).join('/')}`;
+  const filled = `id:${keys.map((_, i) => value(i)).join('/')}`;
+  events.push(
+    start(count, rememberText('all', selector), 'remember'),
+    end(count, rememberText('all', selector), 'failed', { kind: 'remember', message: `remember all: ${JSON.stringify(filled)} is not visible`, meteredCostUsd: 0 }),
+    start(count + 1, 'Look'), observe(count + 1, shot(1), [...SCREEN, textView(3, { text: value(0) }), textView(4, { text: value(count - 1) })]),
+    end(count + 1, 'Look', 'passed'),
+    resultLine('login', 'failed', 'remember all failed'),
+  );
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, { 'tests/login/events.jsonl': jsonl(events) }, { message: 'remember all failed' });
+  const { out } = await inspect(w, { runId: RUN_A, testId: 'login', step: count + 1 });
+  assert.deepEqual(out.unmaskedMemory, [`k${count - 2}`, `k${count - 1}`]);
+  assert.match(out.next, new RegExp(`The value of \\$\\{memory\\.k${count - 2}\\}, \\$\\{memory\\.k${count - 1}\\} could not be found`));
+  const elements = out.step?.observation?.elements ?? [];
+  assert.ok(elements.some((line) => line.includes('"${memory.k0}"')), JSON.stringify(elements));
+  assert.ok(elements.some((line) => line.includes(`"${value(count - 1)}"`)), 'the value that did not fit is shown as it is');
+});
+
+test('memory: the attempt shown and the one the summary reports each mask the other\'s values', async (t) => {
+  const w = await world(t);
+  const [first, second] = ['111222', '333444'];
+  const typeText = 'Type ${memory.code} into the code field';
+  const failure = (code: string): string => `step 3 (${typeText}): the field shows ${code} but Pair stays disabled`;
+  const attempt = (code: string): unknown[] => [
+    start(0, 'Open the pairing screen'), observe(0, shot(1), [...SCREEN, textView(3, { id: 'pair_code', text: code })]), end(0, 'Open the pairing screen', 'passed'),
+    rememberStart(1, 'code', 'id:pair_code'), rememberEnd(1, 'code', 'id:pair_code'),
+    start(2, typeText), observe(2, shot(2), [...SCREEN, node(3, 'android.widget.EditText', { id: 'code_field', text: code, editable: true })]),
+    act(2, { type: 'input_text', text: code }), end(2, typeText, 'failed', { message: `the field shows ${code} but Pair stays disabled` }),
+    resultLine('login', 'failed', failure(code)),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(attempt(first)),
+    'attempts/2/login/events.jsonl': jsonl(attempt(second)),
+  }, { message: failure(second), flakyFailures: [failure(first)], attempts: 2 });
+  for (const n of [1, 2]) {
+    const { out, result } = await inspect(w, { runId: RUN_A, testId: 'login', attempt: n });
+    const all = JSON.stringify(result);
+    assert.equal(out.attempt?.n, n);
+    assert.ok(!all.includes(first) && !all.includes(second), `attempt ${n}: ${all}`);
+    assert.match(out.test.message ?? '', /the field shows \$\{memory\.code\} but/, 'the summary quotes the reported attempt 2\'s value');
+    assert.match(out.attempt?.message ?? '', /the field shows \$\{memory\.code\} but/);
+    assert.deepEqual(out.unmaskedMemory, []);
+  }
+});
+
+test('runId "cli": events newer than summary.json that agree with it are the summary\'s (copied artifacts); a disagreeing result line as old is a new run\'s', async (t) => {
+  const w = await world(t);
+  const ago = (s: number): Date => new Date(Date.now() - s * 1000);
+  // Copied artifacts: every file newer than it was, summary.json first.
+  const flakyFailure = 'step 2 (Sign in as Ada): the screen shows Wrong password';
+  const dir = await writeRun(w.root, 'artifacts', {
+    'tests/login/events.jsonl': jsonl(LOGIN_EVENTS),
+    'attempts/2/login/events.jsonl': jsonl([start(0, 'Open the login screen'), end(0, 'Open the login screen', 'passed'), resultLine('login', 'passed', 'ok')]),
+  }, { status: 'passed', flaky: true, message: 'ok', flakyFailures: [flakyFailure], attempts: 2 });
+  const summary = path.join(dir, 'summary.json');
+  const first = path.join(dir, 'tests', 'login', 'events.jsonl');
+  const retry = path.join(dir, 'attempts', '2', 'login', 'events.jsonl');
+  await utimes(summary, ago(100), ago(100));
+  const copied = (await inspect(w, { runId: 'cli', testId: 'login' })).out;
+  assert.equal(copied.runState, 'done');
+  assert.equal(copied.test.status, 'flaky');
+  assert.equal(copied.test.attempts, 2);
+  assert.equal(copied.attempt?.n, 2);
+  assert.doesNotMatch(copied.next, /does not match/);
+
+  // A new run rewrote attempt 1 within the clock's resolution: complete, but not what the summary
+  // says (attempt 2 is the older run's).
+  const tick = ago(50);
+  await writeFile(first, jsonl([start(0, 'Open the login screen'), end(0, 'Open the login screen', 'failed'), resultLine('login', 'failed', 'step 1: a new failure')]));
+  for (const file of [first, summary]) await utimes(file, tick, tick);
+  await utimes(retry, ago(60), ago(60));
+  const rewritten = (await inspect(w, { runId: 'cli', testId: 'login' })).out;
+  assert.equal(rewritten.runState, 'unfinished');
+  assert.equal(rewritten.test.status, 'unfinished');
+  assert.equal(rewritten.test.attempts, 1);
+  assert.equal(rewritten.attempt?.complete, true);
+  assert.equal(rewritten.attempt?.message, 'step 1: a new failure');
+  assert.match(rewritten.next, /summary\.json does not match this test's events written after it/);
+
+  // The same status with another message, or a different status, as old as summary.json: not the summary's either.
+  const single = await writeRun(w.root, 'artifacts', { 'tests/login/events.jsonl': jsonl(LOGIN_EVENTS) });
+  const only = path.join(single, 'tests', 'login', 'events.jsonl');
+  await rm(path.join(single, 'attempts'), { recursive: true });
+  for (const [status, message, state] of [
+    ['failed', 'step 2 (Sign in as Ada): the screen shows Wrong password', 'done'],
+    ['failed', 'step 2 (Sign in as Ada): another reason', 'unfinished'],
+    ['passed', 'step 2 (Sign in as Ada): the screen shows Wrong password', 'unfinished'],
+  ] as const) {
+    await writeFile(only, jsonl([...LOGIN_EVENTS.slice(0, -1), resultLine('login', status, message)]));
+    for (const file of [only, summary]) await utimes(file, tick, tick);
+    assert.equal((await inspect(w, { runId: 'cli', testId: 'login' })).out.runState, state, `${status}: ${message}`);
+  }
+});
+
+// ---- A real run with a remember step (runFromOptions over a fake device) ----
+
+function pairingApp(): FakeAppSpec {
+  return {
+    appId: SHOP_APP,
+    start: 'home',
+    screens: {
+      home: {
+        render: () => [
+          { key: 'next', className: 'android.widget.Button', id: 'next', text: 'Next', bounds: { x: 60, y: 600, width: 960, height: 140 }, onTap: (a) => a.goTo('pair') },
+        ],
+      },
+      pair: {
+        render: () => [
+          { key: 'code', className: 'android.widget.TextView', id: 'pair_code', text: REMEMBERED, bounds: { x: 0, y: 200, width: 1080, height: 120 } },
+          { key: 'field', className: 'android.widget.EditText', id: 'code_field', field: 'code', hint: 'Code', bounds: { x: 0, y: 400, width: 1080, height: 120 } },
+        ],
+      },
+    },
+  };
+}
+
+test('a real run with a remember step: the runner\'s messages as they are today, the value masked everywhere', async (t) => {
+  const pairing = new FakeApp(pairingApp());
+  const home = pairing.find('next').index;
+  pairing.goTo('pair');
+  const field = pairing.find('field').index;
+  const act = (think: string, action: Record<string, unknown>): FakeStep => reply({ plan: '[→ step]', think, decision: { status: 'act', action } });
+  const w = await world(t, {
+    '.appolo/tests/pair.yaml': [
+      'name: Pair',
+      'steps:',
+      '  - Look at the home screen',
+      '  - Open the pairing screen',
+      '  - remember: {as: code, text_of: "id:pair_code"}',
+      '  - Type ${memory.code} into the code field',
+      '  - assert: {visible: "text:${memory.code}"}',
+      '',
+    ].join('\n'),
+  }, {
+    app: pairingApp,
+    script: () => [
+      done(),
+      act('Tap Next', { type: 'tap', target: { description: 'the Next button', index: home } }), done(),
+      act('Tap the code field', { type: 'tap', target: { description: 'the code field', index: field } }),
+      act(`Typing ${REMEMBERED} into the field`, { type: 'input_text', text: REMEMBERED }), done(),
+    ],
+  });
+  const status = await run(w, { tests: ['pair'], waitS: 30 });
+  assert.equal(status.outcome, 'passed', JSON.stringify(status));
+
+  // What the runner writes today: the remember message gives the length and the filled-in
+  // selector, the assertion message quotes its filled-in selector, and the value is in the file.
+  const raw = await readFile(path.join(w.root, 'artifacts', 'mcp', status.runId, 'tests', 'pair', 'events.jsonl'), 'utf8');
+  const records = raw.trim().split('\n').map((line) => JSON.parse(line) as { type: string; step?: { kind: string; text: string; message: string } });
+  const ends = records.filter((r) => r.type === 'step-end').map((r) => r.step!);
+  assert.deepEqual([ends[2]?.kind, ends[2]?.text, ends[2]?.message], ['remember', 'remember code: text of id:pair_code', 'remembered code (6 characters) from "id:pair_code"']);
+  assert.equal(ends[4]?.text, JSON.stringify({ visible: 'text:${memory.code}' }));
+  assert.match(ends[4]?.message ?? '', new RegExp(`^"text:${REMEMBERED}" is visible`));
+  assert.ok(raw.includes(REMEMBERED));
+
+  for (let step = 0; step <= 4; step++) {
+    const { out, result } = await inspect(w, { runId: status.runId, testId: 'pair', step, includeScreenshot: true });
+    assert.ok(!JSON.stringify(result).includes(REMEMBERED), `step ${step}: ${JSON.stringify(result)}`);
+    assert.deepEqual(out.unmaskedMemory, []);
+    if (step === 0) assert.equal(out.step?.screenshot?.inline, true, 'the home screen, before the code was shown');
+    if (step === 1 || step === 3) assert.equal(out.step?.screenshot?.inline, false, `step ${step} shows the code`);
+    if (step === 3) assert.ok(out.step?.actions.some((a) => a.text === 'input_text "${memory.code}"'), JSON.stringify(out.step?.actions));
+    if (step === 4) assert.match(out.step?.message ?? '', /^"text:\$\{memory\.code\}" is visible/);
+  }
 });

@@ -10,13 +10,17 @@
  * records goes through the server's redactor (`TraceContext.redact`), and every remembered value
  * found (see `rememberedValues`) is replaced by `${memory.<key>}`, before anything cuts a text (the
  * model's own truncation, `clip`, the element list's field limit), so a cut never leaves a prefix
- * of a value. Pixels cannot be masked: a step whose records had a value masked, or an attempt with
- * a remembered value that could not be found, gets no inline screenshot.
+ * of a value. Pixels cannot be masked, so no screenshot is sent inline (see `screenshotWithheld`)
+ * of a step whose records hold a secret or remembered value (masked here or by the runner, or a
+ * `${memory.x}` / `${secrets.x}` placeholder: the value may be on screen in a form text masking
+ * cannot see), nor of any later step on the same device (as the runner's sink omits every
+ * screenshot after a secret), nor of an attempt with a remembered value that was not found.
  *
  * Files are read only below the run's directory: `artifacts/mcp/<run id>` (runs this or an earlier
  * server started) or, for the run id `cli`, `artifacts` (the last `appolo run` started from the
  * workspace root with the default `--artifacts`; `appolo run` does not clear it, so a summary.json
- * older than the test's events is another run's and is ignored). That directory must be a real
+ * that an attempt written after it disagrees with is another run's and is ignored: see
+ * `summaryAgrees`). That directory must be a real
  * directory (not a symlink) that stays inside the workspace once resolved. Every file below it is
  * opened with `openInside` (no `..`, no symlink out of the directory, O_NOFOLLOW on the last
  * component), non-blocking, and read bounded: summary.json up to MAX_SUMMARY_BYTES, the first
@@ -40,6 +44,7 @@ import {
   MAX_SUMMARY_BYTES,
   parseJsonl,
   parseSummary,
+  reportedResultStatus,
   STEP_STATUSES,
   SUMMARY_FILE,
   testAttempts,
@@ -52,7 +57,7 @@ import {
   type TimelineStep,
   type Verdict,
 } from '@appolo/report-web';
-import { openInside, PathEscapeError, safeJoin, secretForms } from '@appolo/security';
+import { openInside, PathEscapeError, REDACTED, safeJoin, secretForms } from '@appolo/security';
 import { z } from 'zod';
 import { RUN_ID, RUNS_DIR } from './runs.js';
 
@@ -88,10 +93,22 @@ const OUTPUT_MARGIN_BYTES = 1024;
 export const MAX_CONCURRENT_TRACES = 2;
 /** Remembered values shorter than this are not masked (as for secrets: `1` would mask every 1). */
 export const MIN_MEMORY_VALUE_LENGTH = 3;
-/** Passed remember steps read back per attempt; past it, a step's value counts as not found. */
+/**
+ * Passed remember steps per attempt whose value is looked for on the screens and in the later
+ * steps; past it, only the values later selectors fill in count, else the value is not found.
+ */
 const MAX_REMEMBER_STEPS = 64;
-/** Distinct remembered values masked per call. */
-const MAX_MEMORY_VALUES = 128;
+/** Distinct remembered values masked per call; a remember step whose value does not fit counts as not found. */
+export const MAX_MEMORY_VALUES = 128;
+/** Most keys listed in `unmaskedMemory` (the rest are counted in `next`), and their longest length. */
+const MAX_UNMASKED_LISTED = 20;
+const MAX_UNMASKED_KEY = 100;
+/**
+ * A secret or remembered value was in this string: masked (`***` by the server's redactor,
+ * `${memory.x}` here or by the runner) or a placeholder the runner filled in (`${secrets.x}`,
+ * `${memory.x}`).
+ */
+const VALUE_MARKER = new RegExp(`\\$\\{(?:memory|secrets)\\.|${REDACTED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
 
 /** Read-only and non-blocking: a FIFO planted in the run dir is refused by the isFile check instead of blocking. */
 const READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
@@ -235,6 +252,13 @@ export const TraceResult = z.object({
   steps: z.array(TraceStep),
   omittedSteps: z.number().int(),
   step: TraceStepDetail.nullable(),
+  /**
+   * The memory keys (never the values) of remembered values that could not be found or confirmed
+   * in the trace to mask (of the attempt shown and the one the summary reports; at most 20, `next`
+   * counts the rest): they may appear in its text as they are, and no screenshot of the attempt is
+   * sent. Values shorter than 3 characters are never masked and not listed.
+   */
+  unmaskedMemory: z.array(z.string()),
   /** What to call next. */
   next: z.string(),
 });
@@ -421,14 +445,15 @@ function recordStep(r: Rec): number | undefined {
 
 /**
  * Parsed JSON with `mask` applied to every string value (not to keys; with `codes` false, not to
- * CODE_KEYS values). A step whose string changed is added to `touched`: `owner` is the step of the
- * record, and in a result line each record of its `steps` (and `teardown.steps`) owns its own.
+ * CODE_KEYS values). A step with a string that `mask` changed or that holds a VALUE_MARKER once
+ * masked (the runner masked it, or it is a placeholder) is added to `touched`: `owner` is the step
+ * of the record, and in a result line each record of its `steps` (and `teardown.steps`) owns its own.
  */
 function maskTree(v: unknown, mask: Mask, codes: boolean, touched?: Set<number>, owner?: number, key?: string, inResult = false, depth = 0): unknown {
   if (typeof v === 'string') {
     if (!codes && key !== undefined && CODE_KEYS.has(key)) return v;
     const out = mask(v);
-    if (out !== v && owner !== undefined) touched?.add(owner);
+    if (owner !== undefined && touched && (out !== v || VALUE_MARKER.test(out))) touched.add(owner);
     return out;
   }
   if (depth >= MAX_DEPTH && typeof v === 'object' && v !== null) return null;
@@ -452,6 +477,14 @@ function maskRecords(records: readonly unknown[], mask: Mask, codes: boolean, to
 interface MemoryValue {
   key: string;
   value: string;
+  /** The remember step it is masked for (for a fill with no remember step before it, the step that filled it in). */
+  step: number;
+}
+
+/** A passed remember step whose value was not found or confirmed; `key` as its text names it. */
+interface Unfound {
+  step: number;
+  key: string;
 }
 
 /** Each value's forms (plain, URL, JSON, HTML, base64; `@appolo/security` secretForms) replaced by `${memory.<key>}`. */
@@ -471,11 +504,17 @@ function memoryMask(values: readonly MemoryValue[]): Mask | undefined {
 
 /** runTest's text for a remember step: `remember <as>: text of <selector>`, its `${memory.x}` still placeholders. */
 const REMEMBER_STEP_TEXT = /^remember ([A-Za-z0-9_-]+): text of ([\s\S]+)$/;
-/** runTest's message for a passed remember step: the value's length and the selector, filled in, as JSON. */
+/** The key part of a remember step's text, whatever it holds (a key the vault scrubbed a secret out of). */
+const REMEMBER_KEY_LOOSE = /^remember ([^\n]{1,100}?): text of /;
+/**
+ * runTest's message for a passed remember step: the value's length and the selector, filled in, as
+ * JSON (a newer runner, appolo-ins.5, writes its `${memory.x}` placeholders back instead).
+ */
 const REMEMBERED_MESSAGE = /^remembered ([A-Za-z0-9_-]+) \(([0-9]{1,9}) characters\) from (?=")/;
 /** runTest's message for a failed one: the reader's words, which start with the filled-in selector as JSON. */
 const REMEMBER_FAILED_MESSAGE = /^remember ([A-Za-z0-9_-]+): (?=")/;
 const MEMORY_PLACEHOLDER = /\$\{memory\.([A-Za-z0-9_-]+)\}/;
+const MEMORY_PLACEHOLDERS = new RegExp(MEMORY_PLACEHOLDER.source, 'g');
 
 /** The JSON string that starts at `from`, decoded, or undefined when none starts there. A loop, not a regex. */
 function jsonStringAt(s: string, from: number): string | undefined {
@@ -501,7 +540,7 @@ function jsonStringAt(s: string, from: number): string | undefined {
  * occurrence. Placeholders with nothing between them give their joined values, under the first key.
  * Linear in the texts.
  */
-function fillsOf(template: string, filled: string): MemoryValue[] {
+function fillsOf(template: string, filled: string): { key: string; value: string }[] {
   const parts = template.split(new RegExp(MEMORY_PLACEHOLDER.source));
   if (parts.length < 3) return [];
   const literals = parts.filter((_, i) => i % 2 === 0);
@@ -510,7 +549,7 @@ function fillsOf(template: string, filled: string): MemoryValue[] {
   const tail = literals.at(-1)!;
   if (!filled.startsWith(head) || !filled.endsWith(tail)) return [];
   const end = filled.length - tail.length;
-  const out: MemoryValue[] = [];
+  const out: { key: string; value: string }[] = [];
   let at = head.length;
   for (let k = 0; k < keys.length; ) {
     let j = k;
@@ -523,6 +562,26 @@ function fillsOf(template: string, filled: string): MemoryValue[] {
     k = j + 1;
   }
   return out;
+}
+
+/** The selector of an assert step's assertion (its text is the assertion as JSON), when it holds `${memory.x}`. */
+function assertSelector(text: string): string | undefined {
+  let a: unknown;
+  try {
+    a = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isRec(a)) return undefined;
+  const selector = a.visible ?? a.not_visible ?? a.checked ?? (isRec(a.text_equals) ? a.text_equals.target : undefined);
+  return typeof selector === 'string' && MEMORY_PLACEHOLDER.test(selector) ? selector : undefined;
+}
+
+/** Whether a string of `v` (at most MAX_DEPTH deep) passes `test`. */
+function someString(v: unknown, test: (s: string) => boolean, depth = 0): boolean {
+  if (typeof v === 'string') return test(v);
+  if (depth >= MAX_DEPTH || typeof v !== 'object' || v === null) return false;
+  return (Array.isArray(v) ? v : Object.values(v)).some((item) => someString(item, test, depth + 1));
 }
 
 /** The recorded observation as a devices Observation (no screenshot bytes), its texts cut at `maxText` code points. */
@@ -540,102 +599,233 @@ function toObservation(obs: Rec, maxText: number): Observation {
 }
 
 /**
- * The texts of `length` characters that `selector` reads on the recorded screens: the one element
- * the runner's reader (`@appolo/assertions` readText) finds, or else every element the selector
- * matches.
+ * The texts `selectors` read on a recorded screen: what the runner's reader (`@appolo/assertions`
+ * readText) reads, and the text and label of every element a selector matches.
  */
-function readBack(selector: string, length: number, observations: readonly Rec[]): string[] {
+function readings(selectors: readonly string[], recorded: Rec | undefined): Set<string> {
   const found = new Set<string>();
-  for (const recorded of observations) {
-    const observation = toObservation(recorded, Number.POSITIVE_INFINITY);
+  if (!recorded) return found;
+  const observation = toObservation(recorded, Number.POSITIVE_INFINITY);
+  for (const selector of selectors) {
     try {
       const read = readText(selector, observation);
-      if (read.value !== undefined && read.value.length === length) {
-        found.add(read.value);
-        continue;
-      }
+      if (read.value !== undefined) found.add(read.value);
       for (const n of findNodes(observation.hierarchy, selector, observation.screen)) {
         for (const text of [n.text, n.label]) {
           const value = text?.normalize('NFC').trim();
-          if (value !== undefined && value.length === length) found.add(value);
+          if (value) found.add(value);
         }
       }
     } catch {
       // A selector the reader refuses: nothing read back.
     }
   }
-  return [...found];
+  return found;
+}
+
+/** What an attempt's records say about one step, for finding remembered values. */
+interface StepFacts {
+  /** Position of its first record (step-start, else step-end, else the result line). */
+  at: number;
+  device?: string;
+  text?: string;
+  kind?: string;
+  status?: unknown;
+  message?: string;
+  /** Its records, and its entries in the result line. */
+  records: unknown[];
+  /** The texts its agent typed (input_text). */
+  typed: string[];
+  /** The filled-in selectors its assertion messages quote, and its assertion diffs' selectors. */
+  selectors: string[];
 }
 
 /**
  * The values the attempt's `remember` steps kept, as far as its records show them, and the passed
- * remember steps whose value was not found. The runner never writes the value itself: it is read
- * back from the screen the step read (the step's selector, filled in as its message quotes it, on
- * the last screen recorded on its device before it and the first after it, a text of the length its
- * message gives), and taken from the selectors of remember steps that fill `${memory.x}` in.
+ * remember steps whose value was not found. The runner never writes the value itself. A passed
+ * step's value is the text of the length its message gives that is:
+ * - filled in for its `${memory.<key>}` by a later remember or assert step's selector, as the
+ *   step's message quotes it (or its assertion diff), before the key is remembered again;
+ * - typed (input_text) by a later step that uses `${memory.<key>}`;
+ * - read back from the screens around the step (its selector, as its message quotes it, and with
+ *   the values found so far filled into the `${memory.x}` a newer runner writes back, on the last
+ *   screen recorded on its device before it and the first after it), when confirmed: read on both
+ *   screens, read on one while the other reads `${memory.<key>}` (a newer runner masked it there),
+ *   or found verbatim in a later step that uses `${memory.<key>}`.
+ * A text read back but not confirmed is masked all the same, and the step counts as not found.
+ * Values shorter than MIN_MEMORY_VALUE_LENGTH are never masked, so they are not looked for.
  */
-function rememberedValues(records: readonly unknown[]): { values: MemoryValue[]; unfound: number[] } {
-  const devices = new Map<number, string>();
-  const starts = new Map<number, number>();
-  const observations: { pos: number; index: number; observation: Rec }[] = [];
-  const remembers = new Map<number, { index: number; pos: number; text: string; status: unknown; message: string }>();
-  const noteStep = (s: Rec, pos: number): void => {
-    const index = stepIndex(s.index);
-    if (index === undefined) return;
-    if (typeof s.device === 'string' && !devices.has(index)) devices.set(index, s.device);
-    if (s.kind !== 'remember' || remembers.has(index) || typeof s.text !== 'string' || typeof s.message !== 'string') return;
-    remembers.set(index, { index, pos, text: s.text, status: s.status, message: s.message });
+function rememberedValues(records: readonly unknown[]): { values: MemoryValue[]; unfound: Unfound[] } {
+  const steps = new Map<number, StepFacts>();
+  const factsOf = (index: number, pos: number): StepFacts => {
+    let f = steps.get(index);
+    if (!f) steps.set(index, (f = { at: pos, records: [], typed: [], selectors: [] }));
+    return f;
   };
+  const noteStep = (f: StepFacts, s: Rec): void => {
+    if (typeof s.device === 'string') f.device ??= s.device;
+    if (typeof s.text === 'string') f.text ??= s.text;
+    if (typeof s.kind === 'string') f.kind ??= s.kind;
+    if (f.message === undefined && typeof s.message === 'string') {
+      f.message = s.message;
+      f.status = s.status;
+    }
+    if (typeof s.message === 'string') {
+      const quoted = jsonStringAt(s.message, 0);
+      if (quoted !== undefined) f.selectors.push(quoted);
+    }
+    const diff = isRec(s.assertion) && isRec(s.assertion.diff) ? s.assertion.diff : isRec(s.diff) ? s.diff : undefined;
+    if (diff && typeof diff.selector === 'string') f.selectors.push(diff.selector);
+  };
+  const observations: { pos: number; index: number; observation: Rec }[] = [];
   records.forEach((r, pos) => {
     if (!isRec(r)) return;
-    if (r.type === 'step-start') {
-      const index = stepIndex(r.index);
-      if (index === undefined) return;
-      if (!starts.has(index)) starts.set(index, pos);
-      if (typeof r.device === 'string' && !devices.has(index)) devices.set(index, r.device);
-    } else if (r.type === 'agent' && isRec(r.event) && r.event.type === 'observe' && isRec(r.event.observation)) {
-      const index = stepIndex(r.index);
-      if (index !== undefined) observations.push({ pos, index, observation: r.event.observation });
-    } else if (r.type === 'step-end' && isRec(r.step)) {
-      noteStep(r.step, pos);
-    } else if (r.type === 'result' && isRec(r.result)) {
+    if (r.type === 'result') {
+      if (!isRec(r.result)) return;
       for (const list of [r.result.steps, isRec(r.result.teardown) ? r.result.teardown.steps : undefined]) {
-        if (Array.isArray(list)) for (const s of list) if (isRec(s)) noteStep(s, pos);
+        if (!Array.isArray(list)) continue;
+        for (const s of list) {
+          const index = isRec(s) ? stepIndex(s.index) : undefined;
+          if (index === undefined) continue;
+          const f = factsOf(index, pos);
+          f.records.push(s);
+          noteStep(f, s as Rec);
+        }
       }
+      return;
+    }
+    const index = recordStep(r);
+    if (index === undefined) return;
+    const f = factsOf(index, pos);
+    f.records.push(r);
+    if (r.type === 'step-start') {
+      noteStep(f, { device: r.device, text: r.text, kind: r.kind });
+    } else if (r.type === 'step-end' && isRec(r.step)) {
+      noteStep(f, r.step);
+    } else if (r.type === 'assertion' && isRec(r.assertion)) {
+      noteStep(f, { message: r.assertion.message, diff: r.assertion.diff, status: r.assertion.status });
+    } else if (r.type === 'agent' && isRec(r.event)) {
+      const e = r.event;
+      if (e.type === 'observe' && isRec(e.observation)) observations.push({ pos, index, observation: e.observation });
+      if (e.type === 'act' && isRec(e.action) && e.action.type === 'input_text' && typeof e.action.text === 'string') f.typed.push(e.action.text);
     }
   });
+  const ordered = [...steps.entries()].sort((a, b) => a[0] - b[0]);
+  /** Per key, ascending: its passed remember steps, the steps that use it, and its fills. */
+  const remembersOf = new Map<string, number[]>();
+  const usersOf = new Map<string, number[]>();
+  const fillsOfKey = new Map<string, { at: number; value: string }[]>();
+  const push = <T>(m: Map<string, T[]>, key: string, item: T): void => {
+    const list = m.get(key);
+    if (list) list.push(item);
+    else m.set(key, [item]);
+  };
+  for (const [index, f] of ordered) {
+    const key = f.kind === 'remember' && f.status === 'passed' && f.message !== undefined ? REMEMBERED_MESSAGE.exec(f.message)?.[1] : undefined;
+    if (key !== undefined) push(remembersOf, key, index);
+    if (f.text === undefined || !f.text.includes('${memory.')) continue;
+    for (const key of new Set(Array.from(f.text.matchAll(MEMORY_PLACEHOLDERS), (m) => m[1]!))) push(usersOf, key, index);
+    // The values its selector filled in, where the runner quotes them: a remember step's message
+    // (passed or not), an assert step's messages and diffs.
+    if (f.message === undefined) continue;
+    if (f.kind === 'remember') {
+      const text = REMEMBER_STEP_TEXT.exec(f.text);
+      const said = REMEMBERED_MESSAGE.exec(f.message) ?? REMEMBER_FAILED_MESSAGE.exec(f.message);
+      const filled = said ? jsonStringAt(f.message, said[0].length) : undefined;
+      if (text && filled !== undefined) for (const v of fillsOf(text[2]!, filled)) push(fillsOfKey, v.key, { at: index, value: v.value });
+    } else if (f.kind === 'assert') {
+      const template = assertSelector(f.text);
+      if (template !== undefined) for (const filled of f.selectors) for (const v of fillsOf(template, filled)) push(fillsOfKey, v.key, { at: index, value: v.value });
+    }
+  }
+  /** The position in an ascending list of its first entry after `x` (binary search). */
+  const firstAfter = <T>(list: readonly T[], at: (item: T) => number, x: number): number => {
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at(list[mid]!) <= x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  /** The entries of an ascending list in (after, upTo]. */
+  const within = <T>(list: readonly T[] | undefined, at: (item: T) => number, after: number, upTo: number): T[] => {
+    const out: T[] = [];
+    if (!list) return out;
+    for (let i = firstAfter(list, at, after); i < list.length && at(list[i]!) <= upTo; i++) out.push(list[i]!);
+    return out;
+  };
+  const self = (n: number): number => n;
 
   const values: MemoryValue[] = [];
-  const unfound: number[] = [];
-  let readBacks = 0;
-  for (const step of [...remembers.values()].sort((a, b) => a.index - b.index)) {
-    const text = REMEMBER_STEP_TEXT.exec(step.text);
-    const passed = step.status === 'passed';
-    const said = (passed ? REMEMBERED_MESSAGE : REMEMBER_FAILED_MESSAGE).exec(step.message);
-    const filled = said ? jsonStringAt(step.message, said[0].length) : undefined;
-    if (text && filled !== undefined) values.push(...fillsOf(text[2]!, filled));
-    if (!passed) continue;
-    let found: string[] = [];
-    if (said && filled !== undefined && readBacks++ < MAX_REMEMBER_STEPS) {
-      const at = starts.get(step.index) ?? step.pos;
-      const device = devices.get(step.index);
-      const same = observations.filter((o) => o.index !== step.index && devices.get(o.index) === device);
-      const near = [same.findLast((o) => o.pos < at), same.find((o) => o.pos > at)].flatMap((o) => (o ? [o.observation] : []));
-      found = readBack(filled, Number(said[2]), near);
+  const unfound: Unfound[] = [];
+  /** The value each key has after the remember steps handled so far. */
+  const known = new Map<string, string>();
+  let searches = 0;
+  for (const [index, f] of ordered) {
+    if (f.kind !== 'remember' || f.status !== 'passed' || f.text === undefined || f.message === undefined) continue;
+    const said = REMEMBERED_MESSAGE.exec(f.message);
+    const quoted = said ? jsonStringAt(f.message, said[0].length) : undefined;
+    if (!said || quoted === undefined) {
+      unfound.push({ step: index, key: REMEMBER_KEY_LOOSE.exec(f.text)?.[1] ?? '?' });
+      continue;
     }
-    if (found.length === 0) unfound.push(step.index);
-    for (const value of found) values.push({ key: said![1]!, value });
+    const key = said[1]!;
+    const length = Number(said[2]);
+    if (length < MIN_MEMORY_VALUE_LENGTH) continue;
+    const placeholder = `\${memory.${key}}`;
+    // The steps that can hold this value: up to the next passed remember step of the same key.
+    const same = remembersOf.get(key)!;
+    const until = same[firstAfter(same, self, index)] ?? Number.POSITIVE_INFINITY;
+    const fits = (v: string): boolean => v.length === length && !v.includes('${');
+    const accepted = new Set(within(fillsOfKey.get(key), (v) => v.at, index, until).map((v) => v.value).filter(fits));
+    let candidates: string[] = [];
+    if (searches < MAX_REMEMBER_STEPS) {
+      searches++;
+      const uses = within(usersOf.get(key), self, index, until).map((j) => steps.get(j)!);
+      for (const g of uses) for (const typed of g.typed) if (fits(typed)) accepted.add(typed);
+      const near = observations.filter((o) => o.index !== index && steps.get(o.index)?.device === f.device);
+      const selectors = [quoted];
+      const filled = quoted.replace(MEMORY_PLACEHOLDERS, (m, k: string) => known.get(k) ?? m);
+      if (filled !== quoted) selectors.push(filled);
+      const before = readings(selectors, near.findLast((o) => o.pos < f.at)?.observation);
+      const after = readings(selectors, near.find((o) => o.pos > f.at)?.observation);
+      candidates = [...new Set([...before, ...after])].filter(fits);
+      for (const c of candidates) {
+        const onBoth = (before.has(c) || before.has(placeholder)) && (after.has(c) || after.has(placeholder));
+        if (onBoth || uses.some((g) => g.records.some((r) => someString(r, (s) => s.includes(c))))) accepted.add(c);
+      }
+    }
+    if (accepted.size === 0) {
+      for (const value of candidates) values.push({ key, value, step: index });
+      unfound.push({ step: index, key });
+      continue;
+    }
+    for (const value of accepted) values.push({ key, value, step: index });
+    known.set(key, accepted.values().next().value!);
+  }
+  // Every fill is masked, under the remember step it belongs to (the key's last one before it).
+  for (const [key, list] of fillsOfKey) {
+    const remembers = remembersOf.get(key) ?? [];
+    for (const v of list) values.push({ key, value: v.value, step: remembers[firstAfter(remembers, self, v.at - 1) - 1] ?? v.at });
   }
   return { values, unfound };
 }
 
-/** Adds the values to `into` that are long enough to mask, not there yet, and within MAX_MEMORY_VALUES. */
-function addValues(into: MemoryValue[], values: readonly MemoryValue[]): void {
+/**
+ * Adds the values to `into` that are long enough to mask and not there yet, up to
+ * MAX_MEMORY_VALUES. Returns the ones that did not fit.
+ */
+function addValues(into: MemoryValue[], values: readonly MemoryValue[]): MemoryValue[] {
+  const dropped: MemoryValue[] = [];
   for (const v of values) {
-    if (into.length >= MAX_MEMORY_VALUES) return;
     if (v.value.length < MIN_MEMORY_VALUE_LENGTH || v.value.includes('${')) continue;
-    if (!into.some((have) => have.value === v.value)) into.push(v);
+    if (into.some((have) => have.value === v.value)) continue;
+    if (into.length >= MAX_MEMORY_VALUES) dropped.push(v);
+    else into.push(v);
   }
+  return dropped;
 }
 
 // ---- The run, its summary and its attempts ----
@@ -674,8 +864,14 @@ async function runDirOf(root: string, runId: string): Promise<RunDir> {
   return { dir, rel, source };
 }
 
+/** A test's entry of summary.json as the runner wrote it (masked): the texts the attempts' result lines are compared with. */
+interface RawSummaryTest {
+  message: string | undefined;
+  flakyFailures: string[];
+}
+
 /** The run's summary.json, its strings masked with `redact` right after parsing, or undefined before it is written. */
-async function readSummary(run: RunDir, redact: Mask): Promise<{ summary: RunSummary; mtimeMs: number } | undefined> {
+async function readSummary(run: RunDir, redact: Mask): Promise<{ summary: RunSummary; raw: Map<string, RawSummaryTest>; mtimeMs: number } | undefined> {
   let read;
   try {
     read = await readInside(run.dir, [SUMMARY_FILE], MAX_SUMMARY_BYTES, 'whole');
@@ -684,14 +880,23 @@ async function readSummary(run: RunDir, redact: Mask): Promise<{ summary: RunSum
     throw new Error(`${run.rel}/${SUMMARY_FILE} cannot be read: ${whyUnreadable(err)}`);
   }
   if (read.truncated) throw new Error(`${run.rel}/${SUMMARY_FILE} cannot be read: it is over ${MAX_SUMMARY_BYTES} bytes`);
+  let masked: unknown;
   let summary: RunSummary | undefined;
   try {
-    summary = parseSummary(maskTree(JSON.parse(read.data.toString('utf8')), redact, true));
+    masked = maskTree(JSON.parse(read.data.toString('utf8')), redact, true);
+    summary = parseSummary(masked);
   } catch {
     summary = undefined;
   }
   if (!summary) throw new Error(`${run.rel}/${SUMMARY_FILE} is not a run summary`);
-  return { summary, mtimeMs: read.mtimeMs };
+  const raw = new Map<string, RawSummaryTest>();
+  const tests = isRec(masked) && Array.isArray(masked.tests) ? masked.tests : [];
+  for (const t of tests) {
+    if (!isRec(t) || typeof t.id !== 'string' || raw.has(t.id)) continue;
+    const flaky = Array.isArray(t.flakyFailures) ? t.flakyFailures.filter((m): m is string => typeof m === 'string') : [];
+    raw.set(t.id, { message: typeof t.message === 'string' ? t.message : undefined, flakyFailures: flaky });
+  }
+  return { summary, raw, mtimeMs: read.mtimeMs };
 }
 
 /** An attempt found on disk, with its events.jsonl's modification time. */
@@ -732,13 +937,16 @@ function parseEvents(data: Buffer, truncated: boolean): { records: unknown[]; ba
   return parsed;
 }
 
-/** The status of the attempt's last result line (as buildTimeline reads it), or undefined when it has none. */
-function resultStatusOf(records: readonly unknown[]): string | undefined {
+/** The attempt's last result line: its status (as buildTimeline reads it) and message as written; undefined when it has none. */
+function resultLineOf(records: readonly unknown[]): { status: string; message: string | undefined } | undefined {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
     if (!isRec(r) || r.type !== 'result' || !isRec(r.result)) continue;
     const status = r.result.status;
-    return typeof status === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(status) ? status : 'error';
+    return {
+      status: typeof status === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(status) ? status : 'error',
+      message: typeof r.result.message === 'string' ? r.result.message : undefined,
+    };
   }
   return undefined;
 }
@@ -747,14 +955,58 @@ function resultStatusOf(records: readonly unknown[]): string | undefined {
 interface LoadedAttempt {
   n: number;
   records: unknown[];
-  /** Steps whose records had a string masked. */
+  /** Steps whose records hold a secret or remembered value (see maskTree); the memory pass adds to it. */
   touched: Set<number>;
-  /** Passed remember steps whose value was not found. */
-  unfound: number[];
+  /** Passed remember steps whose value was not found or confirmed, or did not fit MAX_MEMORY_VALUES. */
+  unfound: Unfound[];
   badLines: number;
   truncated: boolean;
   mtimeMs: number;
-  resultStatus: string | undefined;
+  result: { status: string; message: string | undefined } | undefined;
+}
+
+/** runSuite appends this to the kept attempt's message when a retry was skipped (packages/runner run-suite.ts). */
+const NOT_RETRIED_SUFFIX = ' (not retried: device still busy)';
+
+/**
+ * Whether summary.json is the run that wrote these attempts (for `cli`, whose artifacts/ a newer
+ * `appolo run` rewrites): every attempt written after it, or as it was (`recent`), is one the
+ * summary lists and agrees with it. The attempt the summary's result comes from
+ * (findReportedAttempt) has a result line with the status the summary implies
+ * (reportedResultStatus) and the summary's message; one before it has a message the summary
+ * lists in flakyFailures; one after it ended in an error (a retry runSuite did not keep).
+ */
+async function summaryAgrees(
+  summary: { summary: RunSummary; raw: Map<string, RawSummaryTest> },
+  testId: string,
+  recent: readonly Attempt[],
+  load: (a: Attempt) => Promise<LoadedAttempt>,
+): Promise<boolean> {
+  const test = summary.summary.tests.find((t) => t.id === testId);
+  const raw = summary.raw.get(testId);
+  if (!test || !raw) return false;
+  const listed = testAttempts(test).filter((a) => a.events.split('/').every(isSafeSegment));
+  const want = reportedResultStatus(test.status);
+  const reported = await findReportedAttempt(test.status, listed, async (a) => (await load(a)).result?.status);
+  if (!reported || want === undefined) return false;
+  for (const a of recent) {
+    if (!listed.some((l) => l.n === a.n)) return false;
+    let line: LoadedAttempt['result'];
+    try {
+      line = (await load(a)).result;
+    } catch {
+      return false;
+    }
+    if (!line || line.message === undefined) return false;
+    if (a.n === reported.n) {
+      if (line.status !== want || (raw.message !== line.message && raw.message !== `${line.message}${NOT_RETRIED_SUFFIX}`)) return false;
+    } else if (a.n < reported.n) {
+      if (!raw.flakyFailures.includes(line.message)) return false;
+    } else if (line.status !== 'error') {
+      return false;
+    }
+  }
+  return true;
 }
 
 // ---- The result ----
@@ -984,17 +1236,50 @@ function testStatus(test: SummaryTest | undefined, runState: TraceResult['runSta
   return runState === 'running' || runState === 'stopping' ? 'running' : 'unfinished';
 }
 
+/**
+ * Why the selected step's screenshot may not be sent inline, or undefined when it may. Pixels
+ * cannot be masked, and a value can be on screen in a form text masking cannot see (an OTP split
+ * over one-digit boxes, `493 817`): so not when the step's records hold a secret or remembered
+ * value (see maskTree), nor after such a step or a passed remember step (the value it read was on
+ * screen) on the same device, as the runner's sink omits every screenshot after a secret; nor when
+ * a remembered value of the attempt was not found to mask.
+ */
+function screenshotWithheld(selected: TimelineStep, steps: readonly TimelineStep[], loaded: LoadedAttempt): string | undefined {
+  if (loaded.touched.has(selected.index)) {
+    return 'not sent inline: this step\'s records hold a secret or remembered value (masked, or as a placeholder), and it may be on screen';
+  }
+  const device = selected.device ?? null;
+  const earlier = steps.find((s) => s.index < selected.index && (s.device ?? null) === device
+    && (loaded.touched.has(s.index) || (s.kind === 'remember' && s.status === 'passed')));
+  if (earlier) {
+    return `not sent inline: step ${earlier.index} on this device ${earlier.kind === 'remember' ? 'read a value to remember' : 'held a secret or remembered value'}, and it may still be on screen`;
+  }
+  const first = loaded.unfound[0];
+  return first === undefined
+    ? undefined
+    : `not sent inline: the value remembered at step ${first.step} could not be found in this attempt's trace to mask it, and it may be on screen`;
+}
+
 function nextHint(
   r: Omit<TraceResult, 'steps' | 'omittedSteps' | 'next'>,
   timeline: TestTimeline | undefined,
   includeScreenshot: boolean,
   staleSummary: boolean,
+  /** Keys not found, listed or not. */
+  unmaskedTotal: number,
 ): string {
   const tips: string[] = [];
   if (staleSummary) {
     tips.push(
-      `${CLI_ARTIFACTS_DIR}/${SUMMARY_FILE} is older than this test's events, so it belongs to an earlier \`appolo run\` and is ignored: ` +
+      `${CLI_ARTIFACTS_DIR}/${SUMMARY_FILE} does not match this test's events written after it, so it belongs to an earlier \`appolo run\` and is ignored: ` +
         'a newer run is writing these files (or stopped before its summary), so this trace is partial; call inspect_trace again once that run ends.',
+    );
+  }
+  if (unmaskedTotal > 0) {
+    const more = unmaskedTotal - r.unmaskedMemory.length;
+    tips.push(
+      `The value of ${r.unmaskedMemory.map((k) => `\${memory.${k}}`).join(', ')}${more > 0 ? ` and ${more} more` : ''} could not be found in the trace to mask it: ` +
+        'it may appear in this result as it is, and no screenshot of the attempt is sent.',
     );
   }
   if (r.runState === 'running' || r.runState === 'stopping') {
@@ -1023,17 +1308,10 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
   ctx.signal?.throwIfAborted();
   const read = await readSummary(run, redact);
 
-  // `appolo run` does not clear artifacts/: while a newer run writes it, summary.json is still the
-  // last finished run's. An events.jsonl of this test newer than it belongs to the newer run.
-  let probed: Probed[] | undefined;
-  let stale = false;
-  if (read && run.source === 'cli') {
-    probed = await probeAttempts(run, req.testId);
-    stale = probed.some((p) => p.mtimeMs > read.mtimeMs);
-  }
-
   /** Remembered values of every attempt loaded: the summary's message can quote any of them. */
   const remembered: MemoryValue[] = [];
+  /** Each attempt loaded: the remember steps whose value was not found. */
+  const unfoundOf = new Map<number, Unfound[]>();
   /** Only the last attempt loaded is kept: an events.jsonl can be MAX_EVENTS_BYTES. */
   let kept: LoadedAttempt | undefined;
   const load = async (a: Attempt): Promise<LoadedAttempt> => {
@@ -1046,19 +1324,41 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     // Secrets first, right after parsing: nothing below reads an unmasked string.
     const records = maskRecords(parsed.records, redact, true, touched);
     const found = rememberedValues(records);
-    addValues(remembered, found.values);
+    const unfound = [...found.unfound];
+    const listed = new Set(unfound.map((u) => u.step));
+    // A value that does not fit MAX_MEMORY_VALUES is not masked: its step counts as not found.
+    for (const v of addValues(remembered, found.values)) {
+      if (!listed.has(v.step)) unfound.push({ step: v.step, key: v.key });
+      listed.add(v.step);
+    }
+    unfound.sort((x, y) => x.step - y.step);
+    unfoundOf.set(a.n, unfound);
     kept = {
-      n: a.n, records, touched, unfound: found.unfound, badLines: parsed.badLines, truncated: file.truncated, mtimeMs: file.mtimeMs,
-      resultStatus: resultStatusOf(records),
+      n: a.n, records, touched, unfound, badLines: parsed.badLines, truncated: file.truncated, mtimeMs: file.mtimeMs,
+      result: resultLineOf(records),
     };
     return kept;
   };
+
+  // `appolo run` does not clear artifacts/: while a newer run writes it, summary.json is still the
+  // last finished run's. An events.jsonl of this test written after it (or as it was) that does
+  // not agree with it belongs to the newer run; one that agrees is the summary's own (copied
+  // artifacts get new times).
+  let probed: Probed[] | undefined;
+  let stale = false;
+  if (read && run.source === 'cli') {
+    probed = await probeAttempts(run, req.testId);
+    const recent = probed.filter((p) => p.mtimeMs >= read.mtimeMs);
+    if (recent.length > 0) stale = !(await summaryAgrees(read, req.testId, recent, load));
+    ctx.signal?.throwIfAborted();
+  }
 
   const pick = async (staleSummary: boolean): Promise<{
     test: SummaryTest | undefined;
     runState: TraceResult['runState'];
     attempts: Attempt[];
     attempt: Attempt | undefined;
+    reported: Attempt | undefined;
     loaded: LoadedAttempt | undefined;
   }> => {
     const summary = staleSummary ? undefined : read?.summary;
@@ -1083,7 +1383,7 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     }
     // The attempt the summary's result comes from, as the viewer finds it. Asked for even when
     // another attempt is shown: the summary's message comes from it, so its remembered values count.
-    const reported = test && attempts.length > 0 ? await findReportedAttempt(test.status, attempts, async (a) => (await load(a)).resultStatus) : undefined;
+    const reported = test && attempts.length > 0 ? await findReportedAttempt(test.status, attempts, async (a) => (await load(a)).result?.status) : undefined;
     ctx.signal?.throwIfAborted();
     let attempt: Attempt | undefined;
     if (req.attempt !== undefined) {
@@ -1106,18 +1406,10 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
         throw new Error(`attempt ${attempt.n} of test ${JSON.stringify(req.testId)}: ${run.rel}/${attempt.events} cannot be read: ${whyUnreadable(err)}`);
       }
     }
-    return { test, runState, attempts, attempt, loaded };
+    return { test, runState, attempts, attempt, reported, loaded };
   };
 
-  let picked = await pick(stale);
-  // The attempt summary.json names has no result line yet and is not older than it: a newer run
-  // rewrote it (within the clock's resolution). An attempt older than the summary without one is
-  // the summary's own (its sink stopped early) and is shown as it is.
-  if (!stale && read && run.source === 'cli' && picked.loaded && picked.loaded.resultStatus === undefined && picked.loaded.mtimeMs >= read.mtimeMs) {
-    stale = true;
-    picked = await pick(true);
-  }
-  const { test, runState, attempts, attempt, loaded } = picked;
+  const { test, runState, attempts, attempt, reported, loaded } = await pick(stale);
 
   // Remembered values next, in the shown attempt's records and the summary's texts.
   const memory = memoryMask(remembered);
@@ -1160,16 +1452,11 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     why = selected?.status === 'passed' ? 'last' : 'not-passed';
   }
   ctx.signal?.throwIfAborted();
-  // Pixels cannot be masked: no screenshot of a step whose records had a value masked, nor of an
-  // attempt with a remembered value that could not be found to mask.
-  const withheld = !selected || !loaded
-    ? undefined
-    : loaded.touched.has(selected.index)
-      ? 'not sent inline: a secret or remembered value in this step\'s records was masked, and it may be on screen'
-      : loaded.unfound.length > 0
-        ? `not sent inline: the value remembered at step ${loaded.unfound[0]} could not be found in this attempt's trace to mask it, and it may be on screen`
-        : undefined;
+  const withheld = selected && loaded && timeline ? screenshotWithheld(selected, timeline.steps, loaded) : undefined;
   const shown = selected && attempt ? await stepDetail(selected, why, records, run, attempt, req.includeScreenshot === true, withheld) : undefined;
+  // The memory keys not found: in the attempt shown, and in the one the summary's message comes from.
+  const unmasked = new Set<string>();
+  for (const n of new Set([attempt?.n, reported?.n])) for (const u of (n === undefined ? undefined : unfoundOf.get(n)) ?? []) unmasked.add(u.key);
 
   const head: Omit<TraceResult, 'steps' | 'omittedSteps' | 'next'> = {
     runId: req.runId,
@@ -1190,9 +1477,10 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     },
     attempt: attemptOut,
     step: shown?.detail ?? null,
+    unmaskedMemory: [...unmasked].slice(0, MAX_UNMASKED_LISTED).map((key) => clip(key, MAX_UNMASKED_KEY)),
   };
   const steps = (timeline?.steps ?? []).map(stepSummary);
   const position = selected ? Math.max(0, steps.findIndex((s) => s.index === selected.index)) : 0;
-  const result = fit({ ...head, next: nextHint(head, timeline, req.includeScreenshot === true, stale) }, steps, position, redact);
+  const result = fit({ ...head, next: nextHint(head, timeline, req.includeScreenshot === true, stale, unmasked.size) }, steps, position, redact);
   return { result, ...(shown?.image && result.step?.screenshot?.inline ? { image: shown.image } : {}) };
 }

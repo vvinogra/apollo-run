@@ -426,6 +426,14 @@ export class LocalDevicePool implements DevicePool {
    * other processes are found by polling (`pollMs`). Waiting acquires share one discover() call.
    */
   async acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver> {
+    return this.acquireExcept(filter, signal, new Set());
+  }
+
+  /**
+   * `acquire`, ignoring the devices in `exclude` (those an `acquireMany` already leased), so the
+   * not-ready timeout sees only devices that could still become available to this acquire.
+   */
+  private async acquireExcept(filter: DeviceFilter, signal: AbortSignal | undefined, exclude: ReadonlySet<string>): Promise<Driver> {
     let notReadySince: number | null = null;
     const notReadyTimeoutMs = this.opts.notReadyTimeoutMs ?? 120_000;
     let waiter: Waiter | undefined;
@@ -434,7 +442,7 @@ export class LocalDevicePool implements DevicePool {
       for (;;) {
         throwIfAborted(signal);
         this.throwIfClosing();
-        const devices = (await this.discover(signal)).filter((d) => matches(d, filter));
+        const devices = (await this.discover(signal)).filter((d) => matches(d, filter) && !exclude.has(d.id));
         this.throwIfClosing();
         if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
         const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready');
@@ -553,7 +561,9 @@ export class LocalDevicePool implements DevicePool {
    * 4. On any failure or abort, the devices already leased are released (every one, even if a
    *    release throws) before it rejects with the original error.
    *
-   * The wait is bounded only by `signal`. Across processes the lock files still give one test
+   * One call waiting (say for a busy iOS pair) also holds up later calls that need other devices.
+   * The wait is bounded by `signal` and, for devices that stay booting or offline, by
+   * `notReadyTimeoutMs`. Across processes the lock files still give one test
    * per device, but two processes each leasing part of one set can wait for each other until a
    * signal stops them: run one multi-device process per set of devices.
    */
@@ -573,7 +583,12 @@ export class LocalDevicePool implements DevicePool {
       const missing = coverageProblem(devices, filters);
       if (missing) throw new Error(`cannot lease ${filters.length} devices at once: ${missing}`);
       const order = filters.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i);
-      for (const { f, i } of order) leased.set(i, await this.acquire(f, signal));
+      const taken = new Set<string>();
+      for (const { f, i } of order) {
+        const driver = await this.acquireExcept(f, signal, taken);
+        leased.set(i, driver);
+        taken.add(this.byDriver.get(driver) ?? driver.device.id);
+      }
       return filters.map((_, i) => leased.get(i)!);
     } catch (err) {
       await Promise.allSettled([...leased.values()].map((d) => this.release(d)));
@@ -768,7 +783,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 
 /** How constrained a filter is, for leasing order: an id, then a platform, then anything. */
 function rank(f: DeviceFilter): number {
-  return f.id !== undefined ? 0 : f.platform ? 1 : 2;
+  return f.id ? 0 : f.platform ? 1 : 2;
 }
 
 /**
@@ -792,11 +807,12 @@ function coverageProblem(devices: readonly DeviceInfo[], filters: readonly Devic
     return false;
   };
   if (filters.every((_, fi) => assign(fi, new Set()))) return undefined;
-  const label = (f: DeviceFilter): string => (f.id !== undefined ? `device ${f.id}` : `${f.platform ?? 'any'} device`);
+  const label = (f: DeviceFilter): string => (f.id ? `device ${f.id}` : `${f.platform ?? 'any'} device`);
   const wanted = new Map<string, { need: number; have: number }>();
   for (const f of filters) {
     const key = label(f);
     const entry = wanted.get(key) ?? { need: 0, have: usable.filter((d) => matches(d, f)).length };
+    // (A filter's devices are counted once per label, so `have` can be shared by several roles.)
     entry.need++;
     wanted.set(key, entry);
   }

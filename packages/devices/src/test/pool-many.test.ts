@@ -27,6 +27,7 @@ function fakeDriver(device: DeviceInfo, log: string[], disposeError?: Error): Dr
 }
 
 interface Opts {
+  notReadyTimeoutMs?: number;
   list?: DeviceInfo[];
   /** createDriver throws for these ids. */
   failCreate?: Set<string>;
@@ -44,6 +45,7 @@ function makePool(o: Opts = {}) {
     lockDir: testTempDir('appolo-locks-'),
     // Waiters wake on a release in this process; polling only matters for other processes.
     pollMs: o.pollMs ?? 60_000,
+    ...(o.notReadyTimeoutMs !== undefined ? { notReadyTimeoutMs: o.notReadyTimeoutMs } : {}),
     discover: async () => { discovers++; return o.list ?? [A1, A2, I1]; },
     createDriver: async (d) => {
       await o.gates?.get(d.id);
@@ -196,4 +198,20 @@ test('releaseAll while an acquireMany waits part-way: it rejects and holds nothi
   await assert.rejects(within(pending, 2_000, 'acquireMany'), PoolClosedError);
   assert.deepEqual(pool.leased(), []);
   void single;
+});
+
+test('a device that stays offline: the not-ready timeout still fires, and the device already leased is released', async () => {
+  const { pool, log } = makePool({ list: [A1, dev('emulator-5556', 'android', 'offline')], notReadyTimeoutMs: 100, pollMs: 20 });
+  await assert.rejects(
+    within(pool.acquireMany([{ platform: 'android' }, { platform: 'android' }]), 2_000, 'acquireMany'),
+    /no android device became ready within/,
+  );
+  assert.deepEqual(pool.leased(), []);
+  assert.deepEqual(log, ['create emulator-5554', 'dispose emulator-5554']);
+});
+
+test('an empty id is no id: it is not leased first', async () => {
+  const { pool } = makePool({ list: [A1, I1] });
+  const ds = await pool.acquireMany([{ id: '' }, { platform: 'android' }]);
+  assert.deepEqual(ids(ds), ['SIM-1', 'emulator-5554']);
 });

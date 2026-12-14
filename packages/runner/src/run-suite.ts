@@ -16,7 +16,7 @@ import {
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
 import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
-import { writeReports, type ReportNotStarted, type ReportOptions, type ReportTest } from './reports.js';
+import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportTest, type RunSummaryJson } from './reports.js';
 import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
@@ -169,6 +169,8 @@ export interface RunSuiteResult {
   problems: RunProblem[];
   /** The report files; absent when writing them failed (then `problems` has a `reports` entry). */
   reports?: { junit: string; summary: string; json: string };
+  /** What `summary.json` holds (also when writing it failed): per-test verdicts, totals, cost. */
+  summary: RunSummaryJson;
   budget: RunBudgetReport;
   cancelled: boolean;
   exitCode: ExitCode;
@@ -610,24 +612,26 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     ];
     const budget = runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity });
 
+    const reportRun = {
+      suiteName: input.suiteName,
+      tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
+      notStarted,
+      startedAt,
+      durationMs: clock.now() - startedAt,
+      ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
+      budget,
+    };
+    const summary = runSummaryJson(reportRun);
     let reports: RunSuiteResult['reports'];
     try {
-      reports = await writeReports(input.artifactsDir, {
-        suiteName: input.suiteName,
-        tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
-        notStarted,
-        startedAt,
-        durationMs: clock.now() - startedAt,
-        ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
-        budget,
-      }, input.reportOptions);
+      reports = await writeReports(input.artifactsDir, reportRun, input.reportOptions);
     } catch (err) {
       problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
     }
 
     if (programmerError) throw programmerError.error;
     const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
-    return { results, notStarted, problems, ...(reports ? { reports } : {}), budget, cancelled, exitCode };
+    return { results, notStarted, problems, ...(reports ? { reports } : {}), summary, budget, cancelled, exitCode };
   } finally {
     signal?.removeEventListener('abort', onCallerAbort);
   }

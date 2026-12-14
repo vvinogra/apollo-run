@@ -134,6 +134,27 @@ export {
   type TestCacheWrite,
 } from './recorder.js';
 export { replayStep, type ReplayStepInput, type ReplayStepOutcome } from './replayer.js';
+export {
+  MAX_SHARDS,
+  runFromOptions,
+  type RunFromOptions,
+  type RunFromOptionsDeps,
+  type RunFromOptionsResult,
+  type RunObserver,
+  type TextOutput,
+} from './run-from-options.js';
+export {
+  OTHER_CONFIG_SECTIONS,
+  defaultUserConfigPath,
+  insideWorkspace,
+  loadModelsConfig,
+  type LoadModelsConfigOptions,
+  type ModelsConfigSource,
+  type ModelsConfigSourceKind,
+} from './models-config.js';
+export { EVENTS_FILE, jsonlSink, type JsonlSinkOptions } from './sink.js';
+export { hashAppBuild } from './app-hash.js';
+export { AppInstallError, appInstaller, versionLabel, type AppInstaller, type AppInstallerOptions } from './app-install.js';
 /** The file-backed replay cache, for callers that wire `cache` without depending on @appolo/replay. */
 export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@appolo/replay';
 

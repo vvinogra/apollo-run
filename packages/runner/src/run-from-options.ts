@@ -1,0 +1,395 @@
+import path from 'node:path';
+import type { Profile, StructuredLlm } from '@appolo/agent';
+import type { DeviceFilter, DevicePool, Driver } from '@appolo/devices';
+import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
+import { FileReplayCache } from '@appolo/replay';
+import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { hashAppBuild } from './app-hash.js';
+import { appInstaller } from './app-install.js';
+import { formatBudgetSummary } from './budget-report.js';
+import type { RunProblem } from './exit-codes.js';
+import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
+import { runSuite, type DriverLease, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
+import type { ArtifactSink, TestEvent, TestResult } from './run-test.js';
+import { jsonlSink } from './sink.js';
+
+/**
+ * One run of a workspace's tests, as `appolo run` does it: find the workspace, plan the run, load
+ * the models config (SECURITY.md, "LLM credentials"), wire the replay cache, lease devices from the
+ * caller's pool (one per role for a multi-device test), install the env's app build on them, run
+ * the suite, write the reports and the per-test events. The CLI and the MCP
+ * server both call it, so a run from an agent is the same run as one from a terminal.
+ *
+ * Text goes to `stdout` and `stderr` exactly as `appolo run` prints it (the models source, skipped
+ * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
+ * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
+ * are `problems` and exit code 2, as runSuite reports them; only a programmer error rejects.
+ */
+
+/** Most tests one run drives at once (`--shards`). */
+export const MAX_SHARDS = 32;
+
+/** What to run and how: the options of `appolo run` (the CLI parses them from flags, the MCP server from tool arguments). */
+export interface RunFromOptions {
+  /** Test files, directories or globs under the tests dir; none runs every test (or the suite's). */
+  paths: readonly string[];
+  /** A suite name (`<suites dir>/<name>.yaml`) or file; `paths` then narrow its tests. */
+  suite?: string;
+  profile: Profile;
+  /** Flaky tests count as failed. */
+  strict: boolean;
+  /** Overrides every test's own `retries`. */
+  retries?: number;
+  /** Tests run at once, each on its own leased device (1 to MAX_SHARDS). */
+  shards?: number;
+  /** Reports and per-test artifacts, resolved against `cwd`. */
+  artifacts: string;
+  /** Env name or file. */
+  env?: string;
+  /** Cap on each test's cost. */
+  maxCostUsd?: number;
+  /** The run's cost limit (default `DEFAULT_BUDGETS.maxCostUsdPerRun`). */
+  maxRunCostUsd?: number;
+  timeoutS?: number;
+  maxActions?: number;
+  platform?: 'android' | 'ios';
+  device?: string;
+  /** A models config file (trusted unless inside the workspace), resolved against `cwd`. */
+  models?: string;
+  /**
+   * Replay cache: `replay` (default) replays cached steps and stores the steps of passing tests;
+   * it reads only when the env's `app_file` gives the build for the platform (its sha256 is in the
+   * key), else it only stores. `update` never reads, stores, and drops entries past a test's last
+   * step. `off` neither reads nor writes.
+   */
+  cache: 'replay' | 'update' | 'off';
+  /**
+   * Install the env's `app_file` on each leased device whose driver can (iOS simulators and
+   * devices), once per device per run, before that device's first test; false (`--no-install`)
+   * expects the app installed already.
+   */
+  install: boolean;
+}
+
+export interface TextOutput {
+  write(text: string): unknown;
+}
+
+/** Sees each test's events and result as its artifact sink gets them. A throw is ignored. */
+export interface RunObserver {
+  onEvent?(test: CompiledTest, event: TestEvent): void;
+  onResult?(test: CompiledTest, result: TestResult): void;
+}
+
+export interface RunFromOptionsDeps {
+  /** Where the workspace is searched from; relative paths (artifacts, env, models, suite) resolve here. */
+  cwd: string;
+  env: Env;
+  /** Home directory, for the user-level config path and workspace discovery. Empty or relative: no user-level config. */
+  home: string;
+  /** The user-level models config. Default: `$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`. */
+  userConfigPath?: string;
+  stdout: TextOutput;
+  stderr: TextOutput;
+  /**
+   * The device pool, called each time a test needs a device (first when the first test does). The
+   * caller owns it: each lease is released after its test, the pool itself is never shut down here.
+   */
+  pool(): DevicePool;
+  /** The model client for one test, charged to `meter`. Default: a real LlmClient over the models config. */
+  llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
+  /** Extra runSuite test options (tests shorten grace periods). */
+  testOptions?: Partial<SuiteTestOptions>;
+  /** Cancels the run: the current step finishes, later tests do not start, the reports are written. */
+  signal?: AbortSignal;
+  /** Called once the run is planned, before any test starts. A throw is a programmer error. */
+  onPlan?(plan: RunPlan, workspace: Workspace): void;
+  observer?: RunObserver;
+}
+
+export interface RunFromOptionsResult extends RunSuiteResult {
+  /** Undefined when no workspace was found (a `spec` problem). */
+  workspace?: Workspace;
+  /** Undefined when the run could not be planned (a `spec` problem). */
+  plan?: RunPlan;
+  /** Absolute. */
+  artifactsDir: string;
+  /** Masks the env's secret values (its vault), as every line written was. */
+  scrub(text: string): string;
+}
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Run the tests `opts` select. See the top of this file. */
+export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
+  const { stdout, stderr, env, cwd } = deps;
+  const artifactsDir = path.resolve(cwd, opts.artifacts);
+  const problems: RunProblem[] = [];
+
+  let workspace: Workspace | undefined;
+  let plan: RunPlan | undefined;
+  try {
+    workspace = await findWorkspace(cwd, { home: deps.home });
+    plan = await planRun({
+      workspace,
+      selectors: opts.paths,
+      ...(opts.suite !== undefined ? { suite: opts.suite } : {}),
+      ...(opts.env !== undefined ? { env: opts.env } : {}),
+      ...(opts.platform ? { platform: opts.platform } : {}),
+      cwd,
+      processEnv: env,
+    });
+  } catch (err) {
+    problems.push({ kind: 'spec', message: messageOf(err) });
+  }
+
+  let models: ProvidersConfig | undefined;
+  try {
+    const userConfigPath = deps.userConfigPath ?? defaultUserConfigPath(env, deps.home);
+    const loaded = await loadModelsConfig({
+      ...(opts.models !== undefined ? { flagPath: opts.models } : {}),
+      ...(userConfigPath !== undefined ? { userConfigPath } : {}),
+      ...(workspace ? { workspace } : {}),
+      env,
+      cwd,
+    });
+    models = loaded.config;
+    const { source } = loaded;
+    stdout.write(`models: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}\n`);
+    // Fail before any device work when the real client has no model to call.
+    if (!deps.llm) resolveRoleModel('planner', models, env);
+  } catch (err) {
+    problems.push({ kind: 'config', message: messageOf(err) });
+  }
+
+  const vault = plan?.env.vault;
+  const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
+  if (plan && workspace) deps.onPlan?.(plan, workspace);
+  for (const s of plan?.skipped ?? []) stdout.write(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
+
+  const app = plan?.env.app ?? {};
+  const appIds = opts.platform ? [app[opts.platform]] : [app.android, app.ios];
+  const ids = [...new Set(appIds.filter((a): a is string => !!a))];
+  const filter: DeviceFilter = {
+    ...(opts.platform ? { platform: opts.platform } : {}),
+    ...(opts.device !== undefined ? { id: opts.device } : {}),
+  };
+  const config = models;
+  const llm = (meter: CostMeter, test: CompiledTest): StructuredLlm =>
+    deps.llm ? deps.llm(config!, meter, test) : createLlmClient({ config: config!, env, meter });
+
+  // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
+  // Both the store's and the recorder's warnings go to stderr, scrubbed.
+  const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
+  // The cache is read only for a platform whose build file (the env's app_file) was hashed: its
+  // sha256 is in every key, so a new build misses (an installed app's version is not used: the
+  // hash already tells builds apart). Each platform's build is hashed on first use (when a test
+  // leases a device of that platform, before its budget starts), once: a platform no test runs on
+  // is never hashed nor warned about.
+  const appBinaryHash: Partial<Record<'android' | 'ios', string>> = {};
+  const pinned = new Map<'android' | 'ios', Promise<void>>();
+  const pinBuild = (p: 'android' | 'ios'): Promise<void> => {
+    let pending = pinned.get(p);
+    if (!pending) {
+      pending = (async () => {
+        const file = plan?.env.appFile?.[p];
+        let why: string | undefined;
+        if (!file) why = `no app_file.${p}`;
+        else {
+          try {
+            appBinaryHash[p] = await hashAppBuild(file);
+          } catch (err) {
+            why = `app_file.${p} could not be read: ${messageOf(err)}`;
+          }
+        }
+        if (why !== undefined && opts.cache === 'replay') {
+          cacheWarn(`replay cache: not read for ${p} (${why}); steps are still recorded, but steps recorded without app_file`
+            + ` are not reused once app_file.${p} is set. Set app_file.${p} in the env file to the app build under test`
+            + ' (.apk, .ipa or .app) so cached steps replay only on the build they were recorded on.');
+        }
+      })();
+      pinned.set(p, pending);
+    }
+    return pending;
+  };
+  // The env's build is installed on each leased device whose driver can install (once per device,
+  // before its first test's budget starts; a later lease's new driver adopts that install); a
+  // failure makes the tests on that device infra errors. A device whose install failed is still
+  // released after each such lease: the pool cannot set a device aside for the rest of the run, and
+  // holding its lease would leave the other tests waiting forever when it is the only device. So a
+  // later lease of it still gets a new, started driver from the pool, then fails here without a
+  // second install; the pool may hand the device to the next test again (it has no way to skip it).
+  const installer = opts.install
+    ? appInstaller({
+      appFile: plan?.env.appFile ?? {},
+      appIds: app,
+      scrub,
+      warn: (m) => { stderr.write(`warning: ${m}\n`); },
+      info: (m) => { stdout.write(`${m}\n`); },
+    })
+    : undefined;
+  const cache = workspace && opts.cache !== 'off'
+    ? {
+      // Entries with no build hash are never read (requireAppBinaryHash): no "unversioned" warning.
+      store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn, warnUnversioned: false }),
+      mode: opts.cache,
+      warn: cacheWarn,
+      appBinaryHash,
+      requireAppBinaryHash: true,
+    }
+    : undefined;
+
+  /**
+   * A multi-device test: one device per role, all or none (`acquireMany`). A role's platform is
+   * its own, else `--platform`, else the test's single `platforms:` entry, else any. Each role
+   * gets the app id of its leased device's platform. No build is hashed: the replay cache is
+   * off for multi-device tests. The build is installed on every role's device, as for one device
+   * (once per device per run, before the test's budget starts); a failed install on any of them
+   * makes the test an infra error. `--device` picks one device, so it cannot serve several roles.
+   */
+  const leaseRoles = async (p: DevicePool, test: CompiledTest, signal?: AbortSignal): Promise<DriverLease> => {
+    const roles = test.devices!;
+    if (opts.device !== undefined) {
+      throw new Error(`--device selects one device, but test ${test.id} declares devices: (${roles.map((r) => r.role).join(', ')}); run it without --device`);
+    }
+    if (!p.acquireMany) throw new Error('this device pool cannot lease several devices for one test');
+    const single = test.platforms?.length === 1 ? test.platforms[0] : undefined;
+    const filters: DeviceFilter[] = roles.map((r) => {
+      const platform = r.platform ?? opts.platform ?? single;
+      return platform ? { platform } : {};
+    });
+    const drivers = await p.acquireMany(filters, signal);
+    const releaseAll = async (): Promise<void> => {
+      const out = await Promise.allSettled(drivers.map((d) => p.release(d)));
+      const failed = out.flatMap((o, i) => (o.status === 'rejected' ? [`${roles[i]!.role} (${drivers[i]!.device.id}): ${messageOf(o.reason)}`] : []));
+      if (failed.length) throw new Error(failed.join('; '));
+    };
+    if (installer) {
+      // Every device installs at once; each settles before the lease is given back on a failure.
+      const installs = await Promise.allSettled(drivers.map((d) => installer.ensure(d, signal)));
+      const failed = installs.find((o): o is PromiseRejectedResult => o.status === 'rejected');
+      if (failed) {
+        // runSuite releases only the leases it gets: give the devices back here.
+        await releaseAll().catch((releaseErr: unknown) => {
+          stderr.write(`warning: ${scrub(`releasing the devices of ${test.id} after an install failed: ${messageOf(releaseErr)}`)}\n`);
+        });
+        throw failed.reason;
+      }
+    }
+    try {
+      const devices: Record<string, { driver: Driver; platform: 'android' | 'ios'; appIds?: string[] }> = {};
+      for (const [i, r] of roles.entries()) {
+        const driver = drivers[i]!;
+        const platform = driver.device.platform;
+        const own = app[platform];
+        devices[r.role] = { driver, platform, ...(own ? { appIds: [own] } : {}) };
+      }
+      return {
+        driver: drivers[0]!,
+        platform: drivers[0]!.device.platform,
+        devices,
+        // TODO(reset): as for one device, releasing disposes each driver session but does not reset the device.
+        release: releaseAll,
+      };
+    } catch (err) {
+      await releaseAll().catch(() => {});
+      throw err;
+    }
+  };
+
+  const observer = deps.observer;
+  const sink = (test: CompiledTest, dir: string): ArtifactSink => {
+    const events = jsonlSink(dir, { scrub, relativeTo: cwd });
+    if (!observer) return events;
+    return {
+      onEvent: (event) => {
+        quietly(() => observer.onEvent?.(test, event));
+        events.onEvent?.(event);
+      },
+      finish: async (result) => {
+        try {
+          await events.finish(result);
+        } finally {
+          quietly(() => observer.onResult?.(test, result));
+        }
+      },
+      artifacts: () => events.artifacts?.() ?? [],
+    };
+  };
+
+  // With a spec or config problem nothing runs; runSuite still writes the reports.
+  const tests = problems.length || !plan || !config ? [] : plan.selected;
+  const result = await runSuite({
+    suiteName: workspace ? path.basename(workspace.root) : 'appolo',
+    tests,
+    acquireDriver: async (test, signal): Promise<DriverLease> => {
+      const p = deps.pool();
+      if (test.devices) return leaseRoles(p, test, signal);
+      const driver = await p.acquire(filter, signal);
+      // Hash this platform's build and install it before the test (and its budget) starts.
+      // pinBuild never rejects; a failed install makes this test an infra error.
+      try {
+        if (cache) await pinBuild(driver.device.platform);
+        await installer?.ensure(driver, signal);
+      } catch (err) {
+        // runSuite releases only the leases it gets: give the device back here.
+        await p.release(driver).catch((releaseErr: unknown) => {
+          stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
+        });
+        throw err;
+      }
+      return {
+        driver,
+        platform: driver.device.platform,
+        // TODO(reset): DevicePool has no reset/discard yet. Releasing disposes the driver session
+        // (LocalDevicePool.release), so a stray call cannot reach the next test through it, but the
+        // device itself is not reset when `reset` is true.
+        release: async () => {
+          await p.release(driver);
+        },
+      };
+    },
+    llm,
+    budget: {
+      caps: {
+        ...(opts.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
+        ...(opts.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}),
+        ...(opts.maxActions !== undefined ? { maxActionsPerTest: opts.maxActions } : {}),
+      },
+      ...(opts.maxRunCostUsd !== undefined ? { maxCostUsdPerRun: opts.maxRunCostUsd } : {}),
+    },
+    ...(deps.signal ? { signal: deps.signal } : {}),
+    artifactsDir,
+    sink,
+    strict: opts.strict,
+    ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
+    ...(opts.shards !== undefined ? { shards: opts.shards } : {}),
+    problems,
+    ...(workspace ? { filePathPrefix: toPosix(path.relative(workspace.root, workspace.testsDir)) } : {}),
+    testOptions: {
+      profile: opts.profile,
+      ...(vault ? { vault } : {}),
+      ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
+      ...(ids.length ? { appIds: ids } : {}),
+      ...(cache ? { cache } : {}),
+      ...deps.testOptions,
+    },
+  });
+
+  stdout.write(`${formatBudgetSummary(result.budget)}\n`);
+  for (const p of result.problems) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);
+  if (result.reports) {
+    stdout.write(`reports:\n  ${result.reports.junit}\n  ${result.reports.summary}\n  ${result.reports.json}\n`);
+  }
+  if (result.cancelled) stdout.write('run cancelled\n');
+  stdout.write(`exit code ${result.exitCode}\n`);
+  return { ...result, ...(workspace ? { workspace } : {}), ...(plan ? { plan } : {}), artifactsDir, scrub };
+}
+
+function quietly(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // An observer never changes the run.
+  }
+}

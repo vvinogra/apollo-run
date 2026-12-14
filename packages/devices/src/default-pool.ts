@@ -21,6 +21,8 @@ export interface CreateDevicePoolOptions {
   iosDevices?: boolean;
   /** How long to wait for a booting/offline device. Default 120 s. */
   notReadyTimeoutMs?: number;
+  /** How long `releaseAll` waits for drivers still being created (LocalDevicePoolOptions.closeTimeoutMs). Default 5 s. */
+  closeTimeoutMs?: number;
 }
 
 /** A pool over locally connected devices with the real adapters. */
@@ -29,6 +31,7 @@ export function createDevicePool(opts: CreateDevicePoolOptions = {}): LocalDevic
   return new LocalDevicePool({
     lockDir: opts.lockDir,
     notReadyTimeoutMs: opts.notReadyTimeoutMs,
+    closeTimeoutMs: opts.closeTimeoutMs,
     // Physical iOS devices are listed only once the device runner is built: until
     // then they could never be used, and listing them would only slow acquires.
     discover: (signal) => discoverDevices({ adb, signal, iosDevices: opts.iosDevices ?? existsSync(resolveIosDeviceArtifacts().xctestrun) }),

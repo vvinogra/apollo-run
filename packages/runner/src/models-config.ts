@@ -54,8 +54,11 @@ export function defaultUserConfigPath(env: Env, home: string | undefined): strin
   return undefined;
 }
 
-/** Whether `file` is inside the workspace: its lexical path or realpath, against the lexical or real root. */
-async function insideWorkspace(workspace: Workspace | undefined, file: string): Promise<boolean> {
+/**
+ * Whether `file` is inside the workspace: its lexical path or realpath, against the lexical or real
+ * root. A config file inside the workspace arrives through pull requests, so it is not trusted.
+ */
+export async function insideWorkspace(workspace: Workspace | undefined, file: string): Promise<boolean> {
   if (!workspace) return false;
   const roots = [path.resolve(workspace.root), await realpathOr(workspace.root)];
   const files = [path.resolve(file), await realpathOr(file)];
@@ -68,13 +71,23 @@ async function isFile(p: string): Promise<boolean> {
 
 const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-/** The `models:` section of a file; with `wholeFileFallback`, a file without one is the section itself. */
+/**
+ * Top-level sections of the user-level config that belong to other tools, not to the models config:
+ * `mcp:` holds the MCP server's run limits (@appolo/mcp).
+ */
+export const OTHER_CONFIG_SECTIONS: readonly string[] = ['mcp'];
+
+/**
+ * The `models:` section of a file; with `wholeFileFallback`, a file without one is the section
+ * itself, minus the sections in OTHER_CONFIG_SECTIONS.
+ */
 async function readModelsSection(file: string, wholeFileFallback: boolean): Promise<unknown> {
   const { data } = await YamlSource.read(file);
   if (data === null || data === undefined) return {};
   if (!isMapping(data)) throw new Error(`${file}: must be a mapping`);
   if ('models' in data) return data.models ?? {};
-  return wholeFileFallback ? data : {};
+  if (!wholeFileFallback) return {};
+  return Object.fromEntries(Object.entries(data).filter(([key]) => !OTHER_CONFIG_SECTIONS.includes(key)));
 }
 
 export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{ config: ProvidersConfig; source: ModelsConfigSource }> {

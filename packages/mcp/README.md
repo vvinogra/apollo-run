@@ -28,9 +28,91 @@ their abort listeners run, but does not wait for their cleanup.
 | Tool | Does | Hints |
 | --- | --- | --- |
 | `version` | Server and Node.js version, tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
+| `list_tests` | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, files that do not compile | read-only, idempotent, closed-world |
+| `run_test` | Start a run of tests (files, ids, directories or globs); returns its run id at once | destructive, open-world |
+| `run_suite` | Start a run of a suite by name, or of every test; `tests` narrows it | destructive, open-world |
+| `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
+| `stop_run` | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
 
-Planned (later beads): `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`,
-`diagnose`, `generate_test`, and host-agent `observe` / `act` (no API key needed).
+Planned (later beads): `inspect_trace`, `diagnose`, `generate_test`, and host-agent `observe` /
+`act` (no API key needed).
+
+### Runs
+
+A run is the run `appolo run` makes: `runFromOptions` in `@appolo/runner`, which the CLI calls too,
+with the same options (profile, platform, device, env, retries, shards, strict, per-test caps, run
+cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
+schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
+installs the env's `app_file` on each leased device whose driver can, once per device per run. Two CLI options are not
+tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in the workspace,
+created before the run starts and never reused: an id whose directory exists, from an earlier
+server say, is replaced by a new one, so runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
+with the user's credentials, so only the user chooses it; runs use the user-level or workspace
+models config, as `appolo run` does without the flag). Envs and suites are taken by name only,
+tests by paths that stay inside the tests directory.
+
+- **Asynchronous.** `run_test` / `run_suite` return a run id (`20261214-093000-a1b2c3`) as soon as
+  the run is started. `get_run` polls it; with `waitS` (0 to 300) it holds the call until the run
+  ends or the time is up. While a call waits (`run_*` or `get_run` with `waitS`), the server sends
+  MCP progress notifications if the client gave a `progressToken`: an increasing counter and a line
+  such as `1/2 tests finished; running login (step 3: Tap Login)`. Notifications stop when the
+  call returns, as the protocol requires; after that, poll.
+- **Results.** State (`running`, `stopping`, `done`), outcome and `appolo run`'s exit code (0
+  passed, 1 failed, 2 error or cancelled), per-test verdicts as in `summary.json` (status, failure
+  type, message, time, cost), totals, the run's spend against its cost limit, problems, report
+  paths and the last 100 output lines. A test's artifacts are listed compactly: its `events.jsonl`
+  (one per attempt, at most 3: the first attempt's and the last two, as the last one decides the
+  verdict) and `omittedArtifacts`, the count of the rest (screenshots next to it, attempts in
+  between); all of them are under `artifactsDir`. Paths are relative to the
+  workspace root. Messages are scrubbed with the env's vault, then go through the server's
+  redactor.
+- **Limits.** Every run has a cost limit, and it is per run: by default 20 USD (the CLI's
+  default), and a call may set a lower one but not a higher one: the call is refused. Each run
+  gets the whole limit again, so a host that starts runs one after another can spend it many
+  times over; for a cap on everything a server spends, set `max_server_cost_usd`. Then a run's
+  limit is lowered to what is left of that total (the spend of ended runs and the limits of
+  running ones count; a run whose runner failed counts with its whole limit, as its spend is not
+  known). A call asking for more than is left is refused with the most it may ask for, rounded
+  down to 4 decimals so that asking for it is accepted; leaving `maxRunCostUsd` out gets the
+  smaller of the run limit and what is left. Once less than 0.01 USD is left every run is
+  refused: if running runs hold it, until one of them ends (what it does not spend becomes
+  available again, and the refusal names the run to wait for), else until the server restarts or
+  the user raises it. The total is per server process. Limits are checked as model calls are
+  charged: the call that reaches a limit, and calls already in flight (one per running test), are
+  still charged, so a run can end somewhat over its limit, and the server's total can be overshot
+  by as much. One run at a time: a second `run_*` call is refused while a run is
+  running. Only the user changes these, in the `mcp:`
+  section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`, else
+  `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from):
+
+  ```yaml
+  mcp:
+    max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
+    max_concurrent_runs: 2   # runs at once, 1 to 8
+    max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
+  ```
+
+  The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
+  in the checkout) is not trusted and its section is ignored; the workspace's
+  `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
+  apply without a restart.
+- **Devices.** One device pool per server, created when the first test needs a device and shared
+  by every run; each test releases its device when it ends, so an idle server holds none.
+- **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
+  test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
+  to every run, waits for them to end, then releases the device pool. The runs and the pool
+  release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
+  the process exits anyway). If runs are still ending 1.5 s before that bound (3.5 s; half the
+  bound when it is under 3 s), the pool's release starts anyway, so the release starts before the
+  exit, and no pool is created after it. The release disposes the leased drivers and waits for
+  drivers still being created for at most two thirds of that margin (1 s; the pool's
+  `closeTimeoutMs`), so that wait ends before the exit. The pool does not bound a driver's
+  dispose: one still going at the exit is cut short, and the device's lock, whose owner has
+  exited, is taken over by the next process that wants the device.
+- **Secrets.** When a run is planned, the values of its env file's secrets are added to the
+  server's redactor (`ctx.addSecret`), so no later result, error or log line of any tool shows
+  them. `list_tests` loads the env against an empty environment and reads no secret at all.
+- **History.** The last 20 ended runs are kept in memory for `get_run`; their artifacts stay on disk.
 
 ### Adding a tool
 
@@ -51,7 +133,13 @@ Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOO
   shutdown the process waits for `run` to settle (at most 5 s), so clean up after the abort, then
   return or throw;
 - passes `ctx.addSecret(value)`: a secret the tool loads (from the workspace's secrets file, say) is
-  masked from then on in every result, error and log line.
+  masked from then on in every result, error and log line;
+- passes `ctx.progress(update)` when the client sent a `progressToken` (undefined otherwise): it
+  sends redacted progress notifications with an increasing `progress`, and nothing once the call
+  has returned;
+- passes `ctx.runs`, the server's `RunService` (runs and the device pool), one per process.
+  `createServer` builds one unless `deps.runs` is given, and then requires `deps.shutdown` (in its
+  type and at runtime): that signal is what cancels the runs and releases the pool.
 
 Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
 `openWorldHint`) are required, so every tool states what it changes.
@@ -66,9 +154,16 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   paths will confine them to the workspace (`safeJoin`); processes are spawned with argument
   arrays, never shell strings, and device commands go through the adb allowlist
   (`@appolo/security`).
-- **Gating.** Today's only tool is read-only. Tools that run tests, drive a device or spend model
-  budget will declare `destructiveHint` / `openWorldHint` so hosts ask the user first, and will be
-  gated further (opt-in and budget caps) in their own beads. Hints are not a security boundary.
+- **Gating.** `run_test` and `run_suite` drive a real device (launch the app under test, tap,
+  type, change its state) and spend model money, so they declare `destructiveHint: true` and `openWorldHint: true`:
+  hosts ask the user before calling them unless the user allowed the tool. That permission is the
+  opt-in. There is no `confirm: true` argument: the model fills in arguments, so it would gate
+  nothing. What the server enforces itself, whatever the host does: every run has a cost limit no
+  higher than the user's (default 20 USD), the runs of one server spend no more than the user's
+  `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, and
+  env, suite and test arguments that cannot name a file outside the workspace. `stop_run` is not
+  marked destructive (stopping is the safe direction) and `get_run` / `list_tests` are read-only.
+  Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
   schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass
   through one redactor. It masks the values (8 chars or more) of credential-like env vars: names
@@ -89,4 +184,6 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a
   dev dependency, for tests only.
 - The tool set follows the ideas of artemis's MCP server (run, manage, device state, inspect trace,
-  diagnose). It is written from scratch in TypeScript; no artemis code is used.
+  diagnose). It is written from scratch in TypeScript; no artemis code is used. Where artemis has
+  one `manage_task` tool with an action argument (status, stop), this server has `get_run`
+  (read-only) and `stop_run`, so hosts can allow polling without allowing anything else.

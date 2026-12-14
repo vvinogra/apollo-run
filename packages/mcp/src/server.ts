@@ -1,20 +1,28 @@
 import { format } from 'node:util';
+import type { Env } from '@appolo/providers';
 import { findWorkspace } from '@appolo/spec';
 import { McpServer } from '@modelcontextprotocol/server';
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor, type Redactor } from './redaction.js';
 import { InflightCalls, registerTools, type AnyTool } from './registry.js';
+import { RunService, type RunServiceOptions } from './runs.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 
 export interface Output {
   write(text: string): unknown;
 }
 
-export interface ServerDeps {
+/** What every server needs; see ServerDeps. */
+export interface ServerBaseDeps {
   /** Where workspace discovery starts: the directory the host launched the server in. */
   cwd: string;
   /** Home directory for discovery (`~/.appolo` alone does not make it a workspace). Empty: none. */
   home: string;
+  /**
+   * The environment runs read model credentials and the env files' secrets from (never returned).
+   * Default: `process.env`.
+   */
+  env?: Env;
   /** Diagnostics. Never stdout: on stdio, stdout carries only protocol messages. */
   stderr: Output;
   /**
@@ -22,15 +30,41 @@ export interface ServerDeps {
    * tools add secrets to it with `ctx.addSecret`. Default: `secretRedactor()` (URL passwords only).
    */
   redact?: Redactor;
-  /** Aborted when the server shuts down; tools see it through `ToolContext.signal`. */
-  shutdown?: AbortSignal;
   /** Where running tool calls are tracked, so shutdown can wait for them. Default: a new one. */
   inflight?: InflightCalls;
+  /** Shutdown's bound, for the RunService the server builds (`RunServiceDeps.closeTimeoutMs`). */
+  closeTimeoutMs?: number;
 }
+
+/**
+ * A server's dependencies. `shutdown` is required unless `runs` is given: a server that builds its
+ * own RunService can start runs, and only `shutdown` cancels them and releases their device pool.
+ * `createServer` also checks it at runtime.
+ */
+export type ServerDeps = ServerBaseDeps &
+  (
+    | {
+        /** Aborted when the server shuts down: tools see it through `ToolContext.signal`; the runs are cancelled and the pool released. */
+        shutdown: AbortSignal;
+        /** Default: a new RunService over these deps. */
+        runs?: RunService;
+      }
+    | {
+        /** Aborted when the server shuts down; tools see it through `ToolContext.signal`. Default: never. */
+        shutdown?: AbortSignal;
+        /**
+         * The test runs and device pool, shared by every server instance of the process (`serveStdio`
+         * may build more than one per connection); its own `shutdown` cancels the runs.
+         */
+        runs: RunService;
+      }
+  );
 
 export interface CreateServerOptions {
   /** The tools to expose. Default: `BUILTIN_TOOLS`. */
   tools?: readonly AnyTool[];
+  /** How runs get their devices and models (tests inject fakes), when `deps.runs` is not given. */
+  runs?: RunServiceOptions;
 }
 
 /** Largest number of array elements plus object members one `tools/call` may carry. */
@@ -38,7 +72,9 @@ export const MAX_TOOL_INPUT_ELEMENTS = 10_000;
 
 const INSTRUCTIONS =
   'appolo-run tests Android and iOS apps from plain-language YAML tests. ' +
-  'Call `version` to check the server and see which appolo workspace it will use.';
+  'Call `version` to check the server and see which appolo workspace it will use, `list_tests` to see the tests. ' +
+  '`run_test` and `run_suite` start a run on a real device and spend model budget (capped per run); they return a run id at once. ' +
+  'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`.';
 
 /** One MCP server with every tool registered. Cheap: `serveStdio` builds one per connection. */
 export function createServer(deps: ServerDeps, options: CreateServerOptions = {}): McpServer {
@@ -56,13 +92,33 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
       maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
     },
   );
+  if (!deps.runs && !deps.shutdown) {
+    throw new TypeError(
+      'createServer: deps.shutdown is required unless deps.runs is given: it cancels the runs the server starts and releases their device pool',
+    );
+  }
+  const shutdown = deps.shutdown ?? new AbortController().signal;
+  const inflight = deps.inflight ?? new InflightCalls();
+  const runs =
+    deps.runs ??
+    new RunService({
+      cwd: deps.cwd,
+      home: deps.home,
+      env: deps.env ?? process.env,
+      shutdown,
+      inflight,
+      ...(deps.closeTimeoutMs !== undefined ? { closeTimeoutMs: deps.closeTimeoutMs } : {}),
+      log,
+      ...(options.runs ? { options: options.runs } : {}),
+    });
   registerTools(server, options.tools ?? BUILTIN_TOOLS, {
     workspace: () => findWorkspace(deps.cwd, { home: deps.home }),
     redact,
     addSecret: (value) => redact.add(value),
-    shutdown: deps.shutdown ?? new AbortController().signal,
-    inflight: deps.inflight ?? new InflightCalls(),
+    shutdown,
+    inflight,
     log,
+    runs,
   });
   return server;
 }

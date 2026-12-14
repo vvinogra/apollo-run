@@ -3,8 +3,9 @@ import type { Readable, Writable } from 'node:stream';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor } from './redaction.js';
-import { InflightCalls } from './registry.js';
-import { createServer, type CreateServerOptions, type ServerDeps } from './server.js';
+import { DEFAULT_CLOSE_TIMEOUT_MS, InflightCalls } from './registry.js';
+import { RunService } from './runs.js';
+import { createServer, type CreateServerOptions, type ServerBaseDeps } from './server.js';
 
 /** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
 export const EXIT_OK = 0;
@@ -12,11 +13,7 @@ export const EXIT_SIGHUP = 129;
 export const EXIT_SIGINT = 130;
 export const EXIT_SIGTERM = 143;
 
-/**
- * How long shutdown waits for running tool calls to finish their cleanup and the server to close.
- * After it, `runStdio` resolves anyway: a tool that ignores its signal cannot hold the process.
- */
-export const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+export { DEFAULT_CLOSE_TIMEOUT_MS };
 
 /** The signals that shut the server down. SIGHUP is the host's terminal or session going away. */
 export type ShutdownSignal = 'SIGHUP' | 'SIGINT' | 'SIGTERM';
@@ -27,7 +24,7 @@ export interface SignalSource {
   off(signal: ShutdownSignal, listener: () => void): unknown;
 }
 
-export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight'> {
+export interface StdioDeps extends Omit<ServerBaseDeps, 'inflight' | 'closeTimeoutMs'> {
   stdin: Readable;
   /** Protocol messages only. */
   stdout: Writable;
@@ -92,6 +89,17 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
   const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
+  // One for the process: runs outlive the calls that start them, and serveStdio may build two servers.
+  const runs = new RunService({
+    cwd: deps.cwd,
+    home: deps.home,
+    env: deps.env ?? process.env,
+    shutdown: shutdown.signal,
+    inflight,
+    closeTimeoutMs,
+    log,
+    ...(options.runs ? { options: options.runs } : {}),
+  });
   return new Promise<number>((resolve) => {
     let stopping = false;
     let finished = false;
@@ -157,7 +165,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     deps.signals.on('SIGTERM', onSigterm);
     if (deps.abort?.aborted) onAbort();
     else deps.abort?.addEventListener('abort', onAbort, { once: true });
-    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight }, options), {
+    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight, runs }, options), {
       transport: new ObservedStdioTransport(deps.stdin, deps.stdout, onTransportClosed),
       onerror: (err) => log(`stdio: ${err.message}`),
     });

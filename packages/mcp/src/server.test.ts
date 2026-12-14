@@ -9,7 +9,8 @@ import { z } from 'zod';
 import { PACKAGE_INFO } from './package-info.js';
 import { envSecretRedactor, isSecretEnvName, secretRedactor } from './redaction.js';
 import { defineTool, InflightCalls, type AnyTool } from './registry.js';
-import { createServer, type ServerDeps } from './server.js';
+import { RunService } from './runs.js';
+import { createServer, type ServerBaseDeps, type ServerDeps } from './server.js';
 
 const SECRET = 'sk-test-0123456789abcdef';
 
@@ -26,12 +27,18 @@ interface Connected {
 
 async function connect(
   t: { after(fn: () => Promise<void> | void): void },
-  deps: Partial<ServerDeps> = {},
+  deps: Partial<ServerBaseDeps> & { shutdown?: AbortSignal } = {},
   tools?: readonly AnyTool[],
 ): Promise<Connected> {
   const stderr: string[] = [];
   const server = createServer(
-    { cwd: deps.cwd ?? tmpdir(), home: deps.home ?? '', stderr: { write: (s: string) => stderr.push(s) }, ...deps },
+    {
+      cwd: deps.cwd ?? tmpdir(),
+      home: deps.home ?? '',
+      stderr: { write: (s: string) => stderr.push(s) },
+      ...deps,
+      shutdown: deps.shutdown ?? new AbortController().signal,
+    },
     tools ? { tools } : {},
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -81,7 +88,7 @@ test('version reports the workspace found from cwd, like the CLI', async (t) => 
     name: PACKAGE_INFO.name,
     version: PACKAGE_INFO.version,
     node: process.versions.node,
-    tools: ['version'],
+    tools: ['version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run'],
     workspace: { root, testsDir: path.join(root, '.appolo', 'tests') },
   });
   assert.deepEqual(JSON.parse(text(result)), result.structuredContent);
@@ -192,9 +199,21 @@ test('registry: tool names are checked before anything is registered', () => {
         return {};
       },
     });
-  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true }, shutdown: new AbortController().signal };
   assert.throws(() => createServer(deps, { tools: [tool('Run Test')] }), /invalid MCP tool name "Run Test"/);
   assert.throws(() => createServer(deps, { tools: [tool('a'), tool('a')] }), /duplicate MCP tool "a"/);
+});
+
+test('createServer: shutdown is required (types and runtime) unless a RunService is given', async (t) => {
+  const base = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  // @ts-expect-error: a server that builds its own RunService needs the signal that cancels its runs.
+  assert.throws(() => createServer(base), /deps\.shutdown is required unless deps\.runs is given/);
+  const shutdown = new AbortController();
+  t.after(() => shutdown.abort());
+  const runs = new RunService({ ...base, env: {}, shutdown: shutdown.signal, inflight: new InflightCalls(), log: () => {} });
+  const shared = createServer({ ...base, runs });
+  await shared.close();
+  await createServer({ ...base, shutdown: shutdown.signal }).close();
 });
 
 test('registry: nested objects reject unknown keys too', async (t) => {
@@ -247,7 +266,7 @@ test('registry: a tool whose nested input object accepts unknown keys is refused
       return {};
     },
   });
-  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true }, shutdown: new AbortController().signal };
   assert.throws(
     () => createServer(deps, { tools: [loose] }),
     (err: Error) => {
@@ -407,7 +426,7 @@ test('registry: a recursive z.lazy input is checked once per getter: strict pass
   const Loose: z.ZodType<Tree> = z.lazy(() => z.object({ name: z.string(), children: z.array(Loose) }));
   const strictTree = (): z.ZodType<Tree> => z.strictObject({ name: z.string(), children: z.array(z.lazy(strictTree)) });
   const looseTree = (): z.ZodType<Tree> => z.object({ name: z.string(), children: z.array(z.lazy(looseTree)) });
-  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true }, shutdown: new AbortController().signal };
   // The check ends, and a strict factory tree passes it; tools/list could not convert it, though.
   assert.throws(
     () => createServer(deps, { tools: [withInput('factory', z.object({ tree: z.lazy(strictTree) }))] }),
@@ -436,7 +455,7 @@ test('registry: a recursive z.lazy input is checked once per getter: strict pass
 
 test('registry: a schema tools/list cannot convert is refused at registration', () => {
   const hints = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true } };
+  const deps: ServerDeps = { cwd: tmpdir(), home: '', stderr: { write: () => true }, shutdown: new AbortController().signal };
   const transformed = defineTool({
     name: 'transformed',
     title: 'Transformed',

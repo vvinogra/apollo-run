@@ -18,6 +18,9 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
    it is inside the workspace. Skipped when neither XDG_CONFIG_HOME nor HOME is an absolute path.
 3. The `models:` section of the workspace `appolo.config.yaml`: untrusted.
 
+A config file without a `models:` section is the models config itself, minus its `mcp:` section
+(the MCP server's run limits, see packages/mcp/README.md).
+
 Screenshots cannot be scrubbed. Once a test's events reference a secret (a step whose text uses
 `${secrets.x}`, a typed secret, or a masked secret value), its later screenshots are not written:
 the event records `{ omitted: 'secret' }`. A secret the app shows on its own, without the test

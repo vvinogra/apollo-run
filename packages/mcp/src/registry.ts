@@ -13,11 +13,14 @@
  *   `output` once its secrets are masked, is a generic tool error (details, redacted, to stderr);
  * - an error becomes a tool error result (`isError`) with a redacted message, never a stack;
  * - `ctx.signal` aborts when the client cancels the call or the server shuts down, and shutdown
- *   waits (bounded) for running calls to finish their cleanup.
+ *   waits (bounded) for running calls to finish their cleanup;
+ * - `ctx.progress` sends progress notifications when the client asked for them (a `progressToken`),
+ *   redacted, only while the call runs and only with an increasing `progress`.
  */
 import type { Workspace } from '@appolo/spec';
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import type { RunService } from './runs.js';
 
 /** Tool names: lower snake case, as the host shows them (`mcp__appolo__run_test`). */
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -32,6 +35,15 @@ export interface ToolHints {
   destructiveHint: boolean;
   idempotentHint: boolean;
   openWorldHint: boolean;
+}
+
+/** One progress notification (MCP `notifications/progress`). */
+export interface ProgressUpdate {
+  /** Must increase from one notification to the next; one that does not is dropped. */
+  progress: number;
+  total?: number;
+  /** Redacted before it is sent. */
+  message?: string;
 }
 
 /** What a tool's `run` gets besides its arguments. */
@@ -52,6 +64,13 @@ export interface ToolContext {
   addSecret(value: string): void;
   /** Names of the tools this server exposes, in registration order. */
   readonly toolNames: readonly string[];
+  /**
+   * Sends a progress notification for this call. Undefined when the client sent no `progressToken`.
+   * Updates after the call has returned are dropped.
+   */
+  readonly progress: ((update: ProgressUpdate) => void) | undefined;
+  /** The server's test runs and device pool (run tools). */
+  readonly runs: RunService;
 }
 
 export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extends z.ZodObject = z.ZodObject> {
@@ -82,6 +101,12 @@ export type AnyTool = ToolDefinition<z.ZodObject, z.ZodObject>;
 export function defineTool<In extends z.ZodObject, Out extends z.ZodObject>(tool: ToolDefinition<In, Out>): ToolDefinition<In, Out> {
   return tool;
 }
+
+/**
+ * How long shutdown waits for running tool calls to finish their cleanup and the server to close.
+ * After it, `runStdio` resolves anyway: a tool that ignores its signal cannot hold the process.
+ */
+export const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
 
 /**
  * Tool calls still running. Shutdown aborts their signals, then waits for `settled()` (bounded by
@@ -125,6 +150,8 @@ export interface ToolHost {
   inflight: InflightCalls;
   /** One diagnostic line, to stderr. */
   log(line: string): void;
+  /** Shared by every call (and every server instance of the process). */
+  runs: RunService;
 }
 
 export function registerTools(server: McpServer, tools: readonly AnyTool[], host: ToolHost): void {
@@ -164,17 +191,54 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
       },
       (args, sdk): Promise<CallToolResult> => {
         if (host.shutdown.aborted) return Promise.resolve(toolError(`${tool.name} was not started: the server is shutting down`));
+        const progress = progressReporter(sdk.mcpReq, host);
         const ctx: ToolContext = {
           signal: AbortSignal.any([sdk.mcpReq.signal, host.shutdown]),
           workspace: host.workspace,
           redact: host.redact,
           addSecret: host.addSecret,
           toolNames,
+          progress: progress?.send,
+          runs: host.runs,
         };
-        return host.inflight.track(callTool(tool, args, ctx, host));
+        return host.inflight.track(callTool(tool, args, ctx, host).finally(() => progress?.close()));
       },
     );
   }
+}
+
+/** What `progressReporter` needs from the SDK's request context. */
+interface ProgressRequest {
+  _meta?: { progressToken?: string | number } & Record<string, unknown>;
+  notify(notification: { method: string; params?: Record<string, unknown> }): Promise<void>;
+}
+
+/**
+ * `send` for `ctx.progress` when the request carries a `progressToken`, else undefined. Sends only
+ * increasing `progress` values, redacts the message, and stops at `close` (the call returned): a
+ * notification must name the token of a request still in flight.
+ */
+function progressReporter(req: ProgressRequest, host: ToolHost): { send(update: ProgressUpdate): void; close(): void } | undefined {
+  const token = req._meta?.progressToken;
+  if (token === undefined) return undefined;
+  let open = true;
+  let last = -Infinity;
+  return {
+    send(update) {
+      if (!open || !Number.isFinite(update.progress) || update.progress <= last) return;
+      last = update.progress;
+      const params = {
+        progressToken: token,
+        progress: update.progress,
+        ...(update.total !== undefined ? { total: update.total } : {}),
+        ...(update.message !== undefined ? { message: host.redact(update.message) } : {}),
+      };
+      req.notify({ method: 'notifications/progress', params }).catch((err: unknown) => host.log(`progress notification failed: ${describe(err)}`));
+    },
+    close() {
+      open = false;
+    },
+  };
 }
 
 /** One call: run, redact, validate. Never rejects: every failure is a tool error result. */

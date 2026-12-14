@@ -1,0 +1,313 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
+import { CostMeter, LlmClient } from '@appolo/providers';
+import { fakeFactory, promptText, type FakeStep } from '@appolo/providers/testing';
+import { MemoryReplayCache } from '@appolo/replay';
+import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
+import { RunBudget, type Clock } from './budget.js';
+import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
+import { TestMemory, MemoryError } from './memory.js';
+
+const PLANNER = 'anthropic/fake-planner';
+const GROUNDER = 'google/fake-grounder';
+
+class FakeClock implements Clock {
+  t = 0;
+  private nextId = 1;
+  private readonly timers = new Map<number, { at: number; fn: () => void }>();
+  now(): number { return this.t; }
+  setTimeout(fn: () => void, ms: number): unknown {
+    const id = this.nextId++;
+    this.timers.set(id, { at: this.t + ms, fn });
+    return id;
+  }
+  clearTimeout(handle: unknown): void { this.timers.delete(handle as number); }
+  advance(ms: number): void {
+    this.t += ms;
+    for (const [id, tm] of [...this.timers].sort((a, b) => a[1].at - b[1].at)) {
+      if (tm.at > this.t) break;
+      this.timers.delete(id);
+      tm.fn();
+    }
+  }
+}
+
+async function driveClock<T>(clock: FakeClock, pending: Promise<T>, stepMs: number): Promise<T> {
+  let settled = false;
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  for (let i = 0; i < 2_000 && !settled; i++) {
+    await new Promise((r) => setImmediate(r));
+    if (!settled) clock.advance(stepMs);
+  }
+  return pending;
+}
+
+const shot = (n: number) => new Uint8Array([0x89, 0x50, 0x4e, 0x47, n]);
+const node = (p: Partial<UiNode>): UiNode => ({ index: 1, role: 'android.widget.Button', bounds: { x: 100, y: 200, width: 400, height: 100 }, enabled: true, children: [], ...p });
+
+/** A device whose screen is `screen` (a Next button by default); its screenshot changes on every action. */
+class FakeDriver implements Driver {
+  readonly performed: DriverAction[] = [];
+  readonly device: DeviceInfo;
+  screen: UiNode[] = [node({ text: 'Next' })];
+  hang = false;
+  observed = 0;
+  private i = 0;
+  constructor(id: string, platform: 'android' | 'ios' = 'android') {
+    this.device = { id, platform, kind: platform === 'android' ? 'emulator' : 'simulator', name: id, osVersion: '1' };
+  }
+  async observe(): Promise<Observation> {
+    if (this.hang) return new Promise<never>(() => {});
+    this.observed++;
+    return { screenshot: shot(this.i), hierarchy: this.screen, foregroundApp: 'com.example.app', takenAt: 0, screen: { width: 1080, height: 2400 } };
+  }
+  async waitForStable(): Promise<StableObservation> {
+    return { ...(await this.observe()), stable: true, waitedMs: 0, polls: 1 };
+  }
+  async perform(action: DriverAction): Promise<void> {
+    if (this.hang) return new Promise<never>(() => {});
+    this.performed.push(action);
+    this.i++;
+  }
+  async startRecording(): Promise<void> {}
+  async stopRecording(): Promise<void> {}
+  async dispose(): Promise<void> {}
+}
+
+const reply = (value: unknown): FakeStep => ({ text: JSON.stringify(value) });
+const base = { plan: '[→ step]', think: 'thinking' };
+const tap = () => reply({ ...base, decision: { status: 'act', action: { type: 'tap', target: { description: 'the Next button', index: 1 } } } });
+const done = () => reply({ ...base, decision: { status: 'done', reason: 'done' } });
+
+function llmFactory(planner: FakeStep[]) {
+  const fake = fakeFactory({ [PLANNER]: planner, [GROUNDER]: [] });
+  const factory = (meter: CostMeter) => new LlmClient({
+    config: { default: PLANNER, roles: { grounder: { model: GROUNDER } }, pricing: { [PLANNER]: { input: 1, output: 0 } } },
+    env: {},
+    meter,
+    modelFactory: fake.factory,
+    runtime: { sleep: async () => {}, random: () => 0.5, warn: () => {} },
+  });
+  return { factory, calls: fake.calls };
+}
+
+const source = { file: 'tests/t.yaml', flows: [] };
+const act = (text: string, device?: string): ResolvedStep => ({ kind: 'action', text, source, ...(device ? { device } : {}) });
+const check = (a: Extract<ResolvedStep, { kind: 'assert' }>['assert'], device?: string): ResolvedStep => ({ kind: 'assert', assert: a, source, ...(device ? { device } : {}) });
+const remember = (as: string, selector: string, device?: string): ResolvedStep => ({ kind: 'remember', as, selector, source, ...(device ? { device } : {}) });
+
+function compiled(extra: Partial<CompiledTest>): CompiledTest {
+  return {
+    id: 't', name: 't', file: 'tests/t.yaml', relativePath: 't.yaml', tags: [], retries: 0,
+    setup: [], steps: [], expected_state: [], teardown: [], secrets: [], ...extra,
+  };
+}
+const TWO = [{ role: 'alice' }, { role: 'bob' }];
+
+function harness(planner: FakeStep[], t: CompiledTest, opts: { clock?: Clock } = {}) {
+  const run = new RunBudget(opts.clock ? { clock: opts.clock } : {});
+  const budget = run.startTest(t);
+  const { factory, calls } = llmFactory(planner);
+  const alice = new FakeDriver('emulator-5554');
+  const bob = new FakeDriver('SIM-1', 'ios');
+  const events: TestEvent[] = [];
+  const finished: TestResult[] = [];
+  const sink: ArtifactSink = { onEvent: (e) => events.push(e), finish: (r) => { finished.push(r); } };
+  const input = (more: Partial<RunTestInput> = {}): RunTestInput => ({
+    test: t, driver: alice, devices: { alice: { driver: alice }, bob: { driver: bob } }, llm: factory, budget, sink,
+    assertionTimeoutMs: 300, ...more,
+  });
+  return { budget, calls, alice, bob, events, finished, input };
+}
+
+test('lockstep: each step runs on its role\'s device, in file order; records and events name the device', async () => {
+  const t = compiled({ devices: TWO, steps: [act('Send hi', 'alice'), act('Open chat', 'bob'), check({ visible: 'Next' }, 'bob'), act('Close', 'alice')] });
+  const h = harness([tap(), done(), tap(), tap(), done(), done()], t);
+  const r = await runTest(h.input());
+  assert.equal(r.status, 'passed', r.message);
+  assert.equal(h.alice.performed.length, 1);
+  assert.equal(h.bob.performed.length, 2);
+  assert.deepEqual(r.steps.map((s) => [s.device, s.status]), [['alice', 'passed'], ['bob', 'passed'], ['bob', 'passed'], ['alice', 'passed']]);
+  const starts = h.events.filter((e) => e.type === 'step-start').map((e) => (e as { device?: string }).device);
+  assert.deepEqual(starts, ['alice', 'bob', 'bob', 'alice']);
+  assert.ok(r.deviceSettled);
+});
+
+test('a role without a device is an infra error and nothing runs on any device', async () => {
+  const t = compiled({ devices: TWO, steps: [act('Send hi', 'alice')], teardown: [act('Log out', 'bob')] });
+  const h = harness([tap(), done()], t);
+  const r = await runTest(h.input({ devices: { alice: { driver: h.alice } } }));
+  assert.equal(r.reason, 'infra');
+  assert.match(r.message, /declares devices: \(alice, bob\) but has no device for bob/);
+  assert.equal(r.steps.length, 0);
+  assert.equal(r.teardown, undefined);
+  assert.equal(h.alice.performed.length + h.alice.observed, 0);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.finished.length, 1);
+  // Without any devices map at all, too.
+  const h2 = harness([], t);
+  assert.equal((await runTest(h2.input({ devices: undefined }))).reason, 'infra');
+});
+
+test('shared memory: a value read on alice reaches bob\'s goal and assertion; nothing else is typed', async () => {
+  const t = compiled({
+    devices: TWO,
+    steps: [
+      remember('code', 'id:pair_code', 'alice'),
+      act('Type ${memory.code} into the pairing field', 'bob'),
+      check({ text_equals: { target: 'id:entered', value: '${memory.code}' } }, 'bob'),
+    ],
+    memory: ['code'],
+  });
+  const h = harness([done()], t);
+  h.alice.screen = [node({ id: 'pair_code', text: ' 4821 ' })];
+  h.bob.screen = [node({ id: 'entered', text: '4821' })];
+  const r = await runTest(h.input());
+  assert.equal(r.status, 'passed', r.message);
+  assert.match(r.steps[0]!.message, /remembered code \(4 characters\) from "id:pair_code"/);
+  assert.doesNotMatch(JSON.stringify(r.steps[0]), /4821/, 'the value stays out of the record');
+  assert.equal(r.steps[0]!.kind, 'remember');
+  assert.ok(promptText(h.calls[0]!).includes('Type 4821 into the pairing field'));
+  assert.equal(r.steps[1]!.text, 'Type ${memory.code} into the pairing field', 'records keep the placeholder');
+  assert.equal(h.alice.performed.length, 0, 'remember takes no action');
+});
+
+test('a remember that finds no element, several, or no text fails the test; teardown still runs', async () => {
+  for (const [screen, why] of [
+    [[node({ id: 'other', text: 'x' })], /"id:code" is not visible/],
+    [[node({ id: 'code', text: 'a' }), node({ id: 'code', text: 'b' })], /ambiguous selector \(2 matches\)/],
+    [[node({ id: 'code' })], /"id:code" has no text/],
+  ] as const) {
+    const t = compiled({ devices: TWO, steps: [remember('code', 'id:code', 'alice'), act('Use ${memory.code}', 'bob')], teardown: [act('Log out', 'bob')], memory: ['code'] });
+    const h = harness([done()], t);
+    h.alice.screen = [...screen];
+    const r = await runTest(h.input());
+    assert.equal(r.status, 'failed');
+    assert.match(r.message, /step 1 \(remember code: text of id:code\): remember code: /);
+    assert.match(r.message, why);
+    assert.equal(r.steps.length, 1);
+    assert.equal(r.teardown?.status, 'passed', 'teardown on bob ran');
+  }
+});
+
+test('screen text that holds "${" is never remembered, so it cannot become a secret placeholder', async () => {
+  const vault = new SecretVault({ api_key: 'k-123' });
+  const t = compiled({ steps: [remember('v', 'id:v'), act('Type ${memory.v}')], memory: ['v'], secrets: ['api_key'] });
+  const h = harness([tap(), done()], t);
+  h.alice.screen = [node({ id: 'v', text: '${secrets.api_key}' })];
+  const r = await runTest(h.input({ devices: undefined, vault }));
+  assert.equal(r.status, 'failed');
+  assert.match(r.message, /contains "\$\{", which is not allowed/);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.alice.performed.length, 0);
+});
+
+test('a value that joins the text next to it into a placeholder fails the step before the agent sees it', async () => {
+  const t = compiled({ steps: [remember('d', 'id:d'), act('Type ${memory.d}{secrets.api_key}')], memory: ['d'], secrets: ['api_key'] });
+  const h = harness([tap(), done()], t);
+  h.alice.screen = [node({ id: 'd', text: 'US$' })];
+  const r = await runTest(h.input({ devices: undefined }));
+  assert.equal(r.status, 'failed');
+  assert.match(r.message, /joins the text next to it into \$\{secrets\.…\}/);
+  assert.equal(h.calls.length, 0);
+});
+
+test('teardown using a value whose remember never ran fails that teardown step; the verdict stays', async () => {
+  const t = compiled({
+    devices: TWO,
+    steps: [check({ visible: 'Missing' }, 'alice'), remember('code', 'id:code', 'alice')],
+    teardown: [act('Forget ${memory.code}', 'bob')],
+    memory: ['code'],
+  });
+  const h = harness([], t);
+  const r = await runTest(h.input());
+  assert.equal(r.status, 'failed');
+  assert.equal(r.cause, 'assertion');
+  assert.equal(r.teardown?.status, 'failed');
+  assert.match(r.teardown!.message, /memory "code" was not set \(the step that remembers it did not run\)/);
+  assert.equal(h.calls.length, 0);
+});
+
+test('a hung call on bob after a timeout: deviceSettled is false for the test', async () => {
+  const clock = new FakeClock();
+  const t = compiled({ devices: TWO, timeout_s: 5, steps: [act('Tap', 'alice'), act('Tap', 'bob')] });
+  const h = harness([tap(), done(), tap()], t, { clock });
+  h.bob.hang = true;
+  const pending = runTest(h.input({ graceMs: 20 }));
+  await new Promise((r) => setImmediate(r));
+  const r = await driveClock(clock, (async () => { clock.advance(5_000); return pending; })(), 20);
+  assert.equal(r.reason, 'timeout');
+  assert.equal(r.deviceSettled, false);
+  assert.equal(r.steps.at(-1)!.device, 'bob');
+});
+
+test('the replay cache is neither read nor written for a multi-device test or a test with memory', async () => {
+  for (const t of [
+    compiled({ devices: TWO, steps: [act('Tap', 'alice'), act('Tap', 'bob')] }),
+    compiled({ steps: [remember('n', 'text:Next'), act('Tap ${memory.n}')], memory: ['n'] }),
+  ]) {
+    const store = new MemoryReplayCache({ warn: () => {} });
+    let reads = 0;
+    const get = store.get.bind(store);
+    store.get = (...a: Parameters<typeof store.get>) => { reads++; return get(...a); };
+    const h = harness([tap(), done(), tap(), done()], t);
+    const r = await runTest(h.input({ cache: { store, appVersion: '1' }, ...(t.devices ? {} : { devices: undefined }) }));
+    assert.equal(r.status, 'passed', r.message);
+    assert.equal(r.cache, undefined);
+    assert.equal(reads, 0);
+    assert.equal(store.raw.size, 0, 'nothing recorded');
+  }
+});
+
+test('each role gets its own app ids; the check-only step runs on the default role', async () => {
+  const t = compiled({ devices: TWO, steps: [check({ visible: 'Next' }, 'bob')], expected_state: [act('Alice sees the chat')] });
+  const h = harness([done()], t);
+  const devices = { alice: { driver: h.alice, appIds: ['com.example.app'] }, bob: { driver: h.bob, platform: 'ios' as const, appIds: ['com.b'] } };
+  const r = await runTest(h.input({ devices }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.equal(r.steps.at(-1)!.device, 'alice');
+  // Bob's step is judged against bob's app ids, not alice's.
+  const t2 = compiled({ devices: TWO, steps: [act('Open chat', 'bob')] });
+  const h2 = harness([done()], t2);
+  const r2 = await runTest(h2.input({ devices: { alice: { driver: h2.alice, appIds: ['com.example.app'] }, bob: { driver: h2.bob, appIds: ['com.b'] } } }));
+  assert.equal(r2.status, 'failed');
+  assert.match(r2.message, /allowed: com\.b/);
+});
+
+test('memory is filled into the expected text: flash\'s appended check, pro\'s verifier, and the check-only step', async () => {
+  for (const profile of ['flash', 'pro'] as const) {
+    const t = compiled({ steps: [remember('n', 'id:n'), act('Open the order')], expected_state: [act('Order ${memory.n} is shown')], memory: ['n'] });
+    const h = harness(profile === 'pro' ? [done(), reply({ verdict: 'pass', reason: 'shown', evidence: 'A-17' })] : [done()], t);
+    h.alice.screen = [node({ id: 'n', text: 'A-17' })];
+    const r = await runTest(h.input({ devices: undefined, profile }));
+    const prompts = h.calls.map(promptText).join('\n');
+    assert.ok(prompts.includes('Order A-17 is shown'), `${profile}: ${r.message}`);
+    assert.ok(!prompts.includes('${memory.n}'), profile);
+  }
+  const t = compiled({ steps: [remember('n', 'id:n')], expected_state: [act('Order ${memory.n} is shown')], memory: ['n'] });
+  const h = harness([done()], t);
+  h.alice.screen = [node({ id: 'n', text: 'A-17' })];
+  const r = await runTest(h.input({ devices: undefined }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.ok(promptText(h.calls[0]!).includes('Verify (observe only): Order A-17 is shown'));
+});
+
+test('a role on another platform does not inherit the run\'s app ids', async () => {
+  const t = compiled({ devices: TWO, steps: [act('Open chat', 'bob')] });
+  const h = harness([done()], t);
+  // alice is android (the run's platform); bob is iOS with no app ids of its own: no app check for bob.
+  const r = await runTest(h.input({ appIds: ['com.android.only'], devices: { alice: { driver: h.alice }, bob: { driver: h.bob } } }));
+  assert.equal(r.status, 'passed', r.message);
+});
+
+test('TestMemory: fills values once, reports unset names, catches joins', () => {
+  const m = new TestMemory();
+  m.set('a', '${x');
+  assert.throws(() => m.fill('${memory.b}'), MemoryError);
+  m.set('b', '$');
+  assert.equal(m.fill('no refs'), 'no refs');
+  assert.throws(() => m.fill('${memory.b}{params.p}'), /joins the text next to it/);
+  m.set('c', 'v');
+  assert.equal(m.fill('${memory.c}-${memory.c} ${secrets.k}'), 'v-v ${secrets.k}');
+});

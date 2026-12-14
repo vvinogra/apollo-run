@@ -248,13 +248,79 @@ export async function waitForAssertion(
   assertion: Assertion,
   opts: WaitOptions = {},
 ): Promise<WaitResult> {
+  checkWaitOptions(opts);
+  for (const s of selectorsOf(assertion)) parseSelector(s);
+  const { value: _value, ...result } = await pollFor(driver, (obs) => evaluateAssertion(assertion, obs, opts.scrub ? { scrub: opts.scrub } : {}), {
+    needsConfirm: 'not_visible' in assertion,
+    anyObservationReads: 'app_in_foreground' in assertion,
+  }, opts);
+  return result;
+}
+
+/** A `waitForText` result: `value` is set when it passed. */
+export interface TextResult extends WaitResult {
+  value?: string;
+}
+
+/**
+ * The text of the one element `selector` matches: its text, NFC-normalized and trimmed like
+ * `text_equals` compares it, or its label when the text is empty. Fails (no value) when no element
+ * or several match, or the one match has no text. Throws `SelectorSyntaxError` for a bad selector.
+ */
+export function readText(selector: string, obs: Observation, opts: EvaluateOptions = {}): AssertionResult & { value?: string } {
+  if (!obs.hierarchy.length) return { passed: false, reason: 'hierarchy empty' };
+  const hits = findNodes(obs.hierarchy, selector, obs.screen);
+  const shown = (n: UiNode): string => q(shownText(n.text, opts.scrub) ?? shownText(n.label, opts.scrub) ?? '');
+  if (!hits.length) return { passed: false, reason: `${q(selector)} is not visible` };
+  if (hits.length > 1) {
+    const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${n.id}` : ''} ${shown(n)}`).join(', ');
+    return { passed: false, reason: `${q(selector)}: ambiguous selector (${hits.length} matches): ${list}${hits.length > 3 ? ', ...' : ''}` };
+  }
+  const node = hits[0]!;
+  const value = norm(node.text) || norm(node.label);
+  if (!value) return { passed: false, reason: `${q(selector)} has no text` };
+  return { passed: true, reason: `${q(selector)} has text ${shown(node)}`, value };
+}
+
+/**
+ * Poll like `waitForAssertion` until exactly one element matches `selector` with a non-empty text
+ * (see `readText`), on a stable frame (an unstable one needs the next reading to read the same
+ * value; a stable frame is taken as it is), or
+ * `timeoutMs` runs out. The value returned is the one read on the confirming frame.
+ */
+export async function waitForText(driver: Observer, selector: string, opts: WaitOptions = {}): Promise<TextResult> {
+  checkWaitOptions(opts);
+  parseSelector(selector);
+  return pollFor(driver, (obs) => readText(selector, obs, opts.scrub ? { scrub: opts.scrub } : {}), {
+    needsConfirm: false,
+    anyObservationReads: false,
+  }, opts);
+}
+
+/** Durations are checked before selectors, so a bad option is a RangeError whatever the selector. */
+function checkWaitOptions(opts: WaitOptions): void {
+  checkDuration('timeoutMs', opts.timeoutMs ?? 5000, true);
+  checkDuration('pollMs', opts.pollMs ?? 300);
+  checkDuration('finalReadingMs', opts.finalReadingMs ?? DEFAULT_FINAL_READING_MS);
+}
+
+/**
+ * The polling loop shared by `waitForAssertion` and `waitForText`. A pass waiting for its
+ * confirming reading is confirmed only by a reading with the same `value` (text that is still
+ * changing, e.g. mid-animation, starts the wait for confirmation again).
+ */
+async function pollFor(
+  driver: Observer,
+  evaluate: (obs: Observation) => AssertionResult & { value?: string },
+  mode: { needsConfirm: boolean; anyObservationReads: boolean },
+  opts: WaitOptions,
+): Promise<TextResult> {
   const { timeoutMs = 5000, pollMs = 300, finalReadingMs = DEFAULT_FINAL_READING_MS, signal, now = Date.now, timers = globalTimers } = opts;
   const sleep = opts.sleep ?? sleepOn(timers);
   checkDuration('timeoutMs', timeoutMs, true);
   checkDuration('pollMs', pollMs);
   checkDuration('finalReadingMs', finalReadingMs);
-  for (const s of selectorsOf(assertion)) parseSelector(s);
-  const needsConfirm = 'not_visible' in assertion;
+  const { needsConfirm } = mode;
   const start = now();
   let attempts = 0;
   let readings = 0;
@@ -262,6 +328,8 @@ export async function waitForAssertion(
   let last: Observation | undefined;
   /** When the current run of passing readings that still needs confirming began. */
   let passSince: number | undefined;
+  /** The value of the pass waiting for confirmation. */
+  let pendingValue: string | undefined;
   /** Time (since start) the current observation must be done by: the timeout, or one poll later while confirming. */
   let deadline = timeoutMs;
   const progress = (elapsedMs: number): Omit<WaitResult, 'passed' | 'reason'> => ({
@@ -280,7 +348,7 @@ export async function waitForAssertion(
       lastWasReading = false;
       return { passed: false, reason: `observe timed out ${after(Math.max(elapsedMs, startedAt + limitMs))}`, ...progress(elapsedMs) };
     }
-    let r: AssertionResult;
+    let r: AssertionResult & { value?: string };
     /** This reading passed but still needs confirming. */
     let pending = false;
     if ('error' in out) {
@@ -288,16 +356,18 @@ export async function waitForAssertion(
       lastWasReading = false;
       passSince = undefined;
     } else {
-      lastWasReading = 'app_in_foreground' in assertion || out.obs.hierarchy.length > 0;
+      lastWasReading = mode.anyObservationReads || out.obs.hierarchy.length > 0;
       if (lastWasReading) {
         readings++;
         last = out.obs;
       }
-      r = evaluateAssertion(assertion, out.obs, opts.scrub ? { scrub: opts.scrub } : {});
+      r = evaluate(out.obs);
       const unstable = (out.obs as Partial<StableObservation>).stable === false;
       if (r.passed) {
         const t = now();
         // not_visible: the two readings must be pollMs apart; an unstable frame needs any next reading.
+        if (passSince !== undefined && r.value !== pendingValue) passSince = undefined;
+        pendingValue = r.value;
         const confirmed = passSince !== undefined && t - passSince >= (needsConfirm ? pollMs : 0);
         if ((needsConfirm || unstable) && !confirmed) {
           passSince ??= t;

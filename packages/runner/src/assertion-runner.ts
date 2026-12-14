@@ -3,7 +3,7 @@
  * @appolo/assertions against fresh observations from `driver.waitForStable`, polling until it
  * passes or its timeout (default 5 s) runs out. No model is involved.
  */
-import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, shownText, waitForAssertion } from '@appolo/assertions';
+import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, shownText, waitForAssertion, waitForText } from '@appolo/assertions';
 import type { Driver, Observation, UiNode } from '@appolo/devices';
 import type { Assertion, SourceRef } from '@appolo/spec';
 import type { Clock } from './budget.js';
@@ -195,3 +195,54 @@ export function createAssertionRunner(opts: AssertionRunnerOptions = {}): Assert
 }
 
 export const defaultAssertionRunner: AssertionRunner = createAssertionRunner();
+
+/** What a `remember` step read: `value` when exactly one element had text, else why not. */
+export interface TextReading {
+  value?: string;
+  message: string;
+  /** Nothing could be read (invalid selector, no reading from the device): no verdict. */
+  error?: boolean;
+  attempts?: number;
+}
+
+/** Reads the text of the one element a selector matches, polling like an assertion. */
+export type TextReader = (selector: string, ctx: Omit<AssertionContext, 'source'>) => Promise<TextReading>;
+
+/**
+ * A `remember` step's reader: `waitForText` polled through `driver.waitForStable`, with the same
+ * timeout, poll interval and observation budget as `createAssertionRunner`.
+ */
+export function createTextReader(opts: AssertionRunnerOptions = {}): TextReader {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_ASSERTION_TIMEOUT_MS;
+  const pollMs = opts.pollMs ?? 300;
+  const stableCapMs = opts.stableCapMs ?? 1_000;
+  const marginMs = opts.stableMarginMs ?? DEFAULT_STABLE_MARGIN_MS;
+  const finalReadingMs = opts.finalReadingMs ?? DEFAULT_FINAL_READING_MS;
+  checkAssertionDuration('timeoutMs', timeoutMs, true);
+  checkAssertionDuration('pollMs', pollMs);
+  checkAssertionDuration('stableCapMs', stableCapMs);
+  checkAssertionDuration('stableMarginMs', marginMs);
+  checkAssertionDuration('finalReadingMs', finalReadingMs);
+  return async (selector, { driver, signal, clock, scrub }) => {
+    const observer = {
+      observe: (s?: AbortSignal, budgetMs = timeoutMs): Promise<Observation> => driver.waitForStable({
+        capMs: Math.max(0, Math.min(stableCapMs, budgetMs - marginMs)), ...(s ? { signal: s } : {}),
+      }),
+    };
+    const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
+    try {
+      const r = await waitForText(observer, selector, {
+        timeoutMs, pollMs, finalReadingMs, signal, now: () => clock.now(), timers: clock, ...(scrub ? { scrub } : {}),
+      });
+      if (r.passed && r.value !== undefined) return { value: r.value, message: r.reason, attempts: r.attempts };
+      if (!r.readings || !r.lastWasReading) return { error: true, message: `could not read the screen: ${r.reason}`, attempts: r.attempts };
+      return { message: r.reason, attempts: r.attempts };
+    } catch (err) {
+      if (signal.aborted) throw err;
+      if (err instanceof SelectorSyntaxError) return { error: true, message: `invalid selector: ${err.message}` };
+      throw err;
+    } finally {
+      if (keepAlive) clearInterval(keepAlive);
+    }
+  };
+}

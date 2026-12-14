@@ -17,7 +17,7 @@
 ## 3. Lockstep orchestration (appolo-ins.3)
 
 - [x] 3.1 Devices: `LocalDevicePool.acquireMany`, all or nothing, serialized in-process
-- [ ] 3.2 Runner: `runTest` takes a driver per role, runs `remember` steps and fills `${memory.x}`
+- [x] 3.2 Runner: `runTest` takes a driver per role, runs `remember` steps and fills `${memory.x}`
 - [ ] 3.3 Runner: `runSuite` leases with several drivers, released together
 - [ ] 3.4 CLI: `appolo run` leases every role of a multi-device test, with per-role app ids; `--device` rejected for them
 - [ ] 3.5 Tests: pool unit tests, runner unit tests, end-to-end test with two FakeApps, on-device case with two emulators in CI when the runner can host them

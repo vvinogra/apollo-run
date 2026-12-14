@@ -7,6 +7,7 @@
 //   no-har         exit on SIGINT without writing a HAR
 //   bind-fail-once exit 3 with a bind error the first time per confdir, then work
 //   crash          listen, then print to stderr and exit 5 after 300 ms
+//   sigint-300     listen, then shut down as on SIGINT (HAR written, exit 0) after 300 ms
 // FAKE_MITM_VERSION is what `--version` prints (default 10.1.5).
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
@@ -98,4 +99,7 @@ if (mode === 'never-ready') {
 }
 if (mode === 'crash') {
   setTimeout(() => { process.stderr.write('Traceback: fake crash in addon\n'); process.exit(5); }, 300);
+}
+if (mode === 'sigint-300') {
+  setTimeout(shutdown, 300);
 }

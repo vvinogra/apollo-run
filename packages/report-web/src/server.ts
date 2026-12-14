@@ -69,6 +69,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 export const ARTIFACT_CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.json': 'application/json; charset=utf-8',
   '.jsonl': 'application/x-ndjson; charset=utf-8',
+  // The network capture's HAR (`--capture-network`), redacted before it was written.
+  '.har': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',

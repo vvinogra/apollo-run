@@ -1,0 +1,221 @@
+// RunNetworkCapture (openspec/changes/add-network-capture): a fake mitmdump (test-support)
+// proxies real HTTP requests a fake device makes once its proxy is set; the session writes a
+// redacted network.har and returns its summary, and every mitmdump, raw HAR and CA is gone after
+// finish, abort, dispose or a process exit.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, statSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import * as http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MitmdumpUnavailableError } from './capture.js';
+import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type RunNetworkCaptureOptions } from './run-capture.js';
+
+const FAKE = fileURLToPath(new URL('./test-support/fake-mitmdump.js', import.meta.url));
+const SECRET = 'sk-live-0123456789';
+const scrub = (s: string): string => s.split(SECRET).join('${secrets.api_key}');
+
+async function tmp(t: { after(fn: () => Promise<void>): void }): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-runcap-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function options(root: string, mode = '', extra: Partial<RunNetworkCaptureOptions> = {}): RunNetworkCaptureOptions {
+  return { command: process.execPath, commandArgs: [FAKE], env: { ...process.env, FAKE_MITM_MODE: mode }, signalCleanup: null, exitTarget: new EventEmitter() as never, tmpRoot: root, ...extra };
+}
+
+/** Temp entries this code creates under `root` (raw HAR dirs, the run's confdir). */
+const leftovers = async (root: string): Promise<string[]> => (await readdir(root)).filter((f) => f.startsWith('appolo-'));
+
+async function upstream(t: { after(fn: () => Promise<void>): void }): Promise<number> {
+  const server = http.createServer((req, res) => {
+    res.writeHead(req.url?.startsWith('/missing') ? 404 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ access_token: 'tok-from-server-123', ok: true }));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  return (server.address() as { port: number }).port;
+}
+
+/** An HTTP request through the proxy on `proxyPort`, as an app on the device would make it. */
+function viaProxy(proxyPort: number, url: string, headers: Record<string, string> = {}): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'GET', path: url, headers: { host: new URL(url).host, ...headers } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode ?? 0));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+interface FakeDevice extends CaptureDriver { log: string[]; port: number }
+function device(platform: 'android' | 'ios' = 'android', attach?: (port: number) => Promise<void>): FakeDevice {
+  const d: FakeDevice = {
+    device: { id: 'emulator-5554', platform },
+    log: [],
+    port: 0,
+    attachProxy: async ({ port, caCertPath }) => {
+      d.log.push(`attach:${caCertPath && existsSync(caCertPath) ? 'ca' : 'no-ca'}`);
+      d.port = port;
+      await attach?.(port);
+    },
+    detachProxy: async () => { d.log.push('detach'); },
+  };
+  return d;
+}
+
+const signal = (): AbortSignal => new AbortController().signal;
+
+test('a session writes a redacted network.har (0600) and returns its summary; nothing is left behind', async (t) => {
+  const root = await tmp(t);
+  const backend = await upstream(t);
+  const run = await RunNetworkCapture.open(options(root));
+  const d = device('android', async (port) => {
+    await viaProxy(port, `http://127.0.0.1:${backend}/api/login?key=${SECRET}`, { authorization: 'Bearer abc-bearer-999' });
+    await viaProxy(port, `http://127.0.0.1:${backend}/missing`);
+  });
+  const dir = path.join(root, 'tests', 'a');
+  const session = await run.hook(dir).start(d, signal());
+  const summary = await session.finish(scrub);
+  assert.deepEqual(d.log, ['attach:ca', 'detach']);
+  assert.equal(summary.har, NETWORK_HAR_FILE);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.problem, undefined);
+  assert.equal(summary.proxyReset, undefined);
+  assert.deepEqual(summary.byHost, { [`127.0.0.1:${backend}`]: 2 });
+  const harPath = path.join(dir, NETWORK_HAR_FILE);
+  assert.equal(statSync(harPath).mode & 0o777, 0o600);
+  const text = await readFile(harPath, 'utf8');
+  assert.doesNotMatch(text, new RegExp(SECRET), 'the env secret is replaced');
+  assert.doesNotMatch(text, /abc-bearer-999/, 'the bearer token is masked');
+  assert.doesNotMatch(text, /tok-from-server-123/, 'the access_token in the body is masked');
+  assert.match(text, /key=\$\{secrets\.api_key\}/);
+  assert.match(summary.slowest.map((r) => r.url).join(' '), /key=\$\{secrets\.api_key\}/, 'the summary comes from the redacted HAR');
+  await run.dispose();
+  assert.deepEqual(await leftovers(root), [], 'no raw HAR dir or CA left');
+});
+
+test('open without mitmdump rejects with the install hint and leaves nothing', async (t) => {
+  const root = await tmp(t);
+  await assert.rejects(RunNetworkCapture.open({ ...options(root), command: path.join(root, 'no-such-mitmdump'), commandArgs: [] }), (e: unknown) => {
+    assert.ok(e instanceof MitmdumpUnavailableError);
+    assert.match(e.message, /was not found.*pipx install mitmproxy/);
+    return true;
+  });
+  assert.deepEqual(await leftovers(root), []);
+});
+
+test('a device that cannot route through the proxy (iOS) is refused; nothing is started', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const d = device('ios');
+  await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /Android only/);
+  assert.deepEqual(d.log, []);
+  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('appolo-network-')), []);
+});
+
+test('an attach that fails stops mitmdump and leaves no raw HAR dir', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const d = device('android', async () => { throw new Error('adb reverse refused'); });
+  await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /adb reverse refused/);
+  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('appolo-network-')), []);
+});
+
+test('a mitmdump that crashes mid-test: a problem without its stderr, no HAR', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  // The test's own mitmdump crashes 300 ms after listening; the warm-up above did not.
+  const crashing = await RunNetworkCapture.open(options(root, 'crash', { capture: { readyGraceMs: 10 } }));
+  t.after(() => crashing.dispose());
+  const d = device('android', () => new Promise((r) => setTimeout(r, 600)));
+  const session = await crashing.hook(path.join(root, 'a')).start(d, signal());
+  const summary = await session.finish(scrub);
+  assert.equal(summary.har, undefined);
+  assert.equal(summary.problem, 'mitmdump exited during the test (code 5); requests after that were not captured');
+  assert.deepEqual(d.log, ['attach:ca', 'detach'], 'the proxy is reset even so');
+});
+
+test('a clean shutdown after the test was cancelled is not reported (Ctrl-C reaches mitmdump too); a crash still is', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root, 'sigint-300', { capture: { readyGraceMs: 10 } }));
+  t.after(() => run.dispose());
+  const ac = new AbortController();
+  const session = await run.hook(path.join(root, 'a')).start(device('android', () => new Promise((r) => setTimeout(r, 600))), ac.signal);
+  ac.abort();
+  const summary = await session.finish(scrub);
+  assert.equal(summary.problem, undefined);
+  assert.equal(summary.har, NETWORK_HAR_FILE, 'the HAR it wrote on the way out is kept');
+  const crashing = await RunNetworkCapture.open(options(root, 'crash', { capture: { readyGraceMs: 10 } }));
+  t.after(() => crashing.dispose());
+  const ac2 = new AbortController();
+  const s2 = await crashing.hook(path.join(root, 'b')).start(device('android', () => new Promise((r) => setTimeout(r, 600))), ac2.signal);
+  ac2.abort();
+  assert.match((await s2.finish(scrub)).problem ?? '', /exited during the test \(code 5\)/, 'a budget stop does not hide a real crash');
+});
+
+test('a proxy reset that fails or hangs is a problem and proxyReset is false', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  t.after(() => run.dispose());
+  const d = device();
+  d.detachProxy = async () => { throw new Error('device offline'); };
+  const summary = await (await run.hook(path.join(root, 'a')).start(d, signal())).finish(scrub);
+  assert.equal(summary.proxyReset, false);
+  assert.match(summary.problem ?? '', /resetting the device proxy failed: device offline/);
+  assert.equal(summary.har, NETWORK_HAR_FILE, 'the capture is still written');
+});
+
+test('abort kills the capture and a late finish writes nothing', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  const dir = path.join(root, 'tests', 'a');
+  const session = await run.hook(dir).start(device(), signal());
+  assert.ok((await leftovers(root)).some((f) => f.startsWith('appolo-network-')), 'the raw HAR dir exists while it runs');
+  await session.abort();
+  const late = await session.finish(scrub);
+  // An abort that lands after finish wrote the HAR removes it too.
+  const other = await run.hook(path.join(root, 'tests', 'b')).start(device(), signal());
+  assert.equal((await other.finish(scrub)).har, NETWORK_HAR_FILE);
+  await other.abort();
+  assert.equal(existsSync(path.join(root, 'tests', 'b', NETWORK_HAR_FILE)), false);
+  assert.equal(late.har, undefined);
+  assert.equal(existsSync(path.join(dir, NETWORK_HAR_FILE)), false);
+  await run.dispose();
+  assert.deepEqual(await leftovers(root), []);
+});
+
+test('dispose kills mitmdumps whose test never finished its capture', async (t) => {
+  const root = await tmp(t);
+  const run = await RunNetworkCapture.open(options(root));
+  const d = device();
+  await run.hook(path.join(root, 'a')).start(d, signal());
+  await run.dispose();
+  await assert.rejects(viaProxy(d.port, 'http://127.0.0.1:1/x'), 'mitmdump no longer listens');
+  assert.deepEqual(await leftovers(root), []);
+  await assert.rejects(run.hook(path.join(root, 'b')).start(device(), signal()), /closed/);
+});
+
+test('process exit: the exit hook kills mitmdump and removes the CA and raw HARs synchronously', async (t) => {
+  const root = await tmp(t);
+  const exitTarget = new EventEmitter();
+  const run = await RunNetworkCapture.open(options(root, '', { exitTarget: exitTarget as never }));
+  const d = device();
+  await run.hook(path.join(root, 'a')).start(d, signal());
+  assert.equal(exitTarget.listenerCount('exit'), 1);
+  exitTarget.emit('exit', 130);
+  assert.deepEqual(await leftovers(root), [], 'gone before anything async ran');
+  await new Promise((r) => setTimeout(r, 200));
+  await assert.rejects(viaProxy(d.port, 'http://127.0.0.1:1/x'), 'SIGKILLed');
+  await run.dispose();
+  assert.equal(exitTarget.listenerCount('exit'), 0);
+});

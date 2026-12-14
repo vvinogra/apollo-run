@@ -177,9 +177,70 @@ import type { InboxConfig, InboxProvider } from '@appolo/otp';
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
  * that carries the result and the cause.
+ *
+ * Network capture (`networkCapture`, `appolo run --capture-network`): started on the default
+ * device (the first role's, in a multi-device test) before the first step, so setup, steps and
+ * teardown are all captured. A start that fails makes the test an `infra` error and no step runs
+ * (nor teardown); the device is reported unsettled, since a failed attach may have left its proxy. After teardown, and also after an abort or an unexpected error, the session's
+ * `finish` stops the capture and writes the HAR redacted with the test's own scrub (the vault, its
+ * runtime codes and remembered values); its summary is `TestResult.network`. A `finish` that
+ * throws, or that has not returned within `NETWORK_FINISH_TIMEOUT_MS` (then its `abort` is called),
+ * becomes `network.problem`: capture never changes the test's status (runSuite reports the problem
+ * as a `network` run problem). A proxy that may not have been reset (`proxyReset: false`, also on a
+ * timeout) makes `deviceSettled` false.
  */
 
 export type Usage = StepResult['usage'];
+
+/** One of a capture's slowest requests (from the redacted HAR). */
+export interface NetworkRequestSummary { method: string; url: string; status: number; timeMs: number }
+
+/** `TestResult.network`: what the test's network capture recorded. */
+export interface NetworkSummary {
+  /** The redacted HAR's path relative to the test's artifacts dir (`network.har`); absent when none was written. */
+  har?: string;
+  /** Requests captured. */
+  total: number;
+  /** Responses with status >= 400, or no response at all (status 0). */
+  failed: number;
+  /** The slowest requests, slowest first (at most five). */
+  slowest: NetworkRequestSummary[];
+  /** Request count per `host[:port]`. */
+  byHost: Record<string, number>;
+  /** Why the capture is incomplete or missing (scrubbed). */
+  problem?: string;
+  /**
+   * False when the device's proxy may still point at the capture (its reset failed or did not
+   * finish): runTest then reports the device as not settled, so a pool resets it before reuse.
+   */
+  proxyReset?: false;
+}
+
+/** A started capture (see "Network capture" at the top of this file). */
+export interface NetworkCaptureSession {
+  /**
+   * Stops the capture, resets the device's proxy and writes the HAR redacted with `scrub`. Called
+   * exactly once. It gets no signal: it must bound its own waits.
+   */
+  finish(scrub: (text: string) => string): Promise<NetworkSummary>;
+  /**
+   * Called when `finish` has not returned within NETWORK_FINISH_TIMEOUT_MS: kill the capture and
+   * remove its files, and write no artifact afterwards. Must not throw.
+   */
+  abort?(): Promise<void>;
+}
+
+/** Per-test network capture (`RunTestInput.networkCapture`). */
+export interface NetworkCaptureHook {
+  /**
+   * Routes `driver`'s traffic through a capture proxy. `signal` is the test's budget signal. A
+   * throw makes the test an `infra` error; the hook must release whatever it started first.
+   */
+  start(driver: Driver, signal: AbortSignal): Promise<NetworkCaptureSession>;
+}
+
+/** How long runTest waits for `NetworkCaptureSession.finish` before giving up on it. */
+export const NETWORK_FINISH_TIMEOUT_MS = 60_000;
 
 /** Where an executed step came from. */
 export type StepPhase = 'setup' | 'steps' | 'check' | 'expected' | 'teardown';
@@ -309,6 +370,8 @@ export interface TestResult {
   deviceSettled: boolean;
   /** Set when the test has teardown steps. Never changes `status`. */
   teardown?: TeardownResult;
+  /** Set when the test ran with network capture and the capture started. Never changes `status`. */
+  network?: NetworkSummary;
   /** How many `sink.onEvent` calls threw (they are swallowed). Omitted when none did. */
   eventErrors?: number;
   /**
@@ -458,6 +521,8 @@ export interface RunTestInput {
    * its step runs live.
    */
   allow?: Omit<ActionPolicy, 'appIds'>;
+  /** Network capture for this test (see "Network capture" at the top of this file). Default: none. */
+  networkCapture?: NetworkCaptureHook;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -546,6 +611,27 @@ function trackDriver(driver: Driver, inFlight = new Set<Promise<void>>()): { dri
     },
   });
   return { driver: tracked, inFlight };
+}
+
+const EMPTY_NETWORK = (): NetworkSummary => ({ total: 0, failed: 0, slowest: [], byHost: {} });
+
+/** `session.finish`, bounded by NETWORK_FINISH_TIMEOUT_MS; a throw or a timeout becomes `problem`. */
+async function finishCapture(session: NetworkCaptureSession, scrub: (text: string) => string, clock: Clock): Promise<NetworkSummary> {
+  let timer: unknown;
+  const timedOut = new Promise<'timeout'>((resolve) => { timer = clock.setTimeout(() => resolve('timeout'), NETWORK_FINISH_TIMEOUT_MS); });
+  try {
+    const out = await Promise.race([session.finish(scrub), timedOut]);
+    if (out === 'timeout') {
+      // The session may still be resetting the device or writing: stop it, and keep the device for a reset.
+      void session.abort?.().catch(() => undefined);
+      return { ...EMPTY_NETWORK(), problem: `network capture did not finish within ${NETWORK_FINISH_TIMEOUT_MS / 1000} s`, proxyReset: false };
+    }
+    return out.problem !== undefined ? { ...out, problem: scrub(out.problem) } : out;
+  } catch (err) {
+    return { ...EMPTY_NETWORK(), problem: scrub(`network capture failed: ${messageOf(err)}`) };
+  } finally {
+    clock.clearTimeout(timer);
+  }
 }
 
 /** Resolves once no tracked driver call is in flight. */
@@ -1140,7 +1226,24 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
     };
   }
-  if (!unsupported) try {
+  // ---- Network capture: on the default device, before the first step ----
+  let capture: NetworkCaptureSession | undefined;
+  let captureFailed = false;
+  if (!unsupported && input.networkCapture) {
+    try {
+      if (signal.aborted) throw signal.reason;
+      capture = await input.networkCapture.start(driver, signal);
+    } catch (err) {
+      captureFailed = true;
+      // A failed start may have left the proxy set (a rollback that failed too): reset before reuse.
+      deviceSettled = false;
+      outcome = signal.aborted
+        ? aborted()
+        : { status: 'error', reason: 'infra', message: scrub(`network capture could not start: ${messageOf(err)}`) };
+    }
+  }
+  const blocked = unsupported || captureFailed;
+  if (!blocked) try {
     llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
     for (const [index, planned] of plan.entries()) {
       if (signal.aborted) {
@@ -1221,7 +1324,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const costByRole: Partial<Record<Role, number>> = {};
   for (const [role, u] of Object.entries(budget.meter.summary(budget.testId).byRole) as [Role, { costUsd: number }][]) costByRole[role] = u.costUsd;
   let teardown: TeardownResult | undefined;
-  if (test.teardown.length && !unsupported) {
+  if (test.teardown.length && !blocked) {
     const runSignal = budget.runSignal;
     const skipped = (message: string, reason?: AbortReason): TeardownResult => ({
       status: 'error', skipped: true, message, ...(reason ? { reason } : {}), steps: [], costUsd: 0, usage: zero(), durationMs: 0,
@@ -1312,6 +1415,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
   }
 
+  // ---- Network capture: stopped after teardown, the HAR redacted with this test's scrub ----
+  let network: NetworkSummary | undefined;
+  if (capture) {
+    network = await finishCapture(capture, scrub, budget.clock);
+    if (network.proxyReset === false) deviceSettled = false;
+  }
+
   // A value can show on screen (and so in a step's records) before the `remember` step reads it:
   // the result is redacted again with every value stored, so no report written from it holds one.
   // Events already sent keep what was known when they were sent (see "Shared memory" at the top).
@@ -1334,6 +1444,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     durationMs: budget.elapsedMs(),
     deviceSettled,
     ...(teardown ? { teardown } : {}),
+    ...(network ? { network } : {}),
   };
   if (eventErrors) result.eventErrors = eventErrors;
   if (cacheReads) result.cache = { ...cacheCount, healQueued: heals.length };

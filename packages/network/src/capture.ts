@@ -335,6 +335,22 @@ export class NetworkCapture {
     }
   }
 
+  /**
+   * For a `process.on('exit')` hook, where nothing async runs: SIGKILL the process and remove the
+   * private temp files (and an owned confdir) at once. Safe to call after `dispose()`.
+   */
+  disposeSync(): void {
+    this.disposed = true;
+    try {
+      if (this.child && !this.child.hasExited()) this.child.kill('SIGKILL');
+    } catch {
+      // Already gone.
+    }
+    if (this.tmpDir) rmSync(this.tmpDir, { recursive: true, force: true });
+    if (this.ownsConfdir && this.confdirPath) rmSync(this.confdirPath, { recursive: true, force: true });
+    this.unregisterSignal?.();
+  }
+
   private async kill(): Promise<void> {
     const child = this.child;
     if (!child) return;

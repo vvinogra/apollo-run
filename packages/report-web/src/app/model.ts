@@ -760,6 +760,58 @@ export interface TimelineResult {
   costByRole: { role: string; usd: number }[];
   /** `healed` is null: the cache write runs after this line. */
   cache: CacheCounts | null;
+  /** The attempt's network capture (`appolo run --capture-network`); null without one. */
+  network: NetworkInfo | null;
+}
+
+/** One of the slowest requests of a capture. */
+export interface NetworkRequest { method: string; url: string; status: number; timeMs: number }
+
+/** A result line's `network` (TestResult.network): the capture's summary. */
+export interface NetworkInfo {
+  /** The redacted HAR's file name next to events.jsonl; null when none was written. */
+  har: string | null;
+  total: number;
+  failed: number;
+  /** Slowest first, at most MAX_SLOW_REQUESTS. */
+  slowest: NetworkRequest[];
+  /** Requests per host, most first, at most MAX_NETWORK_HOSTS. */
+  byHost: { host: string; count: number }[];
+  /** Hosts left out of `byHost`. */
+  moreHosts: number;
+  problem: string | null;
+}
+
+/** The capture's HAR is `network.har`; any other name is not linked. */
+const HAR_FILE = /^network\.har$/;
+export const MAX_SLOW_REQUESTS = 5;
+export const MAX_NETWORK_HOSTS = 20;
+const MAX_URL_TEXT = 200;
+const MAX_HOST_TEXT = 120;
+
+function parseNetwork(v: unknown): NetworkInfo | null {
+  if (!isRec(v)) return null;
+  const har = str(v.har);
+  const slowest = (Array.isArray(v.slowest) ? v.slowest : []).flatMap((r: unknown): NetworkRequest[] => {
+    if (!isRec(r)) return [];
+    const method = str(r.method);
+    const url = str(r.url);
+    if (method === undefined || url === undefined) return [];
+    return [{ method: truncate(method, 16), url: truncate(url, MAX_URL_TEXT), status: index(r.status) ?? 0, timeMs: Math.max(0, num(r.timeMs) ?? 0) }];
+  }).slice(0, MAX_SLOW_REQUESTS);
+  const hosts = (isRec(v.byHost) ? Object.entries(v.byHost) : []).flatMap(([host, n]): { host: string; count: number }[] => {
+    const count = index(n);
+    return count !== undefined ? [{ host: truncate(host, MAX_HOST_TEXT), count }] : [];
+  }).sort((a, b) => b.count - a.count || (a.host < b.host ? -1 : a.host > b.host ? 1 : 0));
+  return {
+    har: har !== undefined && HAR_FILE.test(har) ? har : null,
+    total: index(v.total) ?? 0,
+    failed: index(v.failed) ?? 0,
+    slowest,
+    byHost: hosts.slice(0, MAX_NETWORK_HOSTS),
+    moreHosts: Math.max(0, hosts.length - MAX_NETWORK_HOSTS),
+    problem: str(v.problem) !== undefined ? truncate(str(v.problem)!, MAX_REASON_TEXT) : null,
+  };
 }
 
 export interface TestTimeline {
@@ -859,6 +911,7 @@ function parseResult(r: Rec): TimelineResult {
       return code(role) !== undefined && n !== undefined ? [{ role, usd: n }] : [];
     }).slice(0, MAX_ROLES),
     cache: parseCache(r.cache),
+    network: parseNetwork(r.network),
   };
 }
 

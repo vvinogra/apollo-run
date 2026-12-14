@@ -146,6 +146,9 @@ test('serves artifacts with their content type', async () => {
   assert.equal(shot.headers['content-type'], 'image/png');
   assert.deepEqual(shot.body, PNG);
   assert.equal((await get('/files/attempts/2/auth/signup%5B0%5D/events.jsonl')).status, 200);
+  const har = await get('/files/tests/login/network.har');
+  assert.equal(har.status, 200);
+  assert.equal(har.headers['content-type'], 'application/json; charset=utf-8', 'a capture HAR is served as JSON');
   assert.equal((await get('/files/nightly-2/summary.json')).status, 200);
   const head = await get('/files/tests/login/screenshot-0001.png', { method: 'HEAD' });
   assert.equal(head.status, 200);

@@ -40,6 +40,27 @@ for the report.
 **CA.** mitmproxy writes its CA to `confdir`. iOS: `simctl keychain <udid> add-root-cert
 <confdir>/mitmproxy-ca-cert.pem`. Android: documented debug-build `network_security_config`.
 
+**CLI and runner.** `appolo run --capture-network` runs the preflight, then starts and stops
+mitmdump once in the run's private confdir (so the CA exists before shards start at once, and a
+mitmdump that cannot run fails the run before its first test). runSuite gets a hook per attempt
+(`networkCapture(test, dir)`); runTest starts it on the default device before the first setup step
+and finishes it after teardown, also after an abort or an error. `finish` resets the device proxy,
+stops mitmdump and writes `<dir>/network.har` redacted with the test's own scrub (env vault,
+runtime codes, remembered values). The summary goes on the result (`TestResult.network`), so it is
+in the attempt's `events.jsonl` result line; the sink lists the HAR as an artifact (JUnit
+attachments, summary.json). A start failure is an infra error for the test; an incomplete capture
+(mitmdump crashed, no HAR, proxy reset failed) never changes the test's status but is a `network`
+run problem (exit 2). A `finish` that has not returned in 60 s is aborted (mitmdump killed, its
+files removed, no HAR written afterwards) and the device is reported unsettled, as after a failed
+proxy reset. A `process.on('exit')` hook kills every mitmdump and removes the CA and raw HARs synchronously,
+whoever exits the process; `dispose` (at the end of the run) does the same asynchronously. Problem messages never
+quote mitmdump's stderr, which can print request URLs. Only Android devices route traffic through the proxy: an iOS simulator shares
+the host's network, so a test on one is an infra error with capture on rather than an empty capture.
+
+**Report.** The test page shows a Network panel for the shown attempt: requests, failed, the five
+slowest requests, requests per host (top 20) and a download link to `network.har`, which the
+server serves as `application/json`. Everything is rendered as text nodes.
+
 ## Risks / Trade-offs
 
 - Flutter and some HTTP stacks ignore the system proxy; their traffic is not captured.

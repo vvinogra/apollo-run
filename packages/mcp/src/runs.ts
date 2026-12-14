@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import { createDevicePool, type DevicePool } from '@appolo/devices';
+import { createDevicePool, leasable, type DeviceInfo, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import {
   defaultUserConfigPath,
@@ -158,8 +158,8 @@ const TestVerdict = z.object({
   status: z.enum(['passed', 'flaky', 'failed', 'error', 'skipped']),
   /**
    * Failure or error type (`assertion`, `budget`, `infra`, ...), or why the test did not run:
-   * `budget`, `cancelled`, `aborted` (not started), or `platform` (skipped for the run's platform,
-   * with why in `message`).
+   * `budget`, `cancelled`, `aborted` (not started), or `platform` (skipped for its platform: the
+   * run's excludes it, or no usable device of it is connected; why in `message`).
    */
   type: z.string().nullable(),
   message: z.string().nullable(),
@@ -207,7 +207,7 @@ export const RunStatus = z.object({
   }),
   /**
    * Once done (from summary.json). `skipped` counts the tests not started and the `platformSkipped`
-   * ones, skipped for the run's platform (those never change the exit code).
+   * ones, skipped for their platform (those never change the exit code).
    */
   totals: z
     .object({
@@ -224,7 +224,7 @@ export const RunStatus = z.object({
   cost: z.object({ usedUsd: z.number(), limitUsd: z.number() }),
   /**
    * Finished tests (once done: every test, in suite order, then those that did not start, then
-   * those skipped for the run's platform, each with why in `message`).
+   * those skipped for their platform, each with why in `message`).
    */
   tests: z.array(TestVerdict),
   omittedTests: z.number().int(),
@@ -608,10 +608,12 @@ export class RunService {
    * device a selected test leases is looked at as the run leases it (deviceNeeds): of the run's
    * platform, else of the test's one platform (its single `platforms:` entry, or a role's), else of
    * the platforms its env names an app for (a device of another platform has no app to test), else
-   * of any platform. When the held device is the only such device, the test would queue for it
-   * until release_device or the idle timeout, with nothing to say why. A platform with no device at
-   * all is not refused: the run skips that test. A run that cannot be planned is not refused either:
-   * it ends at once with the problem.
+   * of any platform. Only a device the pool would lease or wait for counts (`leasable`): a
+   * shut-down simulator or an unauthorized phone is no alternative, as an acquire never waits for
+   * it. When the held device is the only such device, the test would queue for it until
+   * release_device or the idle timeout, with nothing to say why. A platform with no usable device
+   * at all is not refused: the run skips that test (or, with a platform, fails it at once). A run
+   * that cannot be planned is not refused either: it ends at once with the problem.
    */
   async #refuseIfHostHolds(request: RunRequest, workspace: Workspace): Promise<void> {
     const held = this.host.active;
@@ -620,10 +622,10 @@ export class RunService {
     const release = `call release_device with session "${held.id}" first (or wait for its idle timeout)`;
     if (request.device === id) throw new Error(`device ${id} is held by host session ${held.id} (acquire_device); ${release}, or run on another device`);
     if (request.device !== undefined) return;
-    let devices: readonly { id: string; platform: string }[];
+    let devices: readonly DeviceInfo[];
     let plan: RunPlan;
     try {
-      devices = await this.#pooled().list();
+      devices = (await this.#pooled().list()).filter(leasable);
       plan = await planRun({
         workspace,
         selectors: request.tests,

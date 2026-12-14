@@ -240,8 +240,11 @@ tests by paths that stay inside the tests directory.
   or when one of its tests (planned as the run plans them: tests, suite, tags, platform, env) could
   use only the device the host session holds: every device of the run's platform, else of the
   test's one platform (its single `platforms:` entry, or a device role's), else of the platforms
-  its env names an app for. A test for a platform with no device at all is not refused: the run
-  skips it, as `appolo run` does.
+  its env names an app for. Only a device the pool would lease or wait for counts (ready,
+  booting or offline): a shut-down simulator or an unauthorized phone is no alternative to the held
+  device, and `acquire_device` does not count it as a free device beside one a run uses. A test for
+  a platform with no usable device at all is not refused: the run skips it, as `appolo run` does.
+  `stop_run` also cancels the run while it lists the devices before its first lease.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
   to every run and ends the host session (its device is released first), waits for them to end,

@@ -1055,6 +1055,50 @@ test('host-agent: a run is refused when the host session holds the only device o
   }
 });
 
+test('host-agent: a shut-down simulator or an unauthorized phone is no alternative to the device the host session holds: the run is refused; a booting simulator is one', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    // An acquire fails on these at once (it never waits for them), so a run cannot use them.
+    { id: 'sim-2', platform: 'ios', kind: 'simulator', name: 'iPhone SE', osVersion: '17.5', state: 'shutdown' },
+    { id: 'phone-1', platform: 'ios', kind: 'physical', name: 'iPhone', osVersion: '18.1', state: 'unauthorized', stateReason: 'unlock the device and tap Trust' },
+  ];
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+  };
+  const w = await world(t, files, { devices });
+  const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
+  assert.equal(w.drivers[0]!.device.id, 'sim-1');
+  await refused(w, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${session}`));
+  await refused(w, 'run_test', { tests: ['b.yaml'], platform: 'ios' }, /the only ios device, sim-1, is held by host session/);
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+  // A booting simulator is one the run waits for: the run is not refused.
+  devices.push({ id: 'sim-3', platform: 'ios', kind: 'simulator', name: 'iPhone 15', osVersion: '18.2', state: 'booting' });
+  const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
+  await call(w, 'stop_run', { runId: out.runId });
+  await call(w, 'get_run', { runId: out.runId, waitS: 10 });
+});
+
+test('host-agent: acquire_device is refused when a run uses the only usable device; a shut-down simulator is no free device', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+    { id: 'sim-2', platform: 'ios', kind: 'simulator', name: 'iPhone SE', osVersion: '17.5', state: 'shutdown' },
+  ];
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+  };
+  const w = await world(t, files, { devices, scripts: { b: ['hang'] } });
+  const { out: run } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
+  await until('the run to lease its device', () => w.drivers.length === 1);
+  assert.equal(w.drivers[0]!.device.id, 'sim-1');
+  await refused(w, 'acquire_device', { platform: 'ios', app: SHOP_APP }, /device sim-1 is in use by a run of this server; wait for the run to end \(get_run\) or stop it \(stop_run\)/);
+  await call(w, 'stop_run', { runId: run.runId });
+  await call(w, 'get_run', { runId: run.runId, waitS: 10 });
+});
+
 /** An iOS screen as the XCUITest driver sends it, parsed by the real parser: the app's tree, then (`springboard`) a SpringBoard alert as a root of its own. */
 function iosScreen(opts: { springboard?: boolean; appAlert?: boolean }): Observation {
   const frame = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });

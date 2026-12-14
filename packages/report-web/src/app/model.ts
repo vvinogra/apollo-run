@@ -225,11 +225,11 @@ export interface RunTotals {
   flaky: number;
   failed: number;
   errors: number;
-  /** Tests that did not run: not started, or skipped for the run's platform (`platformSkipped`). */
+  /** Tests that did not run: not started, or skipped for their platform (`platformSkipped`). */
   skipped: number;
   /**
-   * Of `skipped`, the tests whose platforms exclude the run's platform: they never change the
-   * outcome. 0 in a summary older than the field (its skipped tests all did not start).
+   * Of `skipped`, the tests skipped for their platform (their `platforms:` exclude the run's, or
+   * no usable device of their one platform was connected): they never change the outcome. 0 in a summary older than the field (its skipped tests all did not start).
    */
   platformSkipped: number;
 }
@@ -421,8 +421,8 @@ export function parseRunList(value: unknown): RunListEntry[] {
  * planner, or a guard: stuck, the step's action cap, a setup step, a model or device error), a
  * replay from the cache with no model call (steps only), a budget stop (timeout, cost or action
  * limit, run cancel), the runner's infrastructure (no device, sink or config failure), or the
- * run's platform (a test whose `platforms:` exclude it, or whose one platform has no connected
- * device, is skipped; the message says why).
+ * run's platform (a test whose `platforms:` exclude it, or whose one platform has no usable
+ * device connected, is skipped; the message says why).
  */
 export const VERDICT_SOURCES = ['assertion', 'verifier', 'step', 'replay', 'budget', 'infra', 'platform'] as const;
 export type VerdictSource = (typeof VERDICT_SOURCES)[number];

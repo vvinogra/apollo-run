@@ -153,11 +153,11 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the call is refused and nothing reaches the device
 
 #### Scenario: Device used by a run
-- **WHEN** a run of the server holds the only matching device and the agent calls acquire_device
+- **WHEN** a run of the server holds the only usable matching device (a shut-down simulator is none) and the agent calls acquire_device
 - **THEN** the call is refused, saying a run uses the device
 
 #### Scenario: Run behind the host session
-- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for)
+- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for; a shut-down simulator or an unauthorized phone is none)
 - **THEN** the run is refused, naming release_device
 
 #### Scenario: Call cut short

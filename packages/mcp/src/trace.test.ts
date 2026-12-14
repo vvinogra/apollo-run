@@ -425,7 +425,7 @@ test('a test skipped for the platform: decided by the platform filter, its reaso
   assert.deepEqual(out.test.verdict, { source: 'platform', cause: null });
   assert.equal(out.attempt, null);
   assert.deepEqual(out.steps, []);
-  assert.match(out.next, /skipped: its platforms exclude the run's platform/);
+  assert.match(out.next, /The test was skipped for its platform \(its message says why\), so it has no trace\./);
 });
 
 test('runId "cli": the last appolo run under artifacts/ in the workspace', async (t) => {

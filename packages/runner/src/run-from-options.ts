@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import { DeviceResetError, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@appolo/devices';
+import { DeviceResetError, leasable, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
 import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@appolo/network';
 import { FileReplayCache } from '@appolo/replay';
@@ -36,9 +36,12 @@ import { jsonlSink } from './sink.js';
  *   not looked up further: its lease says `device <id> not found`.
  * - Neither: a test leases a device of its one platform (its single `platforms:` entry, or a role's),
  *   else any device (deviceNeeds). Before any lease the pool is listed once: a test that needs a
- *   platform the pool knows no device of (connected, booting, busy or not: any listed device counts)
- *   is skipped like a `--platform` skip, with why, instead of failing with "no device". A pool that
- *   cannot list skips nothing; its leases say what is wrong.
+ *   platform the pool lists no usable device of is skipped like a `--platform` skip, with why,
+ *   instead of failing with "no device". A device counts when an acquire would lease it or wait
+ *   for it (`leasable`: ready, booting or offline, busy or not); a shut-down simulator or an
+ *   unauthorized, needs-action or unsupported device does not, as an acquire fails on it at once.
+ *   A pool that cannot list skips nothing; its leases say what is wrong. The listing is cancelled
+ *   with the run (`signal`): the run then ends cancelled, as when it is cancelled later.
  * - A run that has nothing left to run (every test skipped, or left out by tag filters) has a
  *   problem that says why, and exits 2 as an empty suite does.
  */
@@ -140,7 +143,10 @@ export interface RunFromOptionsDeps {
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
-  /** Cancels the run: the current step finishes, later tests do not start, the reports are written. */
+  /**
+   * Cancels the run: the current step finishes, later tests do not start, the reports are written.
+   * It also cancels the device listing before the first lease (`DevicePool.list`).
+   */
   signal?: AbortSignal;
   /** Called once the run is planned, before any test starts. A throw is a programmer error. */
   onPlan?(plan: RunPlan, workspace: Workspace): void;
@@ -192,29 +198,60 @@ export function deviceNeeds(test: Pick<CompiledTest, 'platforms' | 'devices'>, r
   return test.devices ? test.devices.map((r) => ({ role: r.role, ...pick(r.platform) })) : [pick(undefined)];
 }
 
+/** A test skipped on a run without a platform, and the platforms it needs that have no usable device. */
+interface NoDeviceSkip extends SkippedTest {
+  missing: Platform[];
+}
+
+/** How a device that cannot be leased is, in a few words (`sim-1 is shut down`; `3 shut down`). */
+const UNUSABLE: Partial<Record<NonNullable<DeviceInfo['state']>, [one: string, many: string]>> = {
+  shutdown: ['is shut down', 'shut down'],
+  unauthorized: ['is unauthorized', 'unauthorized'],
+  needs_action: ['needs action', 'needing action'],
+  unsupported: ['is not supported', 'not supported'],
+};
+
+/** Why the pool lists no usable device of `p`, given the devices it lists of `p` (none usable). */
+function noUsable(p: Platform, listed: readonly DeviceInfo[]): string {
+  const hint = "pass --platform to choose the run's platform";
+  if (listed.length === 0) return `no ${p} device connected (${hint})`;
+  const words = (d: DeviceInfo): [string, string] => UNUSABLE[d.state!] ?? [`is ${String(d.state)}`, String(d.state)];
+  let why: string;
+  if (listed.length === 1) why = `${listed[0]!.id} ${words(listed[0]!)[0]}`;
+  else {
+    const counts = new Map<string, number>();
+    for (const d of listed) counts.set(words(d)[1], (counts.get(words(d)[1]) ?? 0) + 1);
+    why = [...counts].map(([w, n]) => `${n} ${w}`).join(', ');
+  }
+  return `no usable ${p} device connected (${why}; ${hint})`;
+}
+
 /**
- * Why a test is skipped on a run without a platform: a device it needs must be of a platform
- * `known` (the platforms the pool lists a device of) does not hold. Undefined when it can lease.
+ * Why a test is skipped on a run without a platform: a device it needs must be of a platform the
+ * pool lists no usable device of (`listed`: every device it lists). Undefined when it can lease.
  */
-function noDeviceReason(needs: readonly DeviceNeed[], known: ReadonlySet<string>): string | undefined {
-  const missing = needs.find((n) => n.platform !== undefined && !known.has(n.platform));
-  if (!missing) return undefined;
-  const p = missing.platform!;
-  const who = missing.from === 'role' ? `device role "${missing.role}" runs on ${p}` : `test runs on ${p} only`;
-  return `${who}; no ${p} device connected (pass --platform to choose the run's platform)`;
+function noDeviceSkip(test: CompiledTest, needs: readonly DeviceNeed[], listed: readonly DeviceInfo[]): NoDeviceSkip | undefined {
+  const usable = new Set(listed.filter(leasable).map((d) => d.platform));
+  const short = needs.filter((n) => n.platform !== undefined && !usable.has(n.platform));
+  if (!short.length) return undefined;
+  const first = short[0]!;
+  const p = first.platform!;
+  const who = first.from === 'role' ? `device role "${first.role}" runs on ${p}` : `test runs on ${p} only`;
+  return { test, reason: `${who}; ${noUsable(p, listed.filter((d) => d.platform === p))}`, missing: [...new Set(short.map((n) => n.platform!))] };
 }
 
 /**
  * The problem of a run that has no test left to run (exit 2, as an empty suite): why. `platform` is
- * the run's, `noDevice` the tests skipped because no device of their platform is connected.
+ * the run's, `noDevice` the tests skipped because no usable device of their platform is connected.
  */
-function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | undefined, noDevice: readonly SkippedTest[]): RunProblem {
+function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | undefined, noDevice: readonly NoDeviceSkip[]): RunProblem {
   if (noDevice.length && noDevice.length === plan.skipped.length) {
-    const platforms = [...new Set(noDevice.flatMap(({ test }) => deviceNeeds(test).flatMap((n) => (n.platform ? [n.platform] : []))))];
+    // Only the platforms with no usable device: a role on a platform that has one is not named.
+    const platforms = [...new Set(noDevice.flatMap((s) => s.missing))];
     return {
       kind: 'no-device',
-      message: `no test ran: every selected test is for a platform with no connected device (${platforms.join(', ')}); `
-        + 'connect one, or pass --platform to choose the run\'s platform',
+      message: `no test ran: every selected test is for a platform with no usable device connected (${platforms.join(', ')}); `
+        + 'connect or boot one, or pass --platform to choose the run\'s platform',
     };
   }
   if (plan.skipped.length) {
@@ -238,10 +275,15 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const artifactsDir = path.resolve(cwd, opts.artifacts);
   const problems: RunProblem[] = [];
 
-  /** The devices the pool lists; undefined when it cannot list them (each lease then says why). */
+  /**
+   * The devices the pool lists; undefined when it cannot list them (each lease then says why) or
+   * the run was cancelled meanwhile (the listing is cancelled with it; runSuite then ends the run
+   * as cancelled, starting no test).
+   */
   const listDevices = async (): Promise<DeviceInfo[] | undefined> => {
+    if (deps.signal?.aborted) return undefined;
     try {
-      return await deps.pool().list();
+      return await deps.pool().list(deps.signal);
     } catch {
       return undefined;
     }
@@ -289,21 +331,18 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     problems.push({ kind: 'config', message: messageOf(err) });
   }
 
-  // No run platform: a test for a platform the pool lists no device of is skipped like a --platform
-  // skip. The pool is listed once, before any lease, and only when a test needs one platform. A
-  // --device the pool does not list keeps its "not found" lease error instead.
-  let noDevice: SkippedTest[] = [];
+  // No run platform: a test for a platform the pool lists no usable device of is skipped like a
+  // --platform skip. The pool is listed once, before any lease, and only when a test needs one
+  // platform. A --device the pool does not list keeps its "not found" lease error instead.
+  let noDevice: NoDeviceSkip[] = [];
   if (plan && !platform && opts.device === undefined && !problems.length) {
     const selected = plan.selected.map((test) => ({ test, needs: deviceNeeds(test) }));
-    const known = selected.some(({ needs }) => needs.some((n) => n.platform)) ? await listDevices() : undefined;
-    if (known) {
-      const platforms = new Set(known.map((d) => d.platform));
-      noDevice = selected.flatMap(({ test, needs }) => {
-        const reason = noDeviceReason(needs, platforms);
-        return reason ? [{ test, reason }] : [];
-      });
+    const listed = selected.some(({ needs }) => needs.some((n) => n.platform)) ? await listDevices() : undefined;
+    if (listed && !deps.signal?.aborted) {
+      noDevice = selected.flatMap(({ test, needs }) => noDeviceSkip(test, needs, listed) ?? []);
       const skip = new Set(noDevice.map((s) => s.test));
-      if (noDevice.length) plan = { ...plan, selected: plan.selected.filter((t) => !skip.has(t)), skipped: [...plan.skipped, ...noDevice] };
+      const skipped = noDevice.map(({ test, reason }): SkippedTest => ({ test, reason }));
+      if (noDevice.length) plan = { ...plan, selected: plan.selected.filter((t) => !skip.has(t)), skipped: [...plan.skipped, ...skipped] };
     }
   }
 

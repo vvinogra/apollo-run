@@ -24,10 +24,14 @@ on stdout, a `<skipped message="<reason>"/>` testcase in `junit.xml`, a `skipped
 the device's platform, as the device pool lists it (a device it does not list is a `device <id> not
 found` error). With neither, a test whose `platforms:` lists one platform (or a device role pinned
 to one) leases only a device of it; the devices are listed once before the first lease, and when
-none of that platform is known (connected, booting or busy all count), the test is skipped the same
-way, with the reason `test runs on ios only; no ios device connected (pass --platform to choose the
-run's platform)`. A skip never changes the exit code; a run whose every test was skipped has no
-tests and exits 2, with a problem that says why.
+none of that platform is usable, the test is skipped the same way, with the reason `test runs on
+ios only; no ios device connected (pass --platform to choose the run's platform)`. A device counts
+when a lease takes it or waits for it: ready, booting or offline, busy or not. A shut-down simulator
+(Xcode lists every one) or an unauthorized or needs-action device does not, as a lease fails on it
+at once; the reason then says so (`no usable ios device connected (sim-1 is shut down; ...)`). A
+skip never changes the exit code; a run whose every test was skipped has no tests and exits 2, with
+a problem that names the platforms with no usable device. Ctrl-C while the devices are listed
+cancels the run without waiting for discovery to time out.
 
 Ctrl-C (or SIGTERM):
 

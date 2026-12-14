@@ -104,7 +104,8 @@ cancelled run or a reached cost limit), **130** interrupted twice. The first Ctr
 gracefully and still writes the reports.
 
 Without `--platform` or `--device`, a test whose `platforms:` lists one platform runs on a device
-of it; when no device of that platform is connected, it is skipped with why (`skipped <id>:
+of it; when no usable device of that platform is connected (ready, booting or offline count; a
+shut-down simulator or an unauthorized phone does not), it is skipped with why (`skipped <id>:
 ...`), not failed. A run where nothing is left to run (every test skipped, or left out by the tag
 filters) exits 2 with a problem line that says why.
 

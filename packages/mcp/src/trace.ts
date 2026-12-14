@@ -1387,7 +1387,7 @@ function nextHint(
     tips.push(r.test.status !== 'skipped'
       ? 'The test has no trace yet.'
       : r.test.type === 'platform'
-        ? "The test was skipped: its platforms exclude the run's platform (see message), so it has no trace."
+        ? 'The test was skipped for its platform (its message says why), so it has no trace.'
         : 'The test did not start, so it has no trace.');
   }
   return tips.join(' ') || 'This is the whole trace.';

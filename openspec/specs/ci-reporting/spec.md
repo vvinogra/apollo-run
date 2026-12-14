@@ -59,7 +59,7 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on confi
 - **THEN** no test runs and exit code is 2, as for an empty suite, with a problem that says why
 
 #### Scenario: Test skipped for a platform with no device
-- **WHEN** a run without `--platform` skips a test whose one platform has no connected device, and every other test passes
+- **WHEN** a run without `--platform` skips a test whose one platform has no usable device connected, and every other test passes
 - **THEN** exit code is 0, and the test is reported as skipped for the platform
 
 #### Scenario: Strict flaky
@@ -67,7 +67,7 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on confi
 - **THEN** exit code is 1
 
 ### Requirement: JUnit
-Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths. A test that did not start or was skipped for the run's platform (or for a platform no device is connected for) SHALL be a skipped testcase with its reason, and `summary.json` and `summary.md` SHALL list and count it too.
+Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths. A test that did not start or was skipped for the run's platform (or for a platform no usable device is connected for) SHALL be a skipped testcase with its reason, and `summary.json` and `summary.md` SHALL list and count it too.
 
 #### Scenario: CI upload
 - **WHEN** the run ends

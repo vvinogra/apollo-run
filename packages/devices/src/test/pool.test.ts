@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync, utimesSync, writeFileSync } from
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceInfo, Driver } from '../types.js';
-import { DeviceLock, LocalDevicePool, PoolClosedError, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
+import { DeviceLock, LEASABLE_STATES, LocalDevicePool, PoolClosedError, leasable, processStartTime, removeIfContent, removeIfOwned } from '../pool.js';
 // Every lock dir comes from testTempDir: several tests leave lock files behind on
 // purpose (owned by a fake "other process", or by a child that was killed), so
 // the dirs are removed after the file rather than relying on release().
@@ -214,6 +214,21 @@ test('acquire fails at once, with the reason, when matching devices exist but no
   await assert.rejects(poolWith([{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'x', osVersion: '18', state: 'shutdown' }]).acquire({ platform: 'ios' }), /sim-1 is shut down/);
   await assert.rejects(poolWith([{ id: 'R58M', platform: 'android', kind: 'physical', name: 'x', osVersion: '14', state: 'unauthorized' }]).acquire({ platform: 'android' }), /R58M is unauthorized/);
   assert.ok(Date.now() - started < 500);
+});
+
+test('leasable: exactly the states acquire leases or waits for; any other fails it at once', async () => {
+  const states: NonNullable<DeviceInfo['state']>[] = ['ready', 'offline', 'unauthorized', 'booting', 'shutdown', 'unsupported', 'needs_action'];
+  for (const state of states) {
+    const device: DeviceInfo = { id: 'dev-1', platform: 'ios', kind: 'simulator', name: 'x', osVersion: '18', state };
+    const pool = poolWith([device], { notReadyTimeoutMs: 50 });
+    const outcome = await pool.acquire({ platform: 'ios' }).then(
+      async (d) => { await pool.release(d); return 'leased'; },
+      (e: unknown) => (/no usable ios device/.test((e as Error).message) ? 'failed at once' : 'waited'),
+    );
+    assert.equal(leasable(device), outcome !== 'failed at once', `${state}: ${outcome}`);
+  }
+  assert.deepEqual([...LEASABLE_STATES].sort(), ['booting', 'offline', 'ready']);
+  assert.equal(leasable({}), true, 'no state is ready');
 });
 
 test('acquire waits for a booting device, but only up to notReadyTimeoutMs', async () => {

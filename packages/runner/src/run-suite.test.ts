@@ -206,7 +206,7 @@ test('tests skipped for the platform: listed in every report with their reason s
   assert.match(junit, /<testsuites name="smoke" tests="3" failures="0" errors="0" skipped="2"/);
   assert.match(junit, /<testcase name="face-id" classname="face-id" file="face-id.yaml" time="0.000">\n {6}<skipped message="test runs on ios only; the device is android"\/>/);
   const md = await readFile(out.reports!.summary, 'utf8');
-  assert.match(md, /2 skipped \(2 for another platform\)/);
+  assert.match(md, /2 skipped \(2 for their platform\)/);
   assert.match(md, /\| face-id \| skipped \| platform: test runs on ios only; the device is android \| - \| - \|/);
   assert.match(md, /^run .* 1 started {2}2 skipped \(platform\)$/m, 'the budget block counts them');
   for (const text of [junit, md, JSON.stringify(json)]) assert.doesNotMatch(text, /hunter2-secret-role/);

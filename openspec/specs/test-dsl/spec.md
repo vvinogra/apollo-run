@@ -58,9 +58,17 @@ The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip
 - **THEN** exit code is 2 and a spec problem on stderr and in `summary.json` names the filter and how many tests it left out
 
 ### Requirement: Platform with no device
-Without `--platform` and `--device`, a test whose `platforms` lists one platform SHALL run only on a device of it, and SHALL be skipped as for `--platform` when the device pool knows no device of that platform when the run is planned. A known device of that platform that is busy or not ready SHALL be waited for.
+Without `--platform` and `--device`, a test whose `platforms` lists one platform SHALL run only on a device of it, and SHALL be skipped as for `--platform` when the device pool lists no usable device of that platform when the run is planned. A usable device is one a lease takes or waits for: ready, booting or offline, busy or not; a shut-down simulator or an unauthorized or needs-action device is not. A cancel during that listing SHALL cancel the run.
 
 #### Scenario: iOS-only test with no iOS device
 - **WHEN** a test lists `platforms: [ios]`, the run names neither a platform nor a device, and the device pool knows only Android devices
 - **THEN** the test is reported as skipped as for `--platform android`, with a reason that says no iOS device is connected, and it does not change the exit code
-- **AND** when every selected test is skipped so, no test runs, exit code is 2 and a problem says why
+- **AND** when every selected test is skipped so, no test runs, exit code is 2 and a problem says why, naming only the platforms with no usable device
+
+#### Scenario: Only shut-down simulators
+- **WHEN** a test lists `platforms: [ios]`, the run names neither a platform nor a device, and every iOS device the pool lists is a shut-down simulator or an unauthorized phone
+- **THEN** the test is skipped as when no iOS device is listed, with a reason that names why none is usable
+
+#### Scenario: Booting simulator
+- **WHEN** the only iOS device is a simulator that is still booting when the run is planned
+- **THEN** the iOS-only test waits for it and runs there

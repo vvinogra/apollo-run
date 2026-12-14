@@ -491,7 +491,7 @@ test('tests skipped for the platform: a JUnit skipped case with the reason, coun
   assert.deepEqual(Object.keys(json.tests[2]!), Object.keys(json.tests[0]!), 'every test has the same fields');
 
   const md = runSummaryMarkdown(input);
-  assert.match(md, /\*\*3 tests\*\*: 1 passed, 0 failed, 0 errors, 2 skipped \(1 for another platform\) in 5s/);
+  assert.match(md, /\*\*3 tests\*\*: 1 passed, 0 failed, 0 errors, 2 skipped \(1 for their platform\) in 5s/);
   const rows = md.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Test') && !l.startsWith('| ---'));
   // Not started first, then passed, then the tests skipped for the platform.
   assert.deepEqual(rows, [

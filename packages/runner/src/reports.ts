@@ -368,7 +368,8 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
     ...(flaky ? [`${flaky} flaky`] : []),
     `${n('failed')} failed`,
     `${n('error')} errors`,
-    `${notStarted.length + skipped.length} skipped${skipped.length ? ` (${skipped.length} for another platform)` : ''}`,
+    // A platform skip: the run's platform, or one with no usable device (a run with no platform).
+    `${notStarted.length + skipped.length} skipped${skipped.length ? ` (${skipped.length} for their platform)` : ''}`,
   ].join(', ');
   const rows = [
     ...run.tests.map((t) => ({ status: statusLabel(t), rank: rowRank(statusLabel(t)), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(testDuration(t))} | ${formatUsd(testCost(t))} |` })),

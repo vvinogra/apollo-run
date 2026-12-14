@@ -239,7 +239,11 @@ export interface DeviceFilter { platform?: Platform; id?: string }
 
 /** Hands out drivers; one lease per device at a time. */
 export interface DevicePool {
-  list(): Promise<DeviceInfo[]>;
+  /**
+   * The devices discovery finds, in every state (only `leasable` ones can be leased or waited
+   * for). `signal` cancels the listing: an abort rejects instead of waiting out the tools' timeouts.
+   */
+  list(signal?: AbortSignal): Promise<DeviceInfo[]>;
   acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver>;
   /** Lease one device per filter, all or none, in filter order (multi-device tests). */
   acquireMany?(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]>;

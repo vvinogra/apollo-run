@@ -371,6 +371,18 @@ export interface DeviceLease {
 /** Device states the pool waits for; every other non-ready state fails acquire at once. */
 const TRANSIENT_STATES = new Set<DeviceInfo['state']>(['booting', 'offline']);
 
+/**
+ * Device states an acquire leases (`ready`, or no state) or waits for (TRANSIENT_STATES). A device
+ * in any other state (shut down, unauthorized, needs action, unsupported) fails an acquire at once,
+ * so it is no device to plan a run on, nor an alternative to a busy one.
+ */
+export const LEASABLE_STATES: ReadonlySet<NonNullable<DeviceInfo['state']>> = new Set<NonNullable<DeviceInfo['state']>>(['ready', 'booting', 'offline']);
+
+/** Whether an acquire would lease `device` or wait for it (LEASABLE_STATES); quarantine is not looked at. */
+export function leasable(device: Pick<DeviceInfo, 'state'>): boolean {
+  return LEASABLE_STATES.has(device.state ?? 'ready');
+}
+
 function notReadyReason(d: DeviceInfo): string {
   switch (d.state) {
     case 'unauthorized': return `${d.id} is unauthorized (${d.stateReason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device')})`;
@@ -808,10 +820,11 @@ function rank(f: DeviceFilter): number {
 
 /**
  * Why the connected devices cannot give every filter its own device (undefined when they can),
- * counting unusable states except unauthorized and shut down, which acquire never waits for.
+ * counting only the devices an acquire leases or waits for (leasable): not a shut-down,
+ * unauthorized, needs-action or unsupported one.
  */
 function coverageProblem(devices: readonly DeviceInfo[], filters: readonly DeviceFilter[]): string | undefined {
-  const usable = devices.filter((d) => TRANSIENT_STATES.has(d.state) || (d.state ?? 'ready') === 'ready');
+  const usable = devices.filter(leasable);
   // Bipartite matching (augmenting paths): filters are few, so this is cheap.
   const owner = new Map<string, number>();
   const assign = (fi: number, seen: Set<string>): boolean => {

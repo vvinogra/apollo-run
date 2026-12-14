@@ -155,7 +155,7 @@ function receiverDump(exported: boolean): string {
   return ['Receiver #0:', '  priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
     '  ActivityInfo:', '    name=com.example.app.debug.PushReceiver', '    packageName=com.example.app',
     `    enabled=true exported=${exported} directBootAware=false`, '    taskAffinity=null targetActivity=null persistableMode=PERSIST_ROOT_ONLY',
-    '  ComponentInfo: com.example.app/.debug.PushReceiver', ''].join('\n');
+    '    ApplicationInfo:', '      packageName=com.example.app', '      enabled=true minSdkVersion=26 targetSdkVersion=34', ''].join('\n');
 }
 
 test('receiver dumps: several receivers, exported or not', async () => {
@@ -164,9 +164,8 @@ test('receiver dumps: several receivers, exported or not', async () => {
   assert.deepEqual(receiverExports(receiverDump(false) + receiverDump(true).replace('Receiver #0', 'Receiver #1'), 'com.example.app'), [false, true]);
   assert.deepEqual(receiverExports('No receivers found\n', 'com.example.app'), []);
   assert.deepEqual(receiverExports(receiverDump(true), 'com.other.app'), []);
-  const noComponentLine = receiverDump(true).split('\n').filter((l) => !l.includes('ComponentInfo')).join('\n');
-  assert.deepEqual(receiverExports(noComponentLine, 'com.example.app'), [true], 'packageName= alone identifies the app');
-  assert.deepEqual(receiverExports(noComponentLine, 'com.example.ap'), [], 'no prefix match');
+  assert.deepEqual(receiverExports(`2 receivers found:\n${receiverDump(true)}`, 'com.example.ap'), [], 'no prefix match');
+  assert.deepEqual(receiverExports(receiverDump(true).replace('com.example.app/.debug.PushReceiver', ''), 'com.example.app'), [true], 'packageName= identifies the app');
 });
 
 test('android push: a shell notification, or a broadcast with extras to the app receiver', async () => {

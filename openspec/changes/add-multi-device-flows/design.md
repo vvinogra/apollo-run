@@ -46,12 +46,12 @@ The replay cache is not read or written for a multi-device test, nor for a test 
 ### Leasing several devices
 `LocalDevicePool.acquireMany(filters, signal)` returns drivers in filter order:
 
-1. It lists devices once and fails at once when the connected devices cannot cover every filter, counting each device once (e.g. `needs 2 android devices, 1 connected`).
+1. It lists devices once and fails at once when the connected devices cannot cover every filter, counting each device once (e.g. `needs 2 android devices, 1 usable connected`).
 2. It assigns devices most constrained first (filters with an `id`, then with a `platform`, then the rest), each through the normal `acquire` queue, so a role without a platform cannot take the only device another role of the same test can use.
 3. Multi-device acquires in one process run one at a time (a mutex), so two of them never each hold part of what the other needs.
 4. On any failure or abort the devices already leased are released (all of them, even if one release throws) before it rejects.
 
-The pool has no overall acquire timeout: the caller's signal bounds the wait. Across processes the device lock files still guarantee one test per device, but two processes each leasing part of one set can wait for each other until a signal stops them; the docs say to run one multi-device process per set of devices.
+The pool has no overall acquire timeout: the caller's signal bounds the wait, and `notReadyTimeoutMs` bounds a wait for devices that stay booting or offline (counting only devices this call has not leased yet). Calls run one at a time, so one that waits also holds up later calls that need other devices. Across processes the device lock files still guarantee one test per device, but two processes each leasing part of one set can wait for each other until a signal stops them; the docs say to run one multi-device process per set of devices.
 
 `DriverLease` in the suite runner gets an optional `devices?: Record<role, { driver, platform?, appIds? }>` (its `driver` is the default role's). runSuite passes it to `runTest` as `devices`, a role's lease `appIds` overriding `testOptions.appIds`; its `release` releases every device (all settled; a failure is a `device` problem). The CLI fills it for multi-device tests, with each role's app ids, and hashes the app build (`pinBuild`) for every role's platform. `--device <id>` selects one device, so it is rejected for a multi-device test (that test errors with reason infra and a message saying so).
 

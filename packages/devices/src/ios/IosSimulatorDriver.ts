@@ -21,7 +21,7 @@ import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
+import { assertAppId, assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { apnsPayload, assertPushContent } from '../core/push.js';
@@ -239,8 +239,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         await this.hostAction('deep_link', ['openurl', u, action.url], signal);
         return true;
       case 'set_location':
-        assertFinite('set_location', action.lat, action.lon);
-        if (Math.abs(action.lat) > 90 || Math.abs(action.lon) > 180) throw new DriverActionError('set_location', `coordinates out of range: ${action.lat},${action.lon}`);
+        assertCoordinates(action.lat, action.lon);
         await this.hostAction('set_location', ['location', u, 'set', `${action.lat},${action.lon}`], signal);
         return true;
       case 'set_appearance':

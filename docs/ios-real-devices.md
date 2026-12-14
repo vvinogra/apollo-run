@@ -108,6 +108,9 @@ What works differently from the simulator:
 | video recording | not supported |
 | device log | `idevicesyslog` |
 
+A location set with `set_location` stays for the rest of the session on that device (later tests on the same
+lease see it) and ends when the runner stops.
+
 Unsupported actions fail the step with "not supported on real iOS devices".
 
 ## Device states

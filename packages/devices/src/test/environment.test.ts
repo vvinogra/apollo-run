@@ -729,3 +729,27 @@ test('android capture proxy: detach and going offline at the same time never lea
   await driver.dispose();
   assert.equal(proxy(), ':0');
 });
+
+test('android capture proxy: attaching while offline keeps the device offline until it comes back online', async () => {
+  const { host, proxy } = proxyHost(':0');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await driver.perform({ type: 'set_network', mode: 'offline' });
+    await driver.attachProxy({ port: 8080 });
+    assert.equal(proxy(), ':0', 'offline stays offline');
+    assert.ok(host.adbCommands().includes('reverse tcp:8080 tcp:8080'));
+    await driver.perform({ type: 'set_network', mode: 'online' });
+    assert.equal(proxy(), '127.0.0.1:8080');
+  } finally {
+    await driver.dispose();
+  }
+  assert.equal(proxy(), ':0');
+});
+
+test('android network: a change after dispose is a not-ready error, not an action failure', async () => {
+  const { driver } = makeAndroid();
+  await driver.start();
+  await driver.dispose();
+  await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }), (e: unknown) => !(e instanceof DriverActionError));
+});

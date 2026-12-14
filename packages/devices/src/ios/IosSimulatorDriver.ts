@@ -325,7 +325,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   /**
    * Network capture on the simulator: trust the capture CA (`simctl keychain add-root-cert`). The
    * simulator shares the host's network, so no proxy is set on the device. The certificate stays
-   * in the simulator's keychain after the run; its private key lives only in the run's temp dir.
+   * in the simulator's keychain after the run (pass a per-run CA, whose key is deleted with the run).
    */
   async attachProxy(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void> {
     this.assertAlive();

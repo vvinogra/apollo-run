@@ -459,7 +459,8 @@ export class AndroidDriver extends GrpcDriverBase {
     try {
       await this.inNetworkChain(signal, (sig) => { aborted = () => sig.aborted; return this.applyNetwork(a, sig); });
     } catch (e) {
-      if (aborted() || signal?.aborted) throw e;
+      // A lost lease or a dispose stays a not-ready error, never the app's fault.
+      if (aborted() || signal?.aborted || e instanceof DriverNotReadyError) throw e;
       throw new DriverActionError('set_network', (e as Error).message, { cause: e });
     }
   }
@@ -498,9 +499,9 @@ export class AndroidDriver extends GrpcDriverBase {
       const s = this.serial;
       const current = (await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal: sig })).trim();
       const stale = /^127\.0\.0\.1:(\d+)$/.exec(this.parkedProxy ?? current);
-      if (stale && Number(stale[1]) > 0 && Number(stale[1]) <= 65535 && await this.adb.hasReverse(s, Number(stale[1])).catch(() => false)) {
+      if (stale && Number(stale[1]) > 0 && Number(stale[1]) <= 65535 && await this.adb.hasReverse(s, Number(stale[1]), sig).catch(() => false)) {
         if (current !== ':0') await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal: sig });
-        await this.adb.removeReverse(s, Number(stale[1]));
+        await this.adb.removeReverse(s, Number(stale[1]), sig);
         this.parkedProxy = null;
       }
       this.assertAlive();
@@ -513,8 +514,12 @@ export class AndroidDriver extends GrpcDriverBase {
       });
       try {
         await this.adb.reverse(s, port, sig);
-        await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', `127.0.0.1:${port}`], { signal: sig });
+        // Offline: keep the device offline; going online puts the proxy in place.
+        if (this.network.offline) this.parkedProxy = `127.0.0.1:${port}`;
+        else await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', `127.0.0.1:${port}`], { signal: sig });
       } catch (e) {
+        // Dispose has started: its own entry resets the device and dispose waits for it.
+        if (this.lifetime.signal.aborted) throw e;
         if (this.dropProxyCleanup) {
           this.dropProxyCleanup();
           this.dropProxyCleanup = null;

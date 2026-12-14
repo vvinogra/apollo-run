@@ -40,7 +40,7 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 #### Scenario: Remembered value
 - **WHEN** a `remember` step read `493817` and the runner's messages quote it
 - **THEN** the viewer's pages show the step's key and status and show `493817` nowhere in the messages, step texts and timeline they build from `summary.json` and `events.jsonl`
-- **AND** the raw files served under `/files/` still hold the value as the runner wrote it, and so may the text of a later step that uses it as `${memory.x}` (its goal, reasoning or assertion message): hiding happens in the viewer only, and keeping the value out of the runner's files is tracked as `appolo-ins.5`
+- **AND** the raw files under `/files/` are served as the runner wrote them: the runner masks the value there once the attempt finishes, but an attempt that never finished, or an older runner's files, may still hold it
 
 #### Scenario: Secret inside a memory key
 - **WHEN** the runner scrubbed a secret value out of a remember step's key (secret `admin`, key `admin_pin`) and a test message quotes that step

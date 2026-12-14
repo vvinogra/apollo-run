@@ -10,6 +10,7 @@ A run must be easy to review: finalrun's React report syncs video and steps; art
 - Live progress via server-sent events (finalrun #106)
 - Opt-in screen recording per test attempt (`appolo run --record-video`), played in step with the steps
 - Fix black frame on seek (#107)
+- The runner's events.jsonl holds no remembered value once its attempt finishes, also in the events written before the value was read: the viewer serves those files as they are (beads appolo-gqi.6)
 
 ## Out of scope
 
@@ -20,6 +21,10 @@ Hosted sharing of reports.
 ### New Capabilities
 
 - `report-web`
+
+### Modified Capabilities
+
+- `multi-device`
 
 ## Impact
 

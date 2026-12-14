@@ -14,7 +14,9 @@
  * of a step whose records hold a secret or remembered value (masked here or by the runner, or a
  * `${memory.x}` / `${secrets.x}` placeholder: the value may be on screen in a form text masking
  * cannot see), nor of any later step on the same device (as the runner's sink omits every
- * screenshot after a secret), nor of an attempt with a remembered value that was not found.
+ * screenshot after a secret), nor of an attempt with a remembered value that was not found. A
+ * runner that rewrote the attempt's events.jsonl with every remembered value masked (its result
+ * line has `memoryMasked: true`) left none to find: its remember steps never count as not found.
  *
  * Files are read only below the run's directory: `artifacts/mcp/<run id>` (runs this or an earlier
  * server started) or, for the run id `cli`, `artifacts` (the last `appolo run` started from the
@@ -938,6 +940,12 @@ function parseEvents(data: Buffer, truncated: boolean): { records: unknown[]; ba
 }
 
 /** The attempt's last result line: its status (as buildTimeline reads it) and message as written; undefined when it has none. */
+/** The result line says the runner masked every remembered value in the file (jsonlSink, appolo-gqi.6). */
+function runnerMasked(records: readonly unknown[]): boolean {
+  const last = records.findLast((r) => isRec(r) && r.type === 'result');
+  return isRec(last) && last.memoryMasked === true;
+}
+
 function resultLineOf(records: readonly unknown[]): { status: string; message: string | undefined } | undefined {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
@@ -1118,7 +1126,7 @@ async function stepDetail(
   let image: TraceImage | undefined;
   let screenshot: TraceStepDetail['screenshot'] = null;
   if (shot && 'omitted' in shot) {
-    screenshot = { path: null, omitted: true, inline: false, bytes: null, note: includeScreenshot ? 'the run left it out: a secret may have been on screen' : null };
+    screenshot = { path: null, omitted: true, inline: false, bytes: null, note: includeScreenshot ? 'the run left it out: a secret or remembered value may have been on screen' : null };
   } else if (shot) {
     const parts = [...attemptDir(attempt).split('/'), shot.file];
     screenshot = { path: `${run.rel}/${parts.join('/')}`, omitted: false, inline: false, bytes: null, note: null };
@@ -1324,7 +1332,9 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     // Secrets first, right after parsing: nothing below reads an unmasked string.
     const records = maskRecords(parsed.records, redact, true, touched);
     const found = rememberedValues(records);
-    const unfound = [...found.unfound];
+    // A runner that rewrote the attempt's events with every remembered value masked (appolo-gqi.6)
+    // says so on the result line: no value is left in its text to find, so none counts as not found.
+    const unfound = runnerMasked(records) ? [] : [...found.unfound];
     const listed = new Set(unfound.map((u) => u.step));
     // A value that does not fit MAX_MEMORY_VALUES is not masked: its step counts as not found.
     for (const v of addValues(remembered, found.values)) {

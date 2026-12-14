@@ -401,9 +401,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         // A recording warning (a device that cannot record, a recorder that failed, a test that uses secrets) also goes to stderr.
         if (opts.recordVideo && event.type === 'recording') stderr.write(`warning: ${scrub(`${test.id}: ${event.message}`)}\n`);
       },
-      finish: async (result) => {
+      finish: async (result, saved) => {
         try {
-          await events.finish(result);
+          await events.finish(result, saved);
         } finally {
           quietly(() => observer?.onResult?.(test, result));
         }

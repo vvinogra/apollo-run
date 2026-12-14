@@ -96,3 +96,30 @@ export class TestMemory {
     return out;
   }
 }
+
+/**
+ * Fields whose values are names, ids, hashes or fixed words rather than text from the screen, the
+ * model or the typed actions: `redactDeep` leaves them alone, so a short remembered value (`123`)
+ * never garbles a screenshot hash, a model id or a discriminant.
+ */
+const KEEP_FIELDS = new Set([
+  'type', 'kind', 'status', 'cause', 'verdict', 'outcome', 'hash', 'before', 'after',
+  'modelId', 'role', 'foregroundApp', 'appId', 'secret', 'source', 'device', 'testId', 'phase', 'budgetScope',
+  // What an artifact sink writes in place of binary data: a file name, why it was left out.
+  'file', 'omitted',
+]);
+
+/**
+ * `value` with `redact` applied to every string in it, through arrays and plain objects, except the
+ * fields in KEEP_FIELDS. Binary data and other objects pass through unchanged.
+ */
+export function redactDeep<T>(value: T, redact: (text: string) => string): T {
+  if (typeof value === 'string') return redact(value) as T;
+  if (Array.isArray(value)) return value.map((v: unknown) => redactDeep(v, redact)) as T;
+  if (value && typeof value === 'object' && !ArrayBuffer.isView(value)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, KEEP_FIELDS.has(k) ? v : redactDeep(v as unknown, redact)])) as T;
+  }
+  return value;
+}

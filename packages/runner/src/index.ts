@@ -72,6 +72,7 @@ export {
   type NetworkSummary,
   type RoleDevice,
   type RunTestInput,
+  type SinkFinish,
   type StepPhase,
   type StepRecord,
   type TeardownResult,

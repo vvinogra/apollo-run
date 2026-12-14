@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
 import { CostMeter, LlmClient } from '@appolo/providers';
 import { fakeFactory, promptText, type FakeStep } from '@appolo/providers/testing';
@@ -8,6 +12,7 @@ import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec'
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 import { TestMemory, MemoryError } from './memory.js';
+import { EVENTS_FILE, jsonlSink } from './sink.js';
 
 const PLANNER = 'anthropic/fake-planner';
 const GROUNDER = 'google/fake-grounder';
@@ -413,4 +418,124 @@ test('a remember whose selector is the value it reads: step-end and the record m
   assert.equal(r.steps[0]!.text, 'remember v: text of text:${memory.v}');
   const end = h.events.find((e) => e.type === 'step-end');
   assert.ok(end && !JSON.stringify(end).includes('Pair 4821'));
+});
+
+// ---- Saved events: values shown before their remember step (appolo-gqi.6) ----
+
+type Line = { type: string; index?: number; event?: { type: string; observation?: { screenshot: { file?: string; omitted?: string; bytes?: number } } }; memoryMasked?: boolean };
+
+async function savedEvents(dir: string): Promise<{ raw: string; lines: Line[]; observes: Line[] }> {
+  const raw = await readFile(path.join(dir, EVENTS_FILE), 'utf8');
+  const lines = raw.trim().split('\n').map((l) => JSON.parse(l) as Line);
+  return { raw, lines, observes: lines.filter((l) => l.type === 'agent' && l.event?.type === 'observe') };
+}
+
+async function tempDir(t: { after(fn: () => Promise<void>): void }): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-saved-events-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('saved events: a value shown in step 1 and remembered in step 2 is gone from events.jsonl after finish; that screen\'s screenshots are withheld', async (t) => {
+  const dir = await tempDir(t);
+  const CODE = '482913';
+  const tc = compiled({ steps: [act('Open the pairing screen'), remember('code', 'id:pair_code'), act('Type ${memory.code} into the field')], memory: ['code'] });
+  const h = harness([tap(), reply({ ...base, decision: { status: 'done', reason: `the code ${CODE} is shown` } }), tap(), done()], tc);
+  h.alice.screen = [node({ id: 'pair_code', text: CODE }), node({ index: 2, id: 'next', text: 'Next' })];
+  const warnings: string[] = [];
+  const sink = jsonlSink(dir, { warn: (m) => warnings.push(m) });
+  const r = await runTest(h.input({ devices: undefined, sink }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.deepEqual(warnings, []);
+
+  const { raw, lines, observes } = await savedEvents(dir);
+  assert.ok(!raw.includes(CODE), raw.match(/.{60}482913.{20}/)?.[0]);
+  assert.ok(raw.includes('the code ${memory.code} is shown'), 'the model\'s reasoning before the read is masked');
+  assert.equal(lines.at(-1)?.type, 'result');
+  assert.equal(lines.at(-1)?.memoryMasked, true);
+  // Step 1's screens showed the value as text: their screenshots are withheld. Step 3's hierarchy
+  // was already masked when it was sent: kept, as before.
+  const before = observes.filter((o) => o.index === 0).map((o) => o.event!.observation!.screenshot);
+  const after = observes.filter((o) => o.index === 2).map((o) => o.event!.observation!.screenshot);
+  assert.ok(before.length > 0 && after.length > 0);
+  assert.ok(before.every((s) => s.omitted === 'memory' && s.bytes === 5 && s.file === undefined), JSON.stringify(before));
+  assert.ok(after.every((s) => typeof s.file === 'string'), JSON.stringify(after));
+  const onDisk = (await readdir(dir)).filter((n) => n.startsWith('screenshot-')).sort();
+  assert.deepEqual(onDisk, after.map((s) => s.file).sort(), 'the withheld files are deleted');
+  assert.deepEqual(sink.artifacts!().filter((f) => f.includes('screenshot-')).map((f) => path.basename(f)).sort(), onDisk, 'and not listed');
+  assert.ok(!(await readdir(dir)).some((n) => n.endsWith('.part')), 'no temp file is left');
+  // Ids, hashes and file names are kept: the file still parses as it did.
+  assert.ok(lines.every((l) => typeof l.type === 'string' && !l.type.includes('${')));
+});
+
+test('saved events, multi-device: a value bob showed before alice remembered it is masked in every line, on both devices', async (t) => {
+  const dir = await tempDir(t);
+  const CODE = 'PAIR-7731';
+  const tc = compiled({
+    devices: TWO,
+    steps: [act('Show the pairing code', 'bob'), act('Open the pairing screen', 'alice'), remember('code', 'id:pair_code', 'alice'), act('Type ${memory.code}', 'bob')],
+    memory: ['code'],
+  });
+  const h = harness([done(), done(), tap(), done()], tc);
+  h.bob.screen = [node({ id: 'shown', text: `Code: ${CODE}` })];
+  h.alice.screen = [node({ id: 'pair_code', text: CODE })];
+  const sink = jsonlSink(dir);
+  const r = await runTest(h.input({ sink }));
+  assert.equal(r.status, 'passed', r.message);
+  const { raw, observes } = await savedEvents(dir);
+  assert.ok(!raw.includes(CODE), raw.match(/.{60}PAIR-7731.{20}/)?.[0]);
+  const shotsOf = (index: number) => observes.filter((o) => o.index === index).map((o) => o.event!.observation!.screenshot);
+  for (const index of [0, 1]) assert.ok(shotsOf(index).length > 0 && shotsOf(index).every((s) => s.omitted === 'memory'), `step ${index}: ${JSON.stringify(shotsOf(index))}`);
+  assert.ok(shotsOf(3).every((s) => typeof s.file === 'string'), 'bob\'s screens after the read are kept');
+  assert.ok(raw.includes('Code: ${memory.code}'));
+});
+
+test('saved events: no memory, no rewrite; a crash before finish leaves the old file; a failed rewrite is a warning that keeps it', async (t) => {
+  const dir = await tempDir(t);
+  const CODE = '482913';
+  const observe = (n: number): TestEvent => ({
+    type: 'agent', index: 0,
+    event: { type: 'observe', hash: 'h', observation: { screenshot: shot(n), hierarchy: [node({ text: CODE })], foregroundApp: 'com.example.app', takenAt: 0 } },
+  });
+  const result = { testId: 't', status: 'passed' } as unknown as TestResult;
+  const redactMemory = (text: string): string => text.replaceAll(CODE, '${memory.code}');
+
+  // No memory: finish stays synchronous and the file is as written.
+  const plain = jsonlSink(path.join(dir, 'plain'));
+  plain.onEvent!(observe(1));
+  assert.equal(plain.finish(result), undefined);
+  assert.ok((await readFile(path.join(dir, 'plain', EVENTS_FILE), 'utf8')).includes(CODE));
+
+  // A process that exits before finish (or while rewriting) leaves events.jsonl as it was written:
+  // the documented residual. A half-written copy is deleted when a sink is next created there.
+  const crashed = path.join(dir, 'crashed');
+  jsonlSink(crashed).onEvent!(observe(1));
+  assert.ok((await readFile(path.join(crashed, EVENTS_FILE), 'utf8')).includes(CODE));
+  await writeFile(path.join(crashed, '.events.jsonl.part'), 'half');
+  jsonlSink(crashed);
+  assert.equal(existsSync(path.join(crashed, '.events.jsonl.part')), false);
+
+  // A rewrite that cannot be written is a warning; the file and its screenshot stay as they were.
+  const failing = path.join(dir, 'failing');
+  const warnings: string[] = [];
+  const sink = jsonlSink(failing, { warn: (m) => warnings.push(m) });
+  sink.onEvent!(observe(1));
+  await mkdir(path.join(failing, '.events.jsonl.part'));
+  await sink.finish(result, { redactMemory });
+  // (The directory in the way of the copy cannot be deleted either: a second warning.)
+  assert.ok(warnings.some((w) => /events\.jsonl could not be rewritten with the remembered values masked/.test(w)), JSON.stringify(warnings));
+  const kept = await readFile(path.join(failing, EVENTS_FILE), 'utf8');
+  assert.ok(kept.includes(CODE) && kept.includes('"file":"screenshot-0001.png"'));
+  assert.equal(existsSync(path.join(failing, 'screenshot-0001.png')), true);
+
+  // The same events with a working rewrite: masked, the screenshot withheld.
+  const ok = path.join(dir, 'ok');
+  const fine = jsonlSink(ok);
+  fine.onEvent!(observe(1));
+  fine.onEvent!({ type: 'agent', index: 1, event: { type: 'observe', hash: 'h', observation: { screenshot: shot(2), hierarchy: [node({ text: 'Next' })], foregroundApp: 'com.example.app', takenAt: 0 } } });
+  await fine.finish(result, { redactMemory });
+  const { raw, observes } = await savedEvents(ok);
+  assert.ok(!raw.includes(CODE));
+  assert.deepEqual(observes.map((o) => o.event!.observation!.screenshot), [{ omitted: 'memory', bytes: 5 }, { file: 'screenshot-0002.png', bytes: 5 }]);
+  assert.deepEqual((await readdir(ok)).sort(), [EVENTS_FILE, 'screenshot-0002.png']);
 });

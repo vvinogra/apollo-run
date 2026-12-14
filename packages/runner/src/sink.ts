@@ -1,5 +1,7 @@
-import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { redactDeep } from './memory.js';
 import type { ArtifactSink, TestResult } from './run-test.js';
 import { VIDEO_PART_FILE, videoPartFileName } from './video.js';
 
@@ -16,6 +18,12 @@ export interface JsonlSinkOptions {
 
 export const EVENTS_FILE = 'events.jsonl';
 
+/** Where the masked copy of events.jsonl is written before it replaces it (a dot-name, never served). */
+const EVENTS_REWRITE_FILE = `.${EVENTS_FILE}.part`;
+
+/** A screenshot the sink wrote (`screenshot-0001.png`, ...). */
+const SHOT_FILE = /^screenshot-\d{4,}\.png$/;
+
 /** The videos runTest records next to events.jsonl (`recordVideo`): `video.mp4`, `video-<role>.mp4`. */
 const VIDEO_FILE = /^video(-[a-z][a-z0-9_-]*)?\.mp4$/;
 
@@ -23,6 +31,66 @@ const VIDEO_FILE = /^video(-[a-z][a-z0-9_-]*)?\.mp4$/;
 const SECRET_PLACEHOLDER = /\$\{secrets\.[A-Za-z0-9_-]+\}/;
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Whether `redact` (applied as redactDeep applies it) changes any string of `value`. */
+function holdsValue(value: unknown, redact: (text: string) => string): boolean {
+  let hit = false;
+  redactDeep(value, (text) => {
+    if (!hit && redact(text) !== text) hit = true;
+    return text;
+  });
+  return hit;
+}
+
+/**
+ * The observations in `value` (objects with a written `screenshot` and a `hierarchy`) whose
+ * hierarchy holds a value `redact` masks: each screenshot becomes `{ omitted: 'memory', bytes }`
+ * in place, and its file name is added to `withheld`.
+ */
+function withholdShots(value: unknown, redact: (text: string) => string, withheld: string[]): void {
+  if (Array.isArray(value)) {
+    for (const v of value) withholdShots(v, redact, withheld);
+    return;
+  }
+  if (!isRecord(value)) return;
+  const shot = value.screenshot;
+  if (isRecord(shot) && typeof shot.file === 'string' && SHOT_FILE.test(shot.file) && 'hierarchy' in value && holdsValue(value.hierarchy, redact)) {
+    withheld.push(shot.file);
+    value.screenshot = { omitted: 'memory', ...(typeof shot.bytes === 'number' ? { bytes: shot.bytes } : {}) };
+  }
+  for (const [key, v] of Object.entries(value)) if (key !== 'screenshot') withholdShots(v, redact, withheld);
+}
+
+/**
+ * One events.jsonl line with every string `redact` masks replaced (redactDeep: fixed codes, file
+ * names and hashes are kept, so the line still parses as it did), and the screenshots of
+ * observations whose hierarchy held a value left out (withholdShots). The result line gets
+ * `memoryMasked: true`. A line that changes in nothing is returned as it was; one that is not JSON
+ * (never written by the sink) is masked as text.
+ */
+function maskLine(line: string, redact: (text: string) => string, withheld: string[]): string {
+  let record: unknown;
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return redact(line);
+  }
+  const before = withheld.length;
+  withholdShots(record, redact, withheld);
+  let changed = withheld.length > before;
+  const masked = redactDeep(record, (text) => {
+    const out = redact(text);
+    if (out !== text) changed = true;
+    return out;
+  });
+  if (isRecord(masked) && masked.type === 'result') {
+    masked.memoryMasked = true;
+    changed = true;
+  }
+  return changed ? JSON.stringify(masked) : line;
+}
 
 /**
  * A per-test artifact sink: every event, then the result, as one JSON line each in
@@ -56,6 +124,28 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
  * Windows: the dot-name does not hide a part file there (only the report server refuses to serve
  * it), and one the recorder still has open cannot be deleted (EBUSY): that is a warning, and
  * `finish`, after the recorder stopped, deletes it.
+ *
+ * Remembered values (`finish`'s `redactMemory`, set by runTest only when the attempt's memory holds
+ * values, so a test without memory pays nothing): runTest masks every event from a `remember`
+ * step's read on, but the events before it went out holding what was on screen (a step whose
+ * screen showed the one-time code it later remembers, the model's reasoning about it). After the
+ * result line, `finish` rewrites events.jsonl through `redactMemory`: line by line (one line in
+ * memory at a time), into `.events.jsonl.part`, synced, then renamed over events.jsonl, so a reader
+ * sees the old file or the new one, never a mix (report-web's live tail sees a new file and reads
+ * it again). Strings are masked as runTest masks events (`redactDeep`: fixed codes, hashes, model
+ * ids and file names are kept, so a value that is such a word never breaks the parse); the result
+ * line gets `memoryMasked: true`, which says no stored value is left in the file's text. A
+ * screenshot is pixels: one whose observation's recorded hierarchy held a stored value (in a
+ * step's text, label, hint or id) is withheld: its file is deleted, it is left out of `artifacts()`,
+ * and the event keeps `{ omitted: 'memory', bytes }`. One whose hierarchy did not hold it is kept,
+ * even though the value may be in its pixels (an image, a web view the hierarchy cannot read).
+ * Screenshots taken after the read keep the rule of runTest: their hierarchy is masked and they
+ * are kept, as a remembered value is not a secret (secrets omit them, above). Residuals: a process
+ * that exits before `finish` (a crash, a second Ctrl-C) or during the rewrite leaves events.jsonl
+ * as it was written, with the values in the events before the read (a leftover `.part` file is
+ * deleted when a sink is next created for the dir); a rewrite that fails (disk full, a reader
+ * holding the file open on Windows) is a warning and leaves it too; a screenshot that cannot be
+ * deleted is a warning (its event says omitted).
  */
 export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSink {
   const scrub = opts.scrub ?? ((s: string) => s);
@@ -91,6 +181,8 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   // A recording an earlier run left unkept (its process exited before the sink finished), and the
   // videos an earlier run kept: this attempt keeps its own or none.
   sweep(true);
+  // A masked copy an earlier run left half-written (its process exited while rewriting).
+  remove(EVENTS_REWRITE_FILE);
   const events = path.join(dir, EVENTS_FILE);
   writeFileSync(events, '');
   const files = [events];
@@ -149,6 +241,41 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     typeof record === 'object' && record !== null && (record as { type?: unknown }).type === 'video';
   /** `video` events, held until `finish`. */
   const held: { type: 'video'; file?: unknown }[] = [];
+  /** events.jsonl again, with every stored remembered value masked (see the top of this function). */
+  const rewrite = async (redact: (text: string) => string): Promise<void> => {
+    const part = path.join(dir, EVENTS_REWRITE_FILE);
+    const withheld: string[] = [];
+    const input = createReadStream(events, { encoding: 'utf8' });
+    let fd: number | undefined;
+    try {
+      fd = openSync(part, 'w');
+      for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+        if (line !== '') writeSync(fd, `${maskLine(line, redact, withheld)}\n`);
+      }
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      renameSync(part, events);
+    } catch (err) {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Already reported: the rewrite failed.
+        }
+      }
+      remove(EVENTS_REWRITE_FILE);
+      warn(`${events} could not be rewritten with the remembered values masked, so the events before each remember step may still hold its value: ${messageOf(err)}`);
+      return;
+    } finally {
+      input.destroy();
+    }
+    for (const name of withheld) {
+      const at = files.indexOf(path.join(dir, name));
+      if (at >= 0) files.splice(at, 1);
+      remove(name);
+    }
+  };
   const shown = (file: string): string => {
     if (!opts.relativeTo) return file;
     const rel = path.relative(opts.relativeTo, file);
@@ -160,7 +287,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
       if (isVideo(event)) held.push(event);
       else write(event);
     },
-    finish: (result) => {
+    finish: (result, saved) => {
       extra = opts.resultArtifacts?.(result) ?? [];
       const last = { type: 'result', result };
       // The result can reveal a secret too: known before any video is kept.
@@ -172,6 +299,8 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
       write(last);
       // Whatever recording of the attempt is still here was not kept; after a secret, none is.
       sweep(secretSeen);
+      // Only an attempt whose memory holds values: the events before its remember steps may hold them.
+      if (saved?.redactMemory) return rewrite(saved.redactMemory);
     },
     artifacts: () => [...files, ...extra].map(shown),
   };

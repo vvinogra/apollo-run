@@ -580,7 +580,7 @@ test('screenshots: inline up to the cap; over it, not a PNG, refused or left out
   assert.equal(linked.shot?.inline, false);
   assert.match(linked.shot?.note ?? '', /refused/);
   assert.equal(linked.blocks, 1);
-  assert.deepEqual((await shotOf(4)).shot, { path: null, omitted: true, inline: false, bytes: null, note: 'the run left it out: a secret may have been on screen' });
+  assert.deepEqual((await shotOf(4)).shot, { path: null, omitted: true, inline: false, bytes: null, note: 'the run left it out: a secret or remembered value may have been on screen' });
 });
 
 test('invalid ids, traversal and symlinks out of the run are refused', async (t) => {
@@ -1303,15 +1303,17 @@ test('a real run with a remember step: the runner\'s messages as they are today,
   assert.equal(status.outcome, 'passed', JSON.stringify(status));
 
   // What the runner writes today: the remember message gives the length and the selector, later
-  // messages and events keep ${memory.code}, and the value is in the file only in what was observed
-  // before the remember step read it.
+  // messages and events keep ${memory.code}, and at the end of the attempt the events written before
+  // the remember step read it are masked too (appolo-gqi.6): the value is nowhere in the file, and
+  // the screenshots whose screen showed it are left out.
   const raw = await readFile(path.join(w.root, 'artifacts', 'mcp', status.runId, 'tests', 'pair', 'events.jsonl'), 'utf8');
   const records = raw.trim().split('\n').map((line) => JSON.parse(line) as { type: string; step?: { kind: string; text: string; message: string } });
   const ends = records.filter((r) => r.type === 'step-end').map((r) => r.step!);
   assert.deepEqual([ends[2]?.kind, ends[2]?.text, ends[2]?.message], ['remember', 'remember code: text of id:pair_code', 'remembered code (6 characters) from "id:pair_code"']);
   assert.equal(ends[4]?.text, JSON.stringify({ visible: 'text:${memory.code}' }));
   assert.match(ends[4]?.message ?? '', /^"text:\$\{memory\.code\}" is visible/);
-  assert.ok(raw.includes(REMEMBERED));
+  assert.ok(!raw.includes(REMEMBERED));
+  assert.equal((records.at(-1) as { memoryMasked?: boolean }).memoryMasked, true);
 
   for (let step = 0; step <= 4; step++) {
     const { out, result } = await inspect(w, { runId: status.runId, testId: 'pair', step, includeScreenshot: true });
@@ -1319,6 +1321,7 @@ test('a real run with a remember step: the runner\'s messages as they are today,
     assert.deepEqual(out.unmaskedMemory, []);
     if (step === 0) assert.equal(out.step?.screenshot?.inline, true, 'the home screen, before the code was shown');
     if (step === 1 || step === 3) assert.equal(out.step?.screenshot?.inline, false, `step ${step} shows the code`);
+    if (step === 1) assert.equal(out.step?.screenshot?.omitted, true, 'left out by the runner: its screen showed the code before it was remembered');
     if (step === 3) assert.ok(out.step?.actions.some((a) => a.text === 'input_text "${memory.code}"'), JSON.stringify(out.step?.actions));
     if (step === 4) assert.match(out.step?.message ?? '', /^"text:\$\{memory\.code\}" is visible/);
   }

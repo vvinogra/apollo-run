@@ -182,9 +182,12 @@ then shows the video instead of the screenshot:
   that cannot be read, gets no reason either.
 - A value a later step uses (`${memory.x}` in its goal or assertion) is not hidden: the text the
   agent typed, its reasoning and an assertion's message can hold it, as they can any other text.
-- The hiding happens in the viewer only. The runner's own files (`summary.json`, `events.jsonl`)
-  still hold the value, and the viewer serves them as they are under `/files/`. Keeping it out of
-  those files is a runner change, tracked as `appolo-ins.5`.
+- The runner masks remembered values in its own files too (`appolo-ins.5`), and when an attempt
+  finishes it rewrites its `events.jsonl` with every value masked, also in the events written
+  before the value was read, leaving out each screenshot whose screen showed it as text
+  (`appolo-gqi.6`; the event's screenshot is `{ omitted: 'memory' }`, shown like one left out for a
+  secret). An attempt whose process exited before it finished, or an older runner's files, can
+  still hold the value, and the viewer serves the files as they are under `/files/`.
 
 ## Layout
 

@@ -441,9 +441,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
           // Only a sink that keeps or deletes the videos gets them recorded (runTest checks it).
           ...(sink?.handlesVideo === true ? { handlesVideo: true } : {}),
-          finish: (r) => {
+          finish: (r, saved) => {
             finishCalled = true;
-            return sink?.finish(r);
+            return sink?.finish(r, saved);
           },
         };
         let networkCapture: NetworkCaptureHook | undefined;

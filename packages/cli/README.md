@@ -114,8 +114,12 @@ A video holds every frame of the attempt and cannot be scrubbed:
 - Windows: the dot-name does not hide the file (only the report server refuses it), and a file
   the recorder still has open cannot be deleted (EBUSY): a `warning:` line, and the sink deletes
   it when the attempt finishes.
-- Remembered values (`${memory.x}`) do not stop a recording, as they do not stop screenshots:
-  they are not secrets.
+- Remembered values (`${memory.x}`) do not stop a recording, nor the screenshots taken from
+  their `remember` step on: they are not secrets. When the attempt finishes, its `events.jsonl` is
+  rewritten with every remembered value masked, also in the events written before the value was
+  read, and a screenshot from before the read whose screen showed the value as text is deleted
+  (its event keeps `{ omitted: 'memory' }`). A process that exits before the attempt finishes
+  leaves the file as it was written.
 
 ## `appolo mcp serve | install | uninstall`
 

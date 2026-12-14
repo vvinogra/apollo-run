@@ -102,7 +102,9 @@ Android:
   previously reach the command line).
 - Session-token interceptor and `GetDriverInfo.device_id` (see above).
 - `EnterText` with `should_erase_text` and no count clears the field with one
-  `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands.
+  `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands. The field is
+  the text field with input focus (the system's input-focus lookup); nodes in the
+  on-screen keyboard's window are never used, even when one of them is focused.
 - No `java.time` (API 26+): the device time is formatted with
   `SimpleDateFormat`, so the driver runs on its minSdk 23.
 - `Home` and `Back` send the key with `pressKeyCode` and succeed when it is

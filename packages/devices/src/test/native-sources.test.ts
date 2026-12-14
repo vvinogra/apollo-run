@@ -27,6 +27,17 @@ test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 ke
   assert.match(impl, /AppoloActions\.clearFocusedField\(\)\s*\n\s*DeviceActions\.enterText\(request\.value, false, 0\)/);
 });
 
+test('Android: clearing finds the input-focused text field, never a node in the keyboard window (appolo-gsv)', () => {
+  const actions = read(android, 'action/AppoloActions.kt');
+  assert.match(actions, /findFocus\(AccessibilityNodeInfo\.FOCUS_INPUT\)/);
+  assert.match(actions, /it\.window\?\.type != AccessibilityWindowInfo\.TYPE_INPUT_METHOD/);
+  assert.match(actions, /window\.type == AccessibilityWindowInfo\.TYPE_INPUT_METHOD\) continue/);
+  assert.match(actions, /node\.isFocused && isTextField\(node\)/);
+  assert.match(actions, /node\.isEditable \|\| node\.actionList\.contains\(AccessibilityNodeInfo\.AccessibilityAction\.ACTION_SET_TEXT\)/);
+  // The old lookup took the first focused node in window order, the keyboard's included.
+  assert.doesNotMatch(actions, /getStableFocusedNode/);
+});
+
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {
   const server = read(android, 'grpc/GrpcDriverServer.kt');
   assert.match(server, /ServerInterceptors\.intercept\(service, SessionTokenInterceptor\(token\)\)/);

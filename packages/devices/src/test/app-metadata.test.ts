@@ -125,7 +125,7 @@ test('device builds go to devices, simulator builds to simulators', () => {
   assert.match(iosAppProblems(dev, sim).join(), /device build.*simulators need/);
   // An .ipa is a device archive even if its plist does not say so.
   const unknownIpa: IosAppMetadata = { ...dev, supportedPlatforms: [], platformName: undefined, target: 'unknown' };
-  assert.match(iosAppProblems(unknownIpa, sim).join(), /device build/);
+  assert.match(iosAppProblems(unknownIpa, sim).join(), /an \.ipa is a device archive/);
   assert.match(iosAppProblems(dev, { platform: 'android', kind: 'physical', osVersion: '14' }).join(), /android device, not iOS/);
 });
 

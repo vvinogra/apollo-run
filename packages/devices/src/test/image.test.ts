@@ -39,3 +39,30 @@ test('images: real PNG/JPEG bytes, absolute paths, symlinks resolved, size cappe
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ImageStage: a checked private copy under a content-hash name, removed on dispose', async () => {
+  const { ImageStage } = await import('../core/image.js');
+  const { existsSync, mkdtempSync: mk, readFileSync, writeFileSync: wr, symlinkSync, statSync, rmSync: rm } = await import('node:fs');
+  const { tmpdir: td } = await import('node:os');
+  const { join: j } = await import('node:path');
+  const dir = mk(j(td(), 'appolo-stage-'));
+  try {
+    const png = j(dir, 'a b.png');
+    wr(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]));
+    const link = j(dir, 'link.png');
+    symlinkSync(png, link);
+    const stage = new ImageStage();
+    const a = stage.stage('x', png);
+    const b = stage.stage('x', link);
+    assert.match(a.name, /^appolo-[0-9a-f]{16}\.png$/);
+    assert.equal(a.path, b.path, 'same bytes, same copy');
+    assert.ok(!a.path.includes(' '));
+    assert.deepEqual(readFileSync(a.path), readFileSync(png));
+    assert.equal(statSync(a.path).mode & 0o077, 0, 'private to this user');
+    assert.throws(() => stage.stage('x', dir), /not a regular file/);
+    stage.dispose();
+    assert.ok(!existsSync(a.path));
+  } finally {
+    rm(dir, { recursive: true, force: true });
+  }
+});

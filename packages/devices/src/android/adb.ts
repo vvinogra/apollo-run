@@ -64,7 +64,12 @@ export class Adb {
       throw new TypeError(`invalid adb server port: ${String(portRaw)}`);
     }
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
+    const socket = env['ADB_SERVER_SOCKET'];
+    this.remote = (host !== undefined && host !== '' && !isLoopbackHost(host))
+      || (socket !== undefined && socket !== '' && !/^tcp:(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(socket));
   }
+
+  private readonly remote: boolean;
 
   /** The same adb (path, server, runner) with another shell policy, e.g. one locked to the app under test. */
   withPolicy(policy: AdbShellPolicy): Adb {
@@ -106,9 +111,12 @@ export class Adb {
     return r.stdout;
   }
 
-  /** True when commands go to an adb server on another host (`-H`): host paths are not the server's. */
+  /**
+   * True when commands go to an adb server on another host (a non-loopback `-H`, or an inherited
+   * `ADB_SERVER_SOCKET` that is not a loopback `tcp:` address): host paths are not the server's.
+   */
   get remoteServer(): boolean {
-    return this.serverArgs.includes('-H');
+    return this.remote;
   }
 
   /**
@@ -269,3 +277,7 @@ export const ANDROID_KEYCODES: Record<string, string> = {
   right: 'KEYCODE_DPAD_RIGHT', center: 'KEYCODE_DPAD_CENTER', menu: 'KEYCODE_MENU', search: 'KEYCODE_SEARCH',
   play_pause: 'KEYCODE_MEDIA_PLAY_PAUSE', app_switch: 'KEYCODE_APP_SWITCH',
 };
+
+function isLoopbackHost(h: string): boolean {
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+}

@@ -20,9 +20,7 @@ import {
 } from '@appolo/security';
 import type { BiometricResult, DriverAction } from '../types.js';
 import { assertPushContent } from '../core/push.js';
-import { assertImageFile } from '../core/image.js';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -100,6 +98,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private network: { offline: boolean; speed?: string; delay?: string } = { offline: false };
   private dropNetworkCleanup: (() => void) | null = null;
   private networkOp: Promise<void> = Promise.resolve();
+  private images: ImageStage | null = null;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -384,30 +383,51 @@ export class AndroidDriver extends GrpcDriverBase {
    */
   private async injectImage(a: Extract<DriverAction, { type: 'inject_image' }>, signal?: AbortSignal): Promise<void> {
     const s = this.serial;
-    const image = assertImageFile('inject_image', a.path);
+    if (a.to !== 'camera' && a.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(a.to)}: camera or gallery`);
     if (a.to === 'camera') {
       if (!isEmulatorSerial(s)) throw new DriverActionError('inject_image', `camera injection needs an Android emulator; ${s} is a physical device (use to: gallery)`);
       if (this.adb.remoteServer) throw new DriverActionError('inject_image', 'camera injection needs a local adb server: the emulator reads the image path on its own host');
-      try {
-        await this.adb.emu(s, ['virtualscene-image', 'wall', assertVirtualSceneImagePath(image.path)], { signal });
-      } catch (e) {
-        throw new DriverActionError('inject_image', (e as Error).message, { cause: e });
-      }
-      return;
     }
-    if (a.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(a.to)}: camera or gallery`);
-    const name = `appolo-${createHash('sha256').update(readFileSync(image.path)).digest('hex').slice(0, 16)}.${image.type === 'png' ? 'png' : 'jpg'}`;
+    const image = this.stageImage(a.path);
     try {
-      const dest = await this.adb.pushMedia(s, image.path, name, signal);
-      // API 29+: MediaProvider rescan; older releases: the scan broadcast, pinned to the provider.
-      const scan = await this.adb.shell(s, ['content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary'], { signal });
-      if (scan.code !== 0 || /Exception|Error/.test(scan.stdout + scan.stderr)) {
+      if (a.to === 'camera') {
+        await this.adb.emu(s, ['virtualscene-image', 'wall', assertVirtualSceneImagePath(image.path)], { signal });
+        return;
+      }
+      const dest = await this.adb.pushMedia(s, image.path, image.name, signal);
+      const sdk = Number.parseInt(await this.adb.getprop(s, 'ro.build.version.sdk'), 10);
+      if (Number.isFinite(sdk) && sdk < 29) {
         await this.adb.shellChecked(s, ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${dest}`, '-p', 'com.android.providers.media'], { signal });
+      } else {
+        const scan = await this.adb.shell(s, ['content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary'], { signal });
+        if (scan.code !== 0 || /Exception|Error/.test(scan.stdout + scan.stderr)) {
+          throw new Error(`media scan failed (${scan.code}): ${(scan.stderr || scan.stdout).trim().slice(0, 300)}`);
+        }
+      }
+      // Neither the scan call nor the broadcast reports the result: wait until the provider lists it.
+      const deadline = this.clock.now() + GALLERY_INDEX_TIMEOUT_MS;
+      for (;;) {
+        const q = await this.adb.shell(s, ['content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name', '--where', `_display_name='${image.name}'`], { signal });
+        if (q.code === 0 && q.stdout.includes(`_display_name=${image.name}`)) return;
+        if (this.clock.now() >= deadline) throw new Error(`${image.name} was pushed but the media provider did not index it within ${GALLERY_INDEX_TIMEOUT_MS / 1000} s`);
+        await this.clock.sleep(250, signal);
       }
     } catch (e) {
+      if (signal?.aborted) throw e;
       throw new DriverActionError('inject_image', (e as Error).message, { cause: e });
     }
   }
+
+  /** A private, checked copy of the image (see ImageStage); the directory goes with the driver. */
+  private stageImage(file: string): { path: string; name: string } {
+    if (!this.images) {
+      const images = new ImageStage();
+      this.images = images;
+      this.cleanup.add('images', () => { images.dispose(); this.images = null; });
+    }
+    return this.images.stage('inject_image', file);
+  }
+
 
   /**
    * Offline: a loopback capture proxy (reached over `adb reverse`, which survives the radios going
@@ -637,6 +657,9 @@ export const ANDROID_ENROLL_HINT = 'no fingerprint is enrolled on this emulator:
   + 'then save the AVD snapshot';
 
 /** How long the simulated finger rests on the sensor before it is lifted. */
+/** How long a pushed image may take to show up in the media provider after the scan. */
+export const GALLERY_INDEX_TIMEOUT_MS = 5_000;
+
 export const FINGER_HOLD_MS = 300;
 
 /**

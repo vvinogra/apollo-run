@@ -1170,3 +1170,46 @@ test('an invalid shards value is a config problem and runs nothing', async (t) =
   assert.deepEqual(h.acquired, []);
   assert.equal(out.exitCode, 2);
 });
+
+test('a multi-device lease: devices reach runTest, a timeout with a hung role releases with reset, a failed release is a device problem', async (t) => {
+  const h = await harness([]);
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const two = (id: string, extra: Partial<CompiledTest> = {}): CompiledTest => ({
+    ...compiled(id),
+    devices: [{ role: 'alice' }, { role: 'bob' }],
+    steps: [{ kind: 'action', text: 'Tap Next', source, device: 'alice' }, { kind: 'action', text: 'Tap Next', source, device: 'bob' }],
+    ...extra,
+  });
+  h.input = { ...h.input, tests: [two('ok'), two('hung', { timeout_s: 0.05 }), two('badrelease')] };
+  h.input.llm = (meter) => fakeLlm({ planner: [tap(), done(), tap(), done()] }, { meter, pricing: PRICING }).llm;
+  let open!: () => void;
+  const gate = new Promise<void>((r) => { open = r; });
+  const apps: Record<string, { alice: FakeApp; bob: FakeApp }> = {};
+  h.input.acquireDriver = async (test): Promise<DriverLease> => {
+    const alice = new FakeApp(counterApp());
+    const bob = new FakeApp(counterApp());
+    apps[test.id] = { alice, bob };
+    if (test.id === 'hung') bob.perform = async () => { await gate; };
+    return {
+      driver: alice,
+      platform: 'android',
+      devices: { alice: { driver: alice }, bob: { driver: bob } },
+      release: ({ reset }) => {
+        h.released.push({ testId: test.id, reset });
+        if (test.id === 'badrelease') throw new Error('bob: dispose failed');
+      },
+    };
+  };
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const out = await runSuite(h.input).finally(() => clearTimeout(keepAlive));
+  open();
+  assert.equal(out.results[0]!.status, 'passed', out.results[0]!.message);
+  assert.equal(apps.ok!.alice.data.count, 1, 'alice tapped once');
+  assert.equal(apps.ok!.bob.data.count, 1, 'bob tapped once');
+  assert.deepEqual(out.results[0]!.steps.map((s) => s.device), ['alice', 'bob']);
+  assert.equal(out.results[1]!.reason, 'timeout');
+  assert.equal(out.results[1]!.deviceSettled, false);
+  assert.deepEqual(h.released, [{ testId: 'ok', reset: false }, { testId: 'hung', reset: true }, { testId: 'badrelease', reset: false }]);
+  assert.ok(out.problems.some((p) => p.kind === 'device' && p.testId === 'badrelease' && /bob: dispose failed/.test(p.message)));
+  assert.equal(out.exitCode, 2);
+});

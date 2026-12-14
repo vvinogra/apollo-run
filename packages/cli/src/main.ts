@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import { createDevicePool, type DeviceFilter, type DevicePool } from '@appolo/devices';
+import { createDevicePool, type DeviceFilter, type DevicePool, type Driver } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
 import {
   FileReplayCache,
@@ -422,14 +422,59 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       }
       : undefined;
 
+    /**
+     * A multi-device test: one device per role, all or none (`acquireMany`). A role's platform is
+     * its own, else `--platform`, else the test's single `platforms:` entry, else any. Each role
+     * gets the app id of its leased device's platform. No build is hashed: the replay cache is
+     * off for multi-device tests. `--device` picks one device, so it cannot serve several roles.
+     */
+    const leaseRoles = async (p: CliPool, test: CompiledTest, signal?: AbortSignal): Promise<DriverLease> => {
+      const roles = test.devices!;
+      if (opts.device !== undefined) {
+        throw new Error(`--device selects one device, but test ${test.id} declares devices: (${roles.map((r) => r.role).join(', ')}); run it without --device`);
+      }
+      if (!p.acquireMany) throw new Error('this device pool cannot lease several devices for one test');
+      const single = test.platforms?.length === 1 ? test.platforms[0] : undefined;
+      const filters: DeviceFilter[] = roles.map((r) => {
+        const platform = r.platform ?? opts.platform ?? single;
+        return platform ? { platform } : {};
+      });
+      const drivers = await p.acquireMany(filters, signal);
+      const releaseAll = async (): Promise<void> => {
+        const out = await Promise.allSettled(drivers.map((d) => p.release(d)));
+        const failed = out.flatMap((o, i) => (o.status === 'rejected' ? [`${roles[i]!.role} (${drivers[i]!.device.id}): ${messageOf(o.reason)}`] : []));
+        if (failed.length) throw new Error(failed.join('; '));
+      };
+      try {
+        const devices: Record<string, { driver: Driver; platform: 'android' | 'ios'; appIds?: string[] }> = {};
+        for (const [i, r] of roles.entries()) {
+          const driver = drivers[i]!;
+          const platform = driver.device.platform;
+          const own = app[platform];
+          devices[r.role] = { driver, platform, ...(own ? { appIds: [own] } : {}) };
+        }
+        return {
+          driver: drivers[0]!,
+          platform: drivers[0]!.device.platform,
+          devices,
+          // TODO(reset): as for one device, releasing disposes each driver session but does not reset the device.
+          release: releaseAll,
+        };
+      } catch (err) {
+        await releaseAll().catch(() => {});
+        throw err;
+      }
+    };
+
     // With a spec or config problem nothing runs; runSuite still writes the reports.
     const tests = problems.length || !plan || !config ? [] : plan.selected;
     const result = await runSuite({
       suiteName: workspace ? path.basename(workspace.root) : 'appolo',
       tests,
-      acquireDriver: async (_test, signal): Promise<DriverLease> => {
+      acquireDriver: async (test, signal): Promise<DriverLease> => {
         pool ??= deps.createPool();
         const p = pool;
+        if (test.devices) return leaseRoles(p, test, signal);
         const driver = await p.acquire(filter, signal);
         // Hash this platform's build before the test (and its budget) starts; never rejects.
         if (cache) await pinBuild(driver.device.platform);

@@ -102,7 +102,7 @@ function readStringPool(buf: Buffer, start: number, end: number): StringPool {
       if (p + bytes > end) throw new AxmlError('string pool entry is out of range');
       // No check reads a string this long (a long meta-data value, say): keep the document readable without it.
       if (bytes > MAX_STRING_BYTES) return '';
-      charge(bytes);
+      charge(2 * bytes); // the decoded string can take 2 bytes per character
       return buf.toString('utf8', p, p + bytes);
     }
     let units = u16(buf, p, end);

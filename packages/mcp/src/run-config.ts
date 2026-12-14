@@ -123,7 +123,7 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
   const inside = await insideWorkspace(workspace, userConfigPath, from);
   if (inside) {
     out.ignored.unshift(inside === 'home'
-      ? `${userConfigPath} is in a home directory whose .appolo/ holds a workspace's tests, flows, env or suites (a copy of a checkout), so its mcp: section is not trusted`
+      ? `${userConfigPath} is in a home directory that is part of a workspace (appolo.config.yaml, or .appolo/ with tests, flows, env or suites, in it or above it: a copy of a checkout), so its mcp: section is not trusted`
       : `${userConfigPath} is inside the workspace${workspace ? '' : ' (the directory it would be loaded from)'} or its git checkout, so its mcp: section is not trusted`);
     return out;
   }

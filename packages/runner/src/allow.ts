@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { ActionPolicy } from '@appolo/agent';
-import { APPOLO_DIR, YamlSource, type Workspace } from '@appolo/spec';
+import { APPOLO_DIR, CONFIG_FILE, YamlSource, type Workspace } from '@appolo/spec';
 import { insideWorkspace, isFile, type WorkspaceFrom } from './models-config.js';
 
 /**
@@ -142,7 +142,7 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
       } else {
         const inside = await insideWorkspace(opts.workspace, user, opts.from);
         if (inside === 'home') {
-          out.ignored.push(`${user}: allow: is ignored: this user-level config is in a home directory whose ${APPOLO_DIR}/ holds a workspace's tests, flows, env or suites (a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`);
+          out.ignored.push(`${user}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (${CONFIG_FILE}, or ${APPOLO_DIR}/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`);
         } else if (inside) {
           out.ignored.push(
             opts.workspace

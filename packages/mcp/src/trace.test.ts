@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
@@ -1535,10 +1535,42 @@ test('the other attempts are read through a cache: a second call parses none of 
   assert.deepEqual(twice.out.unmaskedMemory, ['code']);
   assert.equal(parsed.length, firstCount, 'the second call parses no other attempt again');
 
-  // A changed file (the runner's remask renames a new one over it) is read again.
-  await writeFile(path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl'), jsonl([...attempt1, plan(2, MARK)]));
+  // A file of the same size and mtime renamed over it (as the runner's remask does): only its inode
+  // differs, and it is read again. The mtime is pinned to whole seconds so the copy can carry it exactly.
+  const file = path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl');
+  const original = jsonl(attempt1);
+  const T = 1_700_000_000;
+  await utimes(file, T, T);
   await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
-  assert.ok(parsed.length > firstCount, 'a changed attempt is parsed again');
+  const pinned = await stat(file);
+  const renamed = original.replace('Check the code', 'Check the cod3');
+  assert.equal(Buffer.byteLength(renamed), Buffer.byteLength(original));
+  await writeFile(`${file}.part`, renamed);
+  await utimes(`${file}.part`, T, T);
+  await rename(`${file}.part`, file);
+  const swapped = await stat(file);
+  assert.equal(swapped.size, pinned.size);
+  assert.equal(swapped.mtimeMs, pinned.mtimeMs);
+  assert.notEqual(swapped.ino, pinned.ino);
+  let count = parsed.length;
+  await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
+  assert.ok(parsed.length > count, 'a same-size file with the same mtime renamed over the attempt (a new inode) is parsed again');
+
+  // The same size and inode, written in place with a new mtime: read again.
+  await writeFile(file, original.replace('Check the code', 'Check the coDe'));
+  await utimes(file, T + 5, T + 5);
+  const inPlace = await stat(file);
+  assert.equal(inPlace.size, swapped.size);
+  assert.equal(inPlace.ino, swapped.ino);
+  count = parsed.length;
+  await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
+  assert.ok(parsed.length > count, 'a same-size file written in place with a new mtime is parsed again');
+
+  // A file of another size is read again.
+  await writeFile(file, jsonl([...attempt1, plan(2, MARK)]));
+  count = parsed.length;
+  await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
+  assert.ok(parsed.length > count, 'a changed attempt is parsed again');
 });
 
 test('memoryMasked and the trace tool\'s own withholding: a step whose hierarchy did not hold the value but whose reasoning quoted it is not sent inline', async (t) => {

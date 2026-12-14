@@ -73,7 +73,7 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **THEN** the user config's `allow:` grants nothing, with a warning saying why, and its models config is untrusted; a user config outside the checkout grants its opt-ins
 
 #### Scenario: Home that is a copy of the checkout
-- **WHEN** HOME is a copy of the repository without `.git` (a container image) whose `.appolo/` holds `tests/`, `flows/`, `env/` or `suites/`
+- **WHEN** HOME is, or is inside, a copy of the repository without `.git` (a container image): `appolo.config.yaml` in it, its `.appolo/` holding `tests/`, `flows/`, `env/` or `suites/`, or either marker above it, whatever the cwd
 - **THEN** a user config under it grants nothing, with a warning, and its models config is untrusted, though `~/.appolo/` alone still makes no workspace; a home whose `.appolo/` holds only user state is trusted
 
 #### Scenario: Legacy mcp.allow

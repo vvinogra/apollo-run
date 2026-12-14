@@ -690,7 +690,7 @@ test('loadAllowConfig without a workspace: a user config in the cwd\'s git check
   assert.equal((await loadModelsConfig({ userConfigPath: outside, env: {}, cwd: checkout, home })).source.trusted, true);
 });
 
-test('loadAllowConfig: a home whose .appolo/ holds a workspace\'s tests (a copy of a checkout without .git) is not trusted; ~/.appolo/ with user state alone is', async (t) => {
+test('loadAllowConfig: a home that is part of a workspace (a copy of a checkout without .git: .appolo/ with tests, appolo.config.yaml, or a marker above it) is not trusted, whatever the cwd; ~/.appolo/ with user state alone is', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'appolo-trust-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   // A container image built from the repository without .git, whose HOME is the repository: its
@@ -701,7 +701,8 @@ test('loadAllowConfig: a home whose .appolo/ holds a workspace\'s tests (a copy 
   const userConfigPath = defaultUserConfigPath({}, image)!;
   await mkdir(path.dirname(userConfigPath), { recursive: true });
   await writeFile(userConfigPath, 'allow: [clear-state, other-apps]\nmodels:\n  default: openai/gpt-x\n');
-  const why = `${userConfigPath}: allow: is ignored: this user-level config is in a home directory whose .appolo/ holds a workspace's tests, flows, env or suites (a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`;
+  const whyOf = (file: string) => `${file}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (appolo.config.yaml, or .appolo/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`;
+  const why = whyOf(userConfigPath);
   assert.deepEqual(await loadAllowConfig({ userConfigPath, from: { cwd: image, home: image } }), { names: [], ignored: [why] });
   assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: image, home: image })).source.trusted, false);
   // Also when a workspace loads elsewhere (a project below that home).
@@ -719,6 +720,29 @@ test('loadAllowConfig: a home whose .appolo/ holds a workspace\'s tests (a copy 
   await writeFile(own, 'allow: [clear-state]\n');
   assert.deepEqual(await loadAllowConfig({ userConfigPath: own, from: { cwd: real, home: real } }), { names: ['clear-state'], ignored: [] });
   assert.equal((await loadModelsConfig({ userConfigPath: own, env: {}, cwd: real, home: real })).source.trusted, true);
+  // Started from outside the home (an MCP client's cwd is often /), so nothing is found from the cwd.
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: own, from: { cwd: path.parse(dir).root, home: real } }), { names: ['clear-state'], ignored: [] });
+
+  // A copy marked by appolo.config.yaml alone (its tests elsewhere), started from outside the home.
+  const configured = path.join(dir, 'configured');
+  await mkdir(path.join(configured, 'e2e'), { recursive: true });
+  await writeFile(path.join(configured, 'appolo.config.yaml'), 'paths:\n  tests: e2e\n');
+  const configuredUser = defaultUserConfigPath({}, configured)!;
+  await mkdir(path.dirname(configuredUser), { recursive: true });
+  await writeFile(configuredUser, 'allow: [clear-state, other-apps]\n');
+  const outside = path.parse(dir).root;
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: configuredUser, from: { cwd: outside, home: configured } }), { names: [], ignored: [whyOf(configuredUser)] });
+  assert.equal((await loadModelsConfig({ userConfigPath: configuredUser, env: {}, cwd: outside, home: configured })).source.trusted, false);
+
+  // A home inside a copy of a checkout (HOME=/app/home, /app/.appolo/tests, no .git), from outside it.
+  const app = path.join(dir, 'app');
+  await mkdir(path.join(app, '.appolo', 'tests'), { recursive: true });
+  const nestedHome = path.join(app, 'home');
+  const nestedUser = defaultUserConfigPath({}, nestedHome)!;
+  await mkdir(path.dirname(nestedUser), { recursive: true });
+  await writeFile(nestedUser, 'allow: [clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: nestedUser, from: { cwd: outside, home: nestedHome } }), { names: [], ignored: [whyOf(nestedUser)] });
+  assert.equal((await loadModelsConfig({ userConfigPath: nestedUser, env: {}, cwd: outside, home: nestedHome })).source.trusted, false);
 });
 
 /** An Android workspace whose one test relaunches the app with clearState. */

@@ -85,17 +85,20 @@ export interface WorkspaceFrom {
 const WORKSPACE_DIRS: readonly string[] = ['tests', 'flows', 'env', 'suites'];
 
 /**
- * `home` (absolute) when its `.appolo/` holds a workspace's directories (tests/, flows/, env/ or
- * suites/): a copy of a checkout whose root is the home directory, such as a container image built
- * from the repository without its `.git`. findWorkspaceRoot never takes `~/.appolo/` for a
- * workspace (it holds user-level state: backups), so nothing else marks such a home as one.
+ * The workspace a home directory is part of, if any: `home` itself when its `.appolo/` holds a
+ * workspace's directories (tests/, flows/, env/ or suites/), or the root findWorkspaceRoot finds from
+ * `home` (`appolo.config.yaml` in it, or either marker in a directory above it). That is a copy of a
+ * checkout whose root is, or holds, the home directory, such as a container image built from the
+ * repository without its `.git`. findWorkspaceRoot never takes `~/.appolo/` alone for a workspace (it
+ * holds user-level state: backups), hence the directory check.
  */
 async function homeWorkspace(home: string | undefined): Promise<string | undefined> {
   if (!home || !path.isAbsolute(home)) return undefined;
   for (const dir of WORKSPACE_DIRS) {
     if ((await stat(path.join(home, APPOLO_DIR, dir)).catch(() => undefined))?.isDirectory()) return path.resolve(home);
   }
-  return undefined;
+  const found = await findWorkspaceRoot(home, { home });
+  return found ? path.resolve(found.root) : undefined;
 }
 
 /**
@@ -109,9 +112,9 @@ async function homeWorkspace(home: string | undefined): Promise<string | undefin
  * config) and the git checkout of `from.cwd` stand in for it, each with its own checkout, so a
  * broken workspace config never makes a user config in the checkout trusted. Without either, false.
  *
- * With `from` (a workspace or not), its home directory (`from.home`, default os.homedir()) counts
- * too when its `.appolo/` holds a workspace's directories (homeWorkspace): a home that is a copy of
- * a checkout without `.git` brings its `.config/appolo/config.yaml` with it. Returns `'home'` when
+ * With `from` (a workspace or not), the workspace its home directory (`from.home`, default
+ * os.homedir()) is part of counts too (homeWorkspace): a home that is, or is inside, a copy of a
+ * checkout without `.git` brings its `.config/appolo/config.yaml` with it, whatever the cwd. Returns `'home'` when
  * only that rule applies (callers word the warning for it), `'workspace'` for the others, false
  * when the file is outside.
  */

@@ -106,10 +106,12 @@ enforced by lint and tests:
   config is invalid, or there is none), "inside" is judged against the
   directory it would be loaded from and the git checkout of the cwd, so a
   broken workspace config never makes a config in the checkout trusted.
-  A home directory whose `.appolo/` holds a workspace's `tests/`, `flows/`,
-  `env/` or `suites/` (a copy of a checkout without `.git`, such as a
-  container whose HOME is the repository) counts as inside too, although
-  `~/.appolo/` alone (user-level state) never makes HOME a workspace.
+  A home directory that is part of a workspace (a copy of a checkout without
+  `.git`, such as a container whose HOME is, or is inside, the repository:
+  `appolo.config.yaml` in it, its `.appolo/` holding `tests/`, `flows/`,
+  `env/` or `suites/`, or either marker in a directory above it) counts as
+  inside too, whatever the cwd, although `~/.appolo/` alone (user-level
+  state) never makes HOME a workspace.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`

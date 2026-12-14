@@ -36,9 +36,10 @@ workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the 
 make a config file trusted. When no workspace loads (its `appolo.config.yaml` is invalid, or there
 is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
 the models config and `allow:` alike (`appolo doctor` and the MCP server's `diagnose` too). A home
-directory whose `.appolo/` holds a workspace's `tests/`, `flows/`, `env/` or `suites/` (a copy of
-a checkout without `.git`, such as a container whose HOME is the repository) counts as inside too,
-although `~/.appolo/` alone never makes HOME a workspace.
+directory that is part of a workspace (a copy of a checkout without `.git`, such as a container
+whose HOME is, or is inside, the repository: `appolo.config.yaml` in it, its `.appolo/` holding
+`tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever
+the cwd, although `~/.appolo/` alone never makes HOME a workspace.
 
 A config file without a `models:` section is the models config itself, minus its `mcp:` section
 (the MCP server's run limits, see packages/mcp/README.md) and its `allow:` key (below). An

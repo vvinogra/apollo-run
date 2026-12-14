@@ -3,7 +3,8 @@ import type { Driver, Observation, Platform } from '@appolo/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@appolo/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
-import { checkAssertionDuration, createAssertionRunner, type AssertionDiff, type AssertionRunner } from './assertion-runner.js';
+import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
+import { MemoryError, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 import { appBinaryHashFor, cacheStepText, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
@@ -143,6 +144,24 @@ import { replayStep } from './replayer.js';
  * failed check after a replay hit is not retried live: it fails the step with the `--update-cache`
  * hint (re-running the step's actions from a screen they already changed is not safe).
  *
+ * Multi-device tests (`test.devices`, see the add-multi-device-flows change): `input.devices` gives
+ * a driver (and optionally its platform and app ids) per role, and `input.driver` is the default
+ * (first) role's. Steps run in lockstep: one at a time, in plan order, each on its `step.device`'s
+ * driver, platform and app ids; the check-only step runs on the default role. Without a device for
+ * every role the test is `error` with reason `infra` and nothing runs. Every role's driver feeds
+ * the same in-flight tracking, so the grace wait and `deviceSettled` cover all of them. Step
+ * records and `step-start` events carry `device`.
+ *
+ * Shared memory: a `remember` step reads the text of the one element its selector matches on its
+ * device (`textReader`, default `createTextReader`: polled like an assertion, same timeout) and
+ * keeps it for this attempt; it takes no device action. A read with no single element or no text
+ * fails the step (`error` when nothing could be read); a value holding `${` fails it too, so screen
+ * text never forms a placeholder. Each step's `${memory.x}` (in its goal, expected text, assertion
+ * or selector) is filled in when it starts; an unset name or a value that joins the text next to
+ * it into a `${...}` reference fails the step before anything reaches the agent, the vault or the
+ * device. Records and events keep the placeholders. The replay cache is neither read nor written
+ * for a multi-device test or one with memory.
+ *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
  * that carries the result and the cause.
@@ -180,6 +199,8 @@ export interface StepRecord {
   /** The step text, or the assertion as JSON. */
   text: string;
   source: SourceRef;
+  /** The device role the step ran on, in a multi-device test. */
+  device?: string;
   status: 'passed' | 'failed' | 'inconclusive' | 'error';
   message: string;
   /** The agent's own result, for action steps that returned one (also after an abort, if it settled within the grace period). */
@@ -315,7 +336,7 @@ export interface TestResult {
 }
 
 export type TestEvent =
-  | { type: 'step-start'; index: number; kind: ResolvedStep['kind']; text: string; source: SourceRef }
+  | { type: 'step-start'; index: number; kind: ResolvedStep['kind']; text: string; source: SourceRef; device?: string }
   /** `source: 'cache'`: an observation or action of a replayed step (no model involved). */
   | { type: 'agent'; index: number; event: FlashEvent; source?: 'cache' }
   /**
@@ -363,9 +384,26 @@ export class SinkError extends Error {
   }
 }
 
+/** The device of one role of a multi-device test. */
+export interface RoleDevice {
+  driver: Driver;
+  /** Default: `driver.device.platform`. */
+  platform?: Platform;
+  /** App ids of this role's platform; default `RunTestInput.appIds`. */
+  appIds?: readonly string[];
+}
+
 export interface RunTestInput {
   test: CompiledTest;
+  /** The device of a one-device test; of a multi-device test, the default (first) role's. */
   driver: Driver;
+  /**
+   * A multi-device test's devices, one per role of `test.devices` (see the top of this file).
+   * Without an entry for every role the test is an `infra` error and nothing runs.
+   */
+  devices?: Readonly<Record<string, RoleDevice>>;
+  /** Reads `remember` steps' values; default `createTextReader` with `assertionTimeoutMs`. */
+  textReader?: TextReader;
   /**
    * The model client, or a factory given the budget's meter. Calls must be charged to
    * `budget.meter` (the factory form guarantees it), or the cost limit never trips.
@@ -440,8 +478,7 @@ type Settled<T> =
  * stops waiting for a driver call when its signal fires (untilAborted), so a step can settle while
  * the call it abandoned is still running on the device: `inFlight` is how runTest sees that.
  */
-function trackDriver(driver: Driver): { driver: Driver; inFlight: Set<Promise<void>> } {
-  const inFlight = new Set<Promise<void>>();
+function trackDriver(driver: Driver, inFlight = new Set<Promise<void>>()): { driver: Driver; inFlight: Set<Promise<void>> } {
   const tracked = new Proxy(driver, {
     get(target, prop) {
       const value: unknown = Reflect.get(target, prop, target);
@@ -533,6 +570,35 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
   }
   const { driver, inFlight } = trackDriver(input.driver);
+  // ---- Devices of a multi-device test: every role's driver feeds the same in-flight set ----
+  const multi = !!test.devices;
+  const roleDevices = new Map<string, { driver: Driver; platform?: Platform; appIds?: readonly string[] }>();
+  const tracked = new Map<Driver, Driver>([[input.driver, driver]]);
+  for (const d of test.devices ?? []) {
+    const given = input.devices?.[d.role];
+    if (!given) continue;
+    let t = tracked.get(given.driver);
+    if (!t) {
+      t = trackDriver(given.driver, inFlight).driver;
+      tracked.set(given.driver, t);
+    }
+    const platform = given.platform ?? given.driver.device?.platform;
+    const appIds = given.appIds ?? input.appIds;
+    roleDevices.set(d.role, { driver: t, ...(platform ? { platform } : {}), ...(appIds ? { appIds } : {}) });
+  }
+  const missingRoles = (test.devices ?? []).map((d) => d.role).filter((r) => !roleDevices.has(r));
+  const single = { driver, ...(input.platform ? { platform: input.platform } : {}), ...(input.appIds ? { appIds: input.appIds } : {}) };
+  /** The device a step runs on: its role's; steps without one (the check-only step) use the default role's. */
+  const deviceOf = (step: ResolvedStep): { driver: Driver; platform?: Platform; appIds?: readonly string[] } => {
+    if (!multi) return single;
+    return roleDevices.get(step.device ?? test.devices![0]!.role) ?? roleDevices.get(test.devices![0]!.role) ?? single;
+  };
+  /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
+  const memory = new TestMemory();
+  const textReader = input.textReader
+    ?? createTextReader(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
+  /** No replay cache for a multi-device test or one with memory (see the top of this file). */
+  const cacheInput = multi || test.memory ? undefined : input.cache;
   const signal = budget.signal;
   const graceMs = input.graceMs ?? DEFAULT_GRACE_MS;
   const teardownTimeoutMs = input.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS;
@@ -602,8 +668,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const recorded: RecordedStep[] = [];
   /** The cache is read (replay mode): never with `--no-cache` (no cache) or `--update-cache`. */
   const cachePlatform = input.platform ?? input.driver.device?.platform;
-  const cacheReads = !!input.cache && (input.cache.mode ?? 'replay') === 'replay'
-    && (!input.cache.requireAppBinaryHash || (!!cachePlatform && !!appBinaryHashFor(input.cache, cachePlatform)));
+  const cacheReads = !!cacheInput && (cacheInput.mode ?? 'replay') === 'replay'
+    && (!cacheInput.requireAppBinaryHash || (!!cachePlatform && !!appBinaryHashFor(cacheInput, cachePlatform)));
   const cacheCount = { hits: 0, misses: 0 };
   /** Steps whose cached entry was found (a replay was attempted): only those self-heal. */
   const attempted = new Set<number>();
@@ -790,11 +856,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const text = scrub(step.kind === 'action'
       ? (planned.phase === 'check' ? planned.goal! : step.text)
       : step.kind === 'assert' ? JSON.stringify(step.assert) : `remember ${step.as}: text of ${step.selector}`);
-    emit({ type: 'step-start', index, kind: step.kind, text, source: step.source });
+    const dev = deviceOf(step);
+    const device = multi ? (step.device ?? test.devices![0]!.role) : undefined;
+    emit({ type: 'step-start', index, kind: step.kind, text, source: step.source, ...(device ? { device } : {}) });
     const spentBefore = ctx.spent();
     const startedAt = budget.elapsedMs();
     const record: StepRecord = {
       index, kind: step.kind, text, source: step.source, status: 'error', message: '', usage: zero(), meteredCostUsd: 0, actionsUsed: 0, durationMs: 0,
+      ...(device ? { device } : {}),
     };
     let settled = true;
     let actionsExhausted = false;
@@ -812,11 +881,27 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       return 'error';
     };
 
+    // `${memory.x}` filled in now, as the step starts (see the top of this file).
+    let filled: { goal?: string; expected?: string; assert?: Assertion; selector?: string };
+    try {
+      filled = step.kind === 'assert' ? { assert: mapStrings(step.assert, (v) => memory.fill(v)) }
+        : step.kind === 'remember' ? { selector: memory.fill(step.selector) }
+          : {
+            goal: memory.fill(planned.goal ?? step.text),
+            ...(planned.expected !== undefined ? { expected: memory.fill(planned.expected) } : {}),
+          };
+    } catch (err) {
+      if (!(err instanceof MemoryError)) throw err;
+      record.status = 'failed';
+      record.message = err.message;
+      return done();
+    }
+
     let promise: Promise<{ status: StepRecord['status']; message: string; result?: StepResult }>;
     if (step.kind === 'assert') {
       promise = Promise.resolve()
-        .then(() => assertionRunner(resolveAssertion(step.assert), {
-          driver, signal: stepSignal, source: step.source, clock: budget.clock, ...(input.vault ? { scrub } : {}),
+        .then(() => assertionRunner(resolveAssertion(filled.assert!), {
+          driver: dev.driver, signal: stepSignal, source: step.source, clock: budget.clock, ...(input.vault ? { scrub } : {}),
         }))
         .then((r) => {
           record.assertion = {
@@ -826,28 +911,37 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           return { status: r.error ? 'error' : r.passed ? 'passed' : 'failed', message: r.message };
         });
     } else if (step.kind === 'remember') {
-      // Unreachable while tests with memory are refused up front (see `unsupported`).
-      record.message = 'remember steps are not supported by this runner yet';
-      return done();
+      const as = step.as;
+      promise = Promise.resolve()
+        .then(() => textReader(filled.selector!, { driver: dev.driver, signal: stepSignal, clock: budget.clock, ...(input.vault ? { scrub } : {}) }))
+        .then((r) => {
+          if (r.value === undefined) return { status: r.error ? 'error' : 'failed', message: `remember ${as}: ${r.message}` };
+          // Screen text must never turn into a placeholder the vault (or memory) would fill in.
+          if (r.value.includes('${')) {
+            return { status: 'failed', message: `remember ${as}: the text read contains "\${", which is not allowed (it could form a placeholder)` };
+          }
+          memory.set(as, r.value);
+          return { status: 'passed', message: `remembered ${as} (${r.value.length} characters): ${r.message}` };
+        });
     } else {
       if (ctx.maxActions < 1) {
         actionsExhausted = true;
         record.message = `the test's action budget of ${perTest} is used up before this step`;
         return done();
       }
-      const goal = planned.goal ?? step.text;
+      const goal = filled.goal!;
       const live = (maxActions: number, check?: boolean): Promise<StepResult> => runFlashStep({
-        goal: check ? `Verify (observe only): ${planned.expected!}` : goal,
-        ...(planned.expected !== undefined ? { expected: planned.expected } : {}),
-        driver,
+        goal: check ? `Verify (observe only): ${filled.expected!}` : goal,
+        ...(filled.expected !== undefined ? { expected: filled.expected } : {}),
+        driver: dev.driver,
         llm: llm!,
         signal: stepSignal,
         maxActions,
         testId: ctx.testId,
         step: String(index),
         profile,
-        ...(input.appIds ? { appIds: input.appIds } : {}),
-        ...(input.platform ? { platform: input.platform } : {}),
+        ...(dev.appIds ? { appIds: dev.appIds } : {}),
+        ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
         onEvent: (event) => {
@@ -913,13 +1007,13 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // ---- Main sequence ----
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
-  // A multi-device test (one that declares `devices:`) must not run its steps on one device.
-  // TODO(appolo-ins.3): run it in lockstep with a driver per role.
-  const unsupported = !!test.devices || !!test.memory;
-  if (test.devices) {
-    outcome = { status: 'error', reason: 'infra', message: `test ${test.id} declares devices: (${test.devices.map((d) => d.role).join(', ')}); multi-device tests are not supported by this runner yet` };
-  } else if (test.memory) {
-    outcome = { status: 'error', reason: 'infra', message: `test ${test.id} uses remember steps (${test.memory.join(', ')}); shared memory is not supported by this runner yet` };
+  // A multi-device test needs a driver for every role: never run a role's steps on another device.
+  const unsupported = missingRoles.length > 0;
+  if (unsupported) {
+    outcome = {
+      status: 'error', reason: 'infra',
+      message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}) but has no device for ${missingRoles.join(', ')}`,
+    };
   }
   if (!unsupported) try {
     llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
@@ -1130,9 +1224,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const runCancelled = budget.reason === 'cancelled' || !!budget.runSignal?.aborted;
   const healing = heals.length > 0 && !!replayScope && !runCancelled;
   let healed = 0;
-  if (input.cache && disposeError === undefined && (records || healing)) {
+  if (cacheInput && disposeError === undefined && (records || healing)) {
     const out = await writeTestCache({
-      cache: input.cache,
+      cache: cacheInput,
       testId: test.id,
       profile,
       ...(healing ? { heals: { scope: replayScope!.scope, entries: heals } } : {}),

@@ -63,6 +63,7 @@ export {
   runTest,
   type ArtifactSink,
   type AssertionRecord,
+  type RoleDevice,
   type RunTestInput,
   type StepPhase,
   type StepRecord,
@@ -76,13 +77,17 @@ export {
   DEFAULT_ASSERTION_TIMEOUT_MS,
   assertionDiff,
   createAssertionRunner,
+  createTextReader,
   defaultAssertionRunner,
   type AssertionContext,
   type AssertionDiff,
   type AssertionOutcome,
   type AssertionRunner,
   type AssertionRunnerOptions,
+  type TextReader,
+  type TextReading,
 } from './assertion-runner.js';
+export { MemoryError, TestMemory } from './memory.js';
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 

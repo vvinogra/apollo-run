@@ -17,12 +17,46 @@ await report.close();
 - `summary.json` (`runSummaryJson` in `@appolo/runner`) at the top of `dir`, and in each direct
   subdirectory whose name is a valid run id, so several runs can be kept side by side.
 - `tests/<id>/events.jsonl` and, for a retried test, `attempts/<n>/<id>/events.jsonl` (the CLI
-  sink), found through the test's `artifacts` in the summary, and the `screenshot-NNNN.png` files
+  sink), found through the test's `artifacts` in the summary (or on disk while the run is in
+  progress, see Live progress), and the `screenshot-NNNN.png` files
   next to each. A retried test gets one tab per attempt (at most 11: the first run and
   `MAX_RETRIES` retries; higher attempt numbers are ignored); it opens on the attempt the
   summary's result comes from (the last one whose `result` line has the summary's status, else the
   last).
   When an events file cannot be loaded, the test view says so and still shows the test's result.
+
+## Live progress
+
+A run that has a `tests/` dir but no summary.json yet is in progress: the runner writes
+summary.json only when the run ends, while the CLI sink appends to each attempt's events.jsonl a
+line at a time. Such a run is listed first, as **Running**, with the number of tests started so far
+(its suite name, start time, totals and cost are not known yet and are not guessed). Its run and
+test views update in place, without a reload, keeping the selected step and screenshot; a test
+view with no step chosen follows the step that is running. A small **Live** marker shows the
+stream's state. When summary.json appears the page switches to the finished run and stops
+following it.
+
+- `GET /api/progress?run=<id>`: the run's tests and, per attempt, how many step-end lines its
+  events.jsonl has, the last one's status and the result line's status once written (`complete`
+  when summary.json is there). The run goes in the query because the root run's `.` would be
+  normalised out of a path.
+- `GET /api/events?run=<id>`: the same as server-sent events. A stream starts with the whole
+  state, then sends `run-updated` (`{ complete }`, when summary.json appears or changes) and
+  `test-progress` (`{ testId, attempt, steps, lastStatus, result }`, when an attempt's events.jsonl
+  gets new lines). The page re-fetches what an event names through the usual routes.
+- The server polls each followed run (one watcher per run, shared by its streams; `fs.stat`-level
+  checks every 500 ms) and reads only the bytes appended since its last look, through the same
+  no-follow, non-blocking opens as `/files/`; a line without its newline yet waits for the next
+  look, a longer one than 4 MiB is skipped, and a file stops being counted after 256 MiB. The page
+  likewise leaves out the unterminated last line of an events.jsonl it fetches while the run is in
+  progress (`parseJsonl(text, { partial: true })`).
+- Limits (`serveReport({ live: { pollMs, heartbeatMs, maxClients } })`): 16 streams at once over
+  all runs (one more gets 503 with `Retry-After`, and the page tries again later), a heartbeat
+  comment every 15 s, a stream closed when its client stops reading. Streams end when the client
+  goes away or `close()` is called; the watchers stop with their last stream, and their timers are
+  unref'd, so they never keep a process alive.
+- A run killed before it wrote summary.json stays listed as in progress. A run written into a dir
+  that still holds an older summary.json shows that summary until the new one replaces it.
 
 ## Verdict, cost and cache
 
@@ -74,11 +108,17 @@ never guessed.
 - `src/app/`: the browser modules, compiled by `tsc` to `dist/app/` and loaded as ES modules
   (no framework, no bundler). `model.ts` is pure and shared with Node; `views.ts` builds DOM nodes
   and puts every value from the artifacts in a text node; `main.ts` routes on `location.hash`.
-- `src/server.ts`: `serveReport`.
+- `src/server.ts`: `serveReport`; `src/runs.ts`: the runs in a dir and the attempts found on disk;
+  `src/live.ts`: the progress reader and the event streams.
 
 ## Security
 
-Loopback only, per-session token (`@appolo/security` `createLocalAuth`), GET and HEAD only. Files
+Loopback only, per-session token (`@appolo/security` `createLocalAuth`), GET and HEAD only. The
+event stream is authenticated like every other route: EventSource cannot set headers, so the page
+relies on the session cookie the token was exchanged for (same origin), and the token never goes in
+a stream URL; API clients send `Authorization: Bearer`. Its run id is checked like `/api/runs`
+finds runs (the root run or a direct subdirectory that is a valid run id and not a symlink), and
+its events carry ids, numbers and status codes only, never file contents. Files
 are served from `dir` only, through `openInside` (no `..`, encoded or not, no symlink out of the
 dir, no directory listings), and only with an allowlisted type: never HTML, SVG or scripts. Files
 are opened non-blocking, so a FIFO is refused instead of hanging the request, and exactly the size
@@ -89,5 +129,5 @@ sinks; the page has no inline script or style.
 
 ## Not yet
 
-Live progress over SSE (appolo-gqi.3), video and the seek fix (appolo-gqi.4), and
+Video and the seek fix (appolo-gqi.4), live updates of the run list itself, and
 `appolo report serve` in the CLI.

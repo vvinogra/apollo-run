@@ -69,8 +69,16 @@ Selecting a step SHALL seek the video to that step's time and show its screensho
 - **THEN** the video jumps to step 4
 
 ### Requirement: Live progress
-While a run is in progress the report SHALL update without reload.
+While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress. The server SHALL send its progress as server-sent events only to requests holding the session, for a valid run of the artifacts dir, with at most 16 streams open at once, and SHALL end every stream when it closes.
 
 #### Scenario: Running test
 - **WHEN** a step finishes
 - **THEN** it appears within 2 seconds
+
+#### Scenario: Run completes
+- **WHEN** `summary.json` appears while the run is shown
+- **THEN** the page shows the finished run and stops following it
+
+#### Scenario: Stream limit
+- **WHEN** 16 event streams are open and another is requested
+- **THEN** the server answers 503

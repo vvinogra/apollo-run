@@ -5,7 +5,8 @@
 // innerHTML or dangerouslySetInnerHTML, finalrun #129); step selection is a hash route instead of a
 // DOM controller; a retried test has one tab per attempt; verdict source, cost and replay-cache
 // badges per test, attempt and step; a multi-device step's role; `remember` steps by key, never
-// their value; no video, device log, YAML snapshot or run context panels yet.
+// their value; a run still in progress gets a live run view and a live indicator; no video, device
+// log, YAML snapshot or run context panels yet.
 import {
   cacheBadge,
   defaultStep,
@@ -17,6 +18,7 @@ import {
   formatRunCost,
   formatStepDuration,
   formatUsd,
+  liveTestStatus,
   runOutcome,
   runRoute,
   runsRoute,
@@ -30,6 +32,7 @@ import {
   type NetworkInfo,
   type RunBudget,
   type RunListEntry,
+  type RunProgress,
   type RunSummary,
   type Shot,
   type StepCache,
@@ -91,7 +94,16 @@ function cacheBadgeEl(doc: Doc, c: StepCache): HTMLElement {
   return h(doc, 'span', { class: `cache-badge ${b.tone}` }, b.label);
 }
 
-function header(doc: Doc, back: { href: string; label: string } | undefined, eyebrow: string, title: string, subtitle: string, status?: string): HTMLElement {
+/**
+ * Marks a page that follows a run in progress. main.ts sets its text and `data-state` as the
+ * event stream connects and drops (`Live`, `Reconnecting…`).
+ */
+export function liveIndicator(doc: Doc): HTMLElement {
+  return h(doc, 'span', { class: 'live-indicator', role: 'status', 'data-state': 'connecting', title: 'This page updates as the run progresses' }, 'Live');
+}
+
+function header(doc: Doc, back: { href: string; label: string } | undefined, eyebrow: string, title: string, subtitle: string, status?: string, live = false): HTMLElement {
+  const statusPill = status ? pill(doc, status) : null;
   return h(doc, 'section', { class: 'report-header' },
     h(doc, 'div', { class: 'report-header-main' },
       back ? h(doc, 'a', { class: 'back-button', href: back.href, 'aria-label': back.label, title: back.label }, '←') : null,
@@ -99,7 +111,7 @@ function header(doc: Doc, back: { href: string; label: string } | undefined, eye
         h(doc, 'div', { class: 'report-eyebrow' }, eyebrow),
         h(doc, 'h1', { class: 'report-title' }, title),
         h(doc, 'p', { class: 'report-subtitle' }, subtitle))),
-    status ? pill(doc, status) : null);
+    live ? h(doc, 'div', { class: 'report-header-status' }, liveIndicator(doc), statusPill) : statusPill);
 }
 
 function table(doc: Doc, heads: string[], rows: HTMLElement[]): HTMLElement {
@@ -115,8 +127,9 @@ function nameCell(doc: Doc, href: string, name: string, secondary: string): HTML
       secondary ? h(doc, 'div', { class: 'run-secondary' }, secondary) : null));
 }
 
-export function renderMessage(doc: Doc, text: string): HTMLElement {
-  return h(doc, 'div', { class: 'page report-page' }, h(doc, 'div', { class: 'empty-panel' }, text));
+/** A page with one message; `live` adds the live indicator (a page that waits for a run in progress). */
+export function renderMessage(doc: Doc, text: string, live = false): HTMLElement {
+  return h(doc, 'div', { class: 'page report-page' }, live ? h(doc, 'div', { class: 'report-header-status' }, liveIndicator(doc)) : null, h(doc, 'div', { class: 'empty-panel' }, text));
 }
 
 // ---- Run list ----
@@ -124,13 +137,13 @@ export function renderMessage(doc: Doc, text: string): HTMLElement {
 export function renderRunList(doc: Doc, runs: readonly RunListEntry[]): HTMLElement {
   const rows = runs.map((r) =>
     h(doc, 'tr', { class: 'history-row' },
-      nameCell(doc, runRoute(r.id), r.suiteName || 'Run', r.id === '.' ? '' : r.id),
+      nameCell(doc, runRoute(r.id), r.suiteName || (r.inProgress ? 'Run in progress' : 'Run'), r.id === '.' ? '' : r.id),
       h(doc, 'td', {}, formatStarted(r.startedAt)),
       h(doc, 'td', {}, formatDuration(r.durationMs)),
-      // `passed` counts flaky tests too (as summary.md does).
-      h(doc, 'td', {}, `${r.totals.passed} / ${r.totals.tests}`),
+      // `passed` counts flaky tests too (as summary.md does). A run in progress only knows what started.
+      h(doc, 'td', {}, r.inProgress ? `${r.totals.tests} started` : `${r.totals.passed} / ${r.totals.tests}`),
       h(doc, 'td', { class: r.budget?.exceeded ? 'cost-cell over-budget' : 'cost-cell' }, formatRunCost(r.costUsd, r.budget)),
-      h(doc, 'td', {}, pill(doc, runOutcome(r.totals)))));
+      h(doc, 'td', {}, pill(doc, r.inProgress ? 'running' : runOutcome(r.totals)))));
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, undefined, 'appolo-run', 'Test runs', 'Runs found in this artifacts directory.'),
     h(doc, 'section', { class: 'runs-shell' },
@@ -169,6 +182,29 @@ export function renderRun(doc: Doc, runId: string, s: RunSummary): HTMLElement {
         : table(doc, ['Test', 'Duration', 'Status', 'Decided by', 'Cost', 'Message'], rows)));
 }
 
+/**
+ * A run that has no summary.json yet: the tests that have started, each one's latest attempt, its
+ * finished steps and its status (`running` until that attempt's result line is written).
+ */
+export function renderLiveRun(doc: Doc, runId: string, p: RunProgress): HTMLElement {
+  const rows = p.tests.map((t) => {
+    const last = t.attempts[t.attempts.length - 1];
+    return h(doc, 'tr', { class: 'suite-row' },
+      nameCell(doc, testRoute(runId, t.id), t.id, ''),
+      h(doc, 'td', {}, last ? String(last.n) : 'NA'),
+      h(doc, 'td', {}, `${last?.steps ?? 0} finished`),
+      h(doc, 'td', {}, pill(doc, liveTestStatus(t))));
+  });
+  const started = `${p.tests.length} test${p.tests.length === 1 ? '' : 's'} started so far`;
+  return h(doc, 'main', { class: 'page report-page' },
+    header(doc, { href: runsRoute(), label: 'Back to runs' }, 'Run', 'Run in progress', started, 'running', true),
+    h(doc, 'section', { class: 'suite-list-shell' },
+      h(doc, 'h2', {}, 'Tests'),
+      rows.length === 0
+        ? h(doc, 'div', { class: 'empty-state' }, 'No test has started yet.')
+        : table(doc, ['Test', 'Attempt', 'Steps', 'Status'], rows)));
+}
+
 // ---- One test ----
 
 export interface TestViewInput {
@@ -193,6 +229,11 @@ export interface TestViewInput {
   eventsError?: string;
   step?: number;
   shot?: number;
+  /**
+   * The run has no summary.json yet: `test` is liveSummaryTest's placeholder, so the view shows the
+   * test as running with the live indicator, and no status, verdict, duration or cost from `test`.
+   */
+  live?: boolean;
 }
 
 /** One link per attempt when the test ran more than once; nothing otherwise. */
@@ -337,31 +378,34 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   const selected = steps.find((s) => s.index === selectedIndex);
   // Links within a retried test name the attempt, so they stay on it.
   const attempt = (v.attempts?.length ?? 0) > 1 ? v.attempt : undefined;
-  const messages = [test.message, ...test.flakyFailures.map((m, i) => `Attempt ${i + 1}: ${m}`)].filter((m) => m !== '');
-  return h(doc, 'main', { class: 'page report-page' },
-    header(doc, { href: runRoute(runId), label: 'Back to run' }, v.suiteName || 'Run', test.name, test.file ?? '', test.status),
-    h(doc, 'section', { class: 'detail-meta' },
+  const messages = v.live ? [] : [test.message, ...test.flakyFailures.map((m, i) => `Attempt ${i + 1}: ${m}`)].filter((m) => m !== '');
+  const meta = v.live
+    ? [metaCard(doc, 'Status', statusLabel('running')), metaCard(doc, 'Steps', `${steps.length} recorded`)]
+    : [
       metaCard(doc, 'Status', statusLabel(test.status)),
       metaCard(doc, 'Decided by', verdictLabel(testVerdict(test))),
       metaCard(doc, 'Duration', formatDuration(test.durationMs)),
       metaCard(doc, 'Cost', testCostText(test)),
       test.cache ? metaCard(doc, 'Replay cache', formatCache(test.cache)) : null,
       metaCard(doc, 'Steps', `${steps.length} recorded`),
-      metaCard(doc, 'File', test.file ?? 'NA')),
+      metaCard(doc, 'File', test.file ?? 'NA'),
+    ];
+  return h(doc, 'main', { class: 'page report-page' },
+    header(doc, { href: runRoute(runId), label: 'Back to run' }, v.live ? 'Run in progress' : v.suiteName || 'Run', test.name, test.file ?? '', v.live ? 'running' : test.status, v.live),
+    h(doc, 'section', { class: 'detail-meta' }, ...meta),
     messages.length ? h(doc, 'section', { class: `analysis-card ${statusTone(test.status)}` }, ...messages.map((m) => h(doc, 'p', { class: 'analysis-copy' }, m))) : null,
     attemptTabs(doc, v),
     events?.timeline.result ? attemptSummary(doc, v, events.timeline.result) : null,
     events?.timeline.result?.network ? networkPanel(doc, runId, events.dir, events.timeline.result.network) : null,
     events?.badLines ? h(doc, 'div', { class: 'empty-panel' }, `${events.badLines} line(s) of events.jsonl could not be read.`) : null,
-    // TODO(appolo-gqi.3): live progress (server-sent events) while the test runs; today a reload shows new steps.
     !events
       ? h(doc, 'div', { class: 'empty-panel' }, v.eventsError !== undefined
         ? `The events of this test could not be loaded: ${v.eventsError}`
-        : 'No events were recorded for this test.')
+        : v.live ? 'No events were recorded for this attempt yet.' : 'No events were recorded for this test.')
       : h(doc, 'section', { class: 'workspace' },
         shotPanel(doc, runId, events.dir, selected, v.shot, (i) => testRoute(runId, test.id, { attempt, step: selected?.index ?? 0, shot: i })),
         h(doc, 'div', { class: 'tabs-panel' },
           h(doc, 'div', { class: 'timeline-scroll' },
-            steps.length === 0 ? h(doc, 'div', { class: 'empty-panel' }, 'No steps were recorded for this test.') : null,
+            steps.length === 0 ? h(doc, 'div', { class: 'empty-panel' }, v.live ? 'No steps were recorded yet.' : 'No steps were recorded for this test.') : null,
             ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, { attempt, step: s.index }), s, s.index === selectedIndex))))));
 }

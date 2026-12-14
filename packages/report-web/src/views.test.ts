@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
 import { SecretVault } from '@appolo/spec';
-import { buildTimeline, formatUsd, parseSummary, testAttempts, toRunListEntry, type RunListEntry } from './app/model.js';
-import { renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
+import { buildTimeline, formatUsd, liveAttempts, liveSummaryTest, parseJsonl, parseSummary, testAttempts, toRunListEntry, type RunListEntry, type RunProgress } from './app/model.js';
+import { renderLiveRun, renderMessage, renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
 import { HOSTILE, LOGIN_EVENTS, PAIRING_EVENTS, PAIRING_RUN, REMEMBERED, RUN, SIGNUP_ATTEMPT_2_EVENTS } from './test-helpers.js';
 
 /** The part of the DOM the views use: elements with attributes and children, and text nodes. */
@@ -407,4 +407,66 @@ test('network summary parsing caps hosts and slow requests and drops malformed r
   assert.equal(r.network!.byHost[0]!.host, 'h24.test', 'most requests first');
   assert.equal(r.network!.moreHosts, 5);
   assert.equal(buildTimeline(LOGIN_EVENTS).result!.network, null);
+});
+
+// ---- A run in progress (no summary.json yet) ----
+
+const PROGRESS: RunProgress = {
+  complete: false,
+  tests: [
+    { id: 'auth/signup[0]', attempts: [{ n: 1, steps: 1, lastStatus: 'failed', result: 'failed' }, { n: 2, steps: 0, lastStatus: null, result: null }] },
+    { id: 'login', attempts: [{ n: 1, steps: 3, lastStatus: 'passed', result: 'passed' }] },
+  ],
+};
+
+test('run list: a run in progress says Running and how many tests started, nothing it cannot know', () => {
+  const live: RunListEntry = { id: 'nightly-3', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null, inProgress: true };
+  const el = renderRunList(doc, [live, toRunListEntry('.', summary)]);
+  const rows = elements(el, 'tr').slice(1).map((r) => r.children.map((c) => c.textContent));
+  assert.deepEqual(rows[0], ['Run in progressnightly-3', 'NA', 'NA', '2 started', 'NA', 'Running']);
+  assert.equal(byClass(el, 'status-pill')[0]!.attrs.get('class'), 'status-pill running');
+  assert.equal(rows[1]![3], '1 / 3');
+});
+
+test('live run view: the tests started, each one\'s latest attempt, finished steps and status, and the live indicator', () => {
+  // A test id is a path, so it has no `/` of its own: the hostile text without them.
+  const hostileId = HOSTILE.replace(/\//g, '');
+  const el = renderLiveRun(doc, 'nightly-3', { ...PROGRESS, tests: [...PROGRESS.tests, { id: hostileId, attempts: [{ n: 1, steps: 0, lastStatus: null, result: null }] }] });
+  assertInert(el, { shown: false });
+  assert.ok(nodes(el).some((n) => n.tag === '#text' && n.text === hostileId));
+  assert.equal(byClass(el, 'live-indicator').length, 1);
+  assert.equal(byClass(el, 'live-indicator')[0]!.attrs.get('role'), 'status');
+  const rows = elements(el, 'tr').slice(1).map((r) => r.children.map((c) => c.textContent));
+  assert.deepEqual(rows.slice(0, 2), [['auth/signup[0]', '2', '0 finished', 'Running'], ['login', '1', '3 finished', 'Passed']]);
+  assert.deepEqual(elements(el, 'a').map((a) => a.attrs.get('href')).slice(0, 3), ['#/', '#/run/nightly-3/test/auth%2Fsignup%5B0%5D', '#/run/nightly-3/test/login']);
+  assert.match((el as unknown as FakeNode).textContent, /Run in progress.*3 tests started so far/);
+  const empty = renderLiveRun(doc, '.', { complete: false, tests: [] });
+  assert.match((empty as unknown as FakeNode).textContent, /No test has started yet/);
+});
+
+test('live test view: running, its steps so far with the running one selected, no verdict or cost guessed', () => {
+  const t = PROGRESS.tests[1]!;
+  // The file as read mid-step: step 0 done, step 1 started, its next line half written.
+  const text = LOGIN_EVENTS.slice(0, 8).map((r) => JSON.stringify(r)).join('\n') + '\n{"type":"agent","ind';
+  const { records, badLines } = parseJsonl(text, { partial: true });
+  const el = renderTest(doc, {
+    runId: 'nightly-3', suiteName: '', test: liveSummaryTest(t), attempts: liveAttempts(t), attempt: 1, live: true,
+    events: { timeline: buildTimeline(records), dir: 'tests/login', badLines },
+  });
+  assertInert(el, { shown: false });
+  const text_ = (el as unknown as FakeNode).textContent;
+  assert.equal(byClass(el, 'live-indicator').length, 1);
+  assert.deepEqual(byClass(el, 'detail-meta-card').map((c) => c.textContent), ['StatusRunning', 'Steps2 recorded']);
+  assert.doesNotMatch(text_, /Decided by|Cost|Not executed|could not be read/);
+  assert.equal(byClass(el, 'status-pill')[0]!.attrs.get('class'), 'status-pill running');
+  // The running step is selected, its icon unfinished.
+  const selected = byClass(el, 'is-selected').find((n) => n.tag === 'a')!;
+  assert.equal(selected.attrs.get('data-step-index'), '1');
+  assert.deepEqual(byClass(el, 'step-icon').map((n) => n.textContent), ['✓', '…']);
+  // Before the first line: the page says so and still follows the run.
+  const none = renderTest(doc, { runId: 'nightly-3', suiteName: '', test: liveSummaryTest(t), attempts: liveAttempts(t), attempt: 1, live: true, events: { timeline: buildTimeline([]), dir: 'tests/login', badLines: 0 } });
+  assert.match((none as unknown as FakeNode).textContent, /No steps were recorded yet/);
+  const waiting = renderMessage(doc, 'Test x has not started yet.', true);
+  assert.equal(byClass(waiting, 'live-indicator').length, 1);
+  assert.equal(byClass(renderMessage(doc, 'Page not found.'), 'live-indicator').length, 0);
 });

@@ -40,7 +40,8 @@ const allowed: string[][] = [
   ['cmd', 'notification', 'post', '-t', 'Sale today', 'appolo', 'Everything is 50% off; $(id)'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'title', 'Hi there', '--es', 'body', '', '--es', 'deal.id', '42'],
-  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png', '-p', 'com.android.providers.media.module'],
+  ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:65535'],
   ['content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary'],
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:8080'],
   ['settings', 'put', 'global', 'http_proxy', ':0'],
@@ -71,6 +72,11 @@ const denied: string[][] = [
   ['settings', 'put', 'global', 'http_proxy', '10.0.2.2:8080'],
   ['settings', 'put', 'global', 'http_proxy', 'evil.example:80'],
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:0'],
+  ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:65536'],
+  ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:99999'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png', '-p', 'com.evil.app'],
+  ['cmd', 'notification', 'post', '-t', 'T', 'appolo', 'a\u0085b'],
   ['rm', '-rf', '/sdcard'],
   ['sh', '-c', 'id'],
   ['su'],
@@ -226,6 +232,8 @@ test('app broadcasts are checked against the lock', () => {
   const p = new AdbShellPolicy({ lockedPackage: 'com.example.app' });
   assert.doesNotThrow(() => p.check(['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH']));
   assert.throws(() => p.check(['am', 'broadcast', '-p', 'com.other.app', '-a', 'com.other.app.DEBUG_PUSH']), /outside the locked app/);
+  const withHelper = new AdbShellPolicy({ lockedPackage: 'com.example.app', helperPackages: ['app.appolo.android'] });
+  assert.doesNotThrow(() => withHelper.check(['am', 'broadcast', '-p', 'app.appolo.android', '-a', 'app.appolo.android.PING']));
 });
 
 test('media paths stay in the appolo folder', async () => {

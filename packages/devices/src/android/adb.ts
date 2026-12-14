@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@appolo/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { systemClock, type Clock } from '../core/clock.js';
+import { assertImageFile } from '../core/image.js';
 
 /** The driver app; the instrumentation runs in this package's process. */
 export const ANDROID_DRIVER_PACKAGE = 'app.appolo.android';
@@ -121,10 +122,14 @@ export class Adb {
     return r.stdout;
   }
 
-  /** Push a local image into appolo's photo-library folder; returns the device path. */
+  /**
+   * Push a local PNG/JPEG into appolo's photo-library folder; returns the device path. The file is
+   * checked first (absolute, real image bytes, at most 10 MB), so nothing else reaches shared storage.
+   */
   async pushMedia(serial: string, localPath: string, fileName: string, signal?: AbortSignal): Promise<string> {
     const dest = androidMediaPath(fileName);
-    await this.checked(serial, ['push', localPath, dest], { signal, timeoutMs: 60_000 });
+    const image = assertImageFile('pushMedia', localPath);
+    await this.checked(serial, ['push', image.path, dest], { signal, timeoutMs: 60_000 });
     return dest;
   }
 

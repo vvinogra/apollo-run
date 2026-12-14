@@ -23,6 +23,9 @@ test('refuses other console commands and operands', () => {
     ['virtualscene-image', 'wall', 'qr.png'], ['virtualscene-image', 'wall', '/tmp/my qr.png'], ['virtualscene-image', 'wall', '/tmp/qr.gif'],
     ['virtualscene-image', 'wall', '/tmp/../etc/qr.png'], ['virtualscene-image', 'wall', '/tmp/q"r.png'],
     ['virtualscene-image', 'wall', '/tmp/qr.png\nkill'],
+    ['virtualscene-image', 'wall', '//evil.host/share/x.png'], ['virtualscene-image', 'wall', '\\\\evil.host\\share\\x.png'],
+    ['virtualscene-image', 'wall', 'C://evil/x.png'], ['virtualscene-image', 'wall', 'C:/a:b.png'], ['virtualscene-image', 'wall', '/tmp//x.png'],
+    ['virtualscene-image', 'wall', '/tmp/q\u2028r.png'], ['virtualscene-image', 'wall', '/tmp/q\u00a0r.png'],
   ]) {
     assert.throws(() => emuConsoleArgs('emulator-5554', args), CommandNotAllowed, JSON.stringify(args));
   }

@@ -29,10 +29,12 @@ const KEYCODE_RE = /^(KEYCODE_[A-Z0-9_]{1,40}|\d{1,3})$/;
 const INT_RE = /^-?\d{1,6}$/;
 const UINT_RE = /^\d{1,6}$/;
 const DECIMAL_RE = /^\d{1,2}(\.\d{1,3})?$/;
-const HTTP_PROXY_RE = /^(127\.0\.0\.1:([1-9]\d{0,4})|:0)$/;
+const HTTP_PROXY_RE = /^(127\.0\.0\.1:([1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])|:0)$/;
 /** Images pushed for the photo library live in one appolo-owned folder. */
 export const ANDROID_MEDIA_DIR = '/sdcard/Pictures/appolo';
 const MEDIA_FILE_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\.(png|jpe?g)$/i;
+/** The media provider package: its own name before API 30, the mainline module after. */
+const MEDIA_PROVIDERS = ['com.android.providers.media', 'com.android.providers.media.module'];
 /** Notification text posted by `cmd notification post`: one line, bounded. */
 const NOTIFICATION_TEXT_MAX = 1024;
 /** The tag every appolo-posted notification carries. */
@@ -226,8 +228,9 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'start') return matchAmStart(a.slice(2));
       if (sub === 'broadcast' && n === 7 && a[2] === '-a' && a[3] === 'android.intent.action.AIRPLANE_MODE'
         && a[4] === '--ez' && a[5] === 'state' && oneOf('true', 'false')(a[6]!)) return { pkgs: [] };
-      if (sub === 'broadcast' && n === 6 && a[2] === '-a' && a[3] === 'android.intent.action.MEDIA_SCANNER_SCAN_FILE'
-        && a[4] === '-d' && isMediaFileUri(a[5]!)) return { pkgs: [] };
+      // Pinned to the media provider, so no other app's receiver sees the path (API < 29).
+      if (sub === 'broadcast' && n === 8 && a[2] === '-a' && a[3] === 'android.intent.action.MEDIA_SCANNER_SCAN_FILE'
+        && a[4] === '-d' && isMediaFileUri(a[5]!) && a[6] === '-p' && MEDIA_PROVIDERS.includes(a[7]!)) return { pkgs: [] };
       if (sub === 'broadcast') return matchAppBroadcast(a.slice(2));
       return null;
     case 'pm':
@@ -330,7 +333,8 @@ function matchInstrument(a: readonly string[]): Match | null {
 
 function isNotificationText(v: string): boolean {
   // `cmd` parses a leading '-' as an option, like `input text`.
-  return isTypedText(v) && v.length <= NOTIFICATION_TEXT_MAX && !v.startsWith('-');
+  // No C1 controls or line/paragraph separators either: the notification shows one line each.
+  return isTypedText(v) && v.length <= NOTIFICATION_TEXT_MAX && !v.startsWith('-') && !/[\u0080-\u009f\u2028\u2029]/.test(v);
 }
 
 function isMediaFileUri(v: string): boolean {

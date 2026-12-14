@@ -21,7 +21,7 @@ export type EmulatorDelayPreset = (typeof EMULATOR_DELAY_PRESETS)[number];
 /** adb serials of emulators: the console commands only exist there. */
 const EMULATOR_SERIAL_RE = /^emulator-\d{2,5}$/;
 /** Absolute POSIX or Windows path to a PNG/JPEG with no whitespace, quotes or shell/console metacharacters. */
-const IMAGE_PATH_RE = /^(\/|[A-Za-z]:[\\/])[A-Za-z0-9_./\\:-]{1,1000}\.(png|jpe?g)$/i;
+const IMAGE_PATH_RE = /^(\/|[A-Za-z]:[\\/])[A-Za-z0-9_./\\-]{1,1000}\.(png|jpe?g)$/i;
 
 export function isEmulatorSerial(serial: string): boolean {
   return typeof serial === 'string' && EMULATOR_SERIAL_RE.test(serial);
@@ -29,7 +29,9 @@ export function isEmulatorSerial(serial: string): boolean {
 
 /** Throws unless `path` may be handed to `virtualscene-image`. */
 export function assertVirtualSceneImagePath(path: string): string {
-  if (typeof path !== 'string' || !IMAGE_PATH_RE.test(path) || path.split(/[\\/]/).includes('..')) {
+  // A leading `//` or `\\` is a UNC path on Windows hosts (the emulator would open an SMB share).
+  if (typeof path !== 'string' || !IMAGE_PATH_RE.test(path) || /^.?.?[\\/]{2}/.test(path.replace(/^[A-Za-z]:/, ''))
+    || /[\\/]{2}/.test(path) || path.split(/[\\/]/).includes('..')) {
     throw new CommandNotAllowed(`invalid virtual scene image path ${JSON.stringify(path)}: absolute .png/.jpg path without spaces or special characters`, [String(path)]);
   }
   return path;

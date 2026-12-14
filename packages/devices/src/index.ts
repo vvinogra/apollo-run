@@ -41,3 +41,4 @@ export { createDevicePool } from './default-pool.js';
 export type { CreateDevicePoolOptions } from './default-pool.js';
 export { sha256Artifact, expectedChecksum, helperInstallFromEnv, CHECKSUM_MANIFEST } from './core/integrity.js';
 export type { HelperInstallOptions } from './core/integrity.js';
+export { assertImageFile, MAX_INJECTED_IMAGE_BYTES } from './core/image.js';

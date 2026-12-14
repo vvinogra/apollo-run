@@ -51,16 +51,37 @@ function interactive(n: UiNode, insideClickable = false): boolean {
     || Boolean(n.editable || n.scrollable) || n.checked !== undefined;
 }
 
-/** Indices of nodes that have a clickable ancestor (cycle-safe; children lists come from the driver). */
-export function insideClickable(hierarchy: readonly UiNode[]): Set<number> {
+/** A clickable ancestor covering at least this share of the screen is a tap catcher, not a control. */
+const MAX_CLICKABLE_AREA_SHARE = 0.5;
+
+/**
+ * Indices of nodes that stand in for an unnamed clickable ancestor: the label of a Compose button
+ * or a list row whose click handler sits on the unnamed parent, so tapping the label taps it.
+ * Only unnamed clickable ancestors count (a named one is listed itself), and not ones covering half
+ * the screen or more (a fragment root made clickable so taps do not fall through). The walk stops
+ * at nested clickable nodes and at the first named node on each branch. Cycle-safe.
+ */
+export function insideClickable(
+  hierarchy: readonly UiNode[],
+  screen?: { width: number; height: number },
+): Set<number> {
   const byIndex = new Map(hierarchy.map((n) => [n.index, n]));
   const out = new Set<number>();
-  const stack = hierarchy.filter((n) => n.clickable === true).flatMap((n) => n.children);
+  const seen = new Set<number>();
+  const screenArea = screen ? screen.width * screen.height : 0;
+  const roots = hierarchy.filter((n) => n.clickable === true && !named(n)
+    && !(screenArea > 0 && area(n) >= screenArea * MAX_CLICKABLE_AREA_SHARE));
+  const stack = roots.flatMap((n) => n.children);
   while (stack.length > 0) {
     const i = stack.pop()!;
     const node = byIndex.get(i);
-    if (out.has(i) || !node) continue;
-    out.add(i);
+    if (seen.has(i) || !node) continue;
+    seen.add(i);
+    if (node.clickable === true) continue;
+    if (named(node)) {
+      out.add(i);
+      continue;
+    }
     stack.push(...node.children);
   }
   return out;
@@ -108,6 +129,7 @@ export function formatNode(n: UiNode, mode: ObservationMode, scrub: Scrub, maxFi
   if (!n.enabled) parts.push('disabled');
   if (n.editable) parts.push('editable');
   if (n.scrollable) parts.push('scrollable');
+  if (n.clickable && !INTERACTIVE_ROLE.test(n.role) && !n.editable) parts.push('clickable');
   if (n.checked !== undefined) parts.push(n.checked ? 'checked' : 'unchecked');
   if (n.selected) parts.push('selected');
   if (n.focused) parts.push('focused');
@@ -215,8 +237,8 @@ const EDGE_BAND = 0.12;
  * or bottom band of the screen (toolbars, bottom navigation, tab bars), 1 for everything else. A long
  * list in the middle then cannot push the tab bar out. Ties keep reading (hierarchy) order.
  */
-export function listPriority(n: UiNode, screen: { width: number; height: number } | undefined): number {
-  if (!screen || !interactive(n)) return 1;
+export function listPriority(n: UiNode, screen: { width: number; height: number } | undefined, nested = false): number {
+  if (!screen || !interactive(n, nested)) return 1;
   const band = screen.height * EDGE_BAND;
   const top = n.bounds.y + n.bounds.height <= band;
   const bottom = n.bounds.y >= screen.height - band;
@@ -245,13 +267,13 @@ export function formatObservation(
   const maxField = opts.limits?.maxFieldChars ?? 80;
   const size = screenSize(obs);
   // Hidden (visibleToUser false) and zero-size nodes go in keepNode; off-screen ones here, when the size is known.
-  const nested = insideClickable(obs.hierarchy);
+  const nested = insideClickable(obs.hierarchy, size);
   const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode, { insideClickable: nested.has(n.index) }) && (!size || onScreen(n, size)));
   // Pick what fits by priority (stable sort keeps reading order within a priority), then list in reading order.
   // Pinned nodes come first and are listed even past the limits.
   const pin = new Set(opts.pin ?? []);
   const order = kept
-    .map((n, i) => ({ n, i, p: pin.has(n.index) ? -1 : listPriority(n, size) }))
+    .map((n, i) => ({ n, i, p: pin.has(n.index) ? -1 : listPriority(n, size, nested.has(n.index)) }))
     .sort((a, b) => a.p - b.p || a.i - b.i);
   const picked: { n: UiNode; i: number; line: string }[] = [];
   let chars = 0;

@@ -79,4 +79,6 @@ test('Android is_clickable / is_long_clickable become clickable; iOS reports non
   assert.equal(nodes[1]!.clickable, true);
   assert.equal(nodes[2]!.clickable, undefined);
   assert.equal(parseHierarchy(JSON.stringify([{ elementType: 9, label: 'OK' }]), 'ios')[0]!.clickable, undefined);
+  // camelCase keys, as some driver builds send them.
+  assert.equal(parseHierarchy(JSON.stringify([{ uuid: 'd', class: 'android.view.View', isClickable: true }]), 'android')[0]!.clickable, true);
 });

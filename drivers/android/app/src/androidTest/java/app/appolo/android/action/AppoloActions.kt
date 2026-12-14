@@ -20,9 +20,7 @@ import android.os.Bundle
 import app.appolo.android.data.DeviceCache
 import app.appolo.android.data.DeviceCache.getScreenHeight
 import app.appolo.android.data.DeviceCache.getScreenWidth
-import app.appolo.android.data.hierarchy.AccessibilityStreamer
 import app.appolo.android.debugLog
-import kotlinx.coroutines.runBlocking
 import kotlin.math.max
 import kotlin.math.min
 
@@ -167,12 +165,65 @@ object AppoloActions {
         check(DeviceCache.uiDevice.pressKeyCode(code)) { "pressKeyCode($code) returned false" }
     }
 
-    fun clearFocusedField() = runBlocking {
-        val node = AccessibilityStreamer.getStableFocusedNode()
-            ?: throw IllegalStateException("no focused text field")
+    /**
+     * Empties the text field that has input focus with one ACTION_SET_TEXT. The field is looked up
+     * fresh on each try (it may re-render right after the tap that focused it), for up to 2s. Each
+     * lookup or action can block on the accessibility timeout, so a missing field may take longer
+     * than 2s to report; the host's write timeout allows for that.
+     */
+    fun clearFocusedField() {
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "") }
-        check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "ACTION_SET_TEXT was refused" }
+        val deadline = now() + 2_000
+        var last: AccessibilityNodeInfo? = null
+        while (true) {
+            val node = focusedTextField()
+            if (node != null) {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return
+                last = node
+            }
+            if (now() >= deadline) break
+            SystemClock.sleep(100)
+        }
+        if (last == null) throw IllegalStateException("no focused text field: tap the field first")
+        throw IllegalStateException("ACTION_SET_TEXT was refused by the focused field (${last.className})")
     }
+
+    /**
+     * The text field that has input focus, or null. Asks the system first: it resolves input focus to
+     * the window that has it, which is not the on-screen keyboard's (an answer from the client-side
+     * cache that lies in a keyboard window is ignored). Falls back to scanning the interactive
+     * windows, the focused window first, skipping input-method windows. The keyboard's window sits
+     * above the app's and can hold a focused node of its own (a key), which cannot take
+     * ACTION_SET_TEXT: the first focused node in window order is not the field.
+     */
+    private fun focusedTextField(): AccessibilityNodeInfo? {
+        val automation = DeviceCache.uiAutomation
+        try {
+            ensureInteractiveWindows()
+            automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                if (isTextField(it) && it.window?.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return it
+            }
+        } catch (_: Exception) {
+            // Fall through to the window scan.
+        }
+        val windows = try { automation.windows } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
+        for (window in windows.sortedByDescending { it.isFocused }) {
+            if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            focusedTextField(window.root)?.let { return it }
+        }
+        return if (windows.isEmpty()) focusedTextField(automation.rootInActiveWindow) else null
+    }
+
+    private fun focusedTextField(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isFocused && isTextField(node)) return node
+        for (i in 0 until node.childCount) focusedTextField(node.getChild(i))?.let { return it }
+        return null
+    }
+
+    /** Editable, or a custom view that offers ACTION_SET_TEXT without reporting itself editable. */
+    private fun isTextField(node: AccessibilityNodeInfo): Boolean =
+        node.isEditable || node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
 
     fun openDeepLink(url: String, packageName: String?) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

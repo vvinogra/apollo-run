@@ -172,7 +172,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # The action boots emulator-5554; the script boots emulator-5556 from the same system image.
+      # The action boots emulator-5554; the script boots emulator-5556 from the same system image and size.
       # Each script line runs on its own, so every command is one line.
       - name: Multi-device test on two emulators
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -183,13 +183,17 @@ jobs:
           APPOLO_MULTI_ANDROID: emulator-5554,emulator-5556
         with:
           api-level: ${{ env.API_LEVEL }}
-          target: google_apis
+          # The AOSP image (no Play services) and 3 GB each: with google_apis two emulators on a
+          # 4-vCPU runner spent their first minutes in ANRs and low-memory kills.
+          target: default
+          ram-size: 3072M
+          cores: 2
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             mkdir -p device-artifacts
-            scripts/ci-second-emulator.sh ${{ env.API_LEVEL }} 5556
+            scripts/ci-second-emulator.sh ${{ env.API_LEVEL }} 5556 default
             node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 packages/runner/dist/multi-device.device.test.js; status=$?; for s in emulator-5554 emulator-5556; do adb -s $s logcat -d > device-artifacts/logcat-$s.txt || true; done; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -ihE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat-*.txt | tail -200; for s in emulator-5554 emulator-5556; do echo "--- $s focus and ANRs ---"; adb -s $s shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)' device-artifacts/logcat-$s.txt | tail -30 || true; done; fi; adb -s emulator-5556 emu kill || true; exit $status
       - name: Upload device logs
         if: ${{ always() }}

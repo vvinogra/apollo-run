@@ -49,7 +49,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the call is a tool error and nothing runs
 
 ### Requirement: Trace inspection
-`inspect_trace` SHALL return, for one attempt of one test of a run (default: the last), the test verdict and its source, each step's status, verdict source, actions, cache use, cost, time and failure reason, and for one step (default: the first that did not pass) its recorded screen and screenshot. It SHALL read only files inside the run's directory, SHALL return no secret or remembered value, and SHALL cap its output.
+`inspect_trace` SHALL return, for one attempt of one test of a run (default: the attempt the summary's result comes from, as the report viewer picks it, else the last), the test verdict and its source, each step's status, verdict source, actions, cache use, cost, time and failure reason, and for one step (default: the first that did not pass) its recorded screen and screenshot. It SHALL read only files inside the run's directory and SHALL cap its output.
 
 #### Scenario: Agent inspects a failed test
 - **WHEN** the agent calls inspect_trace for a failed test without a step
@@ -57,11 +57,15 @@ When the user-level config sets a cost total for the server, the runs of one ser
 
 #### Scenario: Retried test
 - **WHEN** the agent calls inspect_trace for a retried test without an attempt
-- **THEN** the last attempt is shown, and passing attempt 1 shows the first
+- **THEN** the attempt the summary's result comes from is shown (the last, unless a retry ended in an error and the failed attempt before it was kept), and passing attempt 1 shows the first
 
 #### Scenario: Run still running
 - **WHEN** the agent calls inspect_trace while the run is running
 - **THEN** it gets the trace so far, marked running, and a last line still being written is ignored
+
+#### Scenario: CLI run in progress
+- **WHEN** the agent calls inspect_trace with runId `cli` while a newer `appolo run` rewrites a test's events.jsonl and the older summary.json is still there
+- **THEN** the summary is ignored for that test, only the newer attempts are shown, and the run is marked unfinished
 
 #### Scenario: Path outside the run
 - **WHEN** a run or test id holds `..`, or a file of the run is a symlink out of its directory
@@ -70,6 +74,17 @@ When the user-level config sets a cost total for the server, the runs of one ser
 #### Scenario: Screenshot inline
 - **WHEN** the agent asks for the screenshot and it is at most 1.5 MiB
 - **THEN** it is sent as an image; a larger one is given by path only
+
+### Requirement: Trace masking
+`inspect_trace` SHALL mask every secret value the server knows and every remembered value it finds in the trace (read back from the screen its remember step read, or quoted filled in by a later remember step's selector) before any text is cut. It SHALL NOT send a screenshot of a step whose records had a value masked, nor of an attempt with a remembered value it could not find.
+
+#### Scenario: Secret on the screen
+- **WHEN** the selected step's element list holds a secret value and the agent asks for its screenshot
+- **THEN** the element shows `***`, no part of the secret appears even where a text is cut, and the screenshot is not sent
+
+#### Scenario: Remembered value used later
+- **WHEN** a remember step read `493817` from a recorded screen and a later step typed it
+- **THEN** the trace shows `${memory.code}` wherever the value was (typed text, reasoning, element list, messages) and sends no screenshot of those steps
 
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.

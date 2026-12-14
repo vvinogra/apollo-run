@@ -119,17 +119,24 @@ tests by paths that stay inside the tests directory.
 
 `inspect_trace { runId, testId, attempt?, step?, includeScreenshot? }` reads what a run left on disk
 and answers in compact JSON. It reuses the report viewer's model (`@appolo/report-web`:
-`parseSummary`, `testAttempts`, `buildTimeline`, `testVerdict`), so the agent sees what the viewer
-shows: the same verdict sources (`assertion`, `verifier`, `step`, `replay`, `budget`, `infra`),
-replay-cache and cost fields, and remembered values hidden the same way.
+`parseSummary`, `testAttempts`, `findReportedAttempt`, `buildTimeline`, `testVerdict`), so the
+agent sees what the viewer shows: the same verdict sources (`assertion`, `verifier`, `step`,
+`replay`, `budget`, `infra`), replay-cache and cost fields, and remember steps' values hidden the
+same way.
 
 - **Which run.** `runId` is an MCP run's id (`artifacts/mcp/<run id>/`, from this server or an
   earlier one) or `cli`: the last `appolo run` started from the workspace root with the default
   `--artifacts` (`artifacts/summary.json`). CLI runs written elsewhere (`--artifacts out/`, or from
   another directory) have no id the server can name safely and are not read; open them with the
-  report viewer.
-- **Which attempt and step.** `attempt` defaults to the last one (1 is the first run of the test;
-  retries are `attempts/<n>/` dirs). `step` (an index from `steps[].index`) defaults to the first
+  report viewer. `appolo run` does not clear `artifacts/`, so while a newer run writes it,
+  `summary.json` is still the last finished run's: when an events.jsonl of the test is newer than
+  `summary.json` (or as old and without its result line), the summary is ignored, only the
+  attempts that new are listed, and `runState` is `unfinished` (the test too).
+- **Which attempt and step.** `attempt` defaults to the one the summary's result comes from, as the
+  viewer picks it (`findReportedAttempt`: the last attempt whose result has the status the summary
+  implies, else the last; a retry that ended in an error keeps the failed attempt before it), and
+  to the last attempt before summary.json is written (1 is the first run of the test; retries are
+  `attempts/<n>/` dirs). `step` (an index from `steps[].index`) defaults to the first
   step that did not pass, else the last, as the viewer opens it.
 - **What comes back.** The test's status, verdict and its source, type, message, time, cost and
   attempt count; the attempt's result line (status, verdict, message, cost), its events.jsonl path
@@ -144,28 +151,44 @@ replay-cache and cost fields, and remembered values hidden the same way.
 - **Screenshots.** With `includeScreenshot: true` the selected step's last screenshot is sent as an
   MCP image content block after the JSON, when it is a PNG or JPEG of at most 1.5 MiB; otherwise
   `screenshot.note` says why and the path is all there is. A screenshot the run left out (a secret
-  may have been on screen) stays left out.
+  may have been on screen) stays left out. Pixels cannot be masked, so it is not sent either when
+  a secret or remembered value was masked in the step's records (its element list showed `***`),
+  or when the attempt has a remembered value that could not be found (see below); the registry
+  also drops a call's images whenever its redaction masked any string of the result.
 - **Runs in progress.** Before summary.json is written the attempts are found where the runner
   writes them, only complete lines of events.jsonl are read (a last line still being written is
   ignored, lines that do not parse are counted in `badLines`), `runState` is `running` (or
   `stopping`) for a run of this server and `unfinished` otherwise, and the test is `running` /
   `unfinished`.
-- **Bounds.** The result is at most 64 KiB of JSON: texts are clipped, and when the steps do not all
-  fit, a window of them around the selected step is listed (at most 500) and the rest counted in
-  `omittedSteps`. summary.json is read up to 32 MiB, events.jsonl up to its first 32 MiB
-  (`truncated`), a hierarchy up to 5000 nodes.
+- **Bounds.** The result is at most 64 KiB of JSON, measured once redacted and with 1 KiB to spare:
+  texts are clipped, and when the steps do not all fit, a window of them around the selected step
+  is listed (at most 500) and the rest counted in `omittedSteps`. summary.json is read up to
+  32 MiB, events.jsonl up to its first 32 MiB (`truncated`), a hierarchy up to 5000 nodes. At most
+  2 calls read at once in a server process; the others wait their turn (a cancelled call stops
+  waiting).
 - **Files.** Run and test ids are checked first (`runId`: a run id or `cli`; `testId`: `/`-separated
   names, none empty or starting with `.`, no backslash or control character, at most 256
   characters; `attempt` 1-11). The run's directory must be a real directory that stays inside the
   workspace once symlinks are resolved; every file below it is opened with `openInside`
   (`@appolo/security`: no `..`, no symlink that leaves the run directory, `O_NOFOLLOW` on the last
-  component) and non-blocking, so a symlink or FIFO is refused, not followed or waited on.
-- **Secrets.** The trace files were scrubbed with the run's vault when they were written; the result
-  passes through the server's redactor like every tool result (credential-like env values, URL
-  passwords, and the env secrets of runs this server started). Remembered values stay hidden as in
-  the viewer (a remember step shows its key, never its value or the runner's message). Screen text
-  in the element list is what the screenshot shows, as in the viewer. Images are pixels and cannot
-  be redacted.
+  component) and non-blocking, so a symlink or FIFO is refused, not followed or waited on; finding
+  the attempts before summary.json is written opens each candidate the same way. A file that
+  cannot be read is named by its run-relative path and a fixed reason or errno code, never an
+  absolute path.
+- **Secrets.** The trace files were scrubbed with the run's vault when they were written. Right
+  after parsing, every string of summary.json and of the attempt's events goes through the server's
+  redactor (credential-like env values, URL passwords, and the env secrets of runs this server
+  started), before any text is cut to a length, so a cut never leaves a secret's prefix; the
+  result then passes through it again like every tool result.
+- **Remembered values.** A remember step shows its key, never its value or the runner's message, as
+  in the viewer. The runner does not write the value itself, but a later step that uses it
+  (`${memory.code}`) types it, reasons about it and sees it on screen, so inspect_trace finds the
+  values and masks them as `${memory.<key>}` everywhere (plain and encoded forms, before any text
+  is cut): it reads each passed remember step's selector, filled in as its message quotes it, back
+  on the last screen recorded on the step's device before it and the first after it (a text of the
+  length the message gives), and takes the values a later remember step's selector filled in.
+  Values shorter than 3 characters are not masked. A value that cannot be found that way (no such
+  screen was recorded) cannot be masked in the text; the attempt's screenshots are then not sent.
 
 ### Adding a tool
 
@@ -191,8 +214,9 @@ Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOO
   sends redacted progress notifications with an increasing `progress`, and nothing once the call
   has returned;
 - passes `ctx.attachImage({ data, mimeType })`: an image content block sent after the JSON text (at
-  most 4 per call, 2 MiB each; dropped when the call fails). It is not redacted, so attach only
-  images that may be shown;
+  most 4 per call, 2 MiB each; dropped when the call fails, and when redaction masked any string
+  of the result, since the masked value may be on the image too). It is not redacted, so attach
+  only images that may be shown;
 - passes `ctx.runs`, the server's `RunService` (runs and the device pool), one per process.
   `createServer` builds one unless `deps.runs` is given, and then requires `deps.shutdown` (in its
   type and at runtime): that signal is what cancels the runs and releases the pool.

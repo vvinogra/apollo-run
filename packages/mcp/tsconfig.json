@@ -28,6 +28,9 @@
     },
     {
       "path": "../report-web"
+    },
+    {
+      "path": "../assertions"
     }
   ]
 }

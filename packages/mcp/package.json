@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@appolo/agent": "0.0.0",
+    "@appolo/assertions": "0.0.0",
     "@appolo/devices": "0.0.0",
     "@appolo/providers": "0.0.0",
     "@appolo/report-web": "0.0.0",

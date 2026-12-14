@@ -4,7 +4,8 @@
 // sources, secrets, remembered values, screenshots, hostile paths and the output cap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
@@ -17,7 +18,15 @@ import { defineTool, InflightCalls, MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGES, type 
 import type { McpPool, RunStatus } from './runs.js';
 import { createServer } from './server.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
-import { MAX_INLINE_SCREENSHOT_BYTES, MAX_STEPS_LISTED, MAX_TRACE_OUTPUT_BYTES, type TraceResult, type TraceStepDetail } from './trace.js';
+import {
+  MAX_CONCURRENT_TRACES,
+  MAX_INLINE_SCREENSHOT_BYTES,
+  MAX_STEPS_LISTED,
+  MAX_TRACE_OUTPUT_BYTES,
+  Slots,
+  type TraceResult,
+  type TraceStepDetail,
+} from './trace.js';
 
 // ---- A fake app and scripted planner (as in runs.test.ts) ----
 
@@ -307,7 +316,7 @@ test('a failing run: the first step that did not pass is shown; step picks anoth
   await refused(w, { runId: status.runId, testId: 'nope' }, /has no test "nope"; its tests: "b"/);
 });
 
-test('a retried test: the last attempt by default, attempt picks an earlier one', async (t) => {
+test('a retried test: the reported (here the last) attempt by default, attempt picks an earlier one', async (t) => {
   const w = await world(
     t,
     { '.appolo/tests/c.yaml': 'name: C\nsteps:\n  - Tap Next\n' },
@@ -482,6 +491,44 @@ test('secrets: a value the server knows is masked everywhere in the trace', asyn
   assert.match(out.step?.message ?? '', /field still shows \*\*\*/);
   assert.ok(out.step?.observation?.elements.some((line) => line.includes('EditText "***"')), JSON.stringify(out.step?.observation));
   assert.equal(out.step?.actions[0]?.text, 'input_text "***"');
+  // The element list masked the secret, so the screen shows it: the screenshot is not sent.
+  assert.deepEqual(result.content.map((c) => c.type), ['text']);
+  assert.equal(out.step?.screenshot?.inline, false);
+  assert.equal(out.step?.screenshot?.path, `artifacts/mcp/${RUN_A}/tests/login/screenshot-0001.png`);
+  assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: a secret or remembered value in this step's records was masked/);
+});
+
+test('secrets are masked before any text is cut: a secret straddling a length limit leaves no prefix', async (t) => {
+  const w = await world(t, {}, { secrets: [SECRET] });
+  // The limits texts are cut at on the way: the model's (action 120, reason 300), the element
+  // list's field (80), the trace's own (200, 300, 500, 1000, 2000).
+  const limits = [80, 120, 200, 300, 500, 1_000, 2_000];
+  const at = (offset: number): string => `${'x'.repeat(offset)}${SECRET}${'y'.repeat(40)}`;
+  const events: unknown[] = [];
+  const offsets: number[] = [];
+  for (const limit of limits) for (const back of [12, 6, 2]) offsets.push(limit - back);
+  offsets.forEach((offset, i) => {
+    const text = at(offset);
+    events.push(
+      start(i, text),
+      observe(i, shot(i + 1), [...SCREEN, node(3, 'android.widget.EditText', { text, label: text, editable: true })]),
+      plan(i, `${text} (planned)`),
+      act(i, { type: 'input_text', text }),
+      { type: 'agent', index: i, event: { type: 'verify', verdict: 'fail', reason: text, evidence: text, modelId: 'verifier-1' } },
+      { type: 'assertion', assertion: { index: i, status: 'failed', text, message: text } },
+      end(i, text, 'failed', { message: text }),
+    );
+  });
+  events.push(resultLine('login', 'failed', at(1_990)));
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, { 'tests/login/events.jsonl': jsonl(events) }, { message: at(1_990) });
+  const prefix = SECRET.slice(0, 4);
+  for (let i = 0; i < offsets.length; i++) {
+    const { out, result } = await inspect(w, { runId: RUN_A, testId: 'login', step: i });
+    const all = JSON.stringify(result);
+    assert.ok(!all.includes(prefix), `step ${i} (secret at ${offsets[i]}): no part of the secret: ${all.slice(Math.max(0, all.indexOf(prefix) - 40), all.indexOf(prefix) + 40)}`);
+    assert.ok(all.includes('***'), 'masked, not dropped');
+    assert.ok(out.step?.observation?.elements.length, 'the element list is there');
+  }
 });
 
 test('screenshots: inline up to the cap; over it, not a PNG, refused or left out by the run: path and a note only', async (t) => {
@@ -638,4 +685,262 @@ test('registry: ctx.attachImage adds bounded image blocks after the JSON; none w
   const failed = await w.client.callTool({ name: 'pictures', arguments: { count: 1, fail: true } });
   assert.equal(failed.isError, true);
   assert.deepEqual(failed.content.map((c) => c.type), ['text']);
+});
+
+test('registry: images are not sent when redaction masked a value in the result (fail closed)', async (t) => {
+  const tool = defineTool({
+    name: 'leaky',
+    title: 'leaky',
+    description: 'returns a text and attaches an image',
+    input: z.object({ secret: z.boolean() }),
+    output: z.object({ text: z.string() }),
+    hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async run({ secret }, ctx) {
+      ctx.attachImage({ data: new Uint8Array(PNG), mimeType: 'image/png' });
+      return { text: secret ? `the field shows ${SECRET}` : 'the field is empty' };
+    },
+  });
+  const w = await world(t, {}, { tools: [tool], secrets: [SECRET] });
+  const clean = await w.client.callTool({ name: 'leaky', arguments: { secret: false } });
+  assert.deepEqual(clean.content.map((c) => c.type), ['text', 'image']);
+  const masked = await w.client.callTool({ name: 'leaky', arguments: { secret: true } });
+  assert.equal(masked.isError, undefined);
+  assert.deepEqual(masked.content.map((c) => c.type), ['text'], 'the secret masked in the text may be on the image');
+  assert.equal((masked.structuredContent as { text: string }).text, 'the field shows ***');
+});
+
+test('remembered values: read back from the screen the remember step read, masked in every later step, screenshots withheld', async (t) => {
+  const w = await world(t);
+  const pairing = [...SCREEN, node(3, 'android.widget.TextView', { id: 'pair_code', text: REMEMBERED })];
+  const typed = [...SCREEN, node(3, 'android.widget.EditText', { id: 'code_field', text: REMEMBERED, editable: true })];
+  const typeText = 'Type ${memory.code} into the code field';
+  const failure = `the field shows ${REMEMBERED} but Pair stays disabled`;
+  const events = [
+    start(0, 'Open the pairing screen'),
+    observe(0, shot(1), pairing),
+    plan(0, `The pairing code ${REMEMBERED} is shown`),
+    end(0, 'Open the pairing screen', 'passed'),
+    start(1, 'remember code: text of id:pair_code', 'remember'),
+    end(1, 'remember code: text of id:pair_code', 'passed', { kind: 'remember', message: 'remembered code (6 characters) from "id:pair_code"', meteredCostUsd: 0 }),
+    start(2, typeText),
+    observe(2, shot(2), typed),
+    plan(2, `Typing ${REMEMBERED} into the code field`),
+    act(2, { type: 'input_text', text: REMEMBERED }),
+    end(2, typeText, 'failed', { message: failure }),
+    resultLine('login', 'failed', `step 3 (${typeText}): ${failure}`),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(events),
+    'tests/login/screenshot-0001.png': PNG,
+    'tests/login/screenshot-0002.png': PNG,
+  }, { message: `step 3 (${typeText}): ${failure}` });
+
+  const { out, result } = await inspect(w, { runId: RUN_A, testId: 'login', includeScreenshot: true });
+  assert.ok(!JSON.stringify(result).includes(REMEMBERED), JSON.stringify(result));
+  assert.equal(out.step?.index, 2);
+  assert.equal(out.step?.text, typeText);
+  assert.deepEqual(out.step?.actions, [{ text: 'input_text "${memory.code}"', cached: false }]);
+  assert.equal(out.step?.reasoning, 'Typing ${memory.code} into the code field');
+  assert.equal(out.step?.message, 'the field shows ${memory.code} but Pair stays disabled');
+  assert.ok(out.step?.observation?.elements.some((line) => line.includes('EditText "${memory.code}"')), JSON.stringify(out.step?.observation));
+  assert.match(out.test.message ?? '', /field shows \$\{memory\.code\} but/);
+  assert.match(out.attempt?.message ?? '', /field shows \$\{memory\.code\} but/);
+  assert.deepEqual(result.content.map((c) => c.type), ['text'], 'the typed value is on screen: no image');
+  assert.equal(out.step?.screenshot?.inline, false);
+  assert.match(out.step?.screenshot?.note ?? '', /remembered value in this step's records was masked/);
+
+  // The screen the value was read from: masked, and its screenshot withheld too.
+  const first = await inspect(w, { runId: RUN_A, testId: 'login', step: 0, includeScreenshot: true });
+  assert.ok(!JSON.stringify(first.result).includes(REMEMBERED));
+  assert.ok(first.out.step?.observation?.elements.some((line) => line.includes('TextView "${memory.code}" id="pair_code"')), JSON.stringify(first.out.step?.observation));
+  assert.deepEqual(first.result.content.map((c) => c.type), ['text']);
+  const remember = await inspect(w, { runId: RUN_A, testId: 'login', step: 1 });
+  assert.equal(remember.out.step?.message, 'remembered code (the value is not shown: it may be a secret)');
+});
+
+test('remembered values: taken from a later selector that fills them in; one not found withholds every screenshot', async (t) => {
+  const w = await world(t);
+  const typeText = 'Type ${memory.code} on bob';
+  const events = [
+    // No screen was recorded before or after this read on alice: its value cannot be read back.
+    { ...(start(0, 'remember code: text of id:pair_code', 'remember') as object), device: 'alice' },
+    end(0, 'remember code: text of id:pair_code', 'passed', { kind: 'remember', device: 'alice', message: 'remembered code (6 characters) from "id:pair_code"', meteredCostUsd: 0 }),
+    { ...(start(1, typeText) as object), device: 'bob' },
+    plan(1, `Typing ${REMEMBERED}`),
+    act(1, { type: 'input_text', text: REMEMBERED }),
+    end(1, typeText, 'passed', { device: 'bob' }),
+    // A later remember step whose selector holds ${memory.code}: its message quotes it filled in.
+    { ...(start(2, 'remember echo: text of id:row-${memory.code}', 'remember') as object), device: 'bob' },
+    end(2, 'remember echo: text of id:row-${memory.code}', 'failed', {
+      kind: 'remember', device: 'bob', message: `remember echo: "id:row-${REMEMBERED}" is not visible`, meteredCostUsd: 0,
+    }),
+    { ...(start(3, 'Tap Pair') as object), device: 'bob' },
+    observe(3, shot(1)),
+    end(3, 'Tap Pair', 'passed', { device: 'bob' }),
+    resultLine('login', 'failed', 'remember echo failed'),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, { 'tests/login/events.jsonl': jsonl(events), 'tests/login/screenshot-0001.png': PNG });
+  for (const step of [0, 1, 2, 3]) {
+    const { result } = await inspect(w, { runId: RUN_A, testId: 'login', step });
+    assert.ok(!JSON.stringify(result).includes(REMEMBERED), `step ${step}: ${JSON.stringify(result)}`);
+  }
+  const typed = (await inspect(w, { runId: RUN_A, testId: 'login', step: 1 })).out;
+  assert.deepEqual(typed.step?.actions, [{ text: 'input_text "${memory.code}"', cached: false }]);
+  // Step 3's own records hold no value, but the value remembered at step 0 was never found.
+  const { out, result } = await inspect(w, { runId: RUN_A, testId: 'login', step: 3, includeScreenshot: true });
+  assert.deepEqual(result.content.map((c) => c.type), ['text']);
+  assert.equal(out.step?.screenshot?.inline, false);
+  assert.match(out.step?.screenshot?.note ?? '', /the value remembered at step 0 could not be found in this attempt's trace/);
+});
+
+test('runId "cli" while a newer appolo run writes artifacts/: the older summary is ignored and only the new attempts shown', async (t) => {
+  const w = await world(t);
+  const dir = await writeRun(w.root, 'artifacts', {
+    'tests/login/events.jsonl': jsonl(LOGIN_EVENTS),
+    'attempts/2/login/events.jsonl': jsonl(LOGIN_EVENTS),
+  });
+  const ago = (s: number): Date => new Date(Date.now() - s * 1000);
+  const first = path.join(dir, 'tests', 'login', 'events.jsonl');
+  const retry = path.join(dir, 'attempts', '2', 'login', 'events.jsonl');
+  await utimes(first, ago(120), ago(120));
+  await utimes(retry, ago(110), ago(110));
+  await utimes(path.join(dir, 'summary.json'), ago(100), ago(100));
+
+  const before = (await inspect(w, { runId: 'cli', testId: 'login' })).out;
+  assert.equal(before.runState, 'done');
+  assert.equal(before.test.status, 'failed');
+  assert.equal(before.attempt?.n, 2);
+
+  // The new run starts the test again: its events.jsonl is rewritten, newer than summary.json.
+  await writeFile(first, jsonl(LOGIN_EVENTS.slice(0, 7)));
+  const { out } = await inspect(w, { runId: 'cli', testId: 'login' });
+  assert.equal(out.runState, 'unfinished');
+  assert.equal(out.test.status, 'unfinished');
+  assert.equal(out.test.verdict, null);
+  assert.equal(out.test.message, null);
+  assert.equal(out.test.attempts, 1, 'attempts/2 is the older run\'s');
+  assert.equal(out.attempt?.n, 1);
+  assert.equal(out.attempt?.complete, false);
+  assert.deepEqual(out.steps.map((s) => [s.index, s.status]), [[0, 'passed'], [1, 'unfinished']]);
+  assert.match(out.next, /summary\.json is older than this test's events/);
+  await refused(w, { runId: 'cli', testId: 'login', attempt: 2 }, /has no attempt 2; its attempts: 1/);
+
+  // A test the older summary does not list, already started by the new run.
+  await writeRun(w.root, 'artifacts', { 'tests/signup/events.jsonl': jsonl(LOGIN_EVENTS.slice(0, 3)) }, false);
+  const signup = (await inspect(w, { runId: 'cli', testId: 'signup' })).out;
+  assert.equal(signup.runState, 'unfinished');
+  assert.equal(signup.attempt?.n, 1);
+  await refused(w, { runId: 'cli', testId: 'nope' }, /has no test "nope"/);
+
+  // Same time as summary.json (a coarse clock) and no result line: the new run's too.
+  const tick = ago(100);
+  await utimes(first, tick, tick);
+  await utimes(path.join(dir, 'summary.json'), tick, tick);
+  const same = (await inspect(w, { runId: 'cli', testId: 'login', attempt: 1 })).out;
+  assert.equal(same.runState, 'unfinished');
+  assert.equal(same.test.attempts, 1);
+  assert.equal(same.attempt?.complete, false);
+  // Older than summary.json without a result line: the summary's own attempt (its sink stopped early).
+  await utimes(first, ago(130), ago(130));
+  const own = (await inspect(w, { runId: 'cli', testId: 'login', attempt: 1 })).out;
+  assert.equal(own.runState, 'done');
+  assert.equal(own.test.attempts, 2);
+  assert.equal(own.attempt?.complete, false);
+});
+
+test('the default attempt is the one the summary reports, as the viewer picks it, not always the last', async (t) => {
+  const w = await world(t);
+  // A retry that ended in an error (the run was cancelled): runSuite keeps the failed attempt before it.
+  const cancelled = [start(0, 'Open the login screen'), resultLine('login', 'error', 'cancelled', { reason: 'cancelled' })];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(LOGIN_EVENTS),
+    'attempts/2/login/events.jsonl': jsonl(cancelled),
+  });
+  const { out } = await inspect(w, { runId: RUN_A, testId: 'login' });
+  assert.equal(out.test.status, 'failed');
+  assert.equal(out.test.attempts, 2);
+  assert.equal(out.attempt?.n, 1);
+  assert.equal(out.attempt?.status, 'failed');
+  assert.equal(out.step?.index, 1);
+  assert.match(out.next, /Pass attempt \(1-2\)/);
+  const last = (await inspect(w, { runId: RUN_A, testId: 'login', attempt: 2 })).out;
+  assert.equal(last.attempt?.n, 2);
+  assert.equal(last.attempt?.status, 'error');
+});
+
+test('a FIFO or a directory in the run is refused by the trace reader, never waited on', { skip: process.platform === 'win32' }, async (t) => {
+  const w = await world(t);
+  const rel = `artifacts/mcp/${RUN_A}`;
+  const dir = await writeRun(w.root, rel, { 'tests/login/screenshot-0002.png': PNG }, { artifacts: [`${rel}/tests/login/events.jsonl`] });
+  const events = path.join(dir, 'tests', 'login', 'events.jsonl');
+  execFileSync('mkfifo', [events]);
+  await refused(w, { runId: RUN_A, testId: 'login' }, /tests\/login\/events\.jsonl cannot be read: it is not a regular file$/);
+
+  // Without summary.json the FIFO is not taken for an attempt.
+  await rm(path.join(dir, 'summary.json'));
+  await refused(w, { runId: RUN_A, testId: 'login' }, /has no summary\.json and no trace for test "login"/);
+
+  // A screenshot that is a FIFO: a note, not a hang.
+  await rm(events);
+  await writeFile(events, jsonl(LOGIN_EVENTS));
+  const shotFile = path.join(dir, 'tests', 'login', 'screenshot-0002.png');
+  await rm(shotFile);
+  execFileSync('mkfifo', [shotFile]);
+  const { out, result } = await inspect(w, { runId: RUN_A, testId: 'login', includeScreenshot: true });
+  assert.equal(out.step?.screenshot?.note, 'not sent inline: it is not a regular file');
+  assert.equal(result.content.length, 1);
+
+  // summary.json as a FIFO, then as a directory.
+  const summary = path.join(dir, 'summary.json');
+  execFileSync('mkfifo', [summary]);
+  await refused(w, { runId: RUN_A, testId: 'login' }, /summary\.json cannot be read: it is not a regular file$/);
+  await rm(summary);
+  await mkdir(summary);
+  await refused(w, { runId: RUN_A, testId: 'login' }, /summary\.json cannot be read: it is not a regular file$/);
+});
+
+test('Slots: at most MAX_CONCURRENT_TRACES reads at once; a waiter whose signal aborts leaves the queue', async () => {
+  assert.equal(MAX_CONCURRENT_TRACES, 2);
+  const slots = new Slots(2);
+  const gates = [0, 1, 2].map(() => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    return { promise, resolve };
+  });
+  let running = 0;
+  let peak = 0;
+  const started: number[] = [];
+  const task = (i: number): Promise<number> => slots.run(undefined, async () => {
+    started.push(i);
+    running++;
+    peak = Math.max(peak, running);
+    await gates[i]!.promise;
+    running--;
+    return i;
+  });
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const p0 = task(0);
+  const p1 = task(1);
+  const cancel = new AbortController();
+  const gaveUp = slots.run(cancel.signal, async () => 'never runs');
+  const p2 = task(2);
+  await tick();
+  assert.deepEqual(started, [0, 1]);
+  assert.equal(slots.waiting, 2);
+  cancel.abort(new Error('call cancelled'));
+  await assert.rejects(gaveUp, /call cancelled/);
+  assert.equal(slots.waiting, 1);
+  gates[0]!.resolve();
+  assert.equal(await p0, 0);
+  await tick();
+  assert.deepEqual(started, [0, 1, 2], 'the freed slot goes to the next waiter');
+  gates[1]!.resolve();
+  gates[2]!.resolve();
+  assert.deepEqual(await Promise.all([p1, p2]), [1, 2]);
+  assert.equal(peak, 2);
+  await assert.rejects(slots.run(AbortSignal.abort(new Error('already')), async () => 1), /already/);
+  // Every slot is free again.
+  const both = await Promise.all([slots.run(undefined, async () => 'a'), slots.run(undefined, async () => 'b')]);
+  assert.deepEqual(both, ['a', 'b']);
+  assert.equal(slots.waiting, 0);
 });

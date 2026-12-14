@@ -25,6 +25,7 @@ import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { apnsPayload, assertPushContent } from '../core/push.js';
+import { assertImageFile } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 
@@ -264,6 +265,13 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       case 'biometric':
         await this.biometric(action.result, signal);
         return true;
+      case 'inject_image': {
+        if (action.to === 'camera') throw new DriverActionError('inject_image', 'the iOS simulator has no camera: use to: gallery and pick the image in the app');
+        if (action.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(action.to)}: camera or gallery`);
+        const image = assertImageFile('inject_image', action.path);
+        await this.hostAction('inject_image', ['addmedia', u, image.path], signal);
+        return true;
+      }
       case 'send_push': {
         assertAppId(action.appId);
         assertPushContent(action);

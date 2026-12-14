@@ -1,4 +1,8 @@
 import { test } from 'node:test';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Adb } from '../android/adb.js';
 import assert from 'node:assert/strict';
 import { FINGER_HOLD_MS, fingerprintEnrolled, isWirelessAdbSerial } from '../android/AndroidDriver.js';
 import { FakeClock, FakeHost } from '../testing/fakes.js';
@@ -434,4 +438,85 @@ test('android network: a failed proxy restore on dispose still turns the radios 
   await assert.rejects(driver.dispose(), /cleanup network/);
   const after = host.calls.slice(n).map((c) => c.args.slice(2).join(' '));
   assert.ok(after.includes('shell svc wifi enable') && after.includes('shell svc data enable'));
+});
+
+function imageDir(): { dir: string; png: string; jpg: string; text: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-inject-'));
+  const png = join(dir, 'qr.png');
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
+  const jpg = join(dir, 'photo.jpg');
+  writeFileSync(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]));
+  const text = join(dir, 'notes.png');
+  writeFileSync(text, 'not an image');
+  return { dir: realpathSync(dir), png: realpathSync(png), jpg: realpathSync(jpg), text };
+}
+
+test('android camera: the emulator virtual scene shows the image; physical devices and remote adb are refused', async () => {
+  const img = imageDir();
+  const { driver, host } = makeAndroid();
+  await driver.start();
+  try {
+    await driver.perform({ type: 'inject_image', path: img.png, to: 'camera' });
+    assert.ok(host.adbCommands().includes(`emu virtualscene-image wall ${img.png}`));
+    await assert.rejects(driver.perform({ type: 'inject_image', path: img.text, to: 'camera' }), /not a PNG or JPEG/);
+    await assert.rejects(driver.perform({ type: 'inject_image', path: 'qr.png', to: 'camera' }), /must be absolute/);
+  } finally {
+    await driver.dispose();
+  }
+  const phone = makeAndroid({ device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
+  await phone.driver.start();
+  try {
+    await assert.rejects(phone.driver.perform({ type: 'inject_image', path: img.png, to: 'camera' }), /needs an Android emulator.*use to: gallery/);
+  } finally {
+    await phone.driver.dispose();
+  }
+  const remoteHost = new FakeHost();
+  const remote = makeAndroid({ host: remoteHost, adb: new Adb({ adbPath: 'adb', run: remoteHost.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }) });
+  await remote.driver.start();
+  try {
+    await assert.rejects(remote.driver.perform({ type: 'inject_image', path: img.png, to: 'camera' }), /needs a local adb server/);
+  } finally {
+    await remote.driver.dispose();
+    rmSync(img.dir, { recursive: true, force: true });
+  }
+});
+
+test('android gallery: push under a content-hash name, MediaProvider scan, broadcast fallback', async () => {
+  const img = imageDir();
+  const host = new FakeHost();
+  let scanFails = false;
+  host.hooks.push((c) => (c.args.includes('scan_volume') && scanFails ? { code: 0, stdout: 'Error while accessing provider:media', stderr: '' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    const n = host.calls.length;
+    await driver.perform({ type: 'inject_image', path: img.jpg, to: 'gallery' });
+    const cmds = host.calls.slice(n).map((c) => c.args.slice(2).join(' '));
+    assert.match(cmds[0]!, new RegExp(`^push ${img.jpg} /sdcard/Pictures/appolo/appolo-[0-9a-f]{16}\\.jpg$`));
+    assert.equal(cmds[1], 'shell content call --uri content://media --method scan_volume --arg external_primary');
+    assert.equal(cmds.length, 2);
+    scanFails = true;
+    const m = host.calls.length;
+    await driver.perform({ type: 'inject_image', path: img.png, to: 'gallery' });
+    const old = host.calls.slice(m).map((c) => c.args.slice(2).join(' '));
+    assert.match(old.at(-1)!, /^shell am broadcast -a android\.intent\.action\.MEDIA_SCANNER_SCAN_FILE -d file:\/\/\/sdcard\/Pictures\/appolo\/appolo-[0-9a-f]{16}\.png -p com\.android\.providers\.media$/);
+  } finally {
+    await driver.dispose();
+    rmSync(img.dir, { recursive: true, force: true });
+  }
+});
+
+test('ios images: gallery through simctl addmedia; the simulator has no camera', async () => {
+  const img = imageDir();
+  const { driver, host } = makeIos();
+  await driver.start();
+  try {
+    await driver.perform({ type: 'inject_image', path: img.png, to: 'gallery' });
+    assert.ok(host.simctlCommands().includes(`simctl addmedia AAAA-BBBB ${img.png}`));
+    await assert.rejects(driver.perform({ type: 'inject_image', path: img.png, to: 'camera' }), /no camera: use to: gallery/);
+    await assert.rejects(driver.perform({ type: 'inject_image', path: img.text, to: 'gallery' }), /not a PNG or JPEG/);
+  } finally {
+    await driver.dispose();
+    rmSync(img.dir, { recursive: true, force: true });
+  }
 });

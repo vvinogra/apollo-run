@@ -16,10 +16,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
-  EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, isEmulatorSerial,
+  EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
 } from '@appolo/security';
 import type { BiometricResult, DriverAction } from '../types.js';
 import { assertPushContent } from '../core/push.js';
+import { assertImageFile } from '../core/image.js';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -320,6 +323,9 @@ export class AndroidDriver extends GrpcDriverBase {
       case 'set_network':
         await this.setNetwork(action, signal);
         return true;
+      case 'inject_image':
+        await this.injectImage(action, signal);
+        return true;
       case 'launch_app':
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
@@ -368,6 +374,38 @@ export class AndroidDriver extends GrpcDriverBase {
       }
     } catch (e) {
       throw new DriverActionError('biometric', (e as Error).message, { cause: e });
+    }
+  }
+
+  /**
+   * `camera`: `adb emu virtualscene-image wall <path>` (emulator only; the emulator reads the path
+   * on the adb server's host, so a remote adb server is refused). `gallery`: push the image to
+   * `/sdcard/Pictures/appolo/` under a content-hash name and have the media provider scan it.
+   */
+  private async injectImage(a: Extract<DriverAction, { type: 'inject_image' }>, signal?: AbortSignal): Promise<void> {
+    const s = this.serial;
+    const image = assertImageFile('inject_image', a.path);
+    if (a.to === 'camera') {
+      if (!isEmulatorSerial(s)) throw new DriverActionError('inject_image', `camera injection needs an Android emulator; ${s} is a physical device (use to: gallery)`);
+      if (this.adb.remoteServer) throw new DriverActionError('inject_image', 'camera injection needs a local adb server: the emulator reads the image path on its own host');
+      try {
+        await this.adb.emu(s, ['virtualscene-image', 'wall', assertVirtualSceneImagePath(image.path)], { signal });
+      } catch (e) {
+        throw new DriverActionError('inject_image', (e as Error).message, { cause: e });
+      }
+      return;
+    }
+    if (a.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(a.to)}: camera or gallery`);
+    const name = `appolo-${createHash('sha256').update(readFileSync(image.path)).digest('hex').slice(0, 16)}.${image.type === 'png' ? 'png' : 'jpg'}`;
+    try {
+      const dest = await this.adb.pushMedia(s, image.path, name, signal);
+      // API 29+: MediaProvider rescan; older releases: the scan broadcast, pinned to the provider.
+      const scan = await this.adb.shell(s, ['content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary'], { signal });
+      if (scan.code !== 0 || /Exception|Error/.test(scan.stdout + scan.stderr)) {
+        await this.adb.shellChecked(s, ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', `file://${dest}`, '-p', 'com.android.providers.media'], { signal });
+      }
+    } catch (e) {
+      throw new DriverActionError('inject_image', (e as Error).message, { cause: e });
     }
   }
 

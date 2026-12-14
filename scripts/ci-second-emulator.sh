@@ -13,13 +13,13 @@ port="${2:-5556}"
 serial="emulator-${port}"
 image="system-images;android-${api};google_apis;x86_64"
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
-avdmanager="${sdk}/cmdline-tools/latest/bin/avdmanager"
+avdmanager="$(command -v avdmanager || echo "${sdk}/cmdline-tools/latest/bin/avdmanager")"
 logs="${APPOLO_DEVICE_ARTIFACTS:-device-artifacts}"
 mkdir -p "$logs"
 
-echo no | "$avdmanager" create avd --force -n appolo-second -k "$image" -d pixel_6 >/dev/null
+echo no | "$avdmanager" create avd --force -n appolo-second -k "$image" >/dev/null
 nohup "${sdk}/emulator/emulator" -avd appolo-second -port "$port" \
-  -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
+  -no-window -memory 2048 -cores 2 -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
   >"${logs}/second-emulator.log" 2>&1 &
 
 deadline=$((SECONDS + 600))
@@ -33,7 +33,7 @@ until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d
 done
 # Same as the action's disable-animations for the first emulator.
 for key in window_animation_scale transition_animation_scale animator_duration_scale; do
-  adb -s "$serial" shell settings put global "$key" 0
+  for _ in 1 2 3; do adb -s "$serial" shell settings put global "$key" 0 && break; sleep 2; done || true
 done
 adb -s "$serial" shell input keyevent 82 || true
 echo "$serial booted"

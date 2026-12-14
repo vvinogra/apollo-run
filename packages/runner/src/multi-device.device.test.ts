@@ -35,8 +35,8 @@ devices:
 steps:
   - {on: alice, do: "Open Settings"}
   - {on: alice, assert: {app_in_foreground: ${SETTINGS}}}
-  - {on: bob, assert: {not_visible: "contains:network"}}
-  - {on: alice, remember: {as: entry, text_of: "contains:network"}}
+  - {on: bob, assert: {not_visible: "text:Network & internet"}}
+  - {on: alice, remember: {as: entry, text_of: "text:Network & internet"}}
   - {on: bob, do: "Open Settings"}
   - {on: bob, assert: {visible: "\${memory.entry}"}}
 teardown:
@@ -56,11 +56,12 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
   for (const s of serials.slice(0, 2)) assert.ok(listed.includes(s), `${s} is connected (listed: ${listed.join(', ')})`);
 
   let releaseFailures: unknown[] = [];
-  const drivers = await pool.acquireMany(compiled.devices.map((d) => ({ platform: d.platform })));
+  // One named emulator per role, in role order, so a third connected device is never leased.
+  const drivers = await pool.acquireMany(compiled.devices.map((d, i) => ({ platform: d.platform, id: serials[i] })));
   try {
     assert.equal(drivers.length, 2);
     const [alice, bob] = drivers as [Driver, Driver];
-    assert.notEqual(alice.device.id, bob.device.id, 'one device per role');
+    assert.deepEqual(drivers.map((d) => d.device.id), serials.slice(0, 2), 'one named device per role');
     // Both start without Settings in the foreground, so each launch is visible on its own device.
     for (const d of drivers) {
       await d.perform({ type: 'kill_app', appId: SETTINGS });
@@ -96,7 +97,7 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
 
     assert.equal(result.status, 'passed', `${result.message}\n${JSON.stringify(result.steps.map((s) => [s.device, s.status, s.message]))}`);
     assert.deepEqual(result.steps.map((s) => s.device), ['alice', 'alice', 'bob', 'alice', 'bob', 'bob']);
-    assert.match(result.steps[3]!.message, /remembered entry \(\d+ characters\) from "contains:network"/);
+    assert.match(result.steps[3]!.message, /remembered entry \(\d+ characters\) from "text:Network & internet"/);
     assert.equal(result.teardown?.status, 'passed', result.teardown?.message);
     assert.ok(result.deviceSettled);
     const starts = events.filter((e) => e.type === 'step-start').map((e) => (e as { device?: string }).device);

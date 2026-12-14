@@ -99,7 +99,9 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
     assert.deepEqual(result.steps.map((s) => s.device), ['alice', 'alice', 'bob', 'alice', 'bob', 'bob']);
     // The selector names the value itself, so reports mask it like the value (appolo-ins.5).
     assert.equal(result.steps[3]!.message, 'remembered entry (18 characters) from "text:${memory.entry}"');
-    assert.ok(!JSON.stringify({ result, events }).includes('Network & internet'), 'the remembered value is masked in every report');
+    // Events sent before the read (alice's Settings screen in step 1) keep it; from the read on it is masked.
+    const readAt = events.findIndex((e) => e.type === 'step-start' && e.kind === 'remember');
+    assert.ok(!JSON.stringify({ result, later: events.slice(readAt) }).includes('Network & internet'), 'masked in the result and later events');
     assert.equal(result.teardown?.status, 'passed', result.teardown?.message);
     assert.ok(result.deviceSettled);
     const starts = events.filter((e) => e.type === 'step-start').map((e) => (e as { device?: string }).device);

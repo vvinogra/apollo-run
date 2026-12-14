@@ -168,8 +168,9 @@ import { replayStep } from './replayer.js';
  * message names the selector and the value's length, never the text, and a failed read lists the
  * matches' roles and ids only. The model still sees the values in the goals it is given. A value
  * can be on screen before its `remember` step reads it: the final result is redacted again with
- * every stored value, but agent events sent before the read (an `observe` of that screen) keep it,
- * since an event cannot be recalled once the sink has it.
+ * every stored value, but events sent before the read (agent events such as an `observe` of that
+ * screen, and the earlier steps' `step-start`, `step-end` and `assertion` events) keep it, since an
+ * event cannot be recalled once the sink has it. Events from the read on are masked.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -478,7 +479,7 @@ function mapStrings<T>(value: T, f: (s: string) => string): T {
  */
 const KEEP_FIELDS = new Set([
   'type', 'kind', 'status', 'cause', 'verdict', 'outcome', 'hash', 'before', 'after',
-  'modelId', 'role', 'foregroundApp', 'secret', 'source', 'device', 'testId', 'phase', 'budgetScope',
+  'modelId', 'role', 'foregroundApp', 'appId', 'secret', 'source', 'device', 'testId', 'phase', 'budgetScope',
 ]);
 
 /**
@@ -1242,7 +1243,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // A value can show on screen (and so in a step's records) before the `remember` step reads it:
   // the result is redacted again with every value stored, so no report written from it holds one.
-  // Events already sent keep what was known when they were sent (see the top of this file).
+  // Events already sent keep what was known when they were sent (see "Shared memory" at the top).
   if (memory.size) {
     const redact = (t: string): string => memory.redact(t);
     outcome = redactDeep(outcome, redact);

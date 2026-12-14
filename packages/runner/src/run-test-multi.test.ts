@@ -385,18 +385,21 @@ test('a value on screen before its remember step reads it is masked in the final
   assert.ok(!reported.includes(CODE), reported.match(/.{40}XK-123.{20}/)?.[0]);
   assert.equal(r.steps[0]!.result?.reason, 'pairing code ${memory.code} is shown', 'masked after the fact');
   assert.match(r.steps[2]!.message, /\$\{memory\.code\} again/);
-  // Events sent before the read keep what was on screen then (documented); later ones are masked.
-  const observe = h.events.filter((e) => e.type === 'agent' && e.event.type === 'observe');
-  assert.ok(observe.length > 0);
+  // Events sent before the read keep what was on screen then (documented); from the read on they are masked.
+  const readAt = h.events.findIndex((e) => e.type === 'step-start' && e.kind === 'remember');
+  assert.ok(readAt > 0);
+  assert.ok(JSON.stringify(h.events.slice(0, readAt)).includes(CODE), 'the earlier step\'s events were sent before the value was known');
+  assert.ok(!JSON.stringify(h.events.slice(readAt)).includes(CODE), 'later events are masked');
 
-  // A short value (3 characters) inside hashes and model ids leaves those fields alone.
+  // A short value that is part of the model id ('ake' in 'fake-planner') leaves model ids (and hashes) alone.
   const t2 = compiled({ steps: [remember('n', 'id:n'), act('Tap ${memory.n}')], memory: ['n'] });
   const h2 = harness([tap(), done()], t2);
-  h2.alice.screen = [node({ id: 'n', text: 'fake' })];
+  h2.alice.screen = [node({ id: 'n', text: 'ake' })];
   const r2 = await runTest(h2.input({ devices: undefined }));
   assert.equal(r2.status, 'passed', r2.message);
   const plan = h2.events.find((e) => e.type === 'agent' && e.event.type === 'plan');
-  assert.ok(plan && plan.type === 'agent' && plan.event.type === 'plan' && plan.event.modelId.includes('fake'), 'modelId kept');
-  const hashes = r2.steps[1]!.result!.actions.map((a) => a.before);
-  assert.ok(hashes.every((x) => !x.includes('${')), 'hashes kept');
+  assert.ok(plan && plan.type === 'agent' && plan.event.type === 'plan' && plan.event.modelId.includes('fake-planner'), 'modelId kept');
+  const reported2 = JSON.stringify({ r2, events: h2.events });
+  assert.ok(reported2.includes('${memory.n}'), 'the value is masked where it is text');
+  assert.ok(!/"(hash|before|after|modelId)":"[^"]*\$\{memory/.test(reported2), 'hashes and model ids kept');
 });

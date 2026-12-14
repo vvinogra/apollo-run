@@ -153,7 +153,7 @@ The runner SHALL replace every value a `remember` step stored in the test attemp
 
 #### Scenario: Value on screen before it is remembered
 - **WHEN** a step before the `remember` step shows the value and its agent reasons about it
-- **THEN** the test result masks the value there too; agent events already sent before the read keep it
+- **THEN** the test result masks the value there too; events sent before the read (that step's agent, step and assertion events) keep it, and events from the read on mask it
 
 #### Scenario: Short value
 - **WHEN** the remembered value has fewer than 3 characters

@@ -105,7 +105,7 @@ export function evaluateAssertion(assertion: Assertion, obs: Observation, opts: 
   const shown = (n: UiNode): string => q(show(n.text) ?? show(n.label) ?? '');
   /** `checked` and `text_equals` read one node's state, so several matches are an authoring error. */
   const ambiguous = (sel: string, hits: UiNode[]): AssertionResult => {
-    const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${show(n.id)}` : ''} ${shown(n)}`).join(', ');
+    const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${opts.scrub ? opts.scrub(n.id) : n.id}` : ''} ${shown(n)}`).join(', ');
     return { passed: false, reason: `${q(sel)}: ambiguous selector (${hits.length} matches): ${list}${hits.length > 3 ? ', ...' : ''}` };
   };
   const find = (sel: string): UiNode[] => findNodes(obs.hierarchy, sel, obs.screen);

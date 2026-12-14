@@ -128,7 +128,7 @@ export function toGrounding(reply: GrounderReply, observation: Observation, list
     if (shown.width < MIN_TARGET_SIZE || shown.height < MIN_TARGET_SIZE) {
       throw new GroundingError(
         'off-screen',
-        `element [${node.index}] shows only ${shown.width}x${shown.height} on the screen; a tap target needs at least ${MIN_TARGET_SIZE}x${MIN_TARGET_SIZE}`,
+        `element [${node.index}] shows only ${shown.width}x${shown.height} on the screen; a tap target needs at least ${MIN_TARGET_SIZE}x${MIN_TARGET_SIZE}: swipe to bring it fully into view`,
       );
     }
     return { kind: 'element', point, index: node.index, node, reason: reply.reason };

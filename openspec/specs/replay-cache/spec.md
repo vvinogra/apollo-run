@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays them on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 px on the screen, every stored id, text and label matching) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
+The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays them on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 screen units (px on Android, pt on iOS) on the screen, every stored id, text and label matching) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
 
 ## Requirements
 
@@ -26,7 +26,7 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **THEN** nothing is tapped and the step runs live
 
 #### Scenario: Sliver of the target
-- **WHEN** the cached element shows less than 4x4 px of itself on the screen (e.g. a row scrolled to the list's edge)
+- **WHEN** the cached element shows less than 4x4 screen units (px on Android, pt on iOS) of itself on the screen (e.g. a row scrolled to the list's edge)
 - **THEN** nothing is tapped and the step runs live, where a grounding on that sliver is an error too
 
 #### Scenario: Cached action the live agent cannot emit

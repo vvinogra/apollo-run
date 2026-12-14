@@ -146,9 +146,10 @@ Before each action the replayer checks four things:
   second observation must have settled.
 - *Re-find.* Only nodes the live agent could act on are candidates: `actionable`, the
   validator's filter, which the grounder applies to its answer too (`visibleToUser` not false, at
-  least `MIN_TARGET_SIZE` = 4x4 of it on the screen). The minimum is a fixed size, not a share of
-  the node: a tall row mostly scrolled away still shows a good strip to tap, while a 1-3 px sliver
-  at a list's edge is one pixel of scroll or rounding away from its neighbour. A sliver is a
+  least `MIN_TARGET_SIZE` = 4x4 screen units (px on Android, pt on iOS) of it on the screen). The
+  minimum is a fixed size, not a share of the node: a tall row mostly scrolled away still shows a
+  good strip to tap, while a 1-3 unit sliver at a list's edge is one unit of scroll or rounding
+  away from its neighbour. A sliver is a
   grounding error live and a miss on replay. A swipe container may run past the screen edge. A
   hidden or off-screen duplicate is never tapped, and when the visible target is gone the action
   misses. Every stored id, text and

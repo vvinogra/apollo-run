@@ -1,11 +1,13 @@
 // Scenario coverage for the replay cache spec (openspec/specs/replay-cache/spec.md; the change that
 // introduced it is openspec/changes/archive/2026-12-13-add-replay-cache). Every scenario of
-// the spec maps to the tests that prove it, as `<package>/src/<file> > <test name>`. The last test
-// in this file checks the map: every scenario of the spec is listed, nothing else is, and every
-// named test exists. The tests below the map fill what the per-module suites left open, mostly the
-// end-to-end side of store-level scenarios. The CLI round trip (record, replay with no model call,
-// edit a step, rename a button and heal) is in cli/src/replay-spec.test.ts: the runner cannot import
-// the CLI, which depends on it.
+// the spec maps to the tests that prove it, as `<package>/src/<file> > <test name>`, the name being
+// the test's first argument as written (a template literal's `${...}` included). The last test in
+// this file checks the map: every scenario of the spec is listed, nothing else is, and every named
+// test is declared (`test(` or `it(` with exactly that name) in its file, outside this header. The
+// tests below the map fill what the per-module suites left open, mostly the end-to-end side of
+// store-level scenarios. The CLI round trip (record, replay with no model call, edit a step, rename
+// a button and heal) is in cli/src/replay-spec.test.ts: the runner cannot import the CLI, which
+// depends on it.
 //
 // Scenario: Second run
 //   runner/src/replayer.test.ts > second run of an unchanged passing test makes no model calls for its steps
@@ -73,7 +75,7 @@
 //   runner/src/replay-spec.test.ts > Corrupt cache file: its steps run live with one warning, the next green run rewrites it, and the run after replays
 // Scenario: Symlinked cache directory
 //   replay/src/store.test.ts > file: a symlinked ${which} disables the cache, nothing written outside
-//   runner/src/replay-spec.test.ts > Symlinked cache directory: every step runs live, one warning, nothing written through the link
+//   runner/src/replay-spec.test.ts > Symlinked cache directory: every step runs live, one warning, nothing written through the link (${linked})
 // Scenario: Secret typed
 //   runner/src/recorder.test.ts > a step typing ${secrets.x} stores only the placeholder
 //   runner/src/recorder.test.ts > a step with a non-replayable action or a secret value is not stored
@@ -258,7 +260,7 @@ test('Sliver of the target: a target scrolled to a 1 px sliver is a replay miss,
   assert.match(r.res.steps[0]!.replay!.reason!, /no visible element matches id "ten", text "Add ten"/);
   const failed = r.events.flatMap((e) => (e.type === 'agent' && e.event.type === 'action-failed' ? [e.event] : []));
   assert.deepEqual(failed.map((e) => e.cause), ['grounding']);
-  assert.match(failed[0]!.error, /shows only 960x1 on the screen; a tap target needs at least 4x4/);
+  assert.match(failed[0]!.error, /shows only 960x1 on the screen; a tap target needs at least 4x4: swipe to bring it fully into view/);
   assert.deepEqual(taps(r.app), [], 'neither replay nor the live loop tapped the sliver');
   assert.equal(r.res.status, 'failed');
 
@@ -362,16 +364,22 @@ for (const linked of ['.appolo', '.appolo/cache']) {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..', '..');
+/** This file, as the map names it. */
+const SELF = 'runner/src/replay-spec.test.ts';
+
+/** `s` as regular expression source that matches it literally. */
+const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('every scenario of the replay-cache spec maps to tests that exist', async () => {
   const spec = await readFile(path.join(repo, 'openspec', 'specs', 'replay-cache', 'spec.md'), 'utf8');
   const scenarios = [...spec.matchAll(/^#### Scenario: (.+)$/gm)].map((m) => m[1]!.trim());
   assert.ok(scenarios.length >= 20, `${scenarios.length} scenarios`);
-  const self = await readFile(path.join(repo, 'packages', 'runner', 'src', 'replay-spec.test.ts'), 'utf8');
+  const lines = (await readFile(path.join(repo, 'packages', SELF), 'utf8')).split(/\r?\n/);
+  // The header comment block: the map. Everything after it is code.
+  const headerEnd = lines.findIndex((line) => !line.startsWith('//'));
   const map = new Map<string, { file: string; name: string }[]>();
   let current: { file: string; name: string }[] | undefined;
-  for (const line of self.split('\n')) {
-    if (!line.startsWith('//')) break;
+  for (const line of lines.slice(0, headerEnd)) {
     const scenario = /^\/\/ Scenario: (.+)$/.exec(line);
     const ref = /^\/\/ {3}(\S+) > (.+)$/.exec(line);
     if (scenario) map.set(scenario[1]!.trim(), current = []);
@@ -382,8 +390,15 @@ test('every scenario of the replay-cache spec maps to tests that exist', async (
   for (const [scenario, refs] of map) {
     assert.ok(refs.length > 0, `${scenario}: no test`);
     for (const { file, name } of refs) {
-      if (!sources.has(file)) sources.set(file, (await readFile(path.join(repo, 'packages', file), 'utf8')).replace(/\\'/g, "'"));
-      assert.ok(sources.get(file)!.includes(name), `${scenario}: no test named ${JSON.stringify(name)} in packages/${file}`);
+      if (!sources.has(file)) {
+        // This file is searched below its header only: the map names every test, so the header would
+        // always hold a same-file name.
+        const text = file === SELF ? lines.slice(headerEnd).join('\n') : await readFile(path.join(repo, 'packages', file), 'utf8');
+        sources.set(file, text.replace(/\\'/g, "'"));
+      }
+      // The declaration: `test(` or `it(` whose first argument is exactly this name, in any quotes.
+      const declared = new RegExp(`\\b(?:test|it)\\(\\s*(['"\`])${literal(name)}\\1`);
+      assert.ok(declared.test(sources.get(file)!), `${scenario}: no test(${JSON.stringify(name)}) or it(...) declared in packages/${file}`);
     }
   }
 });

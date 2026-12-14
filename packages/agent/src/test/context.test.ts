@@ -372,8 +372,7 @@ test('a planner index inside the trimmed element list is used directly, with no 
   assert.equal(res.status, 'passed', res.reason);
   assert.ok(JSON.stringify(calls[0]!.options.prompt).includes('[3] Button'), 'index 3 is in the trimmed list');
   assert.equal(calls.filter(isGrounder).length, 0);
-  // [3] is at (0,403) 1080x1: the centre of its visible part.
-  // Row 3 spans y 412-415: the middle of the row, inside it.
+  // [3] is at (0,412) 1080x4 (pixel rows 412-415): the tap is the middle of its visible part, inside it.
   assert.deepEqual(driver.performed, [{ type: 'tap', target: { x: 540, y: 414 } }]);
   assert.ok(events.some((e) => e.type === 'ground' && e.grounding.kind === 'planner-index'));
 });

@@ -96,7 +96,7 @@ test('a partly visible element is tapped at the center of its visible part', () 
 
 test('a sliver below the minimum tap size is a GroundingError, as replay misses it', () => {
   const sliverError = (dims: string) => (e: unknown) => e instanceof GroundingError && e.code === 'off-screen'
-    && e.message.includes(`shows only ${dims} on the screen; a tap target needs at least 4x4`);
+    && e.message.endsWith(`shows only ${dims} on the screen; a tap target needs at least 4x4: swipe to bring it fully into view`);
   // The last row of a scrolled list with its top pixel row left on screen: its point would be at the screen's edge.
   const edge = node({ index: 44, role: 'Button', text: 'Row 9', bounds: { x: 0, y: 2399, width: 1080, height: 200 } });
   assert.equal(formatObservation(observation([edge]), { mode: 'grounder' }).listed.size, 1, 'still listed: the model sees what is there');

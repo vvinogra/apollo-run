@@ -1,7 +1,7 @@
 // Pre-action validation for the pro profile: is the element grounded on an earlier observation still
 // in the live hierarchy, where it was, somewhere else, or not at all? Pure: no driver or model calls.
 import type { Observation, UiNode } from '@appolo/devices';
-import { actionable, screenSize } from './observation.js';
+import { actionable, onScreen, screenSize } from './observation.js';
 import { inBand, normalizeClock, PROGRESS_ROLE, screenSize as extent, statusBarBottom } from './progress.js';
 
 /** Pixels each edge of the bounds may shift and the element still counts as where it was. */
@@ -132,26 +132,42 @@ export function contextSignature(target: UiNode, obs: Observation): string {
 const distance = (a: UiNode['bounds'], b: UiNode['bounds']): number =>
   Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.width - b.width) + Math.abs(a.height - b.height);
 
-/** Nodes of `obs` that could be tapped: visible, not zero-size, on screen when its size is known. */
+/**
+ * Nodes of `obs` that could be tapped (`actionable`): shown to the user, with at least
+ * MIN_TARGET_SIZE x MIN_TARGET_SIZE of them on the screen (of their bounds when its size is unknown).
+ */
 function candidates(obs: Observation): UiNode[] {
   const screen = screenSize(obs);
   return obs.hierarchy.filter((n) => actionable(n, screen));
 }
 
 /**
- * Find `target` (a node of `original`, the observation it was grounded on) in `fresh`. Hidden,
- * zero-size and (when the screen size is known) off-screen nodes never match: tapping them would miss.
+ * Nodes of `obs` the user can see at all: shown, not zero-size, and overlapping the screen when its
+ * size is known. Wider than `candidates`: a sliver below MIN_TARGET_SIZE is no tap target, but it is
+ * still on the screen, so an identical sliver makes the target one of several.
+ */
+function seen(obs: Observation): UiNode[] {
+  const screen = screenSize(obs);
+  return obs.hierarchy.filter((n) => n.visibleToUser !== false && n.bounds.width > 0 && n.bounds.height > 0 && (!screen || onScreen(n, screen)));
+}
+
+/**
+ * Find `target` (a node of `original`, the observation it was grounded on) in `fresh`. Only
+ * `candidates` match: a hidden node, or one with less than MIN_TARGET_SIZE x MIN_TARGET_SIZE of it on
+ * the screen (off screen, or a sliver at a list's edge), never does: the live loop could not tap it.
  *
- * - A target that was unique in `original` (by sameElement) is `ok` when a match is within the
- *   bounds tolerance (the closest, when several are), `moved` when exactly one match exists
- *   elsewhere, and `missing` otherwise.
+ * - A target that was unique in `original` (by sameElement, counting every node the user can see,
+ *   slivers included: `seen`) is `ok` when a match is within the bounds tolerance (the closest,
+ *   when several are), `moved` when exactly one match exists elsewhere, and `missing` otherwise.
+ *   A sliver duplicate counts because it may be the one that scrolled into view: `moved` onto it
+ *   would tap the wrong element.
  * - A target that was not unique (identical per-row buttons) is `ok` only when a match in place also
  *   has the same contextSignature as the target had; it is never `moved`.
  * - A role-only target (no id, text, label or hint) is never `moved` either.
  */
 export function validateTarget(target: UiNode, original: Observation, fresh: Observation, tolerance = BOUNDS_TOLERANCE): Validation {
   const matches = candidates(fresh).filter((n) => sameElement(target, n));
-  const unique = candidates(original).filter((n) => n.index === target.index || sameElement(target, n)).length <= 1;
+  const unique = seen(original).filter((n) => n.index === target.index || sameElement(target, n)).length <= 1;
   const context = unique ? undefined : contextSignature(target, original);
   const inPlace = matches
     .filter((n) => sameBounds(target.bounds, n.bounds, tolerance))

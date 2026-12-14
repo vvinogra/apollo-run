@@ -201,9 +201,10 @@ export function parseDeviceProcesses(result: Record<string, unknown>): DevicePro
  * Pool state of a physical device: `ready` only when paired, on a cable
  * (usbmux: iproxy cannot reach a Wi-Fi-only device), Developer Mode not off and
  * the OS new enough for the runner. The tunnel state does not matter: devicectl
- * brings the tunnel up on demand. devicectl may leave Developer Mode out while
- * the tunnel is down, so only an explicit `disabled` makes a device offline; if
- * it is really off, xcodebuild fails at start with a hint.
+ * brings the tunnel up on demand. Wi-Fi only or Developer Mode `disabled` is
+ * `needs_action` (a person must act, so it is not waited for). devicectl may
+ * leave Developer Mode out while the tunnel is down, so only an explicit
+ * `disabled` counts; if it is really off, xcodebuild fails at start with a hint.
  */
 export function deviceStateOf(d: CoreDevice): NonNullable<DeviceInfo['state']> {
   if (d.pairingState !== 'paired') return 'unauthorized';

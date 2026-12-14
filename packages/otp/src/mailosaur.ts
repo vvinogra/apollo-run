@@ -6,6 +6,7 @@
  * (comma-separated ms, one per poll, the last repeating) before searching again. A match is read in
  * full with `GET /api/messages/{id}`. The API key is the Basic auth username with an empty password.
  */
+import { MAILPIT_SKEW_MS } from './mailpit.js';
 import {
   basicAuth,
   checkWaitOptions,
@@ -99,7 +100,8 @@ export class MailosaurInbox implements InboxProvider {
     if (options.subject !== undefined) criteria.subject = options.subject;
     const search = new URL(`${this.#base}/api/messages/search`);
     search.searchParams.set('server', this.#serverId);
-    search.searchParams.set('receivedAfter', options.since.toISOString());
+    // Mailosaur filters by its own receipt clock; allow the same skew as Mailpit (ids already returned stay taken).
+    search.searchParams.set('receivedAfter', new Date(options.since.getTime() - MAILPIT_SKEW_MS).toISOString());
     search.searchParams.set('page', '0');
     search.searchParams.set('itemsPerPage', String(MAILOSAUR_PAGE_SIZE));
     const body = JSON.stringify(criteria);

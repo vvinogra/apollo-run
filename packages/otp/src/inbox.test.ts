@@ -296,7 +296,7 @@ test('mailosaur: POST search with server, receivedAfter, page, itemsPerPage and 
     assert.equal(s!.method, 'POST');
     assert.equal(s!.url.pathname, '/api/messages/search');
     assert.equal(s!.url.searchParams.get('server'), 'abc123');
-    assert.equal(s!.url.searchParams.get('receivedAfter'), since.toISOString());
+    assert.equal(s!.url.searchParams.get('receivedAfter'), new Date(since.getTime() - MAILPIT_SKEW_MS).toISOString());
     assert.equal(s!.url.searchParams.get('page'), '0');
     assert.equal(s!.url.searchParams.get('itemsPerPage'), '50');
     assert.equal(s!.headers['content-type'], 'application/json');
@@ -373,7 +373,7 @@ test('mailosaur: a match without a code is read once and skipped; a returned mes
     assert.deepEqual(await inbox.waitForCode({ since, timeoutMs: 10_000 }), { code: CODE, messageId: 'otp' });
     const gets = srv.requests.filter((r) => r.method === 'GET').map((r) => r.url.pathname);
     assert.deepEqual(gets, ['/api/messages/welcome', '/api/messages/otp']);
-    for (const r of srv.requests.filter((x) => x.method === 'POST')) assert.equal(r.url.searchParams.get('receivedAfter'), since.toISOString());
+    for (const r of srv.requests.filter((x) => x.method === 'POST')) assert.equal(r.url.searchParams.get('receivedAfter'), new Date(since.getTime() - MAILPIT_SKEW_MS).toISOString());
     await assert.rejects(inbox.waitForCode({ since, timeoutMs: 2000 }), OtpTimeoutError);
   } finally {
     await srv.close();

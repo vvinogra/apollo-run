@@ -7,7 +7,7 @@ import { SpecError } from './errors.js';
 import { SecretVault } from './secrets.js';
 import { makeTree, yaml } from './test-helpers.js';
 
-const text = (s: ResolvedStep): string => (s.kind === 'action' ? s.text : s.kind === 'assert' ? JSON.stringify(s.assert) : `remember ${s.as} = ${s.selector}`);
+const text = (s: ResolvedStep): string => (s.kind === 'action' ? s.text : s.kind === 'assert' ? JSON.stringify(s.assert) : s.kind === 'remember' ? `remember ${s.as} = ${s.selector}` : `device ${JSON.stringify(s.action)}`);
 
 async function compile(content: string, env?: LoadedEnv) {
   const root = await makeTree({ 'search.yaml': content });

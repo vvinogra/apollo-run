@@ -61,13 +61,78 @@ export type RememberStep = z.infer<typeof RememberStep>;
 export const DoStep = z.strictObject({ ...On, do: z.string().min(1) }).describe('Natural-language step on a device');
 export type DoStep = z.infer<typeof DoStep>;
 
+/** A runtime secret name (`save_as:`), read later as `${secrets.<name>}`. */
+const RuntimeSecretName = z.string().regex(/^[A-Za-z0-9_-]+$/, 'save_as names use letters, digits, _ and -');
+
+/** Emulator console link presets (`device: {network: {speed, delay}}`). */
+export const NETWORK_SPEEDS = ['gsm', 'hscsd', 'gprs', 'edge', 'umts', 'hsdpa', 'lte', 'evdo', 'full'] as const;
+export const NETWORK_DELAYS = ['gprs', 'edge', 'umts', 'none'] as const;
+
+const NetworkMode = z.enum(['offline', 'online']);
+
+/** `otp: {totp: <secret name>, save_as}`: an RFC 6238 code from a base32 seed held as a secret. */
+const TotpOtp = z.strictObject({
+  totp: z.string().regex(/^[A-Za-z0-9_-]+$/, 'totp names the secret holding the base32 seed, e.g. totp: login_seed'),
+  digits: z.number().int().min(6).max(8).optional(),
+  period: z.number().int().min(1).max(300).optional(),
+  algorithm: z.enum(['SHA1', 'SHA256', 'SHA512']).optional(),
+  save_as: RuntimeSecretName,
+});
+
+/** `otp: {email: {inbox, ...}, save_as}`: the newest matching code from an `inboxes:` entry of the env file. */
+const EmailOtp = z.strictObject({
+  email: z.strictObject({
+    inbox: z.string().min(1),
+    to: z.string().min(1).optional(),
+    subject: z.string().min(1).optional(),
+    /** A regular expression; its first capture group (or the whole match) is the code. Default: the first 4-8 digit run. */
+    pattern: z.string().min(1).optional(),
+    timeout_s: z.number().positive().max(600).optional(),
+  }),
+  save_as: RuntimeSecretName,
+});
+
+/**
+ * One deterministic device action, run without the model. Exactly one key; `push` and `image`
+ * are only available here (the model never chooses them).
+ */
+export const DeviceAction = z.strictObject({
+  biometric: z.enum(['enroll', 'match', 'no_match']).optional(),
+  network: z.union([
+    NetworkMode,
+    z.strictObject({ mode: NetworkMode.optional(), speed: z.enum(NETWORK_SPEEDS).optional(), delay: z.enum(NETWORK_DELAYS).optional() })
+      .refine((n) => n.mode !== undefined || n.speed !== undefined || n.delay !== undefined, 'network needs mode, speed or delay'),
+  ], { error: 'network must be offline, online or {mode?, speed?, delay?}' }).optional(),
+  push: z.strictObject({
+    title: z.string(),
+    body: z.string(),
+    data: z.record(z.string(), Scalar).optional(),
+    android_action: z.string().min(1).optional(),
+  }).optional(),
+  image: z.strictObject({ file: z.string().min(1), to: z.enum(['camera', 'gallery']) }).optional(),
+  otp: z.union([TotpOtp, EmailOtp], { error: 'otp must be {totp: <secret>, save_as} or {email: {inbox, ...}, save_as}' }).optional(),
+}).superRefine((d, ctx) => {
+  const keys = Object.entries(d).filter(([, v]) => v !== undefined).map(([k]) => k);
+  if (keys.length !== 1) {
+    ctx.addIssue({ code: 'custom', message: keys.length === 0
+      ? 'device needs one of: biometric, network, push, image, otp'
+      : `device takes exactly one action, got ${keys.join(' and ')}; split it into one step per action` });
+  }
+});
+export type DeviceAction = z.infer<typeof DeviceAction>;
+
+/** `{device: {...}}`: a deterministic device action (biometrics, network, push, image, one-time code). */
+export const DeviceStep = z.strictObject({ ...On, device: DeviceAction }).describe('Deterministic device action, no model');
+export type DeviceStep = z.infer<typeof DeviceStep>;
+
 export const Step = z.union([
   z.string().min(1).describe('Natural-language step for the agent'),
   DoStep,
   AssertStep,
   RememberStep,
+  DeviceStep,
   FlowCall,
-], { error: 'a step must be text, {do: ...}, {assert: ...}, {remember: {as, text_of}} or {flow: <name>, with: {...}}, each object optionally with on: <role>' });
+], { error: 'a step must be text, {do: ...}, {assert: ...}, {remember: {as, text_of}}, {device: {...}} or {flow: <name>, with: {...}}, each object optionally with on: <role>' });
 export type Step = z.infer<typeof Step>;
 
 /** One data row for a data-driven test. */
@@ -136,6 +201,18 @@ export const EnvFile = z.strictObject({
   secrets: z
     .record(z.string().regex(/^[A-Za-z0-9_-]+$/), z.string().regex(ENV_REFERENCE, 'must be exactly ${ENV_VAR}'))
     .default({}),
+  /**
+   * Email inboxes for `device: {otp: {email: {inbox: <key>}}}`. Keys and passwords must be
+   * `${secrets.<name>}` references; the inbox client checks each provider's settings.
+   */
+  inboxes: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/, 'inbox names use letters, digits, _ and -'), z.strictObject({
+    provider: z.enum(['mailpit', 'mailosaur']),
+    url: z.string().url().optional(),
+    server: z.string().min(1).optional(),
+    api_key: z.string().regex(/^\$\{secrets\.[A-Za-z0-9_-]+\}$/, 'api_key must be a ${secrets.<name>} reference').optional(),
+    username: z.string().min(1).optional(),
+    password: z.string().regex(/^\$\{secrets\.[A-Za-z0-9_-]+\}$/, 'password must be a ${secrets.<name>} reference').optional(),
+  })).default({}),
 });
 export type EnvFile = z.infer<typeof EnvFile>;
 

@@ -1,10 +1,11 @@
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
 import { FlowLibrary, bindFlowParams } from './flows.js';
 import type { LoadedEnv } from './env.js';
 import { memoryNames, substitute, type Bindings } from './placeholders.js';
-import { TestCase, type Assertion, type Expectation, type Platform, type Step } from './schema.js';
-import { testIdFromPath, toPosix, type Workspace } from './workspace.js';
+import { TestCase, type Assertion, type DeviceAction, type Expectation, type Platform, type Step } from './schema.js';
+import { isWithin, testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
 
 /** Where a compiled step came from. `flows` is the chain of flow names it was inlined through. */
@@ -22,7 +23,26 @@ export type ResolvedStep =
   | { kind: 'action'; text: string; source: SourceRef; device?: string }
   | { kind: 'assert'; assert: Assertion; source: SourceRef; device?: string }
   /** Read the text of the one element `selector` matches and keep it as `${memory.<as>}`. */
-  | { kind: 'remember'; as: string; selector: string; source: SourceRef; device?: string };
+  | { kind: 'remember'; as: string; selector: string; source: SourceRef; device?: string }
+  /**
+   * A deterministic device action (`device:`), run without the model. It is not part of the
+   * replay cache key chain: the recorder keys only action and assert steps.
+   */
+  | { kind: 'device'; action: DeviceStepAction; source: SourceRef; device?: string };
+
+/**
+ * A compiled `device:` action. Text fields are substituted like step text (`${secrets.x}` stays a
+ * placeholder for the runner to resolve with the test's vault). `push` goes to the env's app for
+ * the device's platform. `image.file` is absolute and was checked to exist inside the workspace.
+ * `saveAs` is a runtime secret of the test (`CompiledTest.runtimeSecrets`).
+ */
+export type DeviceStepAction =
+  | { type: 'biometric'; result: 'enroll' | 'match' | 'no_match' }
+  | { type: 'network'; mode?: 'offline' | 'online'; speed?: string; delay?: string }
+  | { type: 'push'; title: string; body: string; data?: Record<string, string>; androidAction?: string }
+  | { type: 'image'; file: string; to: 'camera' | 'gallery' }
+  | { type: 'totp'; secret: string; digits?: number; period?: number; algorithm?: 'SHA1' | 'SHA256' | 'SHA512'; saveAs: string }
+  | { type: 'email_otp'; inbox: string; to?: string; subject?: string; pattern?: string; timeoutS?: number; saveAs: string };
 
 /** A device role of a compiled multi-device test. */
 export interface CompiledDevice {
@@ -62,8 +82,13 @@ export interface CompiledTest {
   steps: ResolvedStep[];
   expected_state: ResolvedStep[];
   teardown: ResolvedStep[];
-  /** Names of the secrets this case references. */
+  /** Names of the secrets this case references (runtime secrets included). */
   secrets: string[];
+  /**
+   * Secrets this case sets itself while it runs (`save_as:` of `device: {otp}` steps), sorted;
+   * undefined when it has none. Scope the vault with `vault.forTest(test.secrets, { runtime })`.
+   */
+  runtimeSecrets?: string[];
   /**
    * Names stored by this case's `remember` steps (sorted); undefined when it has none. Every
    * `${memory.x}` in the case names one of these (checked at compile time).
@@ -117,8 +142,12 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
   const roles = devices?.map((d) => d.role);
 
   const rows = rawRows(test, source, report);
+  const root = options.workspace?.root ?? testsDir;
   const cases = rows.map((raw, index) => {
-    const ctx = new Expander(source, flows, report, roles);
+    // Each case gets its own set: `save_as:` names join it as their steps compile, so a later
+    // `${secrets.<name>}` resolves and an earlier one is an unknown secret.
+    const caseSecrets = secretNames && new Set(secretNames);
+    const ctx = new Expander(source, flows, report, roles, { env, root, secrets: caseSecrets });
     // Row values are substituted once, here, where they are written; `${params.x}` in a row is
     // an error. The step text then inserts them without scanning them again.
     const row = raw && Object.fromEntries(
@@ -134,7 +163,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     );
     const bindings: Bindings = {
       variables: env?.variables,
-      secrets: secretNames,
+      secrets: caseSecrets,
       params: row,
       paramsLabel: row ? `row ${index + 1} of params` : 'the test has no params',
       memory: true,
@@ -167,6 +196,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       secrets: [],
     };
     compiled.secrets = [...ctx.secrets].sort();
+    if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
     const memory = checkMemory(compiled, report);
     if (memory.length) compiled.memory = memory;
     out.push(compiled);
@@ -223,6 +253,7 @@ function checkDevicePlatforms(test: TestCase, source: YamlSource, report: (i: Sp
 function memoryUses(step: ResolvedStep): string[] {
   if (step.kind === 'action') return memoryNames(step.text);
   if (step.kind === 'remember') return memoryNames(step.selector);
+  if (step.kind === 'device') return memoryNames(JSON.stringify(step.action));
   return memoryNames(JSON.stringify(step.assert));
 }
 
@@ -313,6 +344,8 @@ interface Frame {
 /** Substitutes text and inlines flows for one test case. */
 class Expander {
   readonly secrets = new Set<string>();
+  /** `save_as:` names, in the order their steps compiled. */
+  readonly runtime = new Set<string>();
   #count = 0;
 
   constructor(
@@ -321,6 +354,8 @@ class Expander {
     readonly report: (i: SpecIssue) => void,
     /** Declared roles of a multi-device test, the first being the default; undefined for one device. */
     readonly roles?: readonly string[],
+    /** For `device:` steps: the env (inboxes, secrets), the root image files must stay in, and this case's secret names. */
+    readonly deviceContext: { env?: LoadedEnv; root: string; secrets?: Set<string> } = { root: path.dirname(source.file) },
   ) {}
 
   /**
@@ -378,6 +413,9 @@ class Expander {
         out.push({ kind: 'action', text: this.text(item.do, [...at, 'do'], bindings, source, stack), source: ref(), ...on });
       } else if ('assert' in item) {
         out.push({ kind: 'assert', assert: this.#assertion(item.assert, [...at, 'assert'], bindings, source, stack), source: ref(), ...on });
+      } else if ('device' in item) {
+        const action = await this.#deviceAction(item.device, [...at, 'device'], bindings, source, stack);
+        if (action) out.push({ kind: 'device', action, source: ref(), ...on });
       } else if ('remember' in item) {
         out.push({
           kind: 'remember',
@@ -391,6 +429,86 @@ class Expander {
       }
     }
     return out;
+  }
+
+  async #deviceAction(d: DeviceAction, at: FieldPath, bindings: Bindings, source: YamlSource, stack: readonly Frame[]): Promise<DeviceStepAction | undefined> {
+    const text = (v: string, p: FieldPath): string => this.text(v, [...at, ...p], bindings, source, stack);
+    const issue = (p: FieldPath, message: string): undefined => { this.#issue(source, [...at, ...p], message, stack); return undefined; };
+    if (d.biometric !== undefined) return { type: 'biometric', result: d.biometric };
+    if (d.network !== undefined) {
+      if (typeof d.network === 'string') return { type: 'network', mode: d.network };
+      return { type: 'network', ...(d.network.mode ? { mode: d.network.mode } : {}), ...(d.network.speed ? { speed: d.network.speed } : {}), ...(d.network.delay ? { delay: d.network.delay } : {}) };
+    }
+    if (d.push !== undefined) {
+      const data = d.push.data && Object.fromEntries(Object.entries(d.push.data).map(([k, v]) => [k, text(source.scalarString([...at, 'push', 'data', k], v), ['push', 'data', k])]));
+      return {
+        type: 'push',
+        title: text(d.push.title, ['push', 'title']),
+        body: text(d.push.body, ['push', 'body']),
+        ...(data ? { data } : {}),
+        ...(d.push.android_action ? { androidAction: text(d.push.android_action, ['push', 'android_action']) } : {}),
+      };
+    }
+    if (d.image !== undefined) {
+      const written = text(d.image.file, ['image', 'file']);
+      const file = path.resolve(path.dirname(source.file), written);
+      const root = this.deviceContext.root;
+      let real: string;
+      try {
+        real = await realpath(file);
+        if (!(await stat(real)).isFile()) return issue(['image', 'file'], `image ${written} is not a file`);
+      } catch {
+        return issue(['image', 'file'], `image ${written} not found (paths are relative to ${toPosix(path.relative(root, path.dirname(source.file))) || '.'})`);
+      }
+      if (!isWithin(await realpath(root).catch(() => root), real)) return issue(['image', 'file'], `image ${written} must be inside the project (${root})`);
+      if (!/\.(png|jpe?g)$/i.test(real)) return issue(['image', 'file'], `image ${written} must be a .png, .jpg or .jpeg file`);
+      return { type: 'image', file: real, to: d.image.to };
+    }
+    if (d.otp !== undefined) {
+      const saveAs = d.otp.save_as;
+      const known = this.deviceContext.secrets;
+      if (!known) return issue(['otp'], 'otp needs an environment for its secrets (add .appolo/env/<name>.yaml or pass --env)');
+      if (this.deviceContext.env?.secretRefs[saveAs] !== undefined || (known.has(saveAs) && !this.runtime.has(saveAs))) {
+        return issue(['otp', 'save_as'], `save_as: ${saveAs} is already a secret of the env file; pick another name`);
+      }
+      let out: DeviceStepAction;
+      if ('totp' in d.otp) {
+        if (!known.has(d.otp.totp)) return issue(['otp', 'totp'], `unknown secret "${d.otp.totp}" for the TOTP seed; declare it under secrets: in the env file`);
+        if (this.runtime.has(d.otp.totp)) return issue(['otp', 'totp'], `the TOTP seed must be an env secret, not a saved code ("${d.otp.totp}")`);
+        this.secrets.add(d.otp.totp);
+        out = { type: 'totp', secret: d.otp.totp, ...(d.otp.digits ? { digits: d.otp.digits } : {}), ...(d.otp.period ? { period: d.otp.period } : {}), ...(d.otp.algorithm ? { algorithm: d.otp.algorithm } : {}), saveAs };
+      } else {
+        const e = d.otp.email;
+        const inbox = this.deviceContext.env?.inboxes?.[e.inbox];
+        if (!inbox) {
+          const names = Object.keys(this.deviceContext.env?.inboxes ?? {});
+          return issue(['otp', 'email', 'inbox'], `unknown inbox "${e.inbox}"; ${names.length ? `the env file declares ${names.join(', ')}` : 'declare it under inboxes: in the env file'}`);
+        }
+        for (const ref of [inbox.api_key, inbox.password]) {
+          const name = ref && /^\$\{secrets\.([A-Za-z0-9_-]+)\}$/.exec(ref)?.[1];
+          if (name) this.secrets.add(name);
+        }
+        let pattern: string | undefined;
+        if (e.pattern !== undefined) {
+          pattern = text(e.pattern, ['otp', 'email', 'pattern']);
+          try { new RegExp(pattern); } catch (err) { return issue(['otp', 'email', 'pattern'], `invalid pattern: ${(err as Error).message}`); }
+        }
+        out = {
+          type: 'email_otp',
+          inbox: e.inbox,
+          ...(e.to ? { to: text(e.to, ['otp', 'email', 'to']) } : {}),
+          ...(e.subject ? { subject: text(e.subject, ['otp', 'email', 'subject']) } : {}),
+          ...(pattern !== undefined ? { pattern } : {}),
+          ...(e.timeout_s ? { timeoutS: e.timeout_s } : {}),
+          saveAs,
+        };
+      }
+      this.runtime.add(saveAs);
+      known.add(saveAs);
+      this.secrets.add(saveAs);
+      return out;
+    }
+    return undefined;
   }
 
   #assertion(assertion: Assertion, at: FieldPath, bindings: Bindings, source: YamlSource, stack: readonly Frame[]): Assertion {

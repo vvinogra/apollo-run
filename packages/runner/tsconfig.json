@@ -28,6 +28,9 @@
     },
     {
       "path": "../security"
+    },
+    {
+      "path": "../otp"
     }
   ]
 }

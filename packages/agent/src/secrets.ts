@@ -57,7 +57,9 @@ const wholeToken = (value: string): RegExp => new RegExp(`(?<!\\w)${value.replac
  */
 export function secretsForStep(vault: SecretVault, testSecrets: Iterable<string>): StepSecrets {
   const declared = new Set(testSecrets);
-  const scoped = vault.forTest(declared);
+  // Runtime secrets (one-time codes) of a test's scoped vault keep their runtime status here.
+  const runtime = vault.runtimeNames.filter((n) => declared.has(n));
+  const scoped = vault.forTest(declared, runtime.length ? { runtime } : {});
   /** Raw values by name. A scoped vault passed in resolves only its own scope: the rest are skipped. */
   const values = new Map<string, string>();
   for (const name of vault.names) {

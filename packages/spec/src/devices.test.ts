@@ -8,7 +8,7 @@ import { filterTests, planRun } from './suite.js';
 import { makeTree, yaml } from './test-helpers.js';
 import { workspaceAt } from './workspace.js';
 
-const show = (s: ResolvedStep): string => `${s.device ?? '-'}: ${s.kind === 'action' ? s.text : s.kind === 'assert' ? JSON.stringify(s.assert) : `remember ${s.as} = ${s.selector}`}`;
+const show = (s: ResolvedStep): string => `${s.device ?? '-'}: ${s.kind === 'action' ? s.text : s.kind === 'assert' ? JSON.stringify(s.assert) : s.kind === 'remember' ? `remember ${s.as} = ${s.selector}` : `device ${JSON.stringify(s.action)}`}`;
 
 async function compile(files: Record<string, string>): Promise<CompiledTest[]> {
   const root = await makeTree(files);

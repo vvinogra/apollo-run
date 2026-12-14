@@ -1,13 +1,15 @@
 import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Observation, Platform } from '@appolo/devices';
-import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@appolo/replay';
+import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@appolo/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
-import { containsSecretPlaceholder, type Assertion, type CompiledTest, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
+import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
-import { appBinaryHashFor, cacheStepText, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
+import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
+import { runDeviceStep } from './device-step.js';
+import type { InboxConfig } from '@appolo/otp';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -426,8 +428,16 @@ export interface RunTestInput {
   /** The test's app ids, the app under test first. */
   appIds?: readonly string[];
   platform?: Platform;
-  /** The env vault; the test's declared secrets (`test.secrets`) are typed from it, and every runner message is scrubbed with it. */
+  /**
+   * The env vault; the test's declared secrets (`test.secrets`) are typed from it, and every runner
+   * message is scrubbed with it. A test with `runtimeSecrets` (one-time codes saved by `device:`
+   * steps) runs on `vault.forTest(test.secrets, { runtime })`, whose scrub also covers those codes.
+   */
   vault?: SecretVault;
+  /** `inboxes:` of the env file, for `device: {otp: {email}}` steps. */
+  inboxes?: Readonly<Record<string, InboxConfig>>;
+  /** HTTP for inbox calls; tests pass a fake. Default: global fetch. */
+  inboxFetch?: typeof fetch;
   /** Evaluates `assert:` entries. Default: `createAssertionRunner({ timeoutMs: assertionTimeoutMs })`. */
   assertions?: AssertionRunner;
   /** How long the default assertion runner waits for an assertion to hold; must be > 0. Default 5000 ms. */
@@ -652,8 +662,22 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const profile = input.profile ?? 'flash';
   const assertionRunner = input.assertions
     ?? createAssertionRunner(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
+  // A test that saves one-time codes runs on its own scoped vault: the codes live (and are
+  // scrubbed) only there, and are gone with this attempt.
+  let runtimeVault: SecretVault | undefined;
+  let runtimeVaultError: string | undefined;
+  if (input.vault && test.runtimeSecrets?.length) {
+    try {
+      runtimeVault = input.vault.forTest(test.secrets, { runtime: test.runtimeSecrets });
+    } catch (err) {
+      runtimeVaultError = messageOf(err);
+    }
+  }
+  const vault = runtimeVault ?? input.vault;
   /** The vault's scrub, then the remembered values (see "Shared memory" at the top of this file). */
-  const scrub = (text: string): string => memory.redact(input.vault ? input.vault.scrub(text) : text);
+  const scrub = (text: string): string => memory.redact(vault ? vault.scrub(text) : text);
+  /** Email codes count only if they arrived after the attempt started, or after the previous email code. */
+  let otpSince = new Date(budget.clock.now());
   /**
    * The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown).
    * One without placeholders is used as is: the vault is not scoped, so a declared secret it lacks
@@ -661,7 +685,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
    */
   const resolveAssertion = (a: Assertion): Assertion => {
     if (!input.vault || !someString(a, containsSecretPlaceholder)) return a;
-    const scoped = input.vault.forTest(test.secrets);
+    const scoped = runtimeVault ?? input.vault.forTest(test.secrets);
     return mapStrings(a, (s) => scoped.resolve(s));
   };
   const { maxActionsPerStep: perStep, maxActionsPerTest: perTest } = budget.limits;
@@ -800,7 +824,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       ...(appBinaryHashFor(cache, cachePlatform) ? { appBinaryHash: appBinaryHashFor(cache, cachePlatform)! } : {}),
       screen,
     };
-    replayScope = { scope, keys: stepKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
+    replayScope = { scope, keys: chainKeys(scope, plan.map((p) => cacheStepText(p.step, p.expected))) };
     return { ...replayScope, ...(first ? { first } : {}) };
   };
 
@@ -846,7 +870,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     let resolve: ((text: string) => string) | undefined;
     if (input.vault) {
       try {
-        resolve = secretsForStep(input.vault, test.secrets).resolve;
+        resolve = secretsForStep(vault!, test.secrets).resolve;
       } catch (err) {
         resolve = () => { throw err; };
       }
@@ -911,7 +935,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const stepSignal = ctx.signal;
     const text = scrub(step.kind === 'action'
       ? (planned.phase === 'check' ? planned.goal! : step.text)
-      : step.kind === 'assert' ? JSON.stringify(step.assert) : `remember ${step.as}: text of ${step.selector}`);
+      : step.kind === 'assert' ? JSON.stringify(step.assert)
+        : step.kind === 'device' ? `device ${JSON.stringify(step.action)}`
+          : `remember ${step.as}: text of ${step.selector}`);
     const dev = deviceOf(step);
     const device = multi ? (step.device ?? test.devices![0]!.role) : undefined;
     emit({ type: 'step-start', index, kind: step.kind, text, source: step.source, ...(device ? { device } : {}) });
@@ -941,9 +967,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     };
 
     // `${memory.x}` filled in now, as the step starts (see the top of this file).
-    let filled: { goal?: string; expected?: string; assert?: Assertion; selector?: string };
+    let filled: { goal?: string; expected?: string; assert?: Assertion; selector?: string; action?: DeviceStepAction };
     try {
       filled = step.kind === 'assert' ? { assert: mapStrings(step.assert, (v) => memory.fill(v)) }
+        : step.kind === 'device' ? { action: mapStrings(step.action, (v) => memory.fill(v)) }
         : step.kind === 'remember' ? { selector: memory.fill(step.selector) }
           : {
             goal: memory.fill(planned.goal ?? step.text),
@@ -969,6 +996,26 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           };
           return { status: r.error ? 'error' : r.passed ? 'passed' : 'failed', message: r.message };
         });
+    } else if (step.kind === 'device') {
+      const action = filled.action!;
+      promise = Promise.resolve().then(async () => {
+        if (runtimeVaultError && (action.type === 'totp' || action.type === 'email_otp')) {
+          return { status: 'error' as const, message: `device ${action.type}: ${runtimeVaultError}` };
+        }
+        const r = await runDeviceStep(action, {
+          driver: dev.driver,
+          ...(dev.platform ? { platform: dev.platform } : {}),
+          ...(dev.appIds ? { appIds: dev.appIds } : {}),
+          ...(vault ? { vault } : {}),
+          ...(input.inboxes ? { inboxes: input.inboxes } : {}),
+          ...(input.inboxFetch ? { fetch: input.inboxFetch } : {}),
+          clock: budget.clock,
+          signal: stepSignal,
+          since: otpSince,
+        });
+        if (action.type === 'email_otp' && r.status === 'passed') otpSince = new Date(budget.clock.now());
+        return r;
+      });
     } else if (step.kind === 'remember') {
       const as = step.as;
       promise = Promise.resolve()
@@ -1006,7 +1053,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
         ...(input.allow ? { allow: input.allow } : {}),
-        ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
+        ...(vault ? { secrets: { vault, testSecrets: test.secrets } } : {}),
         onEvent: (event) => {
           noteForCache(index, event);
           emitAgent(index, event);

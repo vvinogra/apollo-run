@@ -8,7 +8,7 @@ import { FlowLibrary } from './flows.js';
 import { makeTree, yaml } from './test-helpers.js';
 import { workspaceAt } from './workspace.js';
 
-const text = (s: ResolvedStep): string => (s.kind === 'action' ? s.text : s.kind === 'assert' ? JSON.stringify(s.assert) : `remember ${s.as} = ${s.selector}`);
+const text = (s: ResolvedStep): string => (s.kind === 'action' ? s.text : s.kind === 'assert' ? JSON.stringify(s.assert) : s.kind === 'remember' ? `remember ${s.as} = ${s.selector}` : `device ${JSON.stringify(s.action)}`);
 
 async function compileWith(files: Record<string, string>, testFile = '.appolo/tests/t.yaml') {
   const root = await makeTree(files);

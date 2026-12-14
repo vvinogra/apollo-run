@@ -560,6 +560,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       testOptions: {
         profile: opts.profile,
         ...(vault ? { vault } : {}),
+        ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
         ...(ids.length ? { appIds: ids } : {}),
         ...(cache ? { cache } : {}),
         ...deps.testOptions,

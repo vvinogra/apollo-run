@@ -117,17 +117,19 @@
 //   packages/mcp/src/host.test.ts > host-agent: one session at a time; it is released after the idle timeout
 // Requirement: Host session app
 // Scenario: Another app
-//   packages/mcp/src/host.test.ts > host-agent: a session is for a workspace env's app only; another app needs the user's other_apps opt-in
+//   packages/mcp/src/host.test.ts > host-agent: a session is for a workspace env's app only; another app needs the user's other-apps opt-in
 // Scenario: No app
 //   packages/mcp/src/host.test.ts > host-agent: a session needs an app: an env with only an ios app on an Android device is refused, and so is a system app an env names
+// Scenario: Opt-in in the workspace config
+//   packages/mcp/src/host.test.ts > opt-ins: one allow: list in the user config grants a run's and host mode's; the workspace config grants neither (appolo-n72.8)
 // Requirement: Host session boundary
 // Scenario: Left the app
 //   packages/mcp/src/host.test.ts > host-agent: touches in the system bars are refused; outside the app only back or launch_app of the app may follow
 //   packages/mcp/src/host.test.ts > host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action
 // Scenario: Permission prompt
-//   packages/mcp/src/host.test.ts > host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set_permissions; a keyboard is not inside the app
+//   packages/mcp/src/host.test.ts > host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set-permissions; a keyboard is not inside the app
 // Scenario: iOS system alert
-//   packages/mcp/src/host.test.ts > host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set_permissions, with it only a tap on it
+//   packages/mcp/src/host.test.ts > host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set-permissions, with it only a tap on it
 // Scenario: Another app's window
 //   packages/mcp/src/host.test.ts > host-agent: Android: a touch on another app's window over the app (a heads-up notification) is refused; the keyboard is not another app
 // Scenario: Share chooser

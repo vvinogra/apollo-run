@@ -332,6 +332,23 @@ export class IosDeviceDriver extends GrpcDriverBase {
     }
   }
 
+  /**
+   * Reset after the runner stopped (appolo-gmd.2): end the processes of every app this session
+   * launched (devicectl has no terminate-by-bundle-id, so the app's bundle url picks them out).
+   */
+  protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
+    if (apps.length === 0) return;
+    for (const app of apps) assertAppId(app);
+    const installed = await this.devicectl.listApps(this.udid, signal);
+    const procs = await this.devicectl.listProcesses(this.udid, signal);
+    for (const app of apps) {
+      const url = installed.find((a) => a.bundleId === app)?.url;
+      if (!url || !/^file:\/\/\/.+\.app\/?$/.test(url)) continue; // not installed: nothing runs
+      const prefix = url.endsWith('/') ? url : `${url}/`;
+      for (const p of procs) if (p.executable.startsWith(prefix)) await this.devicectl.terminate(this.udid, p.pid, signal);
+    }
+  }
+
   private async stopRunner(): Promise<void> {
     const xb = this.xcodebuild;
     const ip = this.iproxy;

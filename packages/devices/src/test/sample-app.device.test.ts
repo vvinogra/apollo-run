@@ -175,3 +175,27 @@ test('sample app on Android: set_permissions grant, deny and unset (appolo-9al.9
     await driver.dispose();
   }
 });
+
+test('sample app on Android: dispose({ reset: true }) stops the launched app and goes home (appolo-gmd.2)', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  let disposed = false;
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    const obs = await observeUntil(driver, (o) => o.foregroundApp === SAMPLE);
+    assert.equal(obs.foregroundApp, SAMPLE);
+    disposed = true;
+    await driver.dispose({ reset: true });
+  } finally {
+    if (!disposed) await driver.dispose();
+  }
+  // `pidof` exits 1 when no process has that name.
+  const pid = await run('adb', ['-s', serial!, 'shell', 'pidof', SAMPLE]).then((r) => r.stdout.trim(), () => '');
+  assert.equal(pid, '', 'the sample app is still running after reset');
+  const top = (await run('adb', ['-s', serial!, 'shell', 'dumpsys', 'activity', 'activities'])).stdout;
+  const resumed = /(?:mResumedActivity|topResumedActivity)[^\n]*/.exec(top)?.[0] ?? '';
+  assert.doesNotMatch(resumed, new RegExp(SAMPLE.replace(/\./g, '\\.')), 'the sample app is still in front');
+});

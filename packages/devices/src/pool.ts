@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DeviceFilter, DeviceInfo, DevicePool, Driver } from './types.js';
+import type { DeviceFilter, DeviceInfo, DevicePool, Driver, ReleaseOptions } from './types.js';
+import { DeviceResetError } from './types.js';
 import { sleep, throwIfAborted } from './core/process.js';
 
 export interface DeviceLockOptions {
@@ -392,6 +393,8 @@ function notReadyReason(d: DeviceInfo): string {
  */
 export class LocalDevicePool implements DevicePool {
   private readonly leases = new Map<string, { lock: DeviceLock; driver?: Driver }>();
+  /** Devices whose reset failed (appolo-gmd.2): never leased again by this pool. */
+  private readonly quarantined = new Map<string, string>();
   private readonly byDriver = new Map<Driver, string>();
   /** Acquires waiting for a device, oldest first. */
   private readonly waiters: Waiter[] = [];
@@ -447,7 +450,10 @@ export class LocalDevicePool implements DevicePool {
         const devices = (await this.discover(signal)).filter((d) => matches(d, filter) && !exclude.has(d.id));
         this.throwIfClosing();
         if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
-        const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready');
+        const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready' && !this.quarantined.has(d.id));
+        if (usable.length === 0 && devices.length > 0 && devices.every((d) => this.quarantined.has(d.id))) {
+          throw new DeviceResetError(devices.map((d) => d.id).join(', '), `not leased again: ${devices.map((d) => this.quarantined.get(d.id)).join('; ')}`);
+        }
         if (devices.length === 0) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
         if (usable.length === 0) {
           // Waiting only makes sense for a device that may become ready by itself.
@@ -537,16 +543,29 @@ export class LocalDevicePool implements DevicePool {
     return driver;
   }
 
-  async release(driver: Driver): Promise<void> {
+  /**
+   * Give a device back. With `reset`, the driver resets the device after it stops (appolo-gmd.2);
+   * if that fails the device is quarantined: this pool never leases it again, and the release
+   * rejects with `DeviceResetError`. The lock is released either way.
+   */
+  async release(driver: Driver, opts: ReleaseOptions = {}): Promise<void> {
     const id = this.byDriver.get(driver);
     if (id === undefined) return;
     this.byDriver.delete(driver);
     try {
-      await driver.dispose();
+      await driver.dispose(opts.reset ? { reset: true } : undefined);
+    } catch (e) {
+      if (!opts.reset) throw e;
+      const err = e instanceof DeviceResetError ? e : new DeviceResetError(id, (e as Error).message, { cause: e });
+      this.quarantined.set(id, err.message);
+      throw err;
     } finally {
       this.free(id);
     }
   }
+
+  /** Devices this pool will not lease again because their reset failed, with the reason. */
+  quarantinedDevices(): ReadonlyMap<string, string> { return this.quarantined; }
 
   /**
    * Lease one device per filter, all or none; drivers come back in filter order (for the roles of
@@ -648,7 +667,7 @@ export class LocalDevicePool implements DevicePool {
    * the queue once, not back and forth).
    */
   private handOff(id: string, after?: Waiter): void {
-    if (this.closing || this.reserved.has(id)) return;
+    if (this.closing || this.reserved.has(id) || this.quarantined.has(id)) return;
     const from = after === undefined ? 0 : this.waiters.indexOf(after) + 1;
     const w = this.waiters.slice(from).find((x) => x.reservation === undefined && x.matches(id));
     if (!w) return;

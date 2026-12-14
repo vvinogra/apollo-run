@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  DeviceInfo, Driver, DriverAction, Observation, PermissionState, StableObservation, WaitForStableOptions,
+  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PermissionState, StableObservation, WaitForStableOptions,
 } from '../types.js';
-import { DriverActionError, DriverNotReadyError } from '../types.js';
+import { DeviceResetError, DriverActionError, DriverNotReadyError } from '../types.js';
 import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
 import { CleanupStack, sharedSignalCleanup, type SignalCleanup } from './cleanup.js';
 import { parseHierarchy } from './hierarchy.js';
@@ -41,6 +41,9 @@ const DRIVER_GONE = new Set([14 /* UNAVAILABLE */, 1 /* CANCELLED by server shut
  * host-side actions (adb/simctl). Both therefore expose the same contract, and
  * the agent never sees platform code.
  */
+/** How long a reset (stopping the session's apps, going home) may take. */
+const RESET_TIMEOUT_MS = 30_000;
+
 export abstract class GrpcDriverBase implements Driver {
   readonly device: DeviceInfo;
   protected readonly rpc: DriverRpc;
@@ -63,6 +66,8 @@ export abstract class GrpcDriverBase implements Driver {
    * old driver and must not restart the new one.
    */
   private generation = 0;
+  /** Apps launched through this driver; a reset (`dispose({ reset: true })`) stops them. */
+  private readonly launchedApps = new Set<string>();
   /**
    * Per-driver secret passed to the on-device driver at launch and sent as
    * gRPC metadata on every call. The driver rejects calls without it, so
@@ -140,8 +145,11 @@ export abstract class GrpcDriverBase implements Driver {
     }
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return;
+  async dispose(opts: DisposeOptions = {}): Promise<void> {
+    if (this.disposed) {
+      if (opts.reset) throw new DeviceResetError(this.device.id, 'the driver was already disposed without a reset');
+      return;
+    }
     this.disposed = true;
     const errors = await this.cleanup.runAll();
     // A restart that was in flight stops at its next lifetime check; anything
@@ -151,8 +159,29 @@ export abstract class GrpcDriverBase implements Driver {
     this.rpc.close();
     this.unregisterSignals?.();
     this.unregisterSignals = null;
+    // The driver is stopped first, so no call that was still running can land after the reset.
+    let resetError: DeviceResetError | undefined;
+    if (opts.reset) {
+      if (this.leaseSignal?.aborted) {
+        // The device belongs to someone else now: touching it would disturb their test.
+        resetError = new DeviceResetError(this.device.id, 'the device lease was lost, so the device was not touched');
+      } else {
+        try {
+          await this.resetDevice([...this.launchedApps], AbortSignal.timeout(RESET_TIMEOUT_MS));
+        } catch (e) {
+          resetError = new DeviceResetError(this.device.id, (e as Error).message, { cause: e });
+        }
+      }
+    }
+    if (resetError) throw errors.length > 0 ? new DeviceResetError(this.device.id, resetError.message, { cause: new AggregateError(errors) }) : resetError;
     if (errors.length > 0) throw new AggregateError(errors, `dispose ${this.device.id}: ${errors.map((e) => e.message).join('; ')}`);
   }
+
+  /**
+   * Platform reset after the driver stopped: stop `apps` and bring the device to its home screen.
+   * Runs with host tools only (adb, simctl); the on-device driver is gone by then.
+   */
+  protected abstract resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void>;
 
   async observe(signal?: AbortSignal): Promise<Observation> {
     signal = this.withLease(signal);
@@ -192,6 +221,8 @@ export abstract class GrpcDriverBase implements Driver {
   async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
     signal = this.withLease(signal);
     if (signal?.aborted) throw abortError(signal);
+    // Recorded before the launch: an app whose launch failed half way may still be running.
+    if (action.type === 'launch_app') this.launchedApps.add(action.appId);
     if (await this.performOnHost(action, signal)) return;
     switch (action.type) {
       case 'tap': {

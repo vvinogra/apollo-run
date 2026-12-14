@@ -558,6 +558,19 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.write('setPermissions', { packageName: appId, permissions: toProtoPermissions(expanded) }, signal, 30_000);
   }
 
+  /**
+   * Reset after the driver stopped (appolo-gmd.2): force-stop every app this session launched and
+   * press Home. Uses the base policy, not the app lock: the lock guards what a test may do, and a
+   * reset only stops apps the session itself started.
+   */
+  protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
+    for (const app of apps) {
+      assertPackageName(app);
+      await this.baseAdb.forceStop(this.serial, app, signal);
+    }
+    await this.baseAdb.shellChecked(this.serial, ['input', 'keyevent', 'KEYCODE_HOME'], { timeoutMs: 15_000, signal });
+  }
+
   async startRecording(path: string): Promise<void> {
     if (this.recorder?.running) throw new DriverActionError('startRecording', 'a recording is already running');
     const rec = new CaptureProcess(this.spawn, 'scrcpy recording');

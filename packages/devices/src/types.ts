@@ -168,7 +168,28 @@ export interface Driver {
    * Optional; the iOS adapters implement it.
    */
   installApp?(path: string, opts?: InstallAppOptions): Promise<InstalledApp>;
-  dispose(): Promise<void>;
+  /**
+   * Stop the on-device driver and release every host resource. With `reset`, afterwards also stop
+   * the apps this session launched and bring the device back to its home screen, so a driver call
+   * that was still running cannot leave state for the next test (appolo-gmd.2). A failed reset
+   * rejects; the device is then not clean.
+   */
+  dispose(opts?: DisposeOptions): Promise<void>;
+}
+
+export interface DisposeOptions {
+  /** Reset the device after the driver stops (see `Driver.dispose`). */
+  reset?: boolean;
+}
+
+/** Options for giving a leased device back to the pool. */
+export interface ReleaseOptions {
+  /**
+   * A driver call may still be running, or the test left the device in an unknown state: reset
+   * the device before it is leased again. If the reset fails, the pool does not lease the device
+   * again (it is quarantined for the pool's lifetime) and `release` rejects with `DeviceResetError`.
+   */
+  reset?: boolean;
 }
 
 export interface DeviceFilter { platform?: Platform; id?: string }
@@ -179,7 +200,7 @@ export interface DevicePool {
   acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver>;
   /** Lease one device per filter, all or none, in filter order (multi-device tests). */
   acquireMany?(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]>;
-  release(driver: Driver): Promise<void>;
+  release(driver: Driver, opts?: ReleaseOptions): Promise<void>;
 }
 
 /** Why a driver failed to become ready. Always part of the error so reports can name it. */
@@ -205,5 +226,13 @@ export class DriverActionError extends Error {
   override readonly name = 'DriverActionError';
   constructor(readonly action: string, message: string, options?: { cause?: unknown }) {
     super(`${action} failed: ${message}`, options);
+  }
+}
+
+/** Resetting a device after a test failed; the pool will not lease that device again. */
+export class DeviceResetError extends Error {
+  override readonly name = 'DeviceResetError';
+  constructor(readonly deviceId: string, message: string, options?: { cause?: unknown }) {
+    super(`reset of ${deviceId} failed: ${message}`, options);
   }
 }

@@ -396,3 +396,42 @@ test('wireless adb serials include mDNS wireless-debugging names', () => {
   assert.ok(!isWirelessAdbSerial('emulator-5554'));
   assert.ok(!isWirelessAdbSerial('R58M123'));
 });
+
+test('android network: dispose during an offline change waits for it and still brings the device back', async () => {
+  const { host, proxy } = proxyHost('127.0.0.1:8080');
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let entered!: () => void;
+  const inFlight = new Promise<void>((r) => { entered = r; });
+  host.hooks.unshift(async (c) => {
+    if (!c.args.join(' ').endsWith('svc wifi disable')) return undefined;
+    entered();
+    await gate;
+    return { code: 0, stdout: '', stderr: '' };
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const change = driver.perform({ type: 'set_network', mode: 'offline' });
+  await inFlight;
+  const disposing = driver.dispose();
+  release();
+  await change.catch(() => undefined);
+  await disposing;
+  const cmds = host.adbCommands();
+  const last = (c: string) => cmds.lastIndexOf(c);
+  assert.ok(last('shell svc wifi enable') > last('shell svc wifi disable'), 'the radio comes back after the in-flight disable');
+  assert.equal(proxy(), '127.0.0.1:8080');
+  await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }));
+});
+
+test('android network: a failed proxy restore on dispose still turns the radios back on', async () => {
+  const { host } = proxyHost('127.0.0.1:8080');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await driver.perform({ type: 'set_network', mode: 'offline' });
+  host.hooks.unshift((c) => (c.args.join(' ').endsWith('settings get global http_proxy') ? { code: 1, stdout: '', stderr: 'boom' } : undefined));
+  const n = host.calls.length;
+  await assert.rejects(driver.dispose(), /cleanup network/);
+  const after = host.calls.slice(n).map((c) => c.args.slice(2).join(' '));
+  assert.ok(after.includes('shell svc wifi enable') && after.includes('shell svc data enable'));
+});

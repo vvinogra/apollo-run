@@ -96,6 +96,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private parkedProxy: string | null = null;
   private network: { offline: boolean; speed?: string; delay?: string } = { offline: false };
   private dropNetworkCleanup: (() => void) | null = null;
+  private networkOp: Promise<void> = Promise.resolve();
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -389,24 +390,36 @@ export class AndroidDriver extends GrpcDriverBase {
     if (a.mode === 'offline' && isWirelessAdbSerial(s)) {
       throw new DriverActionError('set_network', `${s} is connected over wireless adb: turning the network off would disconnect it`);
     }
+    this.assertAlive();
+    // Dispose aborts the lifetime first: an in-flight change then rolls itself back, and the
+    // cleanup entry waits for it before undoing anything, so the two never interleave.
+    const sig = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    const op = this.applyNetwork(a, sig);
+    this.networkOp = op.catch(() => undefined);
     try {
-      if (a.mode === 'offline') {
-        this.trackNetwork({ offline: true });
-        await this.goOffline(signal);
-      } else if (a.mode === 'online') {
-        await this.goOnline({ signal });
-        this.trackNetwork({ offline: false });
-      }
-      if (a.speed !== undefined) {
-        this.trackNetwork({ speed: a.speed });
-        await this.adb.emu(s, ['network', 'speed', a.speed], { signal });
-      }
-      if (a.delay !== undefined) {
-        this.trackNetwork({ delay: a.delay });
-        await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
-      }
+      await op;
     } catch (e) {
+      if (sig.aborted) throw e;
       throw new DriverActionError('set_network', (e as Error).message, { cause: e });
+    }
+  }
+
+  private async applyNetwork(a: Extract<DriverAction, { type: 'set_network' }>, signal: AbortSignal): Promise<void> {
+    const s = this.serial;
+    if (a.mode === 'offline') {
+      this.trackNetwork({ offline: true });
+      await this.goOffline(signal);
+    } else if (a.mode === 'online') {
+      await this.goOnline({ signal });
+      this.trackNetwork({ offline: false });
+    }
+    if (a.speed !== undefined) {
+      this.trackNetwork({ speed: a.speed });
+      await this.adb.emu(s, ['network', 'speed', a.speed], { signal });
+    }
+    if (a.delay !== undefined) {
+      this.trackNetwork({ delay: a.delay });
+      await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
     }
   }
 
@@ -447,7 +460,8 @@ export class AndroidDriver extends GrpcDriverBase {
     const parked = this.parkedProxy;
     if (parked === null) return;
     const now = (await this.adb.shellChecked(this.serial, ['settings', 'get', 'global', 'http_proxy'], opts)).trim();
-    if (now === ':0' || now === 'null' || now === '') {
+    // Only the value this driver wrote; anything else means capture moved or was removed.
+    if (now === ':0') {
       await this.adb.shellChecked(this.serial, ['settings', 'put', 'global', 'http_proxy', parked], opts);
     }
     this.parkedProxy = null;
@@ -465,9 +479,13 @@ export class AndroidDriver extends GrpcDriverBase {
     if (dirty && !this.dropNetworkCleanup) {
       this.dropNetworkCleanup = this.cleanup.add('network', async () => {
         this.dropNetworkCleanup = null;
+        await this.networkOp;
         const opts = { timeoutMs: 10_000 };
         const errors: unknown[] = [];
-        await this.goOnline(opts).catch((e) => errors.push(e));
+        // Each step on its own: a failed proxy restore must not keep the radios off.
+        await this.restoreProxy(opts).catch((e) => errors.push(e));
+        this.parkedProxy = null;
+        for (const radio of ['wifi', 'data']) await this.adb.shellChecked(this.serial, ['svc', radio, 'enable'], opts).catch((e) => errors.push(e));
         if (this.network.speed !== undefined && this.network.speed !== 'full') await this.adb.emu(this.serial, ['network', 'speed', 'full'], opts).catch((e) => errors.push(e));
         if (this.network.delay !== undefined && this.network.delay !== 'none') await this.adb.emu(this.serial, ['network', 'delay', 'none'], opts).catch((e) => errors.push(e));
         this.network = { offline: false };

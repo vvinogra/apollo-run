@@ -17,7 +17,7 @@ export function parsePlist(buf: Buffer): PlistValue {
 }
 
 const MAX_DEPTH = 64;
-/** Objects read per parse (shared references count each time): stops reference "bombs". */
+/** Defensive cap on objects parsed per file (shared references are parsed once, see `memo`). */
 const MAX_READS = 100_000;
 
 /** Define rather than assign, so a key like `__proto__` is plain data and never touches the prototype. */

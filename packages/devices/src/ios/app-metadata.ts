@@ -143,7 +143,9 @@ export function iosAppProblems(meta: IosAppMetadata, device: Pick<DeviceInfo, 'p
     const names = [...new Set([...meta.supportedPlatforms, ...(meta.platformName ? [meta.platformName] : [])])].join(', ');
     problems.push(`it is built for ${names}, not for iPhone or iPad (iphoneos or iphonesimulator)`);
   } else if (wantsSimulator && (meta.target === 'device' || meta.format === 'ipa')) {
-    problems.push('it is a device build (iphoneos); simulators need a build for iphonesimulator');
+    problems.push(meta.target === 'device'
+      ? 'it is a device build (iphoneos); simulators need a build for iphonesimulator'
+      : 'an .ipa is a device archive; simulators need the .app bundle built for iphonesimulator');
   } else if (!wantsSimulator && meta.target === 'simulator') {
     problems.push('it is a simulator build (iphonesimulator); real devices need a signed build for iphoneos');
   }

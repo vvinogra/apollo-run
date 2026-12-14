@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import type { StructuredLlm } from '@appolo/agent';
 import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
-import { MAX_SHARDS, runFromOptions, type RunFromOptions, type SuiteTestOptions } from '@appolo/runner';
+import { MAX_SHARDS, runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
 import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
 
 export const EXIT_USAGE = 2;
@@ -43,6 +43,8 @@ export interface CliDeps {
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
+  /** RunNetworkCapture options for `--capture-network` (tests: a fake mitmdump). */
+  networkCapture?: RunFromOptionsDeps['networkCapture'];
 }
 
 function defaultDeps(): CliDeps {
@@ -85,6 +87,8 @@ Run options:
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
   --no-install             Do not install app_file on the leased devices (the app is already installed)
+  --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
+                           in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
   -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
@@ -178,6 +182,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'no-cache': { type: 'boolean' },
         'update-cache': { type: 'boolean' },
         'no-install': { type: 'boolean' },
+        'capture-network': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -196,6 +201,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
     cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
     install: !values['no-install'],
+    ...(values['capture-network'] ? { captureNetwork: true } : {}),
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);
@@ -306,6 +312,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       pool: () => (pool ??= deps.createPool()),
       ...(deps.llm ? { llm: deps.llm } : {}),
       ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
+      ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),
       signal: controller.signal,
     });
     return result.exitCode;

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ArtifactSink } from './run-test.js';
 
@@ -7,6 +7,8 @@ export interface JsonlSinkOptions {
   scrub?: (text: string) => string;
   /** Artifact paths are reported relative to this directory when they are inside it. */
   relativeTo?: string;
+  /** Other files of the test (absolute), listed by `artifacts()` after the sink's own when they exist then. */
+  extraArtifacts?: readonly string[];
 }
 
 export const EVENTS_FILE = 'events.jsonl';
@@ -63,6 +65,6 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   return {
     onEvent: (event) => write(event),
     finish: (result) => write({ type: 'result', result }),
-    artifacts: () => files.map(shown),
+    artifacts: () => [...files, ...(opts.extraArtifacts ?? []).filter((f) => existsSync(f))].map(shown),
   };
 }

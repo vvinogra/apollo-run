@@ -1,0 +1,3 @@
+# The sample app under test (installed on the emulator before the run).
+app:
+  android: app.appolo.sample

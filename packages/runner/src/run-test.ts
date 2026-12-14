@@ -181,7 +181,7 @@ import type { InboxConfig, InboxProvider } from '@appolo/otp';
  * Network capture (`networkCapture`, `appolo run --capture-network`): started on the default
  * device (the first role's, in a multi-device test) before the first step, so setup, steps and
  * teardown are all captured. A start that fails makes the test an `infra` error and no step runs
- * (nor teardown). After teardown, and also after an abort or an unexpected error, the session's
+ * (nor teardown); the device is reported unsettled, since a failed attach may have left its proxy. After teardown, and also after an abort or an unexpected error, the session's
  * `finish` stops the capture and writes the HAR redacted with the test's own scrub (the vault, its
  * runtime codes and remembered values); its summary is `TestResult.network`. A `finish` that
  * throws, or that has not returned within `NETWORK_FINISH_TIMEOUT_MS` (then its `abort` is called),
@@ -1235,6 +1235,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       capture = await input.networkCapture.start(driver, signal);
     } catch (err) {
       captureFailed = true;
+      // A failed start may have left the proxy set (a rollback that failed too): reset before reuse.
+      deviceSettled = false;
       outcome = signal.aborted
         ? aborted()
         : { status: 'error', reason: 'infra', message: scrub(`network capture could not start: ${messageOf(err)}`) };

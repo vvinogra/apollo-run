@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ArtifactSink } from '@appolo/runner';
 
@@ -62,12 +62,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   };
   return {
     onEvent: (event) => write(event),
-    finish: (result) => {
-      write({ type: 'result', result });
-      // The network capture's redacted HAR, written next to events.jsonl (--capture-network).
-      const har = result.network?.har;
-      if (har && path.basename(har) === har && existsSync(path.join(dir, har))) files.push(path.join(dir, har));
-    },
+    finish: (result) => write({ type: 'result', result }),
     artifacts: () => files.map(shown),
   };
 }

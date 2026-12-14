@@ -52,9 +52,8 @@ attachments, summary.json). A start failure is an infra error for the test; an i
 (mitmdump crashed, no HAR, proxy reset failed) never changes the test's status but is a `network`
 run problem (exit 2). A `finish` that has not returned in 60 s is aborted (mitmdump killed, its
 files removed, no HAR written afterwards) and the device is reported unsettled, as after a failed
-proxy reset. `appolo run` does not use the process-wide signal handler for capture: the first
-Ctrl-C cancels gracefully so each test still finishes its capture, and the run's `dispose` (at the
-end, or on the second Ctrl-C) kills any mitmdump left and removes the CA. Problem messages never
+proxy reset. A `process.on('exit')` hook kills every mitmdump and removes the CA and raw HARs synchronously,
+whoever exits the process; `dispose` (at the end of the run) does the same asynchronously. Problem messages never
 quote mitmdump's stderr, which can print request URLs. Only Android devices route traffic through the proxy: an iOS simulator shares
 the host's network, so a test on one is an infra error with capture on rather than an empty capture.
 

@@ -17,5 +17,6 @@
 
 ## 4. CLI and report (with the main thread)
 
-- [x] 4.1 `--capture-network` flag and the report's Network tab (a Network panel on the test page)
+- [x] 4.1 Runner capture hook (`RunTestInput.networkCapture`, `TestResult.network`, `network` run problem), `RunNetworkCapture` in `@appolo/network`, and the report's Network tab (a Network panel on the test page)
 - [x] 4.2 Tests: artifact written per test, tab renders the summary
+- [ ] 4.3 `--capture-network` flag: wire `RunNetworkCapture` into the shared run orchestration (run-from-options), list `network.har` as a test artifact, end-to-end CLI test

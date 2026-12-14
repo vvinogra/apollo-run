@@ -100,10 +100,10 @@ const TEST_YAML = (name: string) => `name: ${name}\nsteps:\n  - Tap Next\n`;
 test('parseRunArgs: flags, defaults and validation', () => {
   const o = parseRunArgs(['a.yaml', 'dir', '--profile', 'pro', '--strict', '--max-cost-usd', '0.5', '--timeout-s', '30', '--max-actions', '12', '--platform', 'ios', '--device', 'X1', '--models', 'm.yaml', '--env', 'ci']);
   assert.deepEqual(o, {
-    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', install: true, captureNetwork: false, help: false, env: 'ci',
+    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', install: true, help: false, env: 'ci',
     maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', device: 'X1', models: 'm.yaml',
   });
-  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, captureNetwork: false, help: false });
+  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, help: false });
   assert.equal(parseRunArgs(['--no-cache']).cache, 'off');
   assert.equal(parseRunArgs(['--no-install']).install, false);
   assert.match(USAGE, /--no-install/);

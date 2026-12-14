@@ -1,13 +1,15 @@
 /**
  * @appolo/mcp: the appolo-run MCP server (stdio). `createServer` builds a server with every tool
  * in the registry; `runStdio` serves it on stdin/stdout; the `appolo-mcp` bin wires both to the
- * process. Tools so far: `version`, `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`.
- * Planned: inspect_trace, diagnose, generate_test, and host-agent observe/act (no API key needed).
+ * process. Tools so far: `version`, `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`,
+ * `inspect_trace`. Planned: diagnose, generate_test, and host-agent observe/act (no API key needed).
  */
 export { createServer, MAX_TOOL_INPUT_ELEMENTS, type CreateServerOptions, type Output, type ServerBaseDeps, type ServerDeps } from './server.js';
 export {
   defineTool,
   InflightCalls,
+  MAX_TOOL_IMAGE_BYTES,
+  MAX_TOOL_IMAGES,
   registerTools,
   TOOL_NAME,
   type AnyTool,
@@ -16,8 +18,25 @@ export {
   type ToolDefinition,
   type ToolHints,
   type ToolHost,
+  type ToolImage,
 } from './registry.js';
-export { BUILTIN_TOOLS, getRunTool, listTestsTool, runSuiteTool, runTestTool, stopRunTool, versionTool } from './tools/index.js';
+export { BUILTIN_TOOLS, getRunTool, inspectTraceTool, listTestsTool, runSuiteTool, runTestTool, stopRunTool, versionTool } from './tools/index.js';
+export {
+  CLI_ARTIFACTS_DIR,
+  CLI_RUN_ID,
+  MAX_EVENTS_BYTES,
+  MAX_INLINE_SCREENSHOT_BYTES,
+  MAX_STEPS_LISTED,
+  MAX_TRACE_OUTPUT_BYTES,
+  readTrace,
+  TRACE_RUN_ID,
+  TraceResult,
+  TraceStep,
+  TraceStepDetail,
+  type TraceContext,
+  type TraceImage,
+  type TraceRequest,
+} from './trace.js';
 export {
   MAX_ARTIFACTS_LISTED,
   MAX_ENDED_RUNS,

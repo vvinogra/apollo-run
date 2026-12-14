@@ -9,6 +9,7 @@ import { MAX_RETRIES } from '@appolo/spec';
 import { MAX_SHARDS } from '@appolo/runner';
 import { z } from 'zod';
 import { RUN_ID } from '../runs.js';
+import { CLI_RUN_ID, TRACE_RUN_ID } from '../trace.js';
 
 /** Longest wait one call may hold the request open (`waitS`). */
 export const MAX_WAIT_S = 300;
@@ -38,6 +39,18 @@ export const SuiteName = fileName('suite');
 export const TagArg = z.string().min(1).max(64).refine((s) => !CONTROL.test(s), 'no control characters');
 export const PlatformArg = z.enum(['android', 'ios']);
 export const RunIdArg = z.string().regex(RUN_ID, 'a run id from run_test or run_suite');
+/** A run id from run_test, run_suite or get_run, or `cli` for the last `appolo run` from the workspace root. */
+export const TraceRunIdArg = z.string().regex(TRACE_RUN_ID, `a run id from run_test, run_suite or get_run, or "${CLI_RUN_ID}"`);
+/**
+ * A test id as a run reports it (`login`, `auth/signup[0]`): a path relative to the tests dir, so
+ * every `/` segment is a plain name (not empty, not starting with `.`: no `..`, no absolute path).
+ */
+export const TestIdArg = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((s) => !CONTROL.test(s) && !s.includes('\\'), 'no control characters or backslashes')
+  .refine((s) => s.split('/').every((seg) => seg !== '' && !seg.startsWith('.')), 'a test id: "/"-separated names, none empty or starting with "."');
 export const WaitS = z
   .number()
   .int()

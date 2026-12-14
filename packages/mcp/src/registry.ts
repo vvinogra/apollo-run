@@ -15,10 +15,12 @@
  * - `ctx.signal` aborts when the client cancels the call or the server shuts down, and shutdown
  *   waits (bounded) for running calls to finish their cleanup;
  * - `ctx.progress` sends progress notifications when the client asked for them (a `progressToken`),
- *   redacted, only while the call runs and only with an increasing `progress`.
+ *   redacted, only while the call runs and only with an increasing `progress`;
+ * - `ctx.attachImage` adds an image content block after the result's JSON text (bounded, dropped
+ *   when the call fails). Pixels cannot be redacted: a tool attaches only images it may show.
  */
 import type { Workspace } from '@appolo/spec';
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, ImageContent, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { RunService } from './runs.js';
 
@@ -46,6 +48,17 @@ export interface ProgressUpdate {
   message?: string;
 }
 
+/** Images one call may attach (`ctx.attachImage`). */
+export const MAX_TOOL_IMAGES = 4;
+/** Largest image one call may attach, before base64 (2 MiB). */
+export const MAX_TOOL_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/** An image a tool sends after its result (an MCP image content block). */
+export interface ToolImage {
+  data: Uint8Array;
+  mimeType: 'image/png' | 'image/jpeg';
+}
+
 /** What a tool's `run` gets besides its arguments. */
 export interface ToolContext {
   /** Aborted when the client cancels the call or the server shuts down. Pass it to long-running work. */
@@ -71,6 +84,12 @@ export interface ToolContext {
   readonly progress: ((update: ProgressUpdate) => void) | undefined;
   /** The server's test runs and device pool (run tools). */
   readonly runs: RunService;
+  /**
+   * Send `image` as an image content block after the result's JSON text, e.g. a screenshot. It is
+   * not redacted (pixels cannot be): attach only what may be shown. Throws past MAX_TOOL_IMAGES
+   * images or for one over MAX_TOOL_IMAGE_BYTES. Images of a call that fails are not sent.
+   */
+  attachImage(image: ToolImage): void;
 }
 
 export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extends z.ZodObject = z.ZodObject> {
@@ -192,6 +211,7 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
       (args, sdk): Promise<CallToolResult> => {
         if (host.shutdown.aborted) return Promise.resolve(toolError(`${tool.name} was not started: the server is shutting down`));
         const progress = progressReporter(sdk.mcpReq, host);
+        const images: ImageContent[] = [];
         const ctx: ToolContext = {
           signal: AbortSignal.any([sdk.mcpReq.signal, host.shutdown]),
           workspace: host.workspace,
@@ -200,8 +220,13 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
           toolNames,
           progress: progress?.send,
           runs: host.runs,
+          attachImage: (image) => {
+            if (images.length >= MAX_TOOL_IMAGES) throw new Error(`a tool call attaches at most ${MAX_TOOL_IMAGES} images`);
+            if (image.data.byteLength > MAX_TOOL_IMAGE_BYTES) throw new Error(`an attached image is at most ${MAX_TOOL_IMAGE_BYTES} bytes`);
+            images.push({ type: 'image', data: Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength).toString('base64'), mimeType: image.mimeType });
+          },
         };
-        return host.inflight.track(callTool(tool, args, ctx, host).finally(() => progress?.close()));
+        return host.inflight.track(callTool(tool, args, ctx, host, images).finally(() => progress?.close()));
       },
     );
   }
@@ -241,8 +266,11 @@ function progressReporter(req: ProgressRequest, host: ToolHost): { send(update: 
   };
 }
 
-/** One call: run, redact, validate. Never rejects: every failure is a tool error result. */
-async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: ToolHost): Promise<CallToolResult> {
+/**
+ * One call: run, redact, validate, then the images the tool attached. Never rejects: every failure
+ * is a tool error result (without the images).
+ */
+async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: ToolHost, images: readonly ImageContent[]): Promise<CallToolResult> {
   let raw: unknown;
   try {
     raw = await tool.run(args as Record<string, unknown>, ctx);
@@ -283,7 +311,7 @@ async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: To
   if (!(await tool.output.safeParseAsync(result)).success) {
     return invalid('returned a result that does not match its output schema once its secrets are masked');
   }
-  return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+  return { content: [{ type: 'text', text: JSON.stringify(result) }, ...images], structuredContent: result };
 }
 
 function describe(err: unknown): string {

@@ -1,0 +1,55 @@
+/**
+ * inspect_trace: what happened in one attempt of one test of a run, read from the run's artifacts
+ * (see `../trace.ts`): the test's verdict and why, every step with its verdict source, actions,
+ * replay-cache use, cost and time, and one step in detail with the screen it last saw. Read-only.
+ */
+import { z } from 'zod';
+import { MAX_ATTEMPTS } from '@appolo/report-web';
+import { defineTool } from '../registry.js';
+import { CLI_ARTIFACTS_DIR, CLI_RUN_ID, MAX_INLINE_SCREENSHOT_BYTES, readTrace, TraceResult } from '../trace.js';
+import { TestIdArg, TraceRunIdArg } from './args.js';
+
+/** Highest step index accepted. */
+export const MAX_STEP_INDEX = 100_000;
+
+export const inspectTraceTool = defineTool({
+  name: 'inspect_trace',
+  title: 'Inspect an appolo test trace',
+  description:
+    'Read the trace of one test of a run (by default its last attempt): the test verdict and why (verdict source: assertion, ' +
+    'verifier, step, replay, budget or infra), the attempts, and every step with its status, verdict source, actions, whether it ' +
+    'was replayed from the cache or run live, cost, time and failure reason. One step (by default the first that did not pass) ' +
+    'comes in detail: planner reasoning, actions, assertions, the screen\'s elements and its screenshot path; includeScreenshot ' +
+    `also sends the screenshot as an image (up to ${MAX_INLINE_SCREENSHOT_BYTES / (1024 * 1024)} MiB). runId is one from run_test, run_suite or get_run, ` +
+    `or "${CLI_RUN_ID}" for the last \`appolo run\` started from the workspace root (${CLI_ARTIFACTS_DIR}/). Works while the run is ` +
+    'still running (a partial trace). Read-only.',
+  input: z.object({
+    runId: TraceRunIdArg.describe(`The run id (from run_test, run_suite or get_run), or "${CLI_RUN_ID}"`),
+    testId: TestIdArg.describe('The test id, as get_run lists it (tests[].id) or list_tests'),
+    attempt: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_ATTEMPTS)
+      .optional()
+      .describe('Which attempt of a retried test: 1 is the first run (default: the last attempt)'),
+    step: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_STEP_INDEX)
+      .optional()
+      .describe('The step to show in detail, by index (steps[].index, from 0); default: the first step that did not pass, else the last'),
+    includeScreenshot: z.boolean().optional().describe('Also send that step\'s last screenshot as an image (default false)'),
+  }),
+  output: TraceResult,
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async run(input, ctx) {
+    const ws = await ctx.workspace();
+    const known = input.runId === CLI_RUN_ID ? undefined : ctx.runs.get(input.runId);
+    const runState = known ? (known.ended ? 'done' : known.controller.signal.aborted ? 'stopping' : 'running') : undefined;
+    const { result, image } = await readTrace(input, { root: ws.root, runState, signal: ctx.signal });
+    if (image) ctx.attachImage(image);
+    return result;
+  },
+});

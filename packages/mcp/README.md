@@ -33,9 +33,10 @@ their abort listeners run, but does not wait for their cleanup.
 | `run_suite` | Start a run of a suite by name, or of every test; `tests` narrows it | destructive, open-world |
 | `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `stop_run` | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
+| `inspect_trace` | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
 
-Planned (later beads): `inspect_trace`, `diagnose`, `generate_test`, and host-agent `observe` /
-`act` (no API key needed).
+Planned (later beads): `diagnose`, `generate_test`, and host-agent `observe` / `act` (no API key
+needed).
 
 ### Runs
 
@@ -114,6 +115,58 @@ tests by paths that stay inside the tests directory.
   them. `list_tests` loads the env against an empty environment and reads no secret at all.
 - **History.** The last 20 ended runs are kept in memory for `get_run`; their artifacts stay on disk.
 
+### Traces
+
+`inspect_trace { runId, testId, attempt?, step?, includeScreenshot? }` reads what a run left on disk
+and answers in compact JSON. It reuses the report viewer's model (`@appolo/report-web`:
+`parseSummary`, `testAttempts`, `buildTimeline`, `testVerdict`), so the agent sees what the viewer
+shows: the same verdict sources (`assertion`, `verifier`, `step`, `replay`, `budget`, `infra`),
+replay-cache and cost fields, and remembered values hidden the same way.
+
+- **Which run.** `runId` is an MCP run's id (`artifacts/mcp/<run id>/`, from this server or an
+  earlier one) or `cli`: the last `appolo run` started from the workspace root with the default
+  `--artifacts` (`artifacts/summary.json`). CLI runs written elsewhere (`--artifacts out/`, or from
+  another directory) have no id the server can name safely and are not read; open them with the
+  report viewer.
+- **Which attempt and step.** `attempt` defaults to the last one (1 is the first run of the test;
+  retries are `attempts/<n>/` dirs). `step` (an index from `steps[].index`) defaults to the first
+  step that did not pass, else the last, as the viewer opens it.
+- **What comes back.** The test's status, verdict and its source, type, message, time, cost and
+  attempt count; the attempt's result line (status, verdict, message, cost), its events.jsonl path
+  and whether it is complete; every step's index, kind, text, device role, status, verdict source,
+  `run` (`cached`: replayed from the replay cache, `live`: the agent ran it, null for assert and
+  remember steps), action counts and the first actions, cost, model calls, time and failure reason;
+  and for the selected step its message, planner reasoning, verifier verdict, cache lookup, cost
+  and models, actions (40), assertions (10), the screen its last observation recorded as the
+  agent's compact element list (`[12] button "Sign in" id="login" @(40,900,1000,120)`, at most 60
+  elements) and its last screenshot's path, relative to the workspace root. `next` says what to
+  pass to see more.
+- **Screenshots.** With `includeScreenshot: true` the selected step's last screenshot is sent as an
+  MCP image content block after the JSON, when it is a PNG or JPEG of at most 1.5 MiB; otherwise
+  `screenshot.note` says why and the path is all there is. A screenshot the run left out (a secret
+  may have been on screen) stays left out.
+- **Runs in progress.** Before summary.json is written the attempts are found where the runner
+  writes them, only complete lines of events.jsonl are read (a last line still being written is
+  ignored, lines that do not parse are counted in `badLines`), `runState` is `running` (or
+  `stopping`) for a run of this server and `unfinished` otherwise, and the test is `running` /
+  `unfinished`.
+- **Bounds.** The result is at most 64 KiB of JSON: texts are clipped, and when the steps do not all
+  fit, a window of them around the selected step is listed (at most 500) and the rest counted in
+  `omittedSteps`. summary.json is read up to 32 MiB, events.jsonl up to its first 32 MiB
+  (`truncated`), a hierarchy up to 5000 nodes.
+- **Files.** Run and test ids are checked first (`runId`: a run id or `cli`; `testId`: `/`-separated
+  names, none empty or starting with `.`, no backslash or control character, at most 256
+  characters; `attempt` 1-11). The run's directory must be a real directory that stays inside the
+  workspace once symlinks are resolved; every file below it is opened with `openInside`
+  (`@appolo/security`: no `..`, no symlink that leaves the run directory, `O_NOFOLLOW` on the last
+  component) and non-blocking, so a symlink or FIFO is refused, not followed or waited on.
+- **Secrets.** The trace files were scrubbed with the run's vault when they were written; the result
+  passes through the server's redactor like every tool result (credential-like env values, URL
+  passwords, and the env secrets of runs this server started). Remembered values stay hidden as in
+  the viewer (a remember step shows its key, never its value or the runner's message). Screen text
+  in the element list is what the screenshot shows, as in the viewer. Images are pixels and cannot
+  be redacted.
+
 ### Adding a tool
 
 Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOOLS`
@@ -137,6 +190,9 @@ Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOO
 - passes `ctx.progress(update)` when the client sent a `progressToken` (undefined otherwise): it
   sends redacted progress notifications with an increasing `progress`, and nothing once the call
   has returned;
+- passes `ctx.attachImage({ data, mimeType })`: an image content block sent after the JSON text (at
+  most 4 per call, 2 MiB each; dropped when the call fails). It is not redacted, so attach only
+  images that may be shown;
 - passes `ctx.runs`, the server's `RunService` (runs and the device pool), one per process.
   `createServer` builds one unless `deps.runs` is given, and then requires `deps.shutdown` (in its
   type and at runtime): that signal is what cancels the runs and releases the pool.
@@ -151,7 +207,8 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   rights. A remote HTTP transport is out of scope until it has authentication.
 - **Arguments are untrusted.** A model chooses them. Every tool validates its input with zod
   (strict objects; at most 10,000 array elements and object members per call). Tools that take
-  paths will confine them to the workspace (`safeJoin`); processes are spawned with argument
+  paths confine them to the workspace (`safeJoin`; `inspect_trace` reads only below the run's
+  directory, through `openInside`); processes are spawned with argument
   arrays, never shell strings, and device commands go through the adb allowlist
   (`@appolo/security`).
 - **Gating.** `run_test` and `run_suite` drive a real device (launch the app under test, tap,
@@ -162,7 +219,8 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   higher than the user's (default 20 USD), the runs of one server spend no more than the user's
   `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, and
   env, suite and test arguments that cannot name a file outside the workspace. `stop_run` is not
-  marked destructive (stopping is the safe direction) and `get_run` / `list_tests` are read-only.
+  marked destructive (stopping is the safe direction) and `get_run`, `list_tests` and
+  `inspect_trace` are read-only.
   Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
   schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass

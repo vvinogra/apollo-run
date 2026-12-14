@@ -48,6 +48,29 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_test
 - **THEN** the call is a tool error and nothing runs
 
+### Requirement: Trace inspection
+`inspect_trace` SHALL return, for one attempt of one test of a run (default: the last), the test verdict and its source, each step's status, verdict source, actions, cache use, cost, time and failure reason, and for one step (default: the first that did not pass) its recorded screen and screenshot. It SHALL read only files inside the run's directory, SHALL return no secret or remembered value, and SHALL cap its output.
+
+#### Scenario: Agent inspects a failed test
+- **WHEN** the agent calls inspect_trace for a failed test without a step
+- **THEN** it gets every step's verdict source and failure reason, and the first step that did not pass with the screen's elements and its screenshot path
+
+#### Scenario: Retried test
+- **WHEN** the agent calls inspect_trace for a retried test without an attempt
+- **THEN** the last attempt is shown, and passing attempt 1 shows the first
+
+#### Scenario: Run still running
+- **WHEN** the agent calls inspect_trace while the run is running
+- **THEN** it gets the trace so far, marked running, and a last line still being written is ignored
+
+#### Scenario: Path outside the run
+- **WHEN** a run or test id holds `..`, or a file of the run is a symlink out of its directory
+- **THEN** the call is a tool error and nothing outside the run's directory is read
+
+#### Scenario: Screenshot inline
+- **WHEN** the agent asks for the screenshot and it is at most 1.5 MiB
+- **THEN** it is sent as an image; a larger one is given by path only
+
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.
 

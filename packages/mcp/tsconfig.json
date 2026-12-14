@@ -25,6 +25,9 @@
     },
     {
       "path": "../providers"
+    },
+    {
+      "path": "../report-web"
     }
   ]
 }

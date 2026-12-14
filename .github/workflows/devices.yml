@@ -251,7 +251,8 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.appolo-swift-gen/bin
           src=$(mktemp -d)
-          git clone --depth 1 --branch "$SWIFT_PROTOBUF_VERSION" https://github.com/apple/swift-protobuf.git "$src/swift-protobuf"
+          # The package manifest declares a protoc target from a submodule: without it nothing builds.
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch "$SWIFT_PROTOBUF_VERSION" https://github.com/apple/swift-protobuf.git "$src/swift-protobuf"
           # Tags can move: build only the reviewed commit.
           test "$(git -C "$src/swift-protobuf" rev-parse HEAD)" = "$SWIFT_PROTOBUF_SHA"
           swift build -c release --package-path "$src/swift-protobuf" --product protoc-gen-swift

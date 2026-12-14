@@ -114,34 +114,56 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the call is refused, saying a run uses the device
 
 #### Scenario: Run behind the host session
-- **WHEN** the host session holds every device a new run could use
+- **WHEN** the host session holds every device a new run could use (of its platform, else of the platforms its env names an app for)
 - **THEN** the run is refused, naming release_device
+
+#### Scenario: Call cut short
+- **WHEN** an act call was cancelled after its time limit and its device action is still running
+- **THEN** the next observe or act waits briefly for it, else is refused, and nothing else reaches the device meanwhile
 
 #### Scenario: Idle session
 - **WHEN** a host session has no observe or act call for 10 minutes
 - **THEN** its device is released and later calls on it say the session ended
 
-### Requirement: Host session boundary
-A host session SHALL be for one of the workspace envs' apps unless the user-level config allows other apps, and `act` SHALL keep it inside that app: swipes that start in the system bars SHALL be refused and, while another app is in front, only back or launching the session's app SHALL be performed.
+### Requirement: Host session app
+A host session SHALL be for one of the workspace envs' apps; a session for another app, or with no app, SHALL need the user-level config's opt-in, and system apps and browsers SHALL NOT be a session's app without it even when an env names them.
 
 #### Scenario: Another app
-- **WHEN** acquire_device names an app that no workspace env has as its app, such as a browser or the settings app, and the user's config does not allow other apps
+- **WHEN** acquire_device names an app that no workspace env has as its app, or a browser or the settings app that an env names, and the user's config does not allow other apps
 - **THEN** the call is refused and no device is leased
 
+#### Scenario: No app
+- **WHEN** acquire_device names no app, no env names one for the device's platform, and the user's config allows neither other apps nor leaving the app
+- **THEN** the call is refused and no device is leased
+
+### Requirement: Host session boundary
+`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed: an action with a touch point in the system bars SHALL be refused, on a system dialog only tap and back SHALL be performed (on a permission prompt only back, unless the user allows setting permissions), and while another app is in front only back or launching the session's app SHALL be performed.
+
 #### Scenario: Left the app
-- **WHEN** an action brings another app to the foreground, or a swipe starts in the status or navigation bar
-- **THEN** the swipe is refused, and outside the app every action but back and launching the session's app is refused until the app is back
+- **WHEN** another app is in the foreground, even one that came to the front after the host's last observation, or an action touches the status or navigation bar
+- **THEN** the touch is refused, and outside the app every action but back and launching the session's app is refused until the app is back
+
+#### Scenario: Permission prompt
+- **WHEN** a permission prompt is in the foreground and the user's config does not allow setting permissions
+- **THEN** only back is performed on it
 
 ### Requirement: Host session secrets
-Once a secret was typed on a device, its observations SHALL hide editable fields' text and send no screenshot, in later sessions on the device too, until a launch with clearState succeeds; a deep link SHALL NOT hold a secret placeholder.
+A secret SHALL be typed only while the session's app is in the foreground, and never into a field that looks like a URL bar or search field; a deep link SHALL NOT hold a secret placeholder.
 
-#### Scenario: Partial secret
-- **WHEN** a secret was typed into a field and part of it was erased, or a later session on the device observes it
-- **THEN** the field's text is hidden and no screenshot is sent
+#### Scenario: Another app in front
+- **WHEN** act types a secret placeholder while another app is in the foreground, or into a URL bar
+- **THEN** the call is refused and nothing is typed
 
 #### Scenario: Secret in a deep link
 - **WHEN** act asks for a deep link whose url holds a secret placeholder
 - **THEN** the call is refused and nothing reaches the device
+
+### Requirement: Host secret marks
+Once a secret was typed on a device, its observations SHALL hide what may show it (editable fields' text, label and hint, and texts of one or two characters) and send no screenshot, in later sessions on the device and after a server restart too, until a launch with clearState of the app succeeds, which SHALL be allowed for the session's own app without the user's clear_state opt-in.
+
+#### Scenario: Partial secret
+- **WHEN** a secret was typed into a field and part of it was erased, or a later session on the device observes it, also after the server restarted
+- **THEN** the field's text is hidden and no screenshot is sent
 
 ### Requirement: Diagnose
 `diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
@@ -169,3 +191,7 @@ Once a secret was typed on a device, its observations SHALL hide editable fields
 #### Scenario: Nothing can run
 - **WHEN** on a Mac an Android device is ready but the driver APKs are not built and no simulator is booted
 - **THEN** those checks fail and diagnose is not ok
+
+#### Scenario: Real iPhone only
+- **WHEN** on a Mac a real iPhone and its signed runner are ready but no simulator is booted and the simulator runner is not built
+- **THEN** the simulator checks only warn and diagnose is ok, also when iOS was asked for

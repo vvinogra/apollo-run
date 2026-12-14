@@ -98,8 +98,10 @@ tests by paths that stay inside the tests directory.
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
     allow:                   # host-agent only (see Host-agent mode); every key defaults to false
       clear_state: true      # launch_app with clearState
-      # deep_links, set_permissions, leave_app (home, system bar gestures, staying outside the app),
-      # device_settings, biometrics, other_apps (acquire_device for an app no workspace env names)
+      # deep_links, set_permissions (also: more than back on a permission prompt), leave_app (home,
+      # touches in the system bars, staying outside the app, a session with no app), device_settings,
+      # biometrics, other_apps (a session for an app no workspace env names, a system app or browser,
+      # or with no app)
   ```
 
   The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
@@ -109,7 +111,8 @@ tests by paths that stay inside the tests directory.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
   releases its device when it ends, so an idle server holds none. A run whose every matching device
-  (the one it names, else every device of its platform) is the one the host session holds is
+  (the one it names, else every device of its platform, else of the platforms its env names an
+  app for: the env the run loads, read without secrets) is the one the host session holds is
   refused, naming `release_device`, instead of waiting for it in silence.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
@@ -231,9 +234,11 @@ it; `release_device { session }` gives it back.
   locked by another process is waited for, at most 180 s. A session ends on `release_device`,
   after 10 minutes without an `observe` or `act` call, or at shutdown (before the pool's release);
   a call on an ended session says why it ended. One `observe` or `act` runs at a time per session,
-  for at most 60 s: then it is cancelled (a tool error) and the session can be used again.
-  `release_device` cancels one still running; after a call was cut short the device is reset when
-  it is given back.
+  for at most 60 s: then it is cancelled (a tool error). The driver call it was waiting for may
+  still run: the next `observe` or `act` waits up to 5 s for it, else is refused ("the previous
+  action is still running"), so nothing is sent to the device behind it. `release_device` cancels
+  a call still running and gives the device back at once; after a call was cut short the device is
+  reset when it is given back.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
@@ -246,43 +251,79 @@ it; `release_device { session }` gives it back.
   set_appearance, set_locale, set_permissions, set_network, biometric, wait), strict, with each
   `target` / `to` an element `{ index }` or a point `{ x, y }` in screen units. It becomes device
   actions as the live loop does (`intentToAction`: input_text with a target taps the field first, a
-  swipe without one scrolls the whole screen). An index must be listed in the latest observation,
-  and is checked against a fresh one first (`validateTarget`, as pro does): found in place or moved,
-  the action uses where it is now; gone or ambiguous, the call is refused and nothing is done. A
-  point outside the screen is refused. A device error stops the action's remaining device actions
+  swipe without one scrolls the whole screen). Before anything is performed, `act` observes the
+  screen afresh, and judges the action on that observation, never on the last one the host saw
+  (which may be stale, or missing): the foreground app, the system bars, and its targets. An index
+  must be listed in the latest observation, and is checked against the fresh one
+  (`validateTarget`, as pro does): found in place or moved, the action uses where it is now; gone or
+  ambiguous, the call is refused and nothing is done. A point outside the screen is refused. A device error stops the action's remaining device actions
   and is returned in `error`; a fresh observation always follows (its screenshot only with
   `includeScreenshot`).
 - **The session's app.** `app` must be the `app:` of one of the workspace's env files for the
-  device's platform (default: the session env's app; no env naming one: nothing may be launched);
-  `acquire_device` for any other app (a browser, the settings app) is refused unless the user's
-  `mcp.allow.other_apps` allows it, so releasing and acquiring again cannot widen the boundary. On
-  Android the driver's device commands are locked to the app for the lease (`setLockedPackage`:
-  adb commands on other packages are refused, and deep links open in the app only).
+  device's platform (default: the session env's app, and only devices of the platforms it names an
+  app for are leased). A session needs an app: with none (no env, or none naming an app for the
+  platform) `acquire_device` is refused before any device is leased, unless the user's
+  `mcp.allow.other_apps` or `leave_app` allows a session without one (then nothing may be launched
+  and no secret typed). Any other app is refused unless `other_apps` allows it, and so are system
+  apps and browsers (`SYSTEM_APP_IDS`: Android's settings, System UI, launchers, Play Store, phone,
+  shell, permission and install prompts, Play services, Chrome, Firefox and other browsers, and
+  Apple's `com.apple.*` apps) even when an env names them, since env files come with the workspace.
+  So releasing and acquiring again cannot widen the boundary. On Android the driver's device
+  commands are locked to the app for the lease (`setLockedPackage`: adb commands on other packages
+  are refused, and deep links open in the app only).
 - **Policy.** The planner's ActionPolicy (`policyViolation`), with its defaults: `launch_app`,
   `kill_app` and `set_permissions` only for the session's app, and deep links, `set_permissions`,
   `clearState`, leaving the app (`home`, keys such as `app_switch`), device settings and biometrics
   refused unless the user's `mcp.allow` grants them (see the `mcp:` section above; read at acquire).
-  No tool argument can widen it. A swipe or drag that starts in the system bars (the top 4% of the
-  screen height, the status bar, where a drag opens the notification shade and quick settings; the
-  bottom 6%, the navigation bar or home indicator) is refused. After every observation the
-  foreground app is judged as the live loop does: outside the session's app (permission prompts,
-  system dialogs (`android`) and keyboards are inside: `HOST_SYSTEM_PACKAGES`), the observation's
-  `leftApp` says so and only `back` or `launch_app` of the app is performed until it is back. Both
-  rules are lifted by `leave_app`. A refused action is a tool error; nothing reaches the device.
+  No tool argument can widen it. No touch point of an action may lie in the system bars: a tap
+  (repeated or not), a long press, input_text's tap on its field, the start of a swipe or drag, a
+  pinch's centre and its two fingers (where the Android driver puts them: on a horizontal line
+  through the centre, up to 90% of the way to the nearest edge). From the status bar a drag opens
+  the notification shade and quick settings; from the navigation bar or home indicator a touch goes
+  home or to the app switcher. A bar the observation shows is taken from it (Android's
+  `statusBarBackground` / `navigationBarBackground` views and System UI's bars, iOS's status bar
+  element); one it does not show is estimated: the top 8% of the screen height and the bottom 8%,
+  each at least 60 units (an iPhone's status bar is 54-62 of 852 pt, Android's 24 dp is 5.8% of a
+  landscape phone's height), and on Android in landscape also 6% of the width at each side (where a
+  phone's 3-button bar goes). An element named by index whose tap point is in a bar but that
+  reaches out of it is acted on at the middle of its part outside the bars. The foreground app of
+  the fresh observation is judged as the live loop does: outside the session's app, only `back` or
+  `launch_app` of the app is performed until it is back (the observation's `leftApp` says so).
+  Permission and install prompts and system dialogs (`android`: app not responding) are inside
+  (`HOST_SYSTEM_PACKAGES`), but only `tap` and `back` are performed on them; on a permission prompt
+  only `back` (which dismisses it, denying the permission) unless the user allows
+  `set_permissions`, since a tap may grant it. A keyboard is not a foreground app. These rules but
+  the permission prompt's are lifted by `leave_app`. A refused action is a tool error; nothing
+  reaches the device.
 - **Secrets.** The session's env is `env` (a name that does not exist is refused), else the
   workspace's default (dev, or the only one); its secret values are added to the server's redactor
   at acquire (a name is listed only once its value is), and `acquire_device` lists the names that
   are set. `input_text` text may use `${secrets.name}`: resolved from the vault as the runner does
-  (`secretsForStep`), the device gets the value, the result keeps the placeholder. A secret that is
-  not set, any placeholder in a session without an env, and any placeholder in a `deep_link` url (a
-  url leaves the app) are refused before anything is typed. Element lists and errors are scrubbed
-  with the vault, then redacted; an observation whose text had anything masked sends no screenshot.
-  Masking only finds whole values, and a field keeps part of one after `erase_text`: so once a
-  secret was typed on a device, every observation of it shows editable fields' text as
-  `[hidden: may hold a secret]` and sends no screenshot. The server remembers the device: later
-  sessions on it (`acquire_device` says `secretOnDevice`) do the same, and it is reset when given
-  back, until a `launch_app` with clearState (the user's `clear_state` opt-in) of each app the
-  secret may be in succeeds.
+  (`secretsForStep`), the device gets the value, the result keeps the placeholder. Refused before
+  anything is typed: a secret that is not set, any placeholder in a session without an env, any
+  placeholder in a `deep_link` url (a url leaves the app), and any placeholder while the fresh
+  observation's foreground is not the session's app (with `leave_app` too, and on a system
+  dialog). If an earlier device action of the same `act` (the tap that focuses the field) brings
+  another app to the front, the text is not typed and `error` says so. A secret typed into an
+  in-app browser's or WebView's URL bar, or a search field, leaves the app as a deep link's would
+  (history, suggestions, search requests, server logs): a placeholder is refused for a field that
+  looks like one (`looksLikeUrlBar`, a heuristic on what the hierarchy shows: an id with `url`,
+  `omnibox`, `address_bar`, `location_bar` or `search` in it, a search or URL role, a hint or label
+  naming a URL, a web address or search; the field is the one the target names, the one under the
+  target point, or the focused one). A URL bar the hierarchy does not expose (a WebView drawing its
+  own) is not recognised: do not type secrets into web pages' address or search fields. Element
+  lists and errors are scrubbed with the vault, then redacted; an observation whose text had
+  anything masked sends no screenshot. Masking only finds whole values, a field keeps part of one
+  after `erase_text`, and one-time-code boxes show one character each: so once a secret was typed
+  on a device, every observation of it shows `[hidden: may hold a secret]` for editable fields'
+  text, label and hint and for any text or label of 1 or 2 characters, and sends no screenshot.
+  The server remembers the device, in `$XDG_STATE_HOME/appolo/host-secret-devices.json` (else
+  `~/.local/state/appolo/`; mode 0600, device ids and app ids only, never a value), so a restart
+  does not forget it (a file that does not parse is logged and read as empty; one that cannot be
+  written keeps the mark in memory): later sessions on it (`acquire_device` says `secretOnDevice`)
+  do the same, and it is reset when given back, until a `launch_app` with clearState of each app
+  the secret may be in succeeds. A clearState launch of the session's own app is allowed for that
+  without the user's `clear_state` opt-in while the device holds a secret.
 
 ### Diagnose
 
@@ -311,7 +352,11 @@ adds `mcp-config`.
 A platform's blocking problems (no adb, no ready device, no driver build, checks that timed out)
 fail when that platform was asked for, or for Android off macOS; otherwise they warn, unless no
 platform is usable (a ready device and none of its blocking problems), when they fail: an Android
-device without driver APKs and no booted simulator on a Mac is `ok: false`. Every host command is
+device without driver APKs and no booted simulator on a Mac is `ok: false`. iOS is usable when one
+kind of target is: a booted simulator with the simulator runner, or a ready real device with the
+signed device runner. Then what blocks only the other kind (no booted simulator, no simulator
+runner) is a warning, also when iOS was asked for: a real iPhone with its runner needs no
+simulator. Every host command is
 a version or list call through the devices package's Runner (`@appolo/security` `run`: argument
 arrays, no shell), with a timeout (15 s, the device listing's getprop calls at most 10 s) and the
 call's signal; adb runs through `Adb` and its shell allowlist, and devices are listed the way the

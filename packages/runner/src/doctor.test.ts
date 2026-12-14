@@ -268,6 +268,49 @@ test('doctor: on a Mac, an Android device without driver APKs and no booted simu
   assert.equal(ready.report.ok, true, ready.report.checks.filter((c) => c.status === 'fail').map((c) => c.summary).join('\n'));
 });
 
+test('doctor: a real iPhone with the signed runner built is enough for iOS: no booted simulator or simulator runner then only warns', async (t) => {
+  const dir = tempDir(t);
+  const xctestrun = path.join(dir, 'appolo-ios.xctestrun');
+  writeFileSync(xctestrun, '<plist/>');
+  const sims = JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-18-2': [{ udid: 'AAAA-1111', name: 'iPhone 16', state: 'Shutdown', isAvailable: true }] } });
+  const iphone = {
+    identifier: '5C3B0E2A-0000-4000-8000-000000000001',
+    hardwareProperties: { udid: '00008110-001A2B3C4D5E801E', reality: 'physical', platform: 'iOS', marketingName: 'iPhone 15' },
+    deviceProperties: { name: 'Ada\'s iPhone', osVersionNumber: '18.1', developerModeStatus: 'enabled' },
+    connectionProperties: { pairingState: 'paired', transportType: 'wired', tunnelState: 'connected' },
+  };
+  const table: Record<string, Answer> = {
+    'xcodebuild -version': { stdout: 'Xcode 16.2\nBuild version 16C5032a\n' },
+    'xcrun simctl list devices --json': { stdout: sims },
+    // devicectl writes its result to the --json-output file.
+    'xcrun devicectl list devices': (args) => {
+      writeFileSync(args[args.indexOf('--json-output') + 1]!, JSON.stringify({ result: { devices: [iphone] } }));
+      return {};
+    },
+  };
+  const env = { APPOLO_IOS_DEVICE_XCTESTRUN: xctestrun, APPOLO_IOS_RUNNER_APP: path.join(dir, 'no-Runner.app') };
+  const asked = await doctor(t, table, { hostPlatform: 'darwin', platform: 'ios', env });
+  assert.equal(asked.byId['ios-devices']!.status, 'ok');
+  assert.match(asked.byId['ios-devices']!.summary, /1 device ready: 00008110-001A2B3C4D5E801E/);
+  assert.equal(asked.byId['ios-device-runner']!.status, 'ok');
+  assert.equal(asked.byId['ios-simulators']!.status, 'warn', 'no booted simulator does not block the real device');
+  assert.equal(asked.byId['ios-runner']!.status, 'warn', 'nor does the simulator runner it does not use');
+  assert.equal(asked.report.ok, true, asked.report.checks.filter((c) => c.status === 'fail').map((c) => c.summary).join('\n'));
+
+  // Not asked for, with no Android device: iOS is usable, so nothing escalates.
+  const any = await doctor(t, { ...table, ...adb({}) }, { hostPlatform: 'darwin', env });
+  assert.equal(any.byId['ios-simulators']!.status, 'warn');
+  assert.equal(any.byId['android-devices']!.status, 'warn');
+  assert.equal(any.report.ok, true, any.report.checks.filter((c) => c.status === 'fail').map((c) => c.summary).join('\n'));
+
+  // Without the signed runner the iPhone cannot run: the simulator blockers fail again.
+  const unsigned = await doctor(t, table, { hostPlatform: 'darwin', platform: 'ios', env: { ...env, APPOLO_IOS_DEVICE_XCTESTRUN: path.join(dir, 'none.xctestrun') } });
+  assert.equal(unsigned.byId['ios-device-runner']!.status, 'warn');
+  assert.equal(unsigned.byId['ios-simulators']!.status, 'fail');
+  assert.equal(unsigned.byId['ios-runner']!.status, 'fail');
+  assert.equal(unsigned.report.ok, false);
+});
+
 test('doctor: a hung getprop gets the signal and a timeout, and the deadline returns what finished with a timed-out check', async (t) => {
   const props: { timeoutMs: number | undefined; signal: boolean }[] = [];
   const table = adb({ 'emulator-5554': 'device' });

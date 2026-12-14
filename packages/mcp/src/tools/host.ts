@@ -83,9 +83,11 @@ export const acquireDeviceTool = defineTool({
     'Lease a device and start its driver, for driving it yourself with observe and act (host-agent mode: no model or API key ' +
     'is needed on the appolo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
     '`app` is the app the session is for (it may launch, stop and grant permissions to it, and must stay in it): one of the workspace ' +
-    'envs\' app: ids (default: the env\'s app for the device\'s platform); any other app is refused unless the user allowed it ' +
-    '(mcp.allow.other_apps). `env` names the workspace env whose secrets act may type as ${secrets.name} (default: dev, or ' +
-    'the only env). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
+    'envs\' app: ids (default: the env\'s app for the device\'s platform). A session needs an app: with none known it is refused unless ' +
+    'the user allowed other_apps or leave_app; any other app, and system apps and browsers even when an env names them, are refused ' +
+    'unless the user allowed it (mcp.allow.other_apps). `env` names the workspace env whose secrets act may type as ${secrets.name} ' +
+    '(default: dev, or the only env). The device is released by release_device, after 10 minutes without an observe or act call, or ' +
+    'when the server stops.',
   input: z.object({
     platform: PlatformArg.optional().describe('Lease a device of this platform'),
     deviceId: DeviceIdArg.optional(),
@@ -152,7 +154,7 @@ export const acquireDeviceTool = defineTool({
       idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
       next: s.appIds.length
         ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
-        : `Call observe with session "${s.id}". No app id (no env names one for ${s.device.platform}): launch_app is refused.`,
+        : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused and no secret can be typed.`,
     };
   },
 });
@@ -183,7 +185,8 @@ export const observeTool = defineTool({
     'The session device\'s screen once it is stable: the foreground app, the screen size and the element list (one line per ' +
     'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
     'is false. Name an element in act by its [index] in the latest observation. Secret values are masked; once a secret was typed on ' +
-    'the device, editable fields\' text is hidden and no screenshot is sent until launch_app with clearState (screenshot.note says why). ' +
+    'the device, editable fields\' text, label and hint and every 1-2 character text are hidden and no screenshot is sent until ' +
+    'launch_app with clearState of the session\'s app (screenshot.note says why). ' +
     'observation.leftApp says when the screen is outside the session\'s app. Needs no model or API key.',
   input: z.object({
     session: SessionArg,
@@ -208,10 +211,13 @@ export const actTool = defineTool({
     'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
     'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +
     'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
-    'them. A swipe or drag may not start in the status or navigation bar, and once the screen is outside the app (observation.leftApp) ' +
-    'only back or launch_app of the app may follow. input_text may use ${secrets.name} placeholders of the session\'s env (a deep_link ' +
-    'may not). Returns what was performed, any device error and a fresh observation (its screenshot only with includeScreenshot). ' +
-    'Needs no model or API key; a call is cancelled after 60 s.',
+    'them (clearState of the session\'s app is allowed once a secret was typed: it wipes it). Before anything is performed the screen ' +
+    'is observed afresh: outside the app only back or launch_app of the app may follow; on a system dialog only tap and back (on a ' +
+    'permission prompt only back, unless the user allowed set_permissions); and no tap, long press, pinch or swipe/drag start may lie in ' +
+    'the status or navigation bar. input_text may use ${secrets.name} placeholders of the session\'s env, typed only while the session\'s ' +
+    'app is in front and never into a URL bar or search field (a deep_link may not hold one). Returns what was performed, any device ' +
+    'error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a call is cancelled after ' +
+    '60 s, and the next call waits briefly for its device action, else is refused.',
   input: z.object({
     session: SessionArg,
     action: HostAction,

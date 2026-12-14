@@ -23,11 +23,12 @@ import {
   type TestEvent,
   type TestResult,
 } from '@appolo/runner';
-import { findWorkspace, isWithin, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { findWorkspace, isWithin, resolveEnv, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
 import { HostSessions, type HostSessionsDeps } from './host.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
+import { secretMarksPath } from './secret-marks.js';
 
 /**
  * A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down, `leased`
@@ -55,7 +56,7 @@ export interface RunServiceOptions {
   /** Makes a run. Default: `runFromOptions` (tests replace it to reach what a real run cannot, such as a throw). */
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
   /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
-  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable' | 'callTimeoutMs'>;
+  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable' | 'callTimeoutMs' | 'pendingWaitMs'>;
   /** `diagnose`: how its host commands run and what host it believes it is on, and its time limits. Tests inject fakes. */
   doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'deadlineMs' | 'helperInstall'>;
 }
@@ -487,6 +488,7 @@ export class RunService {
       env: deps.env,
       inflight: deps.inflight,
       log: deps.log,
+      secretMarksFile: secretMarksPath(deps.env, deps.home),
       ...deps.options?.host,
     });
     if (deps.shutdown.aborted) this.#close();
@@ -543,7 +545,7 @@ export class RunService {
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
       throw new Error(`maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
-    await this.#refuseIfHostHolds(request);
+    await this.#refuseIfHostHolds(request, workspace);
     const id = await this.#reserveRunDir(workspace.root);
     const dir = path.join(workspace.root, RUNS_DIR, id);
     let limitUsd: number;
@@ -571,11 +573,13 @@ export class RunService {
   }
 
   /**
-   * Refuse a run when the host session holds the device it names, or every device of its platform
-   * (of any platform, when none is named): the run would queue for it until release_device or the
-   * idle timeout, with nothing to say why.
+   * Refuse a run when the host session holds the device it names, or every device it could use:
+   * of its platform, else of the platforms its env names an app for (the env the run loads: its
+   * `env`, else the workspace's default; a device of another platform has no app to test), else of
+   * any platform. The run would queue for the device until release_device or the idle timeout,
+   * with nothing to say why.
    */
-  async #refuseIfHostHolds(request: RunRequest): Promise<void> {
+  async #refuseIfHostHolds(request: RunRequest, workspace: Workspace): Promise<void> {
     const held = this.host.active;
     if (!held) return;
     const id = held.device.id;
@@ -588,10 +592,13 @@ export class RunService {
     } catch {
       return; // The run reports what is wrong with the devices.
     }
-    const matching = devices.filter((d) => !request.platform || d.platform === request.platform);
+    const platforms: readonly string[] | undefined = request.platform ? [request.platform] : await envAppPlatforms(workspace, request.env);
+    const matching = devices.filter((d) => !platforms || platforms.includes(d.platform));
     if (matching.length > 0 && matching.every((d) => d.id === id)) {
+      const which = platforms?.length === 1 ? `${platforms[0]} ` : '';
+      const why = !request.platform && platforms ? ` (the env's app is ${platforms.join(' and ')} only)` : '';
       throw new Error(
-        `the only ${request.platform ? `${request.platform} ` : ''}device, ${id}, is held by host session ${held.id} (acquire_device), ` +
+        `the only ${which}device${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
           `so the run would wait for it; ${release}`,
       );
     }
@@ -810,5 +817,19 @@ export class RunService {
         }
       })(),
     );
+  }
+}
+
+/**
+ * The platforms the env a run loads (`name`, else the workspace's default) names an app for, read
+ * without its secrets; undefined when it names none, or does not load (the run says why).
+ */
+async function envAppPlatforms(workspace: Workspace, name: string | undefined): Promise<('android' | 'ios')[] | undefined> {
+  try {
+    const env = await resolveEnv(workspace, name, { processEnv: {}, cwd: workspace.root });
+    const platforms = (['android', 'ios'] as const).filter((p) => !!env.app[p]);
+    return platforms.length ? platforms : undefined;
+  } catch {
+    return undefined;
   }
 }

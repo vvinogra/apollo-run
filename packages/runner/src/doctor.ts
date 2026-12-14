@@ -105,6 +105,9 @@ const ADB_INSTALL =
 /** A host command's outcome: its result, or why it could not run. */
 type Ran = { ok: true; result: RunResult } | { ok: false; missing: boolean; error: string };
 
+/** The kinds of iOS target: simulators and real devices need different runners, so each can run without the other. */
+type IosTarget = 'simulator' | 'physical';
+
 /** Checks that run one after another; the groups run at once. */
 interface CheckGroup {
   id: string;
@@ -218,6 +221,12 @@ class Doctor {
   readonly ready: Partial<Record<Platform, number>> = {};
   /** Checks whose status came from `severity`: what keeps a platform from running at all. */
   readonly blocking = new WeakSet<DoctorCheck>();
+  /** Ready iOS devices per target kind, once their check ran. */
+  readonly readyIos: Record<IosTarget, number> = { simulator: 0, physical: 0 };
+  /** Blocking iOS checks that keep only one kind of target from running (no simulator booted, no simulator runner). */
+  readonly blockingIos = new WeakMap<DoctorCheck, IosTarget>();
+  /** The signed runner for real iOS devices is built (without it they cannot run; optional, so not a blocker). */
+  deviceRunnerBuilt = false;
 
   constructor(readonly opts: DoctorOptions) {
     this.run = opts.run ?? defaultRunner;
@@ -247,9 +256,13 @@ class Doctor {
     return this.opts.platform === platform || (platform === 'android' && !this.mac) ? 'fail' : 'warn';
   }
 
-  /** `check`, remembered as one that keeps its platform from running (see settleDeviceSeverity). */
-  blocker(check: DoctorCheck): DoctorCheck {
+  /**
+   * `check`, remembered as one that keeps its platform from running (see settleDeviceSeverity), or
+   * only one kind of iOS target (`target`).
+   */
+  blocker(check: DoctorCheck, target?: IosTarget): DoctorCheck {
     this.blocking.add(check);
+    if (target) this.blockingIos.set(check, target);
     return check;
   }
 
@@ -450,9 +463,15 @@ class Doctor {
   }
 
   /** One device check: ready devices, and each problem with its fix. */
-  deviceCheck(base: { id: string; title: string; platform: Platform }, devices: DeviceInfo[], fixes: { none: string; unauthorized: string; offline: string; shutdown?: string }): DoctorCheck {
+  deviceCheck(
+    base: { id: string; title: string; platform: Platform },
+    devices: DeviceInfo[],
+    fixes: { none: string; unauthorized: string; offline: string; shutdown?: string },
+    target?: IosTarget,
+  ): DoctorCheck {
     const ready = devices.filter((d) => (d.state ?? 'ready') === 'ready');
     this.ready[base.platform] = (this.ready[base.platform] ?? 0) + ready.length;
+    if (target) this.readyIos[target] += ready.length;
     const notReady = devices.filter((d) => (d.state ?? 'ready') !== 'ready');
     const describe = (d: DeviceInfo): string => `${d.id} (${d.name}${d.osVersion ? `, ${base.platform === 'ios' ? 'iOS' : 'Android'} ${d.osVersion}` : ''})`;
     const problems = notReady.map((d) => `${d.id} is ${d.state}${d.stateReason ? ` (${d.stateReason})` : ''}`);
@@ -465,7 +484,7 @@ class Doctor {
         status: this.severity(base.platform),
         summary: devices.length ? `no device is ready: ${problems.join('; ')}` : 'no device or emulator is connected',
         fix: fix || fixes.none,
-      });
+      }, target);
     }
     return {
       ...base,
@@ -491,7 +510,7 @@ class Doctor {
   }
 
   /** A built helper is installable when its checksum is pinned, or unverified helpers are allowed. */
-  checksumCheck(base: { id: string; title: string; platform: Platform }, sums: (string | undefined)[], script: string, vars: string, built: string): DoctorCheck {
+  checksumCheck(base: { id: string; title: string; platform: Platform }, sums: (string | undefined)[], script: string, vars: string, built: string, target?: IosTarget): DoctorCheck {
     if (sums.every((s) => !!s)) return { ...base, status: 'ok', summary: `${built}, checksums pinned`, fix: null };
     if (this.helperInstall.allowUnverified) {
       return { ...base, status: 'warn', summary: `${built}, no checksum pinned; installed unverified (APPOLO_ALLOW_UNVERIFIED_HELPERS)`, fix: `Rebuild with \`${script}\`, which writes the checksum manifest, to verify what is installed.` };
@@ -501,7 +520,7 @@ class Doctor {
       status: this.severity(base.platform),
       summary: `${built}, but no checksum is pinned (appolo-checksums.json missing), so it is not installed`,
       fix: `Rebuild with \`${script}\` (it writes the manifest), set ${vars}, or allow unverified helpers with APPOLO_ALLOW_UNVERIFIED_HELPERS=1.`,
-    });
+    }, target);
   }
 
   async scrcpy(): Promise<DoctorCheck> {
@@ -582,11 +601,11 @@ class Doctor {
       sims = await new Simctl(this.run).list({ timeoutMs: this.timeoutMs, ...(this.opts.signal ? { signal: this.opts.signal } : {}) });
     } catch (err) {
       this.opts.signal?.throwIfAborted();
-      return this.blocker({ ...base, status: this.severity('ios'), summary: `\`xcrun simctl list\` failed: ${messageOf(err)}`, fix: 'Open Xcode once to finish its setup (`sudo xcodebuild -runFirstLaunch`), then retry.' });
+      return this.blocker({ ...base, status: this.severity('ios'), summary: `\`xcrun simctl list\` failed: ${messageOf(err)}`, fix: 'Open Xcode once to finish its setup (`sudo xcodebuild -runFirstLaunch`), then retry.' }, 'simulator');
     }
     const available = sims.filter((s) => s.isAvailable);
     if (available.length === 0) {
-      return this.blocker({ ...base, status: this.severity('ios'), summary: 'no iOS simulator is installed', fix: 'Install an iOS simulator runtime: Xcode > Settings > Components (or `xcodebuild -downloadPlatform iOS`).' });
+      return this.blocker({ ...base, status: this.severity('ios'), summary: 'no iOS simulator is installed', fix: 'Install an iOS simulator runtime: Xcode > Settings > Components (or `xcodebuild -downloadPlatform iOS`).' }, 'simulator');
     }
     const devices: DeviceInfo[] = available.map((s) => ({
       id: s.udid,
@@ -604,9 +623,9 @@ class Doctor {
         status: this.severity('ios'),
         summary: `none of the ${plural(available.length, 'simulator')} is booted`,
         fix: `Boot one: \`xcrun simctl boot ${sample.udid}\` (${sample.name}), or open Simulator.app.`,
-      });
+      }, 'simulator');
     }
-    return this.deviceCheck(base, booted, { none: '', unauthorized: '', offline: '' });
+    return this.deviceCheck(base, booted, { none: '', unauthorized: '', offline: '' }, 'simulator');
   }
 
   async iosDevices(): Promise<DoctorCheck> {
@@ -626,7 +645,7 @@ class Doctor {
       const reason = notReadyReason(d);
       return { id: d.udid, platform: 'ios', kind: 'physical', name: d.name, osVersion: d.osVersion, state, ...(state !== 'ready' && reason ? { stateReason: reason } : {}) };
     });
-    const check = this.deviceCheck(base, devices, { none: '', unauthorized: 'Unlock the device and tap Trust.', offline: 'Reconnect the device.' });
+    const check = this.deviceCheck(base, devices, { none: '', unauthorized: 'Unlock the device and tap Trust.', offline: 'Reconnect the device.' }, 'physical');
     // A real device is optional: one that is not ready is a warning, never the platform's failure.
     return check.status === 'fail' ? { ...check, status: 'warn' } : check;
   }
@@ -640,15 +659,18 @@ class Doctor {
         status: this.severity('ios'),
         summary: `the XCUITest runner is not built (${path.basename(a.runnerApp)} missing)`,
         fix: 'Build it on this Mac: `scripts/build-drivers-ios.sh` in the appolo-run checkout (Xcode 16+, protoc and the Swift gRPC plugins; see the script), or set APPOLO_IOS_RUNNER_APP.',
-      });
+      }, 'simulator');
     }
-    return this.checksumCheck(base, [a.runnerSha256], 'scripts/build-drivers-ios.sh', 'APPOLO_IOS_RUNNER_SHA256', 'runner built');
+    return this.checksumCheck(base, [a.runnerSha256], 'scripts/build-drivers-ios.sh', 'APPOLO_IOS_RUNNER_SHA256', 'runner built', 'simulator');
   }
 
   iosDeviceRunner(): DoctorCheck {
     const base = { id: 'ios-device-runner', title: 'iOS device runner (signed)', platform: 'ios' as const };
     const a = resolveIosDeviceArtifacts(this.env as NodeJS.ProcessEnv);
-    if (existsSync(a.xctestrun)) return { ...base, status: 'ok', summary: `signed runner built (${path.basename(a.xctestrun)})`, fix: null };
+    if (existsSync(a.xctestrun)) {
+      this.deviceRunnerBuilt = true;
+      return { ...base, status: 'ok', summary: `signed runner built (${path.basename(a.xctestrun)})`, fix: null };
+    }
     const team = this.env.APPOLO_IOS_TEAM_ID
       ? 'APPOLO_IOS_TEAM_ID is set'
       : 'APPOLO_IOS_TEAM_ID is not set (your 10-character Apple team id, see docs/ios-real-devices.md)';
@@ -676,14 +698,26 @@ class Doctor {
    * Without a platform asked for, what keeps one platform from running is a warning (the other may
    * be the one in use), unless no platform is usable: then nothing can run, and every such warning
    * is a failure. A platform is usable when it has a ready device and none of its blocking checks
-   * (no driver build, no adb, a check that timed out, ...) is in `checks`.
+   * (no driver build, no adb, a check that timed out, ...) is in `checks`. iOS is usable when one
+   * kind of target is: a booted simulator and the simulator runner, or a ready real device and the
+   * signed device runner; then what blocks only the other kind is a warning, also when iOS was asked
+   * for (a real iPhone with its runner needs no simulator).
    */
   settleDeviceSeverity(checks: DoctorCheck[]): void {
+    const blocks = (c: DoctorCheck, p: Platform, target?: IosTarget): boolean => {
+      if (c.platform !== p || !this.blocking.has(c)) return false;
+      const only = this.blockingIos.get(c);
+      return target === undefined || only === undefined || only === target;
+    };
+    const targetUsable = (t: IosTarget): boolean =>
+      this.readyIos[t] > 0 && (t !== 'physical' || this.deviceRunnerBuilt) && !checks.some((c) => blocks(c, 'ios', t));
+    const usable = (p: Platform): boolean =>
+      p === 'ios' ? targetUsable('simulator') || targetUsable('physical') : (this.ready[p] ?? 0) > 0 && !checks.some((c) => blocks(c, p));
+    if (usable('ios')) {
+      for (const c of checks) if (this.blockingIos.has(c) && c.status === 'fail') c.status = 'warn';
+    }
     if (this.opts.platform) return;
-    const usable = (['android', 'ios'] as const).some(
-      (p) => (this.ready[p] ?? 0) > 0 && !checks.some((c) => c.platform === p && this.blocking.has(c)),
-    );
-    if (usable) return;
+    if ((['android', 'ios'] as const).some(usable)) return;
     for (const c of checks) if (this.blocking.has(c) && c.status === 'warn') c.status = 'fail';
   }
 }

@@ -3,9 +3,9 @@ import type { Readable, Writable } from 'node:stream';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor } from './redaction.js';
-import { InflightCalls } from './registry.js';
+import { DEFAULT_CLOSE_TIMEOUT_MS, InflightCalls } from './registry.js';
 import { RunService } from './runs.js';
-import { createServer, type CreateServerOptions, type ServerDeps } from './server.js';
+import { createServer, type CreateServerOptions, type ServerBaseDeps } from './server.js';
 
 /** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
 export const EXIT_OK = 0;
@@ -13,11 +13,7 @@ export const EXIT_SIGHUP = 129;
 export const EXIT_SIGINT = 130;
 export const EXIT_SIGTERM = 143;
 
-/**
- * How long shutdown waits for running tool calls to finish their cleanup and the server to close.
- * After it, `runStdio` resolves anyway: a tool that ignores its signal cannot hold the process.
- */
-export const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+export { DEFAULT_CLOSE_TIMEOUT_MS };
 
 /** The signals that shut the server down. SIGHUP is the host's terminal or session going away. */
 export type ShutdownSignal = 'SIGHUP' | 'SIGINT' | 'SIGTERM';
@@ -28,7 +24,7 @@ export interface SignalSource {
   off(signal: ShutdownSignal, listener: () => void): unknown;
 }
 
-export interface StdioDeps extends Omit<ServerDeps, 'shutdown' | 'inflight' | 'runs'> {
+export interface StdioDeps extends Omit<ServerBaseDeps, 'inflight' | 'closeTimeoutMs'> {
   stdin: Readable;
   /** Protocol messages only. */
   stdout: Writable;
@@ -100,6 +96,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     env: deps.env ?? process.env,
     shutdown: shutdown.signal,
     inflight,
+    closeTimeoutMs,
     log,
     ...(options.runs ? { options: options.runs } : {}),
   });

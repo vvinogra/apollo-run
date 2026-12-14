@@ -3,7 +3,8 @@
  * (or after `waitS`); get_run polls it, stop_run cancels it. A run is the run `appolo run` makes
  * (runFromOptions), on the server's shared device pool, with its reports under
  * `artifacts/mcp/<run id>`. Every run has a cost limit no higher than the server allows
- * (`mcp.max_run_cost_usd` in the user config, default 20 USD), and one run at a time by default.
+ * (`mcp.max_run_cost_usd` in the user config, default 20 USD) nor than what is left of the server's
+ * optional total (`mcp.max_server_cost_usd`), and one run at a time by default.
  */
 import { z } from 'zod';
 import { defineTool, type ToolContext } from '../registry.js';
@@ -41,8 +42,9 @@ function requestOf(tool: RunRequest['tool'], tests: string[], suite: string | un
 const RUN_DESCRIPTION_TAIL =
   ' Starts the run in the background on a real device and returns its runId at once (or after waitS seconds): ' +
   'poll it with get_run, cancel it with stop_run. Runs spend model budget: each has a cost limit (maxRunCostUsd, ' +
-  'at most the server\'s limit, 20 USD unless the user raised it) and the server runs one at a time by default. ' +
-  'The result has each test\'s verdict, the cost, problems and the artifacts dir (reports, per-test events and screenshots).';
+  'at most the server\'s per-run limit, 20 USD unless the user raised it, and at most what is left of the server\'s total if the user set one) ' +
+  'and the server runs one at a time by default. ' +
+  'The result has each test\'s verdict (with its events.jsonl), the cost, problems and the artifacts dir (reports, per-test events and screenshots).';
 
 export const runTestTool = defineTool({
   name: 'run_test',

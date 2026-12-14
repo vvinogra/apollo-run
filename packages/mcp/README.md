@@ -44,8 +44,9 @@ with the same options (profile, platform, device, env, retries, shards, strict, 
 cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
 schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
 installs the env's `app_file` on each leased device whose driver can, once per device per run. Two CLI options are not
-tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in the workspace, so
-runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
+tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in the workspace,
+created before the run starts and never reused: an id whose directory exists, from an earlier
+server say, is replaced by a new one, so runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
 with the user's credentials, so only the user chooses it; runs use the user-level or workspace
 models config, as `appolo run` does without the flag). Envs and suites are taken by name only,
 tests by paths that stay inside the tests directory.
@@ -58,12 +59,21 @@ tests by paths that stay inside the tests directory.
   call returns, as the protocol requires; after that, poll.
 - **Results.** State (`running`, `stopping`, `done`), outcome and `appolo run`'s exit code (0
   passed, 1 failed, 2 error or cancelled), per-test verdicts as in `summary.json` (status, failure
-  type, message, time, cost, artifact paths), totals, the run's spend against its cost limit,
-  problems, report paths and the last 100 output lines. Paths are relative to the workspace root.
-  Messages are scrubbed with the env's vault, then go through the server's redactor.
-- **Limits.** Every run has a cost limit. By default it is 20 USD (the CLI's default), and a call
-  may set a lower one but not a higher one: the call is refused. One run at a time: a second
-  `run_*` call is refused while a run is running. Only the user changes these, in the `mcp:`
+  type, message, time, cost), totals, the run's spend against its cost limit, problems, report
+  paths and the last 100 output lines. A test's artifacts are listed compactly: its `events.jsonl`
+  (one per attempt, at most 3) and `omittedArtifacts`, the count of the rest (screenshots next to
+  it, further attempts); all of them are under `artifactsDir`. Paths are relative to the
+  workspace root. Messages are scrubbed with the env's vault, then go through the server's
+  redactor.
+- **Limits.** Every run has a cost limit, and it is per run: by default 20 USD (the CLI's
+  default), and a call may set a lower one but not a higher one: the call is refused. Each run
+  gets the whole limit again, so a host that starts runs one after another can spend it many
+  times over; for a cap on everything a server spends, set `max_server_cost_usd`. Then a run's
+  limit is lowered to what is left of that total (the spend of ended runs and the limits of
+  running ones count), a call asking for more than is left is refused, and once less than 0.01
+  USD is left every run is refused until the server restarts or the user raises it. The total is
+  per server process. One run at a time: a second `run_*` call is refused while a run is
+  running. Only the user changes these, in the `mcp:`
   section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`, else
   `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from):
 
@@ -71,6 +81,7 @@ tests by paths that stay inside the tests directory.
   mcp:
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
+    max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
   ```
 
   The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
@@ -83,7 +94,9 @@ tests by paths that stay inside the tests directory.
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
   to every run, waits for them to end, then releases the device pool. The runs and the pool
   release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
-  the process exits anyway).
+  the process exits anyway). If runs are still ending 1.5 s before that bound (3.5 s; half the
+  bound when it is under 3 s), the pool's release starts anyway, so the pool is released before
+  the process exits.
 - **Secrets.** When a run is planned, the values of its env file's secrets are added to the
   server's redactor (`ctx.addSecret`), so no later result, error or log line of any tool shows
   them. `list_tests` loads the env against an empty environment and reads no secret at all.
@@ -113,6 +126,8 @@ Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOO
   sends redacted progress notifications with an increasing `progress`, and nothing once the call
   has returned;
 - passes `ctx.runs`, the server's `RunService` (runs and the device pool), one per process.
+  `createServer` builds one unless `deps.runs` is given, and then requires `deps.shutdown` (in its
+  type and at runtime): that signal is what cancels the runs and releases the pool.
 
 Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
 `openWorldHint`) are required, so every tool states what it changes.
@@ -132,7 +147,8 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   hosts ask the user before calling them unless the user allowed the tool. That permission is the
   opt-in. There is no `confirm: true` argument: the model fills in arguments, so it would gate
   nothing. What the server enforces itself, whatever the host does: every run has a cost limit no
-  higher than the user's (default 20 USD), at most one run at a time, no models-config path, and
+  higher than the user's (default 20 USD), the runs of one server spend no more than the user's
+  `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, and
   env, suite and test arguments that cannot name a file outside the workspace. `stop_run` is not
   marked destructive (stopping is the safe direction) and `get_run` / `list_tests` are read-only.
   Hints are not a security boundary.

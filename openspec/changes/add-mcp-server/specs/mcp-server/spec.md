@@ -41,6 +41,13 @@ Every run started from MCP SHALL have a run cost limit, by default the CLI's, an
 - **WHEN** the host closes the server while a test runs
 - **THEN** the run is cancelled, its device released and the pool shut down before the server exits
 
+### Requirement: Server cost total
+When the user-level config sets a cost total for the server, the runs of one server process SHALL NOT together be given more than it: a run's limit SHALL be lowered to what is left, and a call SHALL be refused when it asks for more than is left or nothing is left.
+
+#### Scenario: Server total used up
+- **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_test
+- **THEN** the call is a tool error and nothing runs
+
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.
 

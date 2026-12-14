@@ -3,18 +3,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import type { DeviceInfo, Driver } from '@appolo/devices';
+import type { RunFromOptionsResult } from '@appolo/runner';
 import { workspaceAt } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { defineTool, InflightCalls, type AnyTool } from './registry.js';
 import { DEFAULT_RUN_LIMITS, loadRunLimits } from './run-config.js';
-import { RUN_ID, type McpPool, type RunServiceOptions, type RunStatus } from './runs.js';
+import { MAX_ARTIFACTS_LISTED, Run, RUN_ID, type McpPool, type RunServiceOptions, type RunStatus } from './runs.js';
 import { createServer } from './server.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 
@@ -53,6 +54,8 @@ interface World {
   inflight: InflightCalls;
   released: Driver[];
   acquired: number;
+  /** Acquires started (before the gate). */
+  acquiring: number;
   poolReleased: boolean;
   /** Each acquire waits for this gate; open by default. */
   gate: Promise<void>;
@@ -66,6 +69,7 @@ interface WorldOptions {
   runs?: Partial<RunServiceOptions>;
   tools?: readonly AnyTool[];
   pricing?: boolean;
+  closeTimeoutMs?: number;
 }
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string>, opts: WorldOptions = {}): Promise<World> {
@@ -82,11 +86,12 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const calls: unknown[][] = [];
-  const w = { root, home, stderr, shutdown, inflight, released: [], acquired: 0, poolReleased: false, gate: Promise.resolve() } as unknown as World;
+  const w = { root, home, stderr, shutdown, inflight, released: [], acquired: 0, acquiring: 0, poolReleased: false, gate: Promise.resolve() } as unknown as World;
   Object.defineProperty(w, 'plannerCalls', { get: () => calls.reduce((n, c) => n + c.length, 0) });
   const pool: McpPool = {
     list: async () => [],
     acquire: async () => {
+      w.acquiring++;
       await w.gate;
       w.acquired++;
       return new FakeApp(counterApp());
@@ -95,7 +100,15 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
     releaseAll: async () => { w.poolReleased = true; },
   };
   const server = createServer(
-    { cwd: root, home, env: opts.env ?? {}, stderr: { write: (s: string) => stderr.push(s) }, shutdown: shutdown.signal, inflight },
+    {
+      cwd: root,
+      home,
+      env: opts.env ?? {},
+      stderr: { write: (s: string) => stderr.push(s) },
+      shutdown: shutdown.signal,
+      inflight,
+      ...(opts.closeTimeoutMs !== undefined ? { closeTimeoutMs: opts.closeTimeoutMs } : {}),
+    },
     {
       ...(opts.tools ? { tools: opts.tools } : {}),
       runs: {
@@ -225,7 +238,10 @@ test('run_test: returns a run id at once; get_run with waitS sends progress noti
   assert.equal(status.exitCode, 0);
   assert.deepEqual(status.totals, { tests: 2, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 0 });
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['a', 'passed', '.appolo/tests/a.yaml'], ['b', 'passed', '.appolo/tests/b.yaml']]);
-  assert.ok(status.tests[0]!.artifacts.includes(`artifacts/mcp/${status.runId}/tests/a/events.jsonl`), JSON.stringify(status.tests[0]!.artifacts));
+  // Only the events.jsonl is listed; the screenshots next to it are counted.
+  assert.deepEqual(status.tests[0]!.artifacts, [`artifacts/mcp/${status.runId}/tests/a/events.jsonl`]);
+  const shots = (await readdir(path.join(w.root, status.artifactsDir, 'tests', 'a'))).filter((f) => f !== 'events.jsonl');
+  assert.equal(status.tests[0]!.omittedArtifacts, shots.length);
   assert.deepEqual(status.reports, {
     junit: `artifacts/mcp/${status.runId}/junit.xml`,
     summary: `artifacts/mcp/${status.runId}/summary.md`,
@@ -352,8 +368,16 @@ test('run limits: the user config mcp: section is validated; one inside the work
   await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_runs: 2\n');
   await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await writeFile(file, 'mcp:\n  max_server_cost_usd: 20000\n');
+  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await writeFile(file, 'mcp:\n  max_server_cost_usd: 0\n');
+  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await writeFile(file, 'mcp:\n  max_server_cost_usd: "50"\n');
+  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_run_cost_usd: 40\n  max_concurrent_runs: 3\n');
   assert.deepEqual((await loadRunLimits(file, undefined)).limits, { maxRunCostUsd: 40, maxConcurrentRuns: 3 });
+  await writeFile(file, 'mcp:\n  max_server_cost_usd: 100\n');
+  assert.deepEqual((await loadRunLimits(file, undefined)).limits, { ...DEFAULT_RUN_LIMITS, maxServerCostUsd: 100 });
   const inside = await loadRunLimits(file, workspaceAt(dir));
   assert.deepEqual(inside.limits, DEFAULT_RUN_LIMITS);
   assert.match(inside.ignored ?? '', /inside the workspace/);
@@ -372,6 +396,113 @@ test('server shutdown aborts the run, waits for it, then releases the device poo
   assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
   const refused = await w.client.callTool({ name: 'get_run', arguments: { runId: started.runId } });
   assert.match(text(refused), /the server is shutting down/);
+});
+
+test('server cost total: max_server_cost_usd caps what all runs of the server spend together', async (t) => {
+  // $1 per million input tokens: each tap costs $0.02 and the done call $0.0001, so a run of `a` spends $0.0401.
+  const pricey: FakeStep = { text: JSON.stringify(tapDecision), inputTokens: 20_000 };
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: [pricey, pricey, done()] }, pricing: true });
+  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 0.085\n');
+
+  const first = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  assert.equal(first.outcome, 'passed');
+  assert.equal(first.cost.limitUsd, 0.085, 'the run limit (20 USD) is lowered to the server total');
+  assert.ok(Math.abs(first.cost.usedUsd - 0.0401) < 1e-9, JSON.stringify(first.cost));
+
+  const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 0.05 } });
+  assert.equal(over.isError, true);
+  assert.match(text(over), /maxRunCostUsd 0\.05 is over what is left of this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*config\.yaml\): 0\.0449 USD; ask for 0\.0449 or less/);
+
+  const second = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  assert.equal(second.outcome, 'passed');
+  assert.ok(Math.abs(second.cost.limitUsd - 0.0449) < 1e-9, JSON.stringify(second.cost));
+
+  const spent = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  assert.equal(spent.isError, true);
+  assert.match(text(spent), /this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*\) is used up: its runs have spent or may still spend 0\.0802 USD/);
+  assert.equal(w.acquired, 2, 'the refused calls ran nothing');
+});
+
+test('server cost total: a running run counts with its whole cost limit', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 3\n');
+  const first = await call(w, 'run_test', { tests: ['a'] });
+  assert.equal(first.cost.limitUsd, DEFAULT_RUN_LIMITS.maxRunCostUsd);
+  const second = await call(w, 'run_test', { tests: ['a'] });
+  assert.equal(second.cost.limitUsd, 30 - DEFAULT_RUN_LIMITS.maxRunCostUsd, 'what the first run may still spend is reserved');
+  const third = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  assert.match(text(third), /is used up: its runs have spent or may still spend 30 USD/);
+  // Once a run has ended, only what it spent counts.
+  await call(w, 'stop_run', { runId: first.runId, waitS: 30 });
+  const fourth = await call(w, 'run_test', { tests: ['a'] });
+  assert.equal(fourth.cost.limitUsd, DEFAULT_RUN_LIMITS.maxRunCostUsd);
+});
+
+test('run directories are reserved: an existing artifacts/mcp/<id> is never reused, a refused run leaves none', async (t) => {
+  const ids = ['20261214-093000-aaaaaa', '20261214-093000-bbbbbb', '20261214-093001-cccccc', '20261214-093002-dddddd'];
+  const queue = [...ids];
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] }, runs: { runId: () => queue.shift() ?? ids[0]! } });
+  const taken = path.join(w.root, 'artifacts', 'mcp', ids[0]!);
+  await mkdir(taken, { recursive: true });
+  await writeFile(path.join(taken, 'summary.json'), '{"earlier": true}');
+
+  const run = await call(w, 'run_test', { tests: ['a'] });
+  assert.equal(run.runId, ids[1], 'the id whose directory exists was skipped');
+  assert.equal(await readFile(path.join(taken, 'summary.json'), 'utf8'), '{"earlier": true}', 'the earlier run is untouched');
+  assert.ok(existsSync(path.join(w.root, 'artifacts', 'mcp', ids[1]!)), 'created before the run starts');
+
+  // Refused (one run at a time): its reserved directory is removed again.
+  const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  assert.match(text(refused), /still running/);
+  assert.ok(!existsSync(path.join(w.root, 'artifacts', 'mcp', ids[2]!)));
+  await call(w, 'stop_run', { runId: run.runId, waitS: 30 });
+
+  // Every id taken: refused after MAX_RUN_ID_ATTEMPTS tries.
+  await mkdir(path.join(w.root, 'artifacts', 'mcp', ids[3]!));
+  const full = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  assert.equal(full.isError, true);
+  assert.match(text(full), /no free run directory under artifacts\/mcp after 5 tries \(the last was 20261214-093000-aaaaaa\)/);
+});
+
+test('shutdown releases the device pool before its bound, even while a run is still ending', async (t) => {
+  // closeTimeoutMs 200: the release starts at 100 ms (half the bound, as the bound is short).
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { closeTimeoutMs: 200 });
+  let open!: () => void;
+  w.gate = new Promise((resolve) => (open = resolve));
+  const started = await call(w, 'run_test', { tests: ['a'] });
+  await until('the run to wait for a device', () => w.acquiring > 0);
+  const t0 = Date.now();
+  w.shutdown.abort(new Error('appolo-mcp is shutting down: SIGTERM'));
+  await until('the pool to be released', () => w.poolReleased);
+  assert.ok(Date.now() - t0 >= 90, `released after ${Date.now() - t0} ms`);
+  const log = w.stderr.join('');
+  assert.match(log, /1 run\(s\) still ending 100 ms after shutdown began; releasing the device pool now/);
+  assert.doesNotMatch(log, new RegExp(`run ${started.runId} ended`), 'the run had not ended yet');
+  open();
+  await w.inflight.settled();
+  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+});
+
+test('status: per test, only the events.jsonl files are listed (capped); other artifacts are counted', () => {
+  const root = path.join(tmpdir(), 'appolo-mcp-status');
+  const run = new Run('20261214-093000-a1b2c3', { tool: 'run_test', tests: ['a'] }, workspaceAt(root), 20);
+  const dir = 'artifacts/mcp/20261214-093000-a1b2c3';
+  const attempts = [`${dir}/tests/a`, ...[2, 3, 4, 5].map((n) => `${dir}/attempts/${n}/a`)];
+  const artifacts = attempts.flatMap((d) => [`${d}/events.jsonl`, ...Array.from({ length: 8 }, (_, i) => `${d}/screenshot-000${i + 1}.png`)]);
+  const verdict = { id: 'a', name: 'A', file: '.appolo/tests/a.yaml', status: 'failed', type: 'assertion', message: 'no', durationMs: 1, costUsd: 0, artifacts };
+  const result = {
+    exitCode: 1,
+    cancelled: false,
+    summary: { tests: [verdict, { ...verdict, id: 'b', artifacts: [] }], totals: { tests: 2, passed: 0, flaky: 0, failed: 2, errors: 0, skipped: 0 } },
+    budget: { cost: { used: 0 } },
+    problems: [],
+    scrub: (text: string) => text,
+  } as unknown as RunFromOptionsResult;
+  run.end({ result });
+  const [a, b] = run.status().tests;
+  assert.deepEqual(a!.artifacts, attempts.slice(0, MAX_ARTIFACTS_LISTED).map((d) => `${d}/events.jsonl`));
+  assert.equal(a!.omittedArtifacts, artifacts.length - MAX_ARTIFACTS_LISTED);
+  assert.deepEqual([b!.artifacts, b!.omittedArtifacts], [[], 0]);
 });
 
 test('secrets: env secret values never appear in results; the server redacts them in every tool from then on', async (t) => {

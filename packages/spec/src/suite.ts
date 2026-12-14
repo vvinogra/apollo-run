@@ -87,9 +87,10 @@ export async function loadSuite(workspace: Workspace, nameOrPath: string, cwd = 
   } else {
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(trimmed)) throw new Error(`invalid suite name "${trimmed}"`);
     file = path.join(workspace.suitesDir, `${trimmed}.yaml`);
-    await assertRealWithin(workspace.suitesDir, file, 'suite file');
     const yml = path.join(workspace.suitesDir, `${trimmed}.yml`);
     if (!(await isFile(file)) && (await isFile(yml))) file = yml;
+    // The file read, `.yaml` or the `.yml` fallback: a symlink to a file outside is refused.
+    await assertRealWithin(workspace.suitesDir, file, 'suite file');
   }
   const source = await YamlSource.read(file);
   return { ...source.validate(SuiteFile), file };

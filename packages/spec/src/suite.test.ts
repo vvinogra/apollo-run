@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { symlink } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +75,17 @@ test('loadSuite reads .appolo/suites/<name>.yaml and rejects unsafe names', asyn
   assert.deepEqual(suite.exclude_tags, ['slow']);
   await assert.rejects(loadSuite(ws, '..'), /invalid suite name/);
   await assert.rejects(loadSuite(ws, 'missing'), SpecError);
+});
+
+test('loadSuite: a suite name refuses a symlink out of the workspace, as .yaml and as the .yml fallback', async () => {
+  const outside = await makeTree({ 'evil.yaml': yaml('name: Evil', 'tests: ["**/*.yaml"]') });
+  const root = await makeTree({ '.appolo/suites/plain.yml': yaml('name: Plain', 'tests: [a.yaml]') });
+  const ws = workspaceAt(root);
+  assert.equal((await loadSuite(ws, 'plain')).name, 'Plain', 'a .yml suite inside the workspace loads');
+  await symlink(path.join(outside, 'evil.yaml'), path.join(ws.suitesDir, 'evil.yml'));
+  await symlink(path.join(outside, 'evil.yaml'), path.join(ws.suitesDir, 'bad.yaml'));
+  await assert.rejects(loadSuite(ws, 'evil'), /suite file must stay inside .* symlink to a path outside/);
+  await assert.rejects(loadSuite(ws, 'bad'), /suite file must stay inside .* symlink to a path outside/);
 });
 
 test('planRun: suite globs and tags, CLI tags, platform skips, params cases', async () => {

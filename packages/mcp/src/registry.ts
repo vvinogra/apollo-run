@@ -103,6 +103,12 @@ export function defineTool<In extends z.ZodObject, Out extends z.ZodObject>(tool
 }
 
 /**
+ * How long shutdown waits for running tool calls to finish their cleanup and the server to close.
+ * After it, `runStdio` resolves anyway: a tool that ignores its signal cannot hold the process.
+ */
+export const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
+
+/**
  * Tool calls still running. Shutdown aborts their signals, then waits for `settled()` (bounded by
  * a timeout), so a tool can clean up (stop a device session, kill a child) before the process exits.
  */

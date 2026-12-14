@@ -12,6 +12,12 @@ export interface RunLimits {
   maxRunCostUsd: number;
   /** Runs at once on this server; a call that would start one more is refused. */
   maxConcurrentRuns: number;
+  /**
+   * What all runs of this server process may spend together (USD); unset: no total, only each
+   * run's own limit. A run's limit is lowered to what is left (the spend of ended runs and the
+   * limits of running ones count), and a run is refused once nothing is left.
+   */
+  maxServerCostUsd?: number;
 }
 
 /** The CLI's default run cost limit, and one run at a time. */
@@ -20,11 +26,13 @@ export const DEFAULT_RUN_LIMITS: Readonly<RunLimits> = { maxRunCostUsd: DEFAULT_
 /** The highest values the user config may set. */
 export const MAX_CONFIG_RUN_COST_USD = 1_000;
 export const MAX_CONCURRENT_RUNS = 8;
+export const MAX_CONFIG_SERVER_COST_USD = 10_000;
 
 /** The `mcp:` section of the user-level config. Unknown keys are an error, so a typo is not ignored. */
 const McpSection = z.strictObject({
   max_run_cost_usd: z.number().positive().max(MAX_CONFIG_RUN_COST_USD).optional(),
   max_concurrent_runs: z.number().int().min(1).max(MAX_CONCURRENT_RUNS).optional(),
+  max_server_cost_usd: z.number().positive().max(MAX_CONFIG_SERVER_COST_USD).optional(),
 });
 
 export interface LoadedRunLimits {
@@ -59,6 +67,7 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
     limits: {
       maxRunCostUsd: parsed.data.max_run_cost_usd ?? DEFAULT_RUN_LIMITS.maxRunCostUsd,
       maxConcurrentRuns: parsed.data.max_concurrent_runs ?? DEFAULT_RUN_LIMITS.maxConcurrentRuns,
+      ...(parsed.data.max_server_cost_usd !== undefined ? { maxServerCostUsd: parsed.data.max_server_cost_usd } : {}),
     },
     source: userConfigPath,
   };

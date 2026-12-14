@@ -3,15 +3,17 @@
  * (created on first need, shared by every run, released at shutdown), the run limits and the runs
  * themselves, which outlive the tool call that started them. A run is `runFromOptions` from
  * @appolo/runner, the same run `appolo run` makes, with its own artifacts directory under
- * `artifacts/mcp/<run id>` in the workspace.
+ * `artifacts/mcp/<run id>` in the workspace, created (reserved) before the run starts.
  */
 import { randomBytes } from 'node:crypto';
+import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
 import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import {
   defaultUserConfigPath,
+  EVENTS_FILE,
   runFromOptions,
   type RunFromOptions,
   type RunFromOptionsResult,
@@ -21,7 +23,7 @@ import {
 } from '@appolo/runner';
 import { findWorkspace, isWithin, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
-import type { InflightCalls } from './registry.js';
+import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
 
 /** A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down. */
@@ -39,6 +41,8 @@ export interface RunServiceOptions {
   userConfigPath?: string;
   /** Replace these limits whatever the user config says (tests). */
   limits?: Partial<RunLimits>;
+  /** New run ids, each matching RUN_ID (tests force a collision). Default: UTC start time and random hex. */
+  runId?(): string;
 }
 
 export interface RunServiceDeps {
@@ -51,6 +55,13 @@ export interface RunServiceDeps {
   shutdown: AbortSignal;
   /** Runs, and the pool's release at shutdown, are tracked here, so shutdown waits for them (bounded). */
   inflight: InflightCalls;
+  /**
+   * The bound on that wait (runStdio's `closeTimeoutMs`), after which the process exits. The pool's
+   * release starts when every run has ended, or `poolReleaseDelayMs(closeTimeoutMs)` after shutdown
+   * began if runs are still ending, so the pool is released before the exit. Default:
+   * DEFAULT_CLOSE_TIMEOUT_MS.
+   */
+  closeTimeoutMs?: number;
   log(line: string): void;
   options?: RunServiceOptions;
 }
@@ -87,8 +98,25 @@ export const MAX_ENDED_RUNS = 20;
 export const MAX_LOG_LINES = 100;
 /** Tests listed in a status; the rest are counted in `omittedTests`. */
 export const MAX_TESTS_LISTED = 500;
+/**
+ * Artifact paths listed per test in a status: its `events.jsonl` files (one per attempt) only. The
+ * rest (screenshots next to them, attempts past this) are counted in `omittedArtifacts`.
+ */
+export const MAX_ARTIFACTS_LISTED = 3;
+/** Tries at a run id whose directory does not exist yet. */
+export const MAX_RUN_ID_ATTEMPTS = 5;
+/** At shutdown, how long before `closeTimeoutMs` the pool's release starts if runs are still ending. */
+export const POOL_RELEASE_MARGIN_MS = 1_500;
 /** Longest message, step text or log line in a status. */
 export const MAX_TEXT = 2_000;
+
+/**
+ * When the pool's release starts, after shutdown began, if runs are still ending: `closeTimeoutMs`
+ * less POOL_RELEASE_MARGIN_MS, but never before half of `closeTimeoutMs` (a short bound).
+ */
+export function poolReleaseDelayMs(closeTimeoutMs: number): number {
+  return Math.max(closeTimeoutMs / 2, closeTimeoutMs - POOL_RELEASE_MARGIN_MS);
+}
 
 const TestVerdict = z.object({
   id: z.string(),
@@ -101,8 +129,13 @@ const TestVerdict = z.object({
   message: z.string().nullable(),
   durationMs: z.number().nullable(),
   costUsd: z.number().nullable(),
-  /** Relative to the workspace root. */
+  /**
+   * The test's `events.jsonl` (one per attempt, at most MAX_ARTIFACTS_LISTED), relative to the
+   * workspace root; its screenshots are next to it.
+   */
   artifacts: z.array(z.string()),
+  /** The test's other artifact files (screenshots, further attempts), not listed. */
+  omittedArtifacts: z.number().int(),
 });
 
 /** What run_test, run_suite, get_run and stop_run return. */
@@ -157,6 +190,14 @@ type Verdict = z.input<typeof TestVerdict>;
 
 const clip = (text: string): string => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}...` : text);
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+/** USD for messages: at most 4 decimals. */
+const usd = (n: number): string => String(Math.round(n * 10_000) / 10_000);
+
+/** A test's artifacts as a status lists them: its events.jsonl files (capped), and how many others. */
+function compactArtifacts(all: readonly string[]): { artifacts: string[]; omittedArtifacts: number } {
+  const artifacts = all.filter((file) => path.posix.basename(toPosix(file)) === EVENTS_FILE).slice(0, MAX_ARTIFACTS_LISTED);
+  return { artifacts, omittedArtifacts: all.length - artifacts.length };
+}
 
 function newRunId(now: Date): string {
   const iso = now.toISOString(); // 2026-12-14T09:30:00.000Z
@@ -192,6 +233,11 @@ export class Run {
 
   get ended(): boolean {
     return this.endedAt !== undefined;
+  }
+
+  /** Spend so far; once ended with a result, the run's total (teardown and retries included). */
+  get usedUsd(): number {
+    return this.#result ? this.#result.budget.cost.used : [...this.#finished.values()].reduce((sum, v) => sum + v.spent, 0);
   }
 
   /** `<RUNS_DIR>/<id>`, relative to the workspace root. */
@@ -292,7 +338,7 @@ export class Run {
         message: t.message,
         durationMs: t.durationMs,
         costUsd: t.costUsd,
-        artifacts: t.artifacts.map(rel),
+        ...compactArtifacts(t.artifacts.map(rel)),
       }));
       tests.push(...this.#skipped);
     } else {
@@ -306,7 +352,7 @@ export class Run {
     const exitCode = result ? result.exitCode : this.#error !== undefined ? 2 : null;
     const outcome = !this.ended ? null : result?.cancelled ? 'cancelled' : exitCode === 0 ? 'passed' : exitCode === 1 ? 'failed' : 'error';
     const state = this.ended ? 'done' : this.controller.signal.aborted ? 'stopping' : 'running';
-    const usedUsd = result ? result.budget.cost.used : [...this.#finished.values()].reduce((sum, v) => sum + v.spent, 0);
+    const usedUsd = this.usedUsd;
     const problems = [
       ...(result?.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: scrub(p.message) })),
       ...(this.#error !== undefined ? [{ kind: 'runner', testId: null, message: scrub(this.#error) }] : []),
@@ -360,6 +406,7 @@ export class Run {
       durationMs: null,
       costUsd: null,
       artifacts: [],
+      omittedArtifacts: 0,
       ...v,
     };
   }
@@ -386,6 +433,10 @@ export class RunService {
   readonly #deps: RunServiceDeps;
   readonly #runs = new Map<string, Run>();
   #pool: McpPool | undefined;
+  /** Set when the pool's release starts at shutdown: no pool is created after it. */
+  #poolClosed = false;
+  /** What the ended runs of this server spent, forgotten ones included (`mcp.max_server_cost_usd`). */
+  #endedSpentUsd = 0;
 
   constructor(deps: RunServiceDeps) {
     this.#deps = deps;
@@ -405,9 +456,22 @@ export class RunService {
   }
 
   /**
+   * What this server's runs have spent or may still spend: the spend of ended runs, plus each
+   * running run's cost limit (or its spend, if higher). The server's total (`maxServerCostUsd`)
+   * caps it.
+   */
+  committedUsd(): number {
+    let committed = this.#endedSpentUsd;
+    for (const run of this.#runs.values()) if (!run.ended) committed += Math.max(run.limitUsd, run.usedUsd);
+    return committed;
+  }
+
+  /**
    * Start a run in the background and return it at once. Refused (throws) when the server is
-   * shutting down, there is no workspace, the run cost limit asked for is over the server's limit,
-   * or `maxConcurrentRuns` runs are still running.
+   * shutting down, there is no workspace, the run cost limit asked for is over the server's limit
+   * or over what is left of the server's total, nothing is left of that total, or
+   * `maxConcurrentRuns` runs are still running. The run's artifacts directory is created first,
+   * never reused: an id whose directory exists is replaced by a new one.
    * `addSecret` gets the value of every secret of the run's env file, once the run is planned.
    */
   async start(request: RunRequest, addSecret: (value: string) => void): Promise<Run> {
@@ -423,21 +487,29 @@ export class RunService {
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
       throw new Error(`maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
-    // No await from here to the run's registration: two calls at once cannot both pass the check.
-    refuseIfStopping();
-    const active = [...this.#runs.values()].filter((r) => !r.ended);
-    if (active.length >= limits.maxConcurrentRuns) {
-      throw new Error(
-        `${active.length === 1 ? `run ${active[0]!.id} is` : `${active.length} runs are`} still running and this server runs at most ` +
-          `${limits.maxConcurrentRuns} at a time; wait for it with get_run, or cancel it with stop_run`,
-      );
+    const id = await this.#reserveRunDir(workspace.root);
+    const dir = path.join(workspace.root, RUNS_DIR, id);
+    let limitUsd: number;
+    try {
+      // No await from here to the run's registration: two calls at once cannot both pass the checks.
+      refuseIfStopping();
+      const active = [...this.#runs.values()].filter((r) => !r.ended);
+      if (active.length >= limits.maxConcurrentRuns) {
+        throw new Error(
+          `${active.length === 1 ? `run ${active[0]!.id} is` : `${active.length} runs are`} still running and this server runs at most ` +
+            `${limits.maxConcurrentRuns} at a time; wait for it with get_run, or cancel it with stop_run`,
+        );
+      }
+      limitUsd = this.#runLimitUsd(request, limits, source);
+    } catch (err) {
+      await rmdir(dir).catch(() => undefined);
+      throw err;
     }
-    const limitUsd = request.maxRunCostUsd ?? limits.maxRunCostUsd;
-    const run = new Run(newRunId(new Date()), request, workspace, limitUsd);
+    const run = new Run(id, request, workspace, limitUsd);
     this.#runs.set(run.id, run);
     this.#forgetOldRuns();
     run.done = this.#deps.inflight.track(this.#execute(run, addSecret));
-    this.#deps.log(`run ${run.id} started (${request.tool}, cost limit ${limitUsd} USD)`);
+    this.#deps.log(`run ${run.id} started (${request.tool}, cost limit ${usd(limitUsd)} USD)`);
     return run;
   }
 
@@ -477,7 +549,52 @@ export class RunService {
     });
   }
 
+  /** The run's cost limit: as asked (or the server's run limit), within what is left of the server's total. */
+  #runLimitUsd(request: RunRequest, limits: RunLimits, source: string): number {
+    const limitUsd = request.maxRunCostUsd ?? limits.maxRunCostUsd;
+    const total = limits.maxServerCostUsd;
+    if (total === undefined) return limitUsd;
+    const committed = this.committedUsd();
+    const left = total - committed;
+    const where = `mcp.max_server_cost_usd in ${source}`;
+    if (left < 0.01) {
+      throw new Error(
+        `this server's total cost limit of ${total} USD (${where}) is used up: its runs have spent or may still spend ${usd(committed)} USD; ` +
+          'the user can raise it, or restart the server',
+      );
+    }
+    if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > left) {
+      throw new Error(
+        `maxRunCostUsd ${request.maxRunCostUsd} is over what is left of this server's total cost limit of ${total} USD (${where}): ` +
+          `${usd(left)} USD; ask for ${usd(left)} or less`,
+      );
+    }
+    return Math.min(limitUsd, left);
+  }
+
+  /**
+   * Create `<root>/RUNS_DIR/<new run id>` and return the id. The run's directory is made without
+   * `recursive`, so it is new: on EEXIST (an earlier server's run, or a clash) another id is tried.
+   */
+  async #reserveRunDir(root: string): Promise<string> {
+    const parent = path.join(root, RUNS_DIR);
+    await mkdir(parent, { recursive: true });
+    const next = this.#deps.options?.runId ?? ((): string => newRunId(new Date()));
+    for (let attempt = 1; ; attempt++) {
+      const id = next();
+      if (!RUN_ID.test(id)) throw new Error(`invalid run id "${id}"`);
+      try {
+        await mkdir(path.join(parent, id));
+        return id;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        if (attempt >= MAX_RUN_ID_ATTEMPTS) throw new Error(`no free run directory under ${RUNS_DIR} after ${attempt} tries (the last was ${id})`);
+      }
+    }
+  }
+
   #pooled(): McpPool {
+    if (this.#poolClosed) throw new Error('the device pool was released: the server is shutting down');
     this.#pool ??= (this.#deps.options?.createPool ?? createDevicePool)();
     return this.#pool;
   }
@@ -528,9 +645,11 @@ export class RunService {
         observer: { onEvent: (test, event) => run.onEvent(test, event), onResult: (test, result) => run.onResult(test, result) },
       });
       run.end({ result });
+      this.#endedSpentUsd += run.usedUsd;
       this.#deps.log(`run ${run.id} ended: exit code ${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}`);
     } catch (err) {
       run.end({ error: err });
+      this.#endedSpentUsd += run.usedUsd;
       this.#deps.log(`run ${run.id} failed: ${messageOf(err)}`);
     }
   }
@@ -540,15 +659,30 @@ export class RunService {
     for (const run of ended.slice(0, Math.max(0, ended.length - MAX_ENDED_RUNS))) this.#runs.delete(run.id);
   }
 
-  /** Shutdown: cancel every run, wait for them to end (shutdown's own bound applies), then release the pool. */
+  /**
+   * Shutdown: cancel every run, wait for them to end, then release the pool. If runs are still
+   * ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release starts anyway, so
+   * the pool is released before shutdown's bound ends the process.
+   */
   #close(): void {
     const reason = this.#deps.shutdown.reason instanceof Error ? this.#deps.shutdown.reason.message : 'the server is shutting down';
     const running = [...this.#runs.values()].filter((r) => !r.ended);
     for (const run of running) this.stop(run, reason);
     if (!running.length && !this.#pool) return;
+    const delayMs = poolReleaseDelayMs(this.#deps.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS);
     this.#deps.inflight.track(
       (async () => {
-        await Promise.allSettled(running.map((r) => r.done));
+        let timer: NodeJS.Timeout | undefined;
+        const late = await Promise.race([
+          Promise.allSettled(running.map((r) => r.done)).then(() => false),
+          new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), delayMs))),
+        ]);
+        clearTimeout(timer);
+        if (late) {
+          const ending = running.filter((r) => !r.ended).length;
+          this.#deps.log(`${ending} run(s) still ending ${delayMs} ms after shutdown began; releasing the device pool now`);
+        }
+        this.#poolClosed = true;
         const pool = this.#pool;
         if (!pool?.releaseAll) return;
         try {

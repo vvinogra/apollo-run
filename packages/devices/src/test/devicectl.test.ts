@@ -89,6 +89,7 @@ test('not-ready reasons tell the user what to do', () => {
   assert.match(notReadyReason(d({ transport: 'localNetwork' }))!, /cable/);
   assert.match(notReadyReason(d({ devMode: 'disabled' }))!, /Developer Mode/);
   assert.match(notReadyReason(d({ os: '17.5' }))!, /17\.5.*18/);
+  assert.match(notReadyReason(d({ os: '' }))!, /iOS version not reported yet/);
 });
 
 test('discovery lists only physical iOS devices with their state', async () => {

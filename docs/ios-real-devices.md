@@ -33,7 +33,7 @@ ids per week, and the bundle ids must be unique to you, so set `APPOLO_IOS_BUNDL
 1. Connect it with a cable, unlock it and tap **Trust** on "Trust This Computer?".
 2. Turn on Developer Mode: **Settings > Privacy & Security > Developer Mode**, then restart and confirm. The option
    appears only after the device has been connected to Xcode once.
-3. Open **Xcode > Window > Devices and Simulators** (Device Hub in newer Xcode) with the device connected and wait until Xcode has finished
+3. Open **Xcode > Window > Devices and Simulators** with the device connected and wait until Xcode has finished
    preparing it (it copies debug symbols and mounts the Developer Disk Image).
 4. Register the device in your team. With automatic signing, Xcode does this when you run any app on it from Xcode
    once (the only way for a free team); a paid team can also add the UDID at developer.apple.com > Certificates,
@@ -144,7 +144,7 @@ Other problems:
 - **iproxy or idevicesyslog not found** (start or log capture fails naming the tool): `brew install libimobiledevice`.
 - **`identity_mismatch`**: something else answered on the forwarded port, or a runner from another session is
   still running. Unplug and reconnect the device, or stop the runner app from Xcode, then retry.
-- **The run hangs at start for about two minutes and then fails with `driver not ready (timeout)`**: the runner started but its port
+- **The run hangs at start for about two minutes and then fails with `driver not ready (grpc_unreachable)`**: the runner started but its port
   never answered through `iproxy`. Check `iproxy --version` (2.0.2+), that nothing else holds the usbmux
   connection, and that the device stays unlocked.
 - **Profiles expired (free team)**: rebuild the runner; profiles of a personal team last 7 days.

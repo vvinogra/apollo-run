@@ -492,7 +492,8 @@ test('an unpaired phone fails at once with the iOS reason, not the Android promp
     createDriver: async () => { throw new Error('must not be created'); },
   });
   await assert.rejects(pool.acquire({ platform: 'ios' }), (e: Error) =>
-    /unauthorized \(not paired: unlock the device and tap Trust\)/.test(e.message) && !/USB debugging/.test(e.message));
+    /unauthorized \(not paired: unlock the device and tap Trust\)/.test(e.message)
+    && /000B is unauthorized \(unlock the device and tap Trust\)/.test(e.message) && !/USB debugging/.test(e.message));
 });
 
 test('session copies from earlier attempts are removed once the runner is up', async () => {

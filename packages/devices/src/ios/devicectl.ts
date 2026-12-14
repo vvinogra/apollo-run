@@ -221,6 +221,7 @@ export function deviceStateOf(d: CoreDevice): NonNullable<DeviceInfo['state']> {
 /** Why a device is not ready, in words a user can act on; undefined when it is ready. */
 export function notReadyReason(d: CoreDevice): string | undefined {
   if (d.pairingState !== 'paired') return 'not paired: unlock the device and tap Trust';
+  if (!d.osVersion) return 'iOS version not reported yet; reconnect the device if this persists';
   const old = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
   if (Number.isFinite(old) && old < MIN_IOS_DEVICE_MAJOR) return `iOS ${d.osVersion} is older than the runner's minimum, iOS ${MIN_IOS_DEVICE_MAJOR}`;
   if (d.transportType !== 'wired') return d.transportType ? `connected over ${d.transportType}; connect it with a cable` : 'not connected; connect it with a cable';

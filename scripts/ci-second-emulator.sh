@@ -31,10 +31,20 @@ until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d
   fi
   sleep 5
 done
+# boot_completed comes before the launcher is up; wait for it to have focus, so the
+# first device actions do not race the launcher's start.
+until adb -s "$serial" shell dumpsys window 2>/dev/null | grep -q 'mCurrentFocus=.*[Ll]auncher'; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "$serial booted but its launcher never took focus" >&2
+    adb -s "$serial" shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' >&2 || true
+    exit 1
+  fi
+  adb -s "$serial" shell input keyevent 82 >/dev/null 2>&1 || true
+  sleep 5
+done
 # Same as the action's disable-animations for the first emulator.
 for key in window_animation_scale transition_animation_scale animator_duration_scale; do
   for _ in 1 2 3; do adb -s "$serial" shell settings put global "$key" 0 && break; sleep 2; done || true
 done
-adb -s "$serial" shell input keyevent 82 || true
 echo "$serial booted"
 adb devices

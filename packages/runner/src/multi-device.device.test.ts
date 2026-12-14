@@ -14,9 +14,11 @@ import { runTest, type ArtifactSink, type RoleDevice, type TestEvent } from './r
  *
  * The real device pool leases both emulators at once, and the lockstep runner drives each role's
  * device with the real Android driver. The planner is scripted (no model in CI), so the test
- * checks the runner and drivers, not a model: a launch on one role must not reach the other,
- * text read on alice's screen is asserted on bob's, and teardown checks both. (A step cannot pass
- * outside the app under test, so closing Settings is left to the test's own cleanup.)
+ * checks the runner and drivers, not a model: a launch on one role must not reach the other, text
+ * read on alice's screen is asserted on bob's through `${memory.entry}`, and teardown checks both.
+ * Both emulators show the same Settings title, so this proves the read, the substitution and the
+ * cross-device assertion, not that the value differs per device (unit tests cover that with fakes).
+ * A step cannot pass outside the app under test, so closing Settings is the test's own cleanup.
  */
 const serials = (process.env['APPOLO_MULTI_ANDROID'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const SETTINGS = 'com.android.settings';
@@ -63,10 +65,8 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
     const [alice, bob] = drivers as [Driver, Driver];
     assert.deepEqual(drivers.map((d) => d.device.id), serials.slice(0, 2), 'one named device per role');
     // Both start without Settings in the foreground, so each launch is visible on its own device.
-    for (const d of drivers) {
-      await d.perform({ type: 'kill_app', appId: SETTINGS });
-      await d.perform({ type: 'home' });
-    }
+    // (No Home press: on a freshly booted emulator UiAutomator's pressHome can report failure.)
+    for (const d of drivers) await d.perform({ type: 'kill_app', appId: SETTINGS });
 
     // Lockstep: steps run in file order, so the scripted replies follow it too.
     const launch = act({ type: 'launch_app', appId: SETTINGS });

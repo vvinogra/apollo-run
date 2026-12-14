@@ -3,7 +3,10 @@
 // <script type="module" src="/app/main.js">; no inline script, so the CSP can forbid them.
 // A run with no summary.json yet is in progress: its views come from `/api/progress` and follow
 // its event stream (`/api/events`, server-sent events, through LiveFeed), re-rendering in place as
-// steps finish. One that stopped writing (unfinished) is shown the same way, without following it.
+// steps finish. One that stopped writing (unfinished) is shown the same way, without following it,
+// and asked about again every minute while the tab is visible (RefreshController): written to
+// again, it is followed again. A load the server cannot answer for now is tried again, later each
+// time.
 import { LiveFeed, type FeedState } from './live-feed.js';
 import {
   SUMMARY_FILE,
@@ -28,6 +31,7 @@ import {
   type RunSummary,
   type TestTimeline,
 } from './model.js';
+import { RefreshController } from './refresh-controller.js';
 import { renderLiveRun, renderMessage, renderRun, renderRunList, renderTest, type TestViewInput } from './views.js';
 
 class HttpError extends Error {
@@ -36,8 +40,16 @@ class HttpError extends Error {
   }
 }
 
+/** The server could not be reached (fetch rejected). */
+class Unreachable extends Error {}
+
 async function get(url: string): Promise<Response> {
-  const res = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+  } catch (err) {
+    throw new Unreachable(`${url}: ${errorText(err)}`);
+  }
   if (!res.ok) throw new HttpError(res.status, `${url}: ${res.status} ${res.statusText}`);
   return res;
 }
@@ -133,11 +145,6 @@ async function loadRun(runId: string): Promise<{ summary: RunSummary } | { progr
 // ---- Following a run in progress ----
 
 let feedState: { state: FeedState; text: string } = { state: 'connecting', text: 'Live' };
-let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-/** Events that arrive close together make one refresh. */
-const REFRESH_DELAY_MS = 200;
-/** How long to wait before refreshing again after a refresh the server could not answer for now. */
-const REFRESH_RETRY_MS = 2000;
 
 function showFeedState(state: FeedState, text: string): void {
   feedState = { state, text };
@@ -147,17 +154,8 @@ function showFeedState(state: FeedState, text: string): void {
   }
 }
 
-function scheduleRefresh(delay = REFRESH_DELAY_MS): void {
-  if (refreshTimer !== undefined || !root) return;
-  const el = root;
-  refreshTimer = setTimeout(() => {
-    refreshTimer = undefined;
-    void show(el, true);
-  }, delay);
-}
-
-/** Busy (503: too many looks at once) or not reachable: worth trying again, unlike a 4xx. */
-const isTransient = (err: unknown): boolean => (err instanceof HttpError ? err.status === 503 : err instanceof TypeError);
+/** Busy (503: too many looks at once) or not reachable: worth trying again, unlike a 4xx or a file that cannot be read. */
+const isTransient = (err: unknown): boolean => (err instanceof HttpError && err.status === 503) || err instanceof Unreachable;
 
 /** Drop what an event says changed, then re-render the page in place. */
 function onLiveEvent(runId: string, type: string, data: string): void {
@@ -183,8 +181,24 @@ function onLiveEvent(runId: string, type: string, data: string): void {
       return;
     }
   }
-  scheduleRefresh();
+  refresher.soon();
 }
+
+const timers = {
+  setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
+  clearTimeout: (h: unknown): void => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+
+const refresher = new RefreshController(
+  { document, ...timers },
+  {
+    load: () => {
+      if (root) void show(root, true);
+    },
+    // Asked again: what /api/progress says now, not what it said a minute ago.
+    recheck: (runId) => progress.delete(runId),
+  },
+);
 
 const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
 const feed = new LiveFeed(
@@ -197,8 +211,7 @@ const feed = new LiveFeed(
       return res.status;
     },
     document,
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
-    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    ...timers,
     ...(locks && typeof BroadcastChannel === 'function' ? { locks, channel: (name: string) => new BroadcastChannel(name) } : {}),
   },
   {
@@ -207,7 +220,7 @@ const feed = new LiveFeed(
     onRefresh: (runId) => {
       progress.delete(runId);
       events.clear();
-      scheduleRefresh();
+      refresher.soon();
     },
   },
 );
@@ -223,6 +236,10 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
   let view: HTMLElement;
   /** The run in progress this view follows. */
   let liveRun: string | undefined;
+  /** The run that stopped writing this view shows: asked about again now and then. */
+  let unfinishedRun: string | undefined;
+  /** The view was loaded (not a message about an error). */
+  let loaded = true;
   try {
     if (route.view === 'runs') {
       view = renderRunList(document, await loadRuns());
@@ -233,7 +250,8 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
         view = renderRun(document, route.runId, run.summary);
         document.title = `${run.summary.suiteName} · appolo report`;
       } else {
-        if (!run.progress.unfinished) liveRun = route.runId;
+        if (run.progress.unfinished) unfinishedRun = route.runId;
+        else liveRun = route.runId;
         view = renderLiveRun(document, route.runId, run.progress);
         document.title = `${run.progress.unfinished ? 'Unfinished run' : 'Run in progress'} · appolo report`;
       }
@@ -242,7 +260,8 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
       const run = await loadRun(runId);
       if ('progress' in run) {
         const stopped = run.progress.unfinished;
-        if (!stopped) liveRun = runId;
+        if (stopped) unfinishedRun = runId;
+        else liveRun = runId;
         const t = run.progress.tests.find((x) => x.id === route.testId);
         if (!t) {
           view = stopped
@@ -288,14 +307,19 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
       view = renderMessage(document, 'Page not found.');
     }
   } catch (err) {
-    // A live page that could not be refreshed for now keeps what it shows, and its stream.
-    if (refresh && feed.following !== undefined && feed.current !== 'stopped' && isTransient(err)) {
-      if (mine === generation) scheduleRefresh(REFRESH_RETRY_MS);
-      return;
-    }
-    view = renderMessage(document, `Could not load the report: ${errorText(err)}`);
+    if (mine !== generation) return;
+    loaded = false;
+    // Busy (503) or not reachable: tried again, later each time. A page refreshed meanwhile keeps
+    // what it shows, and its stream; a first load says it is waiting.
+    const next = refresher.failed(isTransient(err), refresh);
+    if (next.show === 'keep') return;
+    view =
+      next.show === 'retrying'
+        ? renderMessage(document, `The report server is busy or cannot be reached (${errorText(err)}). Trying again in ${Math.ceil(next.retryInMs / 1000)} s…`)
+        : renderMessage(document, `Could not load the report: ${errorText(err)}`);
   }
   if (mine !== generation) return;
+  if (loaded) refresher.loaded(unfinishedRun);
   feed.follow(liveRun);
   const before = root.querySelector('.timeline-scroll')?.scrollTop;
   const selectedBefore = root.querySelector('.step-button.is-selected')?.getAttribute('data-step-index');

@@ -2,15 +2,15 @@
 // sink writes events.jsonl: a line at a time, while the run has no summary.json yet.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, truncate, utimes, writeFile, type FileHandle } from 'node:fs/promises';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
 import { parseLiveEvent, parseProgress, parseRunList, type LiveEvent, type TestProgressEvent } from './app/model.js';
-import { EventsTail, MAX_LIVE_LINE_BYTES, RunTracker } from './live.js';
-import { MAX_SCAN_ATTEMPTS, listRuns } from './runs.js';
+import { EventsTail, MAX_LIVE_LINE_BYTES, RESCAN_EVERY, RunTracker } from './live.js';
+import { MAX_SCAN_ATTEMPTS, RUN_LIST_REUSE_MS, RunListCache, listRuns } from './runs.js';
 import { serveReport, type ReportServer, type ServeReportOptions } from './server.js';
 import { HOSTILE, LOGIN_EVENTS, PNG, RUN, SIGNUP_ATTEMPT_1_EVENTS, SIGNUP_ATTEMPT_2_EVENTS, writeRun } from './test-helpers.js';
 
@@ -33,8 +33,8 @@ const stepEnd = (index: number, status = 'passed'): unknown => ({
  * A run in progress in `dir/<name>`: `login` is in its second step (the first finished), and
  * `auth/signup[0]` failed its first attempt and has just started its retry.
  */
-async function liveRun(name: string): Promise<string> {
-  const run = path.join(dir, name);
+async function liveRun(name: string, base = dir): Promise<string> {
+  const run = path.join(base, name);
   await mkdir(path.join(run, 'tests', 'login'), { recursive: true });
   await mkdir(path.join(run, 'tests', 'auth', 'signup[0]'), { recursive: true });
   await mkdir(path.join(run, 'attempts', '2', 'auth', 'signup[0]'), { recursive: true });
@@ -710,4 +710,184 @@ test('RunTracker drops attempts that are gone after a complete scan, and never h
   assert.equal(big.size, MAX_SCAN_ATTEMPTS);
   const found = big.snapshot().tests.map((x) => x.id);
   assert.ok(!found.includes(name(0)) && found.includes(name(MAX_SCAN_ATTEMPTS)));
+});
+
+/** An EventsTail that counts the times it opens its file. */
+class Counting extends EventsTail {
+  opens = 0;
+  protected override open(d: string, p: readonly string[]): Promise<FileHandle> {
+    this.opens++;
+    return super.open(d, p);
+  }
+}
+
+test('EventsTail opens its file only when its lstat changed: looks at an unchanged file open nothing, and a symlink or FIFO is never opened', async () => {
+  const { d, f, parts } = await tailDir();
+  await writeFile(f, lines([stepEnd(0)]));
+  const tail = new Counting();
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.opens, 1);
+  for (let i = 0; i < 5; i++) assert.equal(await tail.update(d, parts), false);
+  assert.equal(tail.opens, 1, 'not opened again while unchanged');
+  assert.equal(tail.mtimeMs, (await stat(f)).mtimeMs);
+  await appendFile(f, line(stepEnd(1)));
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.opens, 2);
+  // Touched only: opened, nothing new.
+  await utimes(f, new Date(), new Date(Date.now() + 2000));
+  assert.equal(await tail.update(d, parts), false);
+  assert.equal(tail.opens, 3);
+  assert.equal(await tail.update(d, parts), false);
+  assert.equal(tail.opens, 3);
+  // Replaced by another file: opened, counted from the start.
+  await writeFile(`${f}.new`, line(stepEnd(0, 'failed')));
+  await rm(f);
+  await writeFile(f, await readFile(`${f}.new`));
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.opens, 4);
+  assert.deepEqual(tail.counts, { steps: 1, lastStatus: 'failed', result: null });
+  assert.equal(tail.present, true);
+  // Gone: nothing opened, and the tail says so.
+  await rm(f);
+  assert.equal(await tail.update(d, parts), false);
+  assert.equal(tail.present, false);
+  assert.equal(tail.opens, 4);
+  if (process.platform !== 'win32') {
+    await symlink(`${f}.new`, f);
+    assert.equal(await tail.update(d, parts), false);
+    await rm(f);
+    execFileSync('mkfifo', [f]);
+    assert.equal(await tail.update(d, parts), false);
+    assert.equal(tail.opens, 4, 'neither is opened');
+    assert.equal(tail.present, false);
+  }
+});
+
+test('RunTracker: looks at an unchanged run open no events.jsonl; an appended one is opened alone', async () => {
+  const run = await liveRun('tracker-opens');
+  const tails: Counting[] = [];
+  const t = new RunTracker(dir, ['tracker-opens'], {
+    newTail: () => {
+      const c = new Counting();
+      tails.push(c);
+      return c;
+    },
+  });
+  await t.poll();
+  const opens = (): number => tails.reduce((n, c) => n + c.opens, 0);
+  assert.equal(tails.length, 3);
+  assert.equal(opens(), 3);
+  // A walk of the dirs comes in between too: still nothing opened.
+  for (let i = 0; i < 2 * RESCAN_EVERY; i++) assert.deepEqual(await t.poll(), []);
+  assert.equal(opens(), 3);
+  await appendFile(path.join(run, 'tests', 'login', 'events.jsonl'), line(stepEnd(1)));
+  assert.deepEqual(ids(await t.poll()), ['login#1']);
+  assert.equal(opens(), 4);
+});
+
+test('EventsTail: past maxBytes the counts stop changing, and a line the cap cuts is never counted', async () => {
+  const { d, f, parts } = await tailDir();
+  const one = line(stepEnd(0));
+  const len = Buffer.byteLength(one);
+  const tail = new Lines({ maxBytes: 2 * len + 10 });
+  await writeFile(f, one + one);
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.counts.steps, 2);
+  // The third line ends past the cap: not counted, now or later.
+  await appendFile(f, line(stepEnd(1, 'failed')));
+  assert.equal(await tail.update(d, parts), false);
+  await appendFile(f, line(stepEnd(2)));
+  assert.equal(await tail.update(d, parts), false);
+  assert.deepEqual(tail.counts, { steps: 2, lastStatus: 'passed', result: null });
+  assert.equal(tail.lines.length, 2);
+  // Written again from the start (shorter): counted again, up to the cap.
+  await writeFile(f, line(stepEnd(0, 'failed')));
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.counts, { steps: 1, lastStatus: 'failed', result: null });
+});
+
+test('RunTracker walks the run\'s dirs every RESCAN_EVERY looks, and at once when its dir, tests/ or attempts/ changed or a known file went', async () => {
+  const run = await liveRun('tracker-rescan');
+  const t = new RunTracker(dir, ['tracker-rescan']);
+  await t.poll();
+  assert.equal(t.scans, 1);
+  for (let i = 1; i < RESCAN_EVERY; i++) await t.poll();
+  assert.equal(t.scans, 1);
+  await t.poll();
+  assert.equal(t.scans, 2);
+  const has = (id: string, n = 1): boolean => t.snapshot().tests.some((x) => x.id === id && x.attempts.some((a) => a.n === n));
+  // A test deeper down (tests/auth/ is there already) changes none of the three: found at the next walk.
+  await sleep(20);
+  await mkdir(path.join(run, 'tests', 'auth', 'login[1]'));
+  await writeFile(path.join(run, 'tests', 'auth', 'login[1]', 'events.jsonl'), line(stepEnd(0)));
+  for (let i = 1; i < RESCAN_EVERY; i++) {
+    await t.poll();
+    assert.ok(!has('auth/login[1]'), `look ${i}`);
+  }
+  await t.poll();
+  assert.ok(has('auth/login[1]'));
+  // A new test: tests/ changed, found at the next look.
+  await sleep(20);
+  await mkdir(path.join(run, 'tests', 'logout'));
+  await writeFile(path.join(run, 'tests', 'logout', 'events.jsonl'), '');
+  await t.poll();
+  assert.ok(has('logout'));
+  // A new retry round: attempts/ changed.
+  await sleep(20);
+  await mkdir(path.join(run, 'attempts', '3', 'login'), { recursive: true });
+  await writeFile(path.join(run, 'attempts', '3', 'login', 'events.jsonl'), '');
+  await t.poll();
+  assert.ok(has('login', 3));
+  // A known attempt's file removed: dropped at the next look.
+  const scans = t.scans;
+  await rm(path.join(run, 'tests', 'logout', 'events.jsonl'));
+  await t.poll();
+  assert.ok(!has('logout'));
+  assert.equal(t.scans, scans + 1);
+});
+
+test('listRuns with a RunListCache: a run is walked again only when its dirs changed or RUN_LIST_REUSE_MS later; a summary.json is read again only when it changed', async () => {
+  const base = path.join(root, 'cached-runs');
+  await writeRun(base);
+  const run = await liveRun('killed', base);
+  await age(run, Date.now() - ELEVEN_MINUTES);
+  const cache = new RunListCache();
+  const t0 = Date.now();
+  const entry = async (now: number): Promise<{ unfinished?: true; inProgress?: true; tests: number }> => {
+    const e = (await listRuns(base, { cache, now })).find((r) => r.id === 'killed')!;
+    return { ...(e.unfinished ? { unfinished: true as const } : {}), ...(e.inProgress ? { inProgress: true as const } : {}), tests: e.totals.tests };
+  };
+  assert.deepEqual(await entry(t0), { unfinished: true, tests: 2 });
+  assert.equal(cache.computed, 2, 'the root run and the killed run');
+  // Nothing changed: nothing read or walked again.
+  assert.deepEqual(await entry(t0 + 1000), { unfinished: true, tests: 2 });
+  assert.equal(cache.computed, 2);
+  // A line appended changes no dir: what was found stays until RUN_LIST_REUSE_MS have passed.
+  await appendFile(path.join(run, 'tests', 'login', 'events.jsonl'), line(stepEnd(1)));
+  assert.deepEqual(await entry(t0 + 2000), { unfinished: true, tests: 2 });
+  assert.equal(cache.computed, 2);
+  assert.deepEqual(await entry(t0 + RUN_LIST_REUSE_MS), { inProgress: true, tests: 2 });
+  assert.equal(cache.computed, 3);
+  // A test that starts changes tests/: walked again at once.
+  await sleep(20);
+  await mkdir(path.join(run, 'tests', 'logout'));
+  await writeFile(path.join(run, 'tests', 'logout', 'events.jsonl'), '');
+  assert.deepEqual(await entry(t0 + RUN_LIST_REUSE_MS + 1), { inProgress: true, tests: 3 });
+  assert.equal(cache.computed, 4);
+  // summary.json written: read once, then reused while it stays the same.
+  await writeFile(path.join(run, 'summary.json'), JSON.stringify(runSummaryJson({ ...RUN, suiteName: 'killed after all' })));
+  const named = async (): Promise<string | undefined> => (await listRuns(base, { cache, now: t0 + RUN_LIST_REUSE_MS + 2 })).find((r) => r.id === 'killed')?.suiteName;
+  assert.equal(await named(), 'killed after all');
+  assert.equal(cache.computed, 5);
+  assert.equal(await named(), 'killed after all');
+  assert.equal(cache.computed, 5);
+  // Replaced (a new file, as runSummaryJson's writer renames one into place): read again.
+  await writeFile(path.join(run, 'summary.tmp'), JSON.stringify(runSummaryJson({ ...RUN, suiteName: 'renamed' })));
+  await rename(path.join(run, 'summary.tmp'), path.join(run, 'summary.json'));
+  assert.equal(await named(), 'renamed');
+  assert.equal(cache.computed, 6);
+  // A run that is gone is forgotten, and listed no more.
+  await rm(run, { recursive: true });
+  assert.equal(await named(), undefined);
+  assert.equal(cache.computed, 6);
 });

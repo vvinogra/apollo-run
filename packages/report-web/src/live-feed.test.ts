@@ -1,12 +1,15 @@
 // LiveFeed (the page's event stream) with stand-ins for EventSource, the document's visibility,
 // timers, the progress route, Web Locks and BroadcastChannel: one stream per run, none while the
-// tab is hidden, given up on 4xx, and one tab per run holding it.
+// tab is hidden, given up on 4xx until followed again, one tab per run holding it, and a tab that
+// starts following caught up by the holder.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   LiveFeed,
+  MAX_KEPT_EVENTS,
   MAX_REOPEN_DELAY_MS,
   REOPEN_DELAY_MS,
+  feedName,
   type ChannelLike,
   type EventSourceLike,
   type FeedDeps,
@@ -273,14 +276,27 @@ test('a stream the server closed: the progress route is asked first; 4xx stops f
     assert.equal(t.timers.size, 0);
     assert.equal(t.open.length, 0);
     assert.equal(t.refreshes, 1);
-    // The page renders again and follows the same run: still stopped, no new stream.
-    t.feed.follow('gone');
+    // Stopped, visibility does nothing.
     t.doc.set('hidden');
     t.doc.set('visible');
     assert.equal(t.sources.length, 1);
-    // Another run is followed afresh.
+    assert.equal(t.state, 'stopped');
+    // The page loaded again and found the run after all: following it again opens a stream, with
+    // the shortest delay again.
+    t.progress = 200;
+    t.feed.follow('gone');
+    assert.equal(t.sources.length, 2);
+    assert.equal(t.open.length, 1);
+    assert.equal(t.state, 'connecting');
+    t.last.error(true);
+    await flush();
+    assert.deepEqual(t.fire(), [REOPEN_DELAY_MS]);
+    // Following: the same run again changes nothing; another run is followed afresh.
+    t.feed.follow('gone');
+    assert.equal(t.sources.length, 3);
     t.feed.follow('other');
     assert.equal(t.open.length, 1);
+    assert.equal(t.last.url, '/api/events?run=other');
   }
 });
 
@@ -359,4 +375,108 @@ test('with Web Locks, one tab per run holds the stream and passes its events and
   assert.equal(e.state, 'stopped');
   assert.equal(e.sources.length, 0);
   assert.equal(e.refreshes, 1);
+});
+
+const progressData = (testId: string, attempt: number, steps: number): string => JSON.stringify({ testId, attempt, steps, lastStatus: 'passed', result: null });
+
+test('a tab that starts following after its page loaded is caught up: the holder hands it the latest event of the run and of each attempt', async () => {
+  const shared = { locks: new FakeLocks(), bus: new FakeBus() };
+  const a = new Tab(shared);
+  const b = new Tab(shared);
+  a.feed.follow('nightly');
+  await flush();
+  b.feed.follow('nightly');
+  await flush();
+  a.last.opened();
+  // Before c listens (its page was loaded from /api/progress a moment before): several changes of
+  // one attempt, one of another, the run's state, and an event the page would drop.
+  a.last.emit('run-updated', '{"complete":false,"unfinished":false}');
+  a.last.emit('test-progress', progressData('login', 1, 1));
+  a.last.emit('test-progress', progressData('login', 1, 2));
+  a.last.emit('test-progress', progressData('auth/signup[0]', 2, 1));
+  a.last.emit('test-progress', '{"not":"an event"}');
+  await flush();
+  const bSaw = b.events.length;
+  const c = new Tab(shared);
+  c.feed.follow('nightly');
+  await flush();
+  await flush();
+  assert.equal(c.state, 'open');
+  assert.deepEqual(c.events, [
+    'nightly run-updated {"complete":false,"unfinished":false}',
+    `nightly test-progress ${progressData('login', 1, 2)}`,
+    `nightly test-progress ${progressData('auth/signup[0]', 2, 1)}`,
+  ]);
+  assert.equal(c.refreshes, 0);
+  assert.equal(c.sources.length, 0, 'c holds no stream');
+  // Only the tab that asked is caught up; what comes next reaches everyone once.
+  assert.equal(b.events.length, bSaw);
+  a.last.emit('test-progress', progressData('login', 1, 3));
+  await flush();
+  assert.equal(b.events.at(-1), c.events.at(-1));
+  assert.equal(c.events.length, 4);
+  // A new holder starts with nothing kept: its own stream begins with the whole state.
+  a.doc.set('hidden');
+  await flush();
+  assert.equal(b.open.length, 1);
+  const d = new Tab(shared);
+  d.feed.follow('nightly');
+  await flush();
+  await flush();
+  assert.deepEqual(d.events, []);
+});
+
+test('a holder that saw more attempts than it keeps has a tab that starts following load its page instead', async () => {
+  const shared = { locks: new FakeLocks(), bus: new FakeBus() };
+  const a = new Tab(shared);
+  a.feed.follow('big');
+  await flush();
+  a.last.opened();
+  for (let i = 0; i <= MAX_KEPT_EVENTS; i++) a.last.emit('test-progress', progressData(`t${i}`, 1, 1));
+  const b = new Tab(shared);
+  b.feed.follow('big');
+  await flush();
+  await flush();
+  assert.equal(b.events.length, MAX_KEPT_EVENTS);
+  assert.equal(b.refreshes, 1);
+});
+
+test('messages on the channel that are not the feed\'s are dropped, by the holder and by the others', async () => {
+  const shared = { locks: new FakeLocks(), bus: new FakeBus() };
+  const a = new Tab(shared);
+  const b = new Tab(shared);
+  a.feed.follow('nightly');
+  await flush();
+  b.feed.follow('nightly');
+  await flush();
+  a.last.opened();
+  await flush();
+  const states = [a.states.length, b.states.length];
+  const other = shared.bus.channel(feedName('nightly'));
+  const junk: unknown[] = [
+    null, 'hello', 42, [], { kind: 'hello' }, { kind: 'hello', id: '' }, { kind: 'hello', id: 'x'.repeat(65) }, { kind: 'hello', id: 7 },
+    { kind: 'state', state: 'gone' }, { kind: 'state', state: 'toString' }, { kind: 'state' },
+    { kind: 'event', type: 'message', data: '{}' }, { kind: 'event', type: 'test-progress', data: 5 }, { kind: 'event', type: '__proto__', data: '{}' },
+    { kind: 'catch-up', to: 'someone', events: 'all', refresh: false },
+    { kind: 'catch-up', to: 'someone', events: [{ type: 'other', data: '{}' }], refresh: false },
+    { kind: 'catch-up', to: 'someone', events: [], refresh: 'yes' },
+    { kind: 'catch-up', to: 'someone', events: Array(MAX_KEPT_EVENTS + 1).fill({ type: 'run-updated', data: '{}' }), refresh: false },
+    { kind: 'unknown' },
+  ];
+  for (const m of junk) other.postMessage(m);
+  await flush();
+  assert.deepEqual(b.events, []);
+  assert.deepEqual([a.states.length, b.states.length], states, 'no state change');
+  assert.deepEqual([a.state, b.state], ['open', 'open']);
+  assert.equal(a.refreshes + b.refreshes, 0);
+  // A catch-up for another tab is not this one's either, however well formed.
+  other.postMessage({ kind: 'catch-up', to: 'someone', events: [{ type: 'run-updated', data: '{"complete":false}' }], refresh: true });
+  await flush();
+  assert.deepEqual(b.events, []);
+  assert.equal(b.refreshes, 0);
+  // What the feed sends still goes through.
+  other.postMessage({ kind: 'event', type: 'run-updated', data: '{"complete":false}' });
+  await flush();
+  assert.deepEqual(b.events, ['nightly run-updated {"complete":false}']);
+  other.close();
 });

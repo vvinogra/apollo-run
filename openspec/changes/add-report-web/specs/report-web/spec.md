@@ -83,6 +83,10 @@ While a run is in progress the report SHALL update without reload. A run with pe
 - **WHEN** a run has no `summary.json` and none of its events has changed for 10 minutes
 - **THEN** it is listed as unfinished and the page stops following it
 
+#### Scenario: Unfinished run written to again
+- **WHEN** a run shown as unfinished in a visible tab is written to again
+- **THEN** the page follows it again within a minute
+
 ### Requirement: Live stream limits
 The server SHALL send a run's progress as server-sent events only to requests holding the session, for a valid run of the artifacts dir, with at most 16 streams open at once; it SHALL look at one run's files once at a time and at most 4 runs at once, and SHALL end every stream when it closes. A page SHALL hold its stream only while its tab is visible, and SHALL stop reopening it once the run or the session is gone.
 

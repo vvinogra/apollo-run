@@ -10,16 +10,17 @@
 // non-blocking (a FIFO is refused, not waited on) and exactly the stat'ed size is sent, the
 // connection closed when the file shrank; hash routes instead of an SPA fallback; no byte ranges yet;
 // live progress of a run still being written as server-sent events, one look at a run's dir at a
-// time and a few at once over all runs (live.ts).
+// time and a few at once over all runs (live.ts); the run list reuses what it found for runs that
+// did not change (runs.ts RunListCache).
 import { readFile, stat, type FileHandle } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createLocalAuth, listenLocal, openInside } from '@appolo/security';
-import { isSafeSegment } from './app/model.js';
+import { isSafeSegment, type RunListEntry } from './app/model.js';
 import { EVENT_STREAM, LiveHub, liveOptions, type LiveOptions } from './live.js';
-import { READ_FLAGS, listRuns, resolveRun } from './runs.js';
+import { READ_FLAGS, RunListCache, listRuns, resolveRun } from './runs.js';
 
 export interface ServeReportOptions {
   /** The artifacts dir (`appolo run --artifacts`): its summary.json, or its subdirectories' ones. */
@@ -189,6 +190,14 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
   const live = new LiveHub(dir, liveOpts);
   if (!(await stat(dir)).isDirectory()) throw new Error(`not a directory: ${dir}`);
   const auth = createLocalAuth(opts.token !== undefined ? { token: opts.token } : {});
+  // `/api/runs`: what was found for each run is reused while it has not changed (RunListCache),
+  // and requests that come while the dir is being listed share that listing.
+  const runsCache = new RunListCache();
+  let listing: Promise<RunListEntry[]> | undefined;
+  const runs = (): Promise<RunListEntry[]> =>
+    (listing ??= listRuns(dir, { unfinishedAfterMs: liveOpts.unfinishedAfterMs, cache: runsCache }).finally(() => {
+      listing = undefined;
+    }));
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -211,7 +220,7 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
     const app = APP_MODULE.exec(raw);
     if (app) return sendStatic(res, head, path.join(APP_DIR, `${app[1]}.js`), JS);
     if (raw === '/api/runs') {
-      send(res, head, 200, JSON_TYPE, JSON.stringify({ runs: await listRuns(dir, { unfinishedAfterMs: liveOpts.unfinishedAfterMs }) }));
+      send(res, head, 200, JSON_TYPE, JSON.stringify({ runs: await runs() }));
       return;
     }
     if (raw === '/api/progress' || raw === '/api/events') {

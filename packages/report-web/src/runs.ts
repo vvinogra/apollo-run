@@ -1,5 +1,5 @@
 import { constants as fsConstants, type Dirent } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
+import { lstat, readdir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { assertRunId, openInside, safeJoin } from '@appolo/security';
 import {
@@ -171,6 +171,25 @@ export async function mtimeInside(dir: string, parts: readonly string[]): Promis
   }
 }
 
+/** The mtimes of a run's dir, its `tests/` and its `attempts/` dir (mtimeInside; -Infinity for one that is not there). */
+export interface RunDirStamp {
+  run: number;
+  tests: number;
+  attempts: number;
+  /** All three, as one string: the same when no entry was added to or removed from any of them. */
+  key: string;
+}
+
+/**
+ * The run's dirs' mtimes: they change when summary.json is written (the run's dir), a test with a
+ * new top-level name starts (`tests/`) or a retry round starts (`attempts/`). Lines appended to an
+ * events.jsonl, or a dir made deeper down, change none of them.
+ */
+export async function runDirStamp(dir: string, runParts: readonly string[]): Promise<RunDirStamp> {
+  const [run, tests, attempts] = await Promise.all([mtimeInside(dir, runParts), mtimeInside(dir, [...runParts, 'tests']), mtimeInside(dir, [...runParts, 'attempts'])]);
+  return { run, tests, attempts, key: `${run}:${tests}:${attempts}` };
+}
+
 /**
  * When the run at `runParts` last changed, as far as its events tell: the latest mtime of its
  * `tests/` dir (a test starts) and of the attempts' events.jsonl (a line is written), or of the
@@ -190,6 +209,49 @@ export interface ListRunsOptions {
   unfinishedAfterMs?: number;
   /** The time to measure that against (ms). Default: now. */
   now?: number;
+  /** What earlier calls found, reused where nothing it depends on changed (a server keeps one). */
+  cache?: RunListCache;
+}
+
+/** How long listRuns reuses what it found for a run without summary.json whose dirs did not change, in ms. */
+export const RUN_LIST_REUSE_MS = 30_000;
+
+interface CachedRun {
+  key: string;
+  /** When it was found (ListRunsOptions.now). */
+  at: number;
+  entry: RunListEntry | undefined;
+}
+
+/**
+ * What listRuns found for each run, so a request does not read every summary.json and walk every
+ * run's dirs again. A summary.json is read again only when its dev, inode, size or mtime changed.
+ * A run without one is walked again (scanRun, lastChange) when its dir, `tests/` or `attempts/`
+ * changed (runDirStamp: summary.json appeared, a test or a retry started), and otherwise at most
+ * every RUN_LIST_REUSE_MS: lines appended to an events.jsonl change no dir, so its count of tests
+ * and whether it is unfinished can be that much behind. Runs no longer listed are forgotten.
+ */
+export class RunListCache {
+  /** Runs read or walked again (not reused) so far, over every call. */
+  computed = 0;
+  private readonly runs = new Map<string, CachedRun>();
+
+  /** The entry found for `id` under `key`, when it is no older than `maxAgeMs` at `now`. */
+  get(id: string, key: string, now: number, maxAgeMs = Number.POSITIVE_INFINITY): CachedRun | undefined {
+    const c = this.runs.get(id);
+    return c && c.key === key && now >= c.at && now - c.at < maxAgeMs ? c : undefined;
+  }
+
+  set(id: string, key: string, now: number, entry: RunListEntry | undefined): RunListEntry | undefined {
+    this.computed++;
+    this.runs.set(id, { key, at: now, entry });
+    return entry;
+  }
+
+  /** Forget the runs that are not in `ids`. */
+  keep(ids: ReadonlySet<string>): void {
+    for (const id of [...this.runs.keys()]) if (!ids.has(id)) this.runs.delete(id);
+  }
 }
 
 /**
@@ -209,19 +271,47 @@ async function readLiveRun(dir: string, id: string, parts: readonly string[], op
   };
 }
 
-async function readRun(dir: string, id: string, parts: readonly string[], opts: ListRunsOptions): Promise<RunListEntry | undefined> {
-  let text: Buffer;
-  try {
-    text = await readFileInside(dir, [...parts, SUMMARY_FILE], MAX_SUMMARY_BYTES);
-  } catch (err) {
-    // No summary.json yet: the run may still be in progress.
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? readLiveRun(dir, id, parts, opts) : undefined;
-  }
+/** readLiveRun, or what the cache has for the run while its dirs are as they were (RunListCache). */
+async function readLiveRunCached(dir: string, id: string, parts: readonly string[], opts: ListRunsOptions, now: number): Promise<RunListEntry | undefined> {
+  const { cache } = opts;
+  if (!cache) return readLiveRun(dir, id, parts, opts);
+  const key = `live:${(await runDirStamp(dir, parts)).key}`;
+  const hit = cache.get(id, key, now, RUN_LIST_REUSE_MS);
+  if (hit) return hit.entry;
+  return cache.set(id, key, now, await readLiveRun(dir, id, parts, opts));
+}
+
+function parseRunEntry(id: string, text: Buffer): RunListEntry | undefined {
   try {
     const summary = parseSummary(JSON.parse(text.toString('utf8')));
     return summary ? toRunListEntry(id, summary) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+async function readRun(dir: string, id: string, parts: readonly string[], opts: ListRunsOptions): Promise<RunListEntry | undefined> {
+  const now = opts.now ?? Date.now();
+  // As readFileInside, with the file's stat as the cache key.
+  let fh: FileHandle;
+  try {
+    fh = await openInside(dir, [...parts, SUMMARY_FILE], READ_FLAGS);
+  } catch (err) {
+    // No summary.json yet: the run may still be in progress.
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? readLiveRunCached(dir, id, parts, opts, now) : undefined;
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_SUMMARY_BYTES) return undefined;
+    const key = `summary:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+    const hit = opts.cache?.get(id, key, now);
+    if (hit) return hit.entry;
+    const entry = parseRunEntry(id, await fh.readFile());
+    return opts.cache ? opts.cache.set(id, key, now, entry) : entry;
+  } catch {
+    return undefined;
+  } finally {
+    await fh.close();
   }
 }
 
@@ -243,10 +333,13 @@ function isRunId(name: string): boolean {
  */
 export async function listRuns(dir: string, opts: ListRunsOptions = {}): Promise<RunListEntry[]> {
   const runs: (RunListEntry | undefined)[] = [await readRun(dir, ROOT_RUN_ID, [], opts)];
+  const seen = new Set([ROOT_RUN_ID]);
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isDirectory() || NOT_RUNS.has(entry.name) || !isRunId(entry.name)) continue;
+    seen.add(entry.name);
     runs.push(await readRun(dir, entry.name, [entry.name], opts));
   }
+  opts.cache?.keep(seen);
   return runs.filter((r): r is RunListEntry => r !== undefined).sort(compareRuns);
 }
 

@@ -2,11 +2,14 @@
 // progress"; finalrun issue #106). The server polls the run's dir (fs.stat-level checks, portable)
 // and sends small server-sent events; the page fetches what changed through the usual routes.
 import { createHash } from 'node:crypto';
-import type { FileHandle } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { lstat, type FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { openInside } from '@appolo/security';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { openInside, safeJoin } from '@appolo/security';
 import { SUMMARY_FILE, addProgress, type LiveEvent, type LiveTest, type ProgressCounts, type RunProgress } from './app/model.js';
-import { MAX_SCAN_ATTEMPTS, READ_FLAGS, UNFINISHED_AFTER_MS, mtimeInside, scanRun, type RunScan } from './runs.js';
+import { MAX_SCAN_ATTEMPTS, READ_FLAGS, UNFINISHED_AFTER_MS, runDirStamp, scanRun, type RunDirStamp, type RunScan } from './runs.js';
 
 export interface LiveOptions {
   /** How often a followed run's dir is looked at, in ms. Default 500. */
@@ -31,6 +34,10 @@ export const MAX_LIVE_LINE_BYTES = 4 * 1024 * 1024;
 export const MAX_QUEUED_BYTES = 1024 * 1024;
 /** `/api/progress` requests for runs not being looked at already that may wait for a look; one more is answered 503. */
 export const MAX_WAITING_LOOKS = 32;
+/** A look at a run's dir that takes longer gives its slot back and counts as failed. */
+export const LOOK_TIMEOUT_MS = 10_000;
+/** A run's dirs are walked again at most every this many looks, unless one of them changed (runDirStamp). */
+export const RESCAN_EVERY = 4;
 const READ_CHUNK = 1024 * 1024;
 /** The first bytes of an events.jsonl a tail keeps a hash of, to see the file rewritten in place. */
 const HEAD_BYTES = 4096;
@@ -57,19 +64,32 @@ export function liveOptions(opts: LiveOptions = {}): Required<LiveOptions> {
 
 const sha256 = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
 
+export interface EventsTailOptions {
+  /** Bytes of the file read at most; past them its counts stop changing. Default MAX_LIVE_EVENTS_BYTES. */
+  maxBytes?: number;
+}
+
 /**
  * Reads one events.jsonl a piece at a time: each call reads only what was appended since the last
  * one and counts its complete lines (addProgress). Nothing is kept between calls but counts and
  * positions: a line without its newline yet is read again, from its start, next time (at most
  * MAX_LIVE_LINE_BYTES of it; a longer line is skipped up to its newline). A file that was replaced,
  * shrank or was rewritten in place (its first HEAD_BYTES differ) is read again from the start.
- * Opened like every served file: openInside (no symlink out of the dir, none at the last
- * component), non-blocking, and only read when it is a regular file.
+ * Each look first lstats the file under its dir's real path (safeJoin, resolved once): when it is
+ * the same regular file with the same size and mtime, nothing is opened. Otherwise it is opened like
+ * every served file: openInside (the whole path checked again, no symlink out of the dir, none at
+ * the last component), non-blocking, and only read when it is a regular file. The lstat only
+ * decides whether to open; a symlink, FIFO or anything else there is never opened.
  */
 export class EventsTail {
   readonly counts: ProgressCounts = { steps: 0, lastStatus: null, result: null };
   /** The file's mtime at the last look (ms); -Infinity before the first. */
   mtimeMs = Number.NEGATIVE_INFINITY;
+  /** A regular file was there at the last look. */
+  present = true;
+  private readonly maxBytes: number;
+  /** The real path of the file's dir and what it was resolved from. */
+  private parent: { from: string; real: string } | undefined;
   private file: string | undefined;
   /** Where the next line starts: every byte before it is counted or skipped. */
   private offset = 0;
@@ -81,17 +101,35 @@ export class EventsTail {
   private headLength = 0;
   private headHash = '';
 
+  constructor(opts: EventsTailOptions = {}) {
+    this.maxBytes = opts.maxBytes ?? MAX_LIVE_EVENTS_BYTES;
+  }
+
   /** True when the file is seen for the first time, was replaced or rewritten, or has new complete lines. */
   async update(dir: string, parts: readonly string[]): Promise<boolean> {
+    const seen = await this.peek(dir, parts);
+    if (!seen?.isFile()) {
+      this.present = false;
+      return false;
+    }
+    this.present = true;
+    if (`${seen.dev}:${seen.ino}` === this.file && `${seen.size}:${seen.mtimeMs}` === this.stamp) {
+      this.mtimeMs = seen.mtimeMs;
+      return false;
+    }
     let fh: FileHandle;
     try {
-      fh = await openInside(dir, parts, READ_FLAGS);
+      fh = await this.open(dir, parts);
     } catch {
+      this.present = false;
       return false;
     }
     try {
       const st = await fh.stat();
-      if (!st.isFile()) return false;
+      if (!st.isFile()) {
+        this.present = false;
+        return false;
+      }
       this.mtimeMs = st.mtimeMs;
       const file = `${st.dev}:${st.ino}`;
       const stamp = `${st.size}:${st.mtimeMs}`;
@@ -107,6 +145,24 @@ export class EventsTail {
       return changed;
     } finally {
       await fh.close();
+    }
+  }
+
+  /** Open the file to read it (tests count the opens). */
+  protected open(dir: string, parts: readonly string[]): Promise<FileHandle> {
+    return openInside(dir, parts, READ_FLAGS);
+  }
+
+  /** lstat of the file under its dir's real path; undefined when that fails (the path is resolved again next time). */
+  private async peek(dir: string, parts: readonly string[]): Promise<Stats | undefined> {
+    const dirParts = parts.slice(0, -1);
+    const from = [dir, ...dirParts].join('\0');
+    try {
+      if (this.parent?.from !== from) this.parent = { from, real: safeJoin(dir, ...dirParts) };
+      return await lstat(path.join(this.parent.real, parts[parts.length - 1] ?? ''));
+    } catch {
+      this.parent = undefined;
+      return undefined;
     }
   }
 
@@ -139,7 +195,7 @@ export class EventsTail {
 
   /** Count the complete lines from `offset` on; true when there was one. */
   private async read(fh: FileHandle, size: number): Promise<boolean> {
-    const end = Math.min(size, MAX_LIVE_EVENTS_BYTES);
+    const end = Math.min(size, this.maxBytes);
     if (this.offset >= end) return false;
     let any = false;
     // The unfinished line read so far (at most MAX_LIVE_LINE_BYTES), kept within this call only.
@@ -179,7 +235,7 @@ export class EventsTail {
         lineBytes += rest.length;
       }
     }
-    // A line cut off at MAX_LIVE_EVENTS_BYTES never ends within what is read: do not read it again.
+    // A line cut off at maxBytes never ends within what is read: do not read it again.
     if (end < size && this.offset < end) {
       this.offset = end;
       this.skipping = true;
@@ -243,9 +299,12 @@ export interface TrackerOptions {
 /**
  * The progress of one run, kept between looks: whether summary.json is there, whether the run
  * stopped writing (unfinished) and each attempt's events.jsonl counts (scanRun, EventsTail). Never
- * reads more of a file than `/files/` serves. One file that cannot be read does not hold back what
- * the others say; attempts no longer on disk (a complete scan) are dropped, and it never holds many
- * more than MAX_SCAN_ATTEMPTS.
+ * reads more of a file than `/files/` serves. The run's dirs are walked on the first look, when its
+ * dir, `tests/` or `attempts/` changed (runDirStamp), when a known attempt's file is no longer a
+ * regular file, and otherwise every RESCAN_EVERY looks (a test whose dir is deeper down is found
+ * then); the looks between only check the attempts already known. One file that cannot be read
+ * does not hold back what the others say; attempts no longer on disk (a complete scan) are dropped,
+ * and it never holds many more than MAX_SCAN_ATTEMPTS.
  */
 export class RunTracker implements Tracker {
   private summary: string | null | undefined;
@@ -254,6 +313,12 @@ export class RunTracker implements Tracker {
   private readonly unfinishedAfterMs: number;
   private readonly now: () => number;
   private readonly newTail: () => EventsTail;
+  /** runDirStamp's key at the last walk; undefined before the first. */
+  private dirKey: string | undefined;
+  /** Looks since the last walk. */
+  private sinceScan = 0;
+  /** Walks of the run's dirs so far. */
+  scans = 0;
 
   constructor(private readonly dir: string, private readonly runParts: readonly string[], opts: TrackerOptions = {}) {
     this.unfinishedAfterMs = opts.unfinishedAfterMs ?? UNFINISHED_AFTER_MS;
@@ -274,12 +339,43 @@ export class RunTracker implements Tracker {
     } catch {
       // Could not be read this time: as it was.
     }
-    let scan: RunScan = { attempts: [], complete: false };
+    const dirs = await runDirStamp(this.dir, this.runParts);
+    const done = new Set<Tracked>();
+    if (dirs.key === this.dirKey && ++this.sinceScan < RESCAN_EVERY) {
+      let gone = false;
+      for (const t of this.tracked.values()) {
+        await this.update(t, out);
+        done.add(t);
+        if (!t.tail.present) gone = true;
+      }
+      // Removed, or swapped for something that is not a regular file: walk now, to drop it.
+      if (gone) await this.scan(dirs.key, done, out);
+    } else {
+      await this.scan(dirs.key, done, out);
+    }
+    const unfinished = summary === null && this.lastChange(dirs) < this.now() - this.unfinishedAfterMs;
+    if (summary !== this.summary || unfinished !== this.unfinished) {
+      this.summary = summary;
+      this.unfinished = unfinished;
+      out.unshift(this.runEvent());
+    }
+    return out;
+  }
+
+  /** Walk the run's dirs: follow the attempts found (those not in `done` are looked at), drop those gone. */
+  private async scan(dirKey: string, done: Set<Tracked>, out: LiveEvent[]): Promise<void> {
+    let scan: RunScan;
     try {
       scan = await scanRun(this.dir, this.runParts);
     } catch {
-      // As above: the attempts already known stay.
+      // Could not be walked this time: the attempts already known are looked at, and it is walked again next look.
+      for (const t of this.tracked.values()) if (!done.has(t)) await this.update(t, out);
+      this.dirKey = undefined;
+      return;
     }
+    this.scans++;
+    this.dirKey = dirKey;
+    this.sinceScan = 0;
     const found = new Set<string>();
     for (const a of scan.attempts) {
       const key = `${a.n}/${a.testId}`;
@@ -289,29 +385,26 @@ export class RunTracker implements Tracker {
         t = { ...a, tail: this.newTail() };
         this.tracked.set(key, t);
       }
-      try {
-        if (await t.tail.update(this.dir, t.parts)) out.push(progressEvent(t));
-      } catch {
-        // This file could not be read this time (I/O error): the others' changes still go out.
-      }
+      if (!done.has(t)) await this.update(t, out);
     }
     // An incomplete scan (cut short, or a dir not readable this time) proves nothing about what it
     // did not find; past what one scan reports, though, the oldest are dropped all the same.
     if (scan.complete || this.tracked.size > MAX_SCAN_ATTEMPTS) for (const key of [...this.tracked.keys()]) if (!found.has(key)) this.tracked.delete(key);
-    const unfinished = summary === null && (await this.lastChange()) < this.now() - this.unfinishedAfterMs;
-    if (summary !== this.summary || unfinished !== this.unfinished) {
-      this.summary = summary;
-      this.unfinished = unfinished;
-      out.unshift(this.runEvent());
+  }
+
+  private async update(t: Tracked, out: LiveEvent[]): Promise<void> {
+    try {
+      if (await t.tail.update(this.dir, t.parts)) out.push(progressEvent(t));
+    } catch {
+      // This file could not be read this time (I/O error): the others' changes still go out.
     }
-    return out;
   }
 
   /** runs.ts lastChange, with the mtimes the tails saw. */
-  private async lastChange(): Promise<number> {
-    let latest = await mtimeInside(this.dir, [...this.runParts, 'tests']);
+  private lastChange(dirs: RunDirStamp): number {
+    let latest = dirs.tests;
     for (const t of this.tracked.values()) latest = Math.max(latest, t.tail.mtimeMs);
-    return latest === Number.NEGATIVE_INFINITY ? mtimeInside(this.dir, this.runParts) : latest;
+    return latest === Number.NEGATIVE_INFINITY ? dirs.run : latest;
   }
 
   private get complete(): boolean {
@@ -393,40 +486,68 @@ interface Client {
 }
 
 /**
- * One run being looked at: by its streams (`clients`, on a timer) and by `/api/progress`. One look
- * at a time (`looking`, which both share). A watcher whose last client left during a look is
- * orphaned: the look removes it when it ends, unless a client came back meanwhile.
+ * One run being looked at: by its streams (`clients`, on a timer) and by `/api/progress`
+ * (`waiters`). One look at a time (`looking`, which both share). A watcher whose last client left
+ * during a look is orphaned: the look removes it when it ends, unless a client came back meanwhile.
  */
 interface Watcher {
   runId: string;
   tracker: Tracker;
   clients: Set<Client>;
+  /** `/api/progress` requests waiting for the look in flight. */
+  waiters: number;
   timer: NodeJS.Timeout | undefined;
   looking: Promise<void> | undefined;
-  /** At least one look is done, so `tracker` holds the run's state. */
+  /** At least one look succeeded, so `tracker` holds the run's state. */
   polled: boolean;
+  /** A look failed since the last that succeeded: what the tracker took in then was sent to no one, so every client gets the whole state next. */
+  resync: boolean;
+  /** How long the last look took (ms). */
+  lastLookMs: number;
+}
+
+/** What one look at a run's dir gave: its changes, or (ok false) nothing, as it threw or timed out. */
+interface Look {
+  ok: boolean;
+  changes: LiveEvent[];
 }
 
 /** How LiveHub makes a tracker for a run (tests count its looks). */
 export type NewTracker = (runParts: readonly string[]) => Tracker;
 
+export interface HubHooks {
+  /** Default: a RunTracker of the run. */
+  newTracker?: NewTracker;
+  /** Default LOOK_TIMEOUT_MS. */
+  lookTimeoutMs?: number;
+}
+
+const TIMED_OUT = Symbol('timed out');
+
 /**
  * The event streams of one server. One watcher per run, shared by its streams and by
  * `/api/progress`, so a run's dir is never looked at twice at once, and at most `maxPolls` dirs are
  * looked at, over every run. A watcher polls while a client is connected and stops with the last
- * one. Timers are unref'd and cleared on close, and every stream ends when its client goes away or
- * the server closes.
+ * one; between two looks it waits `pollMs`, or twice as long as the last look took when that is
+ * longer. A look that waited for a slot is not made when nobody waits for it any more, and one
+ * that takes longer than `lookTimeoutMs` gives its slot back and counts as failed: the run is not
+ * looked at again until that look ends. Timers are unref'd and cleared on close, and every stream
+ * ends when its client goes away or the server closes.
  */
 export class LiveHub {
   private readonly clients = new Set<Client>();
   private readonly watchers = new Map<string, Watcher>();
   private readonly slots: Slots;
   private readonly newTracker: NewTracker;
+  private readonly lookTimeoutMs: number;
+  /** Runs whose last look timed out and has not ended yet. */
+  private readonly stuck = new Set<string>();
   private closed = false;
 
-  constructor(dir: string, private readonly opts: Required<LiveOptions>, newTracker?: NewTracker) {
+  constructor(dir: string, private readonly opts: Required<LiveOptions>, hooks: HubHooks = {}) {
     this.slots = new Slots(opts.maxPolls);
-    this.newTracker = newTracker ?? ((parts) => new RunTracker(dir, parts, { unfinishedAfterMs: opts.unfinishedAfterMs }));
+    this.newTracker = hooks.newTracker ?? ((parts) => new RunTracker(dir, parts, { unfinishedAfterMs: opts.unfinishedAfterMs }));
+    this.lookTimeoutMs = hooks.lookTimeoutMs ?? LOOK_TIMEOUT_MS;
   }
 
   /** Streams open now. */
@@ -447,7 +568,8 @@ export class LiveHub {
   /**
    * `/api/progress`: the watcher's state when the run is followed (its timer keeps it fresh), else
    * one look now, shared with every request for the run that comes meanwhile. Undefined when the
-   * server is closed or MAX_WAITING_LOOKS looks wait already: answer 503.
+   * server is closed, MAX_WAITING_LOOKS looks wait already, or no look at the run has succeeded
+   * yet (it failed or timed out): answer 503.
    */
   async progress(runId: string, runParts: readonly string[]): Promise<RunProgress | undefined> {
     if (this.closed) return undefined;
@@ -457,8 +579,13 @@ export class LiveHub {
       if (this.slots.waiting >= MAX_WAITING_LOOKS) return undefined;
       w = this.watcher(runId, runParts);
     }
-    await this.look(w);
-    return w.tracker.snapshot();
+    w.waiters++;
+    try {
+      await this.look(w);
+    } finally {
+      w.waiters--;
+    }
+    return this.closed || !w.polled ? undefined : w.tracker.snapshot();
   }
 
   /**
@@ -501,7 +628,7 @@ export class LiveHub {
   }
 
   private watcher(runId: string, runParts: readonly string[]): Watcher {
-    const w: Watcher = { runId, tracker: this.newTracker(runParts), clients: new Set(), timer: undefined, looking: undefined, polled: false };
+    const w: Watcher = { runId, tracker: this.newTracker(runParts), clients: new Set(), waiters: 0, timer: undefined, looking: undefined, polled: false, resync: false, lastLookMs: 0 };
     this.watchers.set(runId, w);
     return w;
   }
@@ -516,38 +643,75 @@ export class LiveHub {
     if (!w.looking) {
       clearTimeout(w.timer);
       w.timer = undefined;
-      w.looking = this.poll(w).then((changes) => {
+      w.looking = this.poll(w).then((look) => {
         w.looking = undefined;
-        this.deliver(w, changes);
+        this.deliver(w, look);
       });
     }
     return w.looking;
   }
 
-  /** The tracker's changes, once a slot is free; undefined when the hub closed meanwhile. */
-  private async poll(w: Watcher): Promise<LiveEvent[] | undefined> {
+  /**
+   * The tracker's changes, once a slot is free. Undefined, with no look made, when the hub closed
+   * or the watcher went meanwhile, or nobody waits for it any more (its clients left).
+   */
+  private async poll(w: Watcher): Promise<Look | undefined> {
     const release = await this.slots.take();
     try {
-      if (this.closed) return undefined;
-      return await w.tracker.poll();
+      if (this.closed || this.watchers.get(w.runId) !== w || (w.clients.size === 0 && w.waiters === 0)) return undefined;
+      // Its last look is still running past its deadline: never two at once on one run's files.
+      if (this.stuck.has(w.runId)) return { ok: false, changes: [] };
+      const started = performance.now();
+      const running = w.tracker.poll();
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+        timer = setTimeout(() => resolve(TIMED_OUT), this.lookTimeoutMs);
+        timer.unref();
+      });
+      try {
+        const changes = await Promise.race([running, deadline]);
+        if (changes !== TIMED_OUT) return { ok: true, changes };
+        const runId = w.runId;
+        this.stuck.add(runId);
+        running.then(
+          () => this.stuck.delete(runId),
+          () => this.stuck.delete(runId),
+        );
+        return { ok: false, changes: [] };
+      } finally {
+        clearTimeout(timer);
+        w.lastLookMs = performance.now() - started;
+      }
     } catch {
       // The dir could not be read this time (being written, removed): look again next time.
-      return [];
+      return { ok: false, changes: [] };
     } finally {
       release();
     }
   }
 
-  /** Send a look's changes (the whole state to a client that joined since), then poll on or stop. */
-  private deliver(w: Watcher, changes: LiveEvent[] | undefined): void {
-    if (this.closed || changes === undefined || this.watchers.get(w.runId) !== w) return;
-    w.polled = true;
-    for (const c of [...w.clients]) {
-      const events = c.primed ? changes : w.tracker.events();
-      c.primed = true;
-      if (events.length > 0) this.send(c, events.map(formatEvent).join(''));
+  /** How long to wait before the next look: pollMs, or twice as long as the last look took. */
+  private nextLookIn(w: Watcher): number {
+    return Math.max(this.opts.pollMs, Math.ceil(2 * w.lastLookMs));
+  }
+
+  /** Send a look's changes (the whole state to a client that joined since, or to all after a failed look), then poll on or stop. */
+  private deliver(w: Watcher, look: Look | undefined): void {
+    if (this.closed || this.watchers.get(w.runId) !== w) return;
+    if (look?.ok) {
+      w.polled = true;
+      const resync = w.resync;
+      w.resync = false;
+      for (const c of [...w.clients]) {
+        const events = c.primed && !resync ? look.changes : w.tracker.events();
+        c.primed = true;
+        if (events.length > 0) this.send(c, events.map(formatEvent).join(''));
+      }
+    } else if (look) {
+      w.resync = true;
     }
-    if (w.clients.size > 0) this.schedule(w, this.opts.pollMs);
+    // A look skipped because nobody waited, while a client came back: look again at once.
+    if (w.clients.size > 0) this.schedule(w, look ? this.nextLookIn(w) : 0);
     else this.watchers.delete(w.runId);
   }
 

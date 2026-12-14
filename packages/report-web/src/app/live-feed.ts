@@ -3,10 +3,12 @@
 // one for as long as it is open: with a stream in every tab, the sixth tab would leave every other
 // request of the viewer waiting. So a tab holds its stream only while it is visible, and opens it
 // again (and reloads its page) when it is shown; with Web Locks and BroadcastChannel, one visible
-// tab per run holds the stream and passes its events to the others. A stream the server refused or
-// closed is opened again after a delay that grows, unless the progress route answers 4xx (the run
-// or the session is gone): then the feed stops.
-import { liveUrl, progressUrl } from './model.js';
+// tab per run holds the stream and passes its events to the others; it keeps the latest of each
+// (one per run and per attempt) and hands them to a tab that starts following, which may have loaded
+// its page before it could hear them. A stream the server refused or closed is opened again after a
+// delay that grows, unless the progress route answers 4xx (the run or the session is gone): then
+// the feed stops until the page follows the run again.
+import { liveUrl, parseLiveEvent, progressUrl } from './model.js';
 
 /** EventSource.CLOSED. */
 const CLOSED = 2;
@@ -15,6 +17,10 @@ export const LIVE_EVENT_TYPES = ['run-updated', 'test-progress'] as const;
 /** The first delay before opening a stream the server refused or closed, in ms; it doubles each time, up to MAX_REOPEN_DELAY_MS. */
 export const REOPEN_DELAY_MS = 5000;
 export const MAX_REOPEN_DELAY_MS = 60_000;
+/** Latest events the tab with the stream keeps for a tab that starts following; past this, that tab reloads its page instead. */
+export const MAX_KEPT_EVENTS = 4096;
+/** The longest tab id a `hello` may carry. */
+const MAX_TAB_ID = 64;
 
 export type FeedState =
   /** Opening the stream, or waiting for the tab that holds it. */
@@ -86,23 +92,55 @@ export interface FeedHandlers {
   onRefresh(runId: string): void;
 }
 
+interface RelayedEvent {
+  type: string;
+  data: string;
+}
+
 /** Messages between the tabs that follow one run. */
 type Relay =
-  | { kind: 'event'; type: string; data: string }
+  | ({ kind: 'event' } & RelayedEvent)
   | { kind: 'state'; state: FeedState }
-  /** A tab that starts following asks the tab with the stream for its state. */
-  | { kind: 'hello' };
+  /** A tab that starts following (`id`) asks the tab with the stream for its state and latest events. */
+  | { kind: 'hello'; id: string }
+  /** The answer to `id`'s hello: the latest event of the run and of each attempt; `refresh`: more were seen than kept. */
+  | { kind: 'catch-up'; to: string; events: RelayedEvent[]; refresh: boolean };
 
 const isState = (v: unknown): v is FeedState => typeof v === 'string' && Object.hasOwn(STATE_TEXT, v);
+const isTabId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_TAB_ID;
 
+function parseEvent(v: unknown): RelayedEvent | undefined {
+  if (typeof v !== 'object' || v === null) return undefined;
+  const m = v as Record<string, unknown>;
+  return (LIVE_EVENT_TYPES as readonly unknown[]).includes(m.type) && typeof m.data === 'string' ? { type: m.type as string, data: m.data } : undefined;
+}
+
+/** A message from another tab (anything may come on the channel), or undefined when it is not one of these. */
 function parseRelay(v: unknown): Relay | undefined {
   if (typeof v !== 'object' || v === null) return undefined;
   const m = v as Record<string, unknown>;
-  if (m.kind === 'hello') return { kind: 'hello' };
-  if (m.kind === 'state' && isState(m.state)) return { kind: 'state', state: m.state };
-  if (m.kind === 'event' && (LIVE_EVENT_TYPES as readonly unknown[]).includes(m.type) && typeof m.data === 'string') return { kind: 'event', type: m.type as string, data: m.data };
+  if (m.kind === 'hello') return isTabId(m.id) ? { kind: 'hello', id: m.id } : undefined;
+  if (m.kind === 'state') return isState(m.state) ? { kind: 'state', state: m.state } : undefined;
+  if (m.kind === 'event') {
+    const e = parseEvent(m);
+    return e && { kind: 'event', ...e };
+  }
+  if (m.kind === 'catch-up' && isTabId(m.to) && typeof m.refresh === 'boolean' && Array.isArray(m.events) && m.events.length <= MAX_KEPT_EVENTS) {
+    const events = m.events.map(parseEvent);
+    return events.every((e) => e !== undefined) ? { kind: 'catch-up', to: m.to, events, refresh: m.refresh } : undefined;
+  }
   return undefined;
 }
+
+/** What a newer event of the same kind replaces: the run's state, or one attempt's counts. Undefined for an event the page would drop. */
+function eventKey(type: string, data: string): string | undefined {
+  const e = parseLiveEvent(type, data);
+  if (!e) return undefined;
+  return e.event === 'run-updated' ? e.event : `${e.event}\n${e.data.attempt}\n${e.data.testId}`;
+}
+
+let tabIds = 0;
+const newTabId = (): string => `${Math.random().toString(36).slice(2, 12)}-${(++tabIds).toString(36)}`;
 
 /** The lock and channel name for a run: per origin, so per report server. */
 export const feedName = (runId: string): string => `appolo-live:${runId}`;
@@ -121,6 +159,10 @@ export class LiveFeed {
   private release: (() => void) | undefined;
   /** This tab opens the stream itself: it has the lock, or there are no locks. */
   private holder = false;
+  /** The holder's latest event per run and attempt (eventKey), for a tab that starts following. */
+  private readonly latest = new Map<string, RelayedEvent>();
+  /** More events were seen than `latest` keeps. */
+  private overflow = false;
 
   constructor(private readonly deps: FeedDeps, private readonly on: FeedHandlers) {
     deps.document.addEventListener('visibilitychange', this.onVisibility);
@@ -135,9 +177,12 @@ export class LiveFeed {
     return this.state;
   }
 
-  /** Follow `runId`'s stream, keep following it (the same run: nothing happens), or (undefined) stop. */
+  /**
+   * Follow `runId`'s stream, keep following it (the same run: nothing happens), or (undefined) stop.
+   * The same run after it stopped (4xx) is followed again: the page found it there after all.
+   */
   follow(runId: string | undefined): void {
-    if (runId === this.runId) return;
+    if (runId === this.runId && this.state !== 'stopped') return;
     this.letGo();
     this.runId = runId;
     this.delay = REOPEN_DELAY_MS;
@@ -184,10 +229,11 @@ export class LiveFeed {
     }
     const ch = channel(feedName(runId));
     this.channel = ch;
+    const id = newTabId();
     ch.addEventListener('message', (ev) => {
-      if (session === this.session) this.onRelay(session, runId, parseRelay(ev.data));
+      if (session === this.session) this.onRelay(session, runId, id, parseRelay(ev.data));
     });
-    ch.postMessage({ kind: 'hello' } satisfies Relay);
+    ch.postMessage({ kind: 'hello', id } satisfies Relay);
     const lock = new AbortController();
     this.lock = lock;
     locks
@@ -204,17 +250,34 @@ export class LiveFeed {
       .catch(() => undefined);
   }
 
-  private onRelay(session: number, runId: string, m: Relay | undefined): void {
+  private onRelay(session: number, runId: string, id: string, m: Relay | undefined): void {
     if (!m) return;
     if (this.holder) {
-      if (m.kind === 'hello') this.post({ kind: 'state', state: this.state });
+      if (m.kind !== 'hello') return;
+      this.post({ kind: 'state', state: this.state });
+      this.post({ kind: 'catch-up', to: m.id, events: [...this.latest.values()], refresh: this.overflow });
       return;
     }
     if (m.kind === 'event') this.on.onEvent(runId, m.type, m.data);
     else if (m.kind === 'state') {
       if (m.state === 'stopped') this.stop(runId);
       else this.setState(m.state);
+    } else if (m.kind === 'catch-up' && m.to === id) {
+      // What the holder heard before this tab listened (its page may be older): as if heard now.
+      for (const e of m.events) {
+        if (session !== this.session) return;
+        this.on.onEvent(runId, e.type, e.data);
+      }
+      if (m.refresh && session === this.session) this.on.onRefresh(runId);
     }
+  }
+
+  /** Keep `type`'s latest event for a tab that starts following. */
+  private keep(type: string, data: string): void {
+    const key = eventKey(type, data);
+    if (key === undefined) return;
+    if (this.latest.has(key) || this.latest.size < MAX_KEPT_EVENTS) this.latest.set(key, { type, data });
+    else this.overflow = true;
   }
 
   private connect(session: number, runId: string): void {
@@ -223,6 +286,7 @@ export class LiveFeed {
     for (const type of LIVE_EVENT_TYPES) {
       source.addEventListener(type, (ev) => {
         if (session !== this.session || typeof ev.data !== 'string') return;
+        this.keep(type, ev.data);
         this.post({ kind: 'event', type, data: ev.data });
         this.on.onEvent(runId, type, ev.data);
       });
@@ -302,5 +366,7 @@ export class LiveFeed {
     this.channel?.close();
     this.channel = undefined;
     this.holder = false;
+    this.latest.clear();
+    this.overflow = false;
   }
 }

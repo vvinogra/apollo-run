@@ -39,7 +39,8 @@ following it.
 A run killed before it wrote summary.json would look in progress forever: once none of its
 events.jsonl (nor its `tests/` dir) has changed for 10 minutes (`live.unfinishedAfterMs`), it is
 listed and shown as **Unfinished**, not live, and the page stops following it. Written to again,
-it is in progress again.
+it is in progress again: a page showing it asks `/api/progress` again every minute while its tab
+is visible (and at once when the tab is shown again), and follows the run again once it is.
 
 - `GET /api/progress?run=<id>`: the run's tests and, per attempt, how many step-end lines its
   events.jsonl has, the last one's status and the result line's status once written (`complete`
@@ -51,8 +52,12 @@ it is in progress again.
   `test-progress` (`{ testId, attempt, steps, lastStatus, result }`, when an attempt's events.jsonl
   gets new lines). The page re-fetches what an event names through the usual routes.
 - The server polls each followed run (one watcher per run, shared by its streams and by
-  `/api/progress`; `fs.stat`-level checks every 500 ms) and reads only the bytes appended since its
-  last look, through the same no-follow, non-blocking opens as `/files/`. Nothing of a line is
+  `/api/progress`; `fs.stat`-level checks every 500 ms, or twice as long as the last look took when
+  that is longer) and reads only the bytes appended since its last look, through the same
+  no-follow, non-blocking opens as `/files/`. A look lstats each known events.jsonl under its dir's
+  real path (resolved once) and opens only those whose size, mtime or inode changed; it walks the
+  run's dirs for new tests only when the run's dir, `tests/` or `attempts/` changed, a known file
+  is gone, or every 4th look (a test whose dir is deeper down is found then). Nothing of a line is
   kept between looks: one without its newline yet is read again, from its start, at the next look;
   a longer one than 4 MiB is skipped, and a file stops being counted after 256 MiB. A file
   replaced, shrunk or emptied and written again in place (its first 4 KiB differ) is counted again
@@ -63,7 +68,15 @@ it is in progress again.
   comes, while a look is running waits for that look instead of starting another, and a watcher
   whose last stream left during a look is removed by that look (a stream that comes back meanwhile
   keeps it). At most 4 dirs are looked at at once over all runs (`live.maxPolls`); the others wait,
-  and `/api/progress` answers 503 when 32 looks wait already.
+  and `/api/progress` answers 503 when 32 looks wait already. A look nobody waits for any more
+  (its streams left while it waited) is not made, and one that takes longer than 10 s gives its
+  slot back and counts as failed: the run is not looked at again until it ends, its streams then
+  get the whole state again, and `/api/progress` answers 503 for a run no look has succeeded for.
+- `/api/runs` reuses what it found for each run: a summary.json is read again only when its inode,
+  size or mtime changed, and a run without one is walked again when its dir, `tests/` or
+  `attempts/` changed, else at most every 30 s (lines appended to an events.jsonl change no dir, so
+  its test count and whether it is unfinished can be that much behind). Requests that come while
+  the dir is being listed share that listing.
 - Limits (`serveReport({ live: { pollMs, heartbeatMs, maxClients, maxPolls, unfinishedAfterMs } })`):
   16 streams at once over all runs (one more gets 503 with `Retry-After`), a heartbeat comment
   every 15 s, a stream closed when its client stops reading (1 MiB queued). Streams end when the
@@ -73,9 +86,13 @@ it is in progress again.
   six connections per host over HTTP/1.1, and a stream in every open tab would leave the viewer's
   other requests waiting. A tab shown again opens its stream and reloads its page. Where Web Locks
   and BroadcastChannel are there, one visible tab per run holds the stream and passes its events
-  on to the others. A stream the server refused or closed is opened again after 5 s, then 10, 20,
-  up to 60 s, unless `/api/progress` answers 4xx (the run or the session is gone): then the page
-  stops following and says why.
+  on to the others; it keeps the latest event of the run and of each attempt and hands them to a
+  tab that starts following, whose page may have loaded before it could hear them. A stream the
+  server refused or closed is opened again after 5 s, then 10, 20, up to 60 s, unless
+  `/api/progress` answers 4xx (the run or the session is gone): then the page stops following and
+  says why, until a later load finds the run again.
+- A page the server cannot answer for now (503, or not reachable) is loaded again after 2 s, then
+  4, 8, up to 30 s: a first load says so meanwhile, a page already shown keeps what it shows.
 - A run written into a dir that still holds an older summary.json shows that summary until the new
   one replaces it. The live test view fetches the attempt's whole events.jsonl on each change, as
   `/files/` has no byte ranges yet (appolo-gqi.4).
@@ -129,7 +146,9 @@ never guessed.
 - `static/`: `index.html` and `report.css` (not built).
 - `src/app/`: the browser modules, compiled by `tsc` to `dist/app/` and loaded as ES modules
   (no framework, no bundler). `model.ts` is pure and shared with Node; `views.ts` builds DOM nodes
-  and puts every value from the artifacts in a text node; `main.ts` routes on `location.hash`.
+  and puts every value from the artifacts in a text node; `main.ts` routes on `location.hash`;
+  `live-feed.ts` follows a run's event stream and `refresh-controller.ts` decides when a view is
+  loaded again (both without the DOM, so they are tested in Node with fakes).
 - `src/server.ts`: `serveReport`; `src/runs.ts`: the runs in a dir and the attempts found on disk;
   `src/live.ts`: the progress reader and the event streams.
 

@@ -20,4 +20,4 @@
 - [x] 3.2 Runner: `runTest` takes a driver per role, runs `remember` steps and fills `${memory.x}`
 - [x] 3.3 Runner: `runSuite` leases with several drivers, released together
 - [x] 3.4 CLI: `appolo run` leases every role of a multi-device test, with per-role app ids; `--device` rejected for them
-- [x] 3.5 Tests: pool unit tests, runner unit tests, end-to-end test with two FakeApps (`packages/cli/src/multi-device.test.ts`). The on-device case with two emulators waits for the Android emulator CI job and is tracked as a follow-up bead under `appolo-ins`.
+- [x] 3.5 Tests: pool unit tests, runner unit tests, end-to-end test with two FakeApps (`packages/cli/src/multi-device.test.ts`). The on-device case with two emulators waits for the Android emulator CI job and is tracked as follow-up bead `appolo-ins.4`.

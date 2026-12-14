@@ -275,17 +275,17 @@ jobs:
         run: |
           set -euo pipefail
           sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
-          runtime=$(xcrun simctl list runtimes --json | node -e '
+          # The runtime matching the SDK, and the newest iPhone that runtime supports.
+          read -r runtime devtype < <(xcrun simctl list runtimes --json | node -e '
             const want = process.argv[1];
             const rs = JSON.parse(require("fs").readFileSync(0, "utf8")).runtimes
               .filter((r) => r.isAvailable && r.platform === "iOS" && (r.version === want || r.version.startsWith(want + ".")));
             if (!rs.length) { console.error(`no iOS ${want} runtime`); process.exit(1); }
-            console.log(rs[0].identifier);' "$sdk")
-          devtype=$(xcrun simctl list devicetypes --json | node -e '
-            const ts = JSON.parse(require("fs").readFileSync(0, "utf8")).devicetypes.filter((t) => /^iPhone \d+$/.test(t.name));
-            ts.sort((a, b) => Number(b.name.split(" ")[1]) - Number(a.name.split(" ")[1]));
-            if (!ts.length) process.exit(1);
-            console.log(ts[0].identifier);')
+            const phones = (rs[0].supportedDeviceTypes ?? []).filter((t) => /^iPhone \d+$/.test(t.name));
+            phones.sort((a, b) => Number(b.name.split(" ")[1]) - Number(a.name.split(" ")[1]));
+            if (!phones.length) { console.error(`no iPhone for ${rs[0].identifier}`); process.exit(1); }
+            console.log(rs[0].identifier, phones[0].identifier);' "$sdk")
+          test -n "$runtime" && test -n "$devtype"
           udid=$(xcrun simctl create appolo-ci "$devtype" "$runtime")
           echo "iOS $sdk, $runtime, $devtype -> $udid"
           xcrun simctl boot "$udid"

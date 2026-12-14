@@ -181,6 +181,13 @@ export class Adb {
     }
   }
 
+  /** Whether `adb reverse --list` on this device holds `tcp:<port> tcp:<port>`. */
+  async hasReverse(serial: string, port: number): Promise<boolean> {
+    assertPort(port);
+    const out = await this.checked(serial, ['reverse', '--list'], { timeoutMs: 15_000 });
+    return out.split('\n').some((l) => l.trim().endsWith(`tcp:${port} tcp:${port}`));
+  }
+
   async listForwards(serial?: string): Promise<{ serial: string; local: string; remote: string }[]> {
     const out = await this.checked(serial, ['forward', '--list'], { timeoutMs: 15_000 });
     return out.split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 3)

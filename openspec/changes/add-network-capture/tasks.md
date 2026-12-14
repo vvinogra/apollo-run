@@ -12,7 +12,7 @@
 
 ## 3. Device hooks
 
-- [x] 3.1 Android proxy (`http_proxy` + `adb reverse`, reset on lease and cleanup) and iOS simulator CA
+- [x] 3.1 Android proxy (`http_proxy` + `adb reverse`, a crashed run's leftover cleared on attach, reset on detach and cleanup) and iOS simulator CA
 - [x] 3.2 Tests: commands, cleanup on abort, allowlist
 
 ## 4. CLI and report (with the main thread)

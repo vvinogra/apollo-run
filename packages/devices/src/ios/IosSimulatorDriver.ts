@@ -12,7 +12,7 @@
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
 import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
@@ -334,6 +334,11 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (!isAbsolute(cert) || cert.startsWith('-')) throw new TypeError(`CA certificate path must be absolute: ${JSON.stringify(cert)}`);
     const st = await stat(cert).catch(() => undefined);
     if (!st?.isFile()) throw new Error(`CA certificate not found: ${cert}`);
+    if (st.size > 64 * 1024) throw new Error(`CA certificate is larger than 64 KB: ${cert}`);
+    const pem = await readFile(cert, 'utf8');
+    // mitmproxy's confdir also holds mitmproxy-ca.pem, the key and the certificate together.
+    if (/PRIVATE KEY/.test(pem)) throw new Error(`refusing ${cert}: it holds a private key; pass the certificate (mitmproxy-ca-cert.pem)`);
+    if (!pem.includes('-----BEGIN CERTIFICATE-----')) throw new Error(`not a PEM certificate: ${cert}`);
     await this.hostAction('attach_proxy', ['keychain', this.udid, 'add-root-cert', cert], signal);
   }
 

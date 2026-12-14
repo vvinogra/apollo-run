@@ -575,6 +575,7 @@ test('ios images: gallery through simctl addmedia; the simulator has no camera',
 
 test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, undone by detach', async () => {
   const { host, proxy } = proxyHost('127.0.0.1:7777');
+  host.hooks.unshift((c) => (c.args.join(' ').endsWith('reverse --list') ? { code: 0, stdout: 'UsbFfs tcp:7777 tcp:7777\n', stderr: '' } : undefined));
   const { driver } = makeAndroid({ host });
   await driver.start();
   try {
@@ -582,6 +583,7 @@ test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, 
     await driver.attachProxy({ port: 8080 });
     assert.deepEqual(host.calls.slice(n).map((c) => c.args.slice(2).join(' ')), [
       'shell settings get global http_proxy',
+      'reverse --list',
       'shell settings put global http_proxy :0',
       'reverse --remove tcp:7777',
       'reverse tcp:8080 tcp:8080',
@@ -618,7 +620,9 @@ test('android capture proxy: dispose resets it; detaching while offline keeps th
 test('ios simulator capture: the CA becomes a trusted root; nothing else changes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'appolo-ca-'));
   const cert = join(dir, 'mitmproxy-ca-cert.pem');
-  writeFileSync(cert, '-----BEGIN CERTIFICATE-----\n');
+  writeFileSync(cert, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
+  const keyed = join(dir, 'mitmproxy-ca.pem');
+  writeFileSync(keyed, '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nMIIB\n');
   const { driver, host } = makeIos();
   await driver.start();
   try {
@@ -626,8 +630,100 @@ test('ios simulator capture: the CA becomes a trusted root; nothing else changes
     assert.ok(host.simctlCommands().includes(`simctl keychain AAAA-BBBB add-root-cert ${cert}`));
     await assert.rejects(driver.attachProxy!({ port: 8080, caCertPath: join(dir, 'missing.pem') }), /not found/);
     await assert.rejects(driver.attachProxy!({ port: 8080, caCertPath: 'rel.pem' }), /absolute/);
+    await assert.rejects(driver.attachProxy!({ port: 8080, caCertPath: keyed }), /private key/);
+    await assert.rejects(driver.attachProxy!({ port: 8080, caCertPath: dir }), /not found/);
+    const n = host.calls.length;
+    await driver.attachProxy!({ port: 8080 });
+    assert.equal(host.calls.length, n, 'no certificate, nothing to do');
   } finally {
     await driver.dispose();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('android capture proxy: a loopback proxy without its reverse is not ours and is left alone', async () => {
+  const { host, proxy } = proxyHost('127.0.0.1:8888');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await driver.attachProxy({ port: 8080 });
+    assert.ok(!host.adbCommands().includes('reverse --remove tcp:8888'));
+    assert.equal(proxy(), '127.0.0.1:8080');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android capture proxy: a failed attach puts everything back and can be retried', async () => {
+  const { host, proxy } = proxyHost(':0');
+  let fail = true;
+  host.hooks.unshift((c) => (fail && c.args.join(' ').endsWith('reverse tcp:8080 tcp:8080') ? { code: 1, stdout: '', stderr: 'boom' } : undefined));
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await assert.rejects(driver.attachProxy({ port: 8080 }), /boom|failed/);
+    assert.equal(proxy(), ':0');
+    fail = false;
+    await driver.attachProxy({ port: 8080 });
+    assert.equal(proxy(), '127.0.0.1:8080');
+  } finally {
+    await driver.dispose();
+  }
+  assert.equal(proxy(), ':0');
+});
+
+test('android capture proxy: both cleanup orders with offline leave the device online and unproxied', async () => {
+  for (const order of ['attach-first', 'offline-first'] as const) {
+    const { host, proxy } = proxyHost(':0');
+    const { driver } = makeAndroid({ host });
+    await driver.start();
+    if (order === 'attach-first') {
+      await driver.attachProxy({ port: 8080 });
+      await driver.perform({ type: 'set_network', mode: 'offline' });
+    } else {
+      await driver.perform({ type: 'set_network', mode: 'offline' });
+      await driver.attachProxy({ port: 8080 });
+    }
+    await driver.dispose();
+    const cmds = host.adbCommands();
+    assert.equal(proxy(), ':0', order);
+    assert.ok(cmds.lastIndexOf('shell svc wifi enable') > cmds.lastIndexOf('shell svc wifi disable'), order);
+    assert.ok(cmds.includes('reverse --remove tcp:8080'), order);
+  }
+});
+
+test('android capture proxy: dispose during an attach waits for it and still resets the device', async () => {
+  const { host, proxy } = proxyHost(':0');
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  let entered!: () => void;
+  const inFlight = new Promise<void>((r) => { entered = r; });
+  host.hooks.unshift(async (c) => {
+    if (!c.args.join(' ').endsWith('reverse tcp:8080 tcp:8080')) return undefined;
+    entered();
+    await gate;
+    return { code: 0, stdout: '', stderr: '' };
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const attach = driver.attachProxy({ port: 8080 });
+  await inFlight;
+  const disposing = driver.dispose();
+  release();
+  await attach.catch(() => undefined);
+  await disposing;
+  assert.equal(proxy(), ':0', 'never left pointing at a dead proxy');
+  assert.ok(host.adbCommands().includes('reverse --remove tcp:8080'));
+});
+
+test('android capture proxy: detach and going offline at the same time never leave a dead proxy behind', async () => {
+  const { host, proxy } = proxyHost(':0');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await driver.attachProxy({ port: 8080 });
+  await Promise.all([driver.perform({ type: 'set_network', mode: 'offline' }), driver.detachProxy()]);
+  await driver.perform({ type: 'set_network', mode: 'online' });
+  assert.equal(proxy(), ':0');
+  await driver.dispose();
+  assert.equal(proxy(), ':0');
 });

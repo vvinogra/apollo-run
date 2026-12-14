@@ -374,10 +374,14 @@ export class AndroidDriver extends GrpcDriverBase {
     assertPushContent(p);
     let r;
     if (p.androidAction) {
-      // `am broadcast` reports result=0 whether or not anything received it: check for a receiver first.
-      const q = await this.adb.shell(this.serial, ['cmd', 'package', 'query-receivers', '--brief', '-a', p.androidAction, '-p', p.appId], { signal });
-      if (q.code !== 0 || !q.stdout.includes(`${p.appId}/`)) {
-        throw new DriverActionError('send_push', `${p.appId} has no exported receiver for ${p.androidAction}: add a debug receiver for that action (exported, so the shell can reach it)`);
+      // `am broadcast` reports result=0 whether or not anything received it, and the system drops a
+      // broadcast to a non-exported receiver at delivery: check for an exported receiver first.
+      const q = await this.adb.shell(this.serial, ['cmd', 'package', 'query-receivers', '-a', p.androidAction, '-p', p.appId], { signal });
+      const receivers = q.code === 0 ? receiverExports(q.stdout, p.appId) : [];
+      if (!receivers.includes(true)) {
+        throw new DriverActionError('send_push', receivers.length
+          ? `${p.appId}'s receiver for ${p.androidAction} is not exported, so the shell cannot reach it: set android:exported="true" on the debug receiver`
+          : `${p.appId} has no receiver for ${p.androidAction}: add an exported debug receiver for that action`);
       }
       const extras = Object.entries({ title: p.title, body: p.body, ...(p.data ?? {}) }).flatMap(([k, v]) => ['--es', k, v]);
       r = await this.adb.shell(this.serial, ['am', 'broadcast', '-p', p.appId, '-a', p.androidAction, ...extras], { signal });
@@ -442,6 +446,18 @@ export class AndroidDriver extends GrpcDriverBase {
     this.logs = null;
     await this.cleanup.runOne('logcat');
   }
+}
+
+/**
+ * The `exported` flag of each of `appId`'s receivers in `cmd package query-receivers` output
+ * (one ResolveInfo dump per receiver, starting "Receiver #n:" or "ResolveInfo"; its ActivityInfo
+ * holds the component name and `exported=true|false`).
+ */
+export function receiverExports(out: string, appId: string): boolean[] {
+  return out.split(/^(?=\s*(?:Receiver #\d+:|ResolveInfo\{))/m)
+    // The dump names the app as `packageName=<app>` (ActivityInfo) and/or in `<app>/.Receiver`.
+    .filter((block) => block.includes(`${appId}/`) || new RegExp(`\\bpackageName=${appId.replace(/\./g, '\\.')}\\s`).test(block))
+    .map((block) => /\bexported=true\b/.test(block));
 }
 
 export const ANDROID_ENROLL_HINT = 'no fingerprint is enrolled on this emulator: set a screen lock PIN and enroll finger 1 '

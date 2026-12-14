@@ -150,10 +150,34 @@ test('android biometric: an abort during the hold still lifts the finger', async
   }
 });
 
+/** `cmd package query-receivers` output for one receiver of com.example.app (ResolveInfo dump). */
+function receiverDump(exported: boolean): string {
+  return ['Receiver #0:', '  priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
+    '  ActivityInfo:', '    name=com.example.app.debug.PushReceiver', '    packageName=com.example.app',
+    `    enabled=true exported=${exported} directBootAware=false`, '    taskAffinity=null targetActivity=null persistableMode=PERSIST_ROOT_ONLY',
+    '  ComponentInfo: com.example.app/.debug.PushReceiver', ''].join('\n');
+}
+
+test('receiver dumps: several receivers, exported or not', async () => {
+  const { receiverExports } = await import('../android/AndroidDriver.js');
+  assert.deepEqual(receiverExports(receiverDump(true), 'com.example.app'), [true]);
+  assert.deepEqual(receiverExports(receiverDump(false) + receiverDump(true).replace('Receiver #0', 'Receiver #1'), 'com.example.app'), [false, true]);
+  assert.deepEqual(receiverExports('No receivers found\n', 'com.example.app'), []);
+  assert.deepEqual(receiverExports(receiverDump(true), 'com.other.app'), []);
+  const noComponentLine = receiverDump(true).split('\n').filter((l) => !l.includes('ComponentInfo')).join('\n');
+  assert.deepEqual(receiverExports(noComponentLine, 'com.example.app'), [true], 'packageName= alone identifies the app');
+  assert.deepEqual(receiverExports(noComponentLine, 'com.example.ap'), [], 'no prefix match');
+});
+
 test('android push: a shell notification, or a broadcast with extras to the app receiver', async () => {
   const host = new FakeHost();
   host.hooks.push((c) => (c.args.includes('broadcast') ? { code: 0, stdout: `Broadcasting: Intent { act=${c.args[c.args.indexOf('-a') + 1]} pkg=com.example.app }\nBroadcast completed: result=0\n`, stderr: '' } : undefined));
-  host.hooks.push((c) => (c.args.includes('query-receivers') ? { code: 0, stdout: c.args.includes('com.example.app.NOBODY') ? 'No receivers found\n' : 'com.example.app/.debug.PushReceiver\n', stderr: '' } : undefined));
+  host.hooks.push((c) => {
+    if (!c.args.includes('query-receivers')) return undefined;
+    const action = c.args[c.args.indexOf('-a') + 1]!;
+    if (action.endsWith('NOBODY')) return { code: 0, stdout: 'No receivers found\n', stderr: '' };
+    return { code: 0, stdout: receiverDump(!action.endsWith('PRIVATE')), stderr: '' };
+  });
   const { driver } = makeAndroid({ host });
   await driver.start();
   try {
@@ -161,10 +185,11 @@ test('android push: a shell notification, or a broadcast with extras to the app 
     await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Order', body: 'Shipped', data: { order_id: '42' }, androidAction: 'com.example.app.DEBUG_PUSH' });
     const cmds = host.adbCommands();
     assert.ok(cmds.includes("shell cmd notification post -t Sale appolo '50% off; $(reboot)'"), cmds.join('\n'));
-    assert.ok(cmds.includes('shell cmd package query-receivers --brief -a com.example.app.DEBUG_PUSH -p com.example.app'));
+    assert.ok(cmds.includes('shell cmd package query-receivers -a com.example.app.DEBUG_PUSH -p com.example.app'));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.PRIVATE' }), /is not exported/);
     assert.ok(cmds.includes('shell am broadcast -p com.example.app -a com.example.app.DEBUG_PUSH --es title Order --es body Shipped --es order_id 42'));
     await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.SecurityErrorPush' });
-    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.NOBODY' }), /no exported receiver for com\.example\.app\.NOBODY/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.NOBODY' }), /has no receiver for com\.example\.app\.NOBODY/);
     assert.ok(!host.adbCommands().some((c) => c.includes('NOBODY') && c.includes('broadcast')), 'nothing broadcast without a receiver');
     await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, ''])), androidAction: 'com.example.app.DEBUG_PUSH' });
     const n = host.calls.length;

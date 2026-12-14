@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serializeXmlPlist } from '../core/plist.js';
@@ -71,18 +71,37 @@ test('build script: App Store Connect API key options are all-or-nothing and val
 function checkSigning(files: Record<string, string>, git = false): { code: number | null; out: string } {
   const dir = testTempDir('appolo-signing-');
   if (git) assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
+  // Without git the temp dir might still sit inside some work tree: force the walk.
+  const env = git ? process.env : { ...process.env, APPOLO_SIGNING_CHECK_WALK: '1' };
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(join(dir, rel, '..'), { recursive: true });
     writeFileSync(join(dir, rel), body);
   }
-  const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8', env });
   return { code: r.status, out: r.stdout + r.stderr };
 }
 
-test('signing-material check: clean tree passes, the real repo passes', () => {
-  assert.equal(checkSigning({ 'README.md': 'hi', 'a.xcodeproj/project.pbxproj': 'CODE_SIGN_STYLE = Manual;\nDEVELOPMENT_TEAM = "$(APPOLO_TEAM)";\n' }).code, 0);
-  const repo = spawnSync(process.execPath, [signingCheck, root], { encoding: 'utf8' });
-  assert.equal(repo.status, 0, repo.stderr);
+const inGitCheckout = existsSync(join(root, '.git'));
+
+test('signing-material check: a clean tree and team references pass', () => {
+  assert.equal(checkSigning({
+    'README.md': 'hi',
+    'a.xcodeproj/project.pbxproj': 'CODE_SIGN_STYLE = Manual;\nDEVELOPMENT_TEAM = "$(APPOLO_TEAM)";\nDevelopmentTeam = "$(APPOLO_TEAM)";\n',
+    'Signing.xcconfig': 'DEVELOPMENT_TEAM = ${MY_TEAM}\n',
+  }).code, 0);
+});
+
+// The committed tree only; `npm run check:signing` in CI checks the same thing.
+test('signing-material check: tracked files of this repo are clean', { skip: !inGitCheckout && 'not a git checkout' }, () => {
+  const files = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
+  const dir = testTempDir('appolo-signing-repo-');
+  for (const rel of files) {
+    if (!existsSync(join(root, rel)) || !lstatSync(join(root, rel)).isFile()) continue;
+    mkdirSync(join(dir, rel, '..'), { recursive: true });
+    copyFileSync(join(root, rel), join(dir, rel));
+  }
+  const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8', env: { ...process.env, APPOLO_SIGNING_CHECK_WALK: '1' } });
+  assert.equal(r.status, 0, r.stderr);
 });
 
 test('signing-material check: profiles, certificates, keys and team ids fail', () => {
@@ -96,6 +115,8 @@ test('signing-material check: profiles, certificates, keys and team ids fail', (
     ['keys/server.pem', PEM('PRIVATE KEY'), /private key/],
     ['notes/id_ed25519', PEM('OPENSSH PRIVATE KEY'), /private key/],
     ['config/secret.txt', PEM('EC PRIVATE KEY'), /private key/],
+    ['config/release.asc', PEM('PGP PRIVATE KEY BLOCK'), /private key/],
+    ['drivers/x.xcodeproj/project.pbxproj', 'TargetAttributes = {\n  ABC = {\n    DevelopmentTeam = ABCDE12345;\n  };\n};\n', /DevelopmentTeam = ABCDE12345/],
     ['drivers/x.xcodeproj/project.pbxproj', 'DEVELOPMENT_TEAM = ABCDE12345;\n', /DEVELOPMENT_TEAM = ABCDE12345/],
     ['drivers/x.xcodeproj/project.pbxproj', '"DEVELOPMENT_TEAM[sdk=iphoneos*]" = ABCDE12345;\n', /DEVELOPMENT_TEAM\[sdk=iphoneos\*\] = ABCDE12345/],
     ['drivers/Signing.xcconfig', 'DEVELOPMENT_TEAM = ABCDE12345\n', /DEVELOPMENT_TEAM = ABCDE12345/],
@@ -118,7 +139,16 @@ test('signing-material check: in a git work tree, ignored files are skipped and 
   assert.match(r.out, /ios\/build\/dist\.p12/);
 });
 
-test('signed device output is gitignored', () => {
+test('signing-material check: fails instead of walking when git cannot list a work tree', () => {
+  const dir = testTempDir('appolo-signing-badgit-');
+  mkdirSync(join(dir, '.git'));
+  writeFileSync(join(dir, '.git', 'HEAD'), 'not a ref\n');
+  const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8' });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /cannot list files with git/);
+});
+
+test('signed device output is gitignored', { skip: !inGitCheckout && 'not a git checkout' }, () => {
   for (const dir of ['.derived-data-device', '.derived-data-device-unsigned']) {
     const r = spawnSync('git', ['-C', root, 'check-ignore', '-q', `drivers/ios/${dir}/x.mobileprovision`]);
     assert.equal(r.status, 0, dir);

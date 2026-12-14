@@ -7,23 +7,40 @@
 //
 // Checks the files git tracks or would add (tracked plus untracked, not ignored),
 // so build output and local files that .gitignore covers are not reported. Outside
-// a git work tree it walks the directory, skipping only .git and node_modules.
+// a git work tree (or with APPOLO_SIGNING_CHECK_WALK=1) it walks the directory,
+// skipping only .git and node_modules. Inside a work tree where git fails, it fails.
 //
 // Usage: node scripts/check-signing-material.mjs [repo-root]   (default: cwd)
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(process.argv[2] ?? process.cwd());
 const SIGNING_FILE = /\.(mobileprovision|provisionprofile|p12|pfx|cer|der|crt|p8|keychain|keychain-db)$/i;
-const PRIVATE_KEY = /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----/;
+const PRIVATE_KEY = /-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----/;
 // DEVELOPMENT_TEAM, DEVELOPMENT_TEAM[sdk=iphoneos*], quoted or not, in pbxproj (`= X;`) or xcconfig (`= X`).
 const TEAM = /\bDEVELOPMENT_TEAM(\[[^\]\n]*\])?"?[ \t]*=[ \t]*"?([^";\s]*)/g;
+// What Xcode writes to TargetAttributes when a team is picked under Signing & Capabilities.
+const TEAM_ATTRIBUTE = /\bDevelopmentTeam[ \t]*=[ \t]*"?([^";\s]*)/g;
+const isReference = (v) => v.startsWith('$(') || v.startsWith('${');
 const MAX_TEXT = 1_000_000;
 
+function insideGitWorkTree(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (existsSync(path.join(d, '.git'))) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
+
 function gitFiles() {
+  if (process.env.APPOLO_SIGNING_CHECK_WALK === '1' || !insideGitWorkTree(root)) return undefined;
   const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
-  if (r.status !== 0 || r.error) return undefined;
+  if (r.status !== 0 || r.error) {
+    // Walking instead would check ignored build output (a signed runner's profile) and fail
+    // for the wrong reason, or hide that the check did not run: stop instead.
+    console.error(`cannot list files with git in ${root}: ${r.error?.message ?? r.stderr.toString('utf8').trim()}`);
+    process.exit(2);
+  }
   return [...new Set(r.stdout.toString('utf8').split('\0').filter(Boolean))];
 }
 
@@ -60,7 +77,11 @@ for (const rel of gitFiles() ?? walkFiles(root)) {
   if (name === 'project.pbxproj' || name.endsWith('.xcconfig')) {
     for (const m of text.matchAll(TEAM)) {
       const value = m[2] ?? '';
-      if (value && !value.startsWith('$(')) problems.push(`${rel}: DEVELOPMENT_TEAM${m[1] ?? ''} = ${value} (pass APPOLO_IOS_TEAM_ID at build time instead)`);
+      if (value && !isReference(value)) problems.push(`${rel}: DEVELOPMENT_TEAM${m[1] ?? ''} = ${value} (pass APPOLO_IOS_TEAM_ID at build time instead)`);
+    }
+    for (const m of text.matchAll(TEAM_ATTRIBUTE)) {
+      const value = m[1] ?? '';
+      if (value && !isReference(value)) problems.push(`${rel}: DevelopmentTeam = ${value} (a team picked in Xcode; pass APPOLO_IOS_TEAM_ID at build time instead)`);
     }
   }
   if (PRIVATE_KEY.test(text)) problems.push(`${rel}: private key`);

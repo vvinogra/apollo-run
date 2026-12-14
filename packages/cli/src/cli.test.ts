@@ -152,7 +152,9 @@ test('parseRunArgs: --suite, and --tag / --exclude-tag repeated or comma-separat
   for (const bad of [['--suite', ''], ['--tag', ''], ['--tag', 'a,,b'], ['--exclude-tag', ','], ['--tag']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
   }
-  for (const flag of ['--suite <name>', '--tag <list>', '--exclude-tag <list>']) assert.ok(USAGE.includes(flag), flag);
+  for (const flag of ['--suite <name|file>', '--tag <list>', '--exclude-tag <list>']) assert.ok(USAGE.includes(flag), flag);
+  // Both forms are documented: a name in the suites dir, or a file path relative to the current directory.
+  assert.match(USAGE, /--suite <name\|file> +Run a suite: a name in the suites dir \(smoke: \.appolo\/suites\/smoke\.yaml\), or a\n +suite file path relative to the current directory/);
 });
 
 test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
@@ -2101,39 +2103,151 @@ test('test-dsl "CLI tag with a suite": --suite smoke --tag fast runs only the te
     return (await readSummary(w)).tests.map((x) => x.id);
   };
   assert.deepEqual(await ran(['--suite', 'smoke']), ['a', 'b', 'd']);
+  // A suite file path is relative to the current directory (here the workspace root).
+  assert.deepEqual(await ran(['--suite', '.appolo/suites/smoke.yaml', '--tag', 'fast']), ['a', 'd']);
   assert.deepEqual(await ran(['--suite', 'smoke', '--tag', 'fast']), ['a', 'd']);
   assert.deepEqual(await ran(['--suite', 'smoke', '--tag', 'fast', '--exclude-tag', 'slow']), ['a']);
   // Without a suite, --tag keeps a test with any of the tags.
   assert.deepEqual(await ran(['--tag', 'fast']), ['a', 'c', 'd']);
 });
 
-test('test-dsl "iOS-only test on Android": skipped with its reason under --platform android; without --platform it leases only an iOS device', async (t) => {
-  const files = { '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.appolo/tests/a.yaml': TEST_YAML('A') };
-  const w = await world(t, files);
-  const filters: DeviceFilter[] = [];
-  // An Android-only host: a lease for iOS finds no device.
-  w.deps.createPool = () => ({
-    list: async () => [],
+/** An Android-only host: the pool lists one emulator, `emu-1`; a lease for iOS, or for another id, finds no device. */
+function androidHost(filters: DeviceFilter[], extra: DeviceInfo[] = [], lists: { n: number } = { n: 0 }): CliPool {
+  const devices: DeviceInfo[] = [{ id: 'emu-1', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }, ...extra];
+  return {
+    list: async () => {
+      lists.n++;
+      return devices;
+    },
     acquire: async (filter) => {
       filters.push({ ...filter });
-      if (filter.platform === 'ios') throw new Error('no device matches the filter');
-      return new FakeApp(counterApp());
+      if (filter.id !== undefined && !devices.some((d) => d.id === filter.id)) throw new Error(`device ${filter.id} not found`);
+      const device = devices.find((d) => (!filter.platform || d.platform === filter.platform) && (!filter.id || d.id === filter.id));
+      if (!device) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
+      return Object.assign(new FakeApp(counterApp()), { device });
     },
-    release: async (d) => { w.released.push(d); },
-  });
+    release: async () => undefined,
+  };
+}
+
+test('test-dsl "iOS-only test on Android": skipped with its reason under --platform android, with --device of an Android device, and on a host with no iOS device', async (t) => {
+  const iosReason = 'test runs on ios only; the device is android';
+  const noIos = "test runs on ios only; no ios device connected (pass --platform to choose the run's platform)";
+  const files = { '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.appolo/tests/a.yaml': TEST_YAML('A') };
+  const filters: DeviceFilter[] = [];
+  const w = await world(t, files);
+  w.deps.createPool = () => androidHost(filters);
   assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
-  assert.match(w.stdout.text, /^skipped ios-only: test runs on ios only; the device is android$/m);
+  assert.match(w.stdout.text, new RegExp(`^skipped ios-only: ${iosReason}$`, 'm'));
   assert.deepEqual(filters, [{ platform: 'android' }], 'the skipped test leased nothing');
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
 
-  // No --platform: the run cannot skip it before it leases a device, but it never runs on Android.
+  // --device names an Android device, no --platform: the run is planned for android, as with --platform.
   filters.length = 0;
+  const byDevice = await world(t, files);
+  byDevice.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--device', 'emu-1'], byDevice.deps), 0, byDevice.stderr.text + byDevice.stdout.text);
+  assert.match(byDevice.stdout.text, new RegExp(`^skipped ios-only: ${iosReason}$`, 'm'));
+  assert.deepEqual(filters, [{ platform: 'android', id: 'emu-1' }]);
+  const s1 = await readSummary(byDevice);
+  assert.deepEqual(s1.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
+  assert.equal(s1.tests[1]!.message, iosReason);
+  assert.deepEqual(s1.problems, []);
+  // A device the pool does not list: the lease says so, as before.
+  filters.length = 0;
+  const unknown = await world(t, files);
+  unknown.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--device', 'emu-9'], unknown.deps), 2);
+  const s9 = await readSummary(unknown);
+  assert.deepEqual(s9.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', 'infra'], ['ios-only', 'error', 'infra']]);
+  assert.deepEqual(s9.tests.map((x) => x.message), ['not run: no device: device emu-9 not found', 'not run: no device: device emu-9 not found']);
+
+  // No --platform, no --device, and the pool lists no iOS device: skipped with why, through the same reports.
+  filters.length = 0;
+  const lists = { n: 0 };
   const w2 = await world(t, files);
-  w2.deps.createPool = w.deps.createPool;
-  assert.equal(await main(['run'], w2.deps), 2, 'no iOS device: the test is not run');
+  w2.deps.createPool = () => androidHost(filters, [], lists);
+  assert.equal(await main(['run'], w2.deps), 0, w2.stderr.text + w2.stdout.text);
+  assert.deepEqual(filters, [{}], 'the iOS-only test leased nothing');
+  assert.equal(lists.n, 1, 'the devices are listed once, before any lease');
+  assert.match(w2.stdout.text, new RegExp(`^skipped ios-only: ${noIos.replace(/[()]/g, '\\$&')}$`, 'm'));
+  assert.match(w2.stdout.text, /^run .* 1 started {2}1 skipped \(platform\)$/m);
+  assert.doesNotMatch(w2.stderr.text, /problem/, 'a skip is not a problem');
+  const s2 = await readSummary(w2);
+  assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
+  assert.equal(s2.tests[1]!.message, noIos);
+  assert.deepEqual([s2.totals.skipped, s2.totals.platformSkipped], [1, 1]);
+  const art = path.join(w2.root, 'artifacts');
+  assert.ok((await readFile(path.join(art, 'junit.xml'), 'utf8')).includes(`<skipped message="${noIos.replace(/'/g, '&apos;')}"/>`));
+  assert.ok((await readFile(path.join(art, 'summary.md'), 'utf8')).includes(`| ios-only | skipped | platform: ${noIos} | - | - |`));
+
+  // An iOS device the pool lists (busy or not ready, it does not matter): the test waits for it and runs there.
+  filters.length = 0;
+  const w3 = await world(t, files);
+  w3.deps.createPool = () => androidHost(filters, [{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone', osVersion: '18', state: 'booting' }]);
+  assert.equal(await main(['run'], w3.deps), 0, w3.stderr.text + w3.stdout.text);
   assert.deepEqual(filters, [{}, { platform: 'ios' }]);
-  const summary = await readSummary(w2);
-  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['ios-only', 'error', 'infra']]);
+  assert.deepEqual((await readSummary(w3)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['ios-only', 'passed']]);
+});
+
+test('a test for a platform with no connected device is skipped with shards and retries too; when every test is, exit 2 with a problem that says why', async (t) => {
+  const noIos = "test runs on ios only; no ios device connected (pass --platform to choose the run's platform)";
+  const files = {
+    '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nretries: 2\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/pair.yaml': 'name: P\ndevices:\n  alice: {}\n  bob: { platform: ios }\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+    '.appolo/tests/b.yaml': TEST_YAML('B'),
+  };
+  const filters: DeviceFilter[] = [];
+  const w = await world(t, files);
+  w.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--shards', '2', '--retries', '1'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(filters, [{}, {}], 'only a and b leased');
+  const s = await readSummary(w);
+  assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['b', 'passed', null], ['ios-only', 'skipped', 'platform'], ['pair', 'skipped', 'platform']]);
+  assert.deepEqual(s.tests.slice(2).map((x) => x.message), [noIos, 'device role "bob" runs on ios; no ios device connected (pass --platform to choose the run\'s platform)']);
+  assert.deepEqual(s.totals, { tests: 4, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
+
+  // Every selected test is for iOS: no test ran, exit 2 as for an empty suite, and the problem says why.
+  filters.length = 0;
+  const only = await world(t, { '.appolo/tests/ios-only.yaml': files['.appolo/tests/ios-only.yaml'] });
+  only.deps.createPool = () => androidHost(filters);
+  assert.equal(await main(['run', '--shards', '2'], only.deps), 2, only.stderr.text + only.stdout.text);
+  assert.deepEqual(filters, []);
+  const why = "no test ran: every selected test is for a platform with no connected device (ios); connect one, or pass --platform to choose the run's platform";
+  assert.ok(only.stderr.text.includes(`problem (no-device): ${why}\n`), only.stderr.text);
+  const s2 = await readSummary(only);
+  assert.deepEqual(s2.problems, [{ kind: 'no-device', testId: null, message: why, warning: false }]);
+  assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type]), [['ios-only', 'skipped', 'platform']]);
+
+  // A pool that cannot list its devices skips nothing: the lease says what is wrong.
+  filters.length = 0;
+  const unlisted = await world(t, { '.appolo/tests/ios-only.yaml': files['.appolo/tests/ios-only.yaml'] });
+  unlisted.deps.createPool = () => ({ ...androidHost(filters), list: async () => { throw new Error('adb: not found'); } });
+  assert.equal(await main(['run'], unlisted.deps), 2);
+  assert.deepEqual(filters, [{ platform: 'ios' }]);
+  const s3 = await readSummary(unlisted);
+  assert.deepEqual(s3.tests.map((x) => [x.id, x.status, x.reason, x.message]), [['ios-only', 'error', 'infra', 'not run: no device: no ios device connected']]);
+});
+
+test('a run whose tag filters leave out every test exits 2 with a spec problem that says so', async (t) => {
+  const files = {
+    '.appolo/suites/smoke.yaml': 'name: smoke\ntests: ["**/*.yaml"]\ntags: [smoke]\n',
+    '.appolo/tests/a.yaml': 'name: A\ntags: [smoke]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/b.yaml': 'name: B\ntags: [slow]\nsteps:\n  - Tap Next\n',
+  };
+  const cases: [string[], string][] = [
+    [['--tag', 'nosuch'], 'no test matches --tag nosuch (2 left out by tag filters)'],
+    [['--suite', 'smoke', 'a.yaml', '--tag', 'x'], 'no test matches --tag x and the tags of suite "smoke" (1 left out by tag filters)'],
+    [['--exclude-tag', 'smoke,slow'], 'no test matches --exclude-tag smoke,slow (2 left out by tag filters)'],
+  ];
+  for (const [args, message] of cases) {
+    const w = await world(t, files);
+    w.deps.createPool = () => { throw new Error('no pool expected'); };
+    assert.equal(await main(['run', ...args], w.deps), 2, args.join(' '));
+    assert.ok(w.stderr.text.includes(`problem (spec): ${message}\n`), w.stderr.text);
+    assert.deepEqual((await readSummary(w)).problems, [{ kind: 'spec', testId: null, message, warning: false }]);
+  }
 });
 
 test('--platform android with an iOS-only test: junit.xml, summary.json, summary.md and the stdout totals list it as skipped with its reason; exit 0', async (t) => {
@@ -2163,6 +2277,10 @@ test('--platform android with an iOS-only test: junit.xml, summary.json, summary
   assert.deepEqual([s2.totals.tests, s2.totals.skipped, s2.totals.platformSkipped], [1, 1, 1]);
   assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type, x.message]), [['ios-only', 'skipped', 'platform', reason]]);
   assert.match(await readFile(path.join(only.root, 'artifacts', 'junit.xml'), 'utf8'), /<testsuite name="proj" tests="1" failures="0" errors="0" skipped="1"/);
+  // A problem says why nothing ran.
+  const why = 'no test ran: every selected test was skipped, as none runs on android (--platform android)';
+  assert.deepEqual(s2.problems, [{ kind: 'spec', testId: null, message: why, warning: false }]);
+  assert.ok(only.stderr.text.includes(`problem (spec): ${why}\n`), only.stderr.text);
 });
 
 test('the reason of a test skipped for the platform is scrubbed in junit.xml, summary.json and summary.md', async (t) => {

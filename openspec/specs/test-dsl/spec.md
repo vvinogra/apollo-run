@@ -43,12 +43,24 @@ Secrets SHALL be resolved only when text is typed on the device, and SHALL never
 - **THEN** the run is not failed by that secret
 
 ### Requirement: Tag and platform filters
-The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip tests whose `platforms` exclude the device.
+The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip tests whose `platforms` exclude the device: the platform `--platform` names, else that of the device `--device` names. A run left with no test to run SHALL say why.
 
 #### Scenario: iOS-only test on Android
-- **WHEN** a test lists `platforms: [ios]` and the device is Android
+- **WHEN** a test lists `platforms: [ios]` and the device is Android (`--platform android`, or `--device` naming an Android device)
 - **THEN** the test is reported as skipped, with its reason, on stdout and in `junit.xml`, `summary.json` and `summary.md`, and it does not change the exit code
 
 #### Scenario: CLI tag with a suite
 - **WHEN** a suite selects tests tagged `smoke` and the run also passes `--tag fast`
 - **THEN** only tests tagged both `smoke` and `fast` run
+
+#### Scenario: Tags that match no test
+- **WHEN** `--tag nosuch` leaves out every test the run would select
+- **THEN** exit code is 2 and a spec problem on stderr and in `summary.json` names the filter and how many tests it left out
+
+### Requirement: Platform with no device
+Without `--platform` and `--device`, a test whose `platforms` lists one platform SHALL run only on a device of it, and SHALL be skipped as for `--platform` when the device pool knows no device of that platform when the run is planned. A known device of that platform that is busy or not ready SHALL be waited for.
+
+#### Scenario: iOS-only test with no iOS device
+- **WHEN** a test lists `platforms: [ios]`, the run names neither a platform nor a device, and the device pool knows only Android devices
+- **THEN** the test is reported as skipped as for `--platform android`, with a reason that says no iOS device is connected, and it does not change the exit code
+- **AND** when every selected test is skipped so, no test runs, exit code is 2 and a problem says why

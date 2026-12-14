@@ -65,11 +65,11 @@ export interface ExitTest {
 
 /** A run-level problem that is not one test's result. Every kind is exit 2, unless it is a `warning`. */
 export type RunProblemKind =
-  /** The test files or suite could not be loaded or compiled (SpecError). */
+  /** The test files or suite could not be loaded or compiled (SpecError), or they leave no test to run. */
   | 'spec'
   /** Invalid run configuration (BudgetConfigError, bad flags). */
   | 'config'
-  /** No device matched, or the pool could not be reached. */
+  /** No device matched, or the pool could not be reached; or every test is for a platform with no device. */
   | 'no-device'
   /** Releasing, resetting or preparing a device (DeviceSetupError, such as an app install) failed. */
   | 'device'

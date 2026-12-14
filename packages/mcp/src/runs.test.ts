@@ -284,13 +284,39 @@ test('run_suite: runs a suite by name, narrowed by tests; a failing test is outc
   assert.equal(started.exitCode, 1);
   assert.deepEqual(started.tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'failed']]);
   assert.match(started.tests[1]!.message ?? '', /error banner shown/);
-  assert.deepEqual(started.request, { tool: 'run_suite', tests: [], suite: 'smoke', profile: 'flash', platform: null, device: null, env: null });
+  assert.deepEqual(started.request, { tool: 'run_suite', tests: [], suite: 'smoke', tags: [], excludeTags: [], profile: 'flash', platform: null, device: null, env: null });
 
   const narrowed = await call(w, 'run_suite', { suite: 'smoke', tests: ['a'], waitS: 30 });
   assert.deepEqual(narrowed.tests.map((x) => [x.id, x.status]), [['a', 'passed']]);
   const all = await call(w, 'run_suite', { waitS: 30, retries: 0 });
   assert.deepEqual(all.tests.map((x) => x.id), ['a', 'b', 'c']);
   assert.notEqual(all.runId, narrowed.runId);
+});
+
+test('run_test and run_suite take tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem', async (t) => {
+  const w = await world(t, {
+    '.appolo/tests/a.yaml': 'name: A\ntags: [smoke, fast]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/b.yaml': 'name: B\ntags: [smoke]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/c.yaml': 'name: C\ntags: [slow]\nsteps:\n  - Tap Next\n',
+    '.appolo/suites/smoke.yaml': 'name: smoke\ntests: ["**/*.yaml"]\ntags: [smoke]\n',
+  });
+  // With a suite, a test must match one of the suite's tags and one of `tags`.
+  const fast = await call(w, 'run_suite', { suite: 'smoke', tags: ['fast'], waitS: 30 });
+  assert.deepEqual([fast.exitCode, fast.tests.map((x) => x.id)], [0, ['a']]);
+  assert.deepEqual([fast.request.tags, fast.request.excludeTags], [['fast'], []]);
+  const notSlow = await call(w, 'run_test', { tests: ['a', 'b', 'c'], excludeTags: ['slow', 'fast'], waitS: 30 });
+  assert.deepEqual([notSlow.exitCode, notSlow.tests.map((x) => x.id)], [0, ['b']]);
+  const either = await call(w, 'run_suite', { tags: ['fast', 'slow'], waitS: 30 });
+  assert.deepEqual(either.tests.map((x) => x.id), ['a', 'c']);
+
+  const none = await call(w, 'run_test', { tests: ['c'], tags: ['nosuch'], waitS: 30 });
+  assert.deepEqual([none.outcome, none.exitCode, none.tests], ['error', 2, []]);
+  assert.deepEqual(none.problems, [{ kind: 'spec', testId: null, message: 'no test matches --tag nosuch (1 left out by tag filters)', warning: false }]);
+  for (const args of [{ tags: [] }, { tags: [''] }, { excludeTags: ['a\nb'] }, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }]) {
+    const result = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], ...args } });
+    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.match(text(result), /^Input validation error/);
+  }
 });
 
 test('stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released', async (t) => {
@@ -793,6 +819,35 @@ test('status: a test skipped for the platform is listed once with its reason (sc
   assert.deepEqual([only.outcome, only.exitCode], ['error', 2]);
   assert.deepEqual(only.tests.map((x) => [x.id, x.status, x.type, x.message]), [['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android']]);
   assert.deepEqual(only.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+});
+
+test('status: without a platform, a test for a platform the pool lists no device of is skipped for the platform, listed once with why', async (t) => {
+  const emulator: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  let lists = 0;
+  const pool: McpPool = {
+    list: async () => {
+      lists++;
+      return [emulator];
+    },
+    acquire: async (filter) => {
+      assert.notEqual(filter.platform, 'ios', 'no lease for iOS');
+      return Object.assign(new FakeApp(counterApp()), { device: emulator });
+    },
+    release: async () => undefined,
+  };
+  const w = await world(
+    t,
+    { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
+    { runs: { createPool: () => pool } },
+  );
+  const reason = "test runs on ios only; no ios device connected (pass --platform to choose the run's platform)";
+  const status = await call(w, 'run_suite', { waitS: 30 });
+  assert.deepEqual([status.outcome, status.exitCode, lists], ['passed', 0, 1]);
+  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['face-id', 'skipped', 'platform']]);
+  assert.equal(status.tests[1]!.message, reason);
+  assert.deepEqual(status.totals, { tests: 2, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.ok(status.log.includes(`skipped face-id: ${reason}`), status.log.join('\n'));
+  assert.deepEqual(status.problems, []);
 });
 
 test('arguments: paths, names and numbers are validated before anything runs', async (t) => {

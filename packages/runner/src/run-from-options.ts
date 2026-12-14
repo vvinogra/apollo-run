@@ -1,11 +1,11 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
-import { DeviceResetError, type DeviceFilter, type DevicePool, type Driver } from '@appolo/devices';
+import { DeviceResetError, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
 import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@appolo/network';
 import { FileReplayCache } from '@appolo/replay';
-import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SkippedTest, type Workspace } from '@appolo/spec';
 import { hashAppBuild } from './app-hash.js';
 import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
 import { appInstaller } from './app-install.js';
@@ -27,6 +27,20 @@ import { jsonlSink } from './sink.js';
  * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
  * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
  * are `problems` and exit code 2, as runSuite reports them; only a programmer error rejects.
+ *
+ * Which tests run on which platform:
+ * - `--platform` plans the run for it: planRun skips a test whose `platforms:` (or a pinned role)
+ *   exclude it, with its reason; the reports list it as skipped (type `platform`).
+ * - `--device` without `--platform` plans the run for that device's platform, as the pool lists it,
+ *   so a test for the other platform is skipped the same way. A device the pool does not list is
+ *   not looked up further: its lease says `device <id> not found`.
+ * - Neither: a test leases a device of its one platform (its single `platforms:` entry, or a role's),
+ *   else any device (deviceNeeds). Before any lease the pool is listed once: a test that needs a
+ *   platform the pool knows no device of (connected, booting, busy or not: any listed device counts)
+ *   is skipped like a `--platform` skip, with why, instead of failing with "no device". A pool that
+ *   cannot list skips nothing; its leases say what is wrong.
+ * - A run that has nothing left to run (every test skipped, or left out by tag filters) has a
+ *   problem that says why, and exits 2 as an empty suite does.
  */
 
 /** Most tests one run drives at once (`--shards`). */
@@ -59,7 +73,9 @@ export interface RunFromOptions {
   maxRunCostUsd?: number;
   timeoutS?: number;
   maxActions?: number;
+  /** Only devices of this platform; planRun skips the tests for the other one. */
   platform?: 'android' | 'ios';
+  /** Only this device; without `platform`, the run is planned for its platform (as the pool lists it). */
   device?: string;
   /** A models config file (trusted unless inside the workspace or its git checkout), resolved against `cwd`. */
   models?: string;
@@ -114,8 +130,10 @@ export interface RunFromOptionsDeps {
   stdout: TextOutput;
   stderr: TextOutput;
   /**
-   * The device pool, called each time a test needs a device (first when the first test does). The
-   * caller owns it: each lease is released after its test, the pool itself is never shut down here.
+   * The device pool, called each time a test needs a device, and before the first lease to list the
+   * devices when the run has no platform (`--device` without `--platform`, or a test for one
+   * platform). The caller owns it: each lease is released after its test, the pool itself is never
+   * shut down here.
    */
   pool(): DevicePool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over the models config. */
@@ -148,16 +166,94 @@ export interface RunFromOptionsResult extends RunSuiteResult {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** One device a test leases, as runFromOptions leases it. */
+export interface DeviceNeed {
+  /** The device role, for a multi-device test. */
+  role?: string;
+  /** The platform the device must be; undefined: any platform. */
+  platform?: Platform;
+  /** Where `platform` comes from: the role's own, the run's platform, or the test's single `platforms:` entry. */
+  from?: 'role' | 'run' | 'test';
+}
+
+/**
+ * The devices `test` leases and the platform each must be: one per role of a multi-device test (the
+ * role's platform, else `runPlatform`, else the test's single `platforms:` entry, else any), else
+ * one (`runPlatform`, else that single entry, else any). A test never runs on a platform its
+ * `platforms:` exclude. `runPlatform` is the run's (`--platform`, or the `--device`'s).
+ */
+export function deviceNeeds(test: Pick<CompiledTest, 'platforms' | 'devices'>, runPlatform?: Platform): DeviceNeed[] {
+  const single = test.platforms?.length === 1 ? test.platforms[0] : undefined;
+  const pick = (own: Platform | undefined): Omit<DeviceNeed, 'role'> => {
+    if (own) return { platform: own, from: 'role' };
+    if (runPlatform) return { platform: runPlatform, from: 'run' };
+    return single ? { platform: single, from: 'test' } : {};
+  };
+  return test.devices ? test.devices.map((r) => ({ role: r.role, ...pick(r.platform) })) : [pick(undefined)];
+}
+
+/**
+ * Why a test is skipped on a run without a platform: a device it needs must be of a platform
+ * `known` (the platforms the pool lists a device of) does not hold. Undefined when it can lease.
+ */
+function noDeviceReason(needs: readonly DeviceNeed[], known: ReadonlySet<string>): string | undefined {
+  const missing = needs.find((n) => n.platform !== undefined && !known.has(n.platform));
+  if (!missing) return undefined;
+  const p = missing.platform!;
+  const who = missing.from === 'role' ? `device role "${missing.role}" runs on ${p}` : `test runs on ${p} only`;
+  return `${who}; no ${p} device connected (pass --platform to choose the run's platform)`;
+}
+
+/**
+ * The problem of a run that has no test left to run (exit 2, as an empty suite): why. `platform` is
+ * the run's, `noDevice` the tests skipped because no device of their platform is connected.
+ */
+function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | undefined, noDevice: readonly SkippedTest[]): RunProblem {
+  if (noDevice.length && noDevice.length === plan.skipped.length) {
+    const platforms = [...new Set(noDevice.flatMap(({ test }) => deviceNeeds(test).flatMap((n) => (n.platform ? [n.platform] : []))))];
+    return {
+      kind: 'no-device',
+      message: `no test ran: every selected test is for a platform with no connected device (${platforms.join(', ')}); `
+        + 'connect one, or pass --platform to choose the run\'s platform',
+    };
+  }
+  if (plan.skipped.length) {
+    const why = opts.platform ? ` (--platform ${platform})` : `, the platform of --device ${opts.device}`;
+    return { kind: 'spec', message: `no test ran: every selected test was skipped, as none runs on ${platform}${why}` };
+  }
+  const filters = [
+    ...(opts.tags?.length ? [`--tag ${opts.tags.join(',')}`] : []),
+    ...(opts.excludeTags?.length ? [`--exclude-tag ${opts.excludeTags.join(',')}`] : []),
+    ...(plan.suite?.tags?.length || plan.suite?.exclude_tags?.length ? [`the tags of suite "${plan.suite.name}"`] : []),
+  ];
+  if (plan.excluded.length) {
+    return { kind: 'spec', message: `no test matches ${filters.join(' and ') || 'the tag filters'} (${plan.excluded.length} left out by tag filters)` };
+  }
+  return { kind: 'spec', message: 'no test to run: the selection holds no test' };
+}
+
 /** Run the tests `opts` select. See the top of this file. */
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const artifactsDir = path.resolve(cwd, opts.artifacts);
   const problems: RunProblem[] = [];
 
+  /** The devices the pool lists; undefined when it cannot list them (each lease then says why). */
+  const listDevices = async (): Promise<DeviceInfo[] | undefined> => {
+    try {
+      return await deps.pool().list();
+    } catch {
+      return undefined;
+    }
+  };
+
   let workspace: Workspace | undefined;
   let plan: RunPlan | undefined;
+  // The run's platform: --platform, else the --device's (see the top of this file).
+  let platform = opts.platform;
   try {
     workspace = await findWorkspace(cwd, { home: deps.home });
+    if (!platform && opts.device !== undefined) platform = (await listDevices())?.find((d) => d.id === opts.device)?.platform;
     plan = await planRun({
       workspace,
       selectors: opts.paths,
@@ -165,7 +261,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...(opts.tags?.length ? { tags: opts.tags } : {}),
       ...(opts.excludeTags?.length ? { excludeTags: opts.excludeTags } : {}),
       ...(opts.env !== undefined ? { env: opts.env } : {}),
-      ...(opts.platform ? { platform: opts.platform } : {}),
+      ...(platform ? { platform } : {}),
       cwd,
       processEnv: env,
     });
@@ -193,6 +289,24 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     problems.push({ kind: 'config', message: messageOf(err) });
   }
 
+  // No run platform: a test for a platform the pool lists no device of is skipped like a --platform
+  // skip. The pool is listed once, before any lease, and only when a test needs one platform. A
+  // --device the pool does not list keeps its "not found" lease error instead.
+  let noDevice: SkippedTest[] = [];
+  if (plan && !platform && opts.device === undefined && !problems.length) {
+    const selected = plan.selected.map((test) => ({ test, needs: deviceNeeds(test) }));
+    const known = selected.some(({ needs }) => needs.some((n) => n.platform)) ? await listDevices() : undefined;
+    if (known) {
+      const platforms = new Set(known.map((d) => d.platform));
+      noDevice = selected.flatMap(({ test, needs }) => {
+        const reason = noDeviceReason(needs, platforms);
+        return reason ? [{ test, reason }] : [];
+      });
+      const skip = new Set(noDevice.map((s) => s.test));
+      if (noDevice.length) plan = { ...plan, selected: plan.selected.filter((t) => !skip.has(t)), skipped: [...plan.skipped, ...noDevice] };
+    }
+  }
+
   const vault = plan?.env.vault;
   const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
@@ -215,12 +329,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   if (allow.length) stdout.write(`allow: ${allow.join(', ')}\n`);
 
   const app = plan?.env.app ?? {};
-  const appIds = opts.platform ? [app[opts.platform]] : [app.android, app.ios];
+  const appIds = platform ? [app[platform]] : [app.android, app.ios];
   const ids = [...new Set(appIds.filter((a): a is string => !!a))];
-  const filter: DeviceFilter = {
-    ...(opts.platform ? { platform: opts.platform } : {}),
-    ...(opts.device !== undefined ? { id: opts.device } : {}),
-  };
   const config = models;
   const llm = (meter: CostMeter, test: CompiledTest): StructuredLlm =>
     deps.llm ? deps.llm(config!, meter, test) : createLlmClient({ config: config!, env, meter });
@@ -331,7 +441,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   /**
    * A multi-device test: one device per role, all or none (`acquireMany`). A role's platform is
-   * its own, else `--platform`, else the test's single `platforms:` entry, else any. Each role
+   * its own, else the run's, else the test's single `platforms:` entry, else any (deviceNeeds). Each role
    * gets the app id of its leased device's platform. No build is hashed: the replay cache is
    * off for multi-device tests. The build is installed on every role's device, as for one device
    * (once per device per run, before the test's budget starts); a failed install on any of them
@@ -343,11 +453,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       throw new Error(`--device selects one device, but test ${test.id} declares devices: (${roles.map((r) => r.role).join(', ')}); run it without --device`);
     }
     if (!p.acquireMany) throw new Error('this device pool cannot lease several devices for one test');
-    const single = test.platforms?.length === 1 ? test.platforms[0] : undefined;
-    const filters: DeviceFilter[] = roles.map((r) => {
-      const platform = r.platform ?? opts.platform ?? single;
-      return platform ? { platform } : {};
-    });
+    const filters: DeviceFilter[] = deviceNeeds(test, platform).map((n) => (n.platform ? { platform: n.platform } : {}));
     const drivers = await p.acquireMany(filters, signal).catch((err: unknown) => { throw leaseError(err); });
     // Every device is released (and, with `reset`, reset), even if one of them fails.
     const releaseAll = async (reset: boolean): Promise<ReleaseOutcome> => {
@@ -422,11 +528,13 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   // With a spec or config problem nothing runs; runSuite still writes the reports.
   let tests = problems.length || !plan || !config ? [] : plan.selected;
+  // Nothing left to run: exit 2 as an empty suite, with a problem that says why.
+  if (plan && config && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
   // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
   // run's CA exists before shards start at once.
   let capture: RunNetworkCapture | undefined;
   if (opts.captureNetwork && tests.length) {
-    if (opts.platform === 'ios') {
+    if (platform === 'ios') {
       problems.push({ kind: 'config', message: '--capture-network works on Android devices only (an iOS simulator shares the host\'s network)' });
     } else {
       try {
@@ -448,16 +556,20 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'appolo',
     tests,
-    // Tests skipped for --platform: in the reports as skipped, with their reason; never in the exit code.
+    // Tests skipped for the platform (the run's, or one no device is connected for): in the reports
+    // as skipped, with their reason; never in the exit code.
     ...(plan?.skipped.length ? { skipped: plan.skipped } : {}),
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const p = deps.pool();
       if (test.devices) return leaseRoles(p, test, signal);
-      // With no --platform, a test whose `platforms:` lists one platform leases only a device of it,
-      // as a role does: it never runs on a platform it excludes. (With --platform, planRun skipped it.)
-      const single = test.platforms?.length === 1 ? test.platforms[0] : undefined;
-      const driver = await p.acquire(!opts.platform && single ? { ...filter, platform: single } : filter, signal)
-        .catch((err: unknown) => { throw leaseError(err); });
+      // A test whose `platforms:` lists one platform leases only a device of it, as a role does: it
+      // never runs on a platform it excludes. (With a run platform, planRun skipped it.)
+      const need = deviceNeeds(test, platform)[0]!;
+      const filter: DeviceFilter = {
+        ...(need.platform ? { platform: need.platform } : {}),
+        ...(opts.device !== undefined ? { id: opts.device } : {}),
+      };
+      const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
       // Hash this platform's build and install it before the test (and its budget) starts.
       // pinBuild never rejects; a failed install makes this test an infra error.
       try {

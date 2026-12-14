@@ -1025,6 +1025,36 @@ test('host-agent: a run without a platform is refused when the host session hold
   await call(w, 'get_run', { runId: out.runId, waitS: 10 });
 });
 
+test('host-agent: a run is refused when the host session holds the only device of the platform one of its tests runs on, as the run selects its tests', async (t) => {
+  const devices: DeviceInfo[] = [
+    { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
+    { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
+  ];
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.appolo/suites/all.yaml': 'name: all\ntests: ["**/*.yaml"]\n',
+    '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/b.yaml': 'name: B\ntags: [ios]\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/pair.yaml': 'name: P\ntags: [pair]\ndevices:\n  alice: {}\n  bob: { platform: ios }\nsteps:\n  - Tap Next\n',
+  };
+  const w = await world(t, files, { devices, scripts: { a: ['hang'] } });
+  const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
+  const heldBy = `sim-1, is held by host session ${session} \\(acquire_device\\), so the run would wait for it; call release_device with session "${session}"`;
+  // The env names apps for both platforms, so the free emulator would do for a test of any platform; not for b, which runs on iOS only.
+  await refused(w, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), ${heldBy}`));
+  await refused(w, 'run_test', { tests: ['a.yaml', 'b.yaml'] }, /the only ios device \(test b runs on ios only\), sim-1, is held/);
+  await refused(w, 'run_test', { tests: ['pair.yaml'] }, /the only ios device \(device role "bob" of test pair runs on ios\), sim-1, is held/);
+  // The tests the run selects decide: its tags, and its platform (b is skipped on android).
+  await refused(w, 'run_suite', { suite: 'all', tags: ['ios'] }, /test b runs on ios only/);
+  await refused(w, 'run_suite', { suite: 'all', excludeTags: ['pair'] }, /test b runs on ios only/);
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+  for (const args of [{ tests: ['a.yaml'] }, { suite: 'all', excludeTags: ['ios', 'pair'] }, { suite: 'all', platform: 'android', excludeTags: ['pair'] }]) {
+    const { out } = await call<{ runId: string }>(w, 'run_suite', args);
+    await call(w, 'stop_run', { runId: out.runId });
+    await call(w, 'get_run', { runId: out.runId, waitS: 10 });
+  }
+});
+
 /** An iOS screen as the XCUITest driver sends it, parsed by the real parser: the app's tree, then (`springboard`) a SpringBoard alert as a root of its own. */
 function iosScreen(opts: { springboard?: boolean; appAlert?: boolean }): Observation {
   const frame = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });

@@ -13,6 +13,7 @@ import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import {
   defaultUserConfigPath,
+  deviceNeeds,
   type DoctorOptions,
   EVENTS_FILE,
   runFromOptions,
@@ -23,7 +24,7 @@ import {
   type TestEvent,
   type TestResult,
 } from '@appolo/runner';
-import { findWorkspace, isWithin, resolveEnv, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { findWorkspace, isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
 import { HostSessions, type HostSessionsDeps } from './host.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
@@ -38,8 +39,9 @@ export type McpPool = DevicePool & { releaseAll?(): Promise<void>; leased?(): st
 /** How runs are made; tests inject fakes. */
 export interface RunServiceOptions {
   /**
-   * Called once, when the first test of any run needs a device, with the pool's own close timeout
-   * (`poolCloseTimeoutMs`). Default: `createDevicePool(options)`.
+   * Called once, when a run or host session first needs the device pool (to list its devices or
+   * lease one), with the pool's own close timeout (`poolCloseTimeoutMs`). Default:
+   * `createDevicePool(options)`.
    */
   createPool?(options: { closeTimeoutMs: number }): McpPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over the models config. */
@@ -88,6 +90,10 @@ export interface RunRequest {
   /** Test ids, files, directories or globs relative to the tests dir; none runs every test (or the suite's). */
   tests: string[];
   suite?: string;
+  /** Only tests with at least one of these tags (`--tag`); with a suite, a test must also match one of the suite's. */
+  tags?: string[];
+  /** Leave out tests with any of these tags (`--exclude-tag`); wins over `tags`. */
+  excludeTags?: string[];
   profile?: Profile;
   strict?: boolean;
   retries?: number;
@@ -181,6 +187,9 @@ export const RunStatus = z.object({
     tool: z.enum(['run_test', 'run_suite']),
     tests: z.array(z.string()),
     suite: z.string().nullable(),
+    /** The `tags` and `excludeTags` asked for (empty: none). */
+    tags: z.array(z.string()),
+    excludeTags: z.array(z.string()),
     profile: z.string(),
     platform: z.string().nullable(),
     device: z.string().nullable(),
@@ -426,6 +435,8 @@ export class Run {
         tool: r.tool,
         tests: [...r.tests],
         suite: r.suite ?? null,
+        tags: [...(r.tags ?? [])],
+        excludeTags: [...(r.excludeTags ?? [])],
         profile: r.profile ?? 'flash',
         platform: r.platform ?? null,
         device: r.device ?? null,
@@ -546,9 +557,9 @@ export class RunService {
    * Start a run in the background and return it at once. Refused (throws) when the server is
    * shutting down, there is no workspace, the run cost limit asked for is over the server's limit
    * or over what is left of the server's total, nothing is left of that total,
-   * `maxConcurrentRuns` runs are still running, or every device the run could use is the one the
-   * host session holds (it would wait for it in silence). The run's artifacts directory is created first,
-   * never reused: an id whose directory exists is replaced by a new one.
+   * `maxConcurrentRuns` runs are still running, or every device one of its tests could use is the
+   * one the host session holds (that test would wait for it in silence). The run's artifacts
+   * directory is created first, never reused: an id whose directory exists is replaced by a new one.
    * `addSecret` gets the value of every secret of the run's env file, once the run is planned.
    */
   async start(request: RunRequest, addSecret: (value: string) => void): Promise<Run> {
@@ -592,11 +603,15 @@ export class RunService {
   }
 
   /**
-   * Refuse a run when the host session holds the device it names, or every device it could use:
-   * of its platform, else of the platforms its env names an app for (the env the run loads: its
-   * `env`, else the workspace's default; a device of another platform has no app to test), else of
-   * any platform. The run would queue for the device until release_device or the idle timeout,
-   * with nothing to say why.
+   * Refuse a run when the host session holds the device it names, or every device one of its tests
+   * could use. The run is planned as it will be (its tests, suite, tags, platform and env) and each
+   * device a selected test leases is looked at as the run leases it (deviceNeeds): of the run's
+   * platform, else of the test's one platform (its single `platforms:` entry, or a role's), else of
+   * the platforms its env names an app for (a device of another platform has no app to test), else
+   * of any platform. When the held device is the only such device, the test would queue for it
+   * until release_device or the idle timeout, with nothing to say why. A platform with no device at
+   * all is not refused: the run skips that test. A run that cannot be planned is not refused either:
+   * it ends at once with the problem.
    */
   async #refuseIfHostHolds(request: RunRequest, workspace: Workspace): Promise<void> {
     const held = this.host.active;
@@ -606,20 +621,41 @@ export class RunService {
     if (request.device === id) throw new Error(`device ${id} is held by host session ${held.id} (acquire_device); ${release}, or run on another device`);
     if (request.device !== undefined) return;
     let devices: readonly { id: string; platform: string }[];
+    let plan: RunPlan;
     try {
       devices = await this.#pooled().list();
+      plan = await planRun({
+        workspace,
+        selectors: request.tests,
+        ...(request.suite !== undefined ? { suite: request.suite } : {}),
+        ...(request.tags?.length ? { tags: request.tags } : {}),
+        ...(request.excludeTags?.length ? { excludeTags: request.excludeTags } : {}),
+        ...(request.env !== undefined ? { env: request.env } : {}),
+        ...(request.platform ? { platform: request.platform } : {}),
+        cwd: workspace.root,
+        processEnv: this.#deps.env,
+      });
     } catch {
-      return; // The run reports what is wrong with the devices.
+      return; // The run reports what is wrong with the devices or the tests.
     }
-    const platforms: readonly string[] | undefined = request.platform ? [request.platform] : await envAppPlatforms(workspace, request.env);
-    const matching = devices.filter((d) => !platforms || platforms.includes(d.platform));
-    if (matching.length > 0 && matching.every((d) => d.id === id)) {
-      const which = platforms?.length === 1 ? `${platforms[0]} ` : '';
-      const why = !request.platform && platforms ? ` (the env's app is ${platforms.join(' and ')} only)` : '';
-      throw new Error(
-        `the only ${which}device${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
-          `so the run would wait for it; ${release}`,
-      );
+    const appPlatforms = (['android', 'ios'] as const).filter((p) => !!plan.env.app[p]);
+    for (const test of plan.selected) {
+      for (const need of deviceNeeds(test, request.platform)) {
+        const platforms: readonly string[] | undefined = need.platform ? [need.platform] : appPlatforms.length ? appPlatforms : undefined;
+        const matching = devices.filter((d) => !platforms || platforms.includes(d.platform));
+        if (matching.length === 0 || !matching.every((d) => d.id === id)) continue;
+        const which = platforms?.length === 1 ? `${platforms[0]} ` : '';
+        const why = need.from === 'test'
+          ? ` (test ${test.id} runs on ${need.platform} only)`
+          : need.from === 'role'
+            ? ` (device role "${need.role}" of test ${test.id} runs on ${need.platform})`
+            : !need.platform && platforms ? ` (the env's app is ${platforms.join(' and ')} only)` : '';
+        // A test id or role comes from a test file: scrubbed with the env's vault, as the run's reports are.
+        throw new Error(plan.env.vault.scrub(
+          `the only ${which}device${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
+            `so the run would wait for it; ${release}`,
+        ));
+      }
     }
   }
 
@@ -741,6 +777,8 @@ export class RunService {
     const opts: RunFromOptions = {
       paths: r.tests,
       ...(r.suite !== undefined ? { suite: r.suite } : {}),
+      ...(r.tags?.length ? { tags: r.tags } : {}),
+      ...(r.excludeTags?.length ? { excludeTags: r.excludeTags } : {}),
       profile: r.profile ?? 'flash',
       strict: r.strict ?? false,
       ...(r.retries !== undefined ? { retries: r.retries } : {}),
@@ -839,16 +877,3 @@ export class RunService {
   }
 }
 
-/**
- * The platforms the env a run loads (`name`, else the workspace's default) names an app for, read
- * without its secrets; undefined when it names none, or does not load (the run says why).
- */
-async function envAppPlatforms(workspace: Workspace, name: string | undefined): Promise<('android' | 'ios')[] | undefined> {
-  try {
-    const env = await resolveEnv(workspace, name, { processEnv: {}, cwd: workspace.root });
-    const platforms = (['android', 'ios'] as const).filter((p) => !!env.app[p]);
-    return platforms.length ? platforms : undefined;
-  } catch {
-    return undefined;
-  }
-}

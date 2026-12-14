@@ -421,7 +421,8 @@ export function parseRunList(value: unknown): RunListEntry[] {
  * planner, or a guard: stuck, the step's action cap, a setup step, a model or device error), a
  * replay from the cache with no model call (steps only), a budget stop (timeout, cost or action
  * limit, run cancel), the runner's infrastructure (no device, sink or config failure), or the
- * run's platform (a test whose `platforms:` exclude it is skipped; the message says why).
+ * run's platform (a test whose `platforms:` exclude it, or whose one platform has no connected
+ * device, is skipped; the message says why).
  */
 export const VERDICT_SOURCES = ['assertion', 'verifier', 'step', 'replay', 'budget', 'infra', 'platform'] as const;
 export type VerdictSource = (typeof VERDICT_SOURCES)[number];

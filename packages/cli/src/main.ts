@@ -39,10 +39,12 @@ export interface CliDeps {
   /** Called on the second Ctrl-C only, and at most once. */
   exit(code: number): void;
   /**
-   * Called once, when the first test needs a device. `signals`: where the pool's drivers register
-   * their cleanup (createDevicePool `signals`). It runs their cleanup on SIGINT/SIGTERM and never
-   * exits: the CLI's own handling cancels the run, so each test's sink still finishes (a video that
-   * may show a secret is deleted, not left behind) and the reports are written.
+   * Called once, when the run first needs the device pool: to list its devices before the first
+   * lease (`--device` without `--platform`, or a test for one platform), else for the first lease.
+   * `signals`: where the pool's drivers register their cleanup (createDevicePool `signals`). It
+   * runs their cleanup on SIGINT/SIGTERM and never exits: the CLI's own handling cancels the run,
+   * so each test's sink still finishes (a video that may show a secret is deleted, not left
+   * behind) and the reports are written.
    */
   createPool(opts: { signals: SignalCleanup }): CliPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over `config`. */
@@ -99,7 +101,9 @@ Run options:
   --strict                 Flaky tests count as failed
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's retries; 0 disables)
   --shards <n>             Run up to n tests at once, each on its own device, 1 to 32 (default 1); one merged report
-  --suite <name>           Run a suite (.appolo/suites/<name>.yaml); paths, --tag and --exclude-tag narrow it
+  --suite <name|file>      Run a suite: a name in the suites dir (smoke: .appolo/suites/smoke.yaml), or a
+                           suite file path relative to the current directory (with a / or .yaml/.yml:
+                           smoke.yaml is ./smoke.yaml); paths, --tag and --exclude-tag narrow it
   --tag <list>             Only tests with one of these tags, comma-separated (repeat to add)
   --exclude-tag <list>     Leave out tests with any of these tags, comma-separated (repeat to add); wins over --tag
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
@@ -108,8 +112,8 @@ Run options:
   --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 2)
   --timeout-s <s>          Cap on each test's time limit
   --max-actions <n>        Cap on each test's device actions
-  --platform android|ios   Only use devices of this platform
-  --device <serial>        Use this device
+  --platform android|ios   Only use devices of this platform; tests for the other one are skipped
+  --device <serial>        Use this device; without --platform, tests for the other platform are skipped
   --models <file>          Models config (trusted unless inside the workspace or its git checkout)
   --no-cache               Do not read or write the replay cache (.appolo/cache)
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,

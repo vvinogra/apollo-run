@@ -25,6 +25,7 @@
 // Requirement: Run from an agent
 // Scenario: Agent runs a test
 //   packages/mcp/src/runs.test.ts > run_test: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts
+//   packages/mcp/src/runs.test.ts > run_test and run_suite take tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem
 //   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
 // Scenario: Agent stops a run
 //   packages/mcp/src/runs.test.ts > stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released
@@ -117,6 +118,7 @@
 // Scenario: Run behind the host session
 //   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds every device it could use
 //   packages/mcp/src/host.test.ts > host-agent: a run without a platform is refused when the host session holds every device of the platforms its env names an app for
+//   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds the only device of the platform one of its tests runs on, as the run selects its tests
 //   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
 // Scenario: Call cut short
 //   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back

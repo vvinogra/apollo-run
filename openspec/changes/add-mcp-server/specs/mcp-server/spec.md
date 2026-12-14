@@ -16,7 +16,7 @@ The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 prot
 - **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
 
 ### Requirement: Run from an agent
-The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `appolo run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
+The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options, tag filters included), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `appolo run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
 
 #### Scenario: Agent runs a test
 - **WHEN** the agent calls run_test
@@ -157,7 +157,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the call is refused, saying a run uses the device
 
 #### Scenario: Run behind the host session
-- **WHEN** the host session holds every device a new run could use (of its platform, else of the platforms its env names an app for)
+- **WHEN** the host session holds every device one of a new run's tests could use (of the run's platform, else of the test's one platform, else of the platforms its env names an app for)
 - **THEN** the run is refused, naming release_device
 
 #### Scenario: Call cut short

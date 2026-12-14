@@ -153,7 +153,9 @@ export {
 } from './allow.js';
 export {
   MAX_SHARDS,
+  deviceNeeds,
   runFromOptions,
+  type DeviceNeed,
   type RunFromOptions,
   type RunFromOptionsDeps,
   type RunFromOptionsResult,

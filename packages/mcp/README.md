@@ -158,7 +158,7 @@ Planned (later beads): `generate_test`.
 ### Runs
 
 A run is the run `appolo run` makes: `runFromOptions` in `@appolo/runner`, which the CLI calls too,
-with the same options (profile, platform, device, env, retries, shards, strict, per-test caps, run
+with the same options (tags and excludeTags, profile, platform, device, env, retries, shards, strict, per-test caps, run
 cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
 schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
 installs the env's `app_file` on each leased device whose driver can, once per device per run. Two CLI options are not
@@ -235,10 +235,13 @@ tests by paths that stay inside the tests directory.
   where the `mcp:` limits came from. No tool argument grants any.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
-  releases its device when it ends, so an idle server holds none. A run whose every matching device
-  (the one it names, else every device of its platform, else of the platforms its env names an
-  app for: the env the run loads, read without secrets) is the one the host session holds is
-  refused, naming `release_device`, instead of waiting for it in silence.
+  releases its device when it ends, so an idle server holds none. A run is refused, naming
+  `release_device`, instead of waiting in silence, when the host session holds the device it names,
+  or when one of its tests (planned as the run plans them: tests, suite, tags, platform, env) could
+  use only the device the host session holds: every device of the run's platform, else of the
+  test's one platform (its single `platforms:` entry, or a device role's), else of the platforms
+  its env names an app for. A test for a platform with no device at all is not refused: the run
+  skips it, as `appolo run` does.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
   to every run and ends the host session (its device is released first), waits for them to end,

@@ -11,11 +11,23 @@ Runs the selected tests (all tests when no paths are given) and writes `junit.xm
 (default `./artifacts`). Run `appolo --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
 
+Selection: `--suite <name|file>` runs a suite, by name from the suites dir (`smoke` is
+`.appolo/suites/smoke.yaml`) or by a file path relative to the current directory (any value with a
+`/` or a `.yaml`/`.yml` ending: `--suite smoke.yaml` is `./smoke.yaml`); test paths, `--tag` and
+`--exclude-tag` narrow it. When the tag filters leave out every test, the run exits 2 with a `spec`
+problem such as `no test matches --tag nosuch (2 left out by tag filters)`.
+
 With `--platform`, a test whose `platforms:` exclude it is skipped: a `skipped <id>: <reason>` line
 on stdout, a `<skipped message="<reason>"/>` testcase in `junit.xml`, a `skipped` row in
 `summary.md` and an entry with status `skipped` and type `platform` in `summary.json` (counted in
-`totals.skipped` and `totals.platformSkipped`). It never changes the exit code; a run whose every
-test was skipped has no tests and exits 2.
+`totals.skipped` and `totals.platformSkipped`). `--device` without `--platform` does the same for
+the device's platform, as the device pool lists it (a device it does not list is a `device <id> not
+found` error). With neither, a test whose `platforms:` lists one platform (or a device role pinned
+to one) leases only a device of it; the devices are listed once before the first lease, and when
+none of that platform is known (connected, booting or busy all count), the test is skipped the same
+way, with the reason `test runs on ios only; no ios device connected (pass --platform to choose the
+run's platform)`. A skip never changes the exit code; a run whose every test was skipped has no
+tests and exits 2, with a problem that says why.
 
 Ctrl-C (or SIGTERM):
 

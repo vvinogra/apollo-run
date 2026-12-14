@@ -56,7 +56,8 @@ assume they are.
 - `run_test { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
   glob under the tests directory. `run_suite { suite: "smoke" }` runs a suite by name (`tests`
   narrows it; no suite runs every test).
-- Options (both tools): `env`, `platform` (`android`/`ios`), `device` (adb serial or simulator
+- Options (both tools): `tags` / `excludeTags` (only tests with one of these tags / none of
+  these; `["smoke"]`, as `--tag` / `--exclude-tag`), `env`, `platform` (`android`/`ios`), `device` (adb serial or simulator
   UDID), `profile` (`flash`, default, or `pro`: slower and more expensive), `retries` (0-10),
   `shards` (tests at once, one device each), `strict` (flaky counts as failed), `maxCostUsd`
   (per test), `maxRunCostUsd` (per run; default and ceiling are the user's limit, 20 USD unless
@@ -75,14 +76,18 @@ assume they are.
 appolo run                                    # every test
 appolo run auth/login.yaml checkout/          # files, ids, directories or globs under the tests dir
 appolo run auth --env staging --platform ios
+appolo run --suite smoke --tag fast --exclude-tag slow
 appolo run --retries 2 --shards 2 --strict
 ```
 
 | Flag | Meaning |
 | --- | --- |
+| `--suite <name\|file>` | Run a suite: a name in the suites dir (`smoke` is `.appolo/suites/smoke.yaml`), or a suite file path relative to the current directory (`smoke.yaml` is `./smoke.yaml`); paths and tags narrow it |
+| `--tag <list>` | Only tests with one of these tags (comma-separated, repeatable) |
+| `--exclude-tag <list>` | Leave out tests with any of these tags; wins over `--tag` |
 | `--env <name>` | Env file (default: `dev`, or the only one) |
 | `--platform android\|ios` | Only devices of this platform; tests for the other are skipped |
-| `--device <serial>` | Use this device or simulator |
+| `--device <serial>` | Use this device or simulator; without `--platform`, tests for its other platform are skipped |
 | `--profile flash\|pro` | Agent profile (default flash) |
 | `--retries <n>` | Retry a failed test up to n times (0-10; overrides the test's `retries`) |
 | `--shards <n>` | Up to n tests at once, each on its own device (1-32) |
@@ -98,7 +103,10 @@ Exit codes: **0** passed, **1** a test failed, **2** config or infrastructure er
 cancelled run or a reached cost limit), **130** interrupted twice. The first Ctrl-C cancels
 gracefully and still writes the reports.
 
-Suites run through the MCP tool `run_suite`; with the CLI, pass the suite's test paths.
+Without `--platform` or `--device`, a test whose `platforms:` lists one platform runs on a device
+of it; when no device of that platform is connected, it is skipped with why (`skipped <id>:
+...`), not failed. A run where nothing is left to run (every test skipped, or left out by the tag
+filters) exits 2 with a problem line that says why.
 
 ## Models and API keys
 

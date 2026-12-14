@@ -23,7 +23,7 @@ The report SHALL show what decided each test's status (assertion, verifier, step
 - **THEN** the report says an assertion decided it
 
 #### Scenario: Skipped for the platform
-- **WHEN** the run skipped a test because its `platforms` exclude the run's platform
+- **WHEN** the run skipped a test because its `platforms` exclude the run's platform, or no device of its one platform was connected
 - **THEN** the run lists it as not executed, decided by the platform filter, with the reason, and the run is not shown as an error for it
 
 #### Scenario: Replayed step

@@ -58,8 +58,18 @@ export const WaitS = z
   .max(MAX_WAIT_S)
   .describe(`Seconds to wait for the run to end before answering (0 to ${MAX_WAIT_S}, default 0); progress notifications are sent meanwhile when the client asks for them`);
 
-/** The options of `appolo run`, minus `--artifacts` (each run gets its own dir) and `--models` (the user's choice). */
+/**
+ * The options of `appolo run`, minus `--artifacts` (each run gets its own dir) and `--models` (the
+ * user's choice). `tags` and `excludeTags` take one tag per entry (`--tag a,b` is `["a", "b"]`).
+ */
 export const runOptionsShape = {
+  tags: z
+    .array(TagArg)
+    .min(1)
+    .max(20)
+    .optional()
+    .describe('Only tests with at least one of these tags (--tag); with a suite, a test must also match one of the suite\'s tags'),
+  excludeTags: z.array(TagArg).min(1).max(20).optional().describe('Leave out tests with any of these tags (--exclude-tag); wins over tags'),
   profile: z.enum(['flash', 'pro']).optional().describe('Agent profile (default flash; pro is slower and costs more)'),
   platform: PlatformArg.optional().describe('Only use devices of this platform; tests for the other one are skipped'),
   device: z

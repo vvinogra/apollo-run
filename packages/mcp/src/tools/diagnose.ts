@@ -1,40 +1,45 @@
 /**
  * `diagnose`: what keeps this machine from testing, each problem with its fix. The checks are
  * `runDoctor` from @appolo/runner (host tools, devices, drivers, models, workspace), the same a
- * CLI `appolo doctor` can run, plus this server's own `mcp:` config. Read-only: host commands are
+ * CLI `appolo doctor` can run, plus this server's own config (`mcp:` and `allow:`). Read-only: host commands are
  * version and list calls with argument arrays and timeouts; key variables are named, never shown.
  */
-import { runDoctor, type DoctorCheck, type DoctorStatus } from '@appolo/runner';
+import { ALLOW_NAMES, runDoctor, type DoctorCheck, type DoctorStatus } from '@appolo/runner';
 import { z } from 'zod';
 import { defineTool, type ToolContext } from '../registry.js';
-import { HOST_ALLOW_KEYS, OTHER_APPS_KEY } from '../run-config.js';
 import { PlatformArg } from './args.js';
 
 const Status = z.enum(['ok', 'warn', 'fail', 'skip']);
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** The `mcp:` section of the user config: run limits and host-agent opt-ins. */
+/** The `mcp:` section and the `allow:` list of the user config: run limits and opt-ins. */
 async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
-  const base = { id: 'mcp-config', title: 'MCP server config (mcp:)', platform: null };
+  const base = { id: 'mcp-config', title: 'MCP server config (mcp:, allow:)', platform: null };
   const file = ctx.runs.userConfigPath ?? '~/.config/appolo/config.yaml';
   const workspace = await ctx.workspace().catch(() => undefined);
   try {
-    const { limits, allow, allowOtherApps, source, ignored } = await ctx.runs.limits(workspace);
-    const granted = Object.entries(HOST_ALLOW_KEYS)
-      .filter(([, field]) => allow[field])
-      .map(([key]) => key);
-    if (allowOtherApps) granted.push(OTHER_APPS_KEY);
+    const { limits, names, source, ignored } = await ctx.runs.limits(workspace);
     const summary =
       `limits from ${source}: $${limits.maxRunCostUsd} per run, ${limits.maxConcurrentRuns} concurrent run(s)` +
       `${limits.maxServerCostUsd !== undefined ? `, $${limits.maxServerCostUsd} per server` : ''}; ` +
-      `host-agent act: ${granted.length ? `also allowed (allow:): ${granted.join(', ')}` : 'only the session\'s app (no allow: grants)'}`;
-    if (ignored) {
-      return { ...base, status: 'warn', summary: `${summary}; ${ignored}`, fix: 'Keep the user config outside the project (HOME should not be inside the workspace).' };
+      `runs and host-agent act: ${names.length ? `also allowed (allow:): ${names.join(', ')}` : 'the default policy, inside the app (no allow: grants)'}`;
+    if (ignored.length) {
+      return {
+        ...base,
+        status: 'warn',
+        summary: `${summary}; ${ignored.join('; ')}`,
+        fix: 'Only the user-level config outside the project grants limits and opt-ins: keep HOME and XDG_CONFIG_HOME outside the workspace, and put allow: there, not in appolo.config.yaml.',
+      };
     }
     return { ...base, status: 'ok', summary, fix: null };
   } catch (err) {
-    return { ...base, status: 'fail', summary: messageOf(err), fix: `Fix the mcp: section of ${file} as the message says (keys: max_run_cost_usd, max_concurrent_runs, max_server_cost_usd, allow).` };
+    return {
+      ...base,
+      status: 'fail',
+      summary: messageOf(err),
+      fix: `Fix ${file} as the message says (mcp: keys: max_run_cost_usd, max_concurrent_runs, max_server_cost_usd; allow: names: ${Object.keys(ALLOW_NAMES).join(', ')}).`,
+    };
   }
 }
 
@@ -45,7 +50,7 @@ export const diagnoseTool = defineTool({
     'Check what testing on this machine needs, and say how to fix each problem: Node.js, the workspace config and env files ' +
     '(secrets whose variable is unset), the models config and provider keys (variable names only), driver install consent, ' +
     'adb, the Android SDK and emulator, Android devices (online, authorized), the driver APKs, scrcpy, Xcode, iOS simulators, ' +
-    'devicectl, the iOS runners, mitmdump, and this server\'s mcp: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
+    'devicectl, the iOS runners, mitmdump, and this server\'s mcp: and allow: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
     'Read-only: runs only version and list commands. Call it first when a run or acquire_device fails for a setup reason.',
   input: z.object({ platform: PlatformArg.optional().describe('Only the checks for this platform, plus the common ones') }),
   output: z.object({

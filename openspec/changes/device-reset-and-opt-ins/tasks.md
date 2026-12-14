@@ -13,3 +13,4 @@
 - [x] 2.2 Trust: the workspace config, a `--models` file and a user-level config in the workspace or its git checkout (or a symlink into it) cannot grant opt-ins; each is a warning
 - [x] 2.3 MCP: no opt-in from tool input; runs get the user-level config's `allow:`
 - [x] 2.4 Tests: CLI (flag, user config, workspace config, `--models` file, HOME and XDG_CONFIG_HOME in the checkout, directory symlink), MCP (an `allow` argument is refused)
+- [x] 2.5 One list for runs and host mode (appolo-n72.8): `other-apps` joins `ALLOW_NAMES`; the MCP host mode reads the same `allow:` (no `mcp.allow`); tests: one config grants both, the workspace config neither, names validated once

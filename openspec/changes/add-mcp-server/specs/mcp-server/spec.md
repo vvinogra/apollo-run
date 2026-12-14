@@ -130,7 +130,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
-`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config only, and a session SHALL be released on request, when idle and at shutdown.
+`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set
@@ -161,7 +161,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** its device is released and later calls on it say the session ended
 
 ### Requirement: Host session app
-A host session SHALL be for one of the workspace envs' apps; a session for another app, or with no app, SHALL need the user-level config's opt-in, and system apps and browsers SHALL NOT be a session's app without it even when an env names them.
+A host session SHALL be for one of the workspace envs' apps; a session for another app SHALL need `other-apps`, one with no app `other-apps` or `leave-app`, in the user-level config's `allow:`, and system apps and browsers SHALL NOT be a session's app without `other-apps` even when an env names them.
 
 #### Scenario: Another app
 - **WHEN** acquire_device names an app that no workspace env has as its app, or a browser or the settings app that an env names, and the user's config does not allow other apps
@@ -170,6 +170,10 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 #### Scenario: No app
 - **WHEN** acquire_device names no app, no env names one for the device's platform, and the user's config allows neither other apps nor leaving the app
 - **THEN** the call is refused and no device is leased
+
+#### Scenario: Opt-in in the workspace config
+- **WHEN** the workspace `appolo.config.yaml` has `allow: [other-apps, clear-state]`
+- **THEN** it grants nothing: acquire_device for another app is refused and act refuses clearState
 
 ### Requirement: Host session boundary
 `act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.

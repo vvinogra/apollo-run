@@ -98,8 +98,10 @@ enforced by lint and tests:
   `allow:` list in the user-level config. An `allow:` in the workspace
   `appolo.config.yaml`, in a user-level config inside the workspace or its
   git checkout, or in a `--models` file is ignored with a warning. The MCP
-  server takes no opt-in from tool input: its runs get only the user-level
-  config's `allow:`.
+  server takes no opt-in from tool input: its runs and its host mode
+  (`acquire_device`, `act`, including `other-apps`, a session for another
+  app) get only the user-level config's `allow:`, the same list with the
+  same names and trust rule. There is no separate `mcp.allow`.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`

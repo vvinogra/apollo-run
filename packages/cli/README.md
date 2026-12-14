@@ -43,13 +43,16 @@ Agent opt-ins (`--allow <list>`, comma-separated, repeat to add): by default the
 clear the app's data (`launch_app` with `clearState`: `clear-state`), change device-wide settings
 (rotate, location, appearance, locale, network: `device-settings`), answer fingerprint or Face ID
 prompts (`biometrics`), open deep links (`deep-links`), set permissions (`set-permissions`) or
-leave the app (`leave-app`). An unknown name is a usage error that lists the valid ones. The
+leave the app (`leave-app`); `other-apps` is for the MCP server's host mode only (a session for an
+app no env names) and changes nothing for a run. An unknown name is a usage error that lists the
+valid ones. The
 user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
 it is merged with `--allow`, and the run prints the result (`allow: ...`). The workspace
 `appolo.config.yaml` arrives through pull requests and cannot grant them: an `allow:` there, or in
 a user-level config inside the workspace or its git checkout (or a symlink into it), is ignored
-with a warning. The MCP server's runs get the user-level config's `allow:` but take no opt-in from
-tool input.
+with a warning. The list is defined once (`ALLOW_NAMES` in `@appolo/runner`): the MCP server's
+runs and its host mode read the same user-level `allow:`, under the same trust rule, and take no
+opt-in from tool input.
 Replayed steps keep the default policy: a cached action that needs an opt-in is a miss and runs
 live.
 

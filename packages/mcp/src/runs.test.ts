@@ -385,7 +385,7 @@ test('run limits: the user config mcp: section is validated; one inside the work
   assert.deepEqual((await loadRunLimits(file, undefined)).limits, { ...DEFAULT_RUN_LIMITS, maxServerCostUsd: 100 });
   const inside = await loadRunLimits(file, workspaceAt(dir));
   assert.deepEqual(inside.limits, DEFAULT_RUN_LIMITS);
-  assert.match(inside.ignored ?? '', /inside the workspace/);
+  assert.match(inside.ignored.join('\n'), /inside the workspace/);
 });
 
 test('server shutdown aborts the run, waits for it, then releases the device pool; new calls are refused', async (t) => {

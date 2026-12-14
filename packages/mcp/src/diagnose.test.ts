@@ -113,7 +113,7 @@ test('diagnose: adb missing fails and says how to install it (scenario)', async 
   assert.match(out.next, /Fix the failed checks \(adb, android-devices\)/);
   assert.equal(out.checks.filter((c) => c.platform === 'ios').length, 0, 'only the platform asked for');
   assert.equal(byId['mcp-config']!.status, 'ok');
-  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*only the session's app \(no allow: grants\)/);
+  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*runs and host-agent act: the default policy, inside the app \(no allow: grants\)/);
   assert.equal(out.counts.fail, out.checks.filter((c) => c.status === 'fail').length);
   assert.ok(calls.includes('adb version'));
   assert.ok(!calls.some((c) => c.startsWith('adb devices')), 'devices are not listed without adb');
@@ -142,7 +142,7 @@ test('diagnose: a ready emulator on linux is ready to test; iOS is skipped, a fa
   assert.equal(ios.byId.adb, undefined);
 });
 
-test('diagnose: provider keys by name only; an invalid mcp: section fails with the file to fix', async (t) => {
+test('diagnose: provider keys by name only; an invalid mcp: section or allow: fails with the file to fix', async (t) => {
   const { client, stderr } = await connect(t, {
     userConfig: 'models:\n  default: anthropic/claude-test\nmcp:\n  max_run_cost_usd: -1\n',
     env: { ANTHROPIC_API_KEY: KEY },
@@ -155,10 +155,16 @@ test('diagnose: provider keys by name only; an invalid mcp: section fails with t
   assert.match(byId['mcp-config']!.summary, /invalid mcp: section/);
   assert.match(byId['mcp-config']!.fix ?? '', /config\.yaml as the message says/);
 
-  const granted = await connect(t, { userConfig: 'mcp:\n  allow:\n    deep_links: true\n    clear_state: true\n    other_apps: true\n' });
+  const granted = await connect(t, { userConfig: 'allow: [other-apps, deep-links, clear-state]\n' });
   const g = await diagnose(granted.client);
   assert.equal(g.byId['mcp-config']!.status, 'ok');
-  assert.match(g.byId['mcp-config']!.summary, /also allowed \(allow:\): deep_links, clear_state, other_apps/);
+  assert.match(g.byId['mcp-config']!.summary, /also allowed \(allow:\): clear-state, deep-links, other-apps/);
+
+  const unknown = await connect(t, { userConfig: 'allow: [clear_state]\n' });
+  const u = await diagnose(unknown.client);
+  assert.equal(u.byId['mcp-config']!.status, 'fail');
+  assert.match(u.byId['mcp-config']!.summary, /allow: unknown name "clear_state"; valid names: clear-state, /);
+  assert.match(u.byId['mcp-config']!.fix ?? '', /allow: names: clear-state, .*other-apps/);
 });
 
 test('diagnose: unknown arguments and platforms are refused', async (t) => {

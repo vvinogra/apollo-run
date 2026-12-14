@@ -50,7 +50,7 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **THEN** that test is not run: no device, naming why each reset failed, and exit code is 2
 
 ### Requirement: Agent opt-ins with trust rules
-`appolo run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app). An `allow:` in the workspace config, in a `--models` file, or in a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be reported as a warning. The MCP server SHALL NOT take opt-ins from tool input.
+`appolo run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps); MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. The MCP server SHALL NOT take opt-ins from tool input.
 
 #### Scenario: Flag
 - **WHEN** a run uses `--allow clear-state`
@@ -71,3 +71,11 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 #### Scenario: MCP tool input
 - **WHEN** an MCP run tool call passes `allow`
 - **THEN** the call is refused as an unknown argument
+
+#### Scenario: One list for runs and host mode
+- **WHEN** the user-level config has `allow: [clear-state, other-apps]`
+- **THEN** a run's and a host session's clearState launch both reach the device and a host session may be for another app; the same list in the workspace config grants neither, with a warning
+
+#### Scenario: Unknown name in the config
+- **WHEN** the user-level `allow:` names something not in the list
+- **THEN** `appolo run`, an MCP run and acquire_device fail with the same message listing the valid names

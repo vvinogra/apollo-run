@@ -138,12 +138,13 @@ go on. A driver that cannot install expects the app installed already.
 Opt-ins (--allow): by default the agent may not clear the app's data (launch_app with clearState,
 clear-state), change device-wide settings (rotate, location, appearance, locale, network:
 device-settings), answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links),
-set permissions (set-permissions) or leave the app (leave-app). --allow grants them for the run, and
-so does an allow: list in the user-level config ($XDG_CONFIG_HOME/appolo/config.yaml, default
-~/.config/appolo/config.yaml); the two are merged. The workspace appolo.config.yaml arrives through
-pull requests and cannot grant them: an allow: there, or in a user-level config inside the
-workspace, is ignored with a warning. Replayed steps keep the default policy: a cached action that
-needs an opt-in runs live.
+set permissions (set-permissions) or leave the app (leave-app); other-apps is for the MCP server's
+host mode only (a session for another app). --allow grants them for the run, and so does an allow:
+list in the user-level config ($XDG_CONFIG_HOME/appolo/config.yaml, default
+~/.config/appolo/config.yaml); the two are merged. That list is also what the MCP server's runs and
+host mode get. The workspace appolo.config.yaml arrives through pull requests and cannot grant
+them: an allow: there, or in a user-level config inside the workspace, is ignored with a warning.
+Replayed steps keep the default policy: a cached action that needs an opt-in runs live.
 
 Device reset: a test that stopped part-way or may have left a driver call running (a timeout, a
 cancel, a cost or action limit, any error, a teardown that stopped part-way) resets its device when

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FakeApp, fakeLlm, loginApp, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
+import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import { parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@appolo/devices';
 import { findWorkspace } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
@@ -28,7 +28,7 @@ import {
 } from './host.js';
 import { secretRedactor } from './redaction.js';
 import { InflightCalls } from './registry.js';
-import { DEFAULT_HOST_ALLOW, DEFAULT_RUN_LIMITS } from './run-config.js';
+import { DEFAULT_HOST_ALLOW, DEFAULT_RUN_LIMITS, loadRunLimits } from './run-config.js';
 import type { McpPool, RunServiceOptions } from './runs.js';
 import { createServer } from './server.js';
 
@@ -319,13 +319,13 @@ test('host-agent: the planner\'s policy refuses other apps, clearState, leaving 
     [{ type: 'set_permissions', appId: SHOP_APP, permissions: [{ permission: 'camera', state: 'grant' }] }, /set_permissions is not allowed/],
   ];
   for (const [action, pattern] of cases) {
-    await refused(w, 'act', { session, action }, new RegExp(`refused by policy: ${pattern.source}.*mcp\\.allow`));
+    await refused(w, 'act', { session, action }, new RegExp(`refused by policy: ${pattern.source}.*in the allow: list of the user-level config: clear-state, .*leave-app\\)$`));
   }
   assert.deepEqual(w.drivers[0]!.performed, [], 'nothing refused reached the device');
   const launched = await call<Acted>(w, 'act', { session, action: { type: 'launch_app', appId: SHOP_APP } });
   assert.deepEqual(launched.out.performed, [`launch_app appId="${SHOP_APP}"`]);
   // No opt-in from tool input: unknown keys are an input error.
-  await refused(w, 'acquire_device', { app: SHOP_APP, allow: { clear_state: true } }, /allow|Unrecognized|unrecognized/i);
+  await refused(w, 'acquire_device', { app: SHOP_APP, allow: ['clear-state'] }, /allow|Unrecognized|unrecognized/i);
   await call(w, 'release_device', { session });
   const { out: byDefault } = await call<{ appIds: string[] }>(w, 'acquire_device', {});
   assert.deepEqual(byDefault.appIds, [SHOP_APP], 'without app: the env\'s app');
@@ -333,18 +333,18 @@ test('host-agent: the planner\'s policy refuses other apps, clearState, leaving 
   // Without an env naming an app no session starts (it would have no app to stay in), and no app may be named.
   const bareWorld = await world(t, {}, { noEnv: true });
   await refused(bareWorld, 'acquire_device', { app: SHOP_APP }, /app "com\.example\.shop" is not the app of any env of this workspace \(no env names an app\)/);
-  await refused(bareWorld, 'acquire_device', {}, /needs the app the session is for, and no env of this workspace was loaded.*mcp\.allow\.other_apps or mcp\.allow\.leave_app/);
+  await refused(bareWorld, 'acquire_device', {}, /needs the app the session is for, and no env of this workspace was loaded.*allow: other-apps or leave-app in the user-level config/);
   assert.equal(bareWorld.drivers.length, 0, 'nothing was leased');
   // The user's opt-in allows a session without an app: nothing may be launched.
-  const optedWorld = await world(t, {}, { noEnv: true, userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  const optedWorld = await world(t, {}, { noEnv: true, userConfig: 'allow: [leave-app]\n' });
   const { out: appless } = await call<{ session: string; appIds: string[]; next: string }>(optedWorld, 'acquire_device', {});
   assert.deepEqual(appless.appIds, []);
   assert.match(appless.next, /No app id/);
   await refused(optedWorld, 'act', { session: appless.session, action: { type: 'launch_app', appId: SHOP_APP } }, /only no apps/);
 });
 
-test('host-agent: the user config\'s mcp.allow grants opt-ins', async (t) => {
-  const w = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    clear_state: true\n    biometrics: true\n' });
+test('host-agent: the user config\'s allow: grants opt-ins', async (t) => {
+  const w = await world(t, {}, { userConfig: 'allow: [clear-state, biometrics]\n' });
   const { out } = await call<{ session: string; allowed: Record<string, boolean> }>(w, 'acquire_device', { app: SHOP_APP });
   assert.deepEqual(out.allowed, { deepLinks: false, setPermissions: false, clearState: true, leaveApp: false, deviceSettings: false, biometrics: true, otherApps: false });
   await call(w, 'act', { session: out.session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true } });
@@ -353,14 +353,62 @@ test('host-agent: the user config\'s mcp.allow grants opt-ins', async (t) => {
   assert.deepEqual(w.drivers[0]!.performed.map((a) => a.type), ['launch_app', 'biometric']);
 });
 
-test('host-agent: an invalid mcp.allow is an error, not a silent default', async (t) => {
-  const w = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    everything: true\n' });
-  await refused(w, 'acquire_device', { app: SHOP_APP }, /invalid mcp: section/);
+test('opt-ins: one allow: list in the user config grants a run\'s and host mode\'s; the workspace config grants neither (appolo-n72.8)', async (t) => {
+  const step = { plan: '[→ step]', think: 'thinking' };
+  const relaunchFresh = (): FakeStep => reply({ ...step, decision: { status: 'act', action: { type: 'launch_app', appId: SHOP_APP, clearState: true } } });
+  const done = (): FakeStep => reply({ ...step, decision: { status: 'done', reason: 'relaunched' } });
+  const files = { '.appolo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n' };
+  const clearStateLaunches = (w: World): number =>
+    w.drivers.flatMap((d) => d.performed).filter((a) => a.type === 'launch_app' && a.clearState === true).length;
+  const runFresh = async (w: World): Promise<void> => {
+    const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['fresh.yaml'] });
+    const { out: status } = await call<{ state: string }>(w, 'get_run', { runId: out.runId, waitS: 10 });
+    assert.equal(status.state, 'done');
+  };
+
+  // The user-level config's allow: grants host mode its opt-ins (other-apps among them) and the run its own.
+  const granted = await world(t, files, { scripts: { fresh: [relaunchFresh(), done()] }, userConfig: 'allow: [clear-state, other-apps]\n' });
+  const { out } = await call<{ session: string; allowed: Record<string, boolean> }>(granted, 'acquire_device', { app: 'com.example.notes' });
+  assert.deepEqual(out.allowed, { deepLinks: false, setPermissions: false, clearState: true, leaveApp: false, deviceSettings: false, biometrics: false, otherApps: true });
+  await call(granted, 'act', { session: out.session, action: { type: 'launch_app', appId: 'com.example.notes', clearState: true } });
+  await call(granted, 'release_device', { session: out.session });
+  await runFresh(granted);
+  assert.equal(clearStateLaunches(granted), 2, 'host mode\'s and the run\'s clearState launch both reached a device');
+
+  // The workspace config's allow: grants neither.
+  const ws = await world(t, { ...files, 'appolo.config.yaml': 'allow: [clear-state, other-apps]\n' }, { scripts: { fresh: [relaunchFresh(), done()] } });
+  await refused(ws, 'acquire_device', { app: 'com.example.notes' }, /allow: other-apps in the user-level config/);
+  const plain = await call<{ session: string; allowed: Record<string, boolean> }>(ws, 'acquire_device', {});
+  assert.ok(Object.values(plain.out.allowed).every((v) => v === false), JSON.stringify(plain.out.allowed));
+  await refused(ws, 'act', { session: plain.out.session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true } }, /clearState is not allowed/);
+  await call(ws, 'release_device', { session: plain.out.session });
+  await runFresh(ws);
+  assert.equal(clearStateLaunches(ws), 0, 'neither host mode nor the run cleared the app');
+  const limits = await loadRunLimits(path.join(ws.home, 'config.yaml'), await findWorkspace(ws.root, { home: ws.home }));
+  assert.deepEqual(limits.ignored, [`${path.join(ws.root, 'appolo.config.yaml')}: allow: is ignored: the workspace config is untrusted; use the user-level config (appolo run also takes --allow)`]);
+
+  // The names are validated once, by the runner: an unknown one stops the run and the session alike, with the same message.
+  const bad = await world(t, files, { scripts: { fresh: [done()] }, userConfig: 'allow: [clear-state, wipe]\n' });
+  const message = /allow: unknown name "wipe"; valid names: clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps/;
+  await refused(bad, 'acquire_device', {}, message);
+  await refused(bad, 'run_test', { tests: ['fresh.yaml'] }, message);
+  assert.equal(bad.drivers.length, 0, 'no device was leased');
+});
+
+test('host-agent: an invalid allow: is an error, not a silent default; mcp.allow is not a key', async (t) => {
+  const w = await world(t, {}, { userConfig: 'allow: [everything]\n' });
+  await refused(w, 'acquire_device', { app: SHOP_APP }, /allow: unknown name "everything"; valid names: clear-state, .*other-apps/);
+  // The old snake_case names are not names, and opt-ins are not an mcp: key.
+  const snake = await world(t, {}, { userConfig: 'allow: [leave_app]\n' });
+  await refused(snake, 'acquire_device', { app: SHOP_APP }, /allow: unknown name "leave_app"/);
+  const nested = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  await refused(nested, 'acquire_device', { app: SHOP_APP }, /invalid mcp: section/);
+  assert.equal(snake.drivers.length + nested.drivers.length, 0, 'no device leased');
   assert.equal(w.drivers.length, 0, 'no device leased');
 });
 
 test('host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} placeholder anywhere in an action is refused and nothing is performed', async (t) => {
-  const userConfig = 'mcp:\n  allow:\n    deep_links: true\n    set_permissions: true\n';
+  const userConfig = 'allow: [deep-links, set-permissions]\n';
   const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig });
   const { out } = await call<Record<string, unknown> & { session: string; env: string | null }>(w, 'acquire_device', {});
   const session = out.session;
@@ -400,7 +448,7 @@ test('host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} plac
   assert.deepEqual(w.resets, [], 'nothing was cut short: no reset');
 
   // Without an env the refusal is the same.
-  const bare = await world(t, {}, { noEnv: true, userConfig: 'mcp:\n  allow:\n    other_apps: true\n' });
+  const bare = await world(t, {}, { noEnv: true, userConfig: 'allow: [other-apps]\n' });
   const s2 = await acquire(bare, { app: SHOP_APP });
   await refused(bare, 'act', { session: s2, action: { type: 'input_text', text: 'pw ${secrets.password}' } }, refusal('action.text'));
   assert.deepEqual(bare.drivers[0]!.performed, []);
@@ -471,11 +519,11 @@ test('host-agent: a device error is reported and the rest of the action is not p
   assert.equal(acted.out.observation.seq, 2, 'a fresh observation follows');
 });
 
-test('host-agent: a session is for a workspace env\'s app only; another app needs the user\'s other_apps opt-in', async (t) => {
+test('host-agent: a session is for a workspace env\'s app only; another app needs the user\'s other-apps opt-in', async (t) => {
   const w = await world(t);
-  await refused(w, 'acquire_device', { app: 'com.example.notes' }, /app "com\.example\.notes" is not the app of any env of this workspace \(their apps: com\.example\.shop\).*mcp\.allow\.other_apps/);
+  await refused(w, 'acquire_device', { app: 'com.example.notes' }, /app "com\.example\.notes" is not the app of any env of this workspace \(their apps: com\.example\.shop\).*allow: other-apps in the user-level config/);
   for (const app of ['com.android.settings', 'com.android.chrome', 'org.mozilla.firefox', 'com.google.android.apps.nexuslauncher', 'com.google.android.apps.messaging']) {
-    await refused(w, 'acquire_device', { app }, new RegExp(`app "${app.replaceAll('.', '\\.')}" is a system app or browser.*mcp\\.allow\\.other_apps`));
+    await refused(w, 'acquire_device', { app }, new RegExp(`app "${app.replaceAll('.', '\\.')}" is a system app or browser.*allow: other-apps`));
   }
   await refused(w, 'acquire_device', { app: 'com.apple.Preferences', platform: 'ios' }, /is a system app or browser/);
   await refused(w, 'acquire_device', { app: 'com.google.chrome.ios', platform: 'ios' }, /app "com\.google\.chrome\.ios" is a system app or browser/);
@@ -494,16 +542,16 @@ test('host-agent: a session is for a workspace env\'s app only; another app need
   await refused(w, 'acquire_device', { app: 'com.android.chrome' }, /is a system app or browser/);
 
   // The opt-in lets a session be for any app.
-  const opted = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    other_apps: true\n' });
+  const opted = await world(t, {}, { userConfig: 'allow: [other-apps]\n' });
   const { out } = await call<{ session: string; appIds: string[]; allowed: Record<string, boolean> }>(opted, 'acquire_device', { app: 'com.android.chrome' });
   assert.deepEqual(out.appIds, ['com.android.chrome']);
   assert.equal(out.allowed.otherApps, true);
   assert.deepEqual(opted.locks, [{ appId: 'com.android.chrome', schemes: [] }]);
   await call(opted, 'act', { session: out.session, action: { type: 'launch_app', appId: 'com.android.chrome' } });
 
-  // mcp.allow in a user config inside the workspace (HOME in the checkout) is not trusted.
-  const inside = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    other_apps: true\n    clear_state: true\n', userConfigInWorkspace: true });
-  await refused(inside, 'acquire_device', { app: 'com.android.chrome' }, /mcp\.allow\.other_apps/);
+  // allow: in a user config inside the workspace (HOME in the checkout) is not trusted.
+  const inside = await world(t, {}, { userConfig: 'allow: [other-apps, clear-state]\n', userConfigInWorkspace: true });
+  await refused(inside, 'acquire_device', { app: 'com.android.chrome' }, /allow: other-apps/);
   const plain = await call<{ allowed: Record<string, boolean> }>(inside, 'acquire_device', {});
   assert.ok(Object.values(plain.out.allowed).every((v) => v === false), JSON.stringify(plain.out.allowed));
 });
@@ -558,8 +606,8 @@ test('host-agent: touches in the system bars are refused; outside the app only b
   const launched = await call<Acted>(w, 'act', { session, action: { type: 'launch_app', appId: SHOP_APP } });
   assert.equal(launched.out.observation.leftApp, null);
 
-  // With the user's leave_app opt-in neither rule applies.
-  const free = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  // With the user's leave-app opt-in neither rule applies.
+  const free = await world(t, {}, { userConfig: 'allow: [leave-app]\n' });
   const s2 = await acquire(free);
   await call(free, 'act', { session: s2, action: { type: 'drag', target: { x: 540, y: 20 }, to: { x: 540, y: 1500 } } });
   free.drivers[0]!.foreground = 'com.android.chrome';
@@ -660,7 +708,7 @@ test('host-agent: the env\'s secret values go to the redactor at acquire; a fail
   };
   const host = new HostSessions({
     pool: () => pool,
-    limits: async () => ({ limits: { ...DEFAULT_RUN_LIMITS }, allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults' }),
+    limits: async () => ({ limits: { ...DEFAULT_RUN_LIMITS }, names: [], allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults', ignored: [] }),
     env: { APP_PASSWORD: PASSWORD },
     inflight: new InflightCalls(),
     log: () => {},
@@ -689,7 +737,7 @@ test('host-agent: the env\'s secret values go to the redactor at acquire; a fail
 test('host-agent: a session needs an app: an env with only an ios app on an Android device is refused, and so is a system app an env names', async (t) => {
   const w = await world(t, { '.appolo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' });
   await refused(w, 'acquire_device', {}, /the session's env names only an ios app \(its app:\), and no ios device is connected/);
-  await refused(w, 'acquire_device', { platform: 'android' }, /needs the app the session is for, and env dev names no android app.*mcp\.allow\.other_apps or mcp\.allow\.leave_app/);
+  await refused(w, 'acquire_device', { platform: 'android' }, /needs the app the session is for, and env dev names no android app.*allow: other-apps or leave-app/);
   await refused(w, 'acquire_device', { deviceId: 'emulator-5554' }, /names only an ios app.*device emulator-5554 is android/);
   assert.equal(w.drivers.length, 0, 'nothing was leased');
 
@@ -698,9 +746,9 @@ test('host-agent: a session needs an app: an env with only an ios app on an Andr
   await refused(sys, 'acquire_device', {}, /app "com\.android\.settings" is a system app or browser.*even when a workspace env names it/);
   await refused(sys, 'acquire_device', { app: 'com.android.settings' }, /is a system app or browser/);
   assert.equal(sys.drivers.length, 0);
-  const allowed = await world(t, { '.appolo/env/dev.yaml': 'app:\n  android: com.android.settings\n' }, { userConfig: 'mcp:\n  allow:\n    other_apps: true\n' });
+  const allowed = await world(t, { '.appolo/env/dev.yaml': 'app:\n  android: com.android.settings\n' }, { userConfig: 'allow: [other-apps]\n' });
   const { out } = await call<{ appIds: string[] }>(allowed, 'acquire_device', {});
-  assert.deepEqual(out.appIds, ['com.android.settings'], 'the user\'s other_apps opt-in allows it');
+  assert.deepEqual(out.appIds, ['com.android.settings'], 'the user\'s other-apps opt-in allows it');
 });
 
 test('host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action', async (t) => {
@@ -748,22 +796,22 @@ test('host-agent: act judges the foreground on a fresh observation before it per
   }
   assert.equal(app.performed.filter((a) => a.type === 'input_text').length, typed, 'nothing was typed');
 
-  // With leave_app, acting outside the app is allowed.
-  const free = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  // With leave-app, acting outside the app is allowed.
+  const free = await world(t, {}, { userConfig: 'allow: [leave-app]\n' });
   const s2 = await acquire(free, {});
   free.drivers[0]!.foreground = 'com.android.chrome';
   await call(free, 'act', { session: s2, action: { type: 'input_text', text: 'plain text' } });
   assert.deepEqual(free.drivers[0]!.performed.map((a) => a.type), ['input_text']);
 });
 
-test('host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set_permissions; a keyboard is not inside the app', async (t) => {
+test('host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set-permissions; a keyboard is not inside the app', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
   const app = w.drivers[0]!;
   app.foreground = 'com.android.permissioncontroller';
   await refused(
     w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } },
-    /a permission prompt \(com\.android\.permissioncontroller\) is in the foreground: without the user's opt-in, mcp\.allow\.set_permissions, only back .*denying the permission.*; tap was not performed/,
+    /a permission prompt \(com\.android\.permissioncontroller\) is in the foreground: without the user's opt-in, allow: set-permissions, only back .*denying the permission.*; tap was not performed/,
   );
   assert.equal(app.performed.length, 0);
   await call(w, 'act', { session, action: { type: 'back' } });
@@ -776,7 +824,7 @@ test('host-agent: on a system dialog only tap and back; on a permission prompt o
   await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } }, /left its app: "com\.google\.android\.inputmethod\.latin"/);
   assert.deepEqual(app.performed.map((a) => a.type), ['back', 'tap']);
 
-  const granted = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    set_permissions: true\n' });
+  const granted = await world(t, {}, { userConfig: 'allow: [set-permissions]\n' });
   const s2 = await acquire(granted);
   granted.drivers[0]!.foreground = 'com.google.android.permissioncontroller';
   await call(granted, 'act', { session: s2, action: { type: 'tap', target: { x: 540, y: 1500 } } });
@@ -830,8 +878,8 @@ test('host-agent: on the android package (a share chooser up to API 33) only bac
   assert.equal(closed.out.observation.foregroundApp, SHOP_APP);
   assert.deepEqual(app.performed.map((a) => a.type), ['back', 'tap', 'tap']);
 
-  // The user's leave_app opt-in lifts the rule, as for the other system dialogs.
-  const free = await world(t, {}, { app: system, userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  // The user's leave-app opt-in lifts the rule, as for the other system dialogs.
+  const free = await world(t, {}, { app: system, userConfig: 'allow: [leave-app]\n' });
   const s2 = await acquire(free);
   await call(free, 'act', { session: s2, action: { type: 'tap', target: free.drivers[0]!.centre('messages') } });
   assert.deepEqual(free.drivers[0]!.performed.map((a) => a.type), ['tap']);
@@ -876,7 +924,7 @@ test('host-agent: the system bars come from the observation when it shows them, 
   const sideNav = obs(2400, 1080, [node(0, 'navigationBarBackground', 2274, 0, 126, 1080)]);
   assert.deepEqual(lines(systemBars(sideNav, 'android')), { top: 86, bottom: 994, left: 0, right: 2274 });
 
-  // leave_app lifts the check; with no screen size any touch is refused.
+  // leave-app lifts the check; with no screen size any touch is refused.
   checkSystemBars(tap(540, 10), shown, { ...policy, allowLeaveApp: true }, 'android');
   assert.throws(() => checkSystemBars(tap(540, 1000), { ...shown, hierarchy: [], screen: { width: 0, height: 0 } }, policy, 'android'), /the screen size is unknown, so a tap cannot be checked/);
   checkSystemBars([{ type: 'back' }], { ...shown, hierarchy: [], screen: { width: 0, height: 0 } }, policy, 'android');
@@ -951,7 +999,7 @@ function iosScreen(opts: { springboard?: boolean; appAlert?: boolean }): Observa
   };
 }
 
-test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set_permissions, with it only a tap on it', async (t) => {
+test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set-permissions, with it only a tap on it', async (t) => {
   const devices: DeviceInfo[] = [{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' }];
   const files = { '.appolo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' };
   const w = await world(t, files, { devices });
@@ -964,7 +1012,7 @@ test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is perfor
   assert.equal(shown.out.observation.leftApp, null);
   assert.equal(shown.out.observation.systemDialog, 'com.apple.springboard');
   const allow = indexOf(shown.out.observation.elements, '"Allow"');
-  const noOptIn = /a system alert \(com\.apple\.springboard\) is shown over the app, maybe a permission prompt: without the user's opt-in, mcp\.allow\.set_permissions, nothing is performed while it is shown \(iOS has no back that dismisses it, and a tap may grant the permission\)/;
+  const noOptIn = /a system alert \(com\.apple\.springboard\) is shown over the app, maybe a permission prompt: without the user's opt-in, allow: set-permissions, nothing is performed while it is shown \(iOS has no back that dismisses it, and a tap may grant the permission\)/;
   for (const action of [
     { type: 'tap', target: { index: allow } },
     { type: 'tap', target: { x: 196, y: 625 } },
@@ -983,8 +1031,8 @@ test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is perfor
   await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(own.out.observation.elements, '"Remove"') } } });
   assert.deepEqual(app.performed.map((a) => a.type), ['tap']);
 
-  // With the user's set_permissions opt-in: a tap on the alert is performed; one beside it, or anything else, is not.
-  const granted = await world(t, files, { devices, userConfig: 'mcp:\n  allow:\n    set_permissions: true\n' });
+  // With the user's set-permissions opt-in: a tap on the alert is performed; one beside it, or anything else, is not.
+  const granted = await world(t, files, { devices, userConfig: 'allow: [set-permissions]\n' });
   const s2 = await acquire(granted);
   const app2 = granted.drivers[0]!;
   app2.snapshot = () => iosScreen({ springboard: true });
@@ -1159,8 +1207,8 @@ test('host-agent: Android: a touch on another app\'s window over the app (a head
   await call(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1000 } } });
   assert.deepEqual(app.performed.map((a) => a.type), ['tap', 'tap'], 'the keyboard and the app are tapped');
 
-  // The user's leave_app opt-in lifts it.
-  const free = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  // The user's leave-app opt-in lifts it.
+  const free = await world(t, {}, { userConfig: 'allow: [leave-app]\n' });
   const s2 = await acquire(free);
   overlay(free.drivers[0]!);
   await call(free, 'act', { session: s2, action: { type: 'tap', target: { x: 540, y: 570 } } });
@@ -1227,9 +1275,9 @@ test('host-agent: a refusal that quotes an element masks a secret before the 80-
   }
   assert.equal(app.performed.length, 0, 'nothing reached the device');
 
-  // iOS: a tap beside a SpringBoard alert, with the user's set_permissions (iosAlertTapRefusal).
+  // iOS: a tap beside a SpringBoard alert, with the user's set-permissions (iosAlertTapRefusal).
   const devices: DeviceInfo[] = [{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' }];
-  const ios = await world(t, files, { env, devices, userConfig: 'mcp:\n  allow:\n    set_permissions: true\n' });
+  const ios = await world(t, files, { env, devices, userConfig: 'allow: [set-permissions]\n' });
   const s2 = await acquire(ios);
   const sim = ios.drivers[0]!;
   for (const secret of [SHORT, LONG]) {

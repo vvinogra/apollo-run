@@ -1,4 +1,4 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type FlashEvent, type Profile, type ResolvedAction, type Selector, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Observation, Platform } from '@appolo/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@appolo/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
@@ -161,6 +161,12 @@ import { replayStep } from './replayer.js';
  * it into a `${...}` reference fails the step before anything reaches the agent, the vault or the
  * device. Records and events keep the placeholders. The replay cache is neither read nor written
  * for a multi-device test or one with memory.
+ *
+ * Remembered values are masked like secrets: every value stored (3 or more characters; a replaced
+ * one too) is replaced by its `${memory.x}` placeholder in everything runTest reports (step, test
+ * and teardown messages, assertion diffs, agent events), with or without a vault. A `remember`
+ * message names the selector and the value's length, never the text, and a failed read lists the
+ * matches' roles and ids only. The model still sees the values in the goals it is given.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -462,6 +468,30 @@ function mapStrings<T>(value: T, f: (s: string) => string): T {
   return value;
 }
 
+/**
+ * `result` with `redact` applied to the text it holds that can quote the screen or what was typed:
+ * its reason, typed text and urls, and the selectors' id, text and label. Discriminants, hashes and
+ * numbers are left alone, so a short value never garbles them.
+ */
+function redactResult(result: StepResult, redact: (text: string) => string): StepResult {
+  const sel = (s: Selector | undefined): Selector | undefined => s && {
+    ...s,
+    ...(s.id !== undefined ? { id: redact(s.id) } : {}),
+    ...(s.text !== undefined ? { text: redact(s.text) } : {}),
+    ...(s.label !== undefined ? { label: redact(s.label) } : {}),
+  };
+  const action = (a: ResolvedAction['action']): ResolvedAction['action'] => {
+    if (a.type === 'input_text') return { ...a, text: redact(a.text) };
+    if (a.type === 'deep_link') return { ...a, url: redact(a.url) };
+    return a;
+  };
+  return {
+    ...result,
+    reason: redact(result.reason),
+    actions: result.actions.map((r) => ({ ...r, action: action(r.action), ...(r.selector ? { selector: sel(r.selector)! } : {}) })),
+  };
+}
+
 /** The expected_state text entries, joined; assert entries are left to the assertion runner. */
 export function expectedText(test: Pick<CompiledTest, 'expected_state'>): string | undefined {
   const text = test.expected_state.flatMap((s) => (s.kind === 'action' ? [s.text] : [])).join('\n');
@@ -611,7 +641,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const profile = input.profile ?? 'flash';
   const assertionRunner = input.assertions
     ?? createAssertionRunner(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
-  const scrub = (text: string): string => (input.vault ? input.vault.scrub(text) : text);
+  /** The vault's scrub, then the remembered values (see "Shared memory" at the top of this file). */
+  const scrub = (text: string): string => memory.redact(input.vault ? input.vault.scrub(text) : text);
   /**
    * The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown).
    * One without placeholders is used as is: the vault is not scoped, so a declared secret it lacks
@@ -637,6 +668,14 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     emit({ type: 'assertion', assertion: a });
     return a;
   };
+  /**
+   * A live step's agent event, deep-scrubbed with the remembered values when the test has memory
+   * (the vault's values are already masked by the agent). The agent itself is not given them: the
+   * planner scrubs the goal it sends, and the model has to see a value to type it.
+   */
+  const emitAgent = test.memory
+    ? (index: number, event: FlashEvent): void => scrubEvents((e: FlashEvent) => emit({ type: 'agent', index, event: e }), (t) => memory.redact(t))!(event)
+    : (index: number, event: FlashEvent): void => emit({ type: 'agent', index, event });
   /** Screen size the driver reported with each step's first observation, for the replay cache. */
   const screens = new Map<number, { width: number; height: number }>();
   /** Steps whose run took a detour replay should not repeat (see the top of this file). */
@@ -876,6 +915,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const done = (): StepRun => {
       if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
       record.message = scrub(record.message);
+      if (record.result && memory.size) record.result = redactResult(record.result, (t) => memory.redact(t));
       record.meteredCostUsd = ctx.spent() - spentBefore;
       record.durationMs = budget.elapsedMs() - startedAt;
       return { record, settled, actionsExhausted };
@@ -907,7 +947,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     if (step.kind === 'assert') {
       promise = Promise.resolve()
         .then(() => assertionRunner(resolveAssertion(filled.assert!), {
-          driver: dev.driver, signal: stepSignal, source: step.source, clock: budget.clock, ...(input.vault ? { scrub } : {}),
+          driver: dev.driver, signal: stepSignal, source: step.source, clock: budget.clock, scrub,
         }))
         .then((r) => {
           record.assertion = {
@@ -919,7 +959,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     } else if (step.kind === 'remember') {
       const as = step.as;
       promise = Promise.resolve()
-        .then(() => textReader(filled.selector!, { driver: dev.driver, signal: stepSignal, clock: budget.clock, ...(input.vault ? { scrub } : {}) }))
+        .then(() => textReader(filled.selector!, { driver: dev.driver, signal: stepSignal, clock: budget.clock, scrub }))
         .then((r) => {
           if (r.value === undefined) return { status: r.error ? 'error' : 'failed', message: `remember ${as}: ${r.message}` };
           // Screen text must never turn into a placeholder the vault (or memory) would fill in.
@@ -955,7 +995,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
         onEvent: (event) => {
           noteForCache(index, event);
-          emit({ type: 'agent', index, event });
+          emitAgent(index, event);
         },
       });
       const replays = cacheReads && planned.phase !== 'check' && planned.phase !== 'teardown';

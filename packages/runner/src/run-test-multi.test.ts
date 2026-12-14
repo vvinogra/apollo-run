@@ -311,3 +311,54 @@ test('TestMemory: fills values once, reports unset names, catches joins', () => 
   m.set('c', 'v');
   assert.equal(m.fill('${memory.c}-${memory.c} ${secrets.k}'), 'v-v ${secrets.k}');
 });
+
+test('TestMemory.redact masks every stored value, longest first, and keeps placeholder tokens whole', () => {
+  const m = new TestMemory();
+  assert.equal(m.redact('nothing stored 4821'), 'nothing stored 4821');
+  m.set('code', '4821');
+  m.set('long', '4821-77');
+  m.set('tiny', 'ab');
+  assert.equal(m.redact('typed 4821-77, then 4821; ab stays'), 'typed ${memory.long}, then ${memory.code}; ab stays');
+  m.set('word', 'code');
+  assert.equal(m.redact('${memory.code} and code'), '${memory.code} and ${memory.word}');
+  m.set('code', '9930');
+  assert.equal(m.redact('old 4821 new 9930'), 'old ${memory.code} new ${memory.code}', 'a replaced value stays masked');
+  m.set('accent', 'Café');
+  assert.equal(m.redact('Café and Café'), '${memory.accent} and ${memory.accent}', 'NFC and NFD forms');
+  m.set('re', 'a.b*');
+  assert.equal(m.redact('a.b* axb'), '${memory.re} axb', 'regex characters are literal');
+});
+
+test('remembered values never reach the result, the records or any event, with or without a vault', async () => {
+  const CODE = '4821-77';
+  for (const withVault of [false, true]) {
+    const vault = new SecretVault({ api_key: 'k-123456' });
+    const t = compiled({
+      devices: TWO,
+      steps: [
+        remember('code', 'id:pair_code', 'alice'),
+        act('Type ${memory.code} into the pairing field', 'bob'),
+        check({ text_equals: { target: 'id:entered', value: '${memory.code}' } }, 'bob'),
+      ],
+      teardown: [act('Log out', 'alice')],
+      memory: ['code'],
+    });
+    const typeIt = reply({ ...base, decision: { status: 'act', action: { type: 'input_text', text: CODE } } });
+    const doneSaying = (why: string) => reply({ ...base, decision: { status: 'done', reason: why } });
+    const h = harness([typeIt, doneSaying(`typed ${CODE}`), doneSaying(`logged out, ${CODE} was shown`)], t);
+    h.alice.screen = [node({ id: 'pair_code', text: ` ${CODE} ` })];
+    // bob shows the code in a hint and a wrong value in the field: the assertion fails with a diff.
+    h.bob.screen = [node({ id: 'hint', text: `Enter ${CODE}` }), node({ id: 'entered', text: '5555-00' })];
+    const r = await runTest(h.input(withVault ? { vault } : {}));
+    assert.equal(r.status, 'failed', r.message);
+    assert.match(r.message, /step 3/);
+    assert.equal(r.steps[2]!.assertion?.diff?.expected, 'text "${memory.code}"');
+    assert.equal(r.teardown?.status, 'passed');
+    assert.ok(promptText(h.calls[0]!).includes(`Type ${CODE} into the pairing field`), 'the model still sees the value');
+    const reported = JSON.stringify({ r, events: h.events, finished: h.finished });
+    assert.ok(!reported.includes(CODE), `withVault=${withVault}: ${reported.match(/.{60}4821-77.{20}/)?.[0]}`);
+    assert.ok(reported.includes('5555-00'), 'other screen text is still shown');
+    assert.ok(reported.includes('typed ${memory.code}'), 'reasons keep a placeholder');
+    assert.ok(h.events.some((e) => e.type === 'agent' && e.event.type === 'observe'), 'observe events were checked');
+  }
+});

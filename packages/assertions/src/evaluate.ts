@@ -266,20 +266,23 @@ export interface TextResult extends WaitResult {
  * The text of the one element `selector` matches: its text, NFC-normalized and trimmed like
  * `text_equals` compares it, or its label when the text is empty. Fails (no value) when no element
  * or several match, or the one match has no text. Throws `SelectorSyntaxError` for a bad selector.
+ *
+ * Messages never quote screen text: the value read becomes a remembered value that reports mask,
+ * and an ambiguous match's texts are what the test meant to read. They name the selector, the
+ * match count, the matches' roles and ids, and the value's length.
  */
 export function readText(selector: string, obs: Observation, opts: EvaluateOptions = {}): AssertionResult & { value?: string } {
   if (!obs.hierarchy.length) return { passed: false, reason: 'hierarchy empty' };
   const hits = findNodes(obs.hierarchy, selector, obs.screen);
-  const shown = (n: UiNode): string => q(shownText(n.text, opts.scrub) ?? shownText(n.label, opts.scrub) ?? '');
   if (!hits.length) return { passed: false, reason: `${q(selector)} is not visible` };
   if (hits.length > 1) {
-    const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${n.id}` : ''} ${shown(n)}`).join(', ');
+    const list = hits.slice(0, 3).map((n) => `${n.role}${n.id ? `#${opts.scrub ? opts.scrub(n.id) : n.id}` : ''}`).join(', ');
     return { passed: false, reason: `${q(selector)}: ambiguous selector (${hits.length} matches): ${list}${hits.length > 3 ? ', ...' : ''}` };
   }
   const node = hits[0]!;
   const value = norm(node.text) || norm(node.label);
   if (!value) return { passed: false, reason: `${q(selector)} has no text` };
-  return { passed: true, reason: `${q(selector)} has text ${shown(node)}`, value };
+  return { passed: true, reason: `${q(selector)} has text (${value.length} characters)`, value };
 }
 
 /**

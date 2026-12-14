@@ -30,10 +30,13 @@ test('readText: no match, several matches, no text, empty hierarchy all fail wit
   assert.match(readText('id:code', obs([])).reason, /hierarchy empty/);
 });
 
-test('readText: messages go through scrub; the value does not', () => {
-  const r = readText('id:pw', obs([node({ id: 'pw', text: 'hunter2' })]), { scrub: (s) => s.replace('hunter2', '***') });
+test('readText: messages never quote screen text, on a read or on an ambiguous match', () => {
+  const r = readText('id:pw', obs([node({ id: 'pw', text: 'hunter2' })]));
   assert.equal(r.value, 'hunter2');
-  assert.doesNotMatch(r.reason, /hunter2/);
+  assert.equal(r.reason, '"id:pw" has text (7 characters)');
+  const two = readText('contains:code', obs([node({ id: 'a', text: 'code 4821' }), node({ text: 'code 9930' })]));
+  assert.doesNotMatch(two.reason, /4821|9930/);
+  assert.match(two.reason, /ambiguous selector \(2 matches\): \S+#a, \S+$/);
 });
 
 test('waitForText waits for the element and returns its value', async () => {

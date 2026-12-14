@@ -6,6 +6,11 @@ export class MemoryError extends Error {
   }
 }
 
+/** Remembered values shorter than this are not masked: they would garble ordinary text. */
+export const MIN_MASKED_LENGTH = 3;
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 const MEMORY = /\$\{memory\.([A-Za-z0-9_-]+)\}/g;
 /** Any reference the compiler knows, to find one formed by joining a value with the text next to it. */
 const REFERENCE = /\$\{(variables|secrets|params|memory)\.([A-Za-z0-9_-]+)\}/g;
@@ -16,9 +21,42 @@ const REFERENCE = /\$\{(variables|secrets|params|memory)\.([A-Za-z0-9_-]+)\}/g;
  */
 export class TestMemory {
   readonly #values = new Map<string, string>();
+  /** Every value ever stored, with its name: a replaced value stays masked. Longest first, built lazily. */
+  readonly #masked = new Map<string, string>();
+  #pattern: RegExp | undefined;
 
   set(name: string, value: string): void {
     this.#values.set(name, value);
+    // A value shorter than MIN_MASKED_LENGTH collides with ordinary text (the vault's rule for secrets).
+    for (const form of new Set([value, value.normalize('NFC'), value.normalize('NFD')])) {
+      if (form.length >= MIN_MASKED_LENGTH && !this.#masked.has(form)) {
+        this.#masked.set(form, name);
+        this.#pattern = undefined;
+      }
+    }
+  }
+
+  /**
+   * `text` with every value this memory has stored (3 or more characters, in its NFC and NFD forms
+   * too) replaced by its `${memory.<name>}` placeholder, longest value first, so reports never show
+   * what was read off a screen. Placeholder tokens already in the text are kept whole.
+   */
+  redact(text: string): string;
+  redact(text: string | undefined): string | undefined;
+  redact(text: string | undefined): string | undefined {
+    if (!text || this.#masked.size === 0) return text;
+    if (this.#pattern === undefined) {
+      const values = [...this.#masked.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+      // A placeholder token is matched whole and kept, so a value inside one (`code` in
+      // `${memory.code}`) never garbles it; values cannot hold `${`, so no value starts a token.
+      this.#pattern = new RegExp(`\\$\\{[A-Za-z]+\\.[A-Za-z0-9_-]+\\}|${values.join('|')}`, 'g');
+    }
+    const pattern = this.#pattern;
+    pattern.lastIndex = 0;
+    return text.replace(pattern, (m) => {
+      const name = this.#masked.get(m);
+      return name === undefined ? m : `\${memory.${name}}`;
+    });
   }
 
   get size(): number {

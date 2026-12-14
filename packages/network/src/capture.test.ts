@@ -115,6 +115,7 @@ test('start, capture, stop: the HAR is flushed on SIGINT and the private dirs ar
     assert.ok(raw && existsSync(raw));
     assert.equal(mode(raw), 0o600);
     assert.equal(cap.running, false);
+    assert.equal(cap.crash, null, 'a clean stop is not a crash');
     assert.equal(spy.children[0]?.hasExited(), true);
     const har: unknown = JSON.parse(readFileSync(raw, 'utf8'));
     assertHar(har);
@@ -223,6 +224,83 @@ test('aborting during start kills mitmdump and rejects with the abort reason', a
     await assert.rejects(cap.start({ signal: ac.signal }), /test cancelled/);
     assert.equal(spy.children[0]?.hasExited(), true);
     assert.equal(cap.running, false);
+  } finally {
+    await cap.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a bind failure on an allocated port is retried on a new port', async () => {
+  const root = tmpRoot();
+  const spy = recordingSpawner();
+  const cap = fake('bind-fail-once', { tmpRoot: root, spawn: spy.spawn });
+  try {
+    const { port } = await cap.start();
+    assert.equal(spy.calls.length, 2);
+    const ports = spy.calls.map((c) => c.args[c.args.indexOf('--listen-port') + 1]);
+    assert.equal(ports[1], String(port));
+    assert.equal(cap.running, true);
+    await cap.stop();
+  } finally {
+    await cap.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('bind failures give up after 3 attempts on new ports; a caller-given port is tried once', async () => {
+  const root = tmpRoot();
+  const spy = recordingSpawner();
+  let next = 0;
+  const allocated = [await allocateLoopbackPort(), await allocateLoopbackPort(), await allocateLoopbackPort()];
+  const cap = fake('exit-early', { tmpRoot: root, spawn: spy.spawn, allocatePort: async () => allocated[next++]! });
+  try {
+    await assert.rejects(cap.start(), MitmdumpStartError);
+    assert.deepEqual(spy.calls.map((c) => c.args[c.args.indexOf('--listen-port') + 1]), allocated.map(String));
+    await assert.rejects(cap.start({ port: allocated[0] }), /address already in use/);
+    assert.equal(spy.calls.length, 4);
+  } finally {
+    await cap.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a port that answers while our mitmdump dies is not taken as ready', async () => {
+  const root = tmpRoot();
+  const given = await allocateLoopbackPort();
+  // Something else "owns" the port (probe always succeeds); ours exits with a bind error.
+  const cap = fake('exit-early', { tmpRoot: root, probe: async () => true, readyGraceMs: 1500 });
+  try {
+    await assert.rejects(cap.start({ port: given }), (e: unknown) => e instanceof MitmdumpStartError && /exited before it was ready/.test(e.message));
+    assert.equal(cap.running, false);
+  } finally {
+    await cap.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an abort during port allocation spawns nothing', async () => {
+  const spy = recordingSpawner();
+  const ac = new AbortController();
+  const cap = fake('', { spawn: spy.spawn, allocatePort: async () => { ac.abort(new Error('cancelled while allocating')); return 40_000; } });
+  await assert.rejects(cap.start({ signal: ac.signal }), /cancelled while allocating/);
+  assert.equal(spy.calls.length, 0);
+  await cap.dispose();
+});
+
+test('stop after mitmdump crashed reports its exit code and a bounded stderr tail', async () => {
+  const root = tmpRoot();
+  const spy = recordingSpawner();
+  const cap = fake('crash', { tmpRoot: root, spawn: spy.spawn, readyGraceMs: 10 });
+  try {
+    await cap.start();
+    await spy.children[0]?.exited;
+    assert.equal(await cap.stop(), null);
+    assert.equal(cap.crash?.exitCode, 5);
+    assert.match(cap.crash?.stderrTail ?? '', /fake crash in addon/);
+    assert.ok((cap.crash?.stderrTail.length ?? 0) <= 2048);
+    // A new start clears it.
+    await cap.start();
+    assert.equal(cap.crash, null);
   } finally {
     await cap.dispose();
     rmSync(root, { recursive: true, force: true });

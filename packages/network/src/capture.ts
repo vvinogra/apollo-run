@@ -110,6 +110,14 @@ export interface NetworkCaptureOptions extends MitmdumpCommand {
   readyTimeoutMs?: number;
   /** Delay between readiness probes on `clock` (default 50 ms). */
   pollMs?: number;
+  /**
+   * After the port accepts a connection, wait this long on `clock` and check
+   * mitmdump is still alive, so a process that lost the port to another
+   * listener and exited is not taken as ready (default 100 ms).
+   */
+  readyGraceMs?: number;
+  /** Start attempts on freshly allocated ports when mitmdump fails to bind (default 3; a caller-given port is tried once). */
+  maxStartAttempts?: number;
   /** How long `stop()` waits after SIGINT before SIGKILL (default 10 s). */
   stopTimeoutMs?: number;
   /** Runs `dispose()` on SIGINT/SIGTERM (default: the process-wide one; null to opt out). */
@@ -120,6 +128,14 @@ export interface StartOptions {
   /** Listen port on 127.0.0.1; allocated when absent. */
   port?: number;
   signal?: AbortSignal;
+}
+
+/** mitmdump exited on its own before `stop()`: the capture is incomplete. */
+export interface CaptureCrash {
+  exitCode: number | null | undefined;
+  signal: NodeJS.Signals | null;
+  /** The last few KB of mitmdump's stderr. */
+  stderrTail: string;
 }
 
 export interface StartedCapture {
@@ -153,6 +169,8 @@ export function probeLoopbackPort(port: number, timeoutMs = 1000): Promise<boole
 }
 
 const MAX_STDERR = 8 * 1024;
+const CRASH_STDERR_TAIL = 2 * 1024;
+const BIND_FAILURE = /address already in use|EADDRINUSE|could not bind|bind\(\) failed|error binding/i;
 
 /**
  * One mitmdump process on 127.0.0.1 with mitmproxy's HAR export. Start it
@@ -174,6 +192,7 @@ export class NetworkCapture {
   private seq = 0;
   private stderr = '';
   private disposed = false;
+  private crashInfo: CaptureCrash | null = null;
 
   constructor(private readonly opts: NetworkCaptureOptions = {}) {
     this.spawn = opts.spawn ?? defaultSpawner;
@@ -197,6 +216,15 @@ export class NetworkCapture {
     return this.child !== undefined && !this.child.hasExited();
   }
 
+  /**
+   * Set by `stop()` when mitmdump had already exited on its own (it crashed
+   * mid-test), so the report can say the capture is incomplete. Cleared by
+   * `start()`.
+   */
+  get crash(): CaptureCrash | null {
+    return this.crashInfo;
+  }
+
   async start(opts: StartOptions = {}): Promise<StartedCapture> {
     if (this.disposed) throw new Error('NetworkCapture is disposed');
     if (this.child) throw new Error('NetworkCapture is already running; stop() it first');
@@ -206,10 +234,24 @@ export class NetworkCapture {
       const sc = this.opts.signalCleanup === undefined ? sharedSignalCleanup() : this.opts.signalCleanup;
       this.unregisterSignal = sc ? sc.register(this.cleanup) : () => undefined;
     }
-    const port = opts.port ?? await (this.opts.allocatePort ?? allocateLoopbackPort)();
-    if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new RangeError(`invalid port: ${port}`);
-    throwIfAborted(signal);
+    this.crashInfo = null;
+    const attempts = opts.port === undefined ? Math.max(1, this.opts.maxStartAttempts ?? 3) : 1;
+    for (let attempt = 1; ; attempt++) {
+      throwIfAborted(signal);
+      const port = opts.port ?? await (this.opts.allocatePort ?? allocateLoopbackPort)();
+      throwIfAborted(signal);
+      if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new RangeError(`invalid port: ${port}`);
+      try {
+        return await this.startOn(port, signal);
+      } catch (e) {
+        // Another process took the allocated port between allocation and bind: try a new one.
+        if (attempt < attempts && e instanceof MitmdumpStartError && BIND_FAILURE.test(e.stderr)) continue;
+        throw e;
+      }
+    }
+  }
 
+  private async startOn(port: number, signal: AbortSignal | undefined): Promise<StartedCapture> {
     const tmp = this.ensureTmpDir();
     const confdir = this.ensureConfdir();
     const rawHarPath = path.join(tmp, `raw-${++this.seq}.har`);
@@ -250,11 +292,18 @@ export class NetworkCapture {
   /**
    * SIGINT (mitmproxy's savehar addon writes the HAR on shutdown), then waits
    * up to `stopTimeoutMs` before SIGKILL. Returns the raw HAR path, or null
-   * if no HAR was written.
+   * if no HAR was written. If mitmdump had already exited on its own, `crash`
+   * says so afterwards (exit code and stderr tail).
    */
   async stop(): Promise<string | null> {
     const child = this.child;
     if (!child) return null;
+    if (child.hasExited()) {
+      await this.drainStderr(child);
+      const { signal } = await child.exited;
+      const tail = this.stderr.trim();
+      this.crashInfo = { exitCode: child.exitCode(), signal, stderrTail: tail.slice(-CRASH_STDERR_TAIL) };
+    }
     await this.cleanup.runOne('mitmdump');
     const raw = this.rawHar;
     this.rawHar = undefined;
@@ -313,7 +362,9 @@ export class NetworkCapture {
         throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.stderr.trim());
       }
       if (await probe(port)) {
-        // A different process may own the port; make sure ours is still alive.
+        // A different process may own the port and ours may be on its way out
+        // after failing to bind: give it a moment, then make sure it is alive.
+        await this.clock.sleep(this.opts.readyGraceMs ?? 100, signal);
         if (!child.hasExited()) return;
         continue;
       }

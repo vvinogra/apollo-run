@@ -5,8 +5,10 @@
 //   never-ready    stay alive without listening
 //   ignore-sigint  keep running on SIGINT (needs SIGKILL)
 //   no-har         exit on SIGINT without writing a HAR
+//   bind-fail-once exit 3 with a bind error the first time per confdir, then work
+//   crash          listen, then print to stderr and exit 5 after 300 ms
 // FAKE_MITM_VERSION is what `--version` prints (default 10.1.5).
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import * as http from 'node:http';
 import path from 'node:path';
 
@@ -37,6 +39,15 @@ const confdir = setting('confdir');
 if (mode === 'exit-early') {
   process.stderr.write('Error: address already in use (fake)\n');
   process.exit(3);
+}
+if (mode === 'bind-fail-once' && confdir) {
+  const marker = path.join(confdir, '.fake-bind-failed');
+  mkdirSync(confdir, { recursive: true });
+  if (!existsSync(marker)) {
+    writeFileSync(marker, '');
+    process.stderr.write(`Error starting proxy server: OSError(98, 'Address already in use') on port ${port} (fake)\n`);
+    process.exit(3);
+  }
 }
 if (confdir) {
   mkdirSync(confdir, { recursive: true });
@@ -83,4 +94,7 @@ if (mode === 'never-ready') {
   setInterval(() => undefined, 1000);
 } else {
   server.listen(port, host);
+}
+if (mode === 'crash') {
+  setTimeout(() => { process.stderr.write('Traceback: fake crash in addon\n'); process.exit(5); }, 300);
 }

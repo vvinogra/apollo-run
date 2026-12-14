@@ -18,10 +18,19 @@ nothing listens on a public interface.
 
 **Redaction.** The raw HAR is read from a private temp dir, redacted and written to the artifact
 path; the raw file is deleted. Masked headers: authorization, proxy-authorization, cookie,
-set-cookie, x-api-key plus configured names. Query parameters and bodies have vault values (the
-test's scoped vault, including runtime secrets such as OTP codes) replaced with `${secrets.x}`, including their URL-encoded and JSON-escaped forms. JSON bodies also
-mask the values of `access_token`, `refresh_token`, `id_token`, `password`, `client_secret`, `otp`
-and configured keys. Bodies over 64 KB are cut with a note. Binary bodies are dropped.
+set-cookie, x-api-key, x-amz-security-token, x-goog-api-key, any header whose name matches
+`/(auth|token|secret|session|api-?key|csrf|xsrf)/i`, plus configured names. Query parameters and
+bodies have vault values (the test's scoped vault, including runtime secrets such as OTP codes)
+replaced with `${secrets.x}`, including their URL-encoded and JSON-escaped forms; JSON bodies that
+parse are scrubbed after decoding and re-serialized, so `\uXXXX`-escaped values are caught too.
+JSON, form-encoded (request and response) and query/fragment keys are masked when they are
+`access_token`, `refresh_token`, `id_token`, `password`, `client_secret`, `otp`, a configured key,
+or match `/(token|secret|password|passwd|api[-_]?key|session|otp)/i` (accessToken, apiKey,
+session_token, ...). The same key masking applies inside mitmproxy's private `_`-prefixed fields,
+including `_webSocketMessages[].data`. OAuth's `code` is not masked: the name is common for error
+and status codes, and an authorization code is single-use, short-lived and needs the PKCE verifier.
+Bodies over 64 KB are cut on a character boundary with a note. Binary and multipart bodies are
+dropped with a note (multipart `postData.params` are kept and masked).
 
 **Summary.** `summarizeHar(har)` returns `{ total, failed (status >= 400 or 0), slowest[5], byHost }`
 for the report.

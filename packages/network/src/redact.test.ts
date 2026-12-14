@@ -233,3 +233,91 @@ test('summarizeHar: total, failures (>= 400 or 0), five slowest, count per host'
   assert.deepEqual(s.byHost, { 'api.test': 4, 'cdn.test:8443': 2, '(invalid url)': 1 });
   assert.deepEqual(summarizeHar(har()), { total: 0, failed: 0, slowest: [], byHost: {} });
 });
+
+test('keys matching the token/secret pattern are masked in any case, camelCase included; OAuth code is kept', () => {
+  const body = { accessToken: 'a', refreshToken: 'r', idToken: 'i', token: 't', session_token: 's', apiKey: 'k', 'api-key': 'k2', client_secret: 'c', passwd: 'p', userOtp: 1, code: 'E42', keep: 'v' };
+  const out = only(redactHar(har(entry({
+    request: {
+      method: 'POST',
+      url: 'http://example.test/cb?sessionId=abc&code=xyz&page=2#accessToken=a1&state=s',
+      queryString: [{ name: 'apiKey', value: 'k' }, { name: 'code', value: 'xyz' }],
+      postData: { mimeType: 'application/json', text: JSON.stringify(body) },
+    },
+  }))));
+  assert.equal(out.request.url, 'http://example.test/cb?sessionId=***&code=xyz&page=2#accessToken=***&state=s');
+  assert.deepEqual(out.request.queryString?.map((q) => q.value), ['***', 'xyz']);
+  const parsed = JSON.parse(out.request.postData?.text ?? '') as Record<string, unknown>;
+  for (const k of Object.keys(body)) assert.equal(parsed[k], k === 'code' ? 'E42' : k === 'keep' ? 'v' : '***', k);
+});
+
+test('a URL fragment from the OAuth implicit flow (#access_token=) is masked', () => {
+  const out = only(redactHar(har(entry({
+    request: { url: 'http://example.test/cb#access_token=tok1&token_type=bearer&expires_in=3600' },
+    response: { status: 302, redirectURL: 'app://cb#access_token=tok2&expires_in=1', headers: [{ name: 'Location', value: 'app://cb#access_token=tok2' }] },
+  }))));
+  assert.equal(out.request.url, 'http://example.test/cb#access_token=***&token_type=***&expires_in=3600');
+  assert.equal(out.response.redirectURL, 'app://cb#access_token=***&expires_in=1');
+  assert.equal(out.response.headers?.[0]?.value, 'app://cb#access_token=***');
+});
+
+test('headers matching the auth/token/session/csrf pattern are masked, plus cloud key headers', () => {
+  const names = ['X-Auth-Token', 'X-CSRF-Token', 'X-XSRF-TOKEN', 'X-Session-Id', 'X-Client-Secret', 'Api-Key', 'X-Amz-Security-Token', 'X-Goog-Api-Key', 'WWW-Authenticate'];
+  const out = only(redactHar(har(entry({
+    request: { headers: [...names.map((name) => ({ name, value: 'v' })), { name: 'Accept', value: 'a' }, { name: 'User-Agent', value: 'u' }] },
+  }))));
+  assert.deepEqual(out.request.headers?.map((h) => h.value), [...names.map(() => '***'), 'a', 'u']);
+});
+
+test('form-encoded response bodies are masked like request bodies', () => {
+  const out = only(redactHar(har(entry({
+    response: { content: { size: 0, mimeType: 'application/x-www-form-urlencoded; charset=utf-8', text: 'access_token=a&refreshToken=r&expires_in=3600' } },
+  }))));
+  assert.equal(out.response.content?.text, 'access_token=***&refreshToken=***&expires_in=3600');
+});
+
+test('multipart bodies are dropped in both directions; params are kept and masked', () => {
+  const mp = '--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nhunter2\r\n--b--\r\n';
+  const out = only(redactHar(har(entry({
+    request: { method: 'POST', postData: { mimeType: 'multipart/form-data; boundary=b', text: mp, params: [{ name: 'password', value: 'hunter2' }, { name: 'user', value: 'u' }] } },
+    response: { content: { size: 0, mimeType: 'multipart/mixed; boundary=b', text: mp } },
+  }))));
+  assert.equal(out.request.postData?.text, undefined);
+  assert.match(out.request.postData?.comment ?? '', /multipart body .* dropped/);
+  assert.deepEqual(out.request.postData?.params?.map((p) => p.value), ['***', 'u']);
+  assert.equal(out.response.content?.text, undefined);
+  assert.match(out.response.content?.comment ?? '', /multipart body .* dropped/);
+  assert.doesNotMatch(JSON.stringify(out), /hunter2/);
+});
+
+test('a \\u-escaped secret in a JSON body is replaced after decoding', () => {
+  const escaped = '{"note":"\\u006b3y/with spaces&+=","n":1}';
+  assert.equal((JSON.parse(escaped) as { note: string }).note, API_KEY.value);
+  const out = only(redactHar(har(entry({
+    response: { content: { size: 0, mimeType: 'application/json', text: escaped } },
+  })), { secrets: [API_KEY] }));
+  assert.deepEqual(JSON.parse(out.response.content?.text ?? ''), { note: '${secrets.api_key}', n: 1 });
+});
+
+test('cutting a body keeps real U+FFFD characters and drops only a partial trailing character', () => {
+  const text = `ab\uFFFD${'é'.repeat(10)}`; // 2 + 3 + 20 bytes
+  const out = only(redactHar(har(entry({ response: { content: { size: 0, mimeType: 'text/plain', text } } })), { maxBodyBytes: 6 }));
+  assert.equal(out.response.content?.text, 'ab\uFFFD'); // 6th byte would start 'é'; it is cut whole
+  const out2 = only(redactHar(har(entry({ response: { content: { size: 0, mimeType: 'text/plain', text: 'ab\uFFFD\uFFFDz' } } })), { maxBodyBytes: 8 }));
+  assert.equal(out2.response.content?.text, 'ab\uFFFD\uFFFD');
+});
+
+test('masked keys and secrets are applied inside private _ fields and websocket messages', () => {
+  const e = entry();
+  e._webSocketMessages = [
+    { type: 'send', time: 1, opcode: 1, data: JSON.stringify({ op: 'auth', accessToken: 'ws1', key: API_KEY.value }) },
+    { type: 'receive', time: 2, opcode: 1, data: '{"sessionToken": "ws2", "partial' },
+  ];
+  e.response._transferSize = 10;
+  (e.request as Record<string, unknown>)._meta = { password: 'pw', nested: { apiKey: 'k' }, ok: 'yes' };
+  const out = only(redactHar(har(e), { secrets: [API_KEY] }));
+  const msgs = out._webSocketMessages as Array<{ data: string }>;
+  assert.deepEqual(JSON.parse(msgs[0]?.data ?? ''), { op: 'auth', accessToken: '***', key: '${secrets.api_key}' });
+  assert.equal(msgs[1]?.data, '{"sessionToken": "***", "partial');
+  assert.deepEqual((out.request as Record<string, unknown>)._meta, { password: '***', nested: { apiKey: '***' }, ok: 'yes' });
+  assert.equal(out.response._transferSize, 10);
+});

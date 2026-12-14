@@ -165,7 +165,8 @@ test('shared memory: a value read on alice reaches bob\'s goal and assertion; no
   h.bob.screen = [node({ id: 'entered', text: '4821' })];
   const r = await runTest(h.input());
   assert.equal(r.status, 'passed', r.message);
-  assert.match(r.steps[0]!.message, /remembered code \(4 characters\)/);
+  assert.match(r.steps[0]!.message, /remembered code \(4 characters\) from "id:pair_code"/);
+  assert.doesNotMatch(JSON.stringify(r.steps[0]), /4821/, 'the value stays out of the record');
   assert.equal(r.steps[0]!.kind, 'remember');
   assert.ok(promptText(h.calls[0]!).includes('Type 4821 into the pairing field'));
   assert.equal(r.steps[1]!.text, 'Type ${memory.code} into the pairing field', 'records keep the placeholder');
@@ -272,6 +273,32 @@ test('each role gets its own app ids; the check-only step runs on the default ro
   const r2 = await runTest(h2.input({ devices: { alice: { driver: h2.alice, appIds: ['com.example.app'] }, bob: { driver: h2.bob, appIds: ['com.b'] } } }));
   assert.equal(r2.status, 'failed');
   assert.match(r2.message, /allowed: com\.b/);
+});
+
+test('memory is filled into the expected text: flash\'s appended check, pro\'s verifier, and the check-only step', async () => {
+  for (const profile of ['flash', 'pro'] as const) {
+    const t = compiled({ steps: [remember('n', 'id:n'), act('Open the order')], expected_state: [act('Order ${memory.n} is shown')], memory: ['n'] });
+    const h = harness(profile === 'pro' ? [done(), reply({ verdict: 'pass', reason: 'shown', evidence: 'A-17' })] : [done()], t);
+    h.alice.screen = [node({ id: 'n', text: 'A-17' })];
+    const r = await runTest(h.input({ devices: undefined, profile }));
+    const prompts = h.calls.map(promptText).join('\n');
+    assert.ok(prompts.includes('Order A-17 is shown'), `${profile}: ${r.message}`);
+    assert.ok(!prompts.includes('${memory.n}'), profile);
+  }
+  const t = compiled({ steps: [remember('n', 'id:n')], expected_state: [act('Order ${memory.n} is shown')], memory: ['n'] });
+  const h = harness([done()], t);
+  h.alice.screen = [node({ id: 'n', text: 'A-17' })];
+  const r = await runTest(h.input({ devices: undefined }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.ok(promptText(h.calls[0]!).includes('Verify (observe only): Order A-17 is shown'));
+});
+
+test('a role on another platform does not inherit the run\'s app ids', async () => {
+  const t = compiled({ devices: TWO, steps: [act('Open chat', 'bob')] });
+  const h = harness([done()], t);
+  // alice is android (the run's platform); bob is iOS with no app ids of its own: no app check for bob.
+  const r = await runTest(h.input({ appIds: ['com.android.only'], devices: { alice: { driver: h.alice }, bob: { driver: h.bob } } }));
+  assert.equal(r.status, 'passed', r.message);
 });
 
 test('TestMemory: fills values once, reports unset names, catches joins', () => {

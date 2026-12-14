@@ -61,3 +61,18 @@ test('waitForText times out with the last reason and no value; a bad selector th
   assert.match(r.reason, /ambiguous selector \(2 matches\).* after 600 ms/);
   await assert.rejects(waitForText(d.driver, 'role:', {}), SelectorSyntaxError);
 });
+
+test('waitForText: unstable frames that read different values do not confirm each other', async () => {
+  const d = fakeDevice((t) => (t < 300 ? obs([node({ id: 'c', text: '48' })], { stable: false })
+    : t < 600 ? obs([node({ id: 'c', text: '482' })], { stable: false })
+      : t < 900 ? obs([node({ id: 'c', text: '4821' })], { stable: false })
+        : obs([node({ id: 'c', text: '4821' })], { stable: false })));
+  const r = await waitForText(d.driver, 'id:c', { now: d.now, sleep: d.sleep });
+  assert.equal(r.value, '4821');
+  assert.equal(r.elapsedMs, 900, 'confirmed by the second reading of 4821');
+});
+
+test('waitForText and waitForAssertion check durations before the selector', async () => {
+  const d = fakeDevice(() => obs([]));
+  await assert.rejects(waitForText(d.driver, 'role:', { timeoutMs: 0 }), RangeError);
+});

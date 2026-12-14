@@ -583,7 +583,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       tracked.set(given.driver, t);
     }
     const platform = given.platform ?? given.driver.device?.platform;
-    const appIds = given.appIds ?? input.appIds;
+    // The run's app ids belong to the default device's platform: another platform's role needs its own.
+    const defaultPlatform = input.platform ?? input.driver.device?.platform;
+    const appIds = given.appIds ?? (!platform || !defaultPlatform || platform === defaultPlatform ? input.appIds : undefined);
     roleDevices.set(d.role, { driver: t, ...(platform ? { platform } : {}), ...(appIds ? { appIds } : {}) });
   }
   const missingRoles = (test.devices ?? []).map((d) => d.role).filter((r) => !roleDevices.has(r));
@@ -591,7 +593,11 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   /** The device a step runs on: its role's; steps without one (the check-only step) use the default role's. */
   const deviceOf = (step: ResolvedStep): { driver: Driver; platform?: Platform; appIds?: readonly string[] } => {
     if (!multi) return single;
-    return roleDevices.get(step.device ?? test.devices![0]!.role) ?? roleDevices.get(test.devices![0]!.role) ?? single;
+    const role = step.device ?? test.devices![0]!.role;
+    const d = roleDevices.get(role);
+    // Unreachable: the compiler checks roles and a missing device stops the test before any step.
+    if (!d) throw new Error(`no device for role ${role}`);
+    return d;
   };
   /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
   const memory = new TestMemory();
@@ -920,8 +926,11 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           if (r.value.includes('${')) {
             return { status: 'failed', message: `remember ${as}: the text read contains "\${", which is not allowed (it could form a placeholder)` };
           }
+          // A read that lands after the abort is not kept: the step is not a pass (see afterAbort).
+          if (stepSignal.aborted) return { status: 'error', message: `remember ${as}: aborted` };
           memory.set(as, r.value);
-          return { status: 'passed', message: `remembered ${as} (${r.value.length} characters): ${r.message}` };
+          // The value itself stays out of reports.
+          return { status: 'passed', message: `remembered ${as} (${r.value.length} characters) from ${JSON.stringify(filled.selector)}` };
         });
     } else {
       if (ctx.maxActions < 1) {

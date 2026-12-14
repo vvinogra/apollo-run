@@ -29,6 +29,14 @@ const KEYCODE_RE = /^(KEYCODE_[A-Z0-9_]{1,40}|\d{1,3})$/;
 const INT_RE = /^-?\d{1,6}$/;
 const UINT_RE = /^\d{1,6}$/;
 const DECIMAL_RE = /^\d{1,2}(\.\d{1,3})?$/;
+const HTTP_PROXY_RE = /^(127\.0\.0\.1:([1-9]\d{0,4})|:0)$/;
+/** Images pushed for the photo library live in one appolo-owned folder. */
+export const ANDROID_MEDIA_DIR = '/sdcard/Pictures/appolo';
+const MEDIA_FILE_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\.(png|jpe?g)$/i;
+/** Notification text posted by `cmd notification post`: one line, bounded. */
+const NOTIFICATION_TEXT_MAX = 1024;
+/** The tag every appolo-posted notification carries. */
+export const APPOLO_NOTIFICATION_TAG = 'appolo';
 const LOCALE_LIST_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}(,[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}){0,7}$/;
 /**
  * Shell metacharacters, quotes and whitespace never appear in a deep link.
@@ -96,6 +104,8 @@ const SETTINGS: Record<string, Record<string, Check>> = {
     transition_animation_scale: re(DECIMAL_RE),
     animator_duration_scale: re(DECIMAL_RE),
     airplane_mode_on: oneOf('0', '1'),
+    /** Network capture: only the loopback proxy behind `adb reverse`, or `:0` to clear it. */
+    http_proxy: re(HTTP_PROXY_RE),
   },
 };
 
@@ -216,6 +226,9 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'start') return matchAmStart(a.slice(2));
       if (sub === 'broadcast' && n === 7 && a[2] === '-a' && a[3] === 'android.intent.action.AIRPLANE_MODE'
         && a[4] === '--ez' && a[5] === 'state' && oneOf('true', 'false')(a[6]!)) return { pkgs: [] };
+      if (sub === 'broadcast' && n === 6 && a[2] === '-a' && a[3] === 'android.intent.action.MEDIA_SCANNER_SCAN_FILE'
+        && a[4] === '-d' && isMediaFileUri(a[5]!)) return { pkgs: [] };
+      if (sub === 'broadcast') return matchAppBroadcast(a.slice(2));
       return null;
     case 'pm':
       if ((sub === 'grant' || sub === 'revoke') && n === 4 && isPackageName(a[2]!) && PERMISSION_RE.test(a[3]!)) return { pkgs: [a[2]!] };
@@ -265,6 +278,7 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'activity' && (n === 2 || (n === 3 && oneOf('activities', 'top', 'recents')(a[2]!)))) return { pkgs: [] };
       if (sub === 'package' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'input_method' && n === 2) return { pkgs: [] };
+      if (sub === 'fingerprint' && n === 2) return { pkgs: [] };
       if (sub === 'deviceidle' && n === 4 && a[2] === 'whitelist' && /^[+-]/.test(a[3]!) && isPackageName(a[3]!.slice(1))) return { pkgs: [a[3]!.slice(1)] };
       return null;
     case 'screencap':
@@ -273,8 +287,16 @@ function match(a: readonly string[]): Match | null {
     case 'cmd':
       if (sub === 'uimode' && n === 4 && a[2] === 'night' && oneOf('yes', 'no')(a[3]!)) return { pkgs: [] };
       if (sub === 'connectivity' && n === 4 && a[2] === 'airplane-mode' && oneOf('enable', 'disable')(a[3]!)) return { pkgs: [] };
+      // A notification posted by the shell: `cmd notification post -t <title> appolo <text>`.
+      if (sub === 'notification' && n === 7 && a[2] === 'post' && a[3] === '-t' && isNotificationText(a[4]!)
+        && a[5] === APPOLO_NOTIFICATION_TAG && isNotificationText(a[6]!)) return { pkgs: [] };
       if (sub === 'package' && n === 7 && a[2] === 'resolve-activity' && a[3] === '--brief' && isPackageName(a[4]!)
         && a[5] === '-c' && a[6] === 'android.intent.category.LAUNCHER') return { pkgs: [a[4]!] };
+      return null;
+    case 'content':
+      // MediaProvider rescan of shared storage (API 29+), so pushed images show up in the gallery.
+      if (n === 8 && sub === 'call' && a[2] === '--uri' && a[3] === 'content://media' && a[4] === '--method' && a[5] === 'scan_volume'
+        && a[6] === '--arg' && a[7] === 'external_primary') return { pkgs: [] };
       return null;
     case 'svc':
       if ((sub === 'wifi' || sub === 'data') && n === 3 && oneOf('enable', 'disable')(a[2]!)) return { pkgs: [] };
@@ -304,6 +326,40 @@ function matchInstrument(a: readonly string[]): Match | null {
     && a[12] === '-e' && a[13] === 'class' && a[14] === APPOLO_INSTRUMENTATION_CLASS
     && a[15] === APPOLO_INSTRUMENTATION_RUNNER;
   return ok ? { pkgs: [] } : null;
+}
+
+function isNotificationText(v: string): boolean {
+  // `cmd` parses a leading '-' as an option, like `input text`.
+  return isTypedText(v) && v.length <= NOTIFICATION_TEXT_MAX && !v.startsWith('-');
+}
+
+function isMediaFileUri(v: string): boolean {
+  const prefix = `file://${ANDROID_MEDIA_DIR}/`;
+  return v.startsWith(prefix) && MEDIA_FILE_RE.test(v.slice(prefix.length));
+}
+
+/** Device path for an image pushed to the photo library, or CommandNotAllowed. */
+export function androidMediaPath(fileName: string): string {
+  if (!MEDIA_FILE_RE.test(fileName)) throw new CommandNotAllowed(`invalid media file name ${JSON.stringify(fileName)}`, [fileName]);
+  return `${ANDROID_MEDIA_DIR}/${fileName}`;
+}
+
+/**
+ * A broadcast to one app's receiver (a debug push hook): `am broadcast -p <pkg> -a <action>`
+ * followed by `--es key value` extras (at most 32). The package is checked against the lock.
+ */
+function matchAppBroadcast(o: readonly string[]): Match | null {
+  if (o.length < 4 || o[0] !== '-p' || !isPackageName(o[1]!) || o[2] !== '-a' || !INTENT_NAME_RE.test(o[3]!)) return null;
+  const extras = o.slice(4);
+  if (extras.length % 3 !== 0 || extras.length / 3 > 32) return null;
+  for (let i = 0; i < extras.length; i += 3) {
+    if (extras[i] !== '--es' || !EXTRA_KEY_RE.test(extras[i + 1]!)) return null;
+    const val = extras[i + 2]!;
+    // Empty values are fine for data; no control characters (they would end the command).
+    // eslint-disable-next-line no-control-regex -- matching control characters is the point
+    if (val.length > 4096 || /[\x00-\x1f\x7f]/.test(val)) return null;
+  }
+  return { pkgs: [o[1]!] };
 }
 
 function matchAmStart(o: readonly string[]): Match | null {

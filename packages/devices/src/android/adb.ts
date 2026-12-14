@@ -11,7 +11,7 @@
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { AdbShellPolicy, assertPackageName, type RunOptions, type RunResult } from '@appolo/security';
+import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@appolo/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { systemClock, type Clock } from '../core/clock.js';
 
@@ -105,6 +105,44 @@ export class Adb {
     return r.stdout;
   }
 
+  /** True when commands go to an adb server on another host (`-H`): host paths are not the server's. */
+  get remoteServer(): boolean {
+    return this.serverArgs.includes('-H');
+  }
+
+  /**
+   * An emulator console command (`adb -s emulator-N emu ...`) after the console allowlist
+   * (`emuConsoleArgs`). The console answers "KO: ..." on failure, sometimes with exit code 0.
+   */
+  async emu(serial: string, argv: readonly string[], opts?: RunOptions): Promise<string> {
+    const r = await this.run(serial, emuConsoleArgs(serial, argv), { timeoutMs: 15_000, ...opts });
+    const out = (r.stdout + r.stderr).trim();
+    if (r.code !== 0 || /^KO\b/m.test(out)) throw new Error(`adb emu ${argv.slice(0, 2).join(' ')} failed (${r.code}): ${out.slice(0, 500)}`);
+    return r.stdout;
+  }
+
+  /** Push a local image into appolo's photo-library folder; returns the device path. */
+  async pushMedia(serial: string, localPath: string, fileName: string, signal?: AbortSignal): Promise<string> {
+    const dest = androidMediaPath(fileName);
+    await this.checked(serial, ['push', localPath, dest], { signal, timeoutMs: 60_000 });
+    return dest;
+  }
+
+  /** Reverse-forward a device port to the same host loopback port (network capture). */
+  async reverse(serial: string, port: number, signal?: AbortSignal): Promise<void> {
+    assertPort(port);
+    await this.checked(serial, ['reverse', `tcp:${port}`, `tcp:${port}`], { signal, timeoutMs: 15_000 });
+  }
+
+  /** Remove one reverse forward. A missing one is fine. */
+  async removeReverse(serial: string, port: number): Promise<void> {
+    assertPort(port);
+    const r = await this.run(serial, ['reverse', '--remove', `tcp:${port}`], { timeoutMs: 15_000 });
+    if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
+      throw new Error(`adb reverse --remove tcp:${port} failed: ${r.stderr.trim()}`);
+    }
+  }
+
   async devices(opts?: RunOptions): Promise<AdbDevice[]> {
     return parseAdbDevices(await this.checked(undefined, ['devices', '-l'], opts));
   }
@@ -177,6 +215,10 @@ export class Adb {
       await clock.sleep(Math.min(pollMs, Math.max(0, capMs - (clock.now() - started))), signal).catch(() => undefined);
     }
   }
+}
+
+function assertPort(port: number): void {
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new TypeError(`invalid port: ${String(port)}`);
 }
 
 export function parseAdbDevices(out: string): AdbDevice[] {

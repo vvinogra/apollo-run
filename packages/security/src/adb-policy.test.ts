@@ -35,6 +35,16 @@ const allowed: string[][] = [
   ['monkey', '-p', 'com.example.app', '-c', 'android.intent.category.LAUNCHER', '1'],
   ['pidof', 'com.example.app'],
   ['svc', 'wifi', 'disable'],
+  ['svc', 'data', 'enable'],
+  ['dumpsys', 'fingerprint'],
+  ['cmd', 'notification', 'post', '-t', 'Sale today', 'appolo', 'Everything is 50% off; $(id)'],
+  ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH'],
+  ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'title', 'Hi there', '--es', 'body', '', '--es', 'deal.id', '42'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png'],
+  ['content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary'],
+  ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:8080'],
+  ['settings', 'put', 'global', 'http_proxy', ':0'],
+  ['settings', 'get', 'global', 'http_proxy'],
 ];
 
 test('allows the fixed set of device commands', () => {
@@ -43,6 +53,24 @@ test('allows the fixed set of device commands', () => {
 
 const denied: string[][] = [
   [],
+  ['dumpsys', 'fingerprint', '--proto'],
+  ['cmd', 'notification', 'post', '-t', 'T', 'other', 'body'],
+  ['cmd', 'notification', 'post', '-t', 'T', 'appolo', '--help'],
+  ['cmd', 'notification', 'post', '-t', 'line\nbreak', 'appolo', 'b'],
+  ['cmd', 'notification', 'post', '-t', 'T', 'appolo', 'x'.repeat(1025)],
+  ['am', 'broadcast', '-a', 'com.example.app.DEBUG_PUSH'], // no -p: any receiver could get it
+  ['am', 'broadcast', '-p', 'bad name', '-a', 'com.example.app.DEBUG_PUSH'],
+  ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'k'],
+  ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--ei', 'k', '1'],
+  ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'k', 'a\nb'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Download/x.png'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/../x.png'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/x.sh'],
+  ['content', 'call', '--uri', 'content://media', '--method', 'delete', '--arg', 'external_primary'],
+  ['content', 'query', '--uri', 'content://media'],
+  ['settings', 'put', 'global', 'http_proxy', '10.0.2.2:8080'],
+  ['settings', 'put', 'global', 'http_proxy', 'evil.example:80'],
+  ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:0'],
   ['rm', '-rf', '/sdcard'],
   ['sh', '-c', 'id'],
   ['su'],
@@ -192,4 +220,16 @@ test('input text: text starting with "-" is refused so `input` cannot read it as
 test('input text: spaces are quoted once for the device shell, never re-encoded as %s', () => {
   assert.deepEqual(adbShellArgs(['input', 'text', 'hello world']), ['shell', 'input', 'text', `'hello world'`]);
   assert.deepEqual(adbShellArgs(['input', 'text', 'hello%sworld']), ['shell', 'input', 'text', 'hello%sworld']);
+});
+
+test('app broadcasts are checked against the lock', () => {
+  const p = new AdbShellPolicy({ lockedPackage: 'com.example.app' });
+  assert.doesNotThrow(() => p.check(['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH']));
+  assert.throws(() => p.check(['am', 'broadcast', '-p', 'com.other.app', '-a', 'com.other.app.DEBUG_PUSH']), /outside the locked app/);
+});
+
+test('media paths stay in the appolo folder', async () => {
+  const { androidMediaPath } = await import('./adb-policy.js');
+  assert.equal(androidMediaPath('qr.png'), '/sdcard/Pictures/appolo/qr.png');
+  for (const bad of ['../qr.png', 'a/b.png', 'qr.sh', '.hidden.png', 'q r.png', '']) assert.throws(() => androidMediaPath(bad), CommandNotAllowed, bad);
 });

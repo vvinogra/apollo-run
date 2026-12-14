@@ -50,3 +50,29 @@ test('discovery: adb devices and simctl list', async () => {
   const missing = new Simctl(async () => { throw Object.assign(new Error('spawn xcrun ENOENT'), { code: 'ENOENT' }); });
   assert.deepEqual(await discoverIos(missing), []);
 });
+
+test('emulator console commands pass the console allowlist and report KO answers', async () => {
+  const host = new FakeHost();
+  const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
+  await adb.emu('emulator-5554', ['finger', 'touch', '1']);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'emulator-5554', 'emu', 'finger', 'touch', '1']);
+  await assert.rejects(adb.emu('emulator-5554', ['kill']), /command not allowed/);
+  await assert.rejects(adb.emu('R58M', ['finger', 'touch', '1']), /need an emulator/);
+  host.hooks.push(() => ({ code: 0, stdout: 'KO: bad file\n', stderr: '' }));
+  await assert.rejects(adb.emu('emulator-5554', ['virtualscene-image', 'wall', '/tmp/x.png']), /KO: bad file/);
+});
+
+test('media push and reverse forwards use fixed argument shapes', async () => {
+  const host = new FakeHost();
+  const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
+  assert.equal(await adb.pushMedia('S', '/host/qr code.png', 'qr.png'), '/sdcard/Pictures/appolo/qr.png');
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'push', '/host/qr code.png', '/sdcard/Pictures/appolo/qr.png']);
+  await assert.rejects(adb.pushMedia('S', '/x.png', '../x.png'), /invalid media file name/);
+  await adb.reverse('S', 8080);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', 'tcp:8080', 'tcp:8080']);
+  await adb.removeReverse('S', 8080);
+  assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'reverse', '--remove', 'tcp:8080']);
+  await assert.rejects(adb.reverse('S', 0), /invalid port/);
+  assert.equal(adb.remoteServer, false);
+  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }).remoteServer, true);
+});

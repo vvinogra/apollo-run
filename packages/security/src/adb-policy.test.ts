@@ -37,6 +37,7 @@ const allowed: string[][] = [
   ['svc', 'wifi', 'disable'],
   ['svc', 'data', 'enable'],
   ['dumpsys', 'fingerprint'],
+  ['am', 'get-current-user'],
   ['cmd', 'notification', 'post', '-t', 'Sale today', 'appolo', 'Everything is 50% off; $(id)'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'title', 'Hi there', '--es', 'body', '', '--es', 'deal.id', '42'],

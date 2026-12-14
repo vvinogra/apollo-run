@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StructuredOutputError, toProviderJsonSchema } from '@appolo/providers';
-import { DEVICE_SETTINGS_ACTIONS, plan, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError } from '../planner.js';
+import { DEVICE_SETTINGS_ACTIONS, plan, plannerMessage, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError } from '../planner.js';
 import { ACTION_VARIANTS, ActionIntent, actionCatalog } from '../intents.js';
 import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from '../testing/support.js';
 
@@ -246,4 +246,10 @@ test('the caller signal reaches the model call', async () => {
   setTimeout(() => ac.abort(new Error('test cancelled')), 10);
   await assert.rejects(pending, (e: unknown) => (e as Error).name === 'AbortError');
   assert.equal(calls[0]!.options.abortSignal?.aborted, true);
+});
+
+test('the action catalog and the policy prompt name biometric', () => {
+  assert.match(plannerSystemPrompt('android'), /`biometric` \(result\): Answer a fingerprint/);
+  const parts = plannerMessage({ goal: 'g', observation: { screenshot: new Uint8Array([1]), hierarchy: [], foregroundApp: 'com.example.app', takenAt: 0, screen: { width: 1, height: 1 } }, policy: { appIds: ['com.example.app'] } });
+  assert.match((parts[0] as { text: string }).text, /\* biometric: no/);
 });

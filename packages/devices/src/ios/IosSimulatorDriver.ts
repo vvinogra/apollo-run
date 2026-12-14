@@ -285,6 +285,12 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       await notify(['-p', 'com.apple.BiometricKit.enrollmentChanged']);
       return;
     }
+    // A match on a simulator without enrolled biometrics does nothing: check first, like Android.
+    const state = await this.simctl.run(['spawn', this.udid, 'notifyutil', '-g', 'com.apple.BiometricKit.enrollmentChanged'], { signal });
+    if (state.code !== 0) throw new DriverActionError('biometric', `cannot read biometric enrollment: ${state.stderr.trim().slice(0, 200)}`);
+    if (!/\s1\s*$/.test(state.stdout)) {
+      throw new DriverActionError('biometric', 'no Face ID / Touch ID is enrolled on this simulator: run `device: { biometric: enroll }` first');
+    }
     const outcome = result === 'match' ? 'match' : 'nomatch';
     for (const kind of ['pearl', 'fingerTouch']) await notify(['-p', `com.apple.BiometricKit_Sim.${kind}.${outcome}`]);
   }

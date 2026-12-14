@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fingerprintEnrolled } from '../android/AndroidDriver.js';
+import { FINGER_HOLD_MS, fingerprintEnrolled } from '../android/AndroidDriver.js';
+import { FakeClock, FakeHost } from '../testing/fakes.js';
 import { DriverActionError } from '../types.js';
-import { FakeHost } from '../testing/fakes.js';
 import { androidDevice, makeAndroid, makeIos } from './helpers.js';
 
 const ENROLLED = 'Fingerprint Manager state:\n{"service":"Fingerprint Manager","prints":[{"id":0,"count":1,"accept":3,"reject":0,"acceptCrypto":0,"rejectCrypto":0,"lockout":0,"permanentLockout":0}]}';
 const EMPTY = '{"service":"Fingerprint Manager","prints":[{"id":0,"count":0,"accept":0,"reject":0}]}';
+/** Android 14 FingerprintProvider: extra keys, one JSON document per sensor. */
+const A14 = 'Sensor: 0\n{"service":"Fingerprint Manager","isUdfps":false,"sensorId":0,"prints":[{"id":0,"count":1,"accept":0,"reject":0,"acceptCrypto":0,"rejectCrypto":0,"lockout":0,"permanentLockout":0}]}';
+/** Only the work profile (user 10) has a finger. */
+const WORK_ONLY = '{"prints":[{"id":0,"count":0},{"id":10,"count":2}]}';
 
 /** A host whose `dumpsys fingerprint` answers `out` (exit `code`). */
 function hostWithDumpsys(out: string, code = 0): FakeHost {
@@ -18,7 +22,10 @@ function hostWithDumpsys(out: string, code = 0): FakeHost {
 test('fingerprint enrollment is read from dumpsys', () => {
   assert.equal(fingerprintEnrolled(ENROLLED), true);
   assert.equal(fingerprintEnrolled(EMPTY), false);
-  assert.equal(fingerprintEnrolled('{"prints":[{"id":0,"count":0},{"id":10,"count":2}]}'), true, 'any user counts');
+  assert.equal(fingerprintEnrolled(A14), true);
+  assert.equal(fingerprintEnrolled(WORK_ONLY), false, 'a finger of another user does not count');
+  assert.equal(fingerprintEnrolled(WORK_ONLY, 10), true);
+  assert.equal(fingerprintEnrolled('{"other":{"count":5}}'), false, 'only prints entries count');
   assert.equal(fingerprintEnrolled(''), false);
 });
 
@@ -32,15 +39,34 @@ test('android biometric: emulator console touch with the enrolled or an unknown 
     const cmds = host.calls.slice(before).map((c) => c.args.join(' '));
     assert.deepEqual(cmds, [
       '-s emulator-5554 shell dumpsys fingerprint',
+      '-s emulator-5554 shell am get-current-user',
       '-s emulator-5554 emu finger touch 1',
       '-s emulator-5554 emu finger remove',
       '-s emulator-5554 shell dumpsys fingerprint',
-      '-s emulator-5554 emu finger touch 2',
+      '-s emulator-5554 shell am get-current-user',
+      '-s emulator-5554 emu finger touch 10',
       '-s emulator-5554 emu finger remove',
     ]);
     const n = host.calls.length;
     await driver.perform({ type: 'biometric', result: 'enroll' });
-    assert.deepEqual(host.calls.slice(n).map((c) => c.args.join(' ')), ['-s emulator-5554 shell dumpsys fingerprint'], 'enroll is a checked no-op');
+    assert.deepEqual(host.calls.slice(n).map((c) => c.args.join(' ')), ['-s emulator-5554 shell dumpsys fingerprint', '-s emulator-5554 shell am get-current-user'], 'enroll is a checked no-op');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android biometric: the finger rests on the sensor before it is lifted, and the current user is checked', async () => {
+  const host = hostWithDumpsys(WORK_ONLY);
+  host.hooks.push((c) => (c.args.includes('get-current-user') ? { code: 0, stdout: '10\n', stderr: '' } : undefined));
+  const clock = new FakeClock();
+  const { driver } = makeAndroid({ host, clock });
+  await driver.start();
+  try {
+    const t0 = clock.now();
+    const run = driver.perform({ type: 'biometric', result: 'match' });
+    await run;
+    assert.ok(clock.now() - t0 >= FINGER_HOLD_MS, 'held for FINGER_HOLD_MS');
+    assert.ok(host.adbCommands().includes('emu finger touch 1'), 'user 10 has a finger');
   } finally {
     await driver.dispose();
   }
@@ -79,8 +105,16 @@ test('android biometric fails loudly: nothing enrolled, no sensor, physical devi
 
 test('ios biometric: BiometricKit notifications through simctl spawn notifyutil', async () => {
   const { driver, host } = makeIos();
+  let enrolled = false;
+  host.hooks.push((c) => {
+    if (c.file !== 'xcrun' || !c.args.includes('notifyutil')) return undefined;
+    if (c.args.includes('-s')) enrolled = c.args.at(-1) === '1';
+    if (c.args.includes('-g')) return { code: 0, stdout: `com.apple.BiometricKit.enrollmentChanged ${enrolled ? 1 : 0}\n`, stderr: '' };
+    return { code: 0, stdout: '', stderr: '' };
+  });
   await driver.start();
   try {
+    await assert.rejects(driver.perform({ type: 'biometric', result: 'match' }), /no Face ID \/ Touch ID is enrolled/);
     const before = host.calls.length;
     await driver.perform({ type: 'biometric', result: 'enroll' });
     await driver.perform({ type: 'biometric', result: 'match' });
@@ -88,12 +122,14 @@ test('ios biometric: BiometricKit notifications through simctl spawn notifyutil'
     assert.deepEqual(host.calls.slice(before).filter((c) => c.file === 'xcrun').map((c) => c.args.join(' ')), [
       'simctl spawn AAAA-BBBB notifyutil -s com.apple.BiometricKit.enrollmentChanged 1',
       'simctl spawn AAAA-BBBB notifyutil -p com.apple.BiometricKit.enrollmentChanged',
+      'simctl spawn AAAA-BBBB notifyutil -g com.apple.BiometricKit.enrollmentChanged',
       'simctl spawn AAAA-BBBB notifyutil -p com.apple.BiometricKit_Sim.pearl.match',
       'simctl spawn AAAA-BBBB notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match',
+      'simctl spawn AAAA-BBBB notifyutil -g com.apple.BiometricKit.enrollmentChanged',
       'simctl spawn AAAA-BBBB notifyutil -p com.apple.BiometricKit_Sim.pearl.nomatch',
       'simctl spawn AAAA-BBBB notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.nomatch',
     ]);
-    host.hooks.push((c) => (c.file === 'xcrun' && c.args.includes('notifyutil') ? { code: 1, stdout: '', stderr: 'Unable to lookup in current state: Shutdown' } : undefined));
+    host.hooks.unshift((c) => (c.file === 'xcrun' && c.args.includes('notifyutil') ? { code: 1, stdout: '', stderr: 'Unable to lookup in current state: Shutdown' } : undefined));
     await assert.rejects(driver.perform({ type: 'biometric', result: 'match' }), (e: unknown) => e instanceof DriverActionError && /Shutdown/.test(e.message));
   } finally {
     await driver.dispose();

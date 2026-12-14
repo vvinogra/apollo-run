@@ -330,8 +330,9 @@ export class AndroidDriver extends GrpcDriverBase {
 
   /**
    * Fingerprint on the emulator through its console: `finger touch 1` (the enrolled finger) for a
-   * match, `finger touch 2` (never enrolled) for a non-match, then `finger remove`. A touch with no
-   * enrolled finger does nothing on the device, so enrollment is checked first and reported.
+   * match, `finger touch 10` (never enrolled by the docs' setup) for a non-match, then, after a
+   * short hold (newer HALs sample the finger state), `finger remove`. A touch with no finger
+   * enrolled for the current user does nothing on the device, so that is checked first.
    */
   private async biometric(result: BiometricResult, signal?: AbortSignal): Promise<void> {
     const s = this.serial;
@@ -341,10 +342,13 @@ export class AndroidDriver extends GrpcDriverBase {
     if (r.code !== 0 || /Can't find service|service not found/i.test(out)) {
       throw new DriverActionError('biometric', `this emulator has no fingerprint sensor (dumpsys fingerprint: ${out.trim().slice(0, 200) || `exit ${r.code}`})`);
     }
-    if (!fingerprintEnrolled(out)) throw new DriverActionError('biometric', ANDROID_ENROLL_HINT);
+    const user = await this.adb.shell(s, ['am', 'get-current-user'], { signal, timeoutMs: 15_000 });
+    const userId = user.code === 0 && /^\d+$/.test(user.stdout.trim()) ? Number(user.stdout.trim()) : 0;
+    if (!fingerprintEnrolled(out, userId)) throw new DriverActionError('biometric', ANDROID_ENROLL_HINT);
     if (result === 'enroll') return; // finger 1 is enrolled already
     try {
-      await this.adb.emu(s, ['finger', 'touch', result === 'match' ? '1' : '2'], { signal });
+      await this.adb.emu(s, ['finger', 'touch', result === 'match' ? '1' : '10'], { signal });
+      await this.clock.sleep(FINGER_HOLD_MS, signal);
       await this.adb.emu(s, ['finger', 'remove'], { signal });
     } catch (e) {
       throw new DriverActionError('biometric', (e as Error).message, { cause: e });
@@ -403,14 +407,24 @@ export const ANDROID_ENROLL_HINT = 'no fingerprint is enrolled on this emulator:
   + '(Settings > Security > Fingerprint; touch the sensor with `adb -s <serial> emu finger touch 1` when asked), '
   + 'then save the AVD snapshot';
 
+/** How long the simulated finger rests on the sensor before it is lifted. */
+export const FINGER_HOLD_MS = 300;
+
 /**
- * Whether `dumpsys fingerprint` shows an enrolled finger. Android 9+ prints JSON stats with a
- * per-user `"count"`; older releases list "Fingerprint" entries with an id.
+ * Whether `dumpsys fingerprint` shows a finger enrolled for `userId`. Android 9+ prints JSON stats
+ * whose `prints` entries carry the user id as `"id"` and the enrolled count as `"count"` (Android
+ * 14 adds keys such as `"sensorId"`; several sensors give several JSON documents). Older releases
+ * without JSON stats are treated as enrolled only when they list a "Fingerprint{" entry.
  */
-export function fingerprintEnrolled(dumpsys: string): boolean {
-  const counts = [...dumpsys.matchAll(/"count"\s*:\s*(\d+)/g)].map((m) => Number(m[1]));
-  if (counts.length) return counts.some((c) => c > 0);
-  return /\bFingerprint\{|enrolled[^\n]*:\s*[1-9]/i.test(dumpsys);
+export function fingerprintEnrolled(dumpsys: string, userId = 0): boolean {
+  const entries: { id?: unknown; count?: unknown }[] = [];
+  for (const m of dumpsys.matchAll(/"prints"\s*:\s*\[([^\]]*)\]/g)) {
+    for (const obj of m[1]!.matchAll(/\{[^{}]*\}/g)) {
+      try { entries.push(JSON.parse(obj[0]) as { id?: unknown; count?: unknown }); } catch { /* not JSON: ignore */ }
+    }
+  }
+  if (entries.length) return entries.some((e) => e.id === userId && typeof e.count === 'number' && e.count > 0);
+  return /\bFingerprint\{/.test(dumpsys);
 }
 
 function stripUndefined<T extends object>(o: T): Partial<T> {

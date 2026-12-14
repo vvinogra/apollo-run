@@ -15,6 +15,10 @@ export { IosDeviceDriver, isRunnerBundleId, runnerBundleIdFromXctestrun, resolve
 export type { IosDeviceDriverOptions, IosDeviceArtifacts } from './ios/IosDeviceDriver.js';
 export { readIosAppMetadata, validateIosApp, iosAppProblems, compareVersions, AppMetadataError } from './ios/app-metadata.js';
 export type { IosAppMetadata, ValidateIosAppOptions } from './ios/app-metadata.js';
+export { readAndroidAppMetadata, validateAndroidApp, androidAppProblems } from './android/app-metadata.js';
+export type { AndroidAppMetadata, AndroidTarget, ValidateAndroidAppOptions } from './android/app-metadata.js';
+export { parseAxml, axmlAttr, AxmlError } from './core/axml.js';
+export type { AxmlElement, AxmlAttribute, AxmlValue } from './core/axml.js';
 export { parsePlist, parseBinaryPlist, parseXmlPlist, serializeXmlPlist, PlistError } from './core/plist.js';
 export { writeSessionXctestrun, rewriteXctestrun, testTargets, XctestrunError } from './ios/xctestrun.js';
 export type { PlistValue } from './core/plist.js';

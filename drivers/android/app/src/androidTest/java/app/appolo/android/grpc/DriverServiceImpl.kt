@@ -110,6 +110,8 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         try {
             // appolo-run: clearing without a count empties the field with one
             // ACTION_SET_TEXT instead of 100 `input keyevent 67` shell commands.
+            // appolo-run: let the keyboard finish connecting first, or the keys arrive out of order.
+            if (request.value.isNotEmpty() || request.shouldEraseText) AppoloActions.awaitTextInputReady()
             if (request.shouldEraseText && !(request.hasEraseCount() && request.eraseCount > 0)) {
                 AppoloActions.clearFocusedField()
                 DeviceActions.enterText(request.value, false, 0)

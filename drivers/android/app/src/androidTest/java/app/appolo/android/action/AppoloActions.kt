@@ -148,6 +148,26 @@ object AppoloActions {
         val deadline = now() + 2_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
         check(!keyboardShown()) { "keyboard is still shown" }
+        // The keyboard's window goes before the app has laid itself out again; without this the
+        // next observation can report positions from mid-animation and a tap on them misses.
+        DeviceCache.uiDevice.waitForIdle(1_000)
+    }
+
+    /**
+     * Waits, for up to 2s, until typed keys will reach the focused field in order. Right after the
+     * tap that focuses a field the on-screen keyboard is still connecting; keys sent in that window
+     * are delivered partly straight to the view and partly through the keyboard, and arrive out of
+     * order ("qa@example.com" typed as "qxa@eample.com"). Returns once a text field has focus and
+     * the keyboard is up, then lets the app go idle. Never fails: with no focused field or no
+     * on-screen keyboard (a hardware keyboard) it gives up after 2s and the typing goes ahead.
+     */
+    fun awaitTextInputReady() {
+        val deadline = now() + 2_000
+        while (now() < deadline) {
+            if (focusedTextField() != null && keyboardShown()) break
+            SystemClock.sleep(100)
+        }
+        DeviceCache.uiDevice.waitForIdle(500)
     }
 
     private val KEYS = mapOf(

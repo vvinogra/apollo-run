@@ -67,7 +67,7 @@ export function createSecretScrubber(secrets: readonly SecretValue[]): (text: st
   for (const s of secrets) {
     if (typeof s?.value !== 'string' || s.value.length < MIN_SECRET_LENGTH) continue;
     const placeholder = `\${secrets.${s.name}}`;
-    for (const f of secretForms(s.value)) if (!byForm.has(f)) byForm.set(f, placeholder);
+    for (const f of secretForms([s.value])) if (!byForm.has(f)) byForm.set(f, placeholder);
   }
   const ordered = [...byForm.entries()].sort((a, b) => b[0].length - a[0].length);
   if (ordered.length === 0) return (t) => t;

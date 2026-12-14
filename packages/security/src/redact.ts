@@ -17,10 +17,6 @@ export const MIN_SECRET_LENGTH = 3;
  * The spellings `secret` can take inside logged text: plain, URL and form
  * encoded, JSON-escaped, HTML-escaped and base64 / base64url fragments.
  */
-export function secretForms(secret: string): string[] {
-  return forms(secret);
-}
-
 function forms(secret: string): string[] {
   const out = new Set<string>([secret]);
   const enc = encodeURIComponent(secret);

@@ -272,3 +272,47 @@ export function parseXmlPlist(text: string): PlistValue {
   }
   return value(root, 0);
 }
+
+function escapeXml(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(s) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s)) {
+    throw new PlistError('characters that XML cannot hold (control characters, U+FFFE/U+FFFF, lone surrogates)');
+  }
+  // \r is escaped so XML end-of-line handling does not turn it into \n.
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;');
+}
+
+/** Write a value as an XML property list (what xcodebuild writes for `.xctestrun`). */
+export function serializeXmlPlist(value: PlistValue): string {
+  const out: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+  ];
+  const write = (v: PlistValue, indent: string, depth: number): void => {
+    if (depth > MAX_DEPTH) throw new PlistError('nesting too deep');
+    if (v === null) throw new PlistError('null cannot be written to an XML plist');
+    if (typeof v === 'string') out.push(`${indent}<string>${escapeXml(v)}</string>`);
+    else if (typeof v === 'boolean') out.push(`${indent}<${v ? 'true' : 'false'}/>`);
+    else if (typeof v === 'number') {
+      if (!Number.isFinite(v)) throw new PlistError('non-finite number');
+      out.push(Number.isSafeInteger(v) ? `${indent}<integer>${v}</integer>` : `${indent}<real>${v}</real>`);
+    } else if (v instanceof Date) out.push(`${indent}<date>${v.toISOString().replace(/\.\d{3}Z$/, 'Z')}</date>`);
+    else if (Buffer.isBuffer(v)) out.push(`${indent}<data>${v.toString('base64')}</data>`);
+    else if (Array.isArray(v)) {
+      out.push(`${indent}<array>`);
+      for (const x of v) write(x, `${indent}\t`, depth + 1);
+      out.push(`${indent}</array>`);
+    } else {
+      out.push(`${indent}<dict>`);
+      for (const [k, x] of Object.entries(v)) {
+        out.push(`${indent}\t<key>${escapeXml(k)}</key>`);
+        write(x, `${indent}\t`, depth + 1);
+      }
+      out.push(`${indent}</dict>`);
+    }
+  };
+  write(value, '', 0);
+  out.push('</plist>', '');
+  return out.join('\n');
+}

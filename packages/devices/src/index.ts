@@ -13,7 +13,8 @@ export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSim
 export { Simctl, parseSimctlList } from './ios/simctl.js';
 export { readIosAppMetadata, validateIosApp, iosAppProblems, compareVersions, AppMetadataError } from './ios/app-metadata.js';
 export type { IosAppMetadata, ValidateIosAppOptions } from './ios/app-metadata.js';
-export { parsePlist, parseBinaryPlist, parseXmlPlist, PlistError } from './core/plist.js';
+export { parsePlist, parseBinaryPlist, parseXmlPlist, serializeXmlPlist, PlistError } from './core/plist.js';
+export { writeSessionXctestrun, rewriteXctestrun, testTargets, XctestrunError } from './ios/xctestrun.js';
 export type { PlistValue } from './core/plist.js';
 export { ZipReader, ZipError, withZip } from './core/zip.js';
 export type { ZipEntry } from './core/zip.js';

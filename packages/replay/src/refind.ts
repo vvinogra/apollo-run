@@ -3,8 +3,9 @@ import type { Point, UiNode } from '@appolo/devices';
 import type { CachedSelector } from './schema.js';
 
 /**
- * Selector re-find for replay (openspec/changes/add-replay-cache, task 1.3). Pure functions: the
- * runner's replayer observes the device and calls these to find a cached action's target again.
+ * Selector re-find for replay (openspec/specs/replay-cache, "Replay without LLM"; task 1.3 of the
+ * archived change openspec/changes/archive/2026-12-13-add-replay-cache). Pure functions: the runner's
+ * replayer observes the device and calls these to find a cached action's target again.
  */
 
 export type Screen = { width: number; height: number };
@@ -18,10 +19,11 @@ export type RefindResult = { ok: true; node: UiNode; point: Point } | { ok: fals
 export interface RefindOptions {
   /**
    * The live screen size (the driver's, else `screenSize` of the observation). Required: only nodes
-   * the live agent could act on are candidates (`actionable`: shown to the user, non-zero size,
-   * overlapping the screen). A tall container running past the screen edge still counts (a swipe in
-   * it needs only that), and a partly visible row is tapped at the centre of its visible part, which
-   * always lies on the screen. Unknown: a miss.
+   * the live agent could act on are candidates (`actionable`: shown to the user, at least 4x4 of it
+   * on the screen, the minimum the live grounder taps too, so a sliver at a list's edge is a miss).
+   * A tall container running past the screen edge still counts (a swipe in it needs only that), and
+   * a partly visible row is tapped at the centre of its visible part, which always lies on the
+   * screen. Unknown: a miss.
    */
   screen: Screen | undefined;
   /**

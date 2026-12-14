@@ -18,8 +18,9 @@ import { refind, sameScreen, scalePoint, type CachedAction, type CachedStep, typ
 import { containsSecretPlaceholder } from '@appolo/spec';
 
 /**
- * The replayer (openspec/changes/add-replay-cache, task 1.3): performs a cached step's actions on
- * the device with no model call. Before each action the screen is observed (stable, like the live
+ * The replayer (openspec/specs/replay-cache, "Replay without LLM"; task 1.3 of the archived change
+ * openspec/changes/archive/2026-12-13-add-replay-cache): performs a cached step's actions on the
+ * device with no model call. Before each action the screen is observed (stable, like the live
  * loop) and the action is rebuilt for it:
  *
  *   - every cached action must be one the live planner could have produced (`cachedActionProblem`:
@@ -32,9 +33,9 @@ import { containsSecretPlaceholder } from '@appolo/spec';
  *     no selector has nothing to check, so the second observation must have settled;
  *   - an action with a selector (tap, long press, the tap that focuses a field, drag source, pinch
  *     centre, swipe container) re-finds its target among the live nodes the live agent could act on
- *     (`refind`: visible, non-zero size, overlapping the screen; id, text and label must all match;
- *     index, then the recorded point, break a tie; an id-only selector must contain the recorded
- *     point). A tap, long press, drag source or pinch acts on the centre of the node's bounds clipped
+ *     (`refind`: visible, at least 4x4 of it on the screen as the live grounder requires; id, text
+ *     and label must all match; index, then the recorded point, break a tie; an id-only selector
+ *     must contain the recorded point). A tap, long press, drag source or pinch acts on the centre of the node's bounds clipped
  *     to the screen (`visibleCentre`, as the live grounder taps); a swipe in a container (which may
  *     run past the screen edge) keeps its scaled points and must start inside it;
  *   - a selector-less tap, long press, drag or pinch replays at its raw coordinates only when the

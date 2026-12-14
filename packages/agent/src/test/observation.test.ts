@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatObservation, screenSize } from '../observation.js';
+import { actionable, formatObservation, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
 import { node, observation } from '../testing/support.js';
 
 const button = node({ index: 7, role: 'android.widget.Button', text: 'Sign in', id: 'com.example:id/login' });
@@ -142,4 +142,53 @@ test('pinned indices are always listed when eligible, ahead of the tab bar prior
   assert.deepEqual([...formatObservation(obs, { mode: 'grounder', limits: { maxElements: 1, maxChars: 1 }, pin: [125, 110] }).listed.keys()], [110, 125]);
   // A pinned node that is not eligible (hidden) or absent is not listed.
   assert.deepEqual([...formatObservation(obs, { mode: 'grounder', limits, pin: [201, 999] }).listed.keys()], [100, 200]);
+});
+
+// ---- Tap targets: visibleCentre stays inside the visible part; slivers below the minimum are not targets ----
+
+test('visibleCentre: the point always lies inside the visible part, even a 1 px sliver', () => {
+  const screen = { width: 1080, height: 2400 };
+  // A 1 px column: rounding half up gave x 101, the first pixel past it.
+  assert.deepEqual(visibleCentre({ bounds: { x: 100, y: 500, width: 1, height: 1 } }, screen), { x: 100, y: 500 });
+  // Only the top pixel row of a row is on screen, or only the last column of a card scrolled left.
+  assert.deepEqual(visibleCentre({ bounds: { x: 0, y: 2399, width: 1080, height: 200 } }, screen), { x: 540, y: 2399 });
+  assert.deepEqual(visibleCentre({ bounds: { x: -199, y: 0, width: 200, height: 100 } }, screen), { x: 0, y: 50 });
+  // [100, 103) gives 101; [0, 2) gives 1 and [0, 1) gives 0.
+  assert.deepEqual(visibleCentre({ bounds: { x: 100, y: 0, width: 3, height: 2 } }, screen), { x: 101, y: 1 });
+  assert.deepEqual(visibleCentre({ bounds: { x: 0, y: 0, width: 1, height: 1 } }, screen), { x: 0, y: 0 });
+  // Fractional bounds (iOS points): x [10.5, 11.5) holds only 11, y [20.25, 21.5) only 21 (floor of the middle is 20).
+  assert.deepEqual(visibleCentre({ bounds: { x: 10.5, y: 20.25, width: 1, height: 1.25 } }, screen), { x: 11, y: 21 });
+  // A fractional sliver that holds no whole unit has no point to tap.
+  assert.equal(visibleCentre({ bounds: { x: 10.25, y: 0, width: 0.5, height: 10 } }, screen), undefined);
+  // Exhaustively on a small screen: every point lies inside the clipped bounds.
+  const small = { width: 7, height: 5 };
+  for (let x = -4; x <= 8; x++) {
+    for (let w = 1; w <= 6; w++) {
+      const p = visibleCentre({ bounds: { x, y: 1, width: w, height: 1 } }, small);
+      const left = Math.max(0, x);
+      const right = Math.min(small.width, x + w);
+      if (right <= left) assert.equal(p, undefined, `x ${x} w ${w}`);
+      else assert.ok(p && p.x >= left && p.x < right && p.y === 1, `x ${x} w ${w}: ${JSON.stringify(p)}`);
+    }
+  }
+});
+
+test('actionable: a tap target needs at least MIN_TARGET_SIZE x MIN_TARGET_SIZE of it on the screen', () => {
+  assert.equal(MIN_TARGET_SIZE, 4);
+  const screen = { width: 1080, height: 2400 };
+  const row = (bounds: { x: number; y: number; width: number; height: number }, extra = {}) => node({ index: 1, role: 'android.widget.Button', text: 'Row', bounds, ...extra });
+  assert.equal(actionable(row({ x: 0, y: 1000, width: 1080, height: 4 }), screen), true, 'exactly the minimum');
+  assert.equal(actionable(row({ x: 0, y: 1000, width: 1080, height: 3 }), screen), false, 'a 3 px row');
+  assert.equal(actionable(row({ x: 500, y: 1000, width: 1, height: 200 }), screen), false, 'a 1 px column');
+  // Partly on screen: the visible part counts, not the bounds.
+  assert.equal(actionable(row({ x: 0, y: 2397, width: 1080, height: 200 }), screen), false, '3 px of the row left on screen');
+  assert.equal(actionable(row({ x: 0, y: 2396, width: 1080, height: 200 }), screen), true, '4 px left');
+  assert.equal(actionable(row({ x: 1079, y: 1000, width: 300, height: 200 }), screen), false, 'its first column only');
+  assert.equal(actionable(row({ x: 0, y: 300, width: 1080, height: 4000 }), screen), true, 'a tall container running past the edge');
+  assert.deepEqual(visibleSize(row({ x: 0, y: 2397, width: 1080, height: 200 }), screen), { width: 1080, height: 3 });
+  assert.deepEqual(visibleSize(row({ x: 0, y: 2400, width: 1080, height: 200 }), screen), { width: 0, height: 0 });
+  // Unknown screen size: the bounds count.
+  assert.equal(actionable(row({ x: 0, y: 9000, width: 2, height: 100 }), undefined), false);
+  assert.equal(actionable(row({ x: 0, y: 9000, width: 4, height: 4 }), undefined), true);
+  assert.equal(actionable(row({ x: 0, y: 1000, width: 1080, height: 200 }, { visibleToUser: false }), screen), false, 'hidden');
 });

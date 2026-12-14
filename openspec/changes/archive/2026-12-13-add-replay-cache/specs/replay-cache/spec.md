@@ -19,6 +19,10 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **WHEN** the cached element is gone and only a hidden or off-screen element with the same selector remains
 - **THEN** nothing is tapped and the step runs live
 
+#### Scenario: Sliver of the target
+- **WHEN** the cached element shows less than 4x4 px of itself on the screen (e.g. a row scrolled to the list's edge)
+- **THEN** nothing is tapped and the step runs live, where a grounding on that sliver is an error too
+
 #### Scenario: Cached action the live agent cannot emit
 - **WHEN** a cached action has fields or values the live planner never produces (e.g. `launch_app` with permissions) or the live policy refuses
 - **THEN** it is not sent and the step runs live

@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { MessagePart, Usage } from '@appolo/providers';
 import type { Observation, Platform, Point, UiNode } from '@appolo/devices';
 import type { ActionIntentType, TargetRef } from './intents.js';
-import { formatObservation, screenSize, visibleCentre, type ObservationLimits, type Scrub } from './observation.js';
+import { formatObservation, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize, type ObservationLimits, type Scrub } from './observation.js';
 import { centerOf, GroundingError, NORMALIZED_MAX, normalizedToPoint, resolveIndex } from './grounding-converter.js';
 import type { StructuredLlm } from './planner.js';
 import { renderPrompt } from './prompts.js';
@@ -100,7 +100,9 @@ export function grounderSystemPrompt(platform?: Platform): string {
  * Turn a validated reply into a device point. An index must be one that was listed to the model.
  * When the screen size is known, the element's bounds are clipped to the screen and the point is
  * the center of the visible part, so a partly visible element is still tapped on screen; an element
- * with no visible part is a GroundingError. A visual answer is scaled with the observation's screen size.
+ * with no visible part, or less than MIN_TARGET_SIZE of it in either direction (of its bounds when the
+ * screen size is unknown), is a GroundingError (`off-screen`): replay's re-find (`actionable`) refuses
+ * the same nodes. A visual answer is scaled with the observation's screen size.
  */
 export function toGrounding(reply: GrounderReply, observation: Observation, listed: ReadonlyMap<number, UiNode>): Grounding {
   const r = reply.result;
@@ -120,6 +122,14 @@ export function toGrounding(reply: GrounderReply, observation: Observation, list
         );
       }
       point = visible;
+    }
+    // A sliver is no tap target (MIN_TARGET_SIZE, as `actionable` for the validator and replay).
+    const shown = visibleSize(node, screen);
+    if (shown.width < MIN_TARGET_SIZE || shown.height < MIN_TARGET_SIZE) {
+      throw new GroundingError(
+        'off-screen',
+        `element [${node.index}] shows only ${shown.width}x${shown.height} on the screen; a tap target needs at least ${MIN_TARGET_SIZE}x${MIN_TARGET_SIZE}`,
+      );
     }
     return { kind: 'element', point, index: node.index, node, reason: reply.reason };
   }

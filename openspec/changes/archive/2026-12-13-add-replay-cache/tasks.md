@@ -6,4 +6,4 @@
 - [x] 1.2 Recorder
 - [x] 1.3 Replayer with selector re-find
 - [x] 1.4 Self-heal path
-- [ ] 1.5 Tests
+- [x] 1.5 Tests

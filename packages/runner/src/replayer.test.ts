@@ -1,4 +1,5 @@
-// The replay-cache replayer (openspec/changes/add-replay-cache, task 1.3): compiled tests run twice
+// The replay-cache replayer and self-heal (openspec/specs/replay-cache; tasks 1.3 and 1.4 of the
+// archived change openspec/changes/archive/2026-12-13-add-replay-cache): compiled tests run twice
 // through runTest against a stateful fake app (@appolo/agent/testing) with a scripted fake planner;
 // the second run replays cached steps without model calls, re-finding each selector on the live screen.
 import { test } from 'node:test';

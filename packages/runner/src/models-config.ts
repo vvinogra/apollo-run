@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { loadProvidersConfig, type Env, type ProvidersConfig } from '@appolo/providers';
 import { YamlSource, isWithin, realpathOr, type Workspace } from '@appolo/spec';
@@ -10,12 +10,15 @@ import { YamlSource, isWithin, realpathOr, type Workspace } from '@appolo/spec';
  *   1. `--models <file>`: trusted when the file is outside the workspace; a file inside the
  *      workspace arrives through pull requests like the workspace config, so it is untrusted.
  *      "Inside" is checked on the lexical path and on its realpath, against both the lexical and
- *      the real workspace root, so a workspace symlink to an outside file is still untrusted.
+ *      the real workspace root, so a workspace symlink to an outside file is still untrusted. The
+ *      git checkout that holds the workspace (its nearest ancestor with a `.git`) counts as the
+ *      workspace: a workspace in a subdirectory does not make the rest of the checkout trusted.
  *   2. The user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
  *      `~/.config/appolo/config.yaml`): trusted. Its `models:` section (or, without one, the
- *      whole file) is the models config. There is none when neither XDG_CONFIG_HOME nor the home
- *      directory is an absolute path, and one inside the workspace (by the same check as
- *      `--models`, e.g. HOME pointing into the checkout) is untrusted.
+ *      whole file but its `allow:` key, the run's opt-ins: see allow.ts) is the models config.
+ *      There is none when neither XDG_CONFIG_HOME nor the home directory is an absolute path,
+ *      and one inside the workspace (by the same check as `--models`, e.g. HOME pointing into
+ *      the checkout) is untrusted.
  *   3. The `models:` section of the workspace `appolo.config.yaml`: untrusted. It may only name
  *      credential env vars allowlisted in APPOLO_TRUSTED_CREDENTIAL_ENVS, and a non-vendor
  *      `baseUrl` it sets gets no built-in key or ambient credentials (see @appolo/providers).
@@ -55,17 +58,34 @@ export function defaultUserConfigPath(env: Env, home: string | undefined): strin
 }
 
 /**
+ * The nearest directory at or above `dir` that holds a `.git` (a directory, or the file of a
+ * worktree or submodule): the git checkout `dir` is in. Undefined when there is none.
+ */
+export async function gitRootOf(dir: string): Promise<string | undefined> {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (await lstat(path.join(d, '.git')).then(() => true, () => false)) return d;
+    if (path.dirname(d) === d) return undefined;
+  }
+}
+
+/**
  * Whether `file` is inside the workspace: its lexical path or realpath, against the lexical or real
- * root. A config file inside the workspace arrives through pull requests, so it is not trusted.
+ * root, or against the git checkout that holds the workspace (gitRootOf either root). A config
+ * file there arrives through pull requests, so it is not trusted: HOME or XDG_CONFIG_HOME pointing
+ * anywhere into the checkout, or a directory symlink into it, does not make it the user's.
  */
 export async function insideWorkspace(workspace: Workspace | undefined, file: string): Promise<boolean> {
   if (!workspace) return false;
   const roots = [path.resolve(workspace.root), await realpathOr(workspace.root)];
+  for (const root of [...roots]) {
+    const checkout = await gitRootOf(root);
+    if (checkout !== undefined) roots.push(checkout);
+  }
   const files = [path.resolve(file), await realpathOr(file)];
   return roots.some((root) => files.some((f) => isWithin(root, f)));
 }
 
-async function isFile(p: string): Promise<boolean> {
+export async function isFile(p: string): Promise<boolean> {
   return (await stat(p).catch(() => undefined))?.isFile() ?? false;
 }
 
@@ -79,20 +99,21 @@ export const OTHER_CONFIG_SECTIONS: readonly string[] = ['mcp'];
 
 /**
  * The `models:` section of a file; with `wholeFileFallback`, a file without one is the section
- * itself, minus the sections in OTHER_CONFIG_SECTIONS.
+ * itself, minus the sections in OTHER_CONFIG_SECTIONS and the keys in `otherKeys` (settings of the
+ * file that are not models config).
  */
-async function readModelsSection(file: string, wholeFileFallback: boolean): Promise<unknown> {
+async function readModelsSection(file: string, wholeFileFallback: boolean, otherKeys: readonly string[] = []): Promise<unknown> {
   const { data } = await YamlSource.read(file);
   if (data === null || data === undefined) return {};
   if (!isMapping(data)) throw new Error(`${file}: must be a mapping`);
   if ('models' in data) return data.models ?? {};
   if (!wholeFileFallback) return {};
-  return Object.fromEntries(Object.entries(data).filter(([key]) => !OTHER_CONFIG_SECTIONS.includes(key)));
+  return Object.fromEntries(Object.entries(data).filter(([key]) => !OTHER_CONFIG_SECTIONS.includes(key) && !otherKeys.includes(key)));
 }
 
 export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{ config: ProvidersConfig; source: ModelsConfigSource }> {
-  const load = async (file: string, trusted: boolean, kind: ModelsConfigSourceKind, wholeFile: boolean) => {
-    const raw = await readModelsSection(file, wholeFile);
+  const load = async (file: string, trusted: boolean, kind: ModelsConfigSourceKind, wholeFile: boolean, otherKeys: readonly string[] = []) => {
+    const raw = await readModelsSection(file, wholeFile, otherKeys);
     try {
       return { config: loadProvidersConfig(raw, opts.env, { trusted }), source: { kind, file, trusted } };
     } catch (err) {
@@ -102,11 +123,13 @@ export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{
   if (opts.flagPath !== undefined) {
     const file = path.resolve(opts.cwd, opts.flagPath);
     if (!(await isFile(file))) throw new Error(`--models ${opts.flagPath}: file not found`);
-    return load(file, !(await insideWorkspace(opts.workspace, file)), 'flag', true);
+    // A whole-file --models config may carry the user-level config's `allow:`: not models config
+    // (it grants nothing from here: loadAllowConfig warns that it is ignored).
+    return load(file, !(await insideWorkspace(opts.workspace, file)), 'flag', true, ['allow']);
   }
   const user = opts.userConfigPath;
   if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {
-    return load(user, !(await insideWorkspace(opts.workspace, user)), 'user', true);
+    return load(user, !(await insideWorkspace(opts.workspace, user)), 'user', true, ['allow']);
   }
   const wsConfig = opts.workspace?.configPath;
   if (wsConfig && (await isFile(wsConfig))) return load(wsConfig, false, 'workspace', false);

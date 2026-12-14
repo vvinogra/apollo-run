@@ -88,7 +88,18 @@ enforced by lint and tests:
   (`OPENAI_API_KEY`, ...) and is refused for Vertex AI and Bedrock (ambient
   credentials). Base URLs from the environment and the user-level config
   (`~/.config/appolo/config.yaml`, loaded with `trusted: true`) are trusted.
+  A config file inside the workspace, or anywhere in the git checkout that
+  holds it (HOME or XDG_CONFIG_HOME pointing into the checkout, a symlink
+  into it), is untrusted wherever it is read from.
   See `packages/providers/README.md`.
+- **Agent opt-ins.** Clearing app data, device-wide settings, biometrics,
+  deep links, permissions and leaving the app are refused by the agent's
+  action policy unless the run grants them with `appolo run --allow` or an
+  `allow:` list in the user-level config. An `allow:` in the workspace
+  `appolo.config.yaml`, in a user-level config inside the workspace or its
+  git checkout, or in a `--models` file is ignored with a warning. The MCP
+  server takes no opt-in from tool input: its runs get only the user-level
+  config's `allow:`.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`

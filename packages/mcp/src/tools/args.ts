@@ -87,6 +87,6 @@ export const runOptionsShape = {
   install: z
     .boolean()
     .optional()
-    .describe('Install the env file\'s app build (app_file) on each leased device whose driver can (iOS simulators and devices) before its first test (default true); false when the app is already installed'),
+    .describe('Install the env file\'s app build (app_file) on each leased device whose driver can (Android and iOS, emulators, simulators and devices) before its first test (default true); false when the app is already installed'),
   waitS: WaitS.optional(),
 };

@@ -192,7 +192,8 @@ export const RunStatus = z.object({
   /** Finished tests (once done: every test, in suite order, then those that did not start). */
   tests: z.array(TestVerdict),
   omittedTests: z.number().int(),
-  problems: z.array(z.object({ kind: z.string(), testId: z.string().nullable(), message: z.string() })),
+  /** The run's problems; a `warning` (a device quarantined after its reset failed) did not change the exit code. */
+  problems: z.array(z.object({ kind: z.string(), testId: z.string().nullable(), message: z.string(), warning: z.boolean() })),
   /** The run's reports and per-test artifacts, relative to the workspace root. */
   artifactsDir: z.string(),
   reports: z.object({ junit: z.string(), summary: z.string(), json: z.string() }).nullable(),
@@ -383,8 +384,8 @@ export class Run {
     const state = this.ended ? 'done' : this.controller.signal.aborted ? 'stopping' : 'running';
     const usedUsd = this.usedUsd;
     const problems = [
-      ...(result?.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: scrub(p.message) })),
-      ...(this.#error !== undefined ? [{ kind: 'runner', testId: null, message: scrub(this.#error) }] : []),
+      ...(result?.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: scrub(p.message), warning: p.warning ?? false })),
+      ...(this.#error !== undefined ? [{ kind: 'runner', testId: null, message: scrub(this.#error), warning: false }] : []),
     ];
     const r = this.request;
     return {

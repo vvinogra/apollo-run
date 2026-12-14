@@ -46,7 +46,7 @@ export interface LoadedRunLimits {
 /**
  * The run limits: the `mcp:` section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`
  * or `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from),
- * over DEFAULT_RUN_LIMITS. A user config inside the workspace (HOME in the checkout) arrives through
+ * over DEFAULT_RUN_LIMITS. A user config inside the workspace or its git checkout (HOME in the checkout) arrives through
  * pull requests like the workspace config, so its section is ignored; the workspace config
  * (`appolo.config.yaml`) is never read for limits. An invalid section is an error, not a fallback.
  */
@@ -59,7 +59,7 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
   const raw = (data as Record<string, unknown>).mcp;
   if (raw === undefined || raw === null) return defaults;
   if (await insideWorkspace(workspace, userConfigPath)) {
-    return { ...defaults, ignored: `${userConfigPath} is inside the workspace, so its mcp: section is not trusted` };
+    return { ...defaults, ignored: `${userConfigPath} is inside the workspace or its git checkout, so its mcp: section is not trusted` };
   }
   const parsed = McpSection.safeParse(raw);
   if (!parsed.success) throw new Error(`${userConfigPath}: invalid mcp: section: ${z.prettifyError(parsed.error)}`);

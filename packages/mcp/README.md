@@ -254,10 +254,11 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   opt-in. There is no `confirm: true` argument: the model fills in arguments, so it would gate
   nothing. What the server enforces itself, whatever the host does: every run has a cost limit no
   higher than the user's (default 20 USD), the runs of one server spend no more than the user's
-  `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, and
-  env, suite and test arguments that cannot name a file outside the workspace. `stop_run` is not
-  marked destructive (stopping is the safe direction) and `get_run`, `list_tests` and
-  `inspect_trace` are read-only.
+  `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, no
+  agent opt-ins (`appolo run --allow`: a run gets only the user-level config's `allow:`, under the
+  CLI's trust rule), and env, suite and test arguments that cannot name a file outside the
+  workspace. `stop_run` is not marked destructive (stopping is the safe direction) and `get_run`,
+  `list_tests` and `inspect_trace` are read-only.
   Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
   schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass

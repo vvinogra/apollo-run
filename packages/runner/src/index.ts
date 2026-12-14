@@ -54,6 +54,7 @@ export {
   type ReportTest,
   type RunSummaryJson,
   type RunSummaryJsonCache,
+  type RunSummaryJsonProblem,
   type RunSummaryJsonTest,
 } from './reports.js';
 export {
@@ -112,8 +113,10 @@ export {
 } from './exit-codes.js';
 export {
   DeviceSetupError,
+  needsDeviceReset,
   runSuite,
   type DriverLease,
+  type ReleaseOutcome,
   type RunSuiteInput,
   type RunSuiteResult,
   type SuiteTestOptions,
@@ -135,6 +138,17 @@ export {
 } from './recorder.js';
 export { replayStep, type ReplayStepInput, type ReplayStepOutcome } from './replayer.js';
 export {
+  ALLOW_NAMES,
+  allowPolicy,
+  loadAllowConfig,
+  mergeAllow,
+  parseAllow,
+  type AllowConfig,
+  type LoadAllowConfigOptions,
+  type AllowName,
+  type AllowPolicy,
+} from './allow.js';
+export {
   MAX_SHARDS,
   runFromOptions,
   type RunFromOptions,
@@ -146,6 +160,7 @@ export {
 export {
   OTHER_CONFIG_SECTIONS,
   defaultUserConfigPath,
+  gitRootOf,
   insideWorkspace,
   loadModelsConfig,
   type LoadModelsConfigOptions,

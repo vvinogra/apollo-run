@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeviceInfo, DisposeOptions, Driver } from '../types.js';
-import { DeviceResetError } from '../types.js';
+import { DeviceResetError, DriverStopError } from '../types.js';
 import { LocalDevicePool } from '../pool.js';
-import { makeAndroid, makeIos, testTempDir } from './helpers.js';
+import { FakeClock, type FakeHost } from '../testing/fakes.js';
+import { androidDevice, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 // appolo-gmd.2: when the runner releases a device with `reset: true` (a driver call may still be
 // running), the driver stops first and then the device is reset; a device whose reset failed is
@@ -50,6 +51,74 @@ test('a failed reset rejects with DeviceResetError; a lost lease is never reset 
   const before = lost.host.adbCommands().length;
   await lost.driver.dispose({ reset: true });
   assert.ok(!lost.host.adbCommands().slice(before).includes('shell input keyevent KEYCODE_HOME'), 'someone else\'s device is not touched');
+});
+
+/** The cleanup error whose cause is a DriverStopError, from a dispose's DeviceResetError or AggregateError. */
+function stopErrorIn(e: unknown): DriverStopError | undefined {
+  const errors = e instanceof AggregateError ? e.errors : e instanceof Error && e.cause instanceof AggregateError ? e.cause.errors : [];
+  return (errors as Error[]).map((x) => x.cause).find((c): c is DriverStopError => c instanceof DriverStopError);
+}
+
+test('Android: an instrumentation that does not stop turns a reset into DeviceResetError (quarantine); the device is not reset', async () => {
+  const stuck = (host: FakeHost): void => {
+    host.hooks.push((call) => (call.args.includes('pidof') && call.args.includes('app.appolo.android') ? { code: 0, stdout: '1234\n', stderr: '' } : undefined));
+  };
+  const { driver, host } = makeAndroid({ clock: new FakeClock() });
+  await driver.start();
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  stuck(host);
+  const before = host.adbCommands().length;
+  await assert.rejects(driver.dispose({ reset: true }), (e: unknown) => {
+    assert.ok(e instanceof DeviceResetError, String(e));
+    assert.match(e.message, /^reset of emulator-5554 failed: the on-device driver did not stop: cleanup instrumentation: the instrumentation \(app\.appolo\.android\) was still running after 5000 ms$/);
+    assert.ok(stopErrorIn(e), 'the stop error is in the cause');
+    return true;
+  });
+  assert.ok(!host.adbCommands().slice(before).includes('shell input keyevent KEYCODE_HOME'), 'no reset is claimed on a device the driver may still drive');
+
+  // adb cannot tell whether it stopped (the check itself fails): the same.
+  const unsure = makeAndroid({ clock: new FakeClock() });
+  await unsure.driver.start();
+  unsure.host.hooks.push((call) => (call.args.includes('pidof') ? Promise.reject(new Error('adb timed out after 10000 ms')) : undefined));
+  await assert.rejects(unsure.driver.dispose({ reset: true }), (e: unknown) => e instanceof DeviceResetError && /could not confirm the instrumentation stopped: adb timed out/.test(e.message));
+
+  // Without a reset it is a cleanup error (AggregateError), not a quarantine.
+  const plain = makeAndroid({ clock: new FakeClock() });
+  await plain.driver.start();
+  stuck(plain.host);
+  await assert.rejects(plain.driver.dispose(), (e: unknown) => e instanceof AggregateError && !(e instanceof DeviceResetError) && stopErrorIn(e) !== undefined);
+});
+
+test('iOS: a runner that simctl cannot terminate turns a reset into DeviceResetError; without a reset it is a cleanup error', async () => {
+  const failTerminate = (host: FakeHost): void => {
+    host.hooks.unshift((call) => (call.args.includes('terminate') && call.args.includes('app.appolo.iosUITests.xctrunner')
+      ? { code: 1, stdout: '', stderr: 'CoreSimulatorService connection became invalid' } : undefined));
+  };
+  const { driver, host } = makeIos();
+  await driver.start();
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' }).catch(() => undefined);
+  failTerminate(host);
+  await assert.rejects(driver.dispose({ reset: true }), (e: unknown) => e instanceof DeviceResetError
+    && /the on-device driver did not stop: cleanup runner: the XCTest runner did not stop: simctl terminate .* failed: CoreSimulatorService/.test(e.message));
+  assert.ok(!host.simctlCommands().includes('simctl terminate AAAA-BBBB com.example.app'), 'the apps are not reset');
+
+  const plain = makeIos();
+  await plain.driver.start();
+  failTerminate(plain.host);
+  await assert.rejects(plain.driver.dispose(), (e: unknown) => e instanceof AggregateError && !(e instanceof DeviceResetError) && stopErrorIn(e) !== undefined);
+});
+
+test('pool: a driver that did not stop on a reset release is quarantined', async () => {
+  const { driver, host } = makeAndroid({ clock: new FakeClock() });
+  const pool = new LocalDevicePool({
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10,
+    discover: async () => [{ ...androidDevice, state: 'ready' }],
+    createDriver: async () => driver.start(),
+  });
+  const leased = await pool.acquire({ id: 'emulator-5554' });
+  host.hooks.push((call) => (call.args.includes('pidof') && call.args.includes('app.appolo.android') ? { code: 0, stdout: '1234\n', stderr: '' } : undefined));
+  await assert.rejects(pool.release(leased, { reset: true }), DeviceResetError);
+  assert.match(pool.quarantinedDevices().get('emulator-5554') ?? '', /the on-device driver did not stop/);
 });
 
 test('iOS reset terminates the launched apps after the runner stopped', async () => {

@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceFilter, DeviceInfo, Driver, InstallAppOptions, InstalledApp } from '@appolo/devices';
+import { DeviceResetError, type DeviceFilter, type DeviceInfo, type Driver, type InstallAppOptions, type InstalledApp } from '@appolo/devices';
 import { promptText } from '@appolo/providers/testing';
 import { main, type CliDeps, type CliPool } from './main.js';
 
@@ -157,6 +157,38 @@ test('appolo run: a pool without acquireMany cannot run a multi-device test (exi
   w2.deps.createPool = () => ({ ...p2, acquireMany: p2.acquireMany!, release: async (d) => { if (d === w2.bob) throw new Error('dispose failed'); } });
   assert.equal(await main(['run'], w2.deps), 2);
   assert.match(w2.stderr.text, /problem \(device\): .*bob \(fake-1\): dispose failed/);
+});
+
+test('appolo run: a multi-device test that stopped part-way resets every role\'s device; a failed reset is a warning naming the role', async (t) => {
+  // A pass gives both devices back as they are.
+  const ok = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  const okLog: string[] = [];
+  const okPool = ok.deps.createPool!();
+  ok.deps.createPool = () => ({ ...okPool, acquireMany: okPool.acquireMany!, release: async (d, o) => { okLog.push(`${d === ok.alice ? 'alice' : 'bob'}${o?.reset ? ' reset' : ''}`); } });
+  assert.equal(await main(['run'], ok.deps), 0, ok.stderr.text + ok.stdout.text);
+  assert.deepEqual(okLog.sort(), ['alice', 'bob']);
+
+  // The planner has no reply for bob's step: an error, so both devices are reset. Bob's reset fails
+  // (quarantined, a warning naming the role); alice's cleanup fails (a warning); neither is a problem.
+  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  w.deps.llm = (_config, meter) => fakeLlm({ planner: [] }, { meter }).llm;
+  (w.bob as { device: DeviceInfo }).device = { ...w.bob.device, id: 'emu-bob' };
+  const log: string[] = [];
+  const pool = w.deps.createPool!();
+  w.deps.createPool = () => ({
+    ...pool,
+    acquireMany: pool.acquireMany!,
+    release: async (d, o) => {
+      log.push(`${d === w.alice ? 'alice' : 'bob'}${o?.reset ? ' reset' : ''}`);
+      if (d === w.bob) throw new DeviceResetError('emu-bob', 'adb: device offline');
+      throw new AggregateError([new Error('logcat stop failed')], 'dispose fake-1: logcat stop failed');
+    },
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log.sort(), ['alice reset', 'bob reset']);
+  assert.match(w.stderr.text, /^warning: device bob \(emu-bob\) is quarantined after test chat, later tests do not use it: reset of emu-bob failed: adb: device offline$/m);
+  assert.match(w.stderr.text, /^warning: releasing device alice \(fake-1\) after test chat: dispose fake-1: logcat stop failed$/m);
+  assert.doesNotMatch(w.stderr.text, /problem \(device\)/);
 });
 
 test('appolo run: a test with one platforms: entry pins unpinned roles; each role gets its platform\'s app id', async (t) => {

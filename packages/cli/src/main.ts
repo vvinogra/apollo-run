@@ -5,6 +5,7 @@ import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import { MAX_SHARDS, runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
 import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
+import { ALLOW_FLAG_NAMES, parseAllowFlag } from './allow.js';
 
 export const EXIT_USAGE = 2;
 /** The second Ctrl-C: 128 + SIGINT. */
@@ -82,13 +83,15 @@ Run options:
   --max-actions <n>        Cap on each test's device actions
   --platform android|ios   Only use devices of this platform
   --device <serial>        Use this device
-  --models <file>          Models config (trusted unless inside the workspace)
+  --models <file>          Models config (trusted unless inside the workspace or its git checkout)
   --no-cache               Do not read or write the replay cache (.appolo/cache)
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
   --no-install             Do not install app_file on the leased devices (the app is already installed)
   --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
+  --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
+                           ${ALLOW_FLAG_NAMES}
   -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
@@ -97,15 +100,34 @@ model call. The cache is read only when the env file names the app build under t
 only written.
 
 App install: when the env file names the build for a platform (app_file.<platform>) and the
-device's driver can install apps (iOS simulators and devices), appolo installs it once on each
-device the run leases (every role's device in a multi-device test), before that device's first
-test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
+device's driver can install apps (Android emulators and devices, iOS simulators and devices),
+appolo installs it once on each device the run leases (every role's device in a multi-device
+test), before that device's first test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
 the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
 device during the run: another appolo run on this host sharing the device, another job or a person
 breaks it, and appolo does not check again. A failed install makes the tests leased on that device
 infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
-go on. Drivers that cannot install (Android) expect the app installed already (adb install).
+go on. A driver that cannot install expects the app installed already.
+
+Opt-ins (--allow): by default the agent may not clear the app's data (launch_app with clearState,
+clear-state), change device-wide settings (rotate, location, appearance, locale, network:
+device-settings), answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links),
+set permissions (set-permissions) or leave the app (leave-app). --allow grants them for the run, and
+so does an allow: list in the user-level config ($XDG_CONFIG_HOME/appolo/config.yaml, default
+~/.config/appolo/config.yaml); the two are merged. The workspace appolo.config.yaml arrives through
+pull requests and cannot grant them: an allow: there, or in a user-level config inside the
+workspace, is ignored with a warning. Replayed steps keep the default policy: a cached action that
+needs an opt-in runs live.
+
+Device reset: a test that stopped part-way or may have left a driver call running (a timeout, a
+cancel, a cost or action limit, any error, a teardown that stopped part-way) resets its device when
+it gives it back: the driver stops, the apps the test launched are force-stopped and the device goes
+to its home screen. A pass or a failed verdict (an assertion's or the agent's) leaves the device as
+it is. A retry starts only after that reset. A device whose reset fails (or whose driver did not
+stop) is quarantined: one warning names it, also in summary.json and junit.xml, and the run does
+not lease it again; a test left with no device to run on is "not run: no device" (exit 2), naming
+why the reset failed. A cleanup error alone is a warning; the device stays in use.
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;
@@ -183,6 +205,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'update-cache': { type: 'boolean' },
         'no-install': { type: 'boolean' },
         'capture-network': { type: 'boolean' },
+        allow: { type: 'string', multiple: true },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -214,6 +237,12 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
   const device = nonEmpty('device', values.device);
   const models = nonEmpty('models', values.models);
+  let allow;
+  try {
+    allow = parseAllowFlag(values.allow);
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
+  }
   return {
     ...opts,
     ...(env !== undefined ? { env } : {}),
@@ -226,6 +255,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...(platform ? { platform } : {}),
     ...(device !== undefined ? { device } : {}),
     ...(models !== undefined ? { models } : {}),
+    ...(allow ? { allow } : {}),
   };
 }
 

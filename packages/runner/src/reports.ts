@@ -4,6 +4,7 @@ import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { openInside, safeJoin } from '@appolo/security';
 import { formatBudgetSummary, formatDuration, formatUsd, type NotStartedTest, type RunBudgetReport } from './budget-report.js';
+import type { RunProblem } from './exit-codes.js';
 import type { TestResult } from './run-test.js';
 
 /**
@@ -67,6 +68,11 @@ export interface ReportRun {
    * `file` in the JUnit `file` attribute and in `summary.json`, so CI can link the file.
    */
   filePathPrefix?: string;
+  /**
+   * The run's problems (RunSuiteResult.problems, scrubbed), warnings included: summary.json lists
+   * them, and JUnit puts each in a `<system-err>` line of its test (or of the suite).
+   */
+  problems?: readonly RunProblem[];
 }
 
 export interface ReportOptions {
@@ -177,7 +183,25 @@ function detailBody(t: ReportTest): string {
   return lines.join('\n');
 }
 
-function testcase(t: ReportTest, prefix: string | undefined): string {
+/** One `<system-err>` line per problem: `warning (device): ...` or `problem (sink): ...`. */
+const problemLine = (p: RunProblem): string => `${p.warning ? 'warning' : 'problem'} (${p.kind}): ${p.message}`;
+
+function systemErr(problems: readonly RunProblem[] | undefined, indent: string): string[] {
+  return problems?.length ? [`${indent}<system-err>${xmlText(problems.map(problemLine).join('\n'))}</system-err>`] : [];
+}
+
+/** The run's problems by test id; `undefined` holds those of no test (or of an id with no case). */
+function problemsByTest(run: ReportRun): Map<string | undefined, RunProblem[]> {
+  const ids = new Set([...run.tests, ...(run.notStarted ?? [])].map((t) => t.testId));
+  const by = new Map<string | undefined, RunProblem[]>();
+  for (const p of run.problems ?? []) {
+    const key = p.testId !== undefined && ids.has(p.testId) ? p.testId : undefined;
+    by.set(key, [...(by.get(key) ?? []), p]);
+  }
+  return by;
+}
+
+function testcase(t: ReportTest, prefix: string | undefined, problems?: readonly RunProblem[]): string {
   const out = [`    <testcase${attrs(caseAttrs(t, prefix, testDuration(t)))}>`];
   const props: [string, string][] = [];
   if (t.flaky) props.push(['flaky', 'true']);
@@ -201,14 +225,16 @@ function testcase(t: ReportTest, prefix: string | undefined): string {
     const lines = t.artifacts.map((a) => `[[ATTACHMENT|${a.replace(/[\r\n]/g, ' ')}]]`);
     out.push(`      <system-out>${xmlText(lines.join('\n'))}</system-out>`);
   }
+  out.push(...systemErr(problems, '      '));
   out.push('    </testcase>');
   return out.join('\n');
 }
 
-function skippedcase(t: ReportNotStarted, prefix: string | undefined): string {
+function skippedcase(t: ReportNotStarted, prefix: string | undefined, problems?: readonly RunProblem[]): string {
   return [
     `    <testcase${attrs(caseAttrs(t, prefix, 0))}>`,
     `      <skipped${attrs({ message: notStartedText(t) })}/>`,
+    ...systemErr(problems, '      '),
     '    </testcase>',
   ].join('\n');
 }
@@ -220,8 +246,11 @@ function skippedcase(t: ReportNotStarted, prefix: string | undefined): string {
  * `<failure type="assertion|stuck|verifier|max-actions|step">`, `error` becomes
  * `<error type="<reason>">`, a test that did not start becomes `<skipped>`. A flaky test gets a
  * `flaky` property and a Surefire `<flakyFailure>` per earlier attempt in `flakyFailures`; each
- * artifact gets an `artifact` property and an `[[ATTACHMENT|path]]` line in `<system-out>`. No
- * CDATA: text is escaped, and characters XML 1.0 forbids become U+FFFD.
+ * artifact gets an `artifact` property and an `[[ATTACHMENT|path]]` line in `<system-out>`. Each
+ * run problem (warnings included, such as a device quarantined after its reset failed) is a line
+ * `warning (<kind>): ...` or `problem (<kind>): ...` in the `<system-err>` of its test's case, or of
+ * the suite when it has no test. No CDATA: text is escaped, and characters XML 1.0 forbids become
+ * U+FFFD.
  */
 export function junitXml(run: ReportRun): string {
   const notStarted = run.notStarted ?? [];
@@ -233,12 +262,14 @@ export function junitXml(run: ReportRun): string {
     time: seconds(run.durationMs),
   };
   const timestamp = isoTimestamp(run.startedAt);
+  const problems = problemsByTest(run);
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<testsuites${attrs({ name: run.suiteName, ...counts })}>`,
     `  <testsuite${attrs({ name: run.suiteName, ...counts, ...(timestamp ? { timestamp } : {}) })}>`,
-    ...run.tests.map((t) => testcase(t, run.filePathPrefix)),
-    ...notStarted.map((t) => skippedcase(t, run.filePathPrefix)),
+    ...run.tests.map((t) => testcase(t, run.filePathPrefix, problems.get(t.testId))),
+    ...notStarted.map((t) => skippedcase(t, run.filePathPrefix, problems.get(t.testId))),
+    ...systemErr(problems.get(undefined), '    '),
     '  </testsuite>',
     '</testsuites>',
     '',
@@ -356,6 +387,11 @@ export interface RunSummaryJson {
   /** The tests' replay-cache counts summed; null when no test read the cache. */
   cache: RunSummaryJsonCache | null;
   tests: RunSummaryJsonTest[];
+  /**
+   * The run's problems, in the order runSuite reports them: `warning` ones (a device quarantined
+   * after its reset failed) did not change the exit code, the others made it 2.
+   */
+  problems: RunSummaryJsonProblem[];
   budget?: { costUsd: number; limitUsd: number | null; exceeded: boolean; actionsUsed: number };
 }
 
@@ -368,6 +404,13 @@ export interface RunSummaryJsonCache {
   misses: number;
   healQueued: number;
   healed: number;
+}
+
+export interface RunSummaryJsonProblem {
+  kind: string;
+  testId: string | null;
+  message: string;
+  warning: boolean;
 }
 
 export interface RunSummaryJsonTest {
@@ -468,6 +511,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     costUsd: finite(run.tests.reduce((sum, t) => sum + testCost(t), 0)) ?? 0,
     cache: cacheTotals(run.tests),
     tests,
+    problems: (run.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: p.message, warning: p.warning ?? false })),
     ...(run.budget ? {
       budget: {
         costUsd: run.budget.cost.used,

@@ -10,10 +10,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceInfo, Driver, InstallAppOptions, InstalledApp, Platform } from '@appolo/devices';
+import { DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
-import { defaultUserConfigPath, hashAppBuild, jsonlSink, loadModelsConfig, versionLabel } from '@appolo/runner';
+import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, versionLabel } from '@appolo/runner';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 
 function counterApp(): FakeAppSpec {
@@ -210,6 +210,7 @@ test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0
 interface SummaryJson {
   totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
   tests: { id: string; status: string; reason: string | null; budgetScope: string | null }[];
+  problems: { kind: string; testId: string | null; message: string; warning: boolean }[];
 }
 const readSummary = async (w: World): Promise<SummaryJson> =>
   JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as SummaryJson;
@@ -364,6 +365,414 @@ test('--shards 2 with one free device: every test still runs, one at a time', as
   assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.equal(maxLeased, 1);
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
+});
+
+// ---- device reset (appolo-gmd.2) ----
+
+/** A test's perform that never lands: it waits for its signal, then rejects (the device settles). */
+const stuck = (app: FakeApp): void => {
+  app.perform = (_a, s) => new Promise((_resolve, reject) => {
+    s?.addEventListener('abort', () => { reject(s.reason as Error); }, { once: true });
+  });
+};
+
+/**
+ * A pool of one fake device that logs each lease (`acquire <n>`, 1-based) and release (`release`,
+ * `release reset`, then `released` once a reset, which takes 20 ms, is done). `prepare(app, n)` adjusts
+ * the n-th lease's driver; `fail(reset)` makes release reject.
+ */
+function loggingPool(log: string[], prepare: (app: FakeApp, n: number) => void = () => {}, fail?: (reset: boolean) => Error | undefined): CliPool {
+  let n = 0;
+  return {
+    list: async () => [],
+    acquire: async () => {
+      const app = new FakeApp(counterApp());
+      prepare(app, ++n);
+      log.push(`acquire ${n}`);
+      return app;
+    },
+    release: async (_d, opts) => {
+      log.push(opts?.reset ? 'release reset' : 'release');
+      if (opts?.reset) {
+        await new Promise((r) => setTimeout(r, 20));
+        log.push('released');
+      }
+      const err = fail?.(opts?.reset ?? false);
+      if (err) throw err;
+    },
+  };
+}
+
+test('device reset: a test that stopped part-way resets its device; a pass, a failed verdict or a failed assertion does not', async (t) => {
+  const w = await world(t, {
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+    '.appolo/tests/b.yaml': TEST_YAML('B'),
+    '.appolo/tests/c.yaml': 'name: C\nsteps:\n  - Tap Next\n  - assert: { text_equals: { target: "id:count", value: "Count: 9" } }\n',
+    '.appolo/tests/d.yaml': 'name: D\ntimeout_s: 0.1\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/e.yaml': TEST_YAML('E'),
+  }, { b: [failed()], e: [] });
+  w.deps.testOptions = { graceMs: 50, assertionTimeoutMs: 50 };
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 4) stuck(app); });
+  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [
+    ['a', 'passed', null], ['b', 'failed', null], ['c', 'failed', null], ['d', 'error', 'timeout'], ['e', 'error', null],
+  ]);
+  assert.deepEqual(log.filter((l) => l.startsWith('release ') || l === 'release'), ['release', 'release', 'release', 'release reset', 'release reset']);
+  assert.doesNotMatch(w.stderr.text, /warning|problem/);
+});
+
+test('device reset: a test cancelled by Ctrl-C resets its device', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app) => {
+    const perform = app.perform.bind(app);
+    app.perform = async (a, s) => { w.signals.emit('SIGINT'); await perform(a, s); };
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.match(w.stdout.text, /run cancelled/);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
+});
+
+test('device reset: a timed-out attempt is reset before the retry leases a device', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': 'name: A\ntimeout_s: 0.2\nsteps:\n  - Tap Next\n' });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 1) stuck(app); });
+  assert.equal(await main(['run', '--retries', '1'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['acquire 1', 'release reset', 'released', 'acquire 2', 'release']);
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 1, flaky: 1, failed: 0, errors: 0, skipped: 0 });
+});
+
+test('device reset: a cleanup error on release (AggregateError) is a warning; the run goes on', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
+  const log: string[] = [];
+  w.deps.createPool = () => loggingPool(log, () => {}, () => new AggregateError([new Error('logcat stop failed')], 'dispose fake-1: logcat stop failed'));
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['acquire 1', 'release', 'acquire 2', 'release']);
+  const warnings = w.stderr.text.match(/^warning: releasing device fake-1 after test [ab]: dispose fake-1: logcat stop failed$/gm) ?? [];
+  assert.equal(warnings.length, 2, w.stderr.text);
+  assert.doesNotMatch(w.stderr.text, /problem/);
+});
+
+/**
+ * A LocalDevicePool over Android emulators `ids` with fake drivers: a reset of a device in `broken`
+ * fails (DeviceResetError). Logs `lease <id>` and `dispose <id>[ reset]`.
+ */
+async function resettingPool(t: { after(fn: () => Promise<void>): void }, ids: string[], broken: ReadonlySet<string>, log: string[]): Promise<LocalDevicePool> {
+  const lockDir = await mkdtemp(path.join(tmpdir(), 'appolo-cli-locks-'));
+  t.after(() => rm(lockDir, { recursive: true, force: true }));
+  return new LocalDevicePool({
+    lockDir,
+    discover: async () => ids.map((id): DeviceInfo => ({ id, platform: 'android', kind: 'emulator', name: id, osVersion: '14', state: 'ready' })),
+    createDriver: async (device) => {
+      const app = new FakeApp(counterApp());
+      (app as { device: DeviceInfo }).device = device;
+      app.dispose = async (opts?: DisposeOptions) => {
+        log.push(`dispose ${device.id}${opts?.reset ? ' reset' : ''}`);
+        if (opts?.reset && broken.has(device.id)) throw new DeviceResetError(device.id, 'adb: device offline');
+      };
+      log.push(`lease ${device.id}`);
+      return app;
+    },
+  });
+}
+
+test('device reset: a failed reset quarantines the device with one warning; with no device left, later tests are "not run: no device", naming why', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { a: [] });
+  const log: string[] = [];
+  const pool = await resettingPool(t, ['emu-1'], new Set(['emu-1']), log);
+  w.deps.createPool = () => pool;
+  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never gets the quarantined device');
+  const warnings = w.stderr.text.match(/^warning: .*$/gm) ?? [];
+  assert.deepEqual(warnings, ['warning: device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb: device offline']);
+  assert.doesNotMatch(w.stderr.text, /problem \(device\)/, 'a quarantine is not a release problem');
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { id: string; status: string; reason: string | null; message: string }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
+  assert.equal(summary.tests[1]!.message, 'not run: no device: every matching device is quarantined: reset of emu-1 failed: adb: device offline');
+  assert.deepEqual([...pool.quarantinedDevices().keys()], ['emu-1']);
+  // The quarantine is in the reports too (a warning: it does not change the exit code by itself).
+  const quarantine = 'device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb: device offline';
+  assert.deepEqual((await readSummary(w)).problems, [{ kind: 'device', testId: 'a', message: quarantine, warning: true }]);
+  const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.match(junit, new RegExp(`<testcase name="a"[^]*?<system-err>warning \\(device\\): ${quarantine.replace(/[.()]/g, '\\$&')}</system-err>\\n {4}</testcase>`));
+});
+
+test('device reset: an action limit, a teardown that stopped part-way and a runner error reset the device', async (t) => {
+  // --max-actions 1 with two taps: the action limit stops the test part-way.
+  const limited = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { a: [tap(), tap(), done()] });
+  const limitedLog: string[] = [];
+  limited.deps.createPool = () => loggingPool(limitedLog);
+  assert.equal(await main(['run', '--no-cache', '--max-actions', '1'], limited.deps), 1, limited.stderr.text + limited.stdout.text);
+  assert.deepEqual((await readSummary(limited)).tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'error', 'budget', 'actions']]);
+  assert.deepEqual(limitedLog, ['acquire 1', 'release reset', 'released']);
+
+  // The test passes, then teardown's planner has no reply: teardown stopped part-way (the verdict stands).
+  const td = await world(t, { '.appolo/tests/a.yaml': `${TEST_YAML('A')}teardown:\n  - Tap Next\n` }, { a: [tap(), done()] });
+  const tdLog: string[] = [];
+  td.deps.createPool = () => loggingPool(tdLog);
+  assert.equal(await main(['run', '--no-cache'], td.deps), 0, td.stderr.text + td.stdout.text);
+  assert.deepEqual(tdLog, ['acquire 1', 'release reset', 'released']);
+
+  // A runner error (an invalid assertion timeout throws in runTest): the device is reset before main rejects.
+  const bug = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  bug.deps.testOptions = { graceMs: 50, assertionTimeoutMs: -1 };
+  const bugLog: string[] = [];
+  bug.deps.createPool = () => loggingPool(bugLog);
+  await assert.rejects(main(['run', '--no-cache'], bug.deps), RangeError);
+  assert.deepEqual(bugLog, ['acquire 1', 'release reset', 'released']);
+});
+
+test('device reset: --shards 2 on one device whose reset fails: the waiting worker gets "not run: no device", naming why', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { a: [] });
+  const log: string[] = [];
+  const pool = await resettingPool(t, ['emu-1'], new Set(['emu-1']), log);
+  // a's planner waits until b's acquire is waiting for the one device, then errors (no reply): a reset.
+  // The second acquire (b's) starts once the first (a's) has its lease.
+  let waiting!: () => void;
+  const bWaits = new Promise<void>((r) => { waiting = r; });
+  const acquire = pool.acquire.bind(pool);
+  let first: Promise<Driver> | undefined;
+  pool.acquire = async (filter, signal) => {
+    if (!first) return (first = acquire(filter, signal));
+    await first.catch(() => {});
+    const second = acquire(filter, signal);
+    setTimeout(waiting, 50); // b is in the pool's wait by then
+    return second;
+  };
+  w.deps.llm = (_config, meter, test) => {
+    const { llm } = fakeLlm({ planner: [] }, { meter });
+    if (test.id === 'a') {
+      const original = llm.generateStructured.bind(llm);
+      llm.generateStructured = (async (opts: Parameters<typeof original>[0]) => { await bWaits; return original(opts); }) as typeof original;
+    }
+    return llm;
+  };
+  w.deps.createPool = () => pool;
+  assert.equal(await main(['run', '--no-cache', '--shards', '2'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never got the device');
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
+  assert.equal(summary.tests[1]!.message, 'not run: no device: every matching device is quarantined: reset of emu-1 failed: adb: device offline');
+  assert.deepEqual(summary.problems.map((p) => [p.kind, p.testId, p.warning]), [['device', 'a', true]]);
+  assert.equal((w.stderr.text.match(/^warning: device emu-1 is quarantined after test a/gm) ?? []).length, 1, w.stderr.text);
+});
+
+test('device reset: after a quarantine, later tests run on the devices that are left', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B'), '.appolo/tests/c.yaml': TEST_YAML('C') }, { a: [] });
+  const log: string[] = [];
+  const pool = await resettingPool(t, ['emu-1', 'emu-2'], new Set(['emu-1']), log);
+  w.deps.createPool = () => pool;
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset', 'lease emu-2', 'dispose emu-2', 'lease emu-2', 'dispose emu-2']);
+  assert.equal((w.stderr.text.match(/^warning: device emu-1 is quarantined after test a/gm) ?? []).length, 1, w.stderr.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'error'], ['b', 'passed'], ['c', 'passed']]);
+});
+
+// ---- --allow: the live agent's opt-ins (appolo-va1.10) ----
+
+const VALID_ALLOW = 'clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app';
+
+test('parseRunArgs: --allow takes comma-separated names; repeats merge; an unknown or empty name is a usage error', () => {
+  assert.deepEqual(parseRunArgs(['--allow', 'biometrics,clear-state', '--allow', 'device-settings', '--allow', 'clear-state']).allow, ['clear-state', 'device-settings', 'biometrics']);
+  assert.deepEqual(parseRunArgs(['--allow=leave-app, deep-links ,set-permissions']).allow, ['deep-links', 'set-permissions', 'leave-app']);
+  assert.equal('allow' in parseRunArgs([]), false, 'absent unless given');
+  assert.throws(() => parseRunArgs(['--allow', 'clear-state,clearstate']), { name: 'UsageError', message: `--allow: unknown name "clearstate"; valid names: ${VALID_ALLOW}` });
+  for (const bad of ['', 'clear-state,', ',biometrics', 'all', 'allowClearState']) {
+    assert.throws(() => parseRunArgs(['--allow', bad]), { name: 'UsageError', message: new RegExp(`^--allow: (unknown|empty) name .*; valid names: ${VALID_ALLOW}$`) }, `"${bad}"`);
+  }
+  assert.throws(() => parseRunArgs(['--allow']), { name: 'UsageError' });
+  assert.match(USAGE, /--allow <list>/);
+  assert.ok(USAGE.includes(VALID_ALLOW), 'the help lists every name');
+});
+
+test('allowPolicy: each name sets its ActionPolicy opt-in', () => {
+  assert.deepEqual(allowPolicy(['clear-state', 'device-settings', 'biometrics', 'deep-links', 'set-permissions', 'leave-app']), {
+    allowClearState: true, allowDeviceSettings: true, allowBiometrics: true, allowDeepLinks: true, allowSetPermissions: true, allowLeaveApp: true,
+  });
+  assert.deepEqual(allowPolicy([]), {});
+});
+
+test('loadAllowConfig: only the user-level config outside the workspace grants opt-ins; the workspace config never does', async (t) => {
+  const w = await world(t, {});
+  const wsConfig = path.join(w.root, 'appolo.config.yaml');
+  const workspace = workspaceAt(w.root, {}, wsConfig);
+  const userConfigPath = defaultUserConfigPath({}, w.home)!;
+  await mkdir(path.dirname(userConfigPath), { recursive: true });
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), { names: [], ignored: [] }, 'no file');
+
+  await writeFile(userConfigPath, 'allow: [biometrics, clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), { names: ['clear-state', 'biometrics'], ignored: [] });
+  await writeFile(userConfigPath, 'allow: device-settings,clear-state\nmodels:\n  default: openai/gpt-x\n');
+  assert.deepEqual((await loadAllowConfig({ userConfigPath, workspace })).names, ['clear-state', 'device-settings']);
+  // A user config without models: is the models config, less its allow: key.
+  await writeFile(userConfigPath, 'default: openai/gpt-x\nallow: [clear-state]\n');
+  const models = await loadModelsConfig({ userConfigPath, workspace, env: {}, cwd: w.root });
+  assert.deepEqual([models.source.kind, models.source.trusted, models.config.default], ['user', true, 'openai/gpt-x']);
+
+  await writeFile(userConfigPath, 'allow: [clear-state, wipe]\n');
+  await assert.rejects(loadAllowConfig({ userConfigPath, workspace }), { message: `${userConfigPath}: allow: unknown name "wipe"; valid names: ${VALID_ALLOW}` });
+  await writeFile(userConfigPath, 'allow: { clear-state: true }\n');
+  await assert.rejects(loadAllowConfig({ userConfigPath, workspace }), /allow: must be a list of names or a comma-separated string/);
+
+  // The workspace config arrives through pull requests: its allow: grants nothing, with a warning.
+  await rm(userConfigPath);
+  await writeFile(wsConfig, 'allow: [clear-state, biometrics]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
+    names: [], ignored: [`${wsConfig}: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config`],
+  });
+
+  // Nor does a user-level config inside the workspace (HOME in the checkout), or one that links into it.
+  const inside = defaultUserConfigPath({}, path.join(w.root, 'home'))!;
+  await mkdir(path.dirname(inside), { recursive: true });
+  await writeFile(inside, 'allow: [clear-state]\n');
+  await rm(wsConfig);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, workspace }), {
+    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`],
+  });
+  const link = path.join(w.home, 'xdg', 'appolo', 'config.yaml');
+  await mkdir(path.dirname(link), { recursive: true });
+  await symlink(inside, link);
+  const viaLink = await loadAllowConfig({ userConfigPath: link, workspace });
+  assert.deepEqual([viaLink.names, viaLink.ignored.length], [[], 1]);
+});
+
+/** An Android workspace whose one test relaunches the app with clearState. */
+const CLEAR_STATE_FILES = {
+  '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n`,
+  '.appolo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n',
+};
+
+/** Runs `appolo run --no-cache ...args` on CLEAR_STATE_FILES (plus `files`); returns the world and the clearState launches the device saw. */
+async function runClearState(t: { after(fn: () => Promise<void>): void }, args: string[], files: Record<string, string> = {}, userConfig?: string) {
+  const w = await world(t, { ...CLEAR_STATE_FILES, ...files }, { fresh: [relaunchFresh(), done()] });
+  if (userConfig !== undefined) {
+    const file = defaultUserConfigPath({}, w.home)!;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, userConfig);
+  }
+  const apps: FakeApp[] = [];
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => { const app = new FakeApp(counterApp()); apps.push(app); return app; },
+    release: async () => {},
+  });
+  const code = await main(['run', '--no-cache', ...args], w.deps);
+  const cleared = apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length;
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  return { w, code, cleared, test: summary.tests[0]! };
+}
+
+test('--allow clear-state: a launch_app clearState step is refused without it and runs with it', async (t) => {
+  const refused = await runClearState(t, []);
+  assert.equal(refused.code, 2, refused.w.stderr.text + refused.w.stdout.text);
+  assert.equal(refused.cleared, 0, 'the policy refused it before the device saw it');
+  assert.equal(refused.test.status, 'error');
+  assert.match(refused.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.doesNotMatch(refused.w.stdout.text, /^allow:/m);
+
+  const allowed = await runClearState(t, ['--allow', 'clear-state']);
+  assert.equal(allowed.code, 0, allowed.w.stderr.text + allowed.w.stdout.text);
+  assert.equal(allowed.cleared, 1);
+  assert.match(allowed.w.stdout.text, /^allow: clear-state$/m);
+
+  // Another opt-in does not grant this one.
+  const other = await runClearState(t, ['--allow', 'biometrics,device-settings']);
+  assert.equal(other.code, 2);
+  assert.equal(other.cleared, 0);
+  assert.match(other.w.stdout.text, /^allow: device-settings, biometrics$/m);
+});
+
+test('allow: the user-level config grants clearState (merged with --allow); the workspace config cannot', async (t) => {
+  const user = await runClearState(t, ['--allow', 'biometrics'], {}, 'allow: [clear-state]\n');
+  assert.equal(user.code, 0, user.w.stderr.text + user.w.stdout.text);
+  assert.equal(user.cleared, 1);
+  assert.match(user.w.stdout.text, /^allow: clear-state, biometrics$/m);
+
+  const ws = await runClearState(t, [], { 'appolo.config.yaml': 'allow: [clear-state]\n' });
+  assert.equal(ws.code, 2, ws.w.stderr.text + ws.w.stdout.text);
+  assert.equal(ws.cleared, 0);
+  assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.match(ws.w.stderr.text, /^warning: .*appolo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config$/m);
+
+  // An invalid allow: in the user-level config is a config problem: nothing runs.
+  const bad = await runClearState(t, [], {}, 'allow: [clear-state, everything]\n');
+  assert.equal(bad.code, 2);
+  assert.equal(bad.test, undefined, 'no test ran');
+  assert.match(bad.w.stderr.text, /problem \(config\): .*allow: unknown name "everything"; valid names: /);
+});
+
+test('allow: in a --models file is ignored with a warning, with or without a models: section', async (t) => {
+  // A whole-file config (no models:) with allow: loads as models config; allow: grants nothing.
+  for (const body of ['allow: [clear-state]\ndefault: openai/gpt-x\n', 'allow: [clear-state]\nmodels:\n  default: openai/gpt-x\n']) {
+    const w = await world(t, CLEAR_STATE_FILES, { fresh: [relaunchFresh(), done()] });
+    const models = path.join(w.home, 'models.yaml');
+    const apps: FakeApp[] = [];
+    w.deps.createPool = () => ({
+      list: async () => [],
+      acquire: async () => { const app = new FakeApp(counterApp()); apps.push(app); return app; },
+      release: async () => {},
+    });
+    await writeFile(models, body);
+    assert.equal(await main(['run', '--no-cache', '--models', models], w.deps), 2, w.stderr.text + w.stdout.text);
+    assert.match(w.stdout.text, new RegExp(`^models: ${models.replace(/[.]/g, '\\.')} \\(flag, trusted\\)$`, 'm'), 'the file loads as models config');
+    assert.doesNotMatch(w.stderr.text, /Unrecognized key|problem \(config\)/);
+    assert.match(w.stderr.text, new RegExp(`^warning: ${models.replace(/[.]/g, '\\.')}: allow: is ignored in a --models file; use --allow or the user-level config$`, 'm'));
+    assert.doesNotMatch(w.stdout.text, /^allow:/m, 'nothing granted');
+    assert.equal(apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length, 0);
+    assert.equal((await loadModelsConfig({ flagPath: models, env: {}, cwd: w.root })).config.default, 'openai/gpt-x');
+  }
+});
+
+test('trust: a user-level config anywhere in the git checkout that holds the workspace is untrusted (allow: and models)', async (t) => {
+  const w = await world(t, {});
+  // The checkout is the world's dir: proj/ (the workspace) and home/ are both in it.
+  const checkout = path.dirname(w.root);
+  await mkdir(path.join(checkout, '.git'));
+  const workspace = workspaceAt(w.root, {});
+  const env = { OPENAI_API_KEY: 'sk-real' };
+  for (const userConfigPath of [defaultUserConfigPath({}, w.home)!, defaultUserConfigPath({ XDG_CONFIG_HOME: path.join(checkout, 'xdg') }, w.home)!]) {
+    await mkdir(path.dirname(userConfigPath), { recursive: true });
+    await writeFile(userConfigPath, 'allow: [clear-state]\ndefault: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+    assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
+      names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`],
+    });
+    await assert.rejects(loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root }), /untrusted/, 'the models config is untrusted too');
+  }
+  // Through main, with HOME in the checkout: untrusted models, the allow: ignored with a warning.
+  await writeFile(defaultUserConfigPath({}, w.home)!, 'allow: [clear-state]\ndefault: openai/gpt-x\n');
+  await main(['run'], w.deps);
+  assert.match(w.stdout.text, /\(user, untrusted\)/);
+  assert.match(w.stderr.text, /^warning: .*allow: is ignored: this user-level config is inside the workspace or its git checkout/m);
+  // A worktree's .git is a file: the same.
+  await rm(path.join(checkout, '.git'), { recursive: true });
+  await writeFile(path.join(checkout, '.git'), 'gitdir: /elsewhere/.git/worktrees/x\n');
+  assert.equal((await loadAllowConfig({ userConfigPath: defaultUserConfigPath({}, w.home)!, workspace })).names.length, 0);
+  // Outside any checkout, the same file is the user's.
+  await rm(path.join(checkout, '.git'));
+  assert.deepEqual((await loadAllowConfig({ userConfigPath: defaultUserConfigPath({}, w.home)!, workspace })).names, ['clear-state']);
+});
+
+test('trust: a user-level config reached through a directory symlink into the workspace is untrusted', async (t) => {
+  const w = await world(t, {});
+  const workspace = workspaceAt(w.root, {});
+  // XDG_CONFIG_HOME is outside the workspace, but its appolo/ dir is a symlink to a workspace dir.
+  const inside = path.join(w.root, 'cfg');
+  await mkdir(inside, { recursive: true });
+  await writeFile(path.join(inside, 'config.yaml'), 'allow: [clear-state]\ndefault: openai/gpt-x\n');
+  const xdg = path.join(w.home, 'xdg');
+  await mkdir(xdg, { recursive: true });
+  await symlink(inside, path.join(xdg, 'appolo'), 'dir');
+  const userConfigPath = defaultUserConfigPath({ XDG_CONFIG_HOME: xdg }, w.home)!;
+  assert.equal(userConfigPath, path.join(xdg, 'appolo', 'config.yaml'));
+  const allow = await loadAllowConfig({ userConfigPath, workspace });
+  assert.deepEqual([allow.names, allow.ignored.length], [[], 1]);
+  assert.equal((await loadModelsConfig({ userConfigPath, workspace, env: {}, cwd: w.root })).source.trusted, false);
+  w.deps.env = { XDG_CONFIG_HOME: xdg };
+  await main(['run'], w.deps);
+  assert.match(w.stdout.text, /\(user, untrusted\)/);
+  assert.match(w.stderr.text, /allow: is ignored: this user-level config is inside the workspace or its git checkout/);
 });
 
 test('usage errors exit 2 with a message; --help exits 0', async () => {
@@ -684,8 +1093,7 @@ test('app install: a later lease of a device gets a new driver, which adopts the
     return d;
   });
   // The runner's policy refuses clearState unless the run opts in.
-  w.deps.testOptions = { ...w.deps.testOptions, allow: { allowClearState: true } };
-  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--allow', 'clear-state'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
   assert.equal(drivers.length, 3, 'one driver per lease');
   assert.equal(installs, 1, 'installed once, by the first lease\'s driver');
@@ -811,7 +1219,9 @@ test('app install: --no-install skips it; a driver without installApp is skipped
   }
   assert.equal(log.filter((l) => l.startsWith('install')).length, 1, 'only the run without --no-install installed');
 
-  // The default fake device is an Android one with no installApp: app_file.android is not installed, and nothing is said.
+  // The default fake device is an Android one whose driver does not implement installApp: that driver
+  // is skipped, so app_file.android is not installed, and nothing is said. An Android driver that
+  // implements installApp is installed through it like any other (next test).
   const a = await world(t, {
     '.appolo/tests/a.yaml': TEST_YAML('A'),
     '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\napp_file:\n  android: ../../build/app.apk\n  ios: ../../build/Shop.app\n`,
@@ -819,6 +1229,44 @@ test('app install: --no-install skips it; a driver without installApp is skipped
   });
   assert.equal(await main(['run'], a.deps), 0, a.stderr.text + a.stdout.text);
   assert.doesNotMatch(a.stdout.text + a.stderr.text, /install/);
+});
+
+test('app install: an Android driver with installApp installs app_file.android once per device; later leases adopt it', async (t) => {
+  const ids = ['a', 'b', 'c', 'd'];
+  const w = await world(t, {
+    ...Object.fromEntries(ids.map((id) => [`.appolo/tests/${id}.yaml`, TEST_YAML(id.toUpperCase())])),
+    '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\napp_file:\n  android: ../../build/app.apk\n`,
+    'build/app.apk': 'apk',
+  });
+  const log: string[] = [];
+  const calls = new Map<string, InstallCall[]>();
+  const adopted = new Map<string, (InstalledApp & { path: string })[]>();
+  // Like the default pool, a new driver for every lease; one shard, so the leases alternate emu-1, emu-2.
+  let leases = 0;
+  const { drivers } = newDriverPerLease(w, () => {
+    const id = `emu-${(leases++ % 2) + 1}`;
+    const d: Driver = fakeDevice(id, 'android', log, async (file, opts) => {
+      calls.set(id, [...(calls.get(id) ?? []), { path: file, opts }]);
+      return INSTALLED;
+    });
+    d.adoptInstalledApp = (app) => { adopted.set(id, [...(adopted.get(id) ?? []), app]); };
+    return d;
+  });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), ids.map((id) => [id, 'passed']));
+  assert.deepEqual(drivers.map((d) => d.device.id), ['emu-1', 'emu-2', 'emu-1', 'emu-2'], 'one driver per lease');
+  const apk = path.join(w.root, 'build', 'app.apk');
+  assert.deepEqual([...calls.keys()].sort(), ['emu-1', 'emu-2']);
+  for (const [id, list] of calls) {
+    assert.equal(list.length, 1, `${id}: installed once, by its first lease's driver`);
+    assert.equal(list[0]!.path, apk, 'app_file.android, resolved from the env file');
+    assert.equal(list[0]!.opts?.expectedAppId, SHOP_APP);
+    assert.ok(log.indexOf(`install ${id}`) < log.indexOf(`use ${id}`), `${id}: installed before its first test used it`);
+  }
+  assert.deepEqual(Object.fromEntries(adopted), { 'emu-1': [{ ...INSTALLED, path: apk }], 'emu-2': [{ ...INSTALLED, path: apk }] }, 'each device\'s later lease adopts its install, once');
+  assert.equal((w.stdout.text.match(/^installed com\.example\.shop 2\.4\.0 \(311\) on Fake emu-\d \(emu-\d\)$/gm) ?? []).length, 2, w.stdout.text);
+  assert.doesNotMatch(w.stderr.text, /install/);
+  assert.deepEqual(w.released, drivers, 'each lease is given back');
 });
 
 test('app install: a cancel during the install aborts it; the run is cancelled with no install warning and the device is given back', async (t) => {

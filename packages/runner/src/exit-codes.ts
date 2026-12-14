@@ -59,7 +59,7 @@ export interface ExitTest {
   steps?: readonly { status: string }[];
 }
 
-/** A run-level problem that is not one test's result. Every kind is exit 2. */
+/** A run-level problem that is not one test's result. Every kind is exit 2, unless it is a `warning`. */
 export type RunProblemKind =
   /** The test files or suite could not be loaded or compiled (SpecError). */
   | 'spec'
@@ -83,6 +83,11 @@ export interface RunProblem {
   message: string;
   /** The test it happened in, when there was one. */
   testId?: string;
+  /**
+   * The run recovered from it (a device whose reset failed was set aside, and later tests use the
+   * others): reported like any problem (stderr, summary.json, JUnit) but it does not change the exit code.
+   */
+  warning?: boolean;
 }
 
 export interface ExitRun {
@@ -118,7 +123,7 @@ export function testExitCode(t: ExitTest, options: ExitOptions = {}): ExitCode {
 /** The process exit code for a run: 0, 1 or 2, per the table at the top of this file. Pure. */
 export function exitCodeFor(run: ExitRun, options: ExitOptions = {}): ExitCode {
   const notStarted = run.notStarted ?? [];
-  if (run.cancelled || run.problems?.length || notStarted.length) return EXIT_INFRA;
+  if (run.cancelled || run.problems?.some((p) => !p.warning) || notStarted.length) return EXIT_INFRA;
   if (run.tests.length === 0) return EXIT_INFRA;
   let code: ExitCode = EXIT_OK;
   for (const t of run.tests) {

@@ -596,6 +596,24 @@ test('server cost total: a run whose runner throws counts with its whole cost li
   assert.equal(calls, 2, 'the refused call ran nothing');
 });
 
+test('opt-ins: a tool call cannot grant one (allow is an unknown argument); a run gets only the user-level config\'s allow:', async (t) => {
+  const seen: Parameters<typeof runFromOptions>[0][] = [];
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+    runs: { runner: async (opts, deps) => { seen.push(opts); return runFromOptions(opts, deps); } },
+  });
+  const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], allow: ['clear-state'] } });
+  assert.equal(refused.isError, true);
+  assert.match(text(refused), /allow/);
+  assert.equal(seen.length, 0, 'nothing ran');
+
+  await writeFile(path.join(w.home, 'config.yaml'), 'allow: [clear-state]\n');
+  const status = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  assert.equal(status.outcome, 'passed', JSON.stringify(status));
+  assert.equal(seen.length, 1);
+  assert.equal('allow' in seen[0]!, false, 'the server passes no opt-in of its own');
+  assert.ok(status.log.includes('allow: clear-state'), status.log.join('\n'));
+});
+
 test('a run whose first acquire comes after the late pool release is refused; no second pool is created', async (t) => {
   let calls = 0;
   let refused: string | undefined;

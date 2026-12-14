@@ -66,6 +66,13 @@ for (const kind of ['spec', 'config', 'no-device', 'device', 'sink', 'reports'] 
   });
 }
 
+test('table: a warning problem (a quarantined device) does not change the exit code; any other problem still makes it 2', () => {
+  const warning = { kind: 'device' as const, message: 'device emu-1 is quarantined', testId: 'a', warning: true };
+  assert.equal(exitCodeFor({ tests: [passed], problems: [warning] }), 0);
+  assert.equal(exitCodeFor({ tests: [passed, { status: 'failed' }], problems: [warning] }), 1);
+  assert.equal(exitCodeFor({ tests: [passed], problems: [warning, { kind: 'sink', message: 'x' }] }), 2);
+});
+
 test('table: an empty suite is 2', () => {
   assert.equal(exitCodeFor({ tests: [] }), 2);
   assert.equal(exitCodeFor({ tests: [], notStarted: [] }), 2);

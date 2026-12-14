@@ -425,8 +425,8 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     /**
      * A multi-device test: one device per role, all or none (`acquireMany`). A role's platform is
      * its own, else `--platform`, else the test's single `platforms:` entry, else any. Each role
-     * gets the app id of its leased device's platform, and that platform's build is hashed.
-     * `--device` picks one device, so it cannot serve several roles.
+     * gets the app id of its leased device's platform. No build is hashed: the replay cache is
+     * off for multi-device tests. `--device` picks one device, so it cannot serve several roles.
      */
     const leaseRoles = async (p: CliPool, test: CompiledTest, signal?: AbortSignal): Promise<DriverLease> => {
       const roles = test.devices!;
@@ -442,15 +442,14 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       const drivers = await p.acquireMany(filters, signal);
       const releaseAll = async (): Promise<void> => {
         const out = await Promise.allSettled(drivers.map((d) => p.release(d)));
-        const failed = out.filter((o): o is PromiseRejectedResult => o.status === 'rejected');
-        if (failed.length) throw new Error(failed.map((f) => messageOf(f.reason)).join('; '));
+        const failed = out.flatMap((o, i) => (o.status === 'rejected' ? [`${roles[i]!.role} (${drivers[i]!.device.id}): ${messageOf(o.reason)}`] : []));
+        if (failed.length) throw new Error(failed.join('; '));
       };
       try {
         const devices: Record<string, { driver: Driver; platform: 'android' | 'ios'; appIds?: string[] }> = {};
         for (const [i, r] of roles.entries()) {
           const driver = drivers[i]!;
           const platform = driver.device.platform;
-          if (cache) await pinBuild(platform);
           const own = app[platform];
           devices[r.role] = { driver, platform, ...(own ? { appIds: [own] } : {}) };
         }

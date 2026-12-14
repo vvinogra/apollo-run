@@ -107,7 +107,7 @@ test('appolo run: a two-device test pairs with a remembered code and chats, each
   const code = await main(['run'], w.deps);
   assert.equal(code, 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(w.leases, [[{}, {}]], 'one acquireMany for both roles');
-  assert.deepEqual(w.released.sort(), [w.alice, w.bob].sort(), 'both devices released');
+  assert.deepEqual(new Set(w.released), new Set([w.alice, w.bob]), 'both devices released');
   assert.equal(w.bob.data.paired, true);
   assert.deepEqual(w.server.messages, ['hello']);
   assert.equal(w.alice.performed.filter((a) => a.type === 'input_text').length, 0, 'alice typed nothing');
@@ -122,7 +122,7 @@ test('appolo run: a two-device test pairs with a remembered code and chats, each
 test('appolo run: a failed assertion on bob fails the test (exit 1) and both devices are released', async (t) => {
   const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST.replace('value: hello', 'value: bye') });
   assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
-  assert.equal(w.released.length, 2);
+  assert.deepEqual(new Set(w.released), new Set([w.alice, w.bob]));
   const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
   assert.match(junit, /<failure/);
 });
@@ -143,4 +143,27 @@ test('appolo run: --platform skips a test with a role pinned to the other platfo
   assert.equal(await main(['run', '--platform', 'android'], w.deps), 2, w.stderr.text);
   assert.match(w.stdout.text, /skipped chat: device role "bob" runs on ios; the run is limited to android/);
   assert.equal(w.leases.length, 0);
+});
+
+test('appolo run: a pool without acquireMany cannot run a multi-device test (exit 2); a failed release names the role', async (t) => {
+  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  const pool = w.deps.createPool!();
+  w.deps.createPool = () => ({ list: pool.list, acquire: pool.acquire, release: pool.release });
+  assert.equal(await main(['run'], w.deps), 2);
+  assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /cannot lease several devices for one test/);
+
+  const w2 = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  const p2 = w2.deps.createPool!();
+  w2.deps.createPool = () => ({ ...p2, acquireMany: p2.acquireMany!, release: async (d) => { if (d === w2.bob) throw new Error('dispose failed'); } });
+  assert.equal(await main(['run'], w2.deps), 2);
+  assert.match(w2.stderr.text, /problem \(device\): .*bob \(fake-1\): dispose failed/);
+});
+
+test('appolo run: a test with one platforms: entry pins unpinned roles; each role gets its platform\'s app id', async (t) => {
+  const w = await world(t, {
+    '.appolo/tests/chat.yaml': CHAT_TEST.replace('devices:', 'platforms: [android]\ndevices:'),
+    '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n  ios: com.example.ios\n`,
+  });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(w.leases, [[{ platform: 'android' }, { platform: 'android' }]]);
 });

@@ -144,7 +144,7 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
     case 'set_permissions': return [permissionsAction(intent)];
     // Pass-through: the intent already is the driver action (checked by the return type).
     case 'back': case 'home': case 'hide_keyboard': case 'press_key': case 'rotate': case 'deep_link':
-    case 'launch_app': case 'kill_app': case 'set_location': case 'set_appearance': case 'set_locale':
+    case 'launch_app': case 'kill_app': case 'set_location': case 'set_appearance': case 'set_locale': case 'biometric':
       return [intent];
   }
 }

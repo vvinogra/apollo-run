@@ -84,7 +84,15 @@ export type DriverAction =
   | { type: 'set_location'; lat: number; lon: number }
   | { type: 'set_appearance'; mode: 'light' | 'dark' }
   | { type: 'set_locale'; locale: string }
-  | { type: 'set_permissions'; appId: string; permissions: Record<string, PermissionState> };
+  | { type: 'set_permissions'; appId: string; permissions: Record<string, PermissionState> }
+  /**
+   * Simulated biometrics (emulator / simulator only): `match` and `no_match` answer the prompt on
+   * screen; `enroll` makes sure a finger or face is enrolled (iOS simulator; on an Android emulator
+   * it only checks, since enrollment needs the Settings app).
+   */
+  | { type: 'biometric'; result: BiometricResult };
+
+export type BiometricResult = 'enroll' | 'match' | 'no_match';
 
 export interface WaitForStableOptions {
   /** Poll interval. Default 300 ms. */

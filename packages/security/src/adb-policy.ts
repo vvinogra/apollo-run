@@ -224,6 +224,7 @@ function match(a: readonly string[]): Match | null {
   switch (cmd) {
     case 'am':
       if (sub === 'force-stop' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
+      if (sub === 'get-current-user' && n === 2) return { pkgs: [] };
       if (sub === 'instrument') return matchInstrument(a);
       if (sub === 'start') return matchAmStart(a.slice(2));
       if (sub === 'broadcast' && n === 7 && a[2] === '-a' && a[3] === 'android.intent.action.AIRPLANE_MODE'

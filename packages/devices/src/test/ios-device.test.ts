@@ -494,3 +494,15 @@ test('session copies from earlier attempts are removed once the runner is up', a
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.xctestrun')), []);
   await driver.dispose();
 });
+
+test('biometrics are refused on a physical iPhone, with nothing sent', async () => {
+  const { driver, rpc } = makeDevice();
+  await driver.start();
+  try {
+    const before = rpc.methods().length;
+    await assert.rejects(driver.perform({ type: 'biometric', result: 'match' }), /biometrics are not supported on ios physical devices/);
+    assert.equal(rpc.methods().length, before);
+  } finally {
+    await driver.dispose();
+  }
+});

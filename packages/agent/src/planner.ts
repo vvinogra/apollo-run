@@ -43,6 +43,7 @@ export type PlannerDecision = z.infer<typeof PlannerDecision>;
  *   `launch_app` with `clearState: true` only with `allowClearState`;
  * - leaving the app (`home`, and `press_key` with a key in LEAVE_APP_KEYS such as home, app_switch,
  *   search, assist or lock) only with `allowLeaveApp`;
+ * - `biometric` only with `allowBiometrics` (a hostile screen could ask the model to approve a payment);
  * - device-wide settings (DEVICE_SETTINGS_ACTIONS: `rotate`, `set_location`, `set_appearance`,
  *   `set_locale`) only with `allowDeviceSettings`;
  * - with `allowedActions`, only those action types at all (in addition to the rules above).
@@ -58,6 +59,8 @@ export interface ActionPolicy {
   allowLeaveApp?: boolean;
   /** Allow actions that change device-wide settings (DEVICE_SETTINGS_ACTIONS). */
   allowDeviceSettings?: boolean;
+  /** Allow `biometric` (answering fingerprint / Face ID prompts). */
+  allowBiometrics?: boolean;
   allowedActions?: readonly ActionIntentType[];
 }
 
@@ -86,6 +89,7 @@ export function policyViolation(action: ActionIntent, policy: ActionPolicy): str
     }
   }
   if (!policy.allowDeviceSettings && DEVICE_SETTINGS_ACTIONS.includes(action.type)) return `${action.type} is not allowed: device settings`;
+  if (action.type === 'biometric' && !policy.allowBiometrics) return 'biometric is not allowed';
   return undefined;
 }
 
@@ -189,6 +193,7 @@ function describePolicy(p: ActionPolicy): string {
     `clearState: ${yn(p.allowClearState)}`,
     `leave the app (home, press_key ${LEAVE_APP_KEYS.join(' / ')}): ${yn(p.allowLeaveApp)}`,
     `device settings (${DEVICE_SETTINGS_ACTIONS.join(', ')}): ${yn(p.allowDeviceSettings)}`,
+    `biometric: ${yn(p.allowBiometrics)}`,
     p.allowedActions ? `only these actions: ${p.allowedActions.join(', ')}` : undefined,
   ].filter(Boolean).map((l) => `* ${l}`).join('\n');
 }

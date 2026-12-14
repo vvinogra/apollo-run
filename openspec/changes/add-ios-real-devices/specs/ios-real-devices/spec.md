@@ -2,8 +2,8 @@
 
 ### Requirement: Real device discovery
 The device list SHALL include physical iOS devices found with `devicectl`, with `kind: 'physical'` and the hardware
-UDID as id, and SHALL mark a device `ready` only when it is paired, connected by cable, has Developer Mode enabled and
-runs iOS/iPadOS 18 or newer.
+UDID as id, and SHALL mark a device `ready` only when it is paired, connected by cable, does not report Developer Mode
+as disabled and runs iOS/iPadOS 18 or newer.
 
 #### Scenario: Phone without Developer Mode
 - **WHEN** a paired iPhone is connected by cable but Developer Mode is off
@@ -14,7 +14,8 @@ runs iOS/iPadOS 18 or newer.
 - **THEN** discovery lists it as `offline`
 
 #### Scenario: Cabled phone whose tunnel is down
-- **WHEN** a paired iPhone is connected by cable with Developer Mode on and its CoreDevice tunnel is disconnected
+- **WHEN** a paired iPhone is connected by cable and its CoreDevice tunnel is disconnected, so devicectl does not report
+  its Developer Mode state
 - **THEN** discovery lists it as `ready`
 
 #### Scenario: Not paired

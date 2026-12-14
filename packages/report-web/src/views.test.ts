@@ -413,6 +413,7 @@ test('network summary parsing caps hosts and slow requests and drops malformed r
 
 const PROGRESS: RunProgress = {
   complete: false,
+  unfinished: false,
   tests: [
     { id: 'auth/signup[0]', attempts: [{ n: 1, steps: 1, lastStatus: 'failed', result: 'failed' }, { n: 2, steps: 0, lastStatus: null, result: null }] },
     { id: 'login', attempts: [{ n: 1, steps: 3, lastStatus: 'passed', result: 'passed' }] },
@@ -440,7 +441,7 @@ test('live run view: the tests started, each one\'s latest attempt, finished ste
   assert.deepEqual(rows.slice(0, 2), [['auth/signup[0]', '2', '0 finished', 'Running'], ['login', '1', '3 finished', 'Passed']]);
   assert.deepEqual(elements(el, 'a').map((a) => a.attrs.get('href')).slice(0, 3), ['#/', '#/run/nightly-3/test/auth%2Fsignup%5B0%5D', '#/run/nightly-3/test/login']);
   assert.match((el as unknown as FakeNode).textContent, /Run in progress.*3 tests started so far/);
-  const empty = renderLiveRun(doc, '.', { complete: false, tests: [] });
+  const empty = renderLiveRun(doc, '.', { complete: false, unfinished: false, tests: [] });
   assert.match((empty as unknown as FakeNode).textContent, /No test has started yet/);
 });
 
@@ -469,4 +470,22 @@ test('live test view: running, its steps so far with the running one selected, n
   const waiting = renderMessage(doc, 'Test x has not started yet.', true);
   assert.equal(byClass(waiting, 'live-indicator').length, 1);
   assert.equal(byClass(renderMessage(doc, 'Page not found.'), 'live-indicator').length, 0);
+});
+
+test('an unfinished run (no events for a while, no summary.json): listed, shown and its tests as unfinished, never as live', () => {
+  const stopped: RunListEntry = { id: 'killed', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null, unfinished: true };
+  const list = renderRunList(doc, [stopped]);
+  const row = elements(list, 'tr')[1]!.children.map((c) => c.textContent);
+  assert.deepEqual(row, ['Unfinished runkilled', 'NA', 'NA', '2 started', 'NA', 'Unfinished']);
+  const run = renderLiveRun(doc, 'killed', { ...PROGRESS, unfinished: true });
+  assert.equal(byClass(run, 'live-indicator').length, 0);
+  assert.match((run as unknown as FakeNode).textContent, /Unfinished run.*2 tests started; no events for a while/);
+  const rows = elements(run, 'tr').slice(1).map((r) => r.children.map((c) => c.textContent));
+  // The test still waiting for its result did not finish; the one with a result keeps it.
+  assert.deepEqual(rows, [['auth/signup[0]', '2', '0 finished', 'Unfinished'], ['login', '1', '3 finished', 'Passed']]);
+  const t = PROGRESS.tests[0]!;
+  const el = renderTest(doc, { runId: 'killed', suiteName: '', test: liveSummaryTest(t), attempts: liveAttempts(t), attempt: 2, live: true, unfinished: true, events: { timeline: buildTimeline([]), dir: 'attempts/2/auth/signup[0]', badLines: 0 } });
+  assert.equal(byClass(el, 'live-indicator').length, 0);
+  assert.deepEqual(byClass(el, 'detail-meta-card').map((c) => c.textContent), ['StatusUnfinished', 'Steps0 recorded']);
+  assert.match((el as unknown as FakeNode).textContent, /Unfinished run/);
 });

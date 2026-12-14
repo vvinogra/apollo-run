@@ -2,7 +2,9 @@
 // report server (same origin, session cookie) and renders a view. Loaded as
 // <script type="module" src="/app/main.js">; no inline script, so the CSP can forbid them.
 // A run with no summary.json yet is in progress: its views come from `/api/progress` and follow
-// its event stream (`/api/events`, server-sent events), re-rendering in place as steps finish.
+// its event stream (`/api/events`, server-sent events, through LiveFeed), re-rendering in place as
+// steps finish. One that stopped writing (unfinished) is shown the same way, without following it.
+import { LiveFeed, type FeedState } from './live-feed.js';
 import {
   SUMMARY_FILE,
   attemptDir,
@@ -12,7 +14,6 @@ import {
   findReportedAttempt,
   liveAttempts,
   liveSummaryTest,
-  liveUrl,
   parseJsonl,
   parseLiveEvent,
   parseProgress,
@@ -68,6 +69,9 @@ const events = new Map<string, Promise<LoadedEvents>>();
  */
 function getEvents(runId: string, a: Attempt, partial = false): Promise<LoadedEvents> {
   const url = fileUrl(runId, a.events);
+  // TODO(appolo-gqi.4): `/files/` has no byte ranges yet, so a live attempt's events.jsonl is
+  // fetched whole on every change; once it answers `Range: bytes=<offset>-`, fetch only what was
+  // appended since the last fetch (and parse it onto the timeline kept here).
   return cached(events, url, async () => {
     const { records, badLines } = parseJsonl(await (await get(url)).text(), { partial });
     return { timeline: buildTimeline(records), badLines };
@@ -86,17 +90,17 @@ function getProgress(runId: string): Promise<RunProgress> {
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
- * Runs seen in progress (the run list's `inProgress`, or a summary.json that was not there): their
- * views ask `/api/progress` first, which says when summary.json is there, instead of fetching a
- * summary.json that is not there yet on every update.
+ * Runs seen without a summary.json (the run list's `inProgress` or `unfinished`, or a summary.json
+ * that was not there): their views ask `/api/progress` first, which says when summary.json is
+ * there, instead of fetching a summary.json that is not there yet on every update.
  */
-const inProgress = new Set<string>();
+const noSummary = new Set<string>();
 
 async function loadRuns(): Promise<RunListEntry[]> {
   const runs = parseRunList(await (await get('/api/runs')).json());
   for (const r of runs) {
-    if (r.inProgress) inProgress.add(r.id);
-    else inProgress.delete(r.id);
+    if (r.inProgress || r.unfinished) noSummary.add(r.id);
+    else noSummary.delete(r.id);
   }
   return runs;
 }
@@ -109,7 +113,7 @@ async function loadSummary(runId: string): Promise<RunSummary> {
 
 /** The run's summary, or its progress when it has no summary.json yet (in progress). */
 async function loadRun(runId: string): Promise<{ summary: RunSummary } | { progress: RunProgress }> {
-  if (!inProgress.has(runId)) {
+  if (!noSummary.has(runId)) {
     try {
       return { summary: await loadSummary(runId) };
     } catch (err) {
@@ -118,32 +122,24 @@ async function loadRun(runId: string): Promise<{ summary: RunSummary } | { progr
   }
   const p = await getProgress(runId);
   if (!p.complete) {
-    inProgress.add(runId);
+    noSummary.add(runId);
     return { progress: p };
   }
   // Written in between: show the finished run.
-  inProgress.delete(runId);
+  noSummary.delete(runId);
   return { summary: await loadSummary(runId) };
 }
 
 // ---- Following a run in progress ----
 
-interface Feed {
-  runId: string;
-  source: EventSource;
-  /** Set while waiting to open the stream again after the server closed it (or refused it: 503). */
-  retry?: ReturnType<typeof setTimeout>;
-}
-
-let feed: Feed | undefined;
-let feedState: { state: string; text: string } = { state: 'connecting', text: 'Live' };
+let feedState: { state: FeedState; text: string } = { state: 'connecting', text: 'Live' };
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 /** Events that arrive close together make one refresh. */
 const REFRESH_DELAY_MS = 200;
-/** How long to wait before opening a stream the server closed or refused. */
-const REOPEN_DELAY_MS = 5000;
+/** How long to wait before refreshing again after a refresh the server could not answer for now. */
+const REFRESH_RETRY_MS = 2000;
 
-function showFeedState(state: string, text: string): void {
+function showFeedState(state: FeedState, text: string): void {
   feedState = { state, text };
   for (const el of document.querySelectorAll('.live-indicator')) {
     el.textContent = text;
@@ -151,21 +147,17 @@ function showFeedState(state: string, text: string): void {
   }
 }
 
-function scheduleRefresh(): void {
+function scheduleRefresh(delay = REFRESH_DELAY_MS): void {
   if (refreshTimer !== undefined || !root) return;
   const el = root;
   refreshTimer = setTimeout(() => {
     refreshTimer = undefined;
     void show(el, true);
-  }, REFRESH_DELAY_MS);
+  }, delay);
 }
 
-function unfollow(): void {
-  if (!feed) return;
-  feed.source.close();
-  clearTimeout(feed.retry);
-  feed = undefined;
-}
+/** Busy (503: too many looks at once) or not reachable: worth trying again, unlike a 4xx. */
+const isTransient = (err: unknown): boolean => (err instanceof HttpError ? err.status === 503 : err instanceof TypeError);
 
 /** Drop what an event says changed, then re-render the page in place. */
 function onLiveEvent(runId: string, type: string, data: string): void {
@@ -178,7 +170,11 @@ function onLiveEvent(runId: string, type: string, data: string): void {
       // Done: every file is final now. Load them again once, and stop following.
       texts.clear();
       events.clear();
-      unfollow();
+      feed.follow(undefined);
+    } else if (e.data.unfinished) {
+      // Stopped writing: nothing more will come.
+      events.clear();
+      feed.follow(undefined);
     }
   } else {
     try {
@@ -190,37 +186,31 @@ function onLiveEvent(runId: string, type: string, data: string): void {
   scheduleRefresh();
 }
 
-/** Follow `runId`'s event stream, keep following it, or (undefined) stop following. */
-function follow(runId: string | undefined): void {
-  if (feed?.runId === runId) return;
-  unfollow();
-  if (runId === undefined) return;
-  // Same origin: EventSource sends the session cookie, so no token goes in the URL.
-  const source = new EventSource(liveUrl(runId));
-  const mine: Feed = { runId, source };
-  feed = mine;
-  showFeedState('connecting', 'Live');
-  for (const type of ['run-updated', 'test-progress']) {
-    source.addEventListener(type, (ev) => onLiveEvent(runId, type, (ev as MessageEvent<string>).data));
-  }
-  source.addEventListener('open', () => showFeedState('open', 'Live'));
-  source.addEventListener('error', () => {
-    if (source.readyState !== EventSource.CLOSED) {
-      showFeedState('reconnecting', 'Reconnecting…');
-      return;
-    }
-    // Refused (503: too many streams) or gone for good: try again later, and refresh then.
-    showFeedState('offline', 'Offline');
-    clearTimeout(mine.retry);
-    mine.retry = setTimeout(() => {
-      if (feed !== mine) return;
-      unfollow();
-      follow(runId);
+const locks = typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
+const feed = new LiveFeed(
+  {
+    // Same origin: EventSource sends the session cookie, so no token goes in the URL.
+    eventSource: (url) => new EventSource(url),
+    status: async (url) => {
+      const res = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+      void res.body?.cancel();
+      return res.status;
+    },
+    document,
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    ...(locks && typeof BroadcastChannel === 'function' ? { locks, channel: (name: string) => new BroadcastChannel(name) } : {}),
+  },
+  {
+    onEvent: onLiveEvent,
+    onState: showFeedState,
+    onRefresh: (runId) => {
       progress.delete(runId);
+      events.clear();
       scheduleRefresh();
-    }, REOPEN_DELAY_MS);
-  });
-}
+    },
+  },
+);
 
 // ---- Views ----
 
@@ -243,23 +233,26 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
         view = renderRun(document, route.runId, run.summary);
         document.title = `${run.summary.suiteName} · appolo report`;
       } else {
-        liveRun = route.runId;
+        if (!run.progress.unfinished) liveRun = route.runId;
         view = renderLiveRun(document, route.runId, run.progress);
-        document.title = 'Run in progress · appolo report';
+        document.title = `${run.progress.unfinished ? 'Unfinished run' : 'Run in progress'} · appolo report`;
       }
     } else if (route.view === 'test') {
       const runId = route.runId;
       const run = await loadRun(runId);
       if ('progress' in run) {
-        liveRun = runId;
+        const stopped = run.progress.unfinished;
+        if (!stopped) liveRun = runId;
         const t = run.progress.tests.find((x) => x.id === route.testId);
         if (!t) {
-          view = renderMessage(document, `Test ${route.testId} has not started yet. This page updates when it does.`, true);
+          view = stopped
+            ? renderMessage(document, `Test ${route.testId} did not start before the run stopped.`)
+            : renderMessage(document, `Test ${route.testId} has not started yet. This page updates when it does.`, true);
         } else {
           const attempts = liveAttempts(t);
           // The latest attempt unless the route names one.
           const shown = route.attempt === undefined ? attempts[attempts.length - 1] : attempts.find((a) => a.n === route.attempt);
-          const input: TestViewInput = { runId, suiteName: '', test: liveSummaryTest(t), attempts, attempt: route.attempt ?? shown?.n, step: route.step, shot: route.shot, live: true };
+          const input: TestViewInput = { runId, suiteName: '', test: liveSummaryTest(t), attempts, attempt: route.attempt ?? shown?.n, step: route.step, shot: route.shot, live: true, unfinished: stopped };
           try {
             if (!shown) throw new Error(`this test has no attempt ${route.attempt} yet`);
             input.events = { ...(await getEvents(runId, shown, true)), dir: attemptDir(shown) };
@@ -295,10 +288,15 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
       view = renderMessage(document, 'Page not found.');
     }
   } catch (err) {
+    // A live page that could not be refreshed for now keeps what it shows, and its stream.
+    if (refresh && feed.following !== undefined && feed.current !== 'stopped' && isTransient(err)) {
+      if (mine === generation) scheduleRefresh(REFRESH_RETRY_MS);
+      return;
+    }
     view = renderMessage(document, `Could not load the report: ${errorText(err)}`);
   }
   if (mine !== generation) return;
-  follow(liveRun);
+  feed.follow(liveRun);
   const before = root.querySelector('.timeline-scroll')?.scrollTop;
   const selectedBefore = root.querySelector('.step-button.is-selected')?.getAttribute('data-step-index');
   root.replaceChildren(view);

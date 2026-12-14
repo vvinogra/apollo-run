@@ -1076,6 +1076,7 @@ test('attempt paths, URLs and statuses of a running test', () => {
   assert.deepEqual(attempts, testAttempts({ id: t.id, artifacts: ['artifacts/tests/auth/signup[0]/events.jsonl', 'artifacts/attempts/2/auth/signup[0]/events.jsonl'] }));
   assert.equal(fileUrl('nightly', attempts[1]!.events), '/files/nightly/attempts/2/auth/signup%5B0%5D/events.jsonl');
   assert.equal(liveTestStatus(t), 'running');
+  assert.equal(liveTestStatus(t, true), 'unfinished');
   assert.equal(liveTestStatus({ id: 'x', attempts: [{ n: 1, steps: 2, lastStatus: 'passed', result: 'passed' }] }), 'passed');
   assert.equal(liveSummaryTest(t).name, 'auth/signup[0]');
   assert.equal(liveSummaryTest(t).attempts, 2);
@@ -1103,16 +1104,21 @@ test('parseProgress and parseLiveEvent keep only well-formed tests, attempts and
   });
   assert.deepEqual(p, {
     complete: false,
+    unfinished: false,
     tests: [
       { id: 'login', attempts: [good, { n: 3, steps: 0, lastStatus: null, result: null }] },
       { id: 'auth/signup[0]', attempts: [good, { ...good, n: 2 }] },
     ],
   });
+  assert.equal(parseProgress({ complete: false, unfinished: true, tests: [] })?.unfinished, true);
+  assert.equal(parseProgress({ complete: false, unfinished: 'yes', tests: [] })?.unfinished, false);
   assert.equal(parseProgress({ complete: 'yes', tests: [] }), undefined);
   assert.equal(parseProgress({ complete: true }), undefined);
   assert.equal(parseProgress(null), undefined);
 
-  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":true}'), { event: 'run-updated', data: { complete: true } });
+  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":true}'), { event: 'run-updated', data: { complete: true, unfinished: false } });
+  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":false,"unfinished":true}'), { event: 'run-updated', data: { complete: false, unfinished: true } });
+  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":false,"unfinished":1}'), { event: 'run-updated', data: { complete: false, unfinished: false } });
   assert.deepEqual(parseLiveEvent('test-progress', '{"testId":"auth/signup[0]","attempt":2,"steps":3,"lastStatus":"failed","result":null}'), {
     event: 'test-progress', data: { testId: 'auth/signup[0]', attempt: 2, steps: 3, lastStatus: 'failed', result: null },
   });
@@ -1129,9 +1135,15 @@ test('parseProgress and parseLiveEvent keep only well-formed tests, attempts and
 
 test('compareRuns puts runs in progress first; parseRunList keeps the flag only when it is true', () => {
   const base: RunListEntry = { id: 'old', suiteName: 's', startedAt: '2026-01-01T00:00:00Z', durationMs: 1, totals: { tests: 1, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null };
-  const runs: RunListEntry[] = [base, { ...base, id: 'new', startedAt: '2026-06-01T00:00:00Z' }, { ...base, id: 'live', startedAt: null, inProgress: true }];
-  assert.deepEqual(runs.sort(compareRuns).map((r) => r.id), ['live', 'new', 'old']);
-  const parsed = parseRunList({ runs: [{ ...base, inProgress: true }, { ...base, id: 'b', inProgress: 'yes' }] });
+  const runs: RunListEntry[] = [base, { ...base, id: 'stopped', startedAt: null, unfinished: true }, { ...base, id: 'new', startedAt: '2026-06-01T00:00:00Z' }, { ...base, id: 'live', startedAt: null, inProgress: true }];
+  // An unfinished run is not live: it sorts like any run without a start time.
+  assert.deepEqual(runs.sort(compareRuns).map((r) => r.id), ['live', 'new', 'old', 'stopped']);
+  const parsed = parseRunList({ runs: [{ ...base, inProgress: true }, { ...base, id: 'b', inProgress: 'yes' }, { ...base, id: 'c', unfinished: true }, { ...base, id: 'd', unfinished: 1 }, { ...base, id: 'e', inProgress: true, unfinished: true }] });
   assert.equal(parsed[0]!.inProgress, true);
   assert.equal('inProgress' in parsed[1]!, false);
+  assert.equal(parsed[2]!.unfinished, true);
+  assert.equal('unfinished' in parsed[3]!, false);
+  // Never both.
+  assert.equal(parsed[4]!.inProgress, true);
+  assert.equal('unfinished' in parsed[4]!, false);
 });

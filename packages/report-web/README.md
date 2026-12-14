@@ -36,27 +36,49 @@ view with no step chosen follows the step that is running. A small **Live** mark
 stream's state. When summary.json appears the page switches to the finished run and stops
 following it.
 
+A run killed before it wrote summary.json would look in progress forever: once none of its
+events.jsonl (nor its `tests/` dir) has changed for 10 minutes (`live.unfinishedAfterMs`), it is
+listed and shown as **Unfinished**, not live, and the page stops following it. Written to again,
+it is in progress again.
+
 - `GET /api/progress?run=<id>`: the run's tests and, per attempt, how many step-end lines its
   events.jsonl has, the last one's status and the result line's status once written (`complete`
-  when summary.json is there). The run goes in the query because the root run's `.` would be
-  normalised out of a path.
+  when summary.json is there, `unfinished` as above). The run goes in the query because the root
+  run's `.` would be normalised out of a path.
 - `GET /api/events?run=<id>`: the same as server-sent events. A stream starts with the whole
-  state, then sends `run-updated` (`{ complete }`, when summary.json appears or changes) and
+  state, then sends `run-updated` (`{ complete, unfinished }`, when summary.json appears or
+  changes, or the run stops or starts writing again) and
   `test-progress` (`{ testId, attempt, steps, lastStatus, result }`, when an attempt's events.jsonl
   gets new lines). The page re-fetches what an event names through the usual routes.
-- The server polls each followed run (one watcher per run, shared by its streams; `fs.stat`-level
-  checks every 500 ms) and reads only the bytes appended since its last look, through the same
-  no-follow, non-blocking opens as `/files/`; a line without its newline yet waits for the next
-  look, a longer one than 4 MiB is skipped, and a file stops being counted after 256 MiB. The page
-  likewise leaves out the unterminated last line of an events.jsonl it fetches while the run is in
-  progress (`parseJsonl(text, { partial: true })`).
-- Limits (`serveReport({ live: { pollMs, heartbeatMs, maxClients } })`): 16 streams at once over
-  all runs (one more gets 503 with `Retry-After`, and the page tries again later), a heartbeat
-  comment every 15 s, a stream closed when its client stops reading. Streams end when the client
-  goes away or `close()` is called; the watchers stop with their last stream, and their timers are
-  unref'd, so they never keep a process alive.
-- A run killed before it wrote summary.json stays listed as in progress. A run written into a dir
-  that still holds an older summary.json shows that summary until the new one replaces it.
+- The server polls each followed run (one watcher per run, shared by its streams and by
+  `/api/progress`; `fs.stat`-level checks every 500 ms) and reads only the bytes appended since its
+  last look, through the same no-follow, non-blocking opens as `/files/`. Nothing of a line is
+  kept between looks: one without its newline yet is read again, from its start, at the next look;
+  a longer one than 4 MiB is skipped, and a file stops being counted after 256 MiB. A file
+  replaced, shrunk or emptied and written again in place (its first 4 KiB differ) is counted again
+  from the start. One file that cannot be read does not hold back the others' changes, and
+  attempts no longer on disk are dropped. The page likewise leaves out the unterminated last line
+  of an events.jsonl it fetches while the run is in progress (`parseJsonl(text, { partial: true })`).
+- A run's dir is looked at once at a time: a stream that joins, or a `/api/progress` request that
+  comes, while a look is running waits for that look instead of starting another, and a watcher
+  whose last stream left during a look is removed by that look (a stream that comes back meanwhile
+  keeps it). At most 4 dirs are looked at at once over all runs (`live.maxPolls`); the others wait,
+  and `/api/progress` answers 503 when 32 looks wait already.
+- Limits (`serveReport({ live: { pollMs, heartbeatMs, maxClients, maxPolls, unfinishedAfterMs } })`):
+  16 streams at once over all runs (one more gets 503 with `Retry-After`), a heartbeat comment
+  every 15 s, a stream closed when its client stops reading (1 MiB queued). Streams end when the
+  client goes away or `close()` is called; the watchers stop with their last stream, and their
+  timers are unref'd, so they never keep a process alive.
+- The page (`src/app/live-feed.ts`) holds a stream only while its tab is visible: browsers open
+  six connections per host over HTTP/1.1, and a stream in every open tab would leave the viewer's
+  other requests waiting. A tab shown again opens its stream and reloads its page. Where Web Locks
+  and BroadcastChannel are there, one visible tab per run holds the stream and passes its events
+  on to the others. A stream the server refused or closed is opened again after 5 s, then 10, 20,
+  up to 60 s, unless `/api/progress` answers 4xx (the run or the session is gone): then the page
+  stops following and says why.
+- A run written into a dir that still holds an older summary.json shows that summary until the new
+  one replaces it. The live test view fetches the attempt's whole events.jsonl on each change, as
+  `/files/` has no byte ranges yet (appolo-gqi.4).
 
 ## Verdict, cost and cache
 

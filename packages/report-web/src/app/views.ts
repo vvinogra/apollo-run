@@ -137,13 +137,13 @@ export function renderMessage(doc: Doc, text: string, live = false): HTMLElement
 export function renderRunList(doc: Doc, runs: readonly RunListEntry[]): HTMLElement {
   const rows = runs.map((r) =>
     h(doc, 'tr', { class: 'history-row' },
-      nameCell(doc, runRoute(r.id), r.suiteName || (r.inProgress ? 'Run in progress' : 'Run'), r.id === '.' ? '' : r.id),
+      nameCell(doc, runRoute(r.id), r.suiteName || (r.inProgress ? 'Run in progress' : r.unfinished ? 'Unfinished run' : 'Run'), r.id === '.' ? '' : r.id),
       h(doc, 'td', {}, formatStarted(r.startedAt)),
       h(doc, 'td', {}, formatDuration(r.durationMs)),
       // `passed` counts flaky tests too (as summary.md does). A run in progress only knows what started.
-      h(doc, 'td', {}, r.inProgress ? `${r.totals.tests} started` : `${r.totals.passed} / ${r.totals.tests}`),
+      h(doc, 'td', {}, r.inProgress || r.unfinished ? `${r.totals.tests} started` : `${r.totals.passed} / ${r.totals.tests}`),
       h(doc, 'td', { class: r.budget?.exceeded ? 'cost-cell over-budget' : 'cost-cell' }, formatRunCost(r.costUsd, r.budget)),
-      h(doc, 'td', {}, pill(doc, r.inProgress ? 'running' : runOutcome(r.totals)))));
+      h(doc, 'td', {}, pill(doc, r.inProgress ? 'running' : r.unfinished ? 'unfinished' : runOutcome(r.totals)))));
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, undefined, 'appolo-run', 'Test runs', 'Runs found in this artifacts directory.'),
     h(doc, 'section', { class: 'runs-shell' },
@@ -184,7 +184,9 @@ export function renderRun(doc: Doc, runId: string, s: RunSummary): HTMLElement {
 
 /**
  * A run that has no summary.json yet: the tests that have started, each one's latest attempt, its
- * finished steps and its status (`running` until that attempt's result line is written).
+ * finished steps and its status (`running` until that attempt's result line is written). An
+ * unfinished run (`p.unfinished`: no events for a while) is shown the same way, as stopped and
+ * without the live indicator.
  */
 export function renderLiveRun(doc: Doc, runId: string, p: RunProgress): HTMLElement {
   const rows = p.tests.map((t) => {
@@ -193,11 +195,14 @@ export function renderLiveRun(doc: Doc, runId: string, p: RunProgress): HTMLElem
       nameCell(doc, testRoute(runId, t.id), t.id, ''),
       h(doc, 'td', {}, last ? String(last.n) : 'NA'),
       h(doc, 'td', {}, `${last?.steps ?? 0} finished`),
-      h(doc, 'td', {}, pill(doc, liveTestStatus(t))));
+      h(doc, 'td', {}, pill(doc, liveTestStatus(t, p.unfinished))));
   });
-  const started = `${p.tests.length} test${p.tests.length === 1 ? '' : 's'} started so far`;
+  const count = `${p.tests.length} test${p.tests.length === 1 ? '' : 's'}`;
+  const head = p.unfinished
+    ? header(doc, { href: runsRoute(), label: 'Back to runs' }, 'Run', 'Unfinished run', `${count} started; no events for a while and no summary.json, so the run most likely stopped`, 'unfinished')
+    : header(doc, { href: runsRoute(), label: 'Back to runs' }, 'Run', 'Run in progress', `${count} started so far`, 'running', true);
   return h(doc, 'main', { class: 'page report-page' },
-    header(doc, { href: runsRoute(), label: 'Back to runs' }, 'Run', 'Run in progress', started, 'running', true),
+    head,
     h(doc, 'section', { class: 'suite-list-shell' },
       h(doc, 'h2', {}, 'Tests'),
       rows.length === 0
@@ -234,6 +239,8 @@ export interface TestViewInput {
    * test as running with the live indicator, and no status, verdict, duration or cost from `test`.
    */
   live?: boolean;
+  /** With `live`: the run stopped before it finished (RunProgress.unfinished): shown as unfinished, without the live indicator. */
+  unfinished?: boolean;
 }
 
 /** One link per attempt when the test ran more than once; nothing otherwise. */
@@ -379,8 +386,9 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   // Links within a retried test name the attempt, so they stay on it.
   const attempt = (v.attempts?.length ?? 0) > 1 ? v.attempt : undefined;
   const messages = v.live ? [] : [test.message, ...test.flakyFailures.map((m, i) => `Attempt ${i + 1}: ${m}`)].filter((m) => m !== '');
+  const liveStatus = v.unfinished ? 'unfinished' : 'running';
   const meta = v.live
-    ? [metaCard(doc, 'Status', statusLabel('running')), metaCard(doc, 'Steps', `${steps.length} recorded`)]
+    ? [metaCard(doc, 'Status', statusLabel(liveStatus)), metaCard(doc, 'Steps', `${steps.length} recorded`)]
     : [
       metaCard(doc, 'Status', statusLabel(test.status)),
       metaCard(doc, 'Decided by', verdictLabel(testVerdict(test))),
@@ -391,7 +399,7 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
       metaCard(doc, 'File', test.file ?? 'NA'),
     ];
   return h(doc, 'main', { class: 'page report-page' },
-    header(doc, { href: runRoute(runId), label: 'Back to run' }, v.live ? 'Run in progress' : v.suiteName || 'Run', test.name, test.file ?? '', v.live ? 'running' : test.status, v.live),
+    header(doc, { href: runRoute(runId), label: 'Back to run' }, v.live ? (v.unfinished ? 'Unfinished run' : 'Run in progress') : v.suiteName || 'Run', test.name, test.file ?? '', v.live ? liveStatus : test.status, v.live && !v.unfinished),
     h(doc, 'section', { class: 'detail-meta' }, ...meta),
     messages.length ? h(doc, 'section', { class: `analysis-card ${statusTone(test.status)}` }, ...messages.map((m) => h(doc, 'p', { class: 'analysis-copy' }, m))) : null,
     attemptTabs(doc, v),

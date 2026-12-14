@@ -58,6 +58,12 @@ async function isRealDir(dir: string, parts: readonly string[]): Promise<boolean
   }
 }
 
+/**
+ * A run with no summary.json whose events have not changed for this long (ms) is unfinished: the
+ * runner was most likely killed before it could write summary.json, so nothing will change any more.
+ */
+export const UNFINISHED_AFTER_MS = 10 * 60_000;
+
 /** Directories one scan of a run's per-test trees looks into; the rest is not scanned. */
 export const MAX_SCAN_DIRS = 8192;
 /** events.jsonl files one scan reports; the rest is left out. */
@@ -74,27 +80,47 @@ export interface FoundAttempt {
   parts: string[];
 }
 
+/** What one scan of a run found. */
+export interface RunScan {
+  attempts: FoundAttempt[];
+  /**
+   * Every directory was read and no limit was hit, so an attempt left out of `attempts` is not on
+   * disk (any more). False when a limit cut the walk short or a directory could not be read.
+   */
+  complete: boolean;
+}
+
 interface ScanBudget {
   dirs: number;
+  complete: boolean;
 }
 
 /**
  * Every `events.jsonl` below `base`, the id being the path between them. Only directories that
  * readdir reports as such are entered (a symlink is never followed), names must pass isSafeSegment,
- * and the walk stops at MAX_ID_DEPTH levels, MAX_SCAN_DIRS directories or MAX_SCAN_ATTEMPTS files.
+ * and the walk stops at MAX_ID_DEPTH levels, MAX_SCAN_DIRS directories or MAX_SCAN_ATTEMPTS files
+ * (the last two, or a directory that cannot be read, mark the scan incomplete).
  */
 async function walkTests(dir: string, base: readonly string[], id: string[], n: number, out: FoundAttempt[], budget: ScanBudget): Promise<void> {
-  if (out.length >= MAX_SCAN_ATTEMPTS || budget.dirs <= 0) return;
+  if (out.length >= MAX_SCAN_ATTEMPTS || budget.dirs <= 0) {
+    budget.complete = false;
+    return;
+  }
   budget.dirs--;
   let entries: Dirent[];
   try {
     entries = await readdir(safeJoin(dir, ...base, ...id), { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    // Removed since its parent was read: nothing below it is on disk.
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') budget.complete = false;
     return;
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (const e of entries) {
-    if (out.length >= MAX_SCAN_ATTEMPTS) return;
+    if (out.length >= MAX_SCAN_ATTEMPTS) {
+      budget.complete = false;
+      return;
+    }
     if (e.name === EVENTS_FILE && e.isFile() && id.length > 0) {
       const testId = id.join('/');
       if (isTestId(testId)) out.push({ testId, n, parts: [...base, ...id, EVENTS_FILE] });
@@ -109,41 +135,87 @@ async function walkTests(dir: string, base: readonly string[], id: string[], n: 
  * them out: `tests/<id>/` for the first and `attempts/<n>/<id>/` for retry n (2 to MAX_ATTEMPTS).
  * Ordered by attempt, then by path. No file is opened.
  */
-export async function scanAttempts(dir: string, runParts: readonly string[]): Promise<FoundAttempt[]> {
+export async function scanRun(dir: string, runParts: readonly string[]): Promise<RunScan> {
   const out: FoundAttempt[] = [];
-  const budget: ScanBudget = { dirs: MAX_SCAN_DIRS };
+  const budget: ScanBudget = { dirs: MAX_SCAN_DIRS, complete: true };
   const tests = [...runParts, 'tests'];
   if (await isRealDir(dir, tests)) await walkTests(dir, tests, [], 1, out, budget);
   const attempts = [...runParts, 'attempts'];
-  if (!(await isRealDir(dir, attempts))) return out;
+  if (!(await isRealDir(dir, attempts))) return { attempts: out, complete: budget.complete };
   let names: string[];
   try {
     names = (await readdir(safeJoin(dir, ...attempts), { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    return out;
+  } catch (err) {
+    return { attempts: out, complete: budget.complete && (err as NodeJS.ErrnoException).code === 'ENOENT' };
   }
   const retries = names.filter((s) => /^[1-9][0-9]{0,8}$/.test(s) && Number(s) >= 2 && Number(s) <= MAX_ATTEMPTS).sort((a, b) => Number(a) - Number(b));
   for (const name of retries) await walkTests(dir, [...attempts, name], [], Number(name), out, budget);
-  return out;
+  return { attempts: out, complete: budget.complete };
 }
 
-/** A run that has started (its `tests/` dir is there) and has no summary.json yet. */
-async function readLiveRun(dir: string, id: string, parts: readonly string[]): Promise<RunListEntry | undefined> {
+/** scanRun's attempts. */
+export async function scanAttempts(dir: string, runParts: readonly string[]): Promise<FoundAttempt[]> {
+  return (await scanRun(dir, runParts)).attempts;
+}
+
+/**
+ * The mtime (ms) of `parts` below `dir` (`dir` itself when there are none), without following a
+ * symlink at the last component; -Infinity when it cannot be read.
+ */
+export async function mtimeInside(dir: string, parts: readonly string[]): Promise<number> {
+  try {
+    const p = parts.length === 0 ? dir : path.join(safeJoin(dir, ...parts.slice(0, -1)), parts[parts.length - 1]!);
+    return (await lstat(p)).mtimeMs;
+  } catch {
+    return Number.NEGATIVE_INFINITY;
+  }
+}
+
+/**
+ * When the run at `runParts` last changed, as far as its events tell: the latest mtime of its
+ * `tests/` dir (a test starts) and of the attempts' events.jsonl (a line is written), or of the
+ * run's dir when neither is there. Stops at the first one at or after `since`.
+ */
+export async function lastChange(dir: string, runParts: readonly string[], attempts: readonly FoundAttempt[], since = Number.POSITIVE_INFINITY): Promise<number> {
+  let latest = await mtimeInside(dir, [...runParts, 'tests']);
+  for (const a of attempts) {
+    if (latest >= since) return latest;
+    latest = Math.max(latest, await mtimeInside(dir, a.parts));
+  }
+  return latest === Number.NEGATIVE_INFINITY ? mtimeInside(dir, runParts) : latest;
+}
+
+export interface ListRunsOptions {
+  /** A run without summary.json is `unfinished` once its events have not changed for this long (ms). Default UNFINISHED_AFTER_MS. */
+  unfinishedAfterMs?: number;
+  /** The time to measure that against (ms). Default: now. */
+  now?: number;
+}
+
+/**
+ * A run that has started (its `tests/` dir is there) and has no summary.json yet: `inProgress`, or
+ * `unfinished` when its events have not changed for `unfinishedAfterMs` (lastChange).
+ */
+async function readLiveRun(dir: string, id: string, parts: readonly string[], opts: ListRunsOptions): Promise<RunListEntry | undefined> {
   if (!(await isRealDir(dir, [...parts, 'tests']))) return undefined;
-  const tests = new Set((await scanAttempts(dir, parts)).map((a) => a.testId)).size;
+  const { attempts } = await scanRun(dir, parts);
+  const tests = new Set(attempts.map((a) => a.testId)).size;
+  const since = (opts.now ?? Date.now()) - (opts.unfinishedAfterMs ?? UNFINISHED_AFTER_MS);
+  const stopped = (await lastChange(dir, parts, attempts, since)) < since;
   return {
-    id, suiteName: '', startedAt: null, durationMs: null, costUsd: null, budget: null, inProgress: true,
+    id, suiteName: '', startedAt: null, durationMs: null, costUsd: null, budget: null,
     totals: { tests, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 },
+    ...(stopped ? { unfinished: true as const } : { inProgress: true as const }),
   };
 }
 
-async function readRun(dir: string, id: string, parts: readonly string[]): Promise<RunListEntry | undefined> {
+async function readRun(dir: string, id: string, parts: readonly string[], opts: ListRunsOptions): Promise<RunListEntry | undefined> {
   let text: Buffer;
   try {
     text = await readFileInside(dir, [...parts, SUMMARY_FILE], MAX_SUMMARY_BYTES);
   } catch (err) {
     // No summary.json yet: the run may still be in progress.
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? readLiveRun(dir, id, parts) : undefined;
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? readLiveRun(dir, id, parts, opts) : undefined;
   }
   try {
     const summary = parseSummary(JSON.parse(text.toString('utf8')));
@@ -166,13 +238,14 @@ function isRunId(name: string): boolean {
  * The runs in an artifacts dir: its own summary.json (id ROOT_RUN_ID) and that of each direct
  * subdirectory whose name is a valid run id (symlinked directories are skipped), runs in progress
  * first, then newest first. A summary.json that cannot be read or is not one runSummaryJson wrote
- * is left out; a dir with no summary.json but a `tests/` dir is a run in progress (`inProgress`).
+ * is left out; a dir with no summary.json but a `tests/` dir is a run in progress (`inProgress`),
+ * or `unfinished` once its events have not changed for `opts.unfinishedAfterMs`.
  */
-export async function listRuns(dir: string): Promise<RunListEntry[]> {
-  const runs: (RunListEntry | undefined)[] = [await readRun(dir, ROOT_RUN_ID, [])];
+export async function listRuns(dir: string, opts: ListRunsOptions = {}): Promise<RunListEntry[]> {
+  const runs: (RunListEntry | undefined)[] = [await readRun(dir, ROOT_RUN_ID, [], opts)];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isDirectory() || NOT_RUNS.has(entry.name) || !isRunId(entry.name)) continue;
-    runs.push(await readRun(dir, entry.name, [entry.name]));
+    runs.push(await readRun(dir, entry.name, [entry.name], opts));
   }
   return runs.filter((r): r is RunListEntry => r !== undefined).sort(compareRuns);
 }

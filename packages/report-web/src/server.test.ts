@@ -103,7 +103,7 @@ test('serves the app with a CSP and no inline scripts', async () => {
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline script');
   assert.doesNotMatch(html, /\son[a-z]+=|style=|<style/i, 'no inline handlers or styles');
 
-  for (const [p, type] of [['/app/main.js', 'text/javascript; charset=utf-8'], ['/app/model.js', 'text/javascript; charset=utf-8'], ['/app/views.js', 'text/javascript; charset=utf-8'], ['/static/report.css', 'text/css; charset=utf-8']] as const) {
+  for (const [p, type] of [['/app/main.js', 'text/javascript; charset=utf-8'], ['/app/model.js', 'text/javascript; charset=utf-8'], ['/app/views.js', 'text/javascript; charset=utf-8'], ['/app/live-feed.js', 'text/javascript; charset=utf-8'], ['/static/report.css', 'text/css; charset=utf-8']] as const) {
     const r = await get(p);
     assert.equal(r.status, 200, p);
     assert.equal(r.headers['content-type'], type, p);

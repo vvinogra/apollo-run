@@ -1,14 +1,16 @@
 // Live progress (`/api/progress`, `/api/events`) against real temp dirs, written the way the CLI
 // sink writes events.jsonl: a line at a time, while the run has no summary.json yet.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
-import { parseLiveEvent, parseProgress, parseRunList, type TestProgressEvent } from './app/model.js';
+import { parseLiveEvent, parseProgress, parseRunList, type LiveEvent, type TestProgressEvent } from './app/model.js';
+import { EventsTail, MAX_LIVE_LINE_BYTES, RunTracker } from './live.js';
+import { MAX_SCAN_ATTEMPTS, listRuns } from './runs.js';
 import { serveReport, type ReportServer, type ServeReportOptions } from './server.js';
 import { HOSTILE, LOGIN_EVENTS, PNG, RUN, SIGNUP_ATTEMPT_1_EVENTS, SIGNUP_ATTEMPT_2_EVENTS, writeRun } from './test-helpers.js';
 
@@ -202,6 +204,7 @@ test('/api/progress: each attempt found, its finished steps and result; summary.
   const body: unknown = JSON.parse(r.body);
   assert.deepEqual(body, {
     complete: false,
+    unfinished: false,
     tests: [
       { id: 'auth/signup[0]', attempts: [{ n: 1, steps: 1, lastStatus: 'failed', result: 'failed' }, { n: 2, steps: 0, lastStatus: null, result: null }] },
       { id: 'login', attempts: [{ n: 1, steps: 1, lastStatus: 'passed', result: null }] },
@@ -241,6 +244,23 @@ test('the live routes need the session: no token 401, a wrong one 401, another H
   assert.equal(s.res.headers['cache-control'], 'no-store');
   assert.ok(s.res.headers['content-security-policy']);
   s.close();
+  // The cookie alone is not enough: a request another page makes (another Origin, another local
+  // port, or fetch metadata saying so) is refused, stream and snapshot alike.
+  for (const p of ['/api/events?run=live-auth', '/api/progress?run=live-auth']) {
+    const foreign: Record<string, string>[] = [
+      { cookie, origin: 'http://evil.test' },
+      { cookie, origin: `http://127.0.0.1:${server.port + 1}` },
+      { cookie, origin: `https://127.0.0.1:${server.port}` },
+      { cookie, origin: 'null' },
+      { cookie, 'sec-fetch-site': 'cross-site' },
+      { cookie, 'sec-fetch-site': 'same-site', origin: `http://localhost:${server.port + 1}` },
+    ];
+    for (const headers of foreign) {
+      const r = await openStream(server.port, p, headers);
+      assert.ok(!(r instanceof Stream), `${p} ${JSON.stringify(headers)} streams`);
+      assert.equal(r.status, 403, `${p} ${JSON.stringify(headers)}`);
+    }
+  }
 });
 
 test('the live routes refuse run ids that are not runs of the dir: 404, nothing leaked', async () => {
@@ -259,7 +279,7 @@ test('the live routes refuse run ids that are not runs of the dir: 404, nothing 
     }
   }
   // A plain dir with no tests dir is not refused, just empty.
-  assert.deepEqual(JSON.parse((await get(server.port, '/api/progress?run=empty')).body), { complete: false, tests: [] });
+  assert.deepEqual(JSON.parse((await get(server.port, '/api/progress?run=empty')).body), { complete: false, unfinished: false, tests: [] });
 });
 
 test('a step that finishes reaches the stream within 2 seconds; the stream starts with the whole state', async () => {
@@ -267,7 +287,7 @@ test('a step that finishes reaches the stream within 2 seconds; the stream start
   const s = await stream(server.port, '/api/events?run=live-step');
   try {
     await s.until(() => s.progress().length >= 3, 'the first events');
-    assert.deepEqual(s.events[0], { event: 'run-updated', data: '{"complete":false}', at: s.events[0]!.at });
+    assert.deepEqual(s.events[0], { event: 'run-updated', data: '{"complete":false,"unfinished":false}', at: s.events[0]!.at });
     assert.deepEqual(s.progress().map((p) => [p.testId, p.attempt, p.steps, p.lastStatus, p.result]), [
       ['auth/signup[0]', 1, 1, 'failed', 'failed'],
       ['login', 1, 1, 'passed', null],
@@ -328,7 +348,7 @@ test('summary.json written: run-updated says complete, and the run is no longer 
   try {
     await s.until(() => s.progress().length >= 3, 'the first events');
     await writeFile(path.join(run, 'summary.json'), JSON.stringify(runSummaryJson({ ...RUN, suiteName: 'done' })));
-    await s.until(() => s.events.some((e) => e.event === 'run-updated' && e.data === '{"complete":true}'), 'run-updated');
+    await s.until(() => s.events.some((e) => e.event === 'run-updated' && e.data === '{"complete":true,"unfinished":false}'), 'run-updated');
     const runs = parseRunList(JSON.parse((await get(server.port, '/api/runs')).body));
     const done = runs.find((r) => r.id === 'live-done')!;
     assert.equal(done.inProgress, undefined);
@@ -445,4 +465,249 @@ test('live options are checked', async () => {
   await assert.rejects(serveReport({ dir, live: { pollMs: 0 } }), /live\.pollMs/);
   await assert.rejects(serveReport({ dir, live: { maxClients: 1.5 } }), /live\.maxClients/);
   await assert.rejects(serveReport({ dir, live: { heartbeatMs: Number.NaN } }), /live\.heartbeatMs/);
+});
+
+/** Set the mtime of `p` and of everything below it to `ms`. */
+async function age(p: string, ms: number): Promise<void> {
+  const when = new Date(ms);
+  for (const e of await readdir(p, { withFileTypes: true, recursive: true })) await utimes(path.join(e.parentPath, e.name), when, when);
+  await utimes(p, when, when);
+}
+
+const ELEVEN_MINUTES = 11 * 60_000;
+
+test('a run whose events stopped changing 10 minutes ago is unfinished, not in progress; written to again, it is live again', async () => {
+  const run = await liveRun('live-stale');
+  await age(run, Date.now() - ELEVEN_MINUTES);
+  const entry = parseRunList(JSON.parse((await get(server.port, '/api/runs')).body)).find((r) => r.id === 'live-stale')!;
+  assert.equal(entry.unfinished, true);
+  assert.equal(entry.inProgress, undefined);
+  assert.equal(entry.totals.tests, 2);
+  const p = parseProgress(JSON.parse((await get(server.port, '/api/progress?run=live-stale')).body))!;
+  assert.deepEqual([p.complete, p.unfinished, p.tests.length], [false, true, 2]);
+  const s = await stream(server.port, '/api/events?run=live-stale');
+  try {
+    await s.until(() => s.progress().length >= 3, 'the first events');
+    // What the page reads to stop following.
+    assert.equal(s.events[0]!.data, '{"complete":false,"unfinished":true}');
+    await appendFile(path.join(run, 'tests', 'login', 'events.jsonl'), line(stepEnd(1)));
+    await s.until(() => s.events.some((e) => e.data === '{"complete":false,"unfinished":false}'), 'live again');
+  } finally {
+    s.close();
+  }
+  assert.equal((await listRuns(dir)).find((r) => r.id === 'live-stale')!.inProgress, true);
+  // The limit and the clock: a fake clock 11 minutes on, or a limit shorter than the run's silence.
+  assert.equal((await listRuns(dir, { now: Date.now() + ELEVEN_MINUTES })).find((r) => r.id === 'live-stale')!.unfinished, true);
+  assert.equal((await listRuns(dir, { now: Date.now() + 5000, unfinishedAfterMs: 1000 })).find((r) => r.id === 'live-stale')!.unfinished, true);
+  const later = new RunTracker(dir, ['live-stale'], { now: () => Date.now() + ELEVEN_MINUTES });
+  assert.deepEqual((await later.poll())[0], { event: 'run-updated', data: { complete: false, unfinished: true } });
+  assert.equal(later.snapshot().unfinished, true);
+  const now = new RunTracker(dir, ['live-stale']);
+  await now.poll();
+  assert.equal(now.snapshot().unfinished, false);
+  // A run with summary.json is complete, never unfinished, however old.
+  const done = new RunTracker(dir, [], { now: () => Date.now() + 365 * 24 * 3_600_000 });
+  await done.poll();
+  assert.deepEqual([done.snapshot().complete, done.snapshot().unfinished], [true, false]);
+});
+
+test('inside a live run, a symlinked or FIFO events.jsonl and a symlinked test dir are never listed or read', { skip: process.platform === 'win32', timeout: 10_000 }, async () => {
+  const run = await liveRun('live-links');
+  const outside = path.join(root, 'outside', 'tests', 'secret', 'events.jsonl');
+  await mkdir(path.join(run, 'tests', 'linked-file'));
+  await symlink(outside, path.join(run, 'tests', 'linked-file', 'events.jsonl'));
+  await symlink(path.join(root, 'outside', 'tests', 'secret'), path.join(run, 'tests', 'linked-dir'), 'dir');
+  // A symlink that stays inside the run is still a symlink.
+  await symlink(path.join(run, 'tests', 'login'), path.join(run, 'tests', 'login-again'), 'dir');
+  await mkdir(path.join(run, 'tests', 'pipe'));
+  execFileSync('mkfifo', [path.join(run, 'tests', 'pipe', 'events.jsonl')]);
+  const started = Date.now();
+  const p = parseProgress(JSON.parse((await get(server.port, '/api/progress?run=live-links')).body))!;
+  assert.deepEqual(p.tests.map((t) => t.id), ['auth/signup[0]', 'login']);
+  assert.ok(Date.now() - started < 2000, 'no FIFO waited on');
+  assert.equal(parseRunList(JSON.parse((await get(server.port, '/api/runs')).body)).find((r) => r.id === 'live-links')!.totals.tests, 2);
+  const s = await stream(server.port, '/api/events?run=live-links');
+  try {
+    await s.until(() => s.progress().length >= 3, 'the first events');
+    assert.deepEqual([...new Set(s.progress().map((e) => e.testId))].sort(), ['auth/signup[0]', 'login']);
+    // Swapped in after the first look: a FIFO, then a symlink out of the dir. Neither is read and the
+    // stream goes on with the other tests' changes.
+    const login = path.join(run, 'tests', 'login', 'events.jsonl');
+    const retry = path.join(run, 'attempts', '2', 'auth', 'signup[0]', 'events.jsonl');
+    await rm(login);
+    execFileSync('mkfifo', [login]);
+    await appendFile(retry, line(stepEnd(0)));
+    await s.until(() => s.progress().some((e) => e.attempt === 2 && e.steps === 1), 'a change past the FIFO');
+    await rm(login);
+    await symlink(outside, login);
+    await appendFile(retry, line(stepEnd(1)));
+    await s.until(() => s.progress().some((e) => e.attempt === 2 && e.steps === 2), 'a change past the symlink');
+    // The outside file has two step-end lines: never counted for login.
+    assert.ok(s.progress().filter((e) => e.testId === 'login').every((e) => e.steps === 1));
+  } finally {
+    s.close();
+  }
+  // login has no regular events.jsonl any more: dropped from the snapshot.
+  const after = parseProgress(JSON.parse((await get(server.port, '/api/progress?run=live-links')).body))!;
+  assert.deepEqual(after.tests.map((t) => t.id), ['auth/signup[0]']);
+});
+
+/** An EventsTail that keeps each complete line it counts, as text. */
+class Lines extends EventsTail {
+  readonly lines: string[] = [];
+  protected override count(line: Buffer): void {
+    this.lines.push(line.toString('utf8'));
+    super.count(line);
+  }
+}
+
+async function tailDir(): Promise<{ d: string; f: string; parts: string[] }> {
+  const d = await mkdtemp(path.join(root, 'tail-'));
+  return { d, f: path.join(d, 'events.jsonl'), parts: ['events.jsonl'] };
+}
+
+test('EventsTail: a file emptied and written again in place is counted from the start, even when it grew past the old size', async () => {
+  const { d, f, parts } = await tailDir();
+  await writeFile(f, lines([stepEnd(0), stepEnd(1), stepEnd(2)]));
+  const tail = new EventsTail();
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.counts.steps, 3);
+  const ino = (await stat(f)).ino;
+  const before = (await stat(f)).size;
+  // Same inode, emptied, then longer than before: the size alone does not show it.
+  await truncate(f, 0);
+  await appendFile(f, lines([stepEnd(0, 'failed'), { type: 'agent', pad: 'x'.repeat(before) }]));
+  assert.equal((await stat(f)).ino, ino);
+  assert.ok((await stat(f)).size > before);
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.counts, { steps: 1, lastStatus: 'failed', result: null });
+  // Rewritten to the very same size. (Its mtime is set apart: the kernel's clock is coarser than a test.)
+  await writeFile(f, (await readFile(f, 'utf8')).replace('"failed"', '"passed"'));
+  await utimes(f, new Date(), new Date(Date.now() + 1000));
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.counts, { steps: 1, lastStatus: 'passed', result: null });
+  // Appended to: only the new line is read.
+  await appendFile(f, line(stepEnd(1, 'failed')));
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.counts, { steps: 2, lastStatus: 'failed', result: null });
+  assert.equal(await tail.update(d, parts), false, 'nothing new');
+});
+
+test('EventsTail: a line over 4 MiB is skipped, written at once or over several looks; an unfinished line is read again, whole', async () => {
+  const { d, f, parts } = await tailDir();
+  const big = JSON.stringify({ type: 'step-end', step: { status: 'passed', pad: 'x'.repeat(MAX_LIVE_LINE_BYTES) } });
+  const tail = new Lines();
+  await writeFile(f, `${big}\n${line(stepEnd(0))}`);
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.counts.steps, 1);
+  assert.equal(tail.lines.length, 1, 'the long line is not counted');
+  // Over several looks: under the limit at first (kept on disk, not in memory), then past it.
+  const third = 3 * 1024 * 1024;
+  await appendFile(f, big.slice(0, third));
+  assert.equal(await tail.update(d, parts), false);
+  await appendFile(f, big.slice(third));
+  assert.equal(await tail.update(d, parts), false);
+  await appendFile(f, `\n${line(stepEnd(1, 'failed'))}`);
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.counts, { steps: 2, lastStatus: 'failed', result: null });
+  assert.equal(tail.lines.length, 2);
+  // A long line under the limit, finished at a later look, is counted once and whole.
+  const long = JSON.stringify({ type: 'step-end', step: { status: 'passed', pad: 'y'.repeat(third) } });
+  await appendFile(f, long.slice(0, 1000));
+  assert.equal(await tail.update(d, parts), false);
+  await appendFile(f, long.slice(1000, 2 * 1024 * 1024));
+  assert.equal(await tail.update(d, parts), false);
+  await appendFile(f, `${long.slice(2 * 1024 * 1024)}\n`);
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.lines.at(-1), long);
+  assert.equal(tail.counts.steps, 3);
+});
+
+test('EventsTail: a multi-byte character split between two writes, or between two reads of one look, is decoded whole', async () => {
+  const { d, f, parts } = await tailDir();
+  const tail = new Lines();
+  const first = JSON.stringify({ type: 'step-end', step: { status: 'passed', text: 'Tippe „Grüße“ ✓ 日本語 🚀 ok' } });
+  const bytes = Buffer.from(`${first}\n`);
+  const cut = bytes.indexOf(Buffer.from('🚀')) + 2;
+  await writeFile(f, bytes.subarray(0, cut));
+  // Seen for the first time (a change), with no complete line yet.
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.lines, []);
+  assert.equal(await tail.update(d, parts), false);
+  await appendFile(f, bytes.subarray(cut));
+  assert.equal(await tail.update(d, parts), true);
+  assert.deepEqual(tail.lines, [first]);
+  // One look reads 1 MiB at a time: put a 4-byte character across that boundary.
+  const prefix = '{"type":"step-end","step":{"status":"failed","text":"';
+  const fill = 1024 * 1024 - Buffer.byteLength(prefix) - 2;
+  const pad = 'a'.repeat(fill % 2) + 'é'.repeat(Math.floor(fill / 2));
+  const second = `${prefix}${pad}🚀"}}`;
+  assert.equal(Buffer.from(second).indexOf(Buffer.from('🚀')), 1024 * 1024 - 2);
+  await appendFile(f, `${second}\n`);
+  assert.equal(await tail.update(d, parts), true);
+  assert.equal(tail.lines.length, 2);
+  assert.equal(tail.lines[1], second);
+  assert.deepEqual(tail.counts, { steps: 2, lastStatus: 'failed', result: null });
+});
+
+test('EventsTail never reads a FIFO or follows a symlink, also when one is swapped in after a look', { skip: process.platform === 'win32', timeout: 10_000 }, async () => {
+  const { d, f, parts } = await tailDir();
+  await writeFile(f, line(stepEnd(0)));
+  const tail = new EventsTail();
+  assert.equal(await tail.update(d, parts), true);
+  await rm(f);
+  execFileSync('mkfifo', [f]);
+  const started = Date.now();
+  assert.equal(await tail.update(d, parts), false);
+  assert.ok(Date.now() - started < 2000);
+  await rm(f);
+  await symlink(path.join(root, 'outside', 'tests', 'secret', 'events.jsonl'), f);
+  assert.equal(await tail.update(d, parts), false);
+  assert.deepEqual(tail.counts, { steps: 1, lastStatus: 'passed', result: null });
+});
+
+const ids = (events: LiveEvent[]): string[] => events.map((e) => (e.event === 'test-progress' ? `${e.data.testId}#${e.data.attempt}` : e.event));
+
+test('RunTracker: one file that cannot be read does not hold back the others\' changes, and is read again next look', async () => {
+  await liveRun('tracker-error');
+  let failing = true;
+  class Flaky extends EventsTail {
+    override async update(d: string, p: readonly string[]): Promise<boolean> {
+      if (failing && p.includes('login')) throw new Error('EIO');
+      return super.update(d, p);
+    }
+  }
+  const t = new RunTracker(dir, ['tracker-error'], { newTail: () => new Flaky() });
+  assert.deepEqual(ids(await t.poll()), ['run-updated', 'auth/signup[0]#1', 'auth/signup[0]#2']);
+  failing = false;
+  assert.deepEqual(ids(await t.poll()), ['login#1']);
+  assert.deepEqual(t.snapshot().tests.map((x) => [x.id, x.attempts.map((a) => a.steps)]), [['auth/signup[0]', [1, 0]], ['login', [1]]]);
+});
+
+test('RunTracker drops attempts that are gone after a complete scan, and never holds more than a scan finds', { timeout: 60_000 }, async () => {
+  const run = await liveRun('tracker-prune');
+  const t = new RunTracker(dir, ['tracker-prune']);
+  await t.poll();
+  assert.equal(t.size, 3);
+  await rm(path.join(run, 'tests', 'login'), { recursive: true });
+  await rm(path.join(run, 'attempts'), { recursive: true });
+  await t.poll();
+  assert.equal(t.size, 1);
+  assert.deepEqual(t.snapshot().tests.map((x) => [x.id, x.attempts.map((a) => a.n)]), [['auth/signup[0]', [1]]]);
+  // More attempts than one scan reports: the scan is cut short, and what it no longer reaches is
+  // dropped once the tracker would hold more than MAX_SCAN_ATTEMPTS.
+  const many = path.join(root, 'many');
+  const name = (i: number): string => `t${String(i).padStart(4, '0')}`;
+  for (let i = 0; i < MAX_SCAN_ATTEMPTS + 2; i++) {
+    await mkdir(path.join(many, 'tests', name(i)), { recursive: true });
+    await writeFile(path.join(many, 'tests', name(i), 'events.jsonl'), '');
+  }
+  const big = new RunTracker(root, ['many']);
+  await big.poll();
+  assert.equal(big.size, MAX_SCAN_ATTEMPTS);
+  await rm(path.join(many, 'tests', name(0)), { recursive: true });
+  await big.poll();
+  assert.equal(big.size, MAX_SCAN_ATTEMPTS);
+  const found = big.snapshot().tests.map((x) => x.id);
+  assert.ok(!found.includes(name(0)) && found.includes(name(MAX_SCAN_ATTEMPTS)));
 });

@@ -70,8 +70,8 @@ a:hover { text-decoration: underline; }
 .report-header .report-header-status { margin-bottom: 0; }
 .live-indicator { display: inline-flex; align-items: center; gap: 6px; color: var(--success); font-size: 13px; font-weight: 700; }
 .live-indicator::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: live-pulse 1.6s ease-in-out infinite; }
-.live-indicator[data-state="connecting"], .live-indicator[data-state="reconnecting"], .live-indicator[data-state="offline"] { color: var(--muted); }
-.live-indicator[data-state="offline"]::before { animation: none; }
+.live-indicator[data-state="connecting"], .live-indicator[data-state="reconnecting"], .live-indicator[data-state="offline"], .live-indicator[data-state="paused"], .live-indicator[data-state="stopped"] { color: var(--muted); }
+.live-indicator[data-state="offline"]::before, .live-indicator[data-state="paused"]::before, .live-indicator[data-state="stopped"]::before { animation: none; }
 @keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .live-indicator::before { animation: none; } }
 

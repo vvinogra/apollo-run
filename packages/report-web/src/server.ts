@@ -9,7 +9,8 @@
 // every response has a Content-Security-Policy (Trusted Types required); files are opened
 // non-blocking (a FIFO is refused, not waited on) and exactly the stat'ed size is sent, the
 // connection closed when the file shrank; hash routes instead of an SPA fallback; no byte ranges yet;
-// live progress of a run still being written as server-sent events (live.ts).
+// live progress of a run still being written as server-sent events, one look at a run's dir at a
+// time and a few at once over all runs (live.ts).
 import { readFile, stat, type FileHandle } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -29,7 +30,7 @@ export interface ServeReportOptions {
   host?: string;
   /** The session token; default 32 random bytes. At least 16 URL-safe characters. */
   token?: string;
-  /** Live progress (`/api/events`): poll interval, heartbeat and stream limit. */
+  /** Live progress (`/api/events`, `/api/progress`): poll interval, heartbeat, stream and look limits, when a run counts as unfinished. */
   live?: LiveOptions;
 }
 
@@ -184,7 +185,8 @@ async function sendArtifact(res: ServerResponse, head: boolean, dir: string, res
  */
 export async function serveReport(opts: ServeReportOptions): Promise<ReportServer> {
   const dir = path.resolve(opts.dir);
-  const live = new LiveHub(dir, liveOptions(opts.live));
+  const liveOpts = liveOptions(opts.live);
+  const live = new LiveHub(dir, liveOpts);
   if (!(await stat(dir)).isDirectory()) throw new Error(`not a directory: ${dir}`);
   const auth = createLocalAuth(opts.token !== undefined ? { token: opts.token } : {});
 
@@ -209,7 +211,7 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
     const app = APP_MODULE.exec(raw);
     if (app) return sendStatic(res, head, path.join(APP_DIR, `${app[1]}.js`), JS);
     if (raw === '/api/runs') {
-      send(res, head, 200, JSON_TYPE, JSON.stringify({ runs: await listRuns(dir) }));
+      send(res, head, 200, JSON_TYPE, JSON.stringify({ runs: await listRuns(dir, { unfinishedAfterMs: liveOpts.unfinishedAfterMs }) }));
       return;
     }
     if (raw === '/api/progress' || raw === '/api/events') {
@@ -217,7 +219,14 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
       const run = await resolveRun(dir, new URL(req.url ?? '/', 'http://localhost').searchParams.get('run'));
       if (!run) return notFound(res, head);
       if (raw === '/api/progress') {
-        send(res, head, 200, JSON_TYPE, JSON.stringify(await live.progress(run.id, run.parts)));
+        const progress = await live.progress(run.id, run.parts);
+        if (!progress) {
+          // Too many looks waiting (or closing): the page tries again later.
+          res.setHeader('Retry-After', '5');
+          send(res, head, 503, TEXT, 'busy\n');
+          return;
+        }
+        send(res, head, 200, JSON_TYPE, JSON.stringify(progress));
         return;
       }
       if (head) {

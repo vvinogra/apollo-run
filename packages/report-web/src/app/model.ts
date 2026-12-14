@@ -307,6 +307,12 @@ export interface RunListEntry {
    * counts the tests started so far (the other totals are 0).
    */
   inProgress?: true;
+  /**
+   * Instead of `inProgress`: the run has no summary.json and its events have not changed for a
+   * while (10 minutes by default), so it most likely stopped before it could write one. Its other
+   * fields are what `inProgress` says.
+   */
+  unfinished?: true;
 }
 
 function parseCache(v: unknown): CacheCounts | null {
@@ -395,7 +401,7 @@ export function parseRunList(value: unknown): RunListEntry[] {
       totals: parseTotals(r.totals),
       costUsd: usd(r.costUsd) ?? null,
       budget: parseBudget(r.budget),
-      ...(r.inProgress === true ? { inProgress: true as const } : {}),
+      ...(r.inProgress === true ? { inProgress: true as const } : r.unfinished === true ? { unfinished: true as const } : {}),
     }];
   });
 }
@@ -654,6 +660,8 @@ export interface LiveTest {
 /** `/api/progress`: whether summary.json is there, and every attempt's events.jsonl found so far, by test id. */
 export interface RunProgress {
   complete: boolean;
+  /** No summary.json, and no events for a while: the run stopped (RunListEntry.unfinished); nothing to follow. */
+  unfinished: boolean;
   tests: LiveTest[];
 }
 
@@ -663,8 +671,14 @@ export interface TestProgressEvent extends ProgressCounts {
   attempt: number;
 }
 
+/** The `run-updated` event: summary.json appeared or changed, or the run stopped or started writing again. */
+export interface RunUpdatedEvent {
+  complete: boolean;
+  unfinished: boolean;
+}
+
 export type LiveEvent =
-  | { event: 'run-updated'; data: { complete: boolean } }
+  | { event: 'run-updated'; data: RunUpdatedEvent }
   | { event: 'test-progress'; data: TestProgressEvent };
 
 /** Count one events.jsonl record into `p` (the server reads the file a line at a time). */
@@ -700,7 +714,7 @@ export function parseProgress(value: unknown): RunProgress | undefined {
     }
     if (byN.size > 0) tests.set(t.id, { id: t.id, attempts: [...byN.values()].sort((x, y) => x.n - y.n) });
   }
-  return { complete: value.complete, tests: [...tests.values()] };
+  return { complete: value.complete, unfinished: value.unfinished === true, tests: [...tests.values()] };
 }
 
 /** One event of the stream (its `event:` name and `data:` JSON), checked; undefined for anything else. */
@@ -712,7 +726,7 @@ export function parseLiveEvent(event: string, data: string): LiveEvent | undefin
     return undefined;
   }
   if (!isRec(v)) return undefined;
-  if (event === 'run-updated') return typeof v.complete === 'boolean' ? { event, data: { complete: v.complete } } : undefined;
+  if (event === 'run-updated') return typeof v.complete === 'boolean' ? { event, data: { complete: v.complete, unfinished: v.unfinished === true } } : undefined;
   if (event !== 'test-progress' || !isTestId(v.testId)) return undefined;
   const attempt = attemptNumber(v.attempt);
   return attempt === undefined ? undefined : { event, data: { testId: v.testId, attempt, ...progressCounts(v) } };
@@ -723,9 +737,12 @@ export function liveAttempts(t: LiveTest): Attempt[] {
   return t.attempts.map((a) => ({ n: a.n, events: attemptEventsPath(t.id, a.n) }));
 }
 
-/** `running` until the last attempt's result line is written, then that result's status (a retry may still follow). */
-export function liveTestStatus(t: LiveTest): string {
-  return t.attempts[t.attempts.length - 1]?.result ?? 'running';
+/**
+ * `running` until the last attempt's result line is written, then that result's status (a retry
+ * may still follow). In an unfinished run (`stopped`) a test without its result is `unfinished`.
+ */
+export function liveTestStatus(t: LiveTest, stopped = false): string {
+  return t.attempts[t.attempts.length - 1]?.result ?? (stopped ? 'unfinished' : 'running');
 }
 
 /**

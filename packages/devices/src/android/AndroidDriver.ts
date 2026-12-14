@@ -469,7 +469,13 @@ export class AndroidDriver extends GrpcDriverBase {
     const s = this.serial;
     if (a.mode === 'offline') {
       this.trackNetwork({ offline: true });
-      await this.goOffline(signal);
+      try {
+        await this.goOffline(signal);
+      } catch (e) {
+        // goOffline rolled the radios back: the device is online (its cleanup entry stays, harmlessly).
+        this.network.offline = false;
+        throw e;
+      }
     } else if (a.mode === 'online') {
       await this.goOnline({ signal });
       this.trackNetwork({ offline: false });
@@ -515,7 +521,13 @@ export class AndroidDriver extends GrpcDriverBase {
       try {
         await this.adb.reverse(s, port, sig);
         // Offline: keep the device offline; going online puts the proxy in place.
-        if (this.network.offline) this.parkedProxy = `127.0.0.1:${port}`;
+        if (this.network.offline) {
+          // Parked proxies come back only over `:0` (see restoreProxy), so make sure that is what the device holds.
+          if ((await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal: sig })).trim() !== ':0') {
+            await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal: sig });
+          }
+          this.parkedProxy = `127.0.0.1:${port}`;
+        }
         else await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', `127.0.0.1:${port}`], { signal: sig });
       } catch (e) {
         // Dispose has started: its own entry resets the device and dispose waits for it.

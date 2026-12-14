@@ -6,7 +6,7 @@ import { Adb } from '../android/adb.js';
 import assert from 'node:assert/strict';
 import { FINGER_HOLD_MS, fingerprintEnrolled, isWirelessAdbSerial } from '../android/AndroidDriver.js';
 import { FakeClock, FakeHost } from '../testing/fakes.js';
-import { DriverActionError } from '../types.js';
+import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { androidDevice, makeAndroid, makeIos } from './helpers.js';
 
 const ENROLLED = 'Fingerprint Manager state:\n{"service":"Fingerprint Manager","prints":[{"id":0,"count":1,"accept":3,"reject":0,"acceptCrypto":0,"rejectCrypto":0,"lockout":0,"permanentLockout":0}]}';
@@ -731,25 +731,29 @@ test('android capture proxy: detach and going offline at the same time never lea
 });
 
 test('android capture proxy: attaching while offline keeps the device offline until it comes back online', async () => {
-  const { host, proxy } = proxyHost(':0');
+  for (const initial of [':0', 'null', 'corp-proxy:3128']) await offlineAttach(initial);
+});
+
+async function offlineAttach(initial: string): Promise<void> {
+  const { host, proxy } = proxyHost(initial);
   const { driver } = makeAndroid({ host });
   await driver.start();
   try {
     await driver.perform({ type: 'set_network', mode: 'offline' });
     await driver.attachProxy({ port: 8080 });
-    assert.equal(proxy(), ':0', 'offline stays offline');
+    assert.notEqual(proxy(), '127.0.0.1:8080', 'offline stays offline');
     assert.ok(host.adbCommands().includes('reverse tcp:8080 tcp:8080'));
     await driver.perform({ type: 'set_network', mode: 'online' });
-    assert.equal(proxy(), '127.0.0.1:8080');
+    assert.equal(proxy(), '127.0.0.1:8080', initial);
   } finally {
     await driver.dispose();
   }
   assert.equal(proxy(), ':0');
-});
+}
 
 test('android network: a change after dispose is a not-ready error, not an action failure', async () => {
   const { driver } = makeAndroid();
   await driver.start();
   await driver.dispose();
-  await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }), (e: unknown) => !(e instanceof DriverActionError));
+  await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }), (e: unknown) => e instanceof DriverNotReadyError);
 });

@@ -13,9 +13,10 @@ import { YamlSource, isWithin, realpathOr, type Workspace } from '@appolo/spec';
  *      the real workspace root, so a workspace symlink to an outside file is still untrusted.
  *   2. The user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
  *      `~/.config/appolo/config.yaml`): trusted. Its `models:` section (or, without one, the
- *      whole file) is the models config. There is none when neither XDG_CONFIG_HOME nor the home
- *      directory is an absolute path, and one inside the workspace (by the same check as
- *      `--models`, e.g. HOME pointing into the checkout) is untrusted.
+ *      whole file but its `allow:` key, the run's opt-ins: see allow.ts) is the models config.
+ *      There is none when neither XDG_CONFIG_HOME nor the home directory is an absolute path,
+ *      and one inside the workspace (by the same check as `--models`, e.g. HOME pointing into
+ *      the checkout) is untrusted.
  *   3. The `models:` section of the workspace `appolo.config.yaml`: untrusted. It may only name
  *      credential env vars allowlisted in APPOLO_TRUSTED_CREDENTIAL_ENVS, and a non-vendor
  *      `baseUrl` it sets gets no built-in key or ambient credentials (see @appolo/providers).
@@ -65,7 +66,7 @@ export async function insideWorkspace(workspace: Workspace | undefined, file: st
   return roots.some((root) => files.some((f) => isWithin(root, f)));
 }
 
-async function isFile(p: string): Promise<boolean> {
+export async function isFile(p: string): Promise<boolean> {
   return (await stat(p).catch(() => undefined))?.isFile() ?? false;
 }
 
@@ -79,20 +80,21 @@ export const OTHER_CONFIG_SECTIONS: readonly string[] = ['mcp'];
 
 /**
  * The `models:` section of a file; with `wholeFileFallback`, a file without one is the section
- * itself, minus the sections in OTHER_CONFIG_SECTIONS.
+ * itself, minus the sections in OTHER_CONFIG_SECTIONS and the keys in `otherKeys` (settings of the
+ * file that are not models config).
  */
-async function readModelsSection(file: string, wholeFileFallback: boolean): Promise<unknown> {
+async function readModelsSection(file: string, wholeFileFallback: boolean, otherKeys: readonly string[] = []): Promise<unknown> {
   const { data } = await YamlSource.read(file);
   if (data === null || data === undefined) return {};
   if (!isMapping(data)) throw new Error(`${file}: must be a mapping`);
   if ('models' in data) return data.models ?? {};
   if (!wholeFileFallback) return {};
-  return Object.fromEntries(Object.entries(data).filter(([key]) => !OTHER_CONFIG_SECTIONS.includes(key)));
+  return Object.fromEntries(Object.entries(data).filter(([key]) => !OTHER_CONFIG_SECTIONS.includes(key) && !otherKeys.includes(key)));
 }
 
 export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{ config: ProvidersConfig; source: ModelsConfigSource }> {
-  const load = async (file: string, trusted: boolean, kind: ModelsConfigSourceKind, wholeFile: boolean) => {
-    const raw = await readModelsSection(file, wholeFile);
+  const load = async (file: string, trusted: boolean, kind: ModelsConfigSourceKind, wholeFile: boolean, otherKeys: readonly string[] = []) => {
+    const raw = await readModelsSection(file, wholeFile, otherKeys);
     try {
       return { config: loadProvidersConfig(raw, opts.env, { trusted }), source: { kind, file, trusted } };
     } catch (err) {
@@ -106,7 +108,7 @@ export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{
   }
   const user = opts.userConfigPath;
   if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {
-    return load(user, !(await insideWorkspace(opts.workspace, user)), 'user', true);
+    return load(user, !(await insideWorkspace(opts.workspace, user)), 'user', true, ['allow']);
   }
   const wsConfig = opts.workspace?.configPath;
   if (wsConfig && (await isFile(wsConfig))) return load(wsConfig, false, 'workspace', false);

@@ -136,6 +136,16 @@ export {
 } from './recorder.js';
 export { replayStep, type ReplayStepInput, type ReplayStepOutcome } from './replayer.js';
 export {
+  ALLOW_NAMES,
+  allowPolicy,
+  loadAllowConfig,
+  mergeAllow,
+  parseAllow,
+  type AllowConfig,
+  type AllowName,
+  type AllowPolicy,
+} from './allow.js';
+export {
   MAX_SHARDS,
   runFromOptions,
   type RunFromOptions,

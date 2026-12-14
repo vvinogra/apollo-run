@@ -7,6 +7,7 @@ import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } fr
 import { FileReplayCache } from '@appolo/replay';
 import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { hashAppBuild } from './app-hash.js';
+import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
 import { appInstaller } from './app-install.js';
 import { formatBudgetSummary } from './budget-report.js';
 import type { RunProblem } from './exit-codes.js';
@@ -78,6 +79,12 @@ export interface RunFromOptions {
    * and no test runs.
    */
   captureNetwork?: boolean;
+  /**
+   * The live agent's opt-ins the caller grants (`appolo run --allow`), merged with the user-level
+   * config's `allow:` (loadAllowConfig). Only a trusted caller sets it: the MCP server never takes
+   * it from tool input.
+   */
+  allow?: readonly AllowName[];
 }
 
 export interface TextOutput {
@@ -159,8 +166,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }
 
   let models: ProvidersConfig | undefined;
+  const userConfigPath = deps.userConfigPath ?? defaultUserConfigPath(env, deps.home);
   try {
-    const userConfigPath = deps.userConfigPath ?? defaultUserConfigPath(env, deps.home);
     const loaded = await loadModelsConfig({
       ...(opts.models !== undefined ? { flagPath: opts.models } : {}),
       ...(userConfigPath !== undefined ? { userConfigPath } : {}),
@@ -181,6 +188,17 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) stdout.write(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
+
+  // The live agent's opt-ins: the caller's (--allow) and the user-level config's allow: (never the workspace's).
+  let allow: AllowName[] = [...(opts.allow ?? [])];
+  try {
+    const fromConfig = await loadAllowConfig({ ...(userConfigPath !== undefined ? { userConfigPath } : {}), ...(workspace ? { workspace } : {}) });
+    for (const m of fromConfig.ignored) stderr.write(`warning: ${scrub(m)}\n`);
+    allow = mergeAllow(allow, fromConfig.names);
+  } catch (err) {
+    problems.push({ kind: 'config', message: messageOf(err) });
+  }
+  if (allow.length) stdout.write(`allow: ${allow.join(', ')}\n`);
 
   const app = plan?.env.app ?? {};
   const appIds = opts.platform ? [app[opts.platform]] : [app.android, app.ios];
@@ -450,6 +468,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...(plan?.env.inboxes && Object.keys(plan.env.inboxes).length ? { inboxes: plan.env.inboxes } : {}),
       ...(ids.length ? { appIds: ids } : {}),
       ...(cache ? { cache } : {}),
+      ...(allow.length ? { allow: allowPolicy(allow) } : {}),
       ...deps.testOptions,
     },
     ...(capture ? { networkCapture: (_test: CompiledTest, dir: string) => capture.hook(dir) } : {}),

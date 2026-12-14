@@ -13,7 +13,7 @@ import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, typ
 import { DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
-import { defaultUserConfigPath, hashAppBuild, jsonlSink, loadModelsConfig, versionLabel } from '@appolo/runner';
+import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, versionLabel } from '@appolo/runner';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 
 function counterApp(): FakeAppSpec {
@@ -504,6 +504,139 @@ test('device reset: after a quarantine, later tests run on the devices that are 
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'error'], ['b', 'passed'], ['c', 'passed']]);
 });
 
+// ---- --allow: the live agent's opt-ins (appolo-va1.10) ----
+
+const VALID_ALLOW = 'clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app';
+
+test('parseRunArgs: --allow takes comma-separated names; repeats merge; an unknown or empty name is a usage error', () => {
+  assert.deepEqual(parseRunArgs(['--allow', 'biometrics,clear-state', '--allow', 'device-settings', '--allow', 'clear-state']).allow, ['clear-state', 'device-settings', 'biometrics']);
+  assert.deepEqual(parseRunArgs(['--allow=leave-app, deep-links ,set-permissions']).allow, ['deep-links', 'set-permissions', 'leave-app']);
+  assert.equal('allow' in parseRunArgs([]), false, 'absent unless given');
+  assert.throws(() => parseRunArgs(['--allow', 'clear-state,clearstate']), { name: 'UsageError', message: `--allow: unknown name "clearstate"; valid names: ${VALID_ALLOW}` });
+  for (const bad of ['', 'clear-state,', ',biometrics', 'all', 'allowClearState']) {
+    assert.throws(() => parseRunArgs(['--allow', bad]), { name: 'UsageError', message: new RegExp(`^--allow: (unknown|empty) name .*; valid names: ${VALID_ALLOW}$`) }, `"${bad}"`);
+  }
+  assert.throws(() => parseRunArgs(['--allow']), { name: 'UsageError' });
+  assert.match(USAGE, /--allow <list>/);
+  assert.ok(USAGE.includes(VALID_ALLOW), 'the help lists every name');
+});
+
+test('allowPolicy: each name sets its ActionPolicy opt-in', () => {
+  assert.deepEqual(allowPolicy(['clear-state', 'device-settings', 'biometrics', 'deep-links', 'set-permissions', 'leave-app']), {
+    allowClearState: true, allowDeviceSettings: true, allowBiometrics: true, allowDeepLinks: true, allowSetPermissions: true, allowLeaveApp: true,
+  });
+  assert.deepEqual(allowPolicy([]), {});
+});
+
+test('loadAllowConfig: only the user-level config outside the workspace grants opt-ins; the workspace config never does', async (t) => {
+  const w = await world(t, {});
+  const wsConfig = path.join(w.root, 'appolo.config.yaml');
+  const workspace = workspaceAt(w.root, {}, wsConfig);
+  const userConfigPath = defaultUserConfigPath({}, w.home)!;
+  await mkdir(path.dirname(userConfigPath), { recursive: true });
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), { names: [], ignored: [] }, 'no file');
+
+  await writeFile(userConfigPath, 'allow: [biometrics, clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), { names: ['clear-state', 'biometrics'], ignored: [] });
+  await writeFile(userConfigPath, 'allow: device-settings,clear-state\nmodels:\n  default: openai/gpt-x\n');
+  assert.deepEqual((await loadAllowConfig({ userConfigPath, workspace })).names, ['clear-state', 'device-settings']);
+  // A user config without models: is the models config, less its allow: key.
+  await writeFile(userConfigPath, 'default: openai/gpt-x\nallow: [clear-state]\n');
+  const models = await loadModelsConfig({ userConfigPath, workspace, env: {}, cwd: w.root });
+  assert.deepEqual([models.source.kind, models.source.trusted, models.config.default], ['user', true, 'openai/gpt-x']);
+
+  await writeFile(userConfigPath, 'allow: [clear-state, wipe]\n');
+  await assert.rejects(loadAllowConfig({ userConfigPath, workspace }), { message: `${userConfigPath}: allow: unknown name "wipe"; valid names: ${VALID_ALLOW}` });
+  await writeFile(userConfigPath, 'allow: { clear-state: true }\n');
+  await assert.rejects(loadAllowConfig({ userConfigPath, workspace }), /allow: must be a list of names or a comma-separated string/);
+
+  // The workspace config arrives through pull requests: its allow: grants nothing, with a warning.
+  await rm(userConfigPath);
+  await writeFile(wsConfig, 'allow: [clear-state, biometrics]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
+    names: [], ignored: [`${wsConfig}: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config`],
+  });
+
+  // Nor does a user-level config inside the workspace (HOME in the checkout), or one that links into it.
+  const inside = defaultUserConfigPath({}, path.join(w.root, 'home'))!;
+  await mkdir(path.dirname(inside), { recursive: true });
+  await writeFile(inside, 'allow: [clear-state]\n');
+  await rm(wsConfig);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, workspace }), {
+    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace, so it is untrusted; use --allow`],
+  });
+  const link = path.join(w.home, 'xdg', 'appolo', 'config.yaml');
+  await mkdir(path.dirname(link), { recursive: true });
+  await symlink(inside, link);
+  const viaLink = await loadAllowConfig({ userConfigPath: link, workspace });
+  assert.deepEqual([viaLink.names, viaLink.ignored.length], [[], 1]);
+});
+
+/** An Android workspace whose one test relaunches the app with clearState. */
+const CLEAR_STATE_FILES = {
+  '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n`,
+  '.appolo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n',
+};
+
+/** Runs `appolo run --no-cache ...args` on CLEAR_STATE_FILES (plus `files`); returns the world and the clearState launches the device saw. */
+async function runClearState(t: { after(fn: () => Promise<void>): void }, args: string[], files: Record<string, string> = {}, userConfig?: string) {
+  const w = await world(t, { ...CLEAR_STATE_FILES, ...files }, { fresh: [relaunchFresh(), done()] });
+  if (userConfig !== undefined) {
+    const file = defaultUserConfigPath({}, w.home)!;
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, userConfig);
+  }
+  const apps: FakeApp[] = [];
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => { const app = new FakeApp(counterApp()); apps.push(app); return app; },
+    release: async () => {},
+  });
+  const code = await main(['run', '--no-cache', ...args], w.deps);
+  const cleared = apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length;
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  return { w, code, cleared, test: summary.tests[0]! };
+}
+
+test('--allow clear-state: a launch_app clearState step is refused without it and runs with it', async (t) => {
+  const refused = await runClearState(t, []);
+  assert.equal(refused.code, 2, refused.w.stderr.text + refused.w.stdout.text);
+  assert.equal(refused.cleared, 0, 'the policy refused it before the device saw it');
+  assert.equal(refused.test.status, 'error');
+  assert.match(refused.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.doesNotMatch(refused.w.stdout.text, /^allow:/m);
+
+  const allowed = await runClearState(t, ['--allow', 'clear-state']);
+  assert.equal(allowed.code, 0, allowed.w.stderr.text + allowed.w.stdout.text);
+  assert.equal(allowed.cleared, 1);
+  assert.match(allowed.w.stdout.text, /^allow: clear-state$/m);
+
+  // Another opt-in does not grant this one.
+  const other = await runClearState(t, ['--allow', 'biometrics,device-settings']);
+  assert.equal(other.code, 2);
+  assert.equal(other.cleared, 0);
+  assert.match(other.w.stdout.text, /^allow: device-settings, biometrics$/m);
+});
+
+test('allow: the user-level config grants clearState (merged with --allow); the workspace config cannot', async (t) => {
+  const user = await runClearState(t, ['--allow', 'biometrics'], {}, 'allow: [clear-state]\n');
+  assert.equal(user.code, 0, user.w.stderr.text + user.w.stdout.text);
+  assert.equal(user.cleared, 1);
+  assert.match(user.w.stdout.text, /^allow: clear-state, biometrics$/m);
+
+  const ws = await runClearState(t, [], { 'appolo.config.yaml': 'allow: [clear-state]\n' });
+  assert.equal(ws.code, 2, ws.w.stderr.text + ws.w.stdout.text);
+  assert.equal(ws.cleared, 0);
+  assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.match(ws.w.stderr.text, /^warning: .*appolo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config$/m);
+
+  // An invalid allow: in the user-level config is a config problem: nothing runs.
+  const bad = await runClearState(t, [], {}, 'allow: [clear-state, everything]\n');
+  assert.equal(bad.code, 2);
+  assert.equal(bad.test, undefined, 'no test ran');
+  assert.match(bad.w.stderr.text, /problem \(config\): .*allow: unknown name "everything"; valid names: /);
+});
+
 test('usage errors exit 2 with a message; --help exits 0', async () => {
   const out = new Capture();
   const err = new Capture();
@@ -822,8 +955,7 @@ test('app install: a later lease of a device gets a new driver, which adopts the
     return d;
   });
   // The runner's policy refuses clearState unless the run opts in.
-  w.deps.testOptions = { ...w.deps.testOptions, allow: { allowClearState: true } };
-  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--allow', 'clear-state'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
   assert.equal(drivers.length, 3, 'one driver per lease');
   assert.equal(installs, 1, 'installed once, by the first lease\'s driver');

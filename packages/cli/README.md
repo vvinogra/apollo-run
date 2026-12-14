@@ -19,7 +19,27 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 3. The `models:` section of the workspace `appolo.config.yaml`: untrusted.
 
 A config file without a `models:` section is the models config itself, minus its `mcp:` section
-(the MCP server's run limits, see packages/mcp/README.md).
+(the MCP server's run limits, see packages/mcp/README.md) and, in the user-level config, its
+`allow:` key (below).
+
+Agent opt-ins (`--allow <list>`, comma-separated, repeat to add): by default the agent may not
+clear the app's data (`launch_app` with `clearState`: `clear-state`), change device-wide settings
+(rotate, location, appearance, locale, network: `device-settings`), answer fingerprint or Face ID
+prompts (`biometrics`), open deep links (`deep-links`), set permissions (`set-permissions`) or
+leave the app (`leave-app`). An unknown name is a usage error that lists the valid ones. The
+user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
+it is merged with `--allow`, and the run prints the result (`allow: ...`). The workspace
+`appolo.config.yaml` arrives through pull requests and cannot grant them: an `allow:` there, or in
+a user-level config inside the workspace (or a symlink into it), is ignored with a warning.
+Replayed steps keep the default policy: a cached action that needs an opt-in is a miss and runs
+live.
+
+```yaml
+# ~/.config/appolo/config.yaml
+allow: [clear-state, biometrics]
+models:
+  default: openai/gpt-5
+```
 
 Device reset: after a test that stopped part-way or may have left a driver call running (a timeout,
 a cancel, a cost or action limit, any error), the device is reset as it is given back

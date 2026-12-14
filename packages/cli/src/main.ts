@@ -5,6 +5,7 @@ import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import { MAX_SHARDS, runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
 import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
+import { ALLOW_FLAG_NAMES, parseAllowFlag } from './allow.js';
 
 export const EXIT_USAGE = 2;
 /** The second Ctrl-C: 128 + SIGINT. */
@@ -89,6 +90,8 @@ Run options:
   --no-install             Do not install app_file on the leased devices (the app is already installed)
   --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
+  --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
+                           ${ALLOW_FLAG_NAMES}
   -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
@@ -106,6 +109,16 @@ breaks it, and appolo does not check again. A failed install makes the tests lea
 infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
 go on. Drivers that cannot install (Android) expect the app installed already (adb install).
+
+Opt-ins (--allow): by default the agent may not clear the app's data (launch_app with clearState,
+clear-state), change device-wide settings (rotate, location, appearance, locale, network:
+device-settings), answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links),
+set permissions (set-permissions) or leave the app (leave-app). --allow grants them for the run, and
+so does an allow: list in the user-level config ($XDG_CONFIG_HOME/appolo/config.yaml, default
+~/.config/appolo/config.yaml); the two are merged. The workspace appolo.config.yaml arrives through
+pull requests and cannot grant them: an allow: there, or in a user-level config inside the
+workspace, is ignored with a warning. Replayed steps keep the default policy: a cached action that
+needs an opt-in runs live.
 
 Device reset: a test that stopped part-way or may have left a driver call running (a timeout, a
 cancel, a cost or action limit, any error) resets its device when it gives it back: the driver
@@ -191,6 +204,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'update-cache': { type: 'boolean' },
         'no-install': { type: 'boolean' },
         'capture-network': { type: 'boolean' },
+        allow: { type: 'string', multiple: true },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -222,6 +236,12 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
   const device = nonEmpty('device', values.device);
   const models = nonEmpty('models', values.models);
+  let allow;
+  try {
+    allow = parseAllowFlag(values.allow);
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
+  }
   return {
     ...opts,
     ...(env !== undefined ? { env } : {}),
@@ -234,6 +254,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...(platform ? { platform } : {}),
     ...(device !== undefined ? { device } : {}),
     ...(models !== undefined ? { models } : {}),
+    ...(allow ? { allow } : {}),
   };
 }
 

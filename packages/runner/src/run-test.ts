@@ -787,7 +787,9 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   ): Promise<StepRun> => {
     const { step } = planned;
     const stepSignal = ctx.signal;
-    const text = scrub(step.kind === 'action' ? (planned.phase === 'check' ? planned.goal! : step.text) : JSON.stringify(step.assert));
+    const text = scrub(step.kind === 'action'
+      ? (planned.phase === 'check' ? planned.goal! : step.text)
+      : step.kind === 'assert' ? JSON.stringify(step.assert) : `remember ${step.as}: text of ${step.selector}`);
     emit({ type: 'step-start', index, kind: step.kind, text, source: step.source });
     const spentBefore = ctx.spent();
     const startedAt = budget.elapsedMs();
@@ -823,6 +825,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           };
           return { status: r.error ? 'error' : r.passed ? 'passed' : 'failed', message: r.message };
         });
+    } else if (step.kind === 'remember') {
+      // Unreachable while tests with memory are refused up front (see `unsupported`).
+      record.message = 'remember steps are not supported by this runner yet';
+      return done();
     } else {
       if (ctx.maxActions < 1) {
         actionsExhausted = true;
@@ -909,9 +915,11 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   let outcome: Outcome = { status: 'passed', message: 'all steps passed' };
   // A multi-device test (one that declares `devices:`) must not run its steps on one device.
   // TODO(appolo-ins.3): run it in lockstep with a driver per role.
-  const unsupported = !!test.devices;
-  if (unsupported) {
-    outcome = { status: 'error', reason: 'infra', message: `test ${test.id} declares devices: (${test.devices!.map((d) => d.role).join(', ')}); multi-device tests are not supported by this runner yet` };
+  const unsupported = !!test.devices || !!test.memory;
+  if (test.devices) {
+    outcome = { status: 'error', reason: 'infra', message: `test ${test.id} declares devices: (${test.devices.map((d) => d.role).join(', ')}); multi-device tests are not supported by this runner yet` };
+  } else if (test.memory) {
+    outcome = { status: 'error', reason: 'infra', message: `test ${test.id} uses remember steps (${test.memory.join(', ')}); shared memory is not supported by this runner yet` };
   }
   if (!unsupported) try {
     llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;

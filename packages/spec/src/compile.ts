@@ -2,7 +2,7 @@ import path from 'node:path';
 import { SpecError, formatIssue, type FieldPath, type SpecIssue } from './errors.js';
 import { FlowLibrary, bindFlowParams } from './flows.js';
 import type { LoadedEnv } from './env.js';
-import { substitute, type Bindings } from './placeholders.js';
+import { memoryNames, substitute, type Bindings } from './placeholders.js';
 import { TestCase, type Assertion, type Expectation, type Platform, type Step } from './schema.js';
 import { testIdFromPath, toPosix, type Workspace } from './workspace.js';
 import { YamlSource } from './yamlSource.js';
@@ -20,7 +20,9 @@ export interface SourceRef {
  */
 export type ResolvedStep =
   | { kind: 'action'; text: string; source: SourceRef; device?: string }
-  | { kind: 'assert'; assert: Assertion; source: SourceRef; device?: string };
+  | { kind: 'assert'; assert: Assertion; source: SourceRef; device?: string }
+  /** Read the text of the one element `selector` matches and keep it as `${memory.<as>}`. */
+  | { kind: 'remember'; as: string; selector: string; source: SourceRef; device?: string };
 
 /** A device role of a compiled multi-device test. */
 export interface CompiledDevice {
@@ -62,6 +64,11 @@ export interface CompiledTest {
   teardown: ResolvedStep[];
   /** Names of the secrets this case references. */
   secrets: string[];
+  /**
+   * Names stored by this case's `remember` steps (sorted); undefined when it has none. Every
+   * `${memory.x}` in the case names one of these (checked at compile time).
+   */
+  memory?: string[];
 }
 
 export interface CompileOptions {
@@ -121,6 +128,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
           variables: env?.variables,
           secrets: secretNames,
           paramsLabel: 'a params row cannot use params; write the value itself',
+          memory: true,
         }),
       ]),
     );
@@ -129,20 +137,20 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       secrets: secretNames,
       params: row,
       paramsLabel: row ? `row ${index + 1} of params` : 'the test has no params',
+      memory: true,
     };
-    return { index, row, ctx, bindings, name: ctx.text(test.name, ['name'], bindings) };
+    return { index, row, ctx, bindings, name: ctx.text(test.name, ['name'], { ...bindings, memory: false }) };
   });
   const names = rowNames(cases.map((c) => ({ name: c.name, row: c.row })), /\$\{params\./.test(test.name));
 
   const out: CompiledTest[] = [];
   for (const [i, { index, row, ctx, bindings }] of cases.entries()) {
-    const text = (value: string, at: FieldPath): string => ctx.text(value, at, bindings);
     const compiled: CompiledTest = {
       id: row ? `${baseId}[${index}]` : baseId,
       name: names[i]!,
       file: source.file,
       relativePath,
-      description: test.description === undefined ? undefined : text(test.description, ['description']),
+      description: test.description === undefined ? undefined : ctx.text(test.description, ['description'], { ...bindings, memory: false }),
       tags: [...test.tags],
       platforms: test.platforms ? [...test.platforms] : undefined,
       ...(devices ? { devices: devices.map((d) => ({ ...d })) } : {}),
@@ -159,6 +167,8 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
       secrets: [],
     };
     compiled.secrets = [...ctx.secrets].sort();
+    const memory = checkMemory(compiled, report);
+    if (memory.length) compiled.memory = memory;
     out.push(compiled);
   }
 
@@ -207,6 +217,56 @@ function checkDevicePlatforms(test: TestCase, source: YamlSource, report: (i: Sp
       report(source.issue(['devices', role], `role "${role}" must name its platform, since the test runs on ${test.platforms.join(' and ')}`));
     }
   }
+}
+
+/** Every `${memory.x}` a step uses (text, assertion fields, remember selector). */
+function memoryUses(step: ResolvedStep): string[] {
+  if (step.kind === 'action') return memoryNames(step.text);
+  if (step.kind === 'remember') return memoryNames(step.selector);
+  return memoryNames(JSON.stringify(step.assert));
+}
+
+/**
+ * Check memory in run order: every `${memory.x}` must name a value an earlier `remember` stores.
+ * The runner's order is setup, steps (the expected_state text is judged with the last action step
+ * of steps, or right after the steps when there is none), expected_state asserts, teardown.
+ * `remember` is not allowed in expected_state (the schema) or teardown. Teardown may use any
+ * name stored in setup or steps: one whose step did not run fails at run time. Returns the names
+ * stored.
+ */
+function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string[] {
+  const stored = new Set<string>();
+  const issue = (step: ResolvedStep, message: string): void => {
+    report({ file: step.source.file, ...(step.source.line !== undefined ? { line: step.source.line } : {}), message: withFlows(message, step) });
+  };
+  const use = (step: ResolvedStep, known: ReadonlySet<string>, what: string): void => {
+    for (const name of memoryUses(step)) {
+      if (!known.has(name)) issue(step, `\${memory.${name}} is used ${what}before any remember step stores "${name}"${stored.size ? ` (stored so far: ${[...stored].sort().join(', ')})` : ''}`);
+    }
+  };
+  const expectedText = test.expected_state.filter((s) => s.kind === 'action');
+  const checkExpected = (): void => {
+    for (const s of expectedText) use(s, stored, 'in expected_state text (judged with the last action step) ');
+  };
+  const main = [...test.setup, ...test.steps];
+  const lastAction = test.setup.length + test.steps.findLastIndex((s) => s.kind === 'action');
+  const hasAction = lastAction >= test.setup.length;
+  for (const [i, step] of main.entries()) {
+    use(step, stored, '');
+    if (i === lastAction) checkExpected();
+    if (step.kind === 'remember') stored.add(step.as);
+  }
+  if (!hasAction) checkExpected();
+  for (const step of test.expected_state) if (step.kind !== 'action') use(step, stored, '');
+  for (const step of test.teardown) {
+    if (step.kind === 'remember') issue(step, 'remember is not allowed in teardown: nothing after it could use the value');
+    else use(step, stored, 'in teardown ');
+  }
+  return [...stored].sort();
+}
+
+function withFlows(message: string, step: ResolvedStep): string {
+  return step.source.flows.length ? `${message} (in flow ${step.source.flows.map((f) => `"${f}"`).join(' -> ')})` : message;
 }
 
 function resolveFlowLibrary(options: CompileOptions): FlowLibrary | undefined {
@@ -317,6 +377,14 @@ class Expander {
         out.push({ kind: 'action', text: this.text(item.do, [...at, 'do'], bindings, source, stack), source: ref(), ...on });
       } else if ('assert' in item) {
         out.push({ kind: 'assert', assert: this.#assertion(item.assert, [...at, 'assert'], bindings, source, stack), source: ref(), ...on });
+      } else if ('remember' in item) {
+        out.push({
+          kind: 'remember',
+          as: item.remember.as,
+          selector: this.text(item.remember.text_of, [...at, 'remember', 'text_of'], bindings, source, stack),
+          source: ref(),
+          ...on,
+        });
       } else {
         out.push(...(await this.#flow(item, at, bindings, source, stack, device)));
       }
@@ -347,7 +415,7 @@ class Expander {
       this.#issue(source, [...at, 'flow'], 'flows need a workspace (.appolo/flows/) or a flows directory', stack);
       return [];
     }
-    const name = this.text(call.flow, [...at, 'flow'], bindings, source, stack).trim().replace(/\.ya?ml$/i, '');
+    const name = this.text(call.flow, [...at, 'flow'], { ...bindings, memory: false }, source, stack).trim().replace(/\.ya?ml$/i, '');
     // `with:` values are substituted exactly once, here at the call site; the flow body inserts
     // them as they are.
     const given: Record<string, string> = {};
@@ -380,7 +448,7 @@ class Expander {
           k,
           v === undefined || Object.hasOwn(given, k)
             ? v
-            : this.text(v, ['params', k], { variables: bindings.variables, secrets: bindings.secrets, paramsLabel: 'flow param defaults cannot use params' }, flow.source, inner),
+            : this.text(v, ['params', k], { variables: bindings.variables, secrets: bindings.secrets, paramsLabel: 'flow param defaults cannot use params', memory: false }, flow.source, inner),
         ]),
       );
     }
@@ -392,6 +460,7 @@ class Expander {
       secrets: bindings.secrets,
       params: bound.params,
       paramsLabel: `flow "${flow.name}" params`,
+      memory: true,
     };
     return this.steps(flow.flow.steps, ['steps'], flowBindings, flow.source, inner, device);
   }

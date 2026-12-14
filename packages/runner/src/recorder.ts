@@ -82,6 +82,7 @@ export function canonicalJson(value: unknown): string {
  */
 export function cacheStepText(step: ResolvedStep, expected?: string): string {
   if (step.kind === 'assert') return `assert:${canonicalJson(step.assert)}`;
+  if (step.kind === 'remember') return `remember:${step.as}\0${step.selector}`;
   return `action:${step.text}${expected !== undefined ? `\0expected:${expected}` : ''}`;
 }
 

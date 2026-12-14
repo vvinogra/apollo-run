@@ -24,7 +24,11 @@ as disabled and runs iOS/iPadOS 18 or newer.
 
 #### Scenario: iOS too old for the runner
 - **WHEN** a paired, cabled iPhone with Developer Mode on runs iOS 17.5
-- **THEN** discovery lists it as `offline` and the pool does not lease it
+- **THEN** discovery lists it as `unsupported` with the reason, and an acquire fails at once instead of waiting for it
+
+#### Scenario: Paired before but not connected now
+- **WHEN** devicectl lists a phone that was paired once but is not connected
+- **THEN** discovery leaves it out
 
 #### Scenario: Xcode tools missing
 - **WHEN** `xcrun devicectl` is not installed

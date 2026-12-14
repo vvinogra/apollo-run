@@ -1,7 +1,7 @@
 import type { DeviceInfo } from './types.js';
 import { Adb } from './android/adb.js';
 import { Simctl } from './ios/simctl.js';
-import { Devicectl, deviceStateOf, isDevicectlMissing } from './ios/devicectl.js';
+import { Devicectl, deviceStateOf, isDevicectlMissing, notReadyReason } from './ios/devicectl.js';
 
 export interface DiscoveryOptions {
   adb?: Adb;
@@ -36,11 +36,19 @@ export async function discoverDevices(opts: DiscoveryOptions = {}): Promise<Devi
         out.push(...(await discoverIosDevices(opts.devicectl ?? new Devicectl(), opts.signal)));
       } catch (e) {
         if (opts.signal?.aborted) throw e;
-        (opts.onIosDeviceError ?? ((err: unknown) => process.emitWarning(`physical iOS devices not listed: ${err instanceof Error ? err.message : String(err)}`)))(e);
+        (opts.onIosDeviceError ?? warnOnce)(e);
       }
     }
   }
   return out;
+}
+
+let warned = false;
+/** Discovery runs on every acquire poll: warn about a broken devicectl once per process. */
+function warnOnce(err: unknown): void {
+  if (warned) return;
+  warned = true;
+  process.emitWarning(`physical iOS devices not listed: ${err instanceof Error ? err.message : String(err)}`);
 }
 
 function isMissingTool(e: unknown): boolean {
@@ -109,7 +117,13 @@ export async function discoverIosDevices(devicectl: Devicectl, signal?: AbortSig
     if (isDevicectlMissing(e)) return [];
     throw e;
   }
+  // Devices paired once but not connected now have no transport: leave them out, so a
+  // phone in a drawer does not make iOS acquires wait for it.
   return devices
-    .filter((d) => d.reality === 'physical' && d.platform === 'iOS' && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(d.udid))
-    .map((d) => ({ id: d.udid, platform: 'ios' as const, kind: 'physical' as const, name: d.name, osVersion: d.osVersion, state: deviceStateOf(d) }));
+    .filter((d) => d.reality === 'physical' && d.platform === 'iOS' && d.transportType !== undefined && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(d.udid))
+    .map((d) => {
+      const state = deviceStateOf(d);
+      const reason = notReadyReason(d);
+      return { id: d.udid, platform: 'ios' as const, kind: 'physical' as const, name: d.name, osVersion: d.osVersion, state, ...(state !== 'ready' && reason ? { stateReason: reason } : {}) };
+    });
 }

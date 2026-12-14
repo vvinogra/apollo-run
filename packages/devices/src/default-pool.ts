@@ -2,7 +2,8 @@ import type { DeviceInfo, Driver } from './types.js';
 import { AndroidDriver } from './android/AndroidDriver.js';
 import { Adb } from './android/adb.js';
 import { IosSimulatorDriver } from './ios/IosSimulatorDriver.js';
-import { IosDeviceDriver } from './ios/IosDeviceDriver.js';
+import { existsSync } from 'node:fs';
+import { IosDeviceDriver, resolveIosDeviceArtifacts } from './ios/IosDeviceDriver.js';
 import { discoverDevices } from './discovery.js';
 import { LocalDevicePool, type DeviceLease } from './pool.js';
 import type { HelperInstallOptions } from './core/integrity.js';
@@ -16,6 +17,8 @@ export interface CreateDevicePoolOptions {
    * Default: APPOLO_ALLOW_HELPER_INSTALL / APPOLO_ALLOW_UNVERIFIED_HELPERS.
    */
   helperInstall?: HelperInstallOptions;
+  /** List physical iOS devices. Default: only when the device runner build exists. */
+  iosDevices?: boolean;
   /** How long to wait for a booting/offline device. Default 120 s. */
   notReadyTimeoutMs?: number;
 }
@@ -26,7 +29,9 @@ export function createDevicePool(opts: CreateDevicePoolOptions = {}): LocalDevic
   return new LocalDevicePool({
     lockDir: opts.lockDir,
     notReadyTimeoutMs: opts.notReadyTimeoutMs,
-    discover: (signal) => discoverDevices({ adb, signal }),
+    // Physical iOS devices are listed only once the device runner is built: until
+    // then they could never be used, and listing them would only slow acquires.
+    discover: (signal) => discoverDevices({ adb, signal, iosDevices: opts.iosDevices ?? existsSync(resolveIosDeviceArtifacts().xctestrun) }),
     createDriver: (device: DeviceInfo, signal: AbortSignal | undefined, lease: DeviceLease): Promise<Driver> => {
       const common = { device, helperInstall: opts.helperInstall, leaseSignal: lease.signal };
       if (device.platform === 'android') return new AndroidDriver({ ...common, adb }).start(signal);

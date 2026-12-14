@@ -11,8 +11,14 @@ export interface DeviceInfo {
   kind: 'emulator' | 'simulator' | 'physical';
   name: string;
   osVersion: string;
-  /** Discovery state; only `ready` devices are handed out by the pool. */
-  state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown';
+  /**
+   * Discovery state; only `ready` devices are handed out by the pool.
+   * `unsupported`: the device can never run tests as it is (e.g. its OS is
+   * older than the driver needs); `stateReason` says why.
+   */
+  state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown' | 'unsupported';
+  /** Why the device is not ready, in words a user can act on. */
+  stateReason?: string;
 }
 
 export interface Point { x: number; y: number }

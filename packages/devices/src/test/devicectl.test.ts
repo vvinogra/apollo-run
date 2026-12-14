@@ -76,7 +76,8 @@ test('readiness: paired, wired, Developer Mode on, iOS 18+', () => {
   assert.equal(state({ pairing: 'unpaired' }), 'unauthorized');
   assert.equal(state({ devMode: 'disabled' }), 'offline');
   assert.equal(state({ devMode: null, tunnel: 'disconnected' }), 'ready', 'Developer Mode not reported while the tunnel is down');
-  assert.equal(state({ os: '17.5' }), 'offline', 'older than the runner');
+  assert.equal(state({ os: '17.5' }), 'unsupported', 'older than the runner: waiting cannot help');
+  assert.equal(state({ os: '17.5', transport: 'localNetwork' }), 'unsupported');
   assert.equal(state({ os: '' }), 'offline');
   assert.equal(state({ os: '26.1' }), 'ready');
 });
@@ -97,11 +98,12 @@ test('discovery lists only physical iOS devices with their state', async () => {
     device({ udid: 'U-WATCH', platform: 'watchOS' }),
     device({ udid: 'U-VIRT', reality: 'virtual' }),
     device({ udid: 'U-OLD', os: '16.7' }),
+    device({ udid: 'U-GONE', transport: null }),
   ] } } }));
   assert.deepEqual(await discoverIosDevices(devicectl), [
     { id: 'U-READY', platform: 'ios', kind: 'physical', name: 'Ready Phone', osVersion: '18.2', state: 'ready' },
-    { id: 'U-WIFI', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '18.2', state: 'offline' },
-    { id: 'U-OLD', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '16.7', state: 'offline' },
+    { id: 'U-WIFI', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '18.2', state: 'offline', stateReason: 'connected over localNetwork; connect it with a cable' },
+    { id: 'U-OLD', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '16.7', state: 'unsupported', stateReason: "iOS 16.7 is older than the runner's minimum, iOS 18" },
   ]);
 });
 

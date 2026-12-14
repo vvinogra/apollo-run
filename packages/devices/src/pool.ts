@@ -375,7 +375,8 @@ function notReadyReason(d: DeviceInfo): string {
     case 'unauthorized': return `${d.id} is unauthorized (accept the USB debugging prompt on the device)`;
     case 'shutdown': return `${d.id} is shut down (boot it first, e.g. xcrun simctl boot ${d.id})`;
     case 'booting': return `${d.id} is still booting`;
-    case 'offline': return `${d.id} is offline`;
+    case 'offline': return `${d.id} is offline${d.stateReason ? ` (${d.stateReason})` : ''}`;
+    case 'unsupported': return `${d.id} is not supported${d.stateReason ? ` (${d.stateReason})` : ''}`;
     default: return `${d.id} is ${String(d.state)}`;
   }
 }

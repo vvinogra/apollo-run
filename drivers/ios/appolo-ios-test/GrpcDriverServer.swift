@@ -823,7 +823,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         // for (appoloDeviceId, from the session's .xctestrun), which shows which session
         // started this runner; the per-udid usbmux forward ties the port to the device.
         let env = ProcessInfo.processInfo.environment
-        response.deviceID = env["SIMULATOR_UDID"] ?? env["appoloDeviceId"] ?? env["TEST_RUNNER_appoloDeviceId"] ?? ""
+        response.deviceID = env["SIMULATOR_UDID"] ?? env["appoloDeviceId"] ?? ""
         response.capabilities = ["tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag",
                                  "pinch", "home", "back", "hide_keyboard", "press_key", "set_orientation",
                                  "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale"]

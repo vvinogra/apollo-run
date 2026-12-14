@@ -26,8 +26,11 @@ farms.
   `connectionProperties.transportType == "wired"` and `deviceProperties.developerModeStatus` is not `"disabled"`
   (devicectl can leave it out while the tunnel is down; if Developer Mode is really off, xcodebuild fails at start
   with a hint). The tunnel
-  state is not required, because devicectl brings the tunnel up on demand. Not paired → `unauthorized`; anything else
-  (Wi-Fi only, Developer Mode off, missing transport) → `offline`. A device below iOS 18 is `offline`, because the runner cannot install there.
+  state is not required, because devicectl brings the tunnel up on demand. Not paired → `unauthorized`; below iOS 18 →
+  `unsupported` (the runner cannot install there, so the pool fails at once instead of waiting); Wi-Fi only or
+  Developer Mode off → `offline`, with a `stateReason`. Devices without a transport (paired once, not connected)
+  are left out. The default pool lists physical devices only once the device runner build exists, and warns once
+  per process when devicectl fails.
 - **Starting the runner.** For each session the host writes a private copy (mode 0600, in the driver's temp dir) of
   the `.xctestrun` produced by the device build. Because the copy lives elsewhere, every `__TESTROOT__` (which
   xcodebuild resolves to the directory of the `.xctestrun` file) and every relative path is resolved against the

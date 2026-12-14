@@ -112,7 +112,8 @@ test('setup: session .xctestrun with port, token and device id; xcodebuild and i
   const [xb] = spawned(host, 'xcodebuild');
   const [ip] = spawned(host, 'iproxy');
   assert.deepEqual(xb!.args.filter((a) => !a.includes('/')), ['test-without-building', '-xctestrun', '-destination', `id=${UDID}`, '-resultBundlePath']);
-  assert.deepEqual(ip!.args, ['-s', '127.0.0.1', '50000:23456', '-u', UDID]);
+  assert.deepEqual(ip!.args, ['-u', UDID, '-s', '127.0.0.1', '50000:23456']);
+  assert.ok(!existsSync(xb!.args[xb!.args.indexOf('-xctestrun') + 1]!), 'session copy with the token removed once the runner is up');
   assert.deepEqual(rpc.connected, { host: '127.0.0.1', port: 50_000 });
   for (const c of [xb!, ip!]) {
     assert.ok(!c.args.some((a) => a.includes(rpc.token!)), 'token not in argv');
@@ -194,7 +195,7 @@ test('early EOF through the forward counts as not ready yet; a restart uses a fr
   });
   await driver.start();
   assert.ok(polls > 2);
-  assert.deepEqual(spawned(host, 'iproxy').map((c) => c.args[2]), ['50000:23456', '50000:24567']);
+  assert.deepEqual(spawned(host, 'iproxy').map((c) => c.args.at(-1)), ['50000:23456', '50000:24567']);
   assert.ok(spawned(host, 'xcodebuild')[0]!.hasExited(), 'first attempt stopped');
   await driver.dispose();
 });
@@ -326,6 +327,11 @@ test('xcodebuild hints for known failures', () => {
   assert.match(xcodebuildHint(['error: Signing for "appolo-ios-test" requires a development team.'])!, /APPOLO_IOS_TEAM_ID/);
   assert.match(xcodebuildHint(['Developer Mode disabled'])!, /Developer Mode/);
   assert.equal(xcodebuildHint(['** TEST EXECUTE FAILED **']), undefined);
+  // Ordinary words do not trigger hints.
+  for (const line of ['Adding test bundle to the device', 'Device unlocked', 'Feature not available in this build', 'Preparing to test']) {
+    assert.equal(xcodebuildHint([line]), undefined, line);
+  }
+  assert.match(xcodebuildHint(['Preparing iPhone for development. Xcode will continue when iPhone is finished.'])!, /wait until Xcode/);
 });
 
 test('xctestrun rewrite: absolute paths, __TESTHOST__ kept, FormatVersion 1 and 2', () => {
@@ -363,4 +369,103 @@ test('session xctestrun: written 0600, never over an existing file, readable rou
   assert.throws(() => writeSessionXctestrun(art.xctestrun, dest, {}), /EEXIST/);
   assert.throws(() => writeSessionXctestrun(join(art.products, 'nope.xctestrun'), `${dest}2`, {}), XctestrunError);
   assert.ok(!existsSync(`${dest}2`));
+});
+
+test('a permanent xcodebuild failure is not retried', async () => {
+  const { driver, host, rpc } = makeDevice({ readinessTimeoutMs: 1_000 });
+  rpc.on('getHierarchy', () => {
+    const xb = spawned(host, 'xcodebuild').at(-1)!;
+    if (!xb.hasExited()) { xb.stderr.write('error: Signing for "appolo-ios-test" requires a development team.\n'); setImmediate(() => xb.exit(65)); }
+    throw Object.assign(new Error('unavailable'), { code: 14 });
+  });
+  await assert.rejects(driver.start(), (e: Error) => e instanceof DriverNotReadyError && /APPOLO_IOS_TEAM_ID/.test(e.message));
+  assert.equal(spawned(host, 'xcodebuild').length, 1);
+});
+
+test('host port taken by another process: iproxy bind failure or a foreign token rejection moves to another port', async () => {
+  const bind = makeDevice();
+  bind.rpc.on('getHierarchy', () => {
+    const ip = spawned(bind.host, 'iproxy').at(-1)!;
+    if (ip.args.at(-1)!.startsWith('50000:') && !ip.hasExited()) { ip.stderr.write('ERROR: Error creating socket: Address already in use\n'); setImmediate(() => ip.exit(1)); }
+    if (ip.args.at(-1)!.startsWith('50000:')) throw Object.assign(new Error('unavailable'), { code: 14 });
+    return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  });
+  await bind.driver.start();
+  assert.deepEqual(spawned(bind.host, 'iproxy').map((c) => c.args.at(-1)!.split(':')[0]), ['50000', '50001']);
+  assert.deepEqual(bind.rpc.connected, { host: '127.0.0.1', port: 50_001 });
+  await bind.driver.dispose();
+
+  const foreign = makeDevice();
+  foreign.rpc.on('getHierarchy', () => {
+    if (foreign.rpc.connected?.port === 50_000) throw Object.assign(new Error('rejected'), { code: 16 });
+    return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  });
+  await foreign.driver.start();
+  assert.deepEqual(foreign.rpc.connected, { host: '127.0.0.1', port: 50_001 });
+  assert.ok(spawned(foreign.host, 'xcodebuild')[0]!.hasExited(), 'first attempt stopped');
+  await foreign.driver.dispose();
+
+  const always = makeDevice();
+  always.rpc.on('getHierarchy', () => { throw Object.assign(new Error('rejected'), { code: 16 }); });
+  await assert.rejects(always.driver.start(), (e: Error) => e instanceof DriverNotReadyError && e.reason === 'identity_mismatch');
+  assert.equal(spawned(always.host, 'iproxy').length, 3, 'gives up after three ports');
+});
+
+test('SIGINT or abort during readiness stops processes, releases the port and removes the token files', async () => {
+  for (const how of ['sigint', 'abort'] as const) {
+    const { driver, host, rpc, sig, tempRoot } = makeDevice({ readinessTimeoutMs: 60_000 });
+    let up!: () => void;
+    const waiting = new Promise<void>((r) => { up = r; });
+    rpc.on('getHierarchy', async (_req, opts) => {
+      up();
+      await new Promise((r) => opts?.signal?.addEventListener('abort', r, { once: true }));
+      throw new Error('cancelled');
+    });
+    const ac = new AbortController();
+    const started = driver.start(ac.signal);
+    await waiting;
+    if (how === 'sigint') await sig.signals.handle('SIGINT');
+    else ac.abort();
+    await assert.rejects(started, { reason: 'aborted' });
+    assert.ok(host.spawned.every((c) => c.hasExited()), how);
+    assert.deepEqual(readdirSync(tempRoot), [], how);
+  }
+});
+
+test('cleanup does not touch the device after the lease was lost, and ignores a bogus runner url', async () => {
+  const lease = new AbortController();
+  const host = new FakeHost();
+  const state: DevState = { apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: RUNNER_URL }], processes: [{ processIdentifier: 9, executable: `${RUNNER_URL}x` }], calls: [] };
+  const art = deviceArtifacts();
+  const rpc = new FakeRpc(IOS_HIERARCHY);
+  rpc.deviceId = UDID;
+  const driver = new IosDeviceDriver({
+    device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(), leaseSignal: lease.signal,
+    artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp }, signals: fakeSignals().signals, tempRoot: testTempDir('appolo-devtmp-'),
+    readinessTimeoutMs: 2_000, readinessPollMs: 10, helperInstall: { consent: true, allowUnverified: true },
+  });
+  await driver.start();
+  state.processes.push({ processIdentifier: 10, executable: `${RUNNER_URL}x` });
+  lease.abort(new Error('lock stolen'));
+  const before = state.calls.length;
+  await driver.dispose();
+  assert.deepEqual(state.calls.slice(before), [], 'no devicectl call after the lease was lost');
+
+  const bogus = makeDevice({ state: { apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: 'file:///' }], processes: [{ processIdentifier: 1, executable: 'file:///sbin/launchd' }] } });
+  await bogus.driver.start();
+  assert.ok(!bogus.state.calls.some((c) => c.includes('terminate')));
+  await bogus.driver.dispose();
+});
+
+test('the pool fails at once for a phone that is too old, naming the reason', async () => {
+  const { LocalDevicePool } = await import('../pool.js');
+  const old: DeviceInfo = { ...phone, osVersion: '17.5', state: 'unsupported', stateReason: "iOS 17.5 is older than the runner's minimum, iOS 18" };
+  const pool = new LocalDevicePool({
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10, notReadyTimeoutMs: 60_000,
+    discover: async () => [old],
+    createDriver: async () => { throw new Error('must not be created'); },
+  });
+  const started = Date.now();
+  await assert.rejects(pool.acquire({ platform: 'ios' }), /not supported \(iOS 17\.5 is older/);
+  assert.ok(Date.now() - started < 5_000);
 });

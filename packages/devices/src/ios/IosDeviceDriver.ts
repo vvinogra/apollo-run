@@ -11,7 +11,7 @@
  *    a host loopback port to the runner's device port with `iproxy`.
  * 4. Wait for a real hierarchy read, check token and device id, send app ids.
  */
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,10 @@ export const DEFAULT_DEVICE_READINESS_TIMEOUT_MS = 120_000;
 export const DEVICE_PORT_RANGE = { start: 22_000, end: 31_999 } as const;
 
 const FIRST_ATTEMPT_SHARE = 2 / 3;
+/** Host ports tried when ours is taken by another process between allocation and iproxy's bind. */
+const PORT_ATTEMPTS = 3;
+/** Bound on each devicectl call made while cleaning up, so dispose and Ctrl-C stay quick. */
+const CLEANUP_DEVICECTL_MS = 5_000;
 
 export interface IosDeviceArtifacts {
   /** The `.xctestrun` written by `scripts/build-drivers-ios.sh --device`. */
@@ -74,23 +78,37 @@ export function resolveIosDeviceArtifacts(env: NodeJS.ProcessEnv = process.env):
   return { xctestrun, runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_DEVICE_RUNNER_SHA256']) };
 }
 
-/** Known xcodebuild failures on devices, mapped to what the user should do. */
-const HINTS: [RegExp, string][] = [
-  [/locked/i, 'unlock the device and keep it unlocked while tests run'],
-  [/not been explicitly trusted|untrusted developer|Verify the Developer App certificate|invalid code signature|profile has not been/i,
-    'trust the developer profile on the device: Settings > General > VPN & Device Management'],
-  [/Developer Disk Image|DDI|could not mount/i, 'the Developer Disk Image is not mounted: open Xcode > Window > Devices and Simulators with the device connected'],
-  [/Developer Mode/i, 'turn on Developer Mode: Settings > Privacy & Security > Developer Mode'],
-  [/No signing certificate|requires a development team|provisioning profile|Code ?Sign(ing)? Error|errSecInternalComponent/i,
-    'signing failed: rebuild the runner with APPOLO_IOS_TEAM_ID set (see docs/ios-real-devices.md)'],
-  [/Unable to find a destination|is busy|preparing|not available/i, 'Xcode cannot use the device yet: wait until Xcode has finished preparing it'],
+/** Known xcodebuild failures on devices, mapped to what the user should do. `permanent`: a retry cannot help. */
+const HINTS: { re: RegExp; hint: string; permanent: boolean }[] = [
+  { re: /\b(device|iPhone|iPad) (is|was) (passcode )?locked\b|\bunlock (the|your) device\b|passcode protected/i,
+    hint: 'unlock the device and keep it unlocked while tests run', permanent: true },
+  { re: /has not been explicitly trusted|untrusted developer|Verify the Developer App certificate|invalid code signature|profile has not been/i,
+    hint: 'trust the developer profile on the device: Settings > General > VPN & Device Management', permanent: true },
+  { re: /Developer Disk Image|\bDDI\b|could not mount/i,
+    hint: 'the Developer Disk Image is not mounted: open Xcode > Window > Devices and Simulators with the device connected', permanent: true },
+  { re: /Developer Mode (is )?(disabled|off|not enabled)|enable Developer Mode/i,
+    hint: 'turn on Developer Mode: Settings > Privacy & Security > Developer Mode', permanent: true },
+  { re: /No signing certificate|requires a development team|provisioning profile|Code ?Sign(ing)? Error|errSecInternalComponent/i,
+    hint: 'signing failed: rebuild the runner with APPOLO_IOS_TEAM_ID set (see docs/ios-real-devices.md)', permanent: true },
+  { re: /Unable to find a destination|\bdevice is busy\b|still preparing|Preparing .* for development/i,
+    hint: 'Xcode cannot use the device yet: wait until Xcode has finished preparing it', permanent: false },
 ];
 
 /** A hint for the first known failure in xcodebuild's output, if any. */
 export function xcodebuildHint(lines: readonly string[]): string | undefined {
-  const text = lines.join('\n');
-  return HINTS.find(([re]) => re.test(text))?.[1];
+  return matchHint(lines)?.hint;
 }
+
+function matchHint(lines: readonly string[]): (typeof HINTS)[number] | undefined {
+  const text = lines.join('\n');
+  return HINTS.find(({ re }) => re.test(text));
+}
+
+/** iproxy could not bind its host port (another process has it). */
+const PORT_TAKEN = /address already in use|could not bind|bind\(\) failed|EADDRINUSE/i;
+
+/** An error from startAndAwaitReady that a different host port may fix. */
+class PortTakenError extends DriverNotReadyError {}
 
 export class IosDeviceDriver extends GrpcDriverBase {
   private readonly devicectl: Devicectl;
@@ -109,6 +127,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private hostPort = 0;
   private devicePort = 0;
   private starts = 0;
+  private sessionFile = '';
   private logs: CaptureProcess | null = null;
   /** Apps this driver installed in this lease: bundle id -> file. */
   private readonly installed = new Map<string, string>();
@@ -149,8 +168,34 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.cleanup.add('port', () => this.ports.release(this.udid));
     this.cleanup.add('runner', () => this.stopRunner());
     this.cleanup.add('rpc', () => this.rpc.close());
-    this.hostPort = await this.ports.allocate(this.udid);
-    await this.startAndAwaitReady(signal);
+    // Runs first on cleanup (LIFO): the session files hold the token.
+    this.cleanup.add('session-files', () => this.removeSessionFiles());
+    // The host port was only probed; another process can bind it before iproxy
+    // does. Then iproxy fails to bind, or our client reaches that process's
+    // forward and our token is rejected: move to another port.
+    const tried = new Set<number>();
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      this.hostPort = await this.ports.allocate(this.udid, { exclude: tried });
+      tried.add(this.hostPort);
+      try {
+        await this.startAndAwaitReady(signal);
+        return;
+      } catch (e) {
+        const portIssue = e instanceof PortTakenError || (e instanceof DriverNotReadyError && e.reason === 'identity_mismatch' && /rejected our session token/.test(e.message));
+        if (!portIssue || attempt + 1 >= PORT_ATTEMPTS || signal.aborted) throw e;
+        await this.stopRunner();
+        await this.ports.release(this.udid);
+      }
+    }
+  }
+
+  private removeSessionFiles(): void {
+    const dir = this.tempDir;
+    if (!dir || !existsSync(dir)) return;
+    for (const f of readdirSync(dir)) {
+      if (/^session-\d+\.xctestrun$|^result-\d+\.xcresult$/.test(f)) rmSync(join(dir, f), { recursive: true, force: true });
+    }
   }
 
   /** Start runner and forward, wait for readiness (one restart within one deadline), then identity and app ids. */
@@ -161,7 +206,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
     } catch (e) {
-      if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
+      if (!(e instanceof DriverNotReadyError) || e instanceof PortTakenError || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
+      // A locked device, an untrusted profile or a signing error will fail the same way again.
+      if (matchHint(this.xcodebuildLog.recent(40))?.permanent) throw e;
       if (deadline - this.clock.now() <= 0) throw e;
       await this.stopRunner();
       signal.throwIfAborted();
@@ -170,6 +217,8 @@ export class IosDeviceDriver extends GrpcDriverBase {
       this.startProcesses();
       await this.awaitReady(signal, remaining);
     }
+    // xcodebuild has read the session copy by now; do not keep the token on disk longer than needed.
+    rmSync(this.sessionFile, { force: true });
     await this.verifyDriverIdentity(signal);
     await this.syncAppIds(signal);
   }
@@ -180,6 +229,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     const n = ++this.starts;
     const dir = this.tempDir!;
     const session = join(dir, `session-${n}.xctestrun`);
+    this.sessionFile = session;
     try {
       writeSessionXctestrun(this.artifacts.xctestrun, session, {
         port: String(this.devicePort), appoloToken: this.sessionToken, appoloDeviceId: this.udid,
@@ -196,7 +246,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     attachRing(xb, this.xcodebuildLog);
     this.xcodebuild = xb;
     this.iproxyLog = new LineRing(10);
-    const ip = this.spawn(this.tools.iproxy, ['-s', '127.0.0.1', `${this.hostPort}:${this.devicePort}`, '-u', this.udid], { env: process.env });
+    const ip = this.spawn(this.tools.iproxy, ['-u', this.udid, '-s', '127.0.0.1', `${this.hostPort}:${this.devicePort}`], { env: process.env });
     attachRing(ip, this.iproxyLog);
     this.iproxy = ip;
     this.rpc.connect('127.0.0.1', this.hostPort, { token: this.sessionToken });
@@ -205,6 +255,15 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
     const xb = this.xcodebuild;
     const ip = this.iproxy;
+    return this.awaitReadyInner(signal, timeoutMs, xb, ip).catch((e: unknown) => {
+      if (e instanceof DriverNotReadyError && e.reason === 'process_exited' && ip?.hasExited() && !xb?.hasExited() && PORT_TAKEN.test(this.iproxyLog.recent(10).join('\n'))) {
+        throw new PortTakenError('process_exited', e.message, { cause: e });
+      }
+      throw e;
+    });
+  }
+
+  private awaitReadyInner(signal: AbortSignal, timeoutMs: number, xb: ChildHandle | null, ip: ChildHandle | null): Promise<void> {
     return awaitDriverReady(this.rpc, {
       platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
       now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
@@ -234,7 +293,8 @@ export class IosDeviceDriver extends GrpcDriverBase {
       throw new DriverNotReadyError('grpc_unreachable', `cannot list apps on ${this.udid}: ${(e as Error).message}`, { cause: e });
     }
     const url = apps.find((a) => a.bundleId === IOS_DRIVER_RUNNER_BUNDLE_ID)?.url;
-    if (!url) return;
+    // Use the url as a prefix only if it really names an installed app bundle.
+    if (!url || !/^file:\/\/\/.+\/Bundle\/Application\/[^/]+\/[^/]+\.app\/?$/.test(url)) return;
     const prefix = url.endsWith('/') ? url : `${url}/`;
     const procs = await this.devicectl.listProcesses(this.udid, signal).catch(() => []);
     for (const p of procs) {
@@ -248,8 +308,19 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.xcodebuild = null;
     this.iproxy = null;
     await Promise.all([xb ? stopChild(xb, { graceMs: 5_000 }) : undefined, ip ? stopChild(ip, { graceMs: 1_000 }) : undefined]);
-    // Ending xcodebuild does not always end the runner on the device.
-    await this.terminateLeftoverRunners().catch(() => undefined);
+    // Ending xcodebuild does not always end the runner on the device. After the
+    // lease is lost another process may own the device and its runner: leave it.
+    if (this.leaseLost()) return;
+    await this.terminateLeftoverRunners(AbortSignal.timeout(CLEANUP_DEVICECTL_MS)).catch(() => undefined);
+  }
+
+  private leaseLost(): boolean {
+    try {
+      this.withLease();
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
@@ -358,16 +429,19 @@ export class IosDeviceDriver extends GrpcDriverBase {
 
   async startLogCapture(path: string): Promise<void> {
     if (this.logs?.running) throw new DriverActionError('startLogCapture', 'log capture already running');
+    this.assertAlive();
     const cap = new CaptureProcess(this.spawn, 'idevicesyslog');
+    // Registered before the process exists, so dispose or Ctrl-C during start stops it.
+    const unregister = this.cleanup.add('device-log', () => cap.stop().then(() => undefined));
     try {
       await cap.start(this.tools.idevicesyslog, ['-u', this.udid], { pipeStdoutTo: path });
     } catch (e) {
+      unregister();
       const missing = /ENOENT/.test((e as Error).message);
       throw new DriverActionError('startLogCapture', missing
         ? 'idevicesyslog is not installed (brew install libimobiledevice)'
         : (e as Error).message, { cause: e });
     }
-    this.cleanup.add('device-log', () => cap.stop().then(() => undefined));
     this.logs = cap;
   }
 

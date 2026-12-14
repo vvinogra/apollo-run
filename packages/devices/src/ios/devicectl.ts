@@ -207,16 +207,20 @@ export function parseDeviceProcesses(result: Record<string, unknown>): DevicePro
  */
 export function deviceStateOf(d: CoreDevice): NonNullable<DeviceInfo['state']> {
   if (d.pairingState !== 'paired') return 'unauthorized';
+  const major = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
+  // Waiting cannot fix an old OS: not a transient state, so the pool fails fast.
+  if (Number.isFinite(major) && major < MIN_IOS_DEVICE_MAJOR) return 'unsupported';
   if (d.transportType !== 'wired') return 'offline';
   if (d.developerModeStatus === 'disabled') return 'offline';
-  const major = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
-  if (!Number.isFinite(major) || major < MIN_IOS_DEVICE_MAJOR) return 'offline';
+  if (!Number.isFinite(major)) return 'offline';
   return 'ready';
 }
 
 /** Why a device is not ready, in words a user can act on; undefined when it is ready. */
 export function notReadyReason(d: CoreDevice): string | undefined {
   if (d.pairingState !== 'paired') return 'not paired: unlock the device and tap Trust';
+  const old = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
+  if (Number.isFinite(old) && old < MIN_IOS_DEVICE_MAJOR) return `iOS ${d.osVersion} is older than the runner's minimum, iOS ${MIN_IOS_DEVICE_MAJOR}`;
   if (d.transportType !== 'wired') return d.transportType ? `connected over ${d.transportType}; connect it with a cable` : 'not connected; connect it with a cable';
   if (d.developerModeStatus === 'disabled') return 'Developer Mode is off (Settings > Privacy & Security > Developer Mode)';
   const major = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);

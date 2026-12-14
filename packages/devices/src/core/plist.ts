@@ -275,8 +275,11 @@ export function parseXmlPlist(text: string): PlistValue {
 
 function escapeXml(s: string): string {
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s)) throw new PlistError('control characters cannot be written to an XML plist');
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/.test(s) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s)) {
+    throw new PlistError('characters that XML cannot hold (control characters, U+FFFE/U+FFFF, lone surrogates)');
+  }
+  // \r is escaped so XML end-of-line handling does not turn it into \n.
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;');
 }
 
 /** Write a value as an XML property list (what xcodebuild writes for `.xctestrun`). */
@@ -293,7 +296,7 @@ export function serializeXmlPlist(value: PlistValue): string {
     else if (typeof v === 'boolean') out.push(`${indent}<${v ? 'true' : 'false'}/>`);
     else if (typeof v === 'number') {
       if (!Number.isFinite(v)) throw new PlistError('non-finite number');
-      out.push(Number.isInteger(v) ? `${indent}<integer>${v}</integer>` : `${indent}<real>${v}</real>`);
+      out.push(Number.isSafeInteger(v) ? `${indent}<integer>${v}</integer>` : `${indent}<real>${v}</real>`);
     } else if (v instanceof Date) out.push(`${indent}<date>${v.toISOString().replace(/\.\d{3}Z$/, 'Z')}</date>`);
     else if (Buffer.isBuffer(v)) out.push(`${indent}<data>${v.toString('base64')}</data>`);
     else if (Array.isArray(v)) {

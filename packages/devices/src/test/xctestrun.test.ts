@@ -69,7 +69,47 @@ test('session xctestrun: written 0600, never over an existing file, readable rou
 test('XML plist writer: escapes, types and refusals', () => {
   const v = { s: 'a<b>&c', n: 3, r: 1.5, t: true, f: false, d: new Date('2026-01-02T03:04:05Z'), b: Buffer.from([1, 2]), a: ['x', { k: 'v' }], e: {} };
   assert.deepEqual(parseXmlPlist(serializeXmlPlist(v)), v);
-  assert.throws(() => serializeXmlPlist({ bad: 'a\u0001b' }), /control characters/);
+  assert.throws(() => serializeXmlPlist({ bad: 'a\u0001b' }), /XML cannot hold/);
   assert.throws(() => serializeXmlPlist({ n: Number.NaN }), /non-finite/);
   assert.throws(() => serializeXmlPlist(null), /null/);
+});
+
+test('xctestrun: other placeholders kept, relative products dir, many targets, env precedence, whole-document __TESTROOT__', () => {
+  const doc: Record<string, PlistValue> = {
+    __xctestrun_metadata__: { FormatVersion: 2, Note: '__TESTROOT__/meta' },
+    TestConfigurations: [
+      { Name: 'A', TestTargets: [
+        { TestHostPath: '__PLATFORMS__/iPhoneOS.platform/Developer/Library/Xcode/Agents/xctest', TestBundlePath: '__TESTROOT__/Debug-iphoneos/Unit.xctest',
+          EnvironmentVariables: { port: 'old', KEEP: '1' }, UITargetAppEnvironmentVariables: { DYLD_FRAMEWORK_PATH: '__TESTROOT__/Debug-iphoneos', LIST: ['__TESTROOT__/x'] } },
+        { TestHostPath: '__TESTROOT__/Debug-iphoneos/R.app' },
+      ] },
+      { Name: 'B', TestTargets: [{ TestHostPath: 'Debug-iphoneos/R2.app' }] },
+    ],
+  };
+  assert.equal(rewriteXctestrun(doc, 'rel/Products', { port: 'new' }), 3);
+  const abs = join(process.cwd(), 'rel/Products');
+  const [a, b, c] = testTargets(doc);
+  assert.equal(a!['TestHostPath'], '__PLATFORMS__/iPhoneOS.platform/Developer/Library/Xcode/Agents/xctest');
+  assert.equal(a!['TestBundlePath'], `${abs}/Debug-iphoneos/Unit.xctest`);
+  assert.deepEqual(a!['EnvironmentVariables'], { port: 'new', KEEP: '1' }, 'session values win, others kept');
+  assert.deepEqual(a!['UITargetAppEnvironmentVariables'], { DYLD_FRAMEWORK_PATH: `${abs}/Debug-iphoneos`, LIST: [`${abs}/x`] });
+  assert.equal(b!['TestHostPath'], `${abs}/Debug-iphoneos/R.app`);
+  assert.equal(c!['TestHostPath'], `${abs}/Debug-iphoneos/R2.app`);
+  assert.ok(!serializeXmlPlist(doc).includes('__TESTROOT__'));
+  // No FormatVersion means version 1.
+  const v1: Record<string, PlistValue> = { T: { TestHostPath: '__TESTROOT__/R.app' } };
+  assert.equal(rewriteXctestrun(v1, '/p', {}), 1);
+  assert.equal((v1['T'] as Record<string, PlistValue>)['TestHostPath'], '/p/R.app');
+});
+
+test('xctestrun: unreadable source is an XctestrunError', () => {
+  const dir = testTempDir('appolo-sess-');
+  assert.throws(() => writeSessionXctestrun(dir, join(dir, 'out.xctestrun'), {}), XctestrunError, 'a directory (EISDIR)');
+});
+
+test('XML plist writer: carriage returns survive, invalid characters and huge integers handled', () => {
+  assert.deepEqual(parseXmlPlist(serializeXmlPlist({ s: 'a\r\nb' })), { s: 'a\r\nb' });
+  assert.throws(() => serializeXmlPlist({ s: '￿' }), /XML cannot hold/);
+  assert.throws(() => serializeXmlPlist({ s: '\ud800x' }), /XML cannot hold/);
+  assert.match(serializeXmlPlist({ n: 1e21 }), /<real>1e\+21<\/real>/);
 });

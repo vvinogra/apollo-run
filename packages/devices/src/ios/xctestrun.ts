@@ -13,7 +13,7 @@
  * FormatVersion 1 (one dict per test target at the top level) and 2
  * (`TestConfigurations[].TestTargets[]`) are both handled.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { parsePlist, PlistError, serializeXmlPlist, type PlistValue } from '../core/plist.js';
 
@@ -30,9 +30,12 @@ function isDict(v: PlistValue | undefined): v is Dict {
   return !!v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date) && !Buffer.isBuffer(v);
 }
 
+/** xcodebuild placeholders other than __TESTROOT__ (`__TESTHOST__`, `__PLATFORMS__`, ...) are resolved by xcodebuild. */
+const PLACEHOLDER = /^__[A-Z]+__(\/|$)/;
+
 function fixPath(p: string, productsDir: string): string {
   const replaced = p.split('__TESTROOT__').join(productsDir);
-  if (replaced.startsWith('__TESTHOST__') || isAbsolute(replaced)) return replaced;
+  if (PLACEHOLDER.test(replaced) || isAbsolute(replaced)) return replaced;
   return resolve(productsDir, replaced);
 }
 
@@ -53,6 +56,7 @@ export function testTargets(doc: Dict): Dict[] {
 
 /** Rewrite a parsed `.xctestrun` in place for one session. Returns the number of test targets changed. */
 export function rewriteXctestrun(doc: Dict, productsDir: string, env: Record<string, string>): number {
+  productsDir = resolve(productsDir);
   const targets = testTargets(doc);
   if (targets.length === 0) throw new XctestrunError('the .xctestrun file has no test targets');
   for (const t of targets) {
@@ -61,13 +65,13 @@ export function rewriteXctestrun(doc: Dict, productsDir: string, env: Record<str
       const list = t[k];
       if (Array.isArray(list)) t[k] = list.map((p) => (typeof p === 'string' ? fixPath(p, productsDir) : p));
     }
-    // Any other value that names the test root (e.g. DYLD paths in the environment).
-    replaceTestRoot(t, productsDir);
     for (const key of ['EnvironmentVariables', 'TestingEnvironmentVariables']) {
       const cur = isDict(t[key]) ? t[key] : {};
       t[key] = { ...cur, ...env };
     }
   }
+  // Any other value that names the test root (DYLD paths in the environment, metadata).
+  replaceTestRoot(doc, productsDir);
   return targets.length;
 }
 
@@ -91,12 +95,19 @@ export function writeSessionXctestrun(source: string, dest: string, env: Record<
   try {
     doc = parsePlist(readFileSync(source));
   } catch (e) {
-    if (e instanceof PlistError || (e as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (e instanceof PlistError || (e as NodeJS.ErrnoException).code !== undefined || e instanceof RangeError) {
       throw new XctestrunError(`cannot read ${source}: ${(e as Error).message}`);
     }
     throw e;
   }
   if (!isDict(doc)) throw new XctestrunError(`${source} is not a dictionary`);
-  rewriteXctestrun(doc, productsDir, env);
-  writeFileSync(dest, serializeXmlPlist(doc), { mode: 0o600, flag: 'wx' });
+  rewriteXctestrun(doc, resolve(productsDir), env);
+  const text = serializeXmlPlist(doc);
+  try {
+    writeFileSync(dest, text, { mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    // A partial file would hold the token: remove it unless it was someone else's file.
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') rmSync(dest, { force: true });
+    throw e;
+  }
 }

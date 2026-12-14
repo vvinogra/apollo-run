@@ -9,8 +9,10 @@
 #   scripts/build-drivers-ios.sh --device             signed build for real devices; needs
 #                                                     APPOLO_IOS_TEAM_ID (your Apple team id)
 #   scripts/build-drivers-ios.sh --device --unsigned  device build without signing (CI compile check)
-# Optional: APPOLO_IOS_BUNDLE_ID_PREFIX (default app.appolo) when your team cannot use the
-# app.appolo.* bundle ids. See docs/ios-real-devices.md. No signing material is stored here.
+# Optional, --device only: APPOLO_IOS_BUNDLE_ID_PREFIX (default app.appolo) when your team
+# cannot use the app.appolo.* bundle ids; APPOLO_IOS_ASC_KEY_PATH, APPOLO_IOS_ASC_KEY_ID and
+# APPOLO_IOS_ASC_KEY_ISSUER_ID (an App Store Connect API key) for provisioning without an
+# Xcode account signed in. See docs/ios-real-devices.md. No signing material is stored here.
 # Needs: macOS, Xcode 16+, protoc, protoc-gen-swift (swift-protobuf 1.33.x) and
 # protoc-gen-grpc-swift-2 (grpc-swift-protobuf 2.1.x), e.g.
 #   brew install protobuf swift-protobuf
@@ -29,6 +31,9 @@ done
 if [[ "$SIGN" == no && "$MODE" != device ]]; then
   printf -- '--unsigned only applies to --device (simulator builds are always unsigned)\n' >&2; exit 2
 fi
+if [[ "$MODE" != device && -n "${APPOLO_IOS_BUNDLE_ID_PREFIX:-}" ]]; then
+  printf 'APPOLO_IOS_BUNDLE_ID_PREFIX only applies to --device (the simulator runner keeps app.appolo.*)\n' >&2; exit 2
+fi
 BUNDLE_PREFIX="${APPOLO_IOS_BUNDLE_ID_PREFIX:-app.appolo}"
 if [[ ! "$BUNDLE_PREFIX" =~ ^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$ ]]; then
   printf 'APPOLO_IOS_BUNDLE_ID_PREFIX must look like com.example.appolo, got: %s\n' "$BUNDLE_PREFIX" >&2; exit 2
@@ -44,6 +49,26 @@ if [[ "$MODE" == device && "$SIGN" == yes ]]; then
   if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
     printf 'APPOLO_IOS_TEAM_ID must be the 10-character team id (letters and digits), got: %s\n' "$TEAM" >&2; exit 2
   fi
+fi
+ASC_AUTH=()
+ASC_PATH="${APPOLO_IOS_ASC_KEY_PATH:-}"; ASC_ID="${APPOLO_IOS_ASC_KEY_ID:-}"; ASC_ISSUER="${APPOLO_IOS_ASC_KEY_ISSUER_ID:-}"
+if [[ -n "$ASC_PATH$ASC_ID$ASC_ISSUER" ]]; then
+  if [[ "$MODE" != device || "$SIGN" != yes ]]; then
+    printf 'APPOLO_IOS_ASC_KEY_* only apply to a signed --device build\n' >&2; exit 2
+  fi
+  if [[ -z "$ASC_PATH" || -z "$ASC_ID" || -z "$ASC_ISSUER" ]]; then
+    printf 'set all of APPOLO_IOS_ASC_KEY_PATH, APPOLO_IOS_ASC_KEY_ID and APPOLO_IOS_ASC_KEY_ISSUER_ID, or none\n' >&2; exit 2
+  fi
+  if [[ ! "$ASC_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+    printf 'APPOLO_IOS_ASC_KEY_ID must be the 10-character key id, got: %s\n' "$ASC_ID" >&2; exit 2
+  fi
+  if [[ ! "$ASC_ISSUER" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    printf 'APPOLO_IOS_ASC_KEY_ISSUER_ID must be a UUID, got: %s\n' "$ASC_ISSUER" >&2; exit 2
+  fi
+  if [[ ! -f "$ASC_PATH" ]]; then
+    printf 'APPOLO_IOS_ASC_KEY_PATH is not a file: %s\n' "$ASC_PATH" >&2; exit 2
+  fi
+  ASC_AUTH=(-authenticationKeyPath "$ASC_PATH" -authenticationKeyID "$ASC_ID" -authenticationKeyIssuerID "$ASC_ISSUER")
 fi
 
 # Writes appolo-checksums.json (artifact file name -> SHA-256) into a directory.
@@ -98,7 +123,10 @@ test -f "$GENERATED/appolo/driver.pb.swift"
 test -f "$GENERATED/appolo/driver.grpc.swift"
 
 if [[ "$MODE" == device ]]; then
+  # Unsigned builds go elsewhere: the host picks up .derived-data-device, and an
+  # unsigned runner there would pass its checks and fail late on the device.
   DEVICE_DERIVED="$IOS_ROOT/.derived-data-device"
+  [[ "$SIGN" == yes ]] || DEVICE_DERIVED="$IOS_ROOT/.derived-data-device-unsigned"
   DEVICE_PRODUCTS="$DEVICE_DERIVED/Build/Products"
   rm -rf "$DEVICE_DERIVED"
   SIGNING=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="")
@@ -106,12 +134,13 @@ if [[ "$MODE" == device ]]; then
   if [[ "$SIGN" == yes ]]; then
     # Command-line settings override the project's (unsigned, manual) target settings.
     SIGNING=(CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$TEAM")
-    PROVISIONING=(-allowProvisioningUpdates)
+    PROVISIONING=(-allowProvisioningUpdates ${ASC_AUTH[@]+"${ASC_AUTH[@]}"})
   fi
   xcodebuild \
     -project "$PROJECT_PATH" \
     -scheme appolo-ios \
     -configuration Debug \
+    -sdk iphoneos \
     -destination 'generic/platform=iOS' \
     -derivedDataPath "$DEVICE_DERIVED" \
     ${PROVISIONING[@]+"${PROVISIONING[@]}"} \
@@ -124,6 +153,10 @@ if [[ "$MODE" == device ]]; then
   XCTESTRUNS=("$DEVICE_PRODUCTS"/*.xctestrun)
   shopt -u nullglob
   [[ ${#XCTESTRUNS[@]} -eq 1 ]] || { printf 'Expected one .xctestrun in %s, found %d\n' "$DEVICE_PRODUCTS" "${#XCTESTRUNS[@]}" >&2; exit 1; }
+  if [[ "$SIGN" == no ]]; then
+    printf 'iOS device runner compiled (unsigned, not usable on a device): %s\n' "${XCTESTRUNS[0]}"
+    exit 0
+  fi
   # Sidecar checksum: catches a runner that changed or got corrupted after this build
   # (it cannot be pinned in the repo, because every team signs its own runner).
   rm -f "$DEVICE_PRODUCTS/Debug-iphoneos/appolo-checksums.json"

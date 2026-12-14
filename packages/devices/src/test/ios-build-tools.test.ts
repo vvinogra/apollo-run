@@ -13,10 +13,12 @@ import { testTempDir } from './helpers.js';
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const buildScript = join(root, 'scripts', 'build-drivers-ios.sh');
 const signingCheck = join(root, 'scripts', 'check-signing-material.mjs');
+// Built at run time so this file holds no key header the repo check would flag.
+const PEM = (kind: string): string => `${'-'.repeat(5)}BEGIN ${kind}${'-'.repeat(5)}\nabc\n${'-'.repeat(5)}END ${kind}${'-'.repeat(5)}\n`;
 
 function build(args: string[], env: Record<string, string> = {}): { code: number | null; err: string } {
   // A PATH without the build tools: these checks must fail before any tool is looked up.
-  const r = spawnSync('bash', [buildScript, ...args], { env: { PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
+  const r = spawnSync(buildScript, args, { env: { PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
   return { code: r.status, err: r.stderr };
 }
 
@@ -42,10 +44,33 @@ test('build script option checks', () => {
   assert.match(unsigned.err, /missing tool/);
   const signed = build(['--device'], { APPOLO_IOS_TEAM_ID: 'ABCDE12345', APPOLO_IOS_BUNDLE_ID_PREFIX: 'com.example.qa' });
   assert.match(signed.err, /missing tool/);
+  // The bundle prefix only changes device builds; the simulator runner keeps app.appolo.*.
+  const simPrefix = build([], { APPOLO_IOS_BUNDLE_ID_PREFIX: 'com.example.qa' });
+  assert.equal(simPrefix.code, 2);
+  assert.match(simPrefix.err, /only applies to --device/);
 });
 
-function checkSigning(files: Record<string, string>): { code: number | null; out: string } {
+test('build script: App Store Connect API key options are all-or-nothing and validated', () => {
+  const team = { APPOLO_IOS_TEAM_ID: 'ABCDE12345' };
+  const dir = testTempDir('appolo-asc-');
+  const key = join(dir, 'AuthKey.p8');
+  writeFileSync(key, 'x');
+  const good = { ...team, APPOLO_IOS_ASC_KEY_PATH: key, APPOLO_IOS_ASC_KEY_ID: 'KEY1234567', APPOLO_IOS_ASC_KEY_ISSUER_ID: '69a6de70-03db-47e3-e053-5b8c7c11a4d1' };
+  assert.match(build(['--device'], good).err, /missing tool/);
+  const partial = build(['--device'], { ...team, APPOLO_IOS_ASC_KEY_ID: 'KEY1234567' });
+  assert.equal(partial.code, 2);
+  assert.match(partial.err, /or none/);
+  assert.match(build(['--device'], { ...good, APPOLO_IOS_ASC_KEY_ID: '-x' }).err, /10-character key id/);
+  assert.match(build(['--device'], { ...good, APPOLO_IOS_ASC_KEY_ISSUER_ID: 'nope' }).err, /must be a UUID/);
+  assert.match(build(['--device'], { ...good, APPOLO_IOS_ASC_KEY_PATH: join(dir, 'missing.p8') }).err, /is not a file/);
+  const unsigned = build(['--device', '--unsigned'], { APPOLO_IOS_ASC_KEY_ID: 'KEY1234567' });
+  assert.equal(unsigned.code, 2);
+  assert.match(unsigned.err, /only apply to a signed --device build/);
+});
+
+function checkSigning(files: Record<string, string>, git = false): { code: number | null; out: string } {
   const dir = testTempDir('appolo-signing-');
+  if (git) assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(join(dir, rel, '..'), { recursive: true });
     writeFileSync(join(dir, rel), body);
@@ -66,15 +91,38 @@ test('signing-material check: profiles, certificates, keys and team ids fail', (
     ['certs/dist.p12', 'x', /signing file/],
     ['certs/apple.cer', 'x', /signing file/],
     ['keys/AuthKey_ABC.p8', 'x', /signing file/],
-    ['keys/server.pem', '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n', /private key/],
+    ['certs/apple.crt', 'x', /signing file/],
+    ['login.keychain-db', 'x', /signing file/],
+    ['keys/server.pem', PEM('PRIVATE KEY'), /private key/],
+    ['notes/id_ed25519', PEM('OPENSSH PRIVATE KEY'), /private key/],
+    ['config/secret.txt', PEM('EC PRIVATE KEY'), /private key/],
     ['drivers/x.xcodeproj/project.pbxproj', 'DEVELOPMENT_TEAM = ABCDE12345;\n', /DEVELOPMENT_TEAM = ABCDE12345/],
+    ['drivers/x.xcodeproj/project.pbxproj', '"DEVELOPMENT_TEAM[sdk=iphoneos*]" = ABCDE12345;\n', /DEVELOPMENT_TEAM\[sdk=iphoneos\*\] = ABCDE12345/],
+    ['drivers/Signing.xcconfig', 'DEVELOPMENT_TEAM = ABCDE12345\n', /DEVELOPMENT_TEAM = ABCDE12345/],
+    ['ios/build/dist/dist.p12', 'x', /signing file/],
   ] as const) {
     const r = checkSigning({ [file]: body });
     assert.equal(r.code, 1, file);
     assert.match(r.out, re, file);
   }
-  // Ignored build output and dependencies.
-  assert.equal(checkSigning({ 'node_modules/pkg/test.p12': 'x', 'drivers/ios/.derived-data-device/x.mobileprovision': 'x' }).code, 0);
+  // Without git: only .git and node_modules are skipped.
+  assert.equal(checkSigning({ 'node_modules/pkg/test.p12': 'x' }).code, 0);
+  assert.equal(checkSigning({ 'drivers/ios/.derived-data-device/x.mobileprovision': 'x' }).code, 1);
+});
+
+test('signing-material check: in a git work tree, ignored files are skipped and untracked ones are checked', () => {
+  const ignore = { '.gitignore': 'ios/.derived-data-device/\n' };
+  assert.equal(checkSigning({ ...ignore, 'ios/.derived-data-device/embedded.mobileprovision': 'x' }, true).code, 0);
+  const r = checkSigning({ ...ignore, 'ios/build/dist.p12': 'x' }, true);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /ios\/build\/dist\.p12/);
+});
+
+test('signed device output is gitignored', () => {
+  for (const dir of ['.derived-data-device', '.derived-data-device-unsigned']) {
+    const r = spawnSync('git', ['-C', root, 'check-ignore', '-q', `drivers/ios/${dir}/x.mobileprovision`]);
+    assert.equal(r.status, 0, dir);
+  }
 });
 
 test('runner bundle id comes from the .xctestrun (custom bundle prefix), else undefined', () => {
@@ -87,5 +135,8 @@ test('runner bundle id comes from the .xctestrun (custom bundle prefix), else un
   assert.equal(runnerBundleIdFromXctestrun(file), 'com.example.qa.iosUITests.xctrunner');
   writeFileSync(join(dir, 'b.xctestrun'), serializeXmlPlist({ T: { TestHostBundleIdentifier: '--evil' } }));
   assert.equal(runnerBundleIdFromXctestrun(join(dir, 'b.xctestrun')), undefined);
+  // Only an XCUITest runner id: another app's id must not be whitelisted or terminated as a leftover.
+  writeFileSync(join(dir, 'c.xctestrun'), serializeXmlPlist({ T: { TestHostBundleIdentifier: 'com.apple.Preferences' } }));
+  assert.equal(runnerBundleIdFromXctestrun(join(dir, 'c.xctestrun')), undefined);
   assert.equal(runnerBundleIdFromXctestrun(join(dir, 'missing.xctestrun')), undefined);
 });

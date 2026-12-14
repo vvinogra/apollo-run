@@ -57,12 +57,17 @@ export interface IosDeviceArtifacts {
   runnerBundleId?: string;
 }
 
+/** An XCUITest runner's bundle id (`<prefix>.xctrunner`). Anything else is never installed, whitelisted or terminated as ours. */
+export function isRunnerBundleId(id: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.xctrunner$/.test(id);
+}
+
 /** The runner's bundle id as the build recorded it in the `.xctestrun`; undefined when it cannot be read. */
 export function runnerBundleIdFromXctestrun(file: string): string | undefined {
   try {
     const doc = parsePlist(readFileSync(file)) as Record<string, PlistValue>;
     const id = testTargets(doc).map((t) => t['TestHostBundleIdentifier']).find((v): v is string => typeof v === 'string' && v.length > 0);
-    return id && /^[A-Za-z][A-Za-z0-9.-]*$/.test(id) ? id : undefined;
+    return id && isRunnerBundleId(id) ? id : undefined;
   } catch {
     return undefined;
   }
@@ -158,6 +163,10 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.spawn = opts.spawn ?? defaultSpawner;
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosDeviceArtifacts();
+    const ownId = this.artifacts.runnerBundleId;
+    if (ownId !== undefined && !isRunnerBundleId(ownId)) {
+      throw new TypeError(`artifacts.runnerBundleId must be an XCUITest runner id ending in .xctrunner, got: ${ownId}`);
+    }
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_DEVICE_READINESS_TIMEOUT_MS;
     this.readinessPollMs = opts.readinessPollMs ?? 1_000;
     const env = helperInstallFromEnv();

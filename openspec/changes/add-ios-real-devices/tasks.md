@@ -13,10 +13,10 @@
 
 ## 3. App metadata validation (appolo-a2g.3)
 
-- [ ] 3.1 Zip reader and plist parser (binary and XML) without new dependencies
-- [ ] 3.2 `readIosAppMetadata` and `validateIosApp` for `.ipa` and `.app`
-- [ ] 3.3 `installApp` on the iOS simulator adapter that validates first
-- [ ] 3.4 Tests: generated `.ipa` and `.app` fixtures, wrong platform, min OS, bundle id, corrupt and truncated files
+- [x] 3.1 Zip reader and plist parser (binary and XML) without new dependencies
+- [x] 3.2 `readIosAppMetadata` and `validateIosApp` for `.ipa` and `.app`
+- [x] 3.3 `installApp` on the iOS simulator adapter that validates first
+- [x] 3.4 Tests: generated `.ipa` and `.app` fixtures, wrong platform, min OS, bundle id, corrupt and truncated files
 
 ## 4. Real device adapter (appolo-a2g.1)
 

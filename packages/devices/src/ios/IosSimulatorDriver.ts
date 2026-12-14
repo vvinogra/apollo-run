@@ -14,7 +14,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
-import type { DriverAction } from '../types.js';
+import type { DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
@@ -25,6 +25,7 @@ import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
+import { AppMetadataError, validateIosApp } from './app-metadata.js';
 
 export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.appolo.iosUITests.xctrunner';
 
@@ -161,6 +162,28 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (ids.length === 0) return;
     const res = await this.rpc.call('updateAppIds', { appIds: ids }, { signal, timeoutMs: 15_000 });
     if (!res.success) throw new DriverActionError('updateAppIds', res.message ?? 'driver reported failure');
+  }
+
+  /** Install the app under test after checking its metadata (finalrun #103/#112). */
+  async installApp(path: string, opts: InstallAppOptions = {}): Promise<InstalledApp> {
+    const signal = this.withLease(opts.signal);
+    this.assertAlive();
+    let meta;
+    try {
+      meta = validateIosApp(path, this.device, { expectedBundleId: opts.expectedAppId });
+    } catch (e) {
+      if (e instanceof AppMetadataError) throw new DriverActionError('install_app', e.message, { cause: e });
+      throw e;
+    }
+    try {
+      await this.simctl.install(this.udid, path, signal);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new DriverActionError('install_app', (e as Error).message, { cause: e });
+    }
+    // The runner tells apps apart by the installed ids; it must know the new one.
+    await this.syncAppIds(signal);
+    return { appId: meta.bundleId, version: meta.version, build: meta.build };
   }
 
   override async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {

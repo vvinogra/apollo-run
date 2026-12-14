@@ -86,6 +86,19 @@ export interface WaitForStableOptions {
   signal?: AbortSignal;
 }
 
+export interface InstallAppOptions {
+  /** Refuse the file unless its app id (bundle id / package name) is exactly this. */
+  expectedAppId?: string;
+  signal?: AbortSignal;
+}
+
+/** What `installApp` installed, read from the app file itself. */
+export interface InstalledApp {
+  appId: string;
+  version?: string;
+  build?: string;
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
@@ -103,6 +116,13 @@ export interface Driver {
    * `undefined` lifts the lock. Optional; Android implements it.
    */
   setLockedPackage?(appId: string | undefined, opts?: { allowedSchemes?: readonly string[] }): void;
+  /**
+   * Install the app under test from a file after checking its metadata against
+   * this device (platform, simulator vs device build, minimum OS, expected id).
+   * A file that does not fit is refused before any device command runs.
+   * Optional; the iOS adapters implement it.
+   */
+  installApp?(path: string, opts?: InstallAppOptions): Promise<InstalledApp>;
   dispose(): Promise<void>;
 }
 

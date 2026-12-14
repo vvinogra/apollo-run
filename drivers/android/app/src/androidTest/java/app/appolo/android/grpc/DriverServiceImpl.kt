@@ -110,9 +110,19 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         try {
             // appolo-run: clearing without a count empties the field with one
             // ACTION_SET_TEXT instead of 100 `input keyevent 67` shell commands.
+            // appolo-run: let the keyboard finish connecting first, or the keys arrive out of order,
+            // and put the text right if they still did.
+            if (request.value.isNotEmpty()) AppoloActions.awaitTextInputReady()
             if (request.shouldEraseText && !(request.hasEraseCount() && request.eraseCount > 0)) {
                 AppoloActions.clearFocusedField()
                 DeviceActions.enterText(request.value, false, 0)
+                if (request.value.isNotEmpty()) AppoloActions.repairTypedText(request.value)
+            } else if (!request.shouldEraseText && request.value.isNotEmpty()) {
+                // Only an empty field is checked: in a non-empty one the caret may sit anywhere,
+                // so the expected text is unknown.
+                val wasEmpty = AppoloActions.focusedFieldText() == ""
+                DeviceActions.enterText(request.value, false, 0)
+                if (wasEmpty) AppoloActions.repairTypedText(request.value)
             } else {
                 DeviceActions.enterText(request.value, request.shouldEraseText, request.eraseCount)
             }

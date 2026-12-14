@@ -150,19 +150,27 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
 }
 
 /**
- * Selector that lets replay find the grounded element again. An id, text, label or role that `scrub`
- * changes holds a secret: it is left out (a scrubbed value would not match the screen on replay anyway).
+ * Selector that lets replay find the grounded element again. An id, text, label, hint or role that
+ * `scrub` changes holds a secret: it is left out (a scrubbed value would not match the screen on
+ * replay anyway). The hint (a field's placeholder) is stored whenever the node has one, beside an id
+ * or a text too, and only narrows replay's matches: like a resource id it is static per field
+ * template (list rows and code boxes share it), so it never names an element: with no text or label,
+ * replay needs the recorded point (`refind`). Some hints include the field's helper or error text, so they may
+ * change with its state (an error shown after a failed submit): a changed hint usually makes replay
+ * miss and run the step live, unless a twin field that kept the old hint lies under the recorded point.
  */
 export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
   const keep = (t: string | undefined) => (t && scrub(t) === t ? t : undefined);
   const id = keep(node.id);
   const text = keep(node.text);
   const label = keep(node.label);
+  const hint = keep(node.hint);
   const role = keep(node.role);
   return {
     ...(id ? { id } : {}),
     ...(text ? { text } : {}),
     ...(label ? { label } : {}),
+    ...(hint ? { hint } : {}),
     ...(role ? { role } : {}),
     index: node.index,
   };

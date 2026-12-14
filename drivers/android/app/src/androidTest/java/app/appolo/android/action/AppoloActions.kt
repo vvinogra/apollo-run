@@ -148,6 +148,59 @@ object AppoloActions {
         val deadline = now() + 2_000
         while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
         check(!keyboardShown()) { "keyboard is still shown" }
+        // The keyboard's window goes before the app has laid itself out again; without this the
+        // next observation can report positions from mid-animation and a tap on them misses.
+        DeviceCache.uiDevice.waitForIdle(1_000)
+    }
+
+    /**
+     * Waits until typed keys are likely to reach the focused field in order. Right after the tap
+     * that focuses a field the on-screen keyboard is still connecting; keys sent in that window are
+     * delivered partly straight to the view and partly through the keyboard, and arrive out of order
+     * ("qa@example.com" typed as "qxa@eample.com"). Returns once a text field has focus and the
+     * keyboard is up, then lets the app go idle. Never fails: a focused field gets 1s for its
+     * keyboard (a hardware keyboard shows none), and with no focused field it gives up after 2s.
+     * [repairTypedText] is the backstop when the keys still arrive out of order.
+     */
+    fun awaitTextInputReady() {
+        val start = now()
+        while (now() - start < 2_000) {
+            val focused = focusedTextField() != null
+            if (focused && (keyboardShown() || now() - start >= 1_000)) break
+            SystemClock.sleep(100)
+        }
+        DeviceCache.uiDevice.waitForIdle(500)
+    }
+
+    /**
+     * The focused field's text, "" while it shows its hint, or null when it can't be checked: no
+     * focused field, or a password field (its text is masked).
+     */
+    fun focusedFieldText(): String? {
+        val node = focusedTextField() ?: return null
+        if (node.isPassword) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) return ""
+        return node.text?.toString() ?: ""
+    }
+
+    /**
+     * After typing, waits up to 1s for the focused field to read [expected]. If it ends up holding
+     * the same characters in another order (keys delivered out of order), sets [expected] with one
+     * ACTION_SET_TEXT. Any other difference (an input filter, a formatter, a length limit) is the
+     * app's doing and is left alone.
+     */
+    fun repairTypedText(expected: String) {
+        val deadline = now() + 1_000
+        var actual = focusedFieldText() ?: return
+        while (actual != expected && now() < deadline) {
+            SystemClock.sleep(100)
+            actual = focusedFieldText() ?: return
+        }
+        if (actual == expected || actual.length != expected.length) return
+        if (actual.toList().sorted() != expected.toList().sorted()) return
+        debugLog("repairTypedText: keys arrived out of order; setting the text")
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected) }
+        focusedTextField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     private val KEYS = mapOf(

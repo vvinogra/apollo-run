@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays them on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 screen units (px on Android, pt on iOS) on the screen, every stored id, text and label matching) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
+The replay cache stores the resolved actions of each passing test's steps under keys that chain the step texts with the test, platform, app build and screen size, and replays them on later runs with no model call: each cached target is re-found on the live screen (visible, at least 4x4 screen units (px on Android, pt on iOS) on the screen, every stored id, text, label and hint matching, and a target with no text or label holding the recorded point) and every action passes the live agent's policy, so a step that changed, or whose target is gone or renamed, runs live from where the replay stopped and heals only its own entry. A bad, stale or unwritable cache never fails a test or stores a secret value.
 
 ## Requirements
 

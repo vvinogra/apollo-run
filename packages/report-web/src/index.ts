@@ -1,5 +1,6 @@
 export { serveReport, CONTENT_SECURITY_POLICY, ARTIFACT_CONTENT_TYPES, type ServeReportOptions, type ReportServer } from './server.js';
-export { listRuns, readFileInside, MAX_SUMMARY_BYTES } from './runs.js';
+export { listRuns, readFileInside, scanAttempts, scanRun, MAX_SUMMARY_BYTES, UNFINISHED_AFTER_MS, type FoundAttempt, type RunScan, type ListRunsOptions } from './runs.js';
+export { LIVE_DEFAULTS, type LiveOptions } from './live.js';
 export {
   parseSummary,
   parseJsonl,
@@ -13,6 +14,15 @@ export {
   ROOT_RUN_ID,
   SUMMARY_FILE,
   EVENTS_FILE,
+  parseProgress,
+  parseLiveEvent,
+  progressUrl,
+  liveUrl,
+  type RunProgress,
+  type LiveTest,
+  type LiveEvent,
+  type TestProgressEvent,
+  type RunUpdatedEvent,
   type RunSummary,
   type SummaryTest,
   type RunListEntry,

@@ -1,9 +1,19 @@
 /**
- * `${variables.x}`, `${params.x}` and `${secrets.x}` references in test text.
+ * `${variables.x}`, `${params.x}`, `${secrets.x}` and `${memory.x}` references in test text.
  * Variables and params are substituted at load time. Secrets are only validated: they stay as
- * placeholders until the moment text is typed on the device (see SecretVault).
+ * placeholders until the moment text is typed on the device (see SecretVault). Memory references
+ * stay as placeholders too, and the runner fills them in when a step starts with values that
+ * `remember` steps read from the screen.
  */
-export const REFERENCE_PATTERN = /\$\{(variables|secrets|params)\.([A-Za-z0-9_-]+)\}/g;
+export const REFERENCE_PATTERN = /\$\{(variables|secrets|params|memory)\.([A-Za-z0-9_-]+)\}/g;
+
+/** One `${memory.x}` reference; `g` for scanning. */
+export const MEMORY_PATTERN = /\$\{memory\.([A-Za-z0-9_-]+)\}/g;
+
+/** The memory names `text` references, in order of first use. */
+export function memoryNames(text: string): string[] {
+  return [...new Set([...text.matchAll(MEMORY_PATTERN)].map((m) => m[1]!))];
+}
 
 export interface Bindings {
   /** Env variables. `undefined` means no environment is selected. */
@@ -14,6 +24,12 @@ export interface Bindings {
   secrets?: ReadonlySet<string>;
   /** Wording for errors about params, e.g. `the test has no params` or `flow "login" has no param`. */
   paramsLabel?: string;
+  /**
+   * Whether `${memory.x}` may appear here (kept as a placeholder): in step text, assertions,
+   * `remember` selectors, flow `with:` values and params rows. Elsewhere (test name, flow names,
+   * flow param defaults) nothing would fill it in, so it is an error. Default: not allowed.
+   */
+  memory?: boolean;
 }
 
 export interface SubstitutionResult {
@@ -21,6 +37,8 @@ export interface SubstitutionResult {
   problems: string[];
   /** Secret names referenced by the text. */
   secrets: string[];
+  /** Memory names referenced by the text (kept as placeholders). */
+  memory: string[];
 }
 
 /**
@@ -34,6 +52,11 @@ export interface SubstitutionResult {
 export function substitute(text: string, bindings: Bindings): SubstitutionResult {
   const problems: string[] = [];
   const secrets: string[] = [];
+  const memory: string[] = [];
+  const remembered = (match: string, key: string, via?: string): void => {
+    if (bindings.memory) memory.push(key);
+    else problems.push(`${match}${via ? ` (inside the value of ${via})` : ''} cannot be used here: memory values exist only while a test runs, so use them in step text, assertions, remember selectors or flow with: values`);
+  };
   const secret = (match: string, key: string, via?: string): void => {
     const where = via ? ` (inside the value of ${via})` : '';
     if (!bindings.secrets) problems.push(`${match}${where} needs an environment, but none is selected (add .appolo/env/<name>.yaml or pass --env)`);
@@ -43,6 +66,7 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   const inserted = (value: string, via: string): string => {
     for (const m of value.matchAll(REFERENCE_PATTERN)) {
       if (m[1] === 'secrets') secret(m[0], m[2]!, via);
+      else if (m[1] === 'memory') remembered(m[0], m[2]!, via);
       else problems.push(`the value of ${via} contains ${m[0]}, which is not substituted again; references in values are resolved where the value is written`);
     }
     return value;
@@ -66,11 +90,15 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
       problems.push(`${m[0]} is formed by joining a substituted value with the text next to it; it is not a reference in the source and is not allowed`);
     }
   }
-  return { text: out, problems, secrets };
+  return { text: out, problems, secrets, memory };
 
   function resolve(match: string, ns: string, key: string): string {
     if (ns === 'secrets') {
       secret(match, key);
+      return match;
+    }
+    if (ns === 'memory') {
+      remembered(match, key);
       return match;
     }
     if (ns === 'params') {

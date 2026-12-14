@@ -889,3 +889,17 @@ test('a multi-device test is an infra error until lockstep lands: nothing runs o
   assert.equal(calls.length, 0);
   assert.equal(finished.length, 1);
 });
+
+test('a test with remember steps is an infra error until the runner fills memory in', async () => {
+  const t = compiled(['Type ${memory.code}'], {
+    setup: [{ kind: 'remember', as: 'code', selector: 'id:code', source }],
+    memory: ['code'],
+  });
+  const { budget, factory, calls, driver, sink, finished } = setup([tap(), done()], { test: t });
+  const r = await runTest({ test: t, driver, llm: factory, budget, sink });
+  assert.equal(r.reason, 'infra');
+  assert.match(r.message, /uses remember steps \(code\); shared memory is not supported/);
+  assert.equal(driver.performed.length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(finished.length, 1);
+});

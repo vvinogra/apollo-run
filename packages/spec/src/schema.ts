@@ -44,6 +44,19 @@ export const FlowCall = z
   .describe('Reusable sub-flow');
 export type FlowCall = z.infer<typeof FlowCall>;
 
+/** A name for a value kept in a test's shared memory (`remember: {as}`, `${memory.<name>}`). */
+export const MemoryName = z.string().regex(/^[A-Za-z0-9_-]+$/, 'memory names use letters, digits, _ and -');
+
+/**
+ * Read the text of the one element `text_of` matches on the step's device and keep it as
+ * `${memory.<as>}` for the rest of the test attempt.
+ */
+export const RememberStep = z.strictObject({
+  ...On,
+  remember: z.strictObject({ as: MemoryName, text_of: z.string().min(1) }),
+}).describe('Shared memory: keep an element\'s text for later steps');
+export type RememberStep = z.infer<typeof RememberStep>;
+
 /** A natural-language step as an object, so it can name its device: `{on: bob, do: "..."}`. */
 export const DoStep = z.strictObject({ ...On, do: z.string().min(1) }).describe('Natural-language step on a device');
 export type DoStep = z.infer<typeof DoStep>;
@@ -52,8 +65,9 @@ export const Step = z.union([
   z.string().min(1).describe('Natural-language step for the agent'),
   DoStep,
   AssertStep,
+  RememberStep,
   FlowCall,
-], { error: 'a step must be text, {do: ...}, {assert: ...} or {flow: <name>, with: {...}}, each object optionally with on: <role>' });
+], { error: 'a step must be text, {do: ...}, {assert: ...}, {remember: {as, text_of}} or {flow: <name>, with: {...}}, each object optionally with on: <role>' });
 export type Step = z.infer<typeof Step>;
 
 /** One data row for a data-driven test. */

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { ActionPolicy } from '@appolo/agent';
-import { YamlSource, type Workspace } from '@appolo/spec';
+import { APPOLO_DIR, YamlSource, type Workspace } from '@appolo/spec';
 import { insideWorkspace, isFile, type WorkspaceFrom } from './models-config.js';
 
 /**
@@ -123,7 +123,8 @@ export interface LoadAllowConfigOptions {
  * all read it here, so one list grants both and the names are validated once. Only that file can grant them, and only when it is outside the
  * workspace and its git checkout (insideWorkspace, the `--models` check): the workspace
  * `appolo.config.yaml`, and a user-level config in the checkout (HOME or XDG_CONFIG_HOME pointing
- * into it, or a symlink into it), arrive through pull requests, so an `allow:` in them is ignored,
+ * into it, or a symlink into it, or a home whose `.appolo/` holds a workspace's directories: a
+ * copy of a checkout), arrive through pull requests, so an `allow:` in them is ignored,
  * with a warning (it grants nothing). An `allow:` in a `--models` file is ignored too, with a
  * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source (appolo run
  * only); the caller merges the two. An invalid `allow:` in the user-level config throws. Without a
@@ -138,14 +139,19 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
     if (raw !== undefined) {
       if (!opts.workspace && !opts.from) {
         out.ignored.push(`${user}: allow: is ignored: no workspace was loaded and where to look for one is unknown, so whether this user-level config is inside a checkout cannot be checked`);
-      } else if (await insideWorkspace(opts.workspace, user, opts.from)) {
-        out.ignored.push(
-          opts.workspace
-            ? `${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`
-            : `${user}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${opts.from!.cwd}, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`,
-        );
       } else {
-        out.names = allowValue(raw, `${user}: allow`);
+        const inside = await insideWorkspace(opts.workspace, user, opts.from);
+        if (inside === 'home') {
+          out.ignored.push(`${user}: allow: is ignored: this user-level config is in a home directory whose ${APPOLO_DIR}/ holds a workspace's tests, flows, env or suites (a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`);
+        } else if (inside) {
+          out.ignored.push(
+            opts.workspace
+              ? `${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`
+              : `${user}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${opts.from!.cwd}, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`,
+          );
+        } else {
+          out.names = allowValue(raw, `${user}: allow`);
+        }
       }
     }
   }

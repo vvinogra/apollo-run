@@ -66,6 +66,11 @@ export class TestMemory {
     return this.#values.size;
   }
 
+  /** The names of the values stored, sorted: what a sink records as masked (`memoryMasked`), never the values. */
+  names(): string[] {
+    return [...this.#values.keys()].sort();
+  }
+
   /**
    * A memory that masks every value any of `memories` masks, each under its own name: the values
    * every attempt of a test remembered, so that runSuite can mask each attempt's saved files with

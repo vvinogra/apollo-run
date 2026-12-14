@@ -98,10 +98,11 @@ interface Withheld {
  * observations whose hierarchy held a value left out (withholdShots). Once a screenshot of the
  * file was left out, a kept video's line (held until `finish`, so after every observation) becomes
  * `{ omitted: 'memory' }`: the video has the same pixels. The result line gets
- * `memoryMasked: true`. A line that changes in nothing is returned as it was; one that is not JSON
- * (never written by the sink) is masked as text.
+ * `memoryMasked: keys` (the names of the values `redact` masks, sorted; never the values). A line
+ * that changes in nothing is returned as it was; one that is not JSON (never written by the sink)
+ * is masked as text.
  */
-function maskLine(line: string, redact: (text: string) => string, withheld: Withheld): string {
+function maskLine(line: string, redact: (text: string) => string, withheld: Withheld, keys: readonly string[]): string {
   let record: unknown;
   try {
     record = JSON.parse(line);
@@ -123,7 +124,7 @@ function maskLine(line: string, redact: (text: string) => string, withheld: With
     return out;
   });
   if (isRecord(masked) && masked.type === 'result') {
-    masked.memoryMasked = true;
+    masked.memoryMasked = [...keys];
     changed = true;
   }
   return changed ? JSON.stringify(masked) : line;
@@ -171,8 +172,9 @@ function maskLine(line: string, redact: (text: string) => string, withheld: With
  * events.jsonl, so a reader sees the old file or the new one, never a mix (report-web's live tail
  * sees a new file and reads it again). Strings are masked as runTest masks events (`redactDeep`:
  * fixed codes, hashes, model ids and file names are kept, so a value that is such a word never
- * breaks the parse); the result line gets `memoryMasked: true`, which says no stored value is left
- * in the file's text. A screenshot is pixels: one whose observation's recorded hierarchy held a
+ * breaks the parse); the result line gets `memoryMasked: [<key>, ...]`, the names of the values it
+ * was masked with (sorted; never the values), which says none of those is left in the file's text
+ * (a reader checks another attempt's keys against it: see `remask`). A screenshot is pixels: one whose observation's recorded hierarchy held a
  * stored value (in a step's text, label, hint or id) is withheld: its file is deleted, it is left
  * out of `artifacts()`, and the event keeps `{ omitted: 'memory', bytes }`. One whose hierarchy did
  * not hold it is kept, even though the value may be in its pixels (an image, a web view the
@@ -186,14 +188,17 @@ function maskLine(line: string, redact: (text: string) => string, withheld: With
  *
  * `remask` (runSuite, once every attempt of the test has ended) does the same again with the values
  * every attempt of the test remembered, so an attempt that failed before its `remember` step, whose
- * screen showed the value another attempt read, holds it nowhere either, and its result line gets
- * `memoryMasked: true`.
+ * screen showed the value another attempt read, holds it nowhere either, and its result line lists
+ * every attempt's keys in `memoryMasked`. A remask that fails leaves the list `finish` wrote (this
+ * attempt's own keys, or none), so a reader (inspect_trace) still counts the keys other attempts
+ * remembered that it does not name as not masked. Keys are names: another attempt's different value
+ * under a name this attempt also remembered is taken as masked when only that remask failed.
  *
  * Residuals: a process that exits before `finish` (a crash, a second Ctrl-C) or during the rewrite
  * leaves events.jsonl as it was written, with the values in the events before the read (a leftover
  * `.part` file is deleted when a sink is next created for the dir); a rewrite that fails (disk
- * full, a reader holding the file open on Windows) is a warning and leaves it too, without
- * `memoryMasked`; a screenshot or video that cannot be deleted is a warning (its event says
+ * full, a reader holding the file open on Windows) is a warning and leaves it too, with the
+ * `memoryMasked` it had (none after `finish`); a screenshot or video that cannot be deleted is a warning (its event says
  * omitted). A value in another form than its plain text (URL-encoded in a request) is not masked.
  */
 export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSink {
@@ -292,7 +297,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   /** `video` events, held until `finish`. */
   const held: { type: 'video'; file?: unknown }[] = [];
   /** events.jsonl again, with every stored remembered value masked (see the top of this function). */
-  const rewrite = async (redact: (text: string) => string): Promise<void> => {
+  const rewrite = async (redact: (text: string) => string, keys: readonly string[]): Promise<void> => {
     const part = path.join(dir, EVENTS_REWRITE_FILE);
     const withheld: Withheld = { shots: [], videos: [] };
     const input = createReadStream(events, { encoding: 'utf8' });
@@ -300,7 +305,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     try {
       fd = openSync(part, 'w');
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-        if (line !== '') writeAll(fd, `${maskLine(line, redact, withheld)}\n`);
+        if (line !== '') writeAll(fd, `${maskLine(line, redact, withheld, keys)}\n`);
       }
       fsyncSync(fd);
       closeSync(fd);
@@ -364,9 +369,9 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
       warn(`${file} could not be rewritten with the remembered values masked, so it may still hold them: ${why}`);
     }
   };
-  /** Everything stored for the attempt, masked again with `redact`. */
-  const mask = async (redact: (text: string) => string): Promise<void> => {
-    await rewrite(redact);
+  /** Everything stored for the attempt, masked again with `redact`, which masks the values of `keys`. */
+  const mask = async (redact: (text: string) => string, keys: readonly string[] = []): Promise<void> => {
+    await rewrite(redact, [...new Set(keys)].sort());
     rewriteHar(redact);
   };
   const shown = (file: string): string => {
@@ -395,10 +400,10 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
       // Whatever recording of the attempt is still here was not kept; after a secret, none is.
       sweep(secretSeen);
       // Only an attempt whose memory holds values: the events before its remember steps may hold them.
-      if (saved?.redactMemory) return mask(saved.redactMemory);
+      if (saved?.redactMemory) return mask(saved.redactMemory, saved.memoryKeys);
     },
     // The values other attempts of the test remembered (runSuite, after the last attempt).
-    remask: (redact) => mask(redact),
+    remask: (redact, keys) => mask(redact, keys),
     artifacts: () => [...files, ...extra].map(shown),
   };
 }

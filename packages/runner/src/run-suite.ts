@@ -87,10 +87,14 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * and its sink masks the attempt's saved files with it at `finish`. A value one attempt read can be
  * on screen in another that never read it (one that failed before its `remember` step), so once
  * the test's attempts are over, every attempt whose memory lacks a value another remembered gets
- * `remask` with the values of all of them (jsonlSink rewrites its events.jsonl and HAR, withholds
- * the screenshots and video that showed one, and marks it `memoryMasked`), its artifacts are read
- * again, and the reported result (the earlier attempts' messages in `flakyFailures` included) is
- * masked with them too.
+ * `remask` with the values of all of them and their names (jsonlSink rewrites its events.jsonl and
+ * HAR, withholds the screenshots and video that showed one, and lists the names in `memoryMasked`),
+ * its artifacts are read again, and the reported result (the earlier attempts' messages in
+ * `flakyFailures` included) and the test's problems (a retry's error message, a network or sink
+ * problem: in summary.json, JUnit and stderr) are masked with them too. A retry's sink gets its
+ * result masked with the values earlier attempts remembered already at `finish` (what a live
+ * observer such as an MCP run's progress sees); a value only a later attempt remembers is masked in
+ * an earlier attempt's reported texts once the attempts end, not in what an observer saw live.
  *
  * Infrastructure failures never throw: `acquireDriver` or the sink factory throwing, an invalid
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
@@ -428,7 +432,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
      * sink in `dir`, run it, release the device. Never throws: a programmer error is recorded in
      * `programmerError` and returned as `runner-error`.
      */
-    const runAttempt = async (rb: RunBudget, i: number, test: CompiledTest, budgetId: string, dir: () => string): Promise<Attempt> => {
+    const runAttempt = async (
+      rb: RunBudget,
+      i: number,
+      test: CompiledTest,
+      budgetId: string,
+      dir: () => string,
+      /** Masks the values earlier attempts of the test remembered (undefined when they remembered none). */
+      earlier: ((text: string) => string) | undefined,
+    ): Promise<Attempt> => {
       const acquired = await acquire(test);
       if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
       if ('error' in acquired) {
@@ -461,7 +473,10 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           ...(sink?.handlesVideo === true ? { handlesVideo: true } : {}),
           finish: (r, saved) => {
             finishCalled = true;
-            return sink?.finish(r, saved);
+            // A value an earlier attempt remembered can be in this one's messages too: the sink (and
+            // a live observer behind it) gets the result masked with those values as well. The
+            // files it stored are masked with them once the attempts end (remaskAll).
+            return sink?.finish(earlier ? redactDeep(r, earlier) : r, saved);
           },
         };
         let networkCapture: NetworkCaptureHook | undefined;
@@ -520,7 +535,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
               try {
                 // The events the sink stored before the error can hold what `remember` steps read:
                 // it masks them as runTest's own `finish` would have had it.
-                await sink.finish(infra, memory.size ? { redactMemory: (t) => memory.redact(t) } : undefined);
+                await sink.finish(earlier ? redactDeep(infra, earlier) : infra, memory.size ? { redactMemory: (t) => memory.redact(t), memoryKeys: memory.names() } : undefined);
               } catch (finishErr) {
                 sinkProblem(i, test, finishErr);
               }
@@ -595,11 +610,12 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         const union = TestMemory.union(done.map((d) => d.saved.memory));
         if (done.every((d) => d.saved.memory.masksAll(union))) return undefined;
         const redact = (text: string): string => union.redact(text);
+        const keys = union.names();
         for (const d of done) {
           const sink = d.saved.sink;
           if (!sink?.remask || d.saved.memory.masksAll(union)) continue;
           try {
-            await sink.remask(redact);
+            await sink.remask(redact, keys);
           } catch (err) {
             sinkProblem(i, test, err);
           }
@@ -611,6 +627,10 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             }
           }
         }
+        // The test's problems (its slot holds only its own) were formatted from the attempts'
+        // results as they ended (a retry's error message, a network or sink problem): masked with
+        // every value too, before anything reports them (summary.json, JUnit, stderr, an MCP run's log).
+        for (const p of slots[i]!.problems) p.message = redact(p.message);
         return redact;
       };
       /** The reported result, with every attempt's remembered values masked (its earlier attempts' messages too). */
@@ -639,7 +659,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         const segments = test.id.split('/');
         const dir = (): string =>
           n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
-        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
+        const before = TestMemory.union(done.map((d) => d.saved.memory));
+        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir, before.size ? (text) => before.redact(text) : undefined);
         if (attempt.kind === 'runner-error') {
           // Earlier attempts' messages, spend and artifacts stay with the test; the workers stop
           // taking tests and the ones not reached are recorded as `aborted` below.

@@ -120,8 +120,11 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
     out.ignored.unshift(`${userConfigPath}: no workspace was loaded and where to look for one is unknown, so its mcp: section is not trusted`);
     return out;
   }
-  if (await insideWorkspace(workspace, userConfigPath, from)) {
-    out.ignored.unshift(`${userConfigPath} is inside the workspace${workspace ? '' : ' (the directory it would be loaded from)'} or its git checkout, so its mcp: section is not trusted`);
+  const inside = await insideWorkspace(workspace, userConfigPath, from);
+  if (inside) {
+    out.ignored.unshift(inside === 'home'
+      ? `${userConfigPath} is in a home directory whose .appolo/ holds a workspace's tests, flows, env or suites (a copy of a checkout), so its mcp: section is not trusted`
+      : `${userConfigPath} is inside the workspace${workspace ? '' : ' (the directory it would be loaded from)'} or its git checkout, so its mcp: section is not trusted`);
     return out;
   }
   if (typeof raw === 'object' && !Array.isArray(raw) && 'allow' in raw) throw new Error(`${userConfigPath}: invalid mcp: section: ${movedAllow((raw as { allow: unknown }).allow)}`);

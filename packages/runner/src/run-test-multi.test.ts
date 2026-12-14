@@ -422,7 +422,7 @@ test('a remember whose selector is the value it reads: step-end and the record m
 
 // ---- Saved events: values shown before their remember step (appolo-gqi.6) ----
 
-type Line = { type: string; index?: number; event?: { type: string; observation?: { screenshot: { file?: string; omitted?: string; bytes?: number } } }; memoryMasked?: boolean };
+type Line = { type: string; index?: number; event?: { type: string; observation?: { screenshot: { file?: string; omitted?: string; bytes?: number } } }; memoryMasked?: boolean | string[] };
 
 async function savedEvents(dir: string): Promise<{ raw: string; lines: Line[]; observes: Line[] }> {
   const raw = await readFile(path.join(dir, EVENTS_FILE), 'utf8');
@@ -452,7 +452,7 @@ test('saved events: a value shown in step 1 and remembered in step 2 is gone fro
   assert.ok(!raw.includes(CODE), raw.match(/.{60}482913.{20}/)?.[0]);
   assert.ok(raw.includes('the code ${memory.code} is shown'), 'the model\'s reasoning before the read is masked');
   assert.equal(lines.at(-1)?.type, 'result');
-  assert.equal(lines.at(-1)?.memoryMasked, true);
+  assert.deepEqual(lines.at(-1)?.memoryMasked, ['code'], 'masked for its one key, named, never its value');
   // Step 1's screens showed the value as text: their screenshots are withheld. Step 3's hierarchy
   // was already masked when it was sent: kept, as before.
   const before = observes.filter((o) => o.index === 0).map((o) => o.event!.observation!.screenshot);

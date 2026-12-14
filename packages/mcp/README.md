@@ -343,11 +343,14 @@ same way.
   all the same, and the value counts as not found. Values shorter than 3 characters are not masked.
   A value not found (or past the 128 masked per call) may stay in the text: its key is listed in
   `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent. A runner that
-  masked an attempt's events itself (its result line has `memoryMasked: true`: every value any
-  attempt of the test remembered, see packages/cli/README.md) left nothing to find, so its remember
-  steps never count as not found; an attempt without it, in a test where another attempt remembered
-  a value its trace cannot show (an attempt that failed before its remember step while the code was
-  on screen, from an older runner or a rewrite that failed), counts those keys as not found too.
+  masked an attempt's events itself names the keys on its result line (`memoryMasked: ["code"]`:
+  every key any attempt of the test remembered, see packages/cli/README.md; an older runner's
+  `true` counts as the attempt's own keys only): a remember step of a named key left nothing to
+  find and never counts as not found. A key another attempt of the test remembered, whose value
+  its trace cannot show, counts as not found in the attempt shown unless that attempt names it (an
+  attempt that failed before its remember step while the code was on screen, from an older runner
+  or a second rewrite that failed). The other attempts' files are read for that once per change
+  (a cache by path, size, time and inode), and one with no remember step is not parsed.
 
 ### Host-agent mode
 

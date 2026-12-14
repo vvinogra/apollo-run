@@ -15,11 +15,16 @@
  * `${memory.x}` / `${secrets.x}` placeholder: the value may be on screen in a form text masking
  * cannot see), nor of any later step on the same device (as the runner's sink omits every
  * screenshot after a secret), nor of an attempt with a remembered value that was not found. A
- * runner that rewrote the attempt's events.jsonl with every remembered value masked (its result
- * line has `memoryMasked: true`; a runner masks each attempt with the values all attempts of the
- * test remembered) left none to find: its remember steps never count as not found. An attempt
- * without it is not trusted as clean when another attempt of the test remembered a value its
- * trace cannot show: those keys count as not found in it (listed, and no screenshot sent).
+ * runner that rewrote the attempt's events.jsonl with remembered values masked names their keys
+ * on its result line (`memoryMasked: ["code"]`, never the values; it masks each attempt with the
+ * values all attempts of the test remembered, and the list stays the attempt's own keys when that
+ * second rewrite failed; an older runner wrote `true`, taken to cover the attempt's own keys only):
+ * a remember step of a listed key left nothing to find and never counts as not found. A remember
+ * step of another attempt of the test whose value this attempt's trace cannot show, under a key
+ * not listed, counts as not found in it (listed, and no screenshot sent): the value can be on its
+ * screens too. The other attempts are read for it through a small cache (by path, size,
+ * modification time and inode; a file that names no remember step is not parsed), so a call
+ * reads again only the files that changed since one last did.
  *
  * Files are read only below the run's directory: `artifacts/mcp/<run id>` (runs this or an earlier
  * server started) or, for the run id `cli`, `artifacts` (the last `appolo run` started from the
@@ -338,12 +343,12 @@ async function readInside(
   parts: readonly string[],
   maxBytes: number,
   mode: 'head' | 'whole',
-): Promise<{ data: Buffer; size: number; truncated: boolean; mtimeMs: number }> {
+): Promise<{ data: Buffer; size: number; truncated: boolean; mtimeMs: number; ino: number }> {
   const fh = await openInside(root, parts, READ_FLAGS);
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new NotAFileError();
-    if (mode === 'whole' && st.size > maxBytes) return { data: Buffer.alloc(0), size: st.size, truncated: true, mtimeMs: st.mtimeMs };
+    if (mode === 'whole' && st.size > maxBytes) return { data: Buffer.alloc(0), size: st.size, truncated: true, mtimeMs: st.mtimeMs, ino: st.ino };
     const want = Math.min(st.size, maxBytes);
     const data = Buffer.alloc(want);
     let got = 0;
@@ -352,14 +357,14 @@ async function readInside(
       if (bytesRead === 0) break;
       got += bytesRead;
     }
-    return { data: data.subarray(0, got), size: st.size, truncated: st.size > got, mtimeMs: st.mtimeMs };
+    return { data: data.subarray(0, got), size: st.size, truncated: st.size > got, mtimeMs: st.mtimeMs, ino: st.ino };
   } finally {
     await fh.close();
   }
 }
 
 /** The status of a regular file below `root` (opened as readInside opens it), or undefined when there is none or it is refused. */
-async function statInside(root: string, parts: readonly string[]): Promise<{ isFile: boolean; mtimeMs: number } | undefined> {
+async function statInside(root: string, parts: readonly string[]): Promise<{ isFile: boolean; mtimeMs: number; size: number; ino: number } | undefined> {
   let fh;
   try {
     fh = await openInside(root, parts, READ_FLAGS);
@@ -368,7 +373,7 @@ async function statInside(root: string, parts: readonly string[]): Promise<{ isF
   }
   try {
     const st = await fh.stat();
-    return { isFile: st.isFile(), mtimeMs: st.mtimeMs };
+    return { isFile: st.isFile(), mtimeMs: st.mtimeMs, size: st.size, ino: st.ino };
   } catch {
     return undefined;
   } finally {
@@ -944,10 +949,76 @@ function parseEvents(data: Buffer, truncated: boolean): { records: unknown[]; ba
   return parsed;
 }
 
-/** The result line says the runner masked every remembered value in the file (jsonlSink, appolo-gqi.6). */
-function runnerMasked(records: readonly unknown[]): boolean {
+/**
+ * What the result line says the runner masked in the file (jsonlSink, appolo-gqi.6): `memoryMasked`
+ * lists the keys whose values it masked (sorted names); an older runner wrote `true`, which is
+ * taken to cover only the attempt's own keys (`'own'`: it may have been written at the attempt's
+ * finish, before the values of the test's other attempts were known). Undefined: not masked.
+ */
+function runnerMasked(records: readonly unknown[]): ReadonlySet<string> | 'own' | undefined {
   const last = records.findLast((r) => isRec(r) && r.type === 'result');
-  return isRec(last) && last.memoryMasked === true;
+  if (!isRec(last)) return undefined;
+  const flag = last.memoryMasked;
+  if (flag === true) return 'own';
+  if (!Array.isArray(flag)) return undefined;
+  return new Set(flag.filter((k): k is string => typeof k === 'string'));
+}
+
+/** What an attempt's events.jsonl says of its remembered values, for the check of another attempt of the test (readTraceNow). */
+interface AttemptMemory {
+  /** The values found in its text (the attempt shown is masked with them too). */
+  values: MemoryValue[];
+  /** Its passed remember steps whose value is not in its text (the runner masked it there, or it was not found). */
+  hidden: Unfound[];
+}
+
+/** An events.jsonl's AttemptMemory, with what says the file is unchanged since it was read. */
+interface CachedMemory {
+  size: number;
+  mtimeMs: number;
+  ino: number;
+  memory: AttemptMemory;
+}
+
+/** How many events.jsonl files' AttemptMemory are kept between calls (see memoryCacheFor). */
+export const MAX_CACHED_ATTEMPTS = 64;
+
+/** No redactor (TraceContext.redact unset): one function, so its cache is kept between calls too. */
+const NO_REDACT: Mask = (text) => text;
+
+/**
+ * Each events.jsonl's AttemptMemory, by path, kept while its size, modification time and inode
+ * are the same (a runner's rewrite renames a new file over it), so a call that checks the other
+ * attempts of a test (up to MAX_ATTEMPTS, each read up to MAX_EVENTS_BYTES) reads and parses only
+ * those that changed since a call last did. Per redactor (secrets are masked before values are
+ * looked for); at most MAX_CACHED_ATTEMPTS entries each, the least recently used dropped first.
+ * It holds what the files hold (keys, and values found in an attempt the runner did not mask).
+ */
+const memoryCache = new WeakMap<Mask, Map<string, CachedMemory>>();
+
+function memoryCacheFor(redact: Mask): Map<string, CachedMemory> {
+  let cache = memoryCache.get(redact);
+  if (!cache) memoryCache.set(redact, (cache = new Map()));
+  return cache;
+}
+
+/** Keeps `entry` for `file` as the most recently used, dropping the least recently used past MAX_CACHED_ATTEMPTS. */
+function cacheMemory(cache: Map<string, CachedMemory>, file: string, entry: CachedMemory): void {
+  cache.delete(file);
+  cache.set(file, entry);
+  while (cache.size > MAX_CACHED_ATTEMPTS) cache.delete(cache.keys().next().value!);
+}
+
+/**
+ * An attempt's AttemptMemory from its events.jsonl as read. Only a file that names a remember step
+ * or a `${memory.x}` placeholder can hold one (rememberedValues looks for nothing else), so any
+ * other file is not parsed.
+ */
+function attemptMemoryOf(data: Buffer, truncated: boolean, redact: Mask): AttemptMemory {
+  if (!data.includes('remember') && !data.includes('{memory.')) return { values: [], hidden: [] };
+  const parsed = parseEvents(data, truncated);
+  const found = rememberedValues(maskRecords(parsed.records, redact, true, new Set()));
+  return { values: found.values, hidden: found.unfound };
 }
 
 /** The attempt's last result line: its status (as buildTimeline reads it) and message as written; undefined when it has none. */
@@ -975,8 +1046,12 @@ interface LoadedAttempt {
    * none when the runner masked the attempt (`masked`). readTraceNow adds other attempts' to it.
    */
   unfound: Unfound[];
-  /** The result line has `memoryMasked: true`: the runner masked every value the test's attempts remembered. */
-  masked: boolean;
+  /**
+   * The keys the runner masked the attempt's events for (its result line's `memoryMasked`; for an
+   * older runner's `true`, the attempt's own remember steps' keys); empty when it did not mask it.
+   * A remember step of this attempt or another whose key is not in it counts as not found here.
+   */
+  covered: ReadonlySet<string>;
   badLines: number;
   truncated: boolean;
   mtimeMs: number;
@@ -1322,7 +1397,8 @@ export async function readTrace(req: TraceRequest, ctx: TraceContext): Promise<{
 }
 
 async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ result: TraceResult; image?: TraceImage }> {
-  const redact: Mask = ctx.redact ?? ((text) => text);
+  const redact: Mask = ctx.redact ?? NO_REDACT;
+  const cache = memoryCacheFor(redact);
   const run = await runDirOf(ctx.root, req.runId);
   ctx.signal?.throwIfAborted();
   const read = await readSummary(run, redact);
@@ -1342,32 +1418,69 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     if (kept?.n === a.n) return kept;
     ctx.signal?.throwIfAborted();
     kept = undefined;
-    const file = await readInside(run.dir, a.events.split('/'), MAX_EVENTS_BYTES, 'head');
+    const parts = a.events.split('/');
+    const file = await readInside(run.dir, parts, MAX_EVENTS_BYTES, 'head');
     const parsed = parseEvents(file.data, file.truncated);
     const touched = new Set<number>();
     // Secrets first, right after parsing: nothing below reads an unmasked string.
     const records = maskRecords(parsed.records, redact, true, touched);
     const found = rememberedValues(records);
-    // A runner that rewrote the attempt's events with every remembered value masked (appolo-gqi.6)
-    // says so on the result line: no value is left in its text to find, so none counts as not found.
-    const masked = runnerMasked(records);
-    const unfound = masked ? [] : [...found.unfound];
-    const listed = new Set(unfound.map((u) => u.step));
+    cacheMemory(cache, path.join(run.dir, ...parts), { size: file.size, mtimeMs: file.mtimeMs, ino: file.ino, memory: { values: found.values, hidden: found.unfound } });
+    // A runner that rewrote the attempt's events with remembered values masked (appolo-gqi.6) names
+    // their keys on the result line: those values are left nowhere in its text to find, so a remember
+    // step of such a key does not count as not found. An older runner's `true` covers the attempt's own.
+    const flag = runnerMasked(records);
+    const covered: ReadonlySet<string> = flag === 'own' ? new Set([...found.unfound, ...found.values].map((x) => x.key)) : (flag ?? new Set());
+    const unfound = found.unfound.filter((u) => !covered.has(u.key));
+    const hidden = withOverflow(found.unfound, found.values);
     // A value that does not fit MAX_MEMORY_VALUES is not masked: its step counts as not found.
-    const overflow: Unfound[] = [];
-    for (const v of addValues(remembered, found.values)) {
-      if (!listed.has(v.step)) overflow.push({ step: v.step, key: v.key });
-      listed.add(v.step);
-    }
-    unfound.push(...overflow);
+    const listed = new Set(unfound.map((u) => u.step));
+    for (const u of hidden) if (!listed.has(u.step) && !found.unfound.includes(u)) unfound.push(u);
     unfound.sort((x, y) => x.step - y.step);
     unfoundOf.set(a.n, unfound);
-    hiddenOf.set(a.n, [...found.unfound, ...overflow].sort((x, y) => x.step - y.step));
+    hiddenOf.set(a.n, hidden);
     kept = {
-      n: a.n, records, touched, unfound, masked, badLines: parsed.badLines, truncated: file.truncated, mtimeMs: file.mtimeMs,
+      n: a.n, records, touched, unfound, covered, badLines: parsed.badLines, truncated: file.truncated, mtimeMs: file.mtimeMs,
       result: resultLineOf(records),
     };
     return kept;
+  };
+  /**
+   * `hidden` and the steps of `values` that do not fit MAX_MEMORY_VALUES (added to `remembered`
+   * here; those not added cannot be masked), by step: the remember steps whose value cannot be masked from this trace.
+   */
+  const withOverflow = (hidden: readonly Unfound[], values: readonly MemoryValue[]): Unfound[] => {
+    const out = [...hidden];
+    const listed = new Set(hidden.map((u) => u.step));
+    for (const v of addValues(remembered, values)) {
+      if (!listed.has(v.step)) out.push({ step: v.step, key: v.key });
+      listed.add(v.step);
+    }
+    return out.sort((x, y) => x.step - y.step);
+  };
+  /**
+   * Another attempt's hidden remember steps (see hiddenOf), its values added to `remembered`, for
+   * the check of the attempt shown: from memoryCache while its events.jsonl is unchanged, so only
+   * the first call after a change reads and parses it.
+   */
+  const hiddenOfOther = async (a: Attempt): Promise<Unfound[]> => {
+    const known = hiddenOf.get(a.n);
+    if (known) return known;
+    ctx.signal?.throwIfAborted();
+    const parts = a.events.split('/');
+    const at = path.join(run.dir, ...parts);
+    const st = await statInside(run.dir, parts);
+    let entry = st?.isFile ? cache.get(at) : undefined;
+    if (entry && st && entry.size === st.size && entry.mtimeMs === st.mtimeMs && entry.ino === st.ino) {
+      cacheMemory(cache, at, entry);
+    } else {
+      const file = await readInside(run.dir, parts, MAX_EVENTS_BYTES, 'head');
+      entry = { size: file.size, mtimeMs: file.mtimeMs, ino: file.ino, memory: attemptMemoryOf(file.data, file.truncated, redact) };
+      cacheMemory(cache, at, entry);
+    }
+    const hidden = withOverflow(entry.memory.hidden, entry.memory.values);
+    hiddenOf.set(a.n, hidden);
+    return hidden;
   };
 
   // `appolo run` does not clear artifacts/: while a newer run writes it, summary.json is still the
@@ -1441,24 +1554,25 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
 
   const { test, runState, attempts, attempt, reported, loaded } = await pick(stale);
 
-  // An attempt the runner did not mask (an older runner, a rewrite that failed, a process that
-  // exited first) is not trusted as clean when another attempt of the test remembered a value this
-  // one's trace cannot show: the value can be on its screens too (an attempt that failed before
-  // its remember step while the code was shown). Those keys count as not found here, so they are
-  // listed and no screenshot of the attempt is sent. Every other attempt is read for it.
-  if (attempt && loaded && !loaded.masked) {
+  // The attempt shown is trusted as clean only of the keys the runner masked it for (its result
+  // line's `memoryMasked`): another attempt of the test that remembered a value this one's trace
+  // cannot show, under a key not in that list (an older runner, a remask that failed, a process
+  // that exited first), may have it on this one's screens too (an attempt that failed before its
+  // remember step while the code was shown). Those keys count as not found here, so they are
+  // listed and no screenshot of the attempt is sent. Every other attempt is read for it, through
+  // memoryCache.
+  if (attempt && loaded) {
     for (const other of attempts) {
       if (other.n === attempt.n) continue;
-      if (!hiddenOf.has(other.n)) {
-        try {
-          await load(other);
-        } catch {
-          // One that cannot be read now is left out, as when it is shown it is an error of its own.
-          ctx.signal?.throwIfAborted();
-          continue;
-        }
+      let hidden: Unfound[];
+      try {
+        hidden = await hiddenOfOther(other);
+      } catch {
+        // One that cannot be read now is left out, as when it is shown it is an error of its own.
+        ctx.signal?.throwIfAborted();
+        continue;
       }
-      for (const u of hiddenOf.get(other.n) ?? []) loaded.unfound.push({ ...u, attempt: other.n });
+      for (const u of hidden) if (!loaded.covered.has(u.key)) loaded.unfound.push({ ...u, attempt: other.n });
     }
   }
 

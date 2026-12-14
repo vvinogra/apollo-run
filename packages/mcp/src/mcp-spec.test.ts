@@ -76,6 +76,10 @@
 // Scenario: Attempt the runner did not mask
 //   packages/mcp/src/trace.test.ts > an attempt the runner did not mask, next to one it masked that has a remember step, is not trusted: the key is listed and no screenshot is sent
 //   packages/mcp/src/trace.test.ts > a real run with a retry: the attempt that failed while the code was on screen, before its remember step, is masked by the runner too
+// Scenario: Remask that failed
+//   packages/mcp/src/trace.test.ts > memoryMasked names the keys: another attempt\'s key it does not name (a remask that failed) counts as not found; its own keys do not
+//   packages/mcp/src/trace.test.ts > the other attempts are read through a cache: a second call parses none of them again, a changed file is read again, one without a remember step never
+//   packages/runner/src/saved-memory.test.ts > remask that fails: the result line keeps the keys finish masked, so the other attempt\'s key is not claimed
 // Requirement: Installer
 // Scenario: Merge into an existing config
 //   packages/mcp/src/install/install.test.ts > ${client} (${scope}): create, idempotent re-run, merge, backup, uninstall

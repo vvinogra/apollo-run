@@ -1,7 +1,8 @@
 import { lstat, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { loadProvidersConfig, type Env, type ProvidersConfig } from '@appolo/providers';
-import { YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@appolo/spec';
+import { APPOLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@appolo/spec';
 
 /**
  * Where `appolo run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
@@ -14,7 +15,8 @@ import { YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } f
  *      git checkout that holds the workspace (its nearest ancestor with a `.git`) counts as the
  *      workspace: a workspace in a subdirectory does not make the rest of the checkout trusted.
  *      Without a workspace (none found, or its config does not load), the directory it would have
- *      been loaded from and the cwd's checkout count instead (insideWorkspace).
+ *      been loaded from and the cwd's checkout count instead; a home directory whose `.appolo/`
+ *      holds a workspace's directories counts too (insideWorkspace).
  *   2. The user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
  *      `~/.config/appolo/config.yaml`): trusted. Its `models:` section (or, without one, the
  *      whole file but its `allow:` key, the run's opt-ins: see allow.ts) is the models config.
@@ -79,6 +81,23 @@ export interface WorkspaceFrom {
   home?: string;
 }
 
+/** The directories of a workspace's default layout in `.appolo/` (workspaceAt); `~/.appolo/` (user-level state) holds none of them. */
+const WORKSPACE_DIRS: readonly string[] = ['tests', 'flows', 'env', 'suites'];
+
+/**
+ * `home` (absolute) when its `.appolo/` holds a workspace's directories (tests/, flows/, env/ or
+ * suites/): a copy of a checkout whose root is the home directory, such as a container image built
+ * from the repository without its `.git`. findWorkspaceRoot never takes `~/.appolo/` for a
+ * workspace (it holds user-level state: backups), so nothing else marks such a home as one.
+ */
+async function homeWorkspace(home: string | undefined): Promise<string | undefined> {
+  if (!home || !path.isAbsolute(home)) return undefined;
+  for (const dir of WORKSPACE_DIRS) {
+    if ((await stat(path.join(home, APPOLO_DIR, dir)).catch(() => undefined))?.isDirectory()) return path.resolve(home);
+  }
+  return undefined;
+}
+
 /**
  * Whether `file` is inside the workspace: its lexical path or realpath, against the lexical or real
  * root, or against the git checkout that holds the workspace (gitRootOf either root). A config
@@ -89,8 +108,14 @@ export interface WorkspaceFrom {
  * was looked for: the directory it would have been loaded from (findWorkspaceRoot, which reads no
  * config) and the git checkout of `from.cwd` stand in for it, each with its own checkout, so a
  * broken workspace config never makes a user config in the checkout trusted. Without either, false.
+ *
+ * With `from` (a workspace or not), its home directory (`from.home`, default os.homedir()) counts
+ * too when its `.appolo/` holds a workspace's directories (homeWorkspace): a home that is a copy of
+ * a checkout without `.git` brings its `.config/appolo/config.yaml` with it. Returns `'home'` when
+ * only that rule applies (callers word the warning for it), `'workspace'` for the others, false
+ * when the file is outside.
  */
-export async function insideWorkspace(workspace: Workspace | undefined, file: string, from?: WorkspaceFrom): Promise<boolean> {
+export async function insideWorkspace(workspace: Workspace | undefined, file: string, from?: WorkspaceFrom): Promise<false | 'workspace' | 'home'> {
   const roots: string[] = [];
   if (workspace) {
     roots.push(path.resolve(workspace.root), await realpathOr(workspace.root));
@@ -110,7 +135,12 @@ export async function insideWorkspace(workspace: Workspace | undefined, file: st
     if (checkout !== undefined) roots.push(checkout);
   }
   const files = [path.resolve(file), await realpathOr(file)];
-  return roots.some((root) => files.some((f) => isWithin(root, f)));
+  if (roots.some((root) => files.some((f) => isWithin(root, f)))) return 'workspace';
+  const home = from ? await homeWorkspace(from.home ?? homedir()) : undefined;
+  if (home !== undefined) {
+    for (const root of new Set([home, await realpathOr(home)])) if (files.some((f) => isWithin(root, f))) return 'home';
+  }
+  return false;
 }
 
 export async function isFile(p: string): Promise<boolean> {

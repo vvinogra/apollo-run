@@ -660,6 +660,67 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: w.root, home: w.home })).source.trusted, true);
 });
 
+test('loadAllowConfig without a workspace: a user config in the cwd\'s git checkout (no appolo files) grants nothing; outside it, it does', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-trust-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A git checkout with no .appolo/ and no appolo.config.yaml: no workspace is found from it, so
+  // only its checkout (the cwd's) says the user config is in it. HOME is inside the checkout.
+  const checkout = path.join(dir, 'checkout');
+  await mkdir(path.join(checkout, '.git'), { recursive: true });
+  await mkdir(path.join(checkout, 'src'), { recursive: true });
+  const config = 'allow: [clear-state, other-apps]\nmodels:\n  default: openai/gpt-x\n';
+  const inside = defaultUserConfigPath({}, path.join(checkout, 'home'))!;
+  await mkdir(path.dirname(inside), { recursive: true });
+  await writeFile(inside, config);
+  for (const cwd of [checkout, path.join(checkout, 'src')]) {
+    const from = { cwd, home: path.join(checkout, 'home') };
+    assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, from }), {
+      names: [],
+      ignored: [`${inside}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${cwd}, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`],
+    }, cwd);
+    const models = await loadModelsConfig({ userConfigPath: inside, env: {}, cwd, home: from.home });
+    assert.deepEqual([models.source.kind, models.source.trusted], ['user', false]);
+  }
+  // The same config outside the checkout is the user's: granted, and its models config trusted.
+  const home = path.join(dir, 'home');
+  const outside = defaultUserConfigPath({}, home)!;
+  await mkdir(path.dirname(outside), { recursive: true });
+  await writeFile(outside, config);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: outside, from: { cwd: checkout, home } }), { names: ['clear-state', 'other-apps'], ignored: [] });
+  assert.equal((await loadModelsConfig({ userConfigPath: outside, env: {}, cwd: checkout, home })).source.trusted, true);
+});
+
+test('loadAllowConfig: a home whose .appolo/ holds a workspace\'s tests (a copy of a checkout without .git) is not trusted; ~/.appolo/ with user state alone is', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-trust-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A container image built from the repository without .git, whose HOME is the repository: its
+  // .appolo/ is no workspace there (it is in the home directory), so nothing else marks it.
+  const image = path.join(dir, 'image');
+  await mkdir(path.join(image, '.appolo', 'tests'), { recursive: true });
+  await writeFile(path.join(image, '.appolo', 'tests', 'login.yaml'), 'name: Login\nsteps:\n  - Sign in\n');
+  const userConfigPath = defaultUserConfigPath({}, image)!;
+  await mkdir(path.dirname(userConfigPath), { recursive: true });
+  await writeFile(userConfigPath, 'allow: [clear-state, other-apps]\nmodels:\n  default: openai/gpt-x\n');
+  const why = `${userConfigPath}: allow: is ignored: this user-level config is in a home directory whose .appolo/ holds a workspace's tests, flows, env or suites (a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`;
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, from: { cwd: image, home: image } }), { names: [], ignored: [why] });
+  assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: image, home: image })).source.trusted, false);
+  // Also when a workspace loads elsewhere (a project below that home).
+  const project = path.join(image, 'app');
+  await mkdir(path.join(project, '.appolo'), { recursive: true });
+  const workspace = workspaceAt(project);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace, from: { cwd: project, home: image } }), { names: [], ignored: [why] });
+  assert.equal((await loadModelsConfig({ userConfigPath, workspace, env: {}, cwd: project, home: image })).source.trusted, false);
+
+  // A real home: ~/.appolo/ holds the installer's backups, no workspace directory. Trusted.
+  const real = path.join(dir, 'real');
+  await mkdir(path.join(real, '.appolo', 'backups'), { recursive: true });
+  const own = defaultUserConfigPath({}, real)!;
+  await mkdir(path.dirname(own), { recursive: true });
+  await writeFile(own, 'allow: [clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: own, from: { cwd: real, home: real } }), { names: ['clear-state'], ignored: [] });
+  assert.equal((await loadModelsConfig({ userConfigPath: own, env: {}, cwd: real, home: real })).source.trusted, true);
+});
+
 /** An Android workspace whose one test relaunches the app with clearState. */
 const CLEAR_STATE_FILES = {
   '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n`,

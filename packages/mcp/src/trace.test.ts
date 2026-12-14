@@ -1313,7 +1313,7 @@ test('a real run with a remember step: the runner\'s messages as they are today,
   assert.equal(ends[4]?.text, JSON.stringify({ visible: 'text:${memory.code}' }));
   assert.match(ends[4]?.message ?? '', /^"text:\$\{memory\.code\}" is visible/);
   assert.ok(!raw.includes(REMEMBERED));
-  assert.equal((records.at(-1) as { memoryMasked?: boolean }).memoryMasked, true);
+  assert.deepEqual((records.at(-1) as { memoryMasked?: unknown }).memoryMasked, ['code']);
 
   for (let step = 0; step <= 4; step++) {
     const { out, result } = await inspect(w, { runId: status.runId, testId: 'pair', step, includeScreenshot: true });
@@ -1355,8 +1355,8 @@ test('a real run with a retry: the attempt that failed while the code was on scr
   for (const rel of ['tests/pair/events.jsonl', 'attempts/2/pair/events.jsonl']) {
     const raw = await readFile(path.join(dir, rel), 'utf8');
     assert.ok(!raw.includes(REMEMBERED), `${rel}: ${raw.match(/.{60}493817.{20}/)?.[0]}`);
-    const last = JSON.parse(raw.trim().split('\n').at(-1)!) as { type: string; memoryMasked?: boolean };
-    assert.deepEqual([last.type, last.memoryMasked], ['result', true], rel);
+    const last = JSON.parse(raw.trim().split('\n').at(-1)!) as { type: string; memoryMasked?: unknown };
+    assert.deepEqual([last.type, last.memoryMasked], ['result', ['code']], rel);
   }
   assert.ok(!(await readFile(path.join(dir, 'summary.json'), 'utf8')).includes(REMEMBERED), 'the rerun failure is masked in summary.json');
 
@@ -1371,7 +1371,7 @@ test('a real run with a retry: the attempt that failed while the code was on scr
 
 test('an attempt the runner did not mask, next to one it masked that has a remember step, is not trusted: the key is listed and no screenshot is sent', async (t) => {
   const w = await world(t);
-  const runner = (records: unknown[]): unknown[] => [...records.slice(0, -1), { ...(records.at(-1) as object), memoryMasked: true }];
+  const runner = (records: unknown[], memoryMasked: unknown = ['code']): unknown[] => [...records.slice(0, -1), { ...(records.at(-1) as object), memoryMasked }];
   // Attempt 1 (an older runner, or a rewrite that failed): failed at step 0 with the code on screen, in clear.
   const failure = 'the screen shows a code but no Pair button';
   const attempt1 = [
@@ -1381,7 +1381,7 @@ test('an attempt the runner did not mask, next to one it masked that has a remem
     end(0, 'Open the pairing screen', 'failed', { message: failure }),
     resultLine('login', 'failed', `step 1 (Open the pairing screen): ${failure}`),
   ];
-  // Attempt 2: the runner masked the code everywhere and says so.
+  // Attempt 2: the runner masked the code everywhere and says so (an older runner's `true`: its own keys).
   const masked = PAIRING.map((n) => ((n as { text?: string }).text === REMEMBERED ? { ...n, text: '${memory.code}' } : n));
   const attempt2 = runner([
     start(0, 'Open the pairing screen'),
@@ -1393,7 +1393,7 @@ test('an attempt the runner did not mask, next to one it masked that has a remem
     observe(2, shot(1), SCREEN),
     end(2, 'Check the code', 'passed'),
     resultLine('login', 'passed', 'passed'),
-  ]);
+  ], true);
   await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
     'tests/login/events.jsonl': jsonl(attempt1),
     'tests/login/screenshot-0001.png': PNG,
@@ -1415,10 +1415,130 @@ test('an attempt the runner did not mask, next to one it masked that has a remem
   assert.deepEqual(second.out.unmaskedMemory, []);
   assert.doesNotMatch(second.out.step?.screenshot?.note ?? '', /could not be found|cannot show/);
 
-  // Once the runner masked attempt 1 too, it is trusted.
-  await writeFile(path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl'), jsonl(runner(attempt1.map((r) => JSON.parse(JSON.stringify(r).replaceAll(REMEMBERED, '${memory.code}')) as unknown))));
+  // Once the runner masked attempt 1 too, for code, it is trusted.
+  const clean = attempt1.map((r) => JSON.parse(JSON.stringify(r).replaceAll(REMEMBERED, '${memory.code}')) as unknown);
+  const events1 = path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl');
+  await writeFile(events1, jsonl(runner(clean)));
   const after = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0 });
   assert.deepEqual(after.out.unmaskedMemory, []);
+  // An older runner's `true` covers the attempt's own keys only: attempt 1 has none, so attempt 2's
+  // code still counts as not found in it (that `true` may be from its own finish, before attempt 2).
+  await writeFile(events1, jsonl(runner(clean, true)));
+  const legacy = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0, includeScreenshot: true });
+  assert.deepEqual(legacy.out.unmaskedMemory, ['code']);
+  assert.equal(legacy.out.step?.screenshot?.inline, false);
+});
+
+test('memoryMasked names the keys: another attempt\'s key it does not name (a remask that failed) counts as not found; its own keys do not', async (t) => {
+  const w = await world(t);
+  // Attempt 1 remembered code, was masked for it at its finish, then failed; attempt 2 remembered
+  // token too, and the runner's remask of attempt 1 with both failed (a full disk): attempt 1's
+  // result line still names code only, and its screen may show the token.
+  const attempt1 = [
+    start(0, 'Open the pairing screen'),
+    observe(0, shot(1), SCREEN),
+    end(0, 'Open the pairing screen', 'passed'),
+    rememberStart(1, 'code', 'id:pair_code'),
+    rememberEnd(1, 'code', 'id:pair_code'),
+    start(2, 'Check the code'),
+    observe(2, shot(2), SCREEN),
+    end(2, 'Check the code', 'failed', { message: 'not accepted' }),
+    { ...(resultLine('login', 'failed', 'step 3 (Check the code): not accepted') as object), memoryMasked: ['code'] },
+  ];
+  const attempt2 = [
+    start(0, 'Open the pairing screen'),
+    observe(0, { omitted: 'memory', bytes: 15 }, SCREEN),
+    end(0, 'Open the pairing screen', 'passed'),
+    rememberStart(1, 'code', 'id:pair_code'),
+    rememberEnd(1, 'code', 'id:pair_code'),
+    rememberStart(2, 'token', 'id:token'),
+    rememberEnd(2, 'token', 'id:token', 7),
+    start(3, 'Check the code'),
+    observe(3, shot(1), SCREEN),
+    end(3, 'Check the code', 'passed'),
+    { ...(resultLine('login', 'passed', 'passed') as object), memoryMasked: ['code', 'token'] },
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(attempt1),
+    'tests/login/screenshot-0001.png': PNG,
+    'attempts/2/login/events.jsonl': jsonl(attempt2),
+    'attempts/2/login/screenshot-0001.png': PNG,
+  }, { status: 'passed', flaky: true, message: 'passed', attempts: 2, flakyFailures: ['step 3 (Check the code): not accepted'] });
+
+  // Before the fix a list (or `true`) meant every key: attempt 2's token would not be listed and
+  // the screenshot would be sent inline.
+  const first = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0, includeScreenshot: true });
+  assert.deepEqual(first.out.unmaskedMemory, ['token'], 'code is named on attempt 1\'s line; token is not');
+  assert.equal(first.out.step?.screenshot?.inline, false);
+  assert.deepEqual(first.result.content.map((c) => c.type), ['text']);
+  assert.match(first.out.next, /The value of \$\{memory\.token\} could not be found in the trace to mask it/);
+  // Once the remask succeeds, attempt 1 names both keys: nothing listed, and the screen before any value was read is sent.
+  const events1 = path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl');
+  await writeFile(events1, jsonl([...attempt1.slice(0, -1), { ...(resultLine('login', 'failed', 'step 3 (Check the code): not accepted') as object), memoryMasked: ['code', 'token'] }]));
+  const remasked = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0, includeScreenshot: true });
+  assert.deepEqual(remasked.out.unmaskedMemory, []);
+  assert.equal(remasked.out.step?.screenshot?.inline, true);
+  // Attempt 2 names both keys: nothing listed.
+  const second = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 2, step: 0 });
+  assert.deepEqual(second.out.unmaskedMemory, []);
+  // A list that does not name the attempt's own key (a sink given no keys) does not cover it either.
+  await writeFile(events1, jsonl([...attempt1.slice(0, -1), { ...(resultLine('login', 'failed', 'step 3 (Check the code): not accepted') as object), memoryMasked: [] }]));
+  const none = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0 });
+  assert.deepEqual(none.out.unmaskedMemory, ['code', 'token']);
+});
+
+test('the other attempts are read through a cache: a second call parses none of them again, a changed file is read again, one without a remember step never', async (t) => {
+  const w = await world(t);
+  const MARK = 'other-attempt-marker';
+  // Attempt 1 has a remember step (read for the check of attempt 3); attempt 2 has none (never parsed).
+  const attempt1 = [
+    start(0, `Open the pairing screen ${MARK}`),
+    end(0, `Open the pairing screen ${MARK}`, 'passed'),
+    rememberStart(1, 'code', 'id:pair_code'),
+    rememberEnd(1, 'code', 'id:pair_code'),
+    start(2, `Check the code ${MARK}`),
+    end(2, `Check the code ${MARK}`, 'failed', { message: 'not accepted' }),
+    { ...(resultLine('login', 'failed', 'step 3 (Check the code): not accepted') as object), memoryMasked: ['code'] },
+  ];
+  const attempt2 = [
+    start(0, `Open the pairing screen ${MARK}-2`),
+    end(0, `Open the pairing screen ${MARK}-2`, 'failed', { message: 'no screen' }),
+    resultLine('login', 'failed', 'step 1 (Open the pairing screen): no screen'),
+  ];
+  const attempt3 = [
+    start(0, 'Open the pairing screen'),
+    observe(0, shot(1), SCREEN),
+    end(0, 'Open the pairing screen', 'passed'),
+    resultLine('login', 'passed', 'passed'),
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(attempt1),
+    'attempts/2/login/events.jsonl': jsonl(attempt2),
+    'attempts/3/login/events.jsonl': jsonl(attempt3),
+    'attempts/3/login/screenshot-0001.png': PNG,
+  }, { status: 'passed', flaky: true, message: 'passed', attempts: 3, flakyFailures: ['step 3 (Check the code): not accepted', 'step 1 (Open the pairing screen): no screen'] });
+
+  const parsed: string[] = [];
+  const parse = JSON.parse;
+  t.mock.method(JSON, 'parse', function (this: unknown, text: string, reviver?: (k: string, v: unknown) => unknown) {
+    if (typeof text === 'string' && text.includes(MARK)) parsed.push(text.includes(`${MARK}-2`) ? 'attempt 2' : 'attempt 1');
+    return parse.call(JSON, text, reviver) as unknown;
+  });
+  const once = await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
+  assert.equal(once.out.attempt?.n, 3);
+  assert.deepEqual(once.out.unmaskedMemory, ['code'], 'attempt 1\'s code is not named on attempt 3\'s line');
+  assert.ok(parsed.includes('attempt 1'), 'the first call parses attempt 1');
+  assert.ok(!parsed.includes('attempt 2'), 'an attempt without a remember step is not parsed');
+  const firstCount = parsed.length;
+
+  const twice = await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
+  assert.deepEqual(twice.out.unmaskedMemory, ['code']);
+  assert.equal(parsed.length, firstCount, 'the second call parses no other attempt again');
+
+  // A changed file (the runner's remask renames a new one over it) is read again.
+  await writeFile(path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl'), jsonl([...attempt1, plan(2, MARK)]));
+  await inspect(w, { runId: RUN_A, testId: 'login', step: 0 });
+  assert.ok(parsed.length > firstCount, 'a changed attempt is parsed again');
 });
 
 test('memoryMasked and the trace tool\'s own withholding: a step whose hierarchy did not hold the value but whose reasoning quoted it is not sent inline', async (t) => {

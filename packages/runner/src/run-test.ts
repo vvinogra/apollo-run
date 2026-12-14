@@ -496,10 +496,11 @@ export interface ArtifactSink {
    * on screen in another, such as one that failed before its `remember` step): `redact` masks every
    * value any attempt of the test remembered. The sink masks what it stored again, as `finish` does
    * with `SinkFinish.redactMemory` (jsonlSink rewrites events.jsonl and the HAR, withholds
-   * screenshots and the video). runSuite reads `artifacts()` again after it. A throw is a sink
-   * problem; the test keeps its result.
+   * screenshots and the video). runSuite reads `artifacts()` again after it. `keys` names the values
+   * `redact` masks, sorted (as `SinkFinish.memoryKeys`). A throw is a sink problem; the test keeps
+   * its result.
    */
-  remask?(redact: (text: string) => string): void | Promise<void>;
+  remask?(redact: (text: string) => string, keys: readonly string[]): void | Promise<void>;
 }
 
 /** What runTest asks of a sink at `finish`, about the events it already got. */
@@ -511,6 +512,12 @@ export interface SinkFinish {
    * it; a sink that stored them masks them with this (jsonlSink rewrites its events.jsonl).
    */
   redactMemory?: (text: string) => string;
+  /**
+   * The names of the values `redactMemory` masks, sorted (TestMemory.names), never the values:
+   * jsonlSink records them on the rewritten result line (`memoryMasked`), so a reader knows which
+   * keys the file was masked for. Without it, a rewrite records an empty list.
+   */
+  memoryKeys?: readonly string[];
 }
 
 /** `sink.finish` threw: the test's result is kept on the error. */
@@ -1544,7 +1551,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   }
   finished = true;
   try {
-    await sink.finish(result, memory.size ? { redactMemory: (t) => memory.redact(t) } : undefined);
+    await sink.finish(result, memory.size ? { redactMemory: (t) => memory.redact(t), memoryKeys: memory.names() } : undefined);
   } catch (err) {
     throw new SinkError(result, err);
   }

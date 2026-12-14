@@ -68,6 +68,14 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **WHEN** HOME is in the git checkout and the checkout's `appolo.config.yaml` does not load (`paths: 5`)
 - **THEN** the user config is judged against the directory the workspace would be loaded from and the cwd's checkout: its `allow:` grants nothing in a run, host mode or diagnose, with a warning saying why, and its models config is untrusted; outside any checkout it is trusted as before
 
+#### Scenario: Checkout without appolo files
+- **WHEN** the cwd is in a git checkout with no `.appolo/` or `appolo.config.yaml` and HOME is inside it
+- **THEN** the user config's `allow:` grants nothing, with a warning saying why, and its models config is untrusted; a user config outside the checkout grants its opt-ins
+
+#### Scenario: Home that is a copy of the checkout
+- **WHEN** HOME is a copy of the repository without `.git` (a container image) whose `.appolo/` holds `tests/`, `flows/`, `env/` or `suites/`
+- **THEN** a user config under it grants nothing, with a warning, and its models config is untrusted, though `~/.appolo/` alone still makes no workspace; a home whose `.appolo/` holds only user state is trusted
+
 #### Scenario: Legacy mcp.allow
 - **WHEN** the user-level config still has an `allow:` map under `mcp:`
 - **THEN** it is an error saying the opt-ins moved to the top-level `allow:` list with kebab-case names (`clear_state` is `clear-state`)

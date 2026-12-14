@@ -91,10 +91,23 @@ test('runtime values are never serialised', () => {
   assert.ok(!inspect(scoped).includes('493817'));
 });
 
-test('a nested scope keeps the parent scope rule and gets its own overlay', () => {
-  const scoped = base().forTest(['password'], { runtime: ['code'] });
+test('a nested scope keeps the parent scope rule and copies the parent runtime values', () => {
+  const scoped = base().forTest(['password'], { runtime: ['code', 'otp'] });
   scoped.setRuntime('code', '493817');
+  scoped.setRuntime('otp', '111111');
+  scoped.setRuntime('otp', '222222');
   const child = scoped.forTest(['password'], { runtime: ['code'] });
-  assert.throws(() => child.resolve('${secrets.code}'), /no value yet/);
+  assert.equal(child.resolve('${secrets.code}'), '493817', 'a redeclared runtime name inherits its value');
+  assert.equal(child.scrub('493817 111111 222222'), '${secrets.code} ${secrets.otp} ${secrets.otp}', 'every parent value stays scrubbed');
+  // A copy: later sets do not cross between parent and child.
+  child.setRuntime('code', '777777');
+  assert.equal(scoped.resolve('${secrets.code}'), '493817');
+  scoped.setRuntime('code', '888888');
+  assert.equal(child.resolve('${secrets.code}'), '777777');
+  assert.equal(child.scrub('493817'), '${secrets.code}');
+  // A child without runtime names still scrubs the parent's values.
+  assert.equal(scoped.forTest(['password']).scrub('x 222222'), 'x ${secrets.otp}');
+  // A fresh scope from the env vault starts empty.
+  assert.throws(() => base().forTest(['password'], { runtime: ['code'] }).resolve('${secrets.code}'), /no value yet/);
   assert.throws(() => scoped.forTest([], { runtime: ['other'] }), /outside this vault's scope/);
 });

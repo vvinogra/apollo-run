@@ -1,23 +1,26 @@
 /**
- * Mailosaur (https://mailosaur.com), a hosted test inbox. `POST /api/messages/await?server=<id>`
- * with the search criteria in the body waits server-side for a match (HTTP 204 when none arrives
- * in `timeout` ms). The API key is the Basic auth username with an empty password.
+ * Mailosaur (https://mailosaur.com), a hosted test inbox, polled the way its official SDK does:
+ * `POST /api/messages/search?server=<id>&receivedAfter=<since>&page=0&itemsPerPage=N` with the
+ * criteria (`sentTo`, `subject`, `match: "ALL"`) in the body lists matching summaries newest first.
+ * While nothing new matches, wait the delay the server names in the `x-ms-delay` response header
+ * (comma-separated ms, one per poll, the last repeating) before searching again. A match is read in
+ * full with `GET /api/messages/{id}`. The API key is the Basic auth username with an empty password.
  */
 import {
   basicAuth,
   checkWaitOptions,
+  DEFAULT_POLL_MS,
   codeFromBodies,
-  inboxFetch,
-  OtpInboxError,
-  OtpTimeoutError,
+  inboxJson,
   parseBaseUrl,
+  pollForCode,
   type InboxClock,
   type InboxCode,
   type InboxProvider,
   type WaitForCodeOptions,
 } from './inbox.js';
 
-export interface MailosaurOptions extends Pick<InboxClock, 'now'> {
+export interface MailosaurOptions extends InboxClock {
   apiKey: string;
   serverId: string;
   baseUrl?: string;
@@ -33,13 +36,12 @@ interface MailosaurBody {
 
 interface MailosaurMessage {
   id?: unknown;
-  received?: unknown;
   text?: MailosaurBody;
   html?: MailosaurBody;
 }
 
-/** Extra time the client allows past the server-side timeout before giving up on the request. */
-const CLIENT_GRACE_MS = 10_000;
+/** Summaries asked for per search. */
+export const MAILOSAUR_PAGE_SIZE = 50;
 
 function firstCode(part: MailosaurBody | undefined): string | undefined {
   const codes = part?.codes;
@@ -48,13 +50,29 @@ function firstCode(part: MailosaurBody | undefined): string | undefined {
   return typeof v === 'string' && v ? v : undefined;
 }
 
+/**
+ * The delay `x-ms-delay` asks for on poll number `pollCount` (from 0): its entries are
+ * comma-separated ms and the last one repeats. Missing or malformed entries give `fallback`.
+ */
+export function mailosaurDelay(header: string | null, pollCount: number, fallback: number): number {
+  if (!header) return fallback;
+  const delays = header.split(',').map((e) => {
+    const t = e.trim();
+    const n = Number(t);
+    return /^\d+$/.test(t) && Number.isSafeInteger(n) ? n : fallback;
+  });
+  return delays[Math.min(pollCount, delays.length - 1)]!;
+}
+
 export class MailosaurInbox implements InboxProvider {
   readonly label: string;
   readonly #base: string;
   readonly #serverId: string;
   readonly #auth: string;
   readonly #fetch: typeof fetch;
-  readonly #now: () => number;
+  readonly #clock: InboxClock;
+  /** Messages whose code this inbox already returned: never returned again. */
+  readonly #returned = new Set<string>();
 
   constructor(options: MailosaurOptions) {
     if (typeof options.apiKey !== 'string' || !options.apiKey) throw new Error('mailosaur: an API key is required');
@@ -65,65 +83,70 @@ export class MailosaurInbox implements InboxProvider {
     this.#serverId = options.serverId;
     this.#auth = basicAuth(options.apiKey, '');
     this.#fetch = options.fetch ?? fetch;
-    this.#now = options.now ?? Date.now;
+    this.#clock = { now: options.now, sleep: options.sleep };
     this.label = `mailosaur server ${options.name ? `"${options.name}" (${options.serverId})` : options.serverId}`;
   }
 
   /**
-   * Waits server-side. A message whose body holds no code moves the search window past it and
-   * waits again while time is left. With a `pattern`, the pattern decides; otherwise Mailosaur's
-   * own detected code (`text.codes[0]`, then `html.codes[0]`) wins over the default pattern.
+   * Searches until an unseen match holds a code. A match without one is remembered and skipped.
+   * With a `pattern`, the pattern decides; otherwise Mailosaur's own detected code
+   * (`text.codes[0]`, then `html.codes[0]`) wins over the default pattern.
    */
   async waitForCode(options: WaitForCodeOptions): Promise<InboxCode> {
     checkWaitOptions(options);
-    const deadline = this.#now() + options.timeoutMs;
-    let receivedAfter = options.since;
-    for (;;) {
-      options.signal?.throwIfAborted();
-      const left = Math.ceil(deadline - this.#now());
-      if (left <= 0) throw new OtpTimeoutError(this.label, options.timeoutMs);
-      const url = new URL(`${this.#base}/api/messages/await`);
-      url.searchParams.set('server', this.#serverId);
-      url.searchParams.set('receivedAfter', receivedAfter.toISOString());
-      url.searchParams.set('timeout', String(left));
-      const body: Record<string, string> = {};
-      if (options.to !== undefined) body.sentTo = options.to;
-      if (options.subject !== undefined) body.subject = options.subject;
-      const timeout = AbortSignal.timeout(left + CLIENT_GRACE_MS);
-      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-      let res: Response;
-      try {
-        res = await inboxFetch(this.#fetch, this.label, url.href, {
-          method: 'POST',
-          headers: { authorization: this.#auth, 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify(body),
-          signal,
-        });
-      } catch (err) {
-        if (!options.signal?.aborted && timeout.aborted) throw new OtpTimeoutError(this.label, options.timeoutMs);
-        throw err;
+    const criteria: Record<string, string> = { match: 'ALL' };
+    if (options.to !== undefined) criteria.sentTo = options.to;
+    if (options.subject !== undefined) criteria.subject = options.subject;
+    const search = new URL(`${this.#base}/api/messages/search`);
+    search.searchParams.set('server', this.#serverId);
+    search.searchParams.set('receivedAfter', options.since.toISOString());
+    search.searchParams.set('page', '0');
+    search.searchParams.set('itemsPerPage', String(MAILOSAUR_PAGE_SIZE));
+    const body = JSON.stringify(criteria);
+    /** Matches already read in this wait that held no code: not fetched again. */
+    const seen = new Set<string>();
+    let polls = 0;
+    return pollForCode(this.label, options, this.#clock, async (left) => {
+      const res = await inboxJson(
+        this.#fetch,
+        this.label,
+        search.href,
+        { method: 'POST', headers: this.#headers({ 'content-type': 'application/json' }), body },
+        this.#req(options, left()),
+      );
+      const list = res.body as { items?: unknown } | null;
+      const ids = (Array.isArray(list?.items) ? (list.items as Array<{ id?: unknown }>) : [])
+        .map((m) => (typeof m?.id === 'string' ? m.id : ''))
+        .filter((id) => id && !seen.has(id) && !this.#returned.has(id));
+      for (const id of ids) {
+        const got = await inboxJson(
+          this.#fetch,
+          this.label,
+          `${this.#base}/api/messages/${encodeURIComponent(id)}`,
+          { method: 'GET', headers: this.#headers({}) },
+          this.#req(options, left()),
+        );
+        const msg = got.body as MailosaurMessage | null;
+        const text = typeof msg?.text?.body === 'string' ? msg.text.body : undefined;
+        const html = typeof msg?.html?.body === 'string' ? msg.html.body : undefined;
+        const code = options.pattern
+          ? codeFromBodies(text, html, options.pattern)
+          : (firstCode(msg?.text) ?? firstCode(msg?.html) ?? codeFromBodies(text, html));
+        if (code) {
+          this.#returned.add(id);
+          return { code, messageId: id };
+        }
+        seen.add(id);
       }
-      if (res.status === 204) throw new OtpTimeoutError(this.label, options.timeoutMs);
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        throw new OtpInboxError(this.label, `HTTP ${res.status}${res.status === 401 ? ' (check the API key)' : ''}`, res.status);
-      }
-      let msg: MailosaurMessage;
-      try {
-        msg = (await res.json()) as MailosaurMessage;
-      } catch {
-        throw new OtpInboxError(this.label, 'response is not JSON', res.status);
-      }
-      const id = typeof msg?.id === 'string' ? msg.id : '';
-      const text = typeof msg?.text?.body === 'string' ? msg.text.body : undefined;
-      const html = typeof msg?.html?.body === 'string' ? msg.html.body : undefined;
-      const code = options.pattern
-        ? codeFromBodies(text, html, options.pattern)
-        : (firstCode(msg?.text) ?? firstCode(msg?.html) ?? codeFromBodies(text, html));
-      if (code) return { code, messageId: id };
-      const received = typeof msg?.received === 'string' ? Date.parse(msg.received) : NaN;
-      if (!Number.isFinite(received)) throw new OtpInboxError(this.label, 'matching message has no code and no received time');
-      receivedAfter = new Date(Math.max(received + 1, receivedAfter.getTime() + 1));
-    }
+      return { delayMs: mailosaurDelay(res.headers.get('x-ms-delay'), polls++, options.pollMs ?? DEFAULT_POLL_MS) };
+    });
+  }
+
+  #headers(extra: Record<string, string>): Record<string, string> {
+    return { authorization: this.#auth, accept: 'application/json', ...extra };
+  }
+
+  #req(options: WaitForCodeOptions, remainingMs: number) {
+    return { signal: options.signal, remainingMs, timeoutMs: options.timeoutMs, authHint: 'check the API key' };
   }
 }

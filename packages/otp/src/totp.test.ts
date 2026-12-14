@@ -112,6 +112,34 @@ test('freshTotp waits for the next period when fewer than minRemainingMs are lef
   await assert.rejects(freshTotp(SEEDS.SHA1, { minRemainingMs: 30_000 }), RangeError);
 });
 
+test('freshTotp re-checks after a sleep that ends just before the period boundary', async () => {
+  let t = 56_000;
+  const sleeps: number[] = [];
+  const code = await freshTotp(SEEDS.SHA1, {
+    now: () => t,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      t += sleeps.length === 1 ? ms - 1 : ms; // the first timer fires 1 ms early
+    },
+  });
+  assert.deepEqual(sleeps, [4000, 1]);
+  assert.equal(t, 60_000);
+  assert.equal(code, totp(SEEDS.SHA1, { now: () => 60_000 }));
+  // Exactly minRemainingMs left is enough.
+  sleeps.length = 0;
+  t = 55_000;
+  await freshTotp(SEEDS.SHA1, { now: () => t, sleep: async (ms) => void sleeps.push(ms) });
+  assert.deepEqual(sleeps, []);
+  // A clock that never moves does not loop forever.
+  await assert.rejects(freshTotp(SEEDS.SHA1, { now: () => 59_000, sleep: async () => {} }), /did not reach the next TOTP period/);
+});
+
+test('totpRemainingMs validates now like totp', () => {
+  assert.equal(totpRemainingMs({ now: () => 0 }), 30_000);
+  assert.equal(totpRemainingMs({ now: () => 29_999, period: 30 }), 1);
+  for (const now of [-1, NaN, Infinity]) assert.throws(() => totpRemainingMs({ now: () => now }), RangeError);
+});
+
 test('freshTotp honours AbortSignal, before and during the wait', async () => {
   const ac = new AbortController();
   ac.abort(new Error('stop'));

@@ -28,6 +28,8 @@ export interface FreshTotpOptions extends TotpOptions {
   signal?: AbortSignal;
 }
 
+/** Sleeps freshTotp allows before giving up on a clock that does not move. */
+const MAX_FRESH_WAITS = 5;
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const ALGORITHMS: Record<TotpAlgorithm, string> = { SHA1: 'sha1', SHA256: 'sha256', SHA512: 'sha512' };
 
@@ -100,16 +102,19 @@ function periodMs(options: TotpOptions): number {
 export function totp(seedBase32: string, options: TotpOptions = {}): string {
   const key = seedKey(seedBase32);
   const step = periodMs(options);
+  return hotp(key, Math.floor(currentTime(options) / step), options);
+}
+
+function currentTime(options: Pick<TotpOptions, 'now'>): number {
   const now = (options.now ?? Date.now)();
   if (!Number.isFinite(now) || now < 0) throw new RangeError('now must be a non-negative time in ms');
-  return hotp(key, Math.floor(now / step), options);
+  return now;
 }
 
 /** Milliseconds left before the current TOTP period ends. */
 export function totpRemainingMs(options: Pick<TotpOptions, 'period' | 'now'> = {}): number {
   const step = periodMs(options);
-  const now = (options.now ?? Date.now)();
-  return step - (now % step);
+  return step - (currentTime(options) % step);
 }
 
 /**
@@ -121,9 +126,13 @@ export async function freshTotp(seedBase32: string, options: FreshTotpOptions = 
   const step = periodMs(options);
   const min = options.minRemainingMs ?? 5000;
   if (!Number.isFinite(min) || min < 0 || min >= step) throw new RangeError('minRemainingMs must be at least 0 and less than the period');
-  options.signal?.throwIfAborted();
-  const remaining = totpRemainingMs(options);
-  if (remaining < min) await (options.sleep ?? abortableSleep)(remaining, options.signal);
-  options.signal?.throwIfAborted();
-  return totp(seedBase32, options);
+  const sleep = options.sleep ?? abortableSleep;
+  // Re-check after each sleep: a timer can fire a little early and leave us in the old period.
+  for (let i = 0; i < MAX_FRESH_WAITS; i++) {
+    options.signal?.throwIfAborted();
+    const remaining = totpRemainingMs(options);
+    if (remaining >= min) return totp(seedBase32, options);
+    await sleep(remaining, options.signal);
+  }
+  throw new Error('the clock did not reach the next TOTP period');
 }

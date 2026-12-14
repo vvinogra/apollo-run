@@ -143,7 +143,8 @@ export class SecretVault {
    * `runtime` names (a compiled test's `runtimeSecrets`) need no value yet: the test sets them with
    * `setRuntime` on the returned vault. Each call gets its own empty overlay, so runtime values
    * never reach the shared vault or another scoped vault. A runtime name may not shadow a secret
-   * that has a value.
+   * that has a value. Called on a scoped vault, the new vault copies the parent's value of each
+   * runtime name it redeclares and still scrubs every runtime value the parent holds.
    */
   forTest(names: Iterable<string>, options: ForTestOptions = {}): SecretVault {
     const runtime = new Set(options.runtime ?? []);
@@ -157,7 +158,23 @@ export class SecretVault {
       } else if (!this.#state.values.has(name)) problems.push(this.#missing(name));
     }
     if (problems.length) throw new Error(problems.join('; '));
-    const overlay: RuntimeOverlay | undefined = runtime.size ? { names: runtime, values: new Map(), retired: [] } : undefined;
+    const parent = this.#runtime;
+    let overlay: RuntimeOverlay | undefined;
+    if (runtime.size) {
+      // A nested scope copies the values its parent already holds for the names it redeclares;
+      // later setRuntime calls on either vault do not reach the other.
+      const values = new Map<string, string>();
+      for (const name of runtime) {
+        const v = parent?.values.get(name);
+        if (v !== undefined) values.set(name, v);
+      }
+      overlay = { names: runtime, values, retired: [] };
+    }
+    if (parent && (parent.values.size || parent.retired.length)) {
+      // Every value the parent holds stays scrubbed in the child, in scope or not.
+      overlay ??= { names: runtime, values: new Map(), retired: [] };
+      for (const [name, v] of [...parent.values, ...parent.retired]) if (overlay.values.get(name) !== v) overlay.retired.push([name, v]);
+    }
     return new SecretVault({}, { [SCOPE]: { state: this.#state, allowed, runtime: overlay } } as SecretVaultOptions);
   }
 

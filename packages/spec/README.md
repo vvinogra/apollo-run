@@ -190,6 +190,15 @@ overlay keeps its own pattern cache, rebuilt on each `setRuntime`, and a replace
 scrubbed. A runtime value must be at least 3 characters (`MIN_SCRUBBABLE_SECRET_LENGTH`) with no
 opt-out, else `ShortSecretError`; one-time codes are 4 or more characters, so they always qualify.
 
+**Every per-test sink must scrub with that test's scoped vault**: agent prompts, step logs,
+screenshots' text, UI hierarchy dumps, network captures, JUnit output, report artifacts and error
+messages. `env.vault.scrub` knows only the env file's secrets, so a one-time code that reached a
+sink through it would be written in clear text.
+
+`forTest` on a scoped vault (a nested scope) keeps the parent's scope rule. A runtime name the
+child redeclares starts with a copy of the parent's value, and every runtime value the parent
+holds stays scrubbed in the child; after that, `setRuntime` on one does not reach the other.
+
 ## Data-driven tests (params)
 
 ```yaml

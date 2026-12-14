@@ -124,40 +124,84 @@ export function checkWaitOptions(options: WaitForCodeOptions): void {
   if (options.pattern !== undefined && !(options.pattern instanceof RegExp)) throw new TypeError('pattern must be a RegExp');
 }
 
+/** What one poll found: a code, nothing, or nothing plus the delay the provider asks for. */
+export type PollResult = InboxCode | { delayMs: number } | undefined;
+
 /**
- * Call `attempt` until it returns a code, then sleep `pollMs` (capped at the time left) between
- * attempts. Throws OtpTimeoutError once `timeoutMs` has passed, or the signal's reason on abort.
+ * Call `attempt` until it returns a code, sleeping between attempts: the delay the attempt asked
+ * for, else `pollMs`, capped at the time left. `left()` gives the ms left before the deadline, for
+ * bounding each request. Throws OtpTimeoutError once `timeoutMs` has passed, or the signal's
+ * reason on abort.
  */
 export async function pollForCode(
   inbox: string,
   options: WaitForCodeOptions,
   clock: InboxClock,
-  attempt: () => Promise<InboxCode | undefined>,
+  attempt: (left: () => number) => Promise<PollResult>,
 ): Promise<InboxCode> {
   const now = clock.now ?? Date.now;
   const sleep = clock.sleep ?? abortableSleep;
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const deadline = now() + options.timeoutMs;
+  const left = (): number => deadline - now();
   for (;;) {
     options.signal?.throwIfAborted();
-    const hit = await attempt();
-    if (hit) return hit;
-    const left = deadline - now();
-    if (left <= 0) throw new OtpTimeoutError(inbox, options.timeoutMs);
-    await sleep(Math.min(pollMs, left), options.signal);
+    if (left() <= 0) throw new OtpTimeoutError(inbox, options.timeoutMs);
+    const hit = await attempt(left);
+    if (hit && 'code' in hit) return hit;
+    const rest = left();
+    if (rest <= 0) throw new OtpTimeoutError(inbox, options.timeoutMs);
+    await sleep(Math.min(hit?.delayMs ?? pollMs, rest), options.signal);
   }
 }
 
+export interface InboxRequest {
+  /** The caller's signal: its abort reason is rethrown as is. */
+  signal?: AbortSignal;
+  /** Time left before the wait's deadline; bounds this request, headers and body. */
+  remainingMs: number;
+  /** The wait's whole timeout, for the OtpTimeoutError message. */
+  timeoutMs: number;
+  /** Added to the message for HTTP 401. */
+  authHint?: string;
+}
+
+export interface InboxJson {
+  status: number;
+  headers: Headers;
+  body: unknown;
+}
+
 /**
- * fetch that turns network failures into OtpInboxError without the underlying message (which can
- * echo the URL) and passes aborts through unchanged.
+ * One JSON request to an inbox, bounded by the time left in the wait. A caller abort rethrows the
+ * signal's reason; running out of time (while connecting or reading the body) is OtpTimeoutError;
+ * network failures, non-2xx statuses and bad JSON are OtpInboxError without the underlying message
+ * or body (either can echo the URL or a credential).
  */
-export async function inboxFetch(fetchImpl: typeof fetch, inbox: string, url: string, init: RequestInit): Promise<Response> {
+export async function inboxJson(fetchImpl: typeof fetch, inbox: string, url: string, init: RequestInit, req: InboxRequest): Promise<InboxJson> {
+  const outer = req.signal;
+  outer?.throwIfAborted();
+  if (!(req.remainingMs > 0)) throw new OtpTimeoutError(inbox, req.timeoutMs);
+  const timer = AbortSignal.timeout(Math.max(1, Math.ceil(req.remainingMs)));
+  const signal = outer ? AbortSignal.any([outer, timer]) : timer;
+  const stopped = (): unknown => {
+    if (outer?.aborted) return outer.reason;
+    if (timer.aborted) return new OtpTimeoutError(inbox, req.timeoutMs);
+    return undefined;
+  };
+  let res: Response;
   try {
-    return await fetchImpl(url, init);
+    res = await fetchImpl(url, { ...init, signal });
   } catch (err) {
-    const signal = init.signal;
-    if (signal?.aborted) throw signal.reason;
-    throw new OtpInboxError(inbox, `request failed (${(err as Error)?.name ?? 'Error'})`);
+    throw stopped() ?? new OtpInboxError(inbox, `request failed (${(err as Error)?.name ?? 'Error'})`);
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new OtpInboxError(inbox, `HTTP ${res.status}${res.status === 401 && req.authHint ? ` (${req.authHint})` : ''}`, res.status);
+  }
+  try {
+    return { status: res.status, headers: res.headers, body: await res.json() };
+  } catch {
+    throw stopped() ?? new OtpInboxError(inbox, 'response is not JSON', res.status);
   }
 }

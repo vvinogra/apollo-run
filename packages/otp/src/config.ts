@@ -73,7 +73,7 @@ export function createInbox(config: InboxConfig, resolveSecret: ResolveSecret, o
       const server = optionalString(config.server, 'server', name);
       if (!server) throw new Error(`${where(name)}: mailosaur needs server`);
       const apiKey = secretRef(config.api_key, 'api_key', name, resolveSecret);
-      return new MailosaurInbox({ apiKey, serverId: server, baseUrl: url, name, fetch: options.fetch, now: options.now });
+      return new MailosaurInbox({ apiKey, serverId: server, baseUrl: url, name, fetch: options.fetch, now: options.now, sleep: options.sleep });
     }
     default:
       throw new Error(`${where(name)}: provider must be mailpit or mailosaur`);

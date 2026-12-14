@@ -7,8 +7,7 @@ import {
   basicAuth,
   checkWaitOptions,
   codeFromBodies,
-  inboxFetch,
-  OtpInboxError,
+  inboxJson,
   parseBaseUrl,
   pollForCode,
   type InboxClock,
@@ -27,6 +26,12 @@ export interface MailpitOptions extends InboxClock {
   name?: string;
   fetch?: typeof fetch;
 }
+
+/**
+ * Messages created up to this long before `since` still count: the device, the mail server and this
+ * runner can disagree about the time. A message already returned by this inbox is never taken again.
+ */
+export const MAILPIT_SKEW_MS = 2000;
 
 interface MailpitSummary {
   ID?: unknown;
@@ -53,6 +58,8 @@ export class MailpitInbox implements InboxProvider {
   readonly #auth: string | undefined;
   readonly #fetch: typeof fetch;
   readonly #clock: InboxClock;
+  /** Messages whose code this inbox already returned: never returned again. */
+  readonly #returned = new Set<string>();
 
   constructor(options: MailpitOptions) {
     this.#base = parseBaseUrl(options.baseUrl, 'mailpit url');
@@ -65,48 +72,52 @@ export class MailpitInbox implements InboxProvider {
     this.label = `mailpit inbox ${options.name ? `"${options.name}" ` : ''}at ${this.#base}`;
   }
 
+  /**
+   * Polls the search for messages created at or after `since` minus MAILPIT_SKEW_MS, newest first,
+   * skipping messages already read in this wait (no code) or returned by an earlier wait.
+   */
   async waitForCode(options: WaitForCodeOptions): Promise<InboxCode> {
     checkWaitOptions(options);
     const query = mailpitQuery(options.to, options.subject);
-    const since = options.since.getTime();
-    /** Messages already read that held no code: not fetched again. */
+    const since = options.since.getTime() - MAILPIT_SKEW_MS;
+    /** Messages already read in this wait that held no code: not fetched again. */
     const seen = new Set<string>();
-    return pollForCode(this.label, options, this.#clock, async () => {
+    return pollForCode(this.label, options, this.#clock, async (left) => {
       // With no search terms, list the newest messages instead (search needs a query).
       const search = new URL(`${this.#base}/api/v1/${query ? 'search' : 'messages'}`);
       if (query) search.searchParams.set('query', query);
       search.searchParams.set('limit', '50');
-      const list = (await this.#get(search.href, options.signal)) as { messages?: unknown };
+      const list = (await this.#get(search.href, options, left())) as { messages?: unknown };
       const messages = (Array.isArray(list?.messages) ? (list.messages as MailpitSummary[]) : [])
         .map((m) => ({ id: typeof m?.ID === 'string' ? m.ID : '', created: typeof m?.Created === 'string' ? Date.parse(m.Created) : NaN }))
-        .filter((m) => m.id && !seen.has(m.id) && m.created >= since)
+        .filter((m) => m.id && !seen.has(m.id) && !this.#returned.has(m.id) && m.created >= since)
         .sort((a, b) => b.created - a.created);
       for (const { id } of messages) {
-        const msg = (await this.#get(`${this.#base}/api/v1/message/${encodeURIComponent(id)}`, options.signal)) as { Text?: unknown; HTML?: unknown };
+        const msg = (await this.#get(`${this.#base}/api/v1/message/${encodeURIComponent(id)}`, options, left())) as { Text?: unknown; HTML?: unknown };
         const code = codeFromBodies(
           typeof msg?.Text === 'string' ? msg.Text : undefined,
           typeof msg?.HTML === 'string' ? msg.HTML : undefined,
           options.pattern,
         );
-        if (code) return { code, messageId: id };
+        if (code) {
+          this.#returned.add(id);
+          return { code, messageId: id };
+        }
         seen.add(id);
       }
       return undefined;
     });
   }
 
-  async #get(url: string, signal: AbortSignal | undefined): Promise<unknown> {
+  async #get(url: string, options: WaitForCodeOptions, remainingMs: number): Promise<unknown> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (this.#auth) headers.authorization = this.#auth;
-    const res = await inboxFetch(this.#fetch, this.label, url, { method: 'GET', headers, signal });
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw new OtpInboxError(this.label, `HTTP ${res.status}${res.status === 401 ? ' (check username and password)' : ''}`, res.status);
-    }
-    try {
-      return await res.json();
-    } catch {
-      throw new OtpInboxError(this.label, 'response is not JSON', res.status);
-    }
+    const res = await inboxJson(this.#fetch, this.label, url, { method: 'GET', headers }, {
+      signal: options.signal,
+      remainingMs,
+      timeoutMs: options.timeoutMs,
+      authHint: 'check username and password',
+    });
+    return res.body;
   }
 }

@@ -85,7 +85,10 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   `appolo` entry keeps the keys you added (`env`, `disabled`, `alwaysAllow`, ...); only its
   transport keys (`type`, `command`, `args`, `url`, headers) are set, or dropped when not ours.
   New text follows the file's indentation and line breaks (CRLF stays CRLF; a one-line file stays
-  on one line).
+  on one line). Uninstall after install gives back the file byte for byte when it had no `appolo`
+  entry (a JSON file: and already had the servers key, which uninstall leaves). What an empty
+  `{ }` held stays inside it while installed; a TOML file keeps its blank lines at the end and a
+  missing final line break.
 - JSON files may be JSONC: `//` and `/* */` comments and trailing commas are accepted (VS Code,
   Cursor and Gemini CLI read them). A UTF-8 byte order mark is set aside and written back; a file
   that is not UTF-8 is refused.
@@ -101,8 +104,10 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   twice.
 - Running it again changes nothing when the entry is already there (no write, no backup).
 - Before a file is rewritten it is copied, byte for byte, to a new file in `~/.appolo/backups/`
-  (`<time>-<dir>-<file>.bak`, private: the directory is `0700`, the copy `0600`). A backup never
-  replaces a file, and none is left next to the config. A `<file>.bak` of your own stays as it is,
+  (`<time>-<dir>-<file>.bak`, private: `~/.appolo` and `backups` are `0700`, an existing one that
+  others could read is narrowed to `0700`, and the copy is created `0600`). A symlinked
+  `~/.appolo` or `backups`, or one another user owns, is refused before anything is written. A
+  backup never replaces a file, and none is left next to the config. A `<file>.bak` of your own stays as it is,
   and the project gets no stray files. Writes are atomic (a temp file in the same directory, then a
   rename) and keep the file's mode; when root rewrites another user's file, its owner is kept too
   (best effort). A new user-scope file is created `0600`. If the file changed between reading and
@@ -122,9 +127,12 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   before it is replaced. Nothing is written into the appolo-run checkout the skills come from,
   whether the path leads there through a symlink or the project is the checkout; those skills are
   skipped with a note. Other clients are skipped with a note: copy the folders yourself.
-  `uninstall --with-skills` removes copies identical to the bundled ones. It leaves edited copies,
-  and any copy whose path goes through a symlink (the file or a directory above it), so it never
-  deletes the bundled skill through a linked folder.
+  `uninstall --with-skills` removes copies identical to the bundled ones and leaves edited copies.
+  Symlinks are treated alike both ways: a link that leads inside your home directory or the project
+  (`~/.claude` linked to a dotfiles folder) is followed by install and uninstall, one that leads
+  elsewhere is refused by both, and a copy in the appolo-run checkout is never written or removed,
+  so the bundled skill is never deleted through a linked folder. A file symlink whose target
+  uninstall removes goes too; a linked folder stays.
 - Exit codes: 0 done (or nothing to do), 1 refused or failed, 2 usage error.
 
 ## Tools

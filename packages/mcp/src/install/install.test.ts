@@ -2,11 +2,11 @@
 // empty, existing and malformed files, idempotency, backups, dry runs, uninstall, symlinks, skills.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, closeSync, cpSync, existsSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CLIENT_IDS, MCP_CLIENTS, WORKSPACE_FOLDER_ARGS, type ClientId, type InstallEnv, type InstallScope, type ServerCommand } from './clients.js';
-import { backupDirOf, InstallError, resolveTarget, writeTarget } from './files.js';
+import { backupDirOf, InstallError, MAX_CONFIG_BYTES, resolveTarget, writeTarget } from './files.js';
 import { ConfigFileError } from './json-config.js';
 import { BUNDLED_SKILLS, bundledSkillsDir, installMcpServer, uninstallMcpServer, type InstallOptions } from './install.js';
 
@@ -265,6 +265,64 @@ test('backups: a byte copy in ~/.appolo/backups (private), never replacing a fil
   assert.equal(read(backups(box)[0] ?? ''), '{"theme": "a"}\n');
 });
 
+test('the backup folder is private: a wider one is narrowed, a symlinked one or another user\'s is refused before anything is written', async (t) => {
+  const box = sandbox(t);
+  const file = path.join(box.home, '.claude.json');
+  const original = '{"mcpServers": {}}\n';
+  writeFileSync(file, original);
+  chmodSync(file, 0o666);
+  const appolo = path.join(box.home, '.appolo');
+  const dir = backupDirOf(box.home);
+  mkdirSync(dir, { recursive: true });
+  chmodSync(appolo, 0o777);
+  chmodSync(dir, 0o777);
+  const report = await installMcpServer(box.opts('claude-code'));
+  assert.equal(mode(appolo), 0o700);
+  assert.equal(mode(dir), 0o700);
+  assert.equal(mode(report.files[0]?.backup ?? ''), 0o600, 'the copy is private, whatever the file\'s mode');
+  assert.equal(read(report.files[0]?.backup ?? ''), original);
+  assert.equal(mode(file), 0o666, 'the file keeps its own mode');
+
+  // ~/.appolo, then ~/.appolo/backups, a link to a folder elsewhere: refused, nothing written anywhere.
+  for (const linked of [appolo, dir]) {
+    rmSync(appolo, { recursive: true });
+    if (linked === dir) mkdirSync(appolo, { mode: 0o700 });
+    symlinkSync(box.outside, linked);
+    writeFileSync(file, original);
+    await assert.rejects(installMcpServer(box.opts('claude-code')), (err: unknown) => err instanceof InstallError && err.message.includes(`${linked} is a symlink`));
+    assert.equal(read(file), original);
+    assert.deepEqual(readdirSync(box.outside), []);
+  }
+  if (process.getuid?.() !== 0) return;
+  // Another user's folder (only root can make one here).
+  rmSync(appolo, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chownSync(dir, 4321, 4321);
+  await assert.rejects(installMcpServer(box.opts('claude-code')), /belongs to another user \(uid 4321\)/);
+  assert.equal(read(file), original);
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a config larger than 64 MiB is refused, not read; one at the limit is read', async (t) => {
+  const box = sandbox(t);
+  const file = path.join(box.home, '.claude.json');
+  // A sparse file: nothing near 64 MiB is written to disk.
+  const sized = (bytes: number): void => {
+    const fd = openSync(file, 'w');
+    ftruncateSync(fd, bytes);
+    closeSync(fd);
+  };
+  sized(MAX_CONFIG_BYTES + 1);
+  for (const call of [installMcpServer, uninstallMcpServer]) {
+    await assert.rejects(call(box.opts('claude-code')), /\.claude\.json is larger than 64 MiB; not editing it/);
+  }
+  assert.equal(statSync(file).size, MAX_CONFIG_BYTES + 1);
+  assert.deepEqual(backups(box), []);
+  // At the limit the file is read: here it is refused only because NUL bytes are not JSON.
+  sized(MAX_CONFIG_BYTES);
+  await assert.rejects(installMcpServer(box.opts('claude-code')), ConfigFileError);
+});
+
 test('the file keeps its mode, and its owner when root rewrites it', async (t) => {
   const box = sandbox(t);
   const file = path.join(box.home, '.cursor', 'mcp.json');
@@ -423,7 +481,7 @@ function checkoutCopy(box: Box): { checkout: string; skillsDir: string } {
   return { checkout, skillsDir };
 }
 
-test('skills: a symlinked skill file or skill directory is never removed or written through', async (t) => {
+test('skills: nothing in the appolo-run checkout is written or removed, whichever link leads there', async (t) => {
   const box = sandbox(t);
   const { checkout, skillsDir } = checkoutCopy(box);
   const opts = (more: Partial<InstallOptions> = {}): InstallOptions => box.opts('claude-code', { withSkills: true, skillsDir, ...more });
@@ -444,54 +502,83 @@ test('skills: a symlinked skill file or skill directory is never removed or writ
   const installed = await installMcpServer(opts());
   assert.equal(installed.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'skipped');
   assert.equal(read(source('appolo-use-cli')), bundled);
-
-  // A link to a directory elsewhere in home (dotfiles): a copy identical to the bundled one is still kept.
   rmSync(path.join(dest, 'appolo-use-cli'));
-  const dotfiles = path.join(box.home, 'dotfiles', 'appolo-use-cli');
-  mkdirSync(dotfiles, { recursive: true });
-  writeFileSync(path.join(dotfiles, 'SKILL.md'), bundled);
-  symlinkSync(dotfiles, path.join(dest, 'appolo-use-cli'));
-  const kept = await uninstallMcpServer(opts());
-  assert.equal(kept.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'kept');
-  assert.ok(kept.notes.some((n) => n.includes('leads through a symlink')));
-  assert.equal(read(path.join(dotfiles, 'SKILL.md')), bundled);
-  // Through the same link, a skill that is not there is just absent.
-  rmSync(path.join(dotfiles, 'SKILL.md'));
-  const absent = await uninstallMcpServer(opts());
-  assert.equal(absent.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'absent');
-  assert.ok(!absent.notes.some((n) => n.includes('appolo-use-cli')));
 
   // The skills folder itself leads into the checkout: nothing is written there.
   rmSync(path.join(box.home, '.claude'), { recursive: true });
   mkdirSync(path.join(box.home, '.claude'));
   symlinkSync(checkout, dest);
+  rmSync(path.join(box.home, '.claude.json'));
   const into = await installMcpServer(opts());
   assert.deepEqual(into.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped']);
   assert.deepEqual(readdirSync(checkout), ['skills']);
-  assert.equal(into.files[0]?.action, 'updated', 'the config is still written');
+  assert.equal(into.files[0]?.action, 'created', 'the config is still written');
 
   // A project that is the checkout itself: its .claude/skills is not written either.
   const inCheckout = await installMcpServer({ ...opts({ scope: 'project', dryRun: true }), env: { ...box.env, cwd: checkout } });
   assert.deepEqual(inCheckout.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped']);
 });
 
-test('skills: a symlinked skill file is never removed, and a skills dir leading outside is refused', async (t) => {
+test('skills: links inside home are followed by install and uninstall alike (dotfiles); links elsewhere are refused by both', async (t) => {
   const box = sandbox(t);
   const { skillsDir } = checkoutCopy(box);
-  const dir = path.join(box.proj, '.claude', 'skills', 'appolo-use-cli');
-  mkdirSync(dir, { recursive: true });
-  symlinkSync(path.join(skillsDir, 'appolo-use-cli', 'SKILL.md'), path.join(dir, 'SKILL.md'));
-  const project = { scope: 'project', withSkills: true, skillsDir } as const;
-  const report = await uninstallMcpServer(box.opts('claude-code', project));
-  assert.equal(report.files.find((f) => f.path.endsWith(path.join('appolo-use-cli', 'SKILL.md')))?.action, 'kept');
-  assert.ok(existsSync(path.join(skillsDir, 'appolo-use-cli', 'SKILL.md')));
-  rmSync(path.join(box.proj, '.claude'), { recursive: true });
+  const opts = (more: Partial<InstallOptions> = {}): InstallOptions => box.opts('claude-code', { withSkills: true, skillsDir, ...more });
+  const bundled = (name: string): string => read(path.join(skillsDir, name, 'SKILL.md'));
 
+  // ~/.claude is a link to a dotfiles folder: install writes the skills there, uninstall removes them.
+  const dotfiles = path.join(box.home, 'dotfiles', 'claude');
+  mkdirSync(dotfiles, { recursive: true });
+  symlinkSync(dotfiles, path.join(box.home, '.claude'));
+  const installed = await installMcpServer(opts());
+  assert.deepEqual(installed.files.map((f) => f.action), ['created', 'created', 'created', 'created']);
+  for (const name of BUNDLED_SKILLS) assert.equal(read(path.join(dotfiles, 'skills', name, 'SKILL.md')), bundled(name));
+  const removed = await uninstallMcpServer(opts());
+  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'removed', 'removed']);
+  assert.deepEqual(removed.notes, []);
+  assert.deepEqual(readdirSync(path.join(dotfiles, 'skills')), [], 'the skill folders install made are gone');
+  assert.ok(lstatSync(path.join(box.home, '.claude')).isSymbolicLink(), 'the link stays');
+  assert.equal((await installMcpServer(opts())).files[1]?.action, 'created', 'and the next install writes through it again');
+
+  // One skill's folder is a link to dotfiles: the copy is replaced and removed through it; the
+  // linked folder stays, so the link still leads somewhere.
+  const skill = path.join(dotfiles, 'skills', 'appolo-use-cli');
+  const linked = path.join(box.home, 'dotfiles', 'appolo-use-cli');
+  rmSync(skill, { recursive: true });
+  mkdirSync(linked);
+  writeFileSync(path.join(linked, 'SKILL.md'), 'an older version');
+  symlinkSync(linked, skill);
+  const updated = await installMcpServer(opts());
+  assert.equal(updated.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'updated');
+  assert.equal(read(path.join(linked, 'SKILL.md')), bundled('appolo-use-cli'));
+  const gone = await uninstallMcpServer(opts());
+  assert.equal(gone.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'removed');
+  assert.deepEqual(readdirSync(linked), []);
+  assert.ok(lstatSync(skill).isSymbolicLink());
+  // Through the same link, a skill that is not there is just absent.
+  assert.equal((await uninstallMcpServer(opts())).files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'absent');
+
+  // A skill file that is a link into dotfiles: removed with its target, so no dangling link is left.
+  rmSync(skill);
+  mkdirSync(skill);
+  writeFileSync(path.join(linked, 'SKILL.md'), bundled('appolo-use-cli'));
+  symlinkSync(path.join(linked, 'SKILL.md'), path.join(skill, 'SKILL.md'));
+  assert.equal((await uninstallMcpServer(opts())).files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'removed');
+  assert.equal(existsSync(skill), false);
+  assert.deepEqual(readdirSync(linked), []);
+
+  // The project's skills folder leads outside home and the project: install and uninstall both refuse.
+  const project = { scope: 'project', withSkills: true, skillsDir } as const;
   mkdirSync(path.join(box.proj, '.claude'));
   symlinkSync(box.outside, path.join(box.proj, '.claude', 'skills'));
-  await assert.rejects(installMcpServer(box.opts('claude-code', project)), InstallError);
+  await assert.rejects(installMcpServer(box.opts('claude-code', project)), /outside your home directory and the project/);
   assert.deepEqual(readdirSync(box.outside), []);
   assert.equal(existsSync(path.join(box.proj, '.mcp.json')), false, 'nothing is written when a later file is refused');
+  mkdirSync(path.join(box.outside, 'appolo-use-cli'));
+  writeFileSync(path.join(box.outside, 'appolo-use-cli', 'SKILL.md'), bundled('appolo-use-cli'));
+  writeFileSync(path.join(box.proj, '.mcp.json'), '{"mcpServers": {"appolo": {"command": "x"}}}');
+  await assert.rejects(uninstallMcpServer(box.opts('claude-code', project)), /outside your home directory and the project/);
+  assert.equal(read(path.join(box.outside, 'appolo-use-cli', 'SKILL.md')), bundled('appolo-use-cli'));
+  assert.equal(read(path.join(box.proj, '.mcp.json')), '{"mcpServers": {"appolo": {"command": "x"}}}');
 });
 
 test('skills: other clients get a note, not files', async (t) => {

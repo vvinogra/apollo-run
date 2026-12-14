@@ -122,8 +122,12 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the appolo skills, ported from finalrun with their attribution, are copied to its skills folder
 
 #### Scenario: Linked skills
-- **WHEN** an installed skill's file or a directory above it is a symlink, or leads into the appolo-run checkout
-- **THEN** uninstall leaves it in place and install does not write through it, so the bundled skill is never deleted
+- **WHEN** an installed skill's path leads through a symlink
+- **THEN** install and uninstall both follow it when it stays inside home or the project, both refuse it when it leads elsewhere, and neither writes or removes a file in the appolo-run checkout, so the bundled skill is never deleted
+
+#### Scenario: Private backups
+- **WHEN** `~/.appolo` or `~/.appolo/backups` is a symlink or belongs to another user
+- **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config only, and a session SHALL be released on request, when idle and at shutdown.

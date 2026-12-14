@@ -287,7 +287,10 @@ const indentAt = (text: string, at: number): string => /^[ \t]*/.exec(text.slice
 /** Only whitespace comes before `at` on its line. */
 const firstOnLine = (text: string, at: number): boolean => /^[ \t]*$/.test(text.slice(lineStart(text, at), at));
 
-/** After `at`, past spaces and the comments that start on the same line (they belong to what is before). */
+/**
+ * After `at`, past the comments that start on the same line (they belong to what is before), and
+ * past the spaces after them when the line ends there.
+ */
 function afterLineComments(text: string, at: number): number {
   let i = at;
   let end = at;
@@ -298,10 +301,34 @@ function afterLineComments(text: string, at: number): number {
       if (e < 0) e = text.length;
       return text[e - 1] === '\r' ? e - 1 : e;
     }
-    if (!text.startsWith('/*', i)) return end;
+    if (!text.startsWith('/*', i)) return i >= text.length || text[i] === '\n' || text.startsWith('\r\n', i) ? i : end;
     i = text.indexOf('*/', i + 2) + 2;
     end = i;
   }
+}
+
+/** `text[from, to)`, whitespace and comments, ends inside a `//` comment (so `}` cannot follow it). */
+function endsInLineComment(text: string, from: number, to: number): boolean {
+  let i = from;
+  while (i < to) {
+    if (text.startsWith('//', i)) {
+      const e = text.indexOf('\n', i);
+      if (e < 0 || e >= to) return true;
+      i = e;
+    } else if (text.startsWith('/*', i)) {
+      i = text.indexOf('*/', i + 2) + 2;
+    } else {
+      i++;
+    }
+  }
+  return false;
+}
+
+/** Where the line break before the line `at` is on starts (`\r\n` or `\n`); undefined on the first line. */
+function breakBefore(text: string, at: number): number | undefined {
+  const start = lineStart(text, at);
+  if (start === 0) return undefined;
+  return text[start - 2] === '\r' ? start - 2 : start - 1;
 }
 
 const BLANK_REST = /[ \t]*(?:\r?\n|$)/y;
@@ -337,9 +364,11 @@ function applyEdits(text: string, edits: readonly Edit[]): string {
 
 /**
  * Appends members to an object: after its last member (and the comments on that line), indented
- * like it, or on one line when the object is written on one line.
+ * like it, or on one line when the object is written on one line. With `keepInner`, an empty
+ * object keeps what its braces held (spaces, line breaks, comments) before the new members, so
+ * that `deleteMember` gives back the object byte for byte.
  */
-function insertMembers(text: string, obj: ObjectNode, entries: readonly [string, unknown][], style: JsonStyle, oneLineFile: boolean): Edit[] {
+function insertMembers(text: string, obj: ObjectNode, entries: readonly [string, unknown][], style: JsonStyle, oneLineFile: boolean, keepInner = false): Edit[] {
   const members = obj.members ?? [];
   const last = members.at(-1);
   const close = obj.end - 1;
@@ -347,12 +376,14 @@ function insertMembers(text: string, obj: ObjectNode, entries: readonly [string,
   const writeCompact = (): string => entries.map(([k, v]) => `${JSON.stringify(k)}: ${compact(v)}`).join(', ');
   if (!last) {
     if (oneLineFile) return [{ start: close, end: close, text: writeCompact() }];
-    if (firstOnLine(text, close)) {
-      const indent = indentAt(text, close) + style.indent;
-      return [{ start: lineStart(text, close), end: lineStart(text, close), text: `${indent}${write(indent)}${style.eol}` }];
-    }
     const base = indentAt(text, obj.start);
     const indent = base + style.indent;
+    // `{}` becomes `{<eol><indent>"name": ...<eol><base>}`; `{ }` and `{<eol>  }` keep their inside before it.
+    if (keepInner) return [{ start: close, end: close, text: `${style.eol}${indent}${write(indent)}${style.eol}${base}` }];
+    if (firstOnLine(text, close)) {
+      const inner = indentAt(text, close) + style.indent;
+      return [{ start: lineStart(text, close), end: lineStart(text, close), text: `${inner}${write(inner)}${style.eol}` }];
+    }
     // `{ }` and `{ /* c */ }`: the spaces before `}` would end a line.
     let from = close;
     while (text[from - 1] === ' ' || text[from - 1] === '\t') from--;
@@ -375,7 +406,11 @@ function insertMembers(text: string, obj: ObjectNode, entries: readonly [string,
   ];
 }
 
-/** Deletes a member with its comma, and its line when it has one of its own. */
+/**
+ * Deletes a member with its comma, and its line when it has one of its own. It undoes
+ * `insertMembers` (with `keepInner`) byte for byte: the line break before a member that has a
+ * line of its own but shares it with what follows goes with it.
+ */
 function deleteMember(text: string, obj: ObjectNode, index: number): Edit[] {
   const members = obj.members ?? [];
   const m = members[index];
@@ -383,15 +418,29 @@ function deleteMember(text: string, obj: ObjectNode, index: number): Edit[] {
   const prev = members[index - 1];
   const next = members[index + 1];
   const end = m.comma !== undefined ? m.comma + 1 : m.value.end;
-  // The only member, with nothing but whitespace around it: the object is written `{}`.
-  if (!prev && !next && /^\s*$/.test(text.slice(obj.start + 1, m.keyStart)) && /^\s*$/.test(text.slice(end, obj.end - 1))) {
-    return [{ start: obj.start + 1, end: obj.end - 1, text: '' }];
+  const close = obj.end - 1;
+  const own = firstOnLine(text, m.keyStart);
+  // The line break before the member's line, when it can go: what comes before it on its line
+  // (whitespace and comments after the previous comma or `{`) does not end in a `//` comment.
+  const after = prev?.comma !== undefined ? prev.comma + 1 : obj.start + 1;
+  const found = own ? breakBefore(text, m.keyStart) : undefined;
+  const lineBreak = found !== undefined && found >= after && !endsInLineComment(text, after, found) ? found : undefined;
+  if (!prev && !next) {
+    // The only member, on a line of its own, `}` first on the next line: the braces get back what
+    // they held before it (`{}` when nothing).
+    if (lineBreak !== undefined && /^[ \t]*\r?\n[ \t]*$/.test(text.slice(end, close))) return [{ start: lineBreak, end: close, text: '' }];
+    // `{ "x": 1 }`: `{}`.
+    if (!own && /^\s*$/.test(text.slice(obj.start + 1, m.keyStart)) && /^\s+$/.test(text.slice(end, close))) {
+      return [{ start: obj.start + 1, end: close, text: '' }];
+    }
   }
   // The previous member's comma goes when the last member (without a trailing comma) does.
   const prevComma: Edit[] = !next && m.comma === undefined && prev?.comma !== undefined ? [{ start: prev.comma, end: prev.comma + 1, text: '' }] : [];
-  const lineEnd = firstOnLine(text, m.keyStart) ? endOfBlankRest(text, afterLineComments(text, end)) : undefined;
+  const lineEnd = own ? endOfBlankRest(text, afterLineComments(text, end)) : undefined;
   if (lineEnd !== undefined) return [...prevComma, { start: lineStart(text, m.keyStart), end: lineEnd, text: '' }];
   if (next && /^\s*$/.test(text.slice(end, next.keyStart))) return [{ start: m.keyStart, end: next.keyStart, text: '' }];
+  // The last member on a line of its own, `}` after it on that line: from the line break before it.
+  if (!next && lineBreak !== undefined) return [...prevComma, { start: lineBreak, end, text: '' }];
   if (!next && prev?.comma !== undefined && /^\s*$/.test(text.slice(prev.comma + 1, m.keyStart))) {
     // On one line: `, "x": 1` goes (or ` "x": 1,` when members end with a trailing comma).
     return [m.comma === undefined ? { start: prev.comma, end, text: '' } : { start: prev.comma + 1, end, text: '' }];
@@ -453,7 +502,8 @@ export function upsertJsonServer(text: string, file: string, container: string, 
   const serversNode = asObject(servers.member.value, file, container);
   const existing = member(text, file, serversNode, name, `${container}.${name}`);
   if (!existing) {
-    const content = applyEdits(text, insertMembers(text, serversNode, [[name, entry]], style, oneLineFile));
+    // Uninstall deletes it again; keepInner makes that give back the container as it was.
+    const content = applyEdits(text, insertMembers(text, serversNode, [[name, entry]], style, oneLineFile, true));
     return { content, action: 'updated', after: entry };
   }
   const where = `${container}.${name}`;

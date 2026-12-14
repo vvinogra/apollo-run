@@ -4,7 +4,7 @@
  * of what was there in the user's state dir (`~/.appolo/backups/`), never next to the file.
  */
 import { randomBytes } from 'node:crypto';
-import { constants, copyFile, chmod, lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /** The installer refused, or could not do, what was asked. */
@@ -186,6 +186,35 @@ async function writeAtomic(dest: string, content: string, mode: number, owner?: 
 export const backupDirOf = (home: string): string => path.join(home, '.appolo', 'backups');
 
 /**
+ * Makes the backup directory and the one above it (`~/.appolo`) private: created 0700 when
+ * missing; an existing one that group or others can use is narrowed to 0700. A symlink, something
+ * that is not a directory, or a directory another user owns (not checked on Windows) is refused:
+ * backups hold config files, which may hold credentials.
+ */
+export async function prepareBackupDir(dir: string): Promise<void> {
+  const parent = path.dirname(dir);
+  await mkdir(path.dirname(parent), { recursive: true });
+  const uid = process.platform === 'win32' ? undefined : process.getuid?.();
+  for (const d of [parent, dir]) {
+    try {
+      await mkdir(d, { mode: 0o700 });
+    } catch (err) {
+      if (errno(err) !== 'EEXIST') throw err;
+    }
+    const st = await lstat(d);
+    const refuse = (why: string): never => {
+      throw new InstallError(`refusing to keep backups in ${dir}: ${d} ${why}`);
+    };
+    if (st.isSymbolicLink()) refuse('is a symlink');
+    if (!st.isDirectory()) refuse('is not a directory');
+    if (uid === undefined) continue;
+    if (st.uid !== uid) refuse(`belongs to another user (uid ${st.uid})`);
+    // Checked above that it is our own directory, not a link: chmod does not follow anything.
+    if ((st.mode & 0o077) !== 0) await chmod(d, 0o700);
+  }
+}
+
+/**
  * A file name that says when and what was backed up: `<time>[-<n>]-<dir>-<file>.bak`, so a listing
  * sorts oldest first (`n` counts backups made in the same millisecond).
  */
@@ -197,22 +226,31 @@ function backupName(file: string, now: Date, n: number): string {
 }
 
 /**
- * Copies `file`, byte for byte, to a new file in `dir` (created private). An existing file is
- * never replaced: a name already taken gets a counter.
+ * Writes `bytes` (what `file` held) to a new file in `dir`, created private (0600) whatever the
+ * file's mode: a config may hold other servers' credentials. An existing file is never replaced
+ * or followed: a name already taken gets a counter.
  */
-async function backUp(file: string, dir: string): Promise<string> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+async function backUp(bytes: Uint8Array, file: string, dir: string): Promise<string> {
+  await prepareBackupDir(dir);
   const now = new Date();
   for (let n = 0; ; n++) {
     const dest = path.join(dir, backupName(file, now, n));
+    let handle;
     try {
-      await copyFile(file, dest, constants.COPYFILE_EXCL);
+      handle = await open(dest, 'wx', 0o600);
     } catch (err) {
       if (errno(err) === 'EEXIST' && n < 100) continue;
       throw err;
     }
-    // A config may hold other servers' credentials: the copy is private, whatever the file's mode.
-    await chmod(dest, 0o600);
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+    } catch (err) {
+      await handle.close();
+      await rm(dest, { force: true });
+      throw err;
+    }
+    await handle.close();
     return dest;
   }
 }
@@ -234,9 +272,16 @@ export async function writeTarget(target: Target, content: string, previous: str
   const owner = target.uid !== undefined && target.gid !== undefined ? { uid: target.uid, gid: target.gid } : undefined;
   let backup: string | undefined;
   if (previous !== undefined) {
-    const now = await readText(target.real, target.path).catch(() => undefined);
-    if (now !== previous) throw new InstallError(`${target.path} changed while appolo was editing it; nothing was written, run the command again`);
-    backup = await backUp(target.real, backupDir);
+    // The bytes compared are the bytes backed up.
+    const bytes = await readFile(target.real).catch(() => undefined);
+    let now: string | undefined;
+    try {
+      now = bytes && utf8.decode(bytes);
+    } catch {
+      now = undefined;
+    }
+    if (bytes === undefined || now !== previous) throw new InstallError(`${target.path} changed while appolo was editing it; nothing was written, run the command again`);
+    backup = await backUp(bytes, target.real, backupDir);
   } else if (await lstat(target.real).then(() => true, () => false)) {
     throw new InstallError(`${target.path} was created while appolo was writing it; nothing was written, run the command again`);
   }
@@ -250,11 +295,22 @@ export async function writeTarget(target: Target, content: string, previous: str
   return backup ? { backup } : {};
 }
 
-/** Removes a file (a regular file, not a symlink) and its directory when that is left empty. */
-export async function removeFileAndEmptyDir(file: string): Promise<void> {
-  await rm(file);
+/**
+ * Removes the target's file (at its real location) and the directory that held it when that is
+ * left empty. A symlink at the named path, which would now lead nowhere, goes too; a directory a
+ * symlink leads to stays (the user made it, and the link would lead nowhere), so the next install
+ * writes through the same link again.
+ */
+export async function removeFileAndEmptyDir(target: Target): Promise<void> {
+  const named = path.resolve(target.path);
+  const isLink = async (p: string): Promise<boolean> => (await lstat(p).catch(() => undefined))?.isSymbolicLink() === true;
+  const fileLink = await isLink(named);
+  const dirLink = await isLink(path.dirname(named));
+  await rm(target.real);
+  if (fileLink) await rm(named);
+  if (dirLink) return;
   try {
-    await rmdir(path.dirname(file));
+    await rmdir(path.dirname(fileLink ? named : target.real));
   } catch {
     // Not empty (the user's own files): it stays.
   }

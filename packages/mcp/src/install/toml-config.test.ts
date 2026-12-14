@@ -83,8 +83,33 @@ test('upsert appends our table and keeps every other byte', () => {
   assert.ok(edit.content.startsWith(RICH), 'the original text is untouched');
   assert.equal(edit.content, `${RICH}\n${BLOCK}`);
   assert.deepEqual(edit.added, BLOCK.trimEnd().split('\n'));
-  // A file without a final newline gets one before the table.
-  assert.equal(upsert('model = "x"').content, `model = "x"\n\n${BLOCK}`);
+  // A file without a final line break gets its line ended; the table gets none, as the file had none.
+  assert.equal(upsert('model = "x"').content, `model = "x"\n\n${BLOCK.trimEnd()}`);
+});
+
+test('install then uninstall gives back the file byte for byte: final line break or not, blank lines at the end', () => {
+  const layouts = [
+    'model = "x"',
+    'model = "x"\n',
+    'model = "x"\n\n',
+    'model = "x"\n\n\n',
+    'model = "x"\n  \n',
+    'model = "x"\n  ',
+    '# only a comment',
+    '\n',
+    'model = "x"\r\n\r\n',
+    'model = "x"\r\nk = 1',
+    '[mcp_servers.other]\ncommand = "o" # c\n\n\n',
+    RICH,
+    '',
+  ];
+  for (const text of layouts) {
+    const installed = upsert(text);
+    assert.equal(installed.action, 'updated', text);
+    scanToml(installed.content, F);
+    assert.equal(upsert(installed.content).action, 'unchanged', text);
+    assert.equal(remove(installed.content).content, text, JSON.stringify(text));
+  }
 });
 
 test('upsert is idempotent', () => {
@@ -158,7 +183,9 @@ test('upsert finds a quoted header and adds a line break after a last header', (
   const quoted = upsert('[mcp_servers."appolo"]\ncommand = "x"\n');
   assert.equal(quoted.content, '[mcp_servers."appolo"]\ncommand = "/usr/bin/node"\nargs = ["/opt/appolo/bin.js", "mcp", "serve"]\n');
   const bare = upsert('[mcp_servers.appolo]');
-  assert.equal(bare.content, BLOCK);
+  assert.equal(bare.content, BLOCK.trimEnd());
+  assert.equal(upsert(bare.content).action, 'unchanged');
+  assert.equal(upsert('[mcp_servers.appolo]\n').content, BLOCK);
 });
 
 test('upsert keeps CRLF line breaks', () => {

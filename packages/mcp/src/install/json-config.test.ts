@@ -80,6 +80,31 @@ test('a one-line file stays on one line', () => {
   roundTrip('{"mcpServers": {}}');
 });
 
+test('install then uninstall is exact: empty containers with spaces or line breaks, spaces after a last member', () => {
+  const layouts = [
+    '{"mcpServers": { }}',
+    '{\n  "mcpServers": { }\n}\n',
+    '{\n  "mcpServers": {\n  }\n}\n',
+    '{\r\n\t"mcpServers": {\r\n\t}\r\n}\r\n',
+    '{\n  "mcpServers": { // none yet\n  }\n}\n',
+    '{\n  "mcpServers": {/* none */}\n}\n',
+    '{\n  "mcpServers": {\n    // none yet\n  }\n}\n',
+    // Spaces after a last member, with and without a trailing comma.
+    '{\n  "mcpServers": {\n    "a": 1,\n    "b": 2,  \n  }\n}\n',
+    '{\n  "mcpServers": {\n    "b": 2  \n  }\n}\n',
+    '{\n  "mcpServers": {\n    "b": 2 /* c */  \n  }\n}\n',
+    // `}` on the line of a comment that ends a last member.
+    '{\n  "mcpServers": {\n    "a": 1,\n    "b": 2 /* c\n*/}\n}\n',
+    '{\n  "mcpServers": {\n    "b": 2 /* c */ }\n}\n',
+  ];
+  for (const text of layouts) roundTrip(text);
+  // The inside of an empty container stays before our entry while it is installed.
+  assert.ok(upsert('{\n  "mcpServers": {\n  }\n}\n').content.startsWith('{\n  "mcpServers": {\n  \n    "appolo": {\n'));
+  // A comment that ends the line before `}` is not joined to it on uninstall.
+  assert.equal(remove('{\n  "mcpServers": { // mine\n    "appolo": {}\n  }\n}\n').content, '{\n  "mcpServers": { // mine\n  }\n}\n');
+  assert.equal(remove('{\n  "mcpServers": {\n    "a": 1, // mine\n    "appolo": {}}\n}\n').content, '{\n  "mcpServers": {\n    "a": 1 // mine\n    }\n}\n');
+});
+
 test('empty and missing containers', () => {
   assert.equal(upsert('').content, `${JSON.stringify({ mcpServers: { appolo: ENTRY } }, null, 2)}\n`);
   assert.equal(upsert('{}\n').content, `${JSON.stringify({ mcpServers: { appolo: ENTRY } }, null, 2)}\n`);

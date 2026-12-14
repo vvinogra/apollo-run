@@ -363,10 +363,12 @@ export function upsertTomlServer(text: string, file: string, table: string, name
   const lines = tomlPairs(values);
   if (!layout.main?.header) {
     const header = `[${server.map(tomlKey).join('.')}]`;
-    let content = text;
-    if (content !== '' && !content.endsWith('\n')) content += eol;
-    if (content.trim() !== '' && !/(\r?\n){2}$/.test(content)) content += eol;
-    return { content: content + [header, ...lines].join(eol) + eol, action: 'updated', removed: [], added: [header, ...lines] };
+    const block = [header, ...lines].join(eol);
+    if (text === '') return { content: block + eol, action: 'updated', removed: [], added: [header, ...lines] };
+    // After a blank line. A file without a final line break gets its line ended, and the table
+    // gets none: removeTomlServer takes out exactly what was added.
+    const final = text.endsWith('\n');
+    return { content: `${text}${final ? '' : eol}${eol}${block}${final ? eol : ''}`, action: 'updated', removed: [], added: [header, ...lines] };
   }
   const { header, items } = layout.main;
   const replaced = items.filter((s) => s.kind === 'pair' && TOML_TRANSPORT_KEYS.has(s.path[0] ?? ''));
@@ -383,6 +385,8 @@ export function upsertTomlServer(text: string, file: string, table: string, name
     cursor = s.end;
   }
   content += text.slice(cursor);
+  // The file had no final line break (our keys ended it): it gets none.
+  if (!text.endsWith('\n') && content.endsWith(eol)) content = content.slice(0, -eol.length);
   if (content === text) return { content: text, action: 'unchanged', removed: [], added: [] };
   const removed = replaced.map((s) => {
     const k = s.path.join('.');
@@ -402,15 +406,23 @@ export function removeTomlServer(text: string, file: string, table: string, name
   const ranges = sections.map(sectionRange).sort((a, b) => b.start - a.start);
   let content = text;
   for (const { start, end } of ranges) {
-    let cut = end;
+    let before = content.slice(0, start);
+    const after = content.slice(end);
+    if (/^\s*$/.test(after)) {
+      // The last table (blank lines after it go too): the blank line above it, which
+      // upsertTomlServer adds, goes with it, and the line break that ended the line before it when
+      // the table had none (the file had no final line break).
+      if (/\r?\n\r?\n$/.test(before)) {
+        before = before.replace(/\r?\n$/, '');
+        if (after === '' && !content.slice(start, end).endsWith('\n')) before = before.replace(/\r?\n$/, '');
+      }
+      content = before;
+      continue;
+    }
     // Drop one blank line where the table was, so tables around it stay one blank line apart.
-    const blank = /^[ \t]*\r?\n/.exec(content.slice(cut));
-    const before = content.slice(0, start);
-    if (blank && (before === '' || /\n[ \t]*\r?\n$/.test(before))) cut += blank[0].length;
-    content = content.slice(0, start) + content.slice(cut);
+    const blank = /^[ \t]*\r?\n/.exec(after);
+    content = before + (blank && (before === '' || /\n[ \t]*\r?\n$/.test(before)) ? after.slice(blank[0].length) : after);
   }
-  if (content.trim() === '') content = '';
-  else if (/(\r?\n){2,}$/.test(content)) content = content.replace(/(\r?\n)+$/, eolOf(text));
   const removed = sections.flatMap((s) => (s.header ? [`[${s.header.path.join('.')}] (${s.items.filter((x) => x.kind === 'pair').length} keys)`] : []));
   return { content, action: 'removed', removed, added: [] };
 }

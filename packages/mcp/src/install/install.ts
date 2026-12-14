@@ -11,7 +11,7 @@ import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MCP_CLIENTS, MCP_SERVER_NAME, type ClientId, type InstallEnv, type InstallScope, type McpClient, type ServerCommand } from './clients.js';
-import { allowedRoots, backupDirOf, inside, InstallError, readTarget, realLocation, removeFileAndEmptyDir, resolveTarget, writeTarget, type Target } from './files.js';
+import { allowedRoots, backupDirOf, inside, InstallError, prepareBackupDir, readTarget, realLocation, removeFileAndEmptyDir, resolveTarget, writeTarget, type Target } from './files.js';
 import { describeJsonEntry, removeJsonServer, upsertJsonServer } from './json-config.js';
 import { removeTomlServer, upsertTomlServer } from './toml-config.js';
 
@@ -148,16 +148,6 @@ async function realDir(dir: string): Promise<string> {
   return realpath(dir).catch(() => path.resolve(dir));
 }
 
-/**
- * `file` with the symlinks of the home and project directories themselves resolved (`/home` may be
- * a link on some systems): what its real path is when nothing below them is a symlink.
- */
-function expectedReal(file: string, anchors: readonly { lexical: string; real: string }[]): string {
-  const lexical = path.resolve(file);
-  const anchor = anchors.filter((a) => inside(lexical, a.lexical)).sort((a, b) => b.lexical.length - a.lexical.length)[0];
-  return anchor ? path.join(anchor.real, path.relative(anchor.lexical, lexical)) : lexical;
-}
-
 async function planSkills(client: McpClient, scope: InstallScope, opts: InstallOptions, roots: readonly string[], install: boolean): Promise<{ plans: Plan[]; notes: string[] }> {
   if (!opts.withSkills) return { plans: [], notes: [] };
   if (!client.skillsDir) {
@@ -170,7 +160,6 @@ async function planSkills(client: McpClient, scope: InstallScope, opts: InstallO
   const source = opts.skillsDir ?? bundledSkillsDir();
   const dest = client.skillsDir(scope, opts.env);
   const checkout = await realDir(path.dirname(path.resolve(source)));
-  const anchors = await Promise.all([opts.env.home, opts.env.cwd].map(async (dir) => ({ lexical: path.resolve(dir), real: await realDir(dir) })));
   const plans: Plan[] = [];
   const notes: string[] = [];
   for (const name of BUNDLED_SKILLS) {
@@ -181,16 +170,15 @@ async function planSkills(client: McpClient, scope: InstallScope, opts: InstallO
       continue;
     }
     const real = await realLocation(file);
-    // Through a symlink (the file or a directory above it), or into the appolo-run checkout: the
-    // file may be the bundled skill itself, so it is neither removed nor written.
-    const intoCheckout = real !== undefined && inside(real, checkout);
-    const throughLink = real !== expectedReal(file, anchors);
-    if (intoCheckout || (!install && throughLink)) {
-      const why = intoCheckout ? `it is in the appolo-run checkout the skills come from (${real})` : `it leads through a symlink${real ? ` to ${real}` : ''}`;
-      plans.push({ target: { path: file, real: real ?? path.resolve(file), exists: true }, kind: 'skill', action: install ? 'skipped' : 'kept', newMode: 0o644, preview: [] });
-      notes.push(`${file} was ${install ? 'not written' : 'left in place'}: ${why}.`);
+    // In the appolo-run checkout the skills come from (through a symlink, or a project that is the
+    // checkout): the file may be the bundled skill itself, so it is neither written nor removed.
+    if (real !== undefined && inside(real, checkout)) {
+      plans.push({ target: { path: file, real, exists: true }, kind: 'skill', action: install ? 'skipped' : 'kept', newMode: 0o644, preview: [] });
+      notes.push(`${file} was ${install ? 'not written' : 'left in place'}: it is in the appolo-run checkout the skills come from (${real}).`);
       continue;
     }
+    // Any other symlink on the way (a dotfiles folder) is treated alike by install and uninstall:
+    // followed when it leads inside the home directory or the project, refused when it leads elsewhere.
     const target = await resolveTarget(file, roots);
     const previous = await readTarget(target);
     const base = { target, kind: 'skill' as const, newMode: 0o644, preview: [], ...(previous !== undefined ? { previous } : {}) };
@@ -209,15 +197,21 @@ async function planSkills(client: McpClient, scope: InstallScope, opts: InstallO
   return { plans, notes };
 }
 
+/** The plan rewrites an existing file (so it is backed up first). */
+const rewrites = (plan: Plan): boolean =>
+  !plan.remove && plan.previous !== undefined && plan.content !== undefined && (plan.action === 'updated' || plan.action === 'removed');
+
 async function apply(plans: readonly Plan[], dryRun: boolean, backupDir: string): Promise<FileReport[]> {
   const reports: FileReport[] = [];
   const written: string[] = [];
+  // A backup folder that is refused stops the command before anything is written.
+  if (!dryRun && plans.some(rewrites)) await prepareBackupDir(backupDir);
   for (const plan of plans) {
     const report: FileReport = { path: plan.target.path, kind: plan.kind, action: plan.action, preview: plan.preview };
     if (!dryRun) {
       try {
         if (plan.remove) {
-          await removeFileAndEmptyDir(plan.target.real);
+          await removeFileAndEmptyDir(plan.target);
           written.push(plan.target.path);
         } else if ((plan.action === 'created' || plan.action === 'updated' || plan.action === 'removed') && plan.content !== undefined) {
           const { backup } = await writeTarget(plan.target, plan.content, plan.previous, plan.newMode, backupDir);
@@ -229,7 +223,7 @@ async function apply(plans: readonly Plan[], dryRun: boolean, backupDir: string)
         const all = [...written, ...(err instanceof InstallError ? err.written : [])];
         throw new InstallError(written.length ? `${message} (already changed: ${written.join(', ')})` : message, all);
       }
-    } else if (plan.previous !== undefined && (plan.action === 'updated' || (plan.action === 'removed' && !plan.remove))) {
+    } else if (rewrites(plan)) {
       report.backup = backupDir;
     }
     reports.push(report);

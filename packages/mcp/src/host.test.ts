@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, fakeLlm, loginApp, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceFilter, DeviceInfo, Driver, Observation, UiNode } from '@appolo/devices';
+import { parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@appolo/devices';
 import { findWorkspace } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
@@ -52,6 +52,8 @@ interface WorldOptions {
   userConfigInWorkspace?: boolean;
   /** Awaited by the pool's acquire before it leases (a slow device). */
   beforeLease?: () => Promise<void>;
+  /** Awaited by the pool's release before it records the release (a slow reset). */
+  beforeRelease?: () => Promise<void>;
   /** The fake app each leased driver runs (default: loginApp). */
   app?: () => FakeAppSpec;
 }
@@ -96,6 +98,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
       return app;
     },
     release: async (driver: Driver, options) => {
+      await opts.beforeRelease?.();
       const app = driver as FakeApp;
       for (const [id, d] of leases) if (d === app) leases.delete(id);
       w.releases.push(app);
@@ -904,4 +907,246 @@ test('host-agent: a run without a platform is refused when the host session hold
   const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['a.yaml'], env: 'both' });
   await call(w, 'stop_run', { runId: out.runId });
   await call(w, 'get_run', { runId: out.runId, waitS: 10 });
+});
+
+/** An iOS screen as the XCUITest driver sends it, parsed by the real parser: the app's tree, then (`springboard`) a SpringBoard alert as a root of its own. */
+function iosScreen(opts: { springboard?: boolean; appAlert?: boolean }): Observation {
+  const frame = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
+  const nodes = [
+    { uuid: 'app', elementType: 2, label: 'Shop', bounds: frame(0, 0, 393, 852), children: ['login', ...(opts.appAlert ? ['own'] : [])] },
+    { uuid: 'login', parent_uuid: 'app', elementType: 9, label: 'Log in', identifier: 'login', bounds: frame(20, 600, 373, 650), children: [] },
+    ...(opts.appAlert ? [
+      { uuid: 'own', parent_uuid: 'app', elementType: 7, label: 'Remove item?', bounds: frame(60, 300, 333, 520), children: ['remove'] },
+      { uuid: 'remove', parent_uuid: 'own', elementType: 9, label: 'Remove', bounds: frame(60, 470, 333, 520), children: [] },
+    ] : []),
+    ...(opts.springboard ? [
+      { uuid: 'alert', elementType: 7, label: '“Shop” Would Like to Access the Camera', bounds: frame(60, 300, 333, 520), children: ['allow', 'deny'] },
+      { uuid: 'allow', parent_uuid: 'alert', elementType: 9, label: 'Allow', bounds: frame(60, 470, 196, 520), children: [] },
+      { uuid: 'deny', parent_uuid: 'alert', elementType: 9, label: 'Don’t Allow', bounds: frame(197, 470, 333, 520), children: [] },
+    ] : []),
+  ];
+  return {
+    screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47, opts.springboard ? 1 : 0, opts.appAlert ? 1 : 0]),
+    hierarchy: parseHierarchy(JSON.stringify(nodes), 'ios'),
+    // The driver reports the session's app while a SpringBoard alert is over it.
+    foregroundApp: SHOP_APP,
+    takenAt: 0,
+    screen: { width: 393, height: 852 },
+  };
+}
+
+test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set_permissions, with it only a tap on it', async (t) => {
+  const devices: DeviceInfo[] = [{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' }];
+  const files = { '.appolo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' };
+  const w = await world(t, files, { devices });
+  const session = await acquire(w);
+  const app = w.drivers[0]!;
+  let screen: Parameters<typeof iosScreen>[0] = { springboard: true };
+  app.snapshot = () => iosScreen(screen);
+  const shown = await call<Observed & { observation: { systemDialog: string | null } }>(w, 'observe', { session, includeScreenshot: false });
+  assert.equal(shown.out.observation.foregroundApp, SHOP_APP, 'the driver still reports the app');
+  assert.equal(shown.out.observation.leftApp, null);
+  assert.equal(shown.out.observation.systemDialog, 'com.apple.springboard');
+  const allow = indexOf(shown.out.observation.elements, '"Allow"');
+  const noOptIn = /a system alert \(com\.apple\.springboard\) is shown over the app, maybe a permission prompt: without the user's opt-in, mcp\.allow\.set_permissions, nothing is performed while it is shown \(iOS has no back that dismisses it, and a tap may grant the permission\)/;
+  for (const action of [
+    { type: 'tap', target: { index: allow } },
+    { type: 'tap', target: { x: 196, y: 625 } },
+    { type: 'back' },
+    { type: 'swipe', direction: 'up' },
+    { type: 'input_text', text: 'hello' },
+  ]) {
+    await refused(w, 'act', { session, action }, new RegExp(`${noOptIn.source}; ${action.type} was not performed`));
+  }
+  assert.equal(app.performed.length, 0, 'nothing reached the device');
+
+  // Gone: the app is acted on again. An alert of the app's own (inside its tree) is no system dialog.
+  screen = { appAlert: true };
+  const own = await call<Observed & { observation: { systemDialog: string | null } }>(w, 'observe', { session, includeScreenshot: false });
+  assert.equal(own.out.observation.systemDialog, null);
+  await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(own.out.observation.elements, '"Remove"') } } });
+  assert.deepEqual(app.performed.map((a) => a.type), ['tap']);
+
+  // With the user's set_permissions opt-in: a tap on the alert is performed; one beside it, or anything else, is not.
+  const granted = await world(t, files, { devices, userConfig: 'mcp:\n  allow:\n    set_permissions: true\n' });
+  const s2 = await acquire(granted);
+  const app2 = granted.drivers[0]!;
+  app2.snapshot = () => iosScreen({ springboard: true });
+  const observed = await call<Observed>(granted, 'observe', { session: s2, includeScreenshot: false });
+  await refused(granted, 'act', { session: s2, action: { type: 'tap', target: { x: 196, y: 625 } } }, /only a tap on it is performed, and a tap at \(196, 625\) lands outside it, on .*"Log in".*; tap was not performed/);
+  await refused(granted, 'act', { session: s2, action: { type: 'swipe', direction: 'up' } }, /a system alert \(com\.apple\.springboard\) is shown over the app: only a tap on it is performed; swipe was not performed/);
+  const tapped = await call<Acted>(granted, 'act', { session: s2, action: { type: 'tap', target: { index: indexOf(observed.out.observation.elements, '"Allow"') } } });
+  assert.equal(tapped.out.error, null);
+  assert.deepEqual(app2.performed.map((a) => a.type), ['tap']);
+});
+
+test('host-agent: the secret values of every env, from 3 characters, are masked in observations, errors and refusals; the screenshot is withheld', async (t) => {
+  const PIN = '482913';
+  const TOKEN = 'stg-9f2c1e';
+  const files = {
+    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${APP_PIN}\n',
+    '.appolo/env/staging.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  token: ${STAGING_TOKEN}\n  tiny: ${TINY}\n',
+  };
+  const w = await world(t, files, { env: { APP_PIN: PIN, STAGING_TOKEN: TOKEN, TINY: 'ab' } });
+  const session = await acquire(w, { env: 'dev' });
+  const app = w.drivers[0]!;
+  const leaks = (result: CallResult): boolean => [PIN, TOKEN].some((secret) => JSON.stringify(result).includes(secret));
+
+  // A 6-digit PIN (under the server redactor's 8-character minimum) on the screen.
+  app.fields.email = PIN;
+  const shown = await call<Observed>(w, 'observe', { session });
+  assert.match(shown.out.observation.elements, /"\*\*\*" id="email"/);
+  assert.ok(!leaks(shown.result));
+  assert.equal(shown.out.screenshot?.sent, false);
+  assert.match(shown.out.screenshot?.note ?? '', /shows a secret value/);
+  assert.equal(images(shown.result).length, 0);
+
+  // A secret of another env of the workspace (not the session's) too.
+  app.fields.email = TOKEN;
+  const other = await call<Observed>(w, 'observe', { session });
+  assert.match(other.out.observation.elements, /"\*\*\*" id="email"/);
+  assert.ok(!leaks(other.result));
+  assert.equal(other.out.screenshot?.sent, false);
+
+  // A device error that quotes the screen.
+  const perform = app.perform.bind(app);
+  app.perform = async (action, signal) => {
+    if (action.type === 'input_text') throw new Error(`field rejected ${PIN} (was ${TOKEN})`);
+    return perform(action, signal);
+  };
+  const failed = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: 'x' } });
+  assert.equal(failed.out.error, 'field rejected *** (was ***)');
+  assert.ok(!leaks(failed.result));
+
+  // A refusal that names an element showing the PIN.
+  app.fields.email = PIN;
+  const before = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const email = indexOf(before.out.observation.elements, 'id="email"');
+  app.goTo('home');
+  const result = await w.client.callTool({ name: 'act', arguments: { session, action: { type: 'tap', target: { index: email } } } });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /"\*\*\*" id="email".* is no longer on the screen/);
+  assert.ok(!leaks(result));
+
+  // Nothing of the secrets is on the screen: the screenshot is sent.
+  app.goTo('login');
+  app.fields.email = 'ada@example.com';
+  const clean = await call<Observed>(w, 'observe', { session });
+  assert.equal(clean.out.screenshot?.sent, true);
+  assert.ok(w.stderr.every((line) => !line.includes('env staging not read')), w.stderr.join(''));
+});
+
+test('host-agent: a secret on an element the list leaves out (node 211 of 211) still withholds the screenshot', async (t) => {
+  const rows = (): FakeAppSpec => ({
+    appId: SHOP_APP,
+    start: 'list',
+    screens: {
+      list: {
+        render: () => Array.from({ length: 209 }, (_, i) => ({
+          key: `row${i}`,
+          className: 'android.widget.TextView',
+          text: i === 208 ? `Recovery code ${PASSWORD}` : `Row ${i}`,
+          bounds: { x: 0, y: 300 + i * 8, width: 1080, height: 8 },
+        })),
+      },
+    },
+  });
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, app: rows });
+  const session = await acquire(w);
+  const hierarchy = w.drivers[0]!.snapshot().hierarchy;
+  assert.equal(hierarchy.length, 211);
+  assert.match(hierarchy.at(-1)!.text ?? '', /Recovery code/);
+  const observed = await call<Observed>(w, 'observe', { session });
+  assert.ok(observed.out.observation.omitted > 0, 'the list is cut');
+  assert.ok(!observed.out.observation.elements.includes('Recovery code'), 'the node is not listed');
+  assert.ok(!observed.out.observation.elements.includes('***'), 'nothing listed was masked');
+  assert.ok(!JSON.stringify(observed.result).includes(PASSWORD));
+  assert.equal(observed.out.screenshot?.sent, false);
+  assert.match(observed.out.screenshot?.note ?? '', /on an element it does not list/);
+  assert.equal(images(observed.result).length, 0);
+});
+
+test('host-agent: shutdown waits for a session that is already being given back before the pool is released', async (t) => {
+  let releasing = false;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const w = await world(t, {}, {
+    host: { idleMs: 50 },
+    beforeRelease: async () => {
+      releasing = true;
+      await gate;
+    },
+  });
+  const session = await acquire(w);
+  await call(w, 'observe', { session, includeScreenshot: false });
+  // The idle timer ends the session; its device is being given back (slowly).
+  await until('the idle release to start', () => releasing);
+  w.shutdown.abort(new Error('host went away'));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(w.releases, [], 'the pool is not released while the session\'s device is being given back');
+  open();
+  await w.inflight.settled();
+  assert.deepEqual(w.releases, [w.drivers[0], 'all'], 'the session first, then the pool');
+});
+
+test('host-agent: release_device on a session already being given back resolves once it is', async (t) => {
+  let releasing = false;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const w = await world(t, {}, {
+    host: { idleMs: 50 },
+    beforeRelease: async () => {
+      releasing = true;
+      await gate;
+    },
+  });
+  const session = await acquire(w);
+  await until('the idle release to start', () => releasing);
+  let done = false;
+  const released = call<{ alreadyEnded: string | null }>(w, 'release_device', { session }).then((r) => {
+    done = true;
+    return r;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(done, false);
+  open();
+  assert.equal((await released).out.alreadyEnded, 'idle for 50 ms');
+  assert.deepEqual(w.releases, [w.drivers[0]]);
+});
+
+test('host-agent: Android: a touch on another app\'s window over the app (a heads-up notification) is refused; the keyboard is not another app', async (t) => {
+  const overlay = (app: FakeApp): void => {
+    const snapshot = app.snapshot.bind(app);
+    app.snapshot = () => {
+      const obs = snapshot();
+      const n = obs.hierarchy.length;
+      const extra: UiNode[] = [
+        { index: n, role: 'frame_layout', package: 'com.android.systemui', text: 'Ada: lunch?', bounds: { x: 0, y: 150, width: 1080, height: 500 }, enabled: true, clickable: true, children: [] },
+        { index: n + 1, role: 'keyboard_view', package: 'com.google.android.inputmethod.latin', bounds: { x: 0, y: 1600, width: 1080, height: 600 }, enabled: true, children: [] },
+      ];
+      return { ...obs, hierarchy: [...obs.hierarchy, ...extra] };
+    };
+  };
+  const w = await world(t);
+  const session = await acquire(w);
+  const app = w.drivers[0]!;
+  overlay(app);
+  const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.equal(observed.out.observation.leftApp, null, 'the app keeps the focus');
+  const email = indexOf(observed.out.observation.elements, 'hint="Email"');
+  const heads = /lands on a window of "com\.android\.systemui" over the app \(.*"Ada: lunch\?".*: a notification, a bubble or another app's overlay\), not on com\.example\.shop; nothing was done/;
+  await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 570 } } }, new RegExp(`a tap at \\(540, 570\\) ${heads.source}`));
+  await refused(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: email } } }, heads);
+  await refused(w, 'act', { session, action: { type: 'long_press', target: { x: 540, y: 300 } } }, /a long press at \(540, 300\) lands on a window of "com\.android\.systemui"/);
+  assert.equal(app.performed.length, 0, 'nothing reached the device');
+  await call(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1800 } } });
+  await call(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1000 } } });
+  assert.deepEqual(app.performed.map((a) => a.type), ['tap', 'tap'], 'the keyboard and the app are tapped');
+
+  // The user's leave_app opt-in lifts it.
+  const free = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  const s2 = await acquire(free);
+  overlay(free.drivers[0]!);
+  await call(free, 'act', { session: s2, action: { type: 'tap', target: { x: 540, y: 570 } } });
+  assert.deepEqual(free.drivers[0]!.performed.map((a) => a.type), ['tap']);
 });

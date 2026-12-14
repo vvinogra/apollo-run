@@ -130,6 +130,10 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
     const visibleToUser = firstBool(json, ['is_visible_to_user', 'isVisibleToUser']);
     if (visibleToUser !== undefined) node.visibleToUser = visibleToUser;
     if (hint) node.hint = hint;
+    if (platform === 'android') {
+      const pkg = first(json, ['package', 'packageName'], str);
+      if (pkg) node.package = pkg;
+    }
     return node;
   });
 }

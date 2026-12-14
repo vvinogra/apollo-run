@@ -137,7 +137,7 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **THEN** the call is refused and no device is leased
 
 ### Requirement: Host session boundary
-`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action of the act: a touch in the system bars SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
+`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
 
 #### Scenario: Left the app
 - **WHEN** another app is in the foreground, even one that came to the front after the host's last observation, or an action touches the status or navigation bar
@@ -146,6 +146,14 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 #### Scenario: Permission prompt
 - **WHEN** a permission prompt is in the foreground and the user's config does not allow setting permissions
 - **THEN** only back is performed on it
+
+#### Scenario: iOS system alert
+- **WHEN** a SpringBoard alert is shown over the session's app on iOS and the user's config does not allow setting permissions
+- **THEN** observe says a system dialog is in front, and act performs nothing until it is gone
+
+#### Scenario: Another app's window
+- **WHEN** on Android a touch of the action lands on a window of another package than the app's, the foreground's or a keyboard's, such as a heads-up notification
+- **THEN** the action is refused and nothing reaches the device
 
 #### Scenario: Share chooser
 - **WHEN** the android package is in the foreground and act taps anything but an app-not-responding or crash dialog's button
@@ -156,7 +164,11 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **THEN** the text is not typed and the result's error says why
 
 ### Requirement: Host mode types no secrets
-Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed, saying to use a test with secrets and run_test. The session env's secret values SHALL still be masked in every result.
+Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed, saying to use a test with secrets and run_test. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal, and an observation in which any node's text was masked SHALL send no screenshot.
+
+#### Scenario: Secret on the screen
+- **WHEN** the screen shows the value of any env's secret, even a 6-digit one or on an element the element list leaves out
+- **THEN** the value is masked and no screenshot is sent
 
 #### Scenario: Placeholder refused
 - **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder

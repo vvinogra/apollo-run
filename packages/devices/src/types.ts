@@ -48,6 +48,12 @@ export interface UiNode {
   /** Android `is_visible_to_user`, kept only when the driver reports it. */
   visibleToUser?: boolean;
   hint?: string;
+  /**
+   * Android: the package of the window the node is in (the driver's `package`; its hierarchy holds
+   * every window: the app's, System UI's bars and heads-up notifications, the keyboard, overlays).
+   * iOS snapshots carry none.
+   */
+  package?: string;
   children: number[];
 }
 

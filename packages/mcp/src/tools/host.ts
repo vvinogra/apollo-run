@@ -179,7 +179,8 @@ export const observeTool = defineTool({
     'The session device\'s screen once it is stable: the foreground app, the screen size and the element list (one line per ' +
     'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
     'is false. Name an element in act by its [index] in the latest observation. Known secret values are masked, and then no ' +
-    'screenshot is sent (screenshot.note says why). observation.leftApp says when the screen is outside the session\'s app. Needs no ' +
+    'screenshot is sent (screenshot.note says why). observation.leftApp says when the screen is outside the session\'s app, and ' +
+    'observation.systemDialog when a system dialog is in front (an iOS SpringBoard alert: com.apple.springboard). Needs no ' +
     'model or API key.',
   input: z.object({
     session: SessionArg,
@@ -206,8 +207,10 @@ export const actTool = defineTool({
     'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
     'them. Before anything is performed the screen is observed afresh: outside the app only back or launch_app of the app may follow; ' +
     'on a system dialog only tap and back (on a permission prompt only back, unless the user allowed set_permissions; on the android ' +
-    'package, a share chooser or app picker, only back and taps on an app-not-responding or crash dialog\'s buttons); and no tap, long ' +
-    'press, pinch or swipe/drag start may lie in the status or navigation bar. input_text with a target taps the field, observes again ' +
+    'package, a share chooser or app picker, only back and taps on an app-not-responding or crash dialog\'s buttons; on iOS, while a ' +
+    'SpringBoard alert is shown, nothing unless the user allowed set_permissions, then only a tap on the alert); no tap, long press, ' +
+    'pinch or swipe/drag start may lie in the status or navigation bar, nor (Android) on another app\'s window over the app, such as ' +
+    'a heads-up notification (the keyboard is fine). input_text with a target taps the field, observes again ' +
     'and types only if that still holds. Host mode types no secrets: any ${secrets.*} or ${memory.*} placeholder in the action is ' +
     'refused and nothing is performed (type only values you already know; secrets are for tests: run_test). Returns what was ' +
     'performed, any device error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a ' +

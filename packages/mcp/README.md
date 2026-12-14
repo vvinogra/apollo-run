@@ -232,8 +232,9 @@ it; `release_device { session }` gives it back.
   never hold one device at once: a device a run of this server leases is refused (`list_devices`
   marks it `inUse: run`), and acquire picks another matching device when one is free. A device
   locked by another process is waited for, at most 180 s. A session ends on `release_device`,
-  after 10 minutes without an `observe` or `act` call, or at shutdown (before the pool's release);
-  a call on an ended session says why it ended. One `observe` or `act` runs at a time per session,
+  after 10 minutes without an `observe` or `act` call, or at shutdown (before the pool's release,
+  which also waits for a session that was already being given back); a call on an ended session
+  says why it ended, and `release_device` on one still being given back resolves once it is. One `observe` or `act` runs at a time per session,
   for at most 60 s: then it is cancelled (a tool error). The driver call it was waiting for may
   still run: the next `observe` or `act` waits up to 5 s for it, else is refused ("the previous
   action is still running"), so nothing is sent to the device behind it. `release_device` cancels
@@ -244,7 +245,10 @@ it; `release_device { session }` gives it back.
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
   `(n more elements not listed)`), as `[12] Button "Sign in" id="login" @(40,900,1000,120)`. The
   screenshot follows as an image block (PNG or JPEG, at most 1.5 MiB; otherwise `screenshot.note`
-  says why). Every observation has a `seq`; indices refer to the latest one.
+  says why). Every observation has a `seq`; indices refer to the latest one. `leftApp` says when
+  the foreground is outside the session's app, and `systemDialog` when a system dialog is in front
+  (Android: the permission, install or system dialog package in the foreground; iOS:
+  `com.apple.springboard` while a SpringBoard alert, sheet or popover is shown).
 - **Act.** `action` is the planner's action schema (`ACTION_VARIANTS` in `@appolo/agent`: tap,
   long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
   home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
@@ -307,20 +311,40 @@ it; `release_device { session }` gives it back.
   ChooserActivity), which hand the app's content to another app: while it is in front only `back`
   is performed, and a tap only when it lands on an app-not-responding or crash dialog's button or
   inside one (`android:id/aerr_*`: close, wait, restart, report, app info, mute). From API 34 the
-  chooser is `com.android.intentresolver`, another app. A keyboard is not a foreground app. These
-  rules but the permission prompt's are lifted by `leave_app`. A refused action is a tool error;
-  nothing reaches the device.
+  chooser is `com.android.intentresolver`, another app. A keyboard is not a foreground app. On iOS
+  the driver adds SpringBoard's alerts, sheets and popovers (permission prompts among them) to the
+  hierarchy, each as a root of its own after the app's tree, but still reports the app as the
+  foreground: while one is shown (`IOS_SYSTEM_ALERT_ROLE` roots; an alert of the app's own is
+  inside its tree) nothing is performed without the user's `set_permissions` (iOS has no back that
+  dismisses it, and any of them may be a permission prompt; observe still works, and the user can
+  answer it on the device), and with it only a tap that lands on the alert. On Android, a touch
+  point (as for the bars) on another app's window while the app keeps the focus, such as a
+  heads-up notification, a bubble or an overlay, is refused: the driver's hierarchy holds every
+  window with its package (`UiNode.package`) but in no z-order, so every shown node under the
+  point counts; nodes of the session's apps, of the foreground (a system dialog has its own rules)
+  and of a keyboard (`IME_PACKAGE`: input methods, Gboard, Samsung, SwiftKey, any package naming
+  itself a keyboard) are fine. These rules but the permission prompt's (and the iOS alert's
+  without `set_permissions`) are lifted by `leave_app`. A refused action is a tool error; nothing
+  reaches the device.
 - **No secrets.** Host mode types no secrets: the host agent types only values it already knows,
   and secrets are for tests (`run_test` with a test that declares `secrets:`). A `${secrets.*}` or
   `${memory.*}` placeholder in any string of an action (input_text's text, a deep link's url,
   set_permissions' entries, nested ones too) is refused before anything is observed or performed:
   "host mode does not type secrets; use a test with secrets: and run_test". Nothing is resolved,
   so a host session never types a secret, and leaves none on a device. Defence in depth: the
-  session's env (`env`, a name that does not exist is refused, else the workspace's default: dev,
-  or the only one) has its secret values added to the server's redactor at acquire, as a run's
-  are, so what a screen or an error shows of one is masked in every result, and an observation
-  whose text had anything masked sends no screenshot. `launch_app` with clearState needs the
-  user's `clear_state` opt-in like any other.
+  secret values of every env file of the workspace (not only the session's `env`: a name that does
+  not exist is refused, else the workspace's default, dev or the only one), read from the server's
+  environment at acquire, are masked in every result: the server's redactor takes those of 8
+  characters or more (as a run's), and the session's own mask (`HostSession.mask`) every one of 3
+  or more, the env loader's minimum (a 6-digit PIN), in their encoded forms too. Every observation
+  string (the element list, foreground, `leftApp`, `systemDialog`) and every act error and
+  refusal (they may quote the screen) goes through both. An observation in which the text, label,
+  hint or id of any node was masked, listed or not (one past the list's limits, hidden or off
+  screen), sends no screenshot. Residual: a secret the app itself shows only in part (a prefix
+  left after `erase_text` with a count, a field that shows its last digits) does not match the
+  value and is not masked; host mode never types a secret, so this is only about what the app
+  shows on its own. `launch_app` with clearState needs the user's `clear_state` opt-in like any
+  other.
 
 ### Diagnose
 

@@ -35,9 +35,9 @@ test('readiness fails within the timeout with a named cause', async () => {
   await assert.rejects(awaitDriverReady(down, { platform: 'android', timeoutMs: 1_000, processExited: () => 'instrumentation crashed' }), { reason: 'process_exited' });
 });
 
-test('default readiness timeout is 30 s', async () => {
+test('default readiness timeout is 60 s', async () => {
   const { DEFAULT_READINESS_TIMEOUT_MS } = await import('../core/readiness.js');
-  assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 30_000);
+  assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 60_000);
 });
 
 // The restart tests run the readiness budget on virtual time. On the wall clock

@@ -15,10 +15,14 @@
  * - `ctx.signal` aborts when the client cancels the call or the server shuts down, and shutdown
  *   waits (bounded) for running calls to finish their cleanup;
  * - `ctx.progress` sends progress notifications when the client asked for them (a `progressToken`),
- *   redacted, only while the call runs and only with an increasing `progress`.
+ *   redacted, only while the call runs and only with an increasing `progress`;
+ * - `ctx.attachImage` adds an image content block after the result's JSON text (bounded, dropped
+ *   when the call fails). Pixels cannot be redacted: a tool attaches only images it may show, and
+ *   the registry fails closed: when redaction changed any string of the result, the images are
+ *   dropped too (the secret it masked may be on them).
  */
 import type { Workspace } from '@appolo/spec';
-import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
+import type { CallToolResult, ImageContent, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { RunService } from './runs.js';
 
@@ -46,6 +50,17 @@ export interface ProgressUpdate {
   message?: string;
 }
 
+/** Images one call may attach (`ctx.attachImage`). */
+export const MAX_TOOL_IMAGES = 4;
+/** Largest image one call may attach, before base64 (2 MiB). */
+export const MAX_TOOL_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/** An image a tool sends after its result (an MCP image content block). */
+export interface ToolImage {
+  data: Uint8Array;
+  mimeType: 'image/png' | 'image/jpeg';
+}
+
 /** What a tool's `run` gets besides its arguments. */
 export interface ToolContext {
   /** Aborted when the client cancels the call or the server shuts down. Pass it to long-running work. */
@@ -71,6 +86,13 @@ export interface ToolContext {
   readonly progress: ((update: ProgressUpdate) => void) | undefined;
   /** The server's test runs and device pool (run tools). */
   readonly runs: RunService;
+  /**
+   * Send `image` as an image content block after the result's JSON text, e.g. a screenshot. It is
+   * not redacted (pixels cannot be): attach only what may be shown. Throws past MAX_TOOL_IMAGES
+   * images or for one over MAX_TOOL_IMAGE_BYTES. Images of a call that fails are not sent, nor
+   * those of a result in which redaction masked any string.
+   */
+  attachImage(image: ToolImage): void;
 }
 
 export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extends z.ZodObject = z.ZodObject> {
@@ -192,6 +214,7 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
       (args, sdk): Promise<CallToolResult> => {
         if (host.shutdown.aborted) return Promise.resolve(toolError(`${tool.name} was not started: the server is shutting down`));
         const progress = progressReporter(sdk.mcpReq, host);
+        const images: ImageContent[] = [];
         const ctx: ToolContext = {
           signal: AbortSignal.any([sdk.mcpReq.signal, host.shutdown]),
           workspace: host.workspace,
@@ -200,8 +223,13 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
           toolNames,
           progress: progress?.send,
           runs: host.runs,
+          attachImage: (image) => {
+            if (images.length >= MAX_TOOL_IMAGES) throw new Error(`a tool call attaches at most ${MAX_TOOL_IMAGES} images`);
+            if (image.data.byteLength > MAX_TOOL_IMAGE_BYTES) throw new Error(`an attached image is at most ${MAX_TOOL_IMAGE_BYTES} bytes`);
+            images.push({ type: 'image', data: Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength).toString('base64'), mimeType: image.mimeType });
+          },
         };
-        return host.inflight.track(callTool(tool, args, ctx, host).finally(() => progress?.close()));
+        return host.inflight.track(callTool(tool, args, ctx, host, images).finally(() => progress?.close()));
       },
     );
   }
@@ -241,8 +269,11 @@ function progressReporter(req: ProgressRequest, host: ToolHost): { send(update: 
   };
 }
 
-/** One call: run, redact, validate. Never rejects: every failure is a tool error result. */
-async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: ToolHost): Promise<CallToolResult> {
+/**
+ * One call: run, redact, validate, then the images the tool attached, unless redaction masked a
+ * string of the result. Never rejects: every failure is a tool error result (without the images).
+ */
+async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: ToolHost, images: readonly ImageContent[]): Promise<CallToolResult> {
   let raw: unknown;
   try {
     raw = await tool.run(args as Record<string, unknown>, ctx);
@@ -259,9 +290,11 @@ async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: To
   };
   // Redact before anything reads the result, so a schema failure never sees or reports a secret.
   // Values only: renaming a key could merge two keys or break a schema.
+  /** Strings redaction changed: any at all, and the images are not sent. */
+  const masked = { count: 0 };
   let redacted: unknown;
   try {
-    redacted = redactValues(toJson(raw), host.redact);
+    redacted = redactValues(toJson(raw), host.redact, masked);
   } catch (err) {
     return invalid(`returned a result that is not JSON: ${describe(err)}`);
   }
@@ -271,7 +304,7 @@ async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: To
   // rewrote a string (`.overwrite`).
   let result: unknown;
   try {
-    result = redactValues(toJson(parsed.data), host.redact);
+    result = redactValues(toJson(parsed.data), host.redact, masked);
   } catch (err) {
     return invalid(`returned a result that is not JSON: ${describe(err)}`);
   }
@@ -283,7 +316,10 @@ async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: To
   if (!(await tool.output.safeParseAsync(result)).success) {
     return invalid('returned a result that does not match its output schema once its secrets are masked');
   }
-  return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+  // Fail closed on pixels: the value masked in the text may be on an image too.
+  const sent = masked.count > 0 ? [] : images;
+  if (sent.length < images.length) host.log(`tool ${tool.name}: ${images.length} attached image(s) not sent: redaction masked a value in its result`);
+  return { content: [{ type: 'text', text: JSON.stringify(result) }, ...sent], structuredContent: result };
 }
 
 function describe(err: unknown): string {
@@ -301,13 +337,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** A JSON value with `redact` applied to every string value. Keys are kept as they are. */
-function redactValues(value: unknown, redact: (text: string) => string): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactValues(item, redact));
+/** A JSON value with `redact` applied to every string value; `changed.count` counts the strings it changed. Keys are kept as they are. */
+function redactValues(value: unknown, redact: (text: string) => string, changed: { count: number }): unknown {
+  if (typeof value === 'string') {
+    const out = redact(value);
+    if (out !== value) changed.count++;
+    return out;
+  }
+  if (Array.isArray(value)) return value.map((item) => redactValues(item, redact, changed));
   if (isPlainObject(value)) {
     // fromEntries defines own properties, so a `__proto__` key stays data.
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactValues(item, redact)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactValues(item, redact, changed)]));
   }
   return value;
 }

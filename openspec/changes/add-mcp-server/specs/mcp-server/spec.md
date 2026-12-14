@@ -48,6 +48,52 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_test
 - **THEN** the call is a tool error and nothing runs
 
+### Requirement: Trace inspection
+`inspect_trace` SHALL return, for one attempt of one test of a run (default: the attempt the summary's result comes from, as the report viewer picks it, else the last), the test verdict and its source, each step's status, verdict source, actions, cache use, cost, time and failure reason, and for one step (default: the first that did not pass) its recorded screen and screenshot. It SHALL read only files inside the run's directory and SHALL cap its output.
+
+#### Scenario: Agent inspects a failed test
+- **WHEN** the agent calls inspect_trace for a failed test without a step
+- **THEN** it gets every step's verdict source and failure reason, and the first step that did not pass with the screen's elements and its screenshot path
+
+#### Scenario: Retried test
+- **WHEN** the agent calls inspect_trace for a retried test without an attempt
+- **THEN** the attempt the summary's result comes from is shown (the last, unless a retry ended in an error and the failed attempt before it was kept), and passing attempt 1 shows the first
+
+#### Scenario: Run still running
+- **WHEN** the agent calls inspect_trace while the run is running
+- **THEN** it gets the trace so far, marked running, and a last line still being written is ignored
+
+#### Scenario: CLI run in progress
+- **WHEN** the agent calls inspect_trace with runId `cli` while a newer `appolo run` rewrites a test's events.jsonl and the older summary.json is still there
+- **THEN** the summary is ignored for that test, only the newer attempts are shown, and the run is marked unfinished
+
+#### Scenario: Path outside the run
+- **WHEN** a run or test id holds `..`, or a file of the run is a symlink out of its directory
+- **THEN** the call is a tool error and nothing outside the run's directory is read
+
+#### Scenario: Screenshot inline
+- **WHEN** the agent asks for the screenshot and it is at most 1.5 MiB
+- **THEN** it is sent as an image; a larger one is given by path only
+
+### Requirement: Trace masking
+`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut; shorter values are not masked. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list.
+
+#### Scenario: Secret on the screen
+- **WHEN** the selected step's element list holds a secret value and the agent asks for its screenshot
+- **THEN** the element shows `***`, no part of the secret appears even where a text is cut, and the screenshot is not sent
+
+#### Scenario: Remembered value used later
+- **WHEN** a remember step read `493817` from a recorded screen and a later step typed it
+- **THEN** the trace shows `${memory.code}` wherever the value was (typed text, reasoning, element list, messages) and sends no screenshot of those steps
+
+#### Scenario: Value shown in another form
+- **WHEN** a later step types `${memory.code}` one digit per box and the next step on that device shows `493 817`
+- **THEN** neither step's screenshot is sent
+
+#### Scenario: Value not confirmed
+- **WHEN** a remember step's selector reads a text of the value's length on one recorded screen only and no later step uses the value
+- **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
+
 ### Requirement: Host-agent mode
 `observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.
 

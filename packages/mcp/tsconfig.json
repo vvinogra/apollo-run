@@ -25,6 +25,12 @@
     },
     {
       "path": "../providers"
+    },
+    {
+      "path": "../report-web"
+    },
+    {
+      "path": "../assertions"
     }
   ]
 }

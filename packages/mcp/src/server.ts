@@ -74,7 +74,8 @@ const INSTRUCTIONS =
   'appolo-run tests Android and iOS apps from plain-language YAML tests. ' +
   'Call `version` to check the server and see which appolo workspace it will use, `list_tests` to see the tests. ' +
   '`run_test` and `run_suite` start a run on a real device and spend model budget (capped per run); they return a run id at once. ' +
-  'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`.';
+  'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
+  '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw).';
 
 /** One MCP server with every tool registered. Cheap: `serveStdio` builds one per connection. */
 export function createServer(deps: ServerDeps, options: CreateServerOptions = {}): McpServer {

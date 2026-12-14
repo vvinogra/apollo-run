@@ -69,8 +69,31 @@ Selecting a step SHALL seek the video to that step's time and show its screensho
 - **THEN** the video jumps to step 4
 
 ### Requirement: Live progress
-While a run is in progress the report SHALL update without reload.
+While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress, or as unfinished once none of its events has changed for 10 minutes.
 
 #### Scenario: Running test
 - **WHEN** a step finishes
 - **THEN** it appears within 2 seconds
+
+#### Scenario: Run completes
+- **WHEN** `summary.json` appears while the run is shown
+- **THEN** the page shows the finished run and stops following it
+
+#### Scenario: Killed run
+- **WHEN** a run has no `summary.json` and none of its events has changed for 10 minutes
+- **THEN** it is listed as unfinished and the page stops following it
+
+#### Scenario: Unfinished run written to again
+- **WHEN** a run shown as unfinished in a visible tab is written to again
+- **THEN** the page follows it again within a minute
+
+### Requirement: Live stream limits
+The server SHALL send a run's progress as server-sent events only to requests holding the session, for a valid run of the artifacts dir, with at most 16 streams open at once; it SHALL look at one run's files once at a time and at most 4 runs at once, and SHALL end every stream when it closes. A page SHALL hold its stream only while its tab is visible, and SHALL stop reopening it once the run or the session is gone.
+
+#### Scenario: Stream limit
+- **WHEN** 16 event streams are open and another is requested
+- **THEN** the server answers 503
+
+#### Scenario: Hidden tab
+- **WHEN** the tab showing a run in progress is hidden
+- **THEN** its event stream is closed, and opened again with the page reloaded when the tab is shown

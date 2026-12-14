@@ -301,6 +301,18 @@ export interface RunListEntry {
   totals: RunTotals;
   costUsd: number | null;
   budget: RunBudget | null;
+  /**
+   * Set when the run has no summary.json yet but its tests have started (`tests/` holds their
+   * events): suiteName, startedAt, durationMs, cost and budget are not known then, and `totals.tests`
+   * counts the tests started so far (the other totals are 0).
+   */
+  inProgress?: true;
+  /**
+   * Instead of `inProgress`: the run has no summary.json and its events have not changed for a
+   * while (10 minutes by default), so it most likely stopped before it could write one. Its other
+   * fields are what `inProgress` says.
+   */
+  unfinished?: true;
 }
 
 function parseCache(v: unknown): CacheCounts | null {
@@ -389,6 +401,7 @@ export function parseRunList(value: unknown): RunListEntry[] {
       totals: parseTotals(r.totals),
       costUsd: usd(r.costUsd) ?? null,
       budget: parseBudget(r.budget),
+      ...(r.inProgress === true ? { inProgress: true as const } : r.unfinished === true ? { unfinished: true as const } : {}),
     }];
   });
 }
@@ -487,8 +500,10 @@ export function runOutcome(totals: RunTotals): 'passed' | 'failed' | 'error' {
   return 'passed';
 }
 
-/** Newest first; runs without a start time last. */
+/** Runs in progress first, then newest first; runs without a start time last. */
 export function compareRuns(a: RunListEntry, b: RunListEntry): number {
+  const live = Number(b.inProgress === true) - Number(a.inProgress === true);
+  if (live !== 0) return live;
   const t = (r: RunListEntry): number => {
     const ms = r.startedAt ? Date.parse(r.startedAt) : Number.NaN;
     return Number.isNaN(ms) ? -Infinity : ms;
@@ -601,6 +616,147 @@ export function attemptDir(a: Attempt): string {
   return a.events.slice(0, -(EVENTS_FILE.length + 1));
 }
 
+// ---- Live progress (a run that has no summary.json yet) ----
+
+/** The longest test id the live views take (a path below `tests/`); a longer one is left out. */
+export const MAX_TEST_ID = 4096;
+
+/** A test id as runSuite lays it out on disk: `/`-separated segments that each pass isSafeSegment. */
+export function isTestId(v: unknown): v is string {
+  return typeof v === 'string' && v.length <= MAX_TEST_ID && v.split('/').every(isSafeSegment);
+}
+
+/** The events.jsonl of attempt `n` of `testId`, relative to its run's dir: `tests/<id>/` or `attempts/<n>/<id>/` (runSuite). */
+export function attemptEventsPath(testId: string, n: number): string {
+  return n === 1 ? `tests/${testId}/${EVENTS_FILE}` : `attempts/${n}/${testId}/${EVENTS_FILE}`;
+}
+
+/** The progress snapshot of a run (JSON). The root run is a query value, since a `.` path segment would be normalised away. */
+export const progressUrl = (runId: string): string => `/api/progress?run=${encodeURIComponent(runId)}`;
+/** The run's event stream (server-sent events). Same origin, so the session cookie goes along and no token is in the URL. */
+export const liveUrl = (runId: string): string => `/api/events?run=${encodeURIComponent(runId)}`;
+
+export type StepEndStatus = (typeof STEP_STATUSES)[number];
+
+/** What an attempt's events.jsonl says so far: its step-end records, the last one's status and, once written, its result's status. */
+export interface ProgressCounts {
+  steps: number;
+  lastStatus: StepEndStatus | null;
+  /** The `result` line's status; null while the attempt runs. */
+  result: string | null;
+}
+
+export interface AttemptProgress extends ProgressCounts {
+  /** Attempt.n: 1 for `tests/<id>`, n for `attempts/<n>/<id>`. */
+  n: number;
+}
+
+/** A test of a run in progress: the attempts that have an events.jsonl, in order. */
+export interface LiveTest {
+  id: string;
+  attempts: AttemptProgress[];
+}
+
+/** `/api/progress`: whether summary.json is there, and every attempt's events.jsonl found so far, by test id. */
+export interface RunProgress {
+  complete: boolean;
+  /** No summary.json, and no events for a while: the run stopped (RunListEntry.unfinished); nothing to follow. */
+  unfinished: boolean;
+  tests: LiveTest[];
+}
+
+/** The `test-progress` event: an attempt's events.jsonl got new lines. */
+export interface TestProgressEvent extends ProgressCounts {
+  testId: string;
+  attempt: number;
+}
+
+/** The `run-updated` event: summary.json appeared or changed, or the run stopped or started writing again. */
+export interface RunUpdatedEvent {
+  complete: boolean;
+  unfinished: boolean;
+}
+
+export type LiveEvent =
+  | { event: 'run-updated'; data: RunUpdatedEvent }
+  | { event: 'test-progress'; data: TestProgressEvent };
+
+/** Count one events.jsonl record into `p` (the server reads the file a line at a time). */
+export function addProgress(p: ProgressCounts, record: unknown): void {
+  if (!isRec(record)) return;
+  if (record.type === 'step-end' && isRec(record.step)) {
+    p.steps++;
+    p.lastStatus = oneOf(record.step.status, STEP_STATUSES) ?? 'error';
+  } else if (record.type === 'result' && isRec(record.result)) {
+    p.result = code(record.result.status) ?? 'error';
+  }
+}
+
+const attemptNumber = (v: unknown): number | undefined => {
+  const n = index(v);
+  return n !== undefined && n >= 1 && n <= MAX_ATTEMPTS ? n : undefined;
+};
+
+function progressCounts(v: Rec): ProgressCounts {
+  return { steps: index(v.steps) ?? 0, lastStatus: oneOf(v.lastStatus, STEP_STATUSES) ?? null, result: code(v.result) ?? null };
+}
+
+/** The body of `/api/progress`, checked like a file: tests with an unsafe id and attempts out of range are left out. */
+export function parseProgress(value: unknown): RunProgress | undefined {
+  if (!isRec(value) || typeof value.complete !== 'boolean' || !Array.isArray(value.tests)) return undefined;
+  const tests = new Map<string, LiveTest>();
+  for (const t of value.tests) {
+    if (!isRec(t) || !isTestId(t.id) || tests.has(t.id) || !Array.isArray(t.attempts)) continue;
+    const byN = new Map<number, AttemptProgress>();
+    for (const a of t.attempts) {
+      const n = isRec(a) ? attemptNumber(a.n) : undefined;
+      if (n !== undefined && !byN.has(n)) byN.set(n, { n, ...progressCounts(a as Rec) });
+    }
+    if (byN.size > 0) tests.set(t.id, { id: t.id, attempts: [...byN.values()].sort((x, y) => x.n - y.n) });
+  }
+  return { complete: value.complete, unfinished: value.unfinished === true, tests: [...tests.values()] };
+}
+
+/** One event of the stream (its `event:` name and `data:` JSON), checked; undefined for anything else. */
+export function parseLiveEvent(event: string, data: string): LiveEvent | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+  if (!isRec(v)) return undefined;
+  if (event === 'run-updated') return typeof v.complete === 'boolean' ? { event, data: { complete: v.complete, unfinished: v.unfinished === true } } : undefined;
+  if (event !== 'test-progress' || !isTestId(v.testId)) return undefined;
+  const attempt = attemptNumber(v.attempt);
+  return attempt === undefined ? undefined : { event, data: { testId: v.testId, attempt, ...progressCounts(v) } };
+}
+
+/** A running test's attempts, as testAttempts gives a finished one's. */
+export function liveAttempts(t: LiveTest): Attempt[] {
+  return t.attempts.map((a) => ({ n: a.n, events: attemptEventsPath(t.id, a.n) }));
+}
+
+/**
+ * `running` until the last attempt's result line is written, then that result's status (a retry
+ * may still follow). In an unfinished run (`stopped`) a test without its result is `unfinished`.
+ */
+export function liveTestStatus(t: LiveTest, stopped = false): string {
+  return t.attempts[t.attempts.length - 1]?.result ?? (stopped ? 'unfinished' : 'running');
+}
+
+/**
+ * The summary entry renderTest takes, for a test that is still running: its id as its name, and no
+ * file, message, cost or cache yet. Its `status` is a placeholder: renderTest with `live` shows the
+ * test as running and reads no status, verdict, duration or cost from it.
+ */
+export function liveSummaryTest(t: LiveTest): SummaryTest {
+  return {
+    id: t.id, name: t.id, file: null, status: 'skipped', type: null, reason: null, budgetScope: null, message: '', durationMs: null,
+    costUsd: null, retriedCostUsd: null, attempts: t.attempts.length, cache: null, artifacts: [], flakyFailures: [],
+  };
+}
+
 // ---- Hash routes ----
 
 export type Route =
@@ -656,11 +812,16 @@ export function parseRoute(hash: string): Route {
 
 // ---- events.jsonl (packages/runner/src/sink.ts) ----
 
-/** One JSON value per line; blank lines skipped, lines that do not parse counted. */
-export function parseJsonl(text: string): { records: unknown[]; badLines: number } {
+/**
+ * One JSON value per line; blank lines skipped, lines that do not parse counted. `partial`: the
+ * file is still being written (its run has no summary.json yet), so text after the last newline is
+ * a line the writer has not finished: it is left out, not counted as bad.
+ */
+export function parseJsonl(text: string, opts: { partial?: boolean } = {}): { records: unknown[]; badLines: number } {
   const records: unknown[] = [];
   let badLines = 0;
-  for (const line of text.split('\n')) {
+  const body = opts.partial ? text.slice(0, text.lastIndexOf('\n') + 1) : text;
+  for (const line of body.split('\n')) {
     if (line.trim() === '') continue;
     try {
       records.push(JSON.parse(line));
@@ -1177,8 +1338,9 @@ export function formatStepDuration(durationMs: number): string {
 }
 
 /** The status pill tone (a CSS class) for a test, run or step status. */
-export function statusTone(status: string): 'success' | 'flaky' | 'failure' | 'error' | 'aborted' | 'not_executed' {
+export function statusTone(status: string): 'success' | 'flaky' | 'failure' | 'error' | 'aborted' | 'not_executed' | 'running' {
   switch (status) {
+    case 'running': return 'running';
     case 'passed': return 'success';
     case 'flaky': return 'flaky';
     case 'failed': return 'failure';
@@ -1197,6 +1359,7 @@ export function statusLabel(status: string): string {
     case 'inconclusive': return 'Inconclusive';
     case 'skipped': return 'Not executed';
     case 'unfinished': return 'Unfinished';
+    case 'running': return 'Running';
     default: return 'Error';
   }
 }

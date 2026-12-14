@@ -8,15 +8,19 @@
 // allowlisted artifact types are served, never HTML, SVG or scripts; error pages carry no paths;
 // every response has a Content-Security-Policy (Trusted Types required); files are opened
 // non-blocking (a FIFO is refused, not waited on) and exactly the stat'ed size is sent, the
-// connection closed when the file shrank; hash routes instead of an SPA fallback; no byte ranges yet.
+// connection closed when the file shrank; hash routes instead of an SPA fallback; no byte ranges yet;
+// live progress of a run still being written as server-sent events, one look at a run's dir at a
+// time and a few at once over all runs (live.ts); the run list reuses what it found for runs that
+// did not change (runs.ts RunListCache).
 import { readFile, stat, type FileHandle } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createLocalAuth, listenLocal, openInside } from '@appolo/security';
-import { isSafeSegment } from './app/model.js';
-import { READ_FLAGS, listRuns } from './runs.js';
+import { isSafeSegment, type RunListEntry } from './app/model.js';
+import { EVENT_STREAM, LiveHub, liveOptions, type LiveOptions } from './live.js';
+import { READ_FLAGS, RunListCache, listRuns, resolveRun } from './runs.js';
 
 export interface ServeReportOptions {
   /** The artifacts dir (`appolo run --artifacts`): its summary.json, or its subdirectories' ones. */
@@ -27,6 +31,8 @@ export interface ServeReportOptions {
   host?: string;
   /** The session token; default 32 random bytes. At least 16 URL-safe characters. */
   token?: string;
+  /** Live progress (`/api/events`, `/api/progress`): poll interval, heartbeat, stream and look limits, when a run counts as unfinished. */
+  live?: LiveOptions;
 }
 
 export interface ReportServer {
@@ -39,7 +45,8 @@ export interface ReportServer {
 }
 
 /**
- * Same-origin scripts, styles, images and fetches only; no inline script or style, no framing, and
+ * Same-origin scripts, styles, images, fetches and event streams (`connect-src` covers EventSource)
+ * only; no inline script or style, no framing, and
  * Trusted Types required for DOM sinks that take script or HTML (the app uses none of them).
  */
 export const CONTENT_SECURITY_POLICY = [
@@ -171,14 +178,26 @@ async function sendArtifact(res: ServerResponse, head: boolean, dir: string, res
 
 /**
  * Serve the report viewer for the artifacts dir `dir` on loopback, read-only. Routes: `/` (the
- * app), `/static/report.css`, `/app/<module>.js`, `/api/runs` (the runs found in `dir`) and
- * `/files/<path>` (a file below `dir` with an allowlisted type). Every request needs the session
- * token (see `url`), and Host and Origin must name this server.
+ * app), `/static/report.css`, `/app/<module>.js`, `/api/runs` (the runs found in `dir`, those in
+ * progress included), `/api/progress?run=<id>` (a run's tests and each attempt's step count so far),
+ * `/api/events?run=<id>` (that progress as server-sent events) and `/files/<path>` (a file below
+ * `dir` with an allowlisted type). Every request needs the session token (see `url`), or the session
+ * cookie it is exchanged for, and Host and Origin must name this server.
  */
 export async function serveReport(opts: ServeReportOptions): Promise<ReportServer> {
   const dir = path.resolve(opts.dir);
+  const liveOpts = liveOptions(opts.live);
+  const live = new LiveHub(dir, liveOpts);
   if (!(await stat(dir)).isDirectory()) throw new Error(`not a directory: ${dir}`);
   const auth = createLocalAuth(opts.token !== undefined ? { token: opts.token } : {});
+  // `/api/runs`: what was found for each run is reused while it has not changed (RunListCache),
+  // and requests that come while the dir is being listed share that listing.
+  const runsCache = new RunListCache();
+  let listing: Promise<RunListEntry[]> | undefined;
+  const runs = (): Promise<RunListEntry[]> =>
+    (listing ??= listRuns(dir, { unfinishedAfterMs: liveOpts.unfinishedAfterMs, cache: runsCache }).finally(() => {
+      listing = undefined;
+    }));
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -201,7 +220,30 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
     const app = APP_MODULE.exec(raw);
     if (app) return sendStatic(res, head, path.join(APP_DIR, `${app[1]}.js`), JS);
     if (raw === '/api/runs') {
-      send(res, head, 200, JSON_TYPE, JSON.stringify({ runs: await listRuns(dir) }));
+      send(res, head, 200, JSON_TYPE, JSON.stringify({ runs: await runs() }));
+      return;
+    }
+    if (raw === '/api/progress' || raw === '/api/events') {
+      // The run is a query value: a `.` path segment (the root run) would be normalised away.
+      const run = await resolveRun(dir, new URL(req.url ?? '/', 'http://localhost').searchParams.get('run'));
+      if (!run) return notFound(res, head);
+      if (raw === '/api/progress') {
+        const progress = await live.progress(run.id, run.parts);
+        if (!progress) {
+          // Too many looks waiting (or closing): the page tries again later.
+          res.setHeader('Retry-After', '5');
+          send(res, head, 503, TEXT, 'busy\n');
+          return;
+        }
+        send(res, head, 200, JSON_TYPE, JSON.stringify(progress));
+        return;
+      }
+      if (head) {
+        res.writeHead(200, { 'Content-Type': EVENT_STREAM });
+        res.end();
+        return;
+      }
+      live.open(req, res, run.id, run.parts);
       return;
     }
     if (raw.startsWith('/files/')) return sendArtifact(res, head, dir, raw.slice('/files/'.length));
@@ -223,6 +265,8 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
     token: auth.token,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        // Event streams never end on their own: end them, then drop every connection.
+        live.close();
         server.close((err) => (err ? reject(err) : resolve()));
         server.closeAllConnections();
       }),

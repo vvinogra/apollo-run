@@ -63,6 +63,17 @@ a:hover { text-decoration: underline; }
 .status-pill.error { background: rgba(255, 146, 12, 0.14); color: var(--warning); }
 .status-pill.aborted { background: rgba(71, 85, 105, 0.14); color: var(--aborted); }
 .status-pill.not_executed { background: rgba(112, 126, 174, 0.14); color: var(--muted); }
+.status-pill.running { background: rgba(67, 24, 255, 0.1); color: var(--accent); }
+
+/* Live progress: a run without summary.json yet */
+.report-header-status { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.report-header .report-header-status { margin-bottom: 0; }
+.live-indicator { display: inline-flex; align-items: center; gap: 6px; color: var(--success); font-size: 13px; font-weight: 700; }
+.live-indicator::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: live-pulse 1.6s ease-in-out infinite; }
+.live-indicator[data-state="connecting"], .live-indicator[data-state="reconnecting"], .live-indicator[data-state="offline"], .live-indicator[data-state="paused"], .live-indicator[data-state="stopped"] { color: var(--muted); }
+.live-indicator[data-state="offline"]::before, .live-indicator[data-state="paused"]::before, .live-indicator[data-state="stopped"]::before { animation: none; }
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .live-indicator::before { animation: none; } }
 
 /* Tables */
 .runs-shell, .suite-list-shell {

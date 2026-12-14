@@ -50,6 +50,15 @@ precedence: the env variables above, then the compiled-in hashes, then the
 manifest. The host copies each artifact into a private temp dir, hashes the copy
 and installs the copy, so it cannot be swapped between check and install.
 
+## Sample app
+
+`android/sample` (`app.appolo.sample`) is a one-screen app of plain framework
+views with known ids (`email`, `sign_in`, `status`, `remember`, `notifications`,
+`help`). It is not a driver: the on-device CI job installs it and
+`packages/devices/src/test/sample-app.device.test.ts` drives it, so driver
+changes are checked against a screen whose content is known.
+`scripts/build-drivers-android.sh` builds it to `resources/android/sample-debug.apk`.
+
 ## Session token and identity
 
 The host generates a random token per driver and passes it at launch
@@ -134,6 +143,6 @@ iOS:
   SDK and no Swift toolchain there). The first CI job with an emulator and a
   macOS runner must build them; expect small API fixes.
 - Real iOS devices are out of scope (simulator only).
-- An on-device smoke test exists (`packages/devices/src/test/smoke.device.test.ts`,
-  enabled with `APPOLO_SMOKE_ANDROID` / `APPOLO_SMOKE_IOS`) but is not yet
-  wired into CI.
+- On-device tests (`packages/devices/src/test/*.device.test.ts`) run in CI on
+  an Android emulator (`.github/workflows/devices.yml`); locally they run when
+  `APPOLO_SMOKE_ANDROID` / `APPOLO_SMOKE_IOS` (and `APPOLO_SAMPLE_APK`) are set.

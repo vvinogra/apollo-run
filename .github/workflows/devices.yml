@@ -110,6 +110,7 @@ jobs:
           APPOLO_ANDROID_TEST_APK: ${{ github.workspace }}/resources/android/app-debug-androidTest.apk
           # Naming the device is consent to install the driver helpers on this throwaway emulator.
           APPOLO_SMOKE_ANDROID: emulator-5554
+          APPOLO_SAMPLE_APK: ${{ github.workspace }}/resources/android/sample-debug.apk
         with:
           api-level: ${{ matrix.api-level }}
           target: google_apis

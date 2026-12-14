@@ -1,0 +1,81 @@
+// Tiny app under test for the on-device CI jobs; see drivers/android/sample/build.gradle.kts.
+package app.appolo.sample;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Switch;
+import android.widget.TextView;
+
+/**
+ * One screen with known widgets. Device tests assert on these exact labels,
+ * ids and states, so change them together with
+ * packages/devices/src/test/*.device.test.ts.
+ */
+public class MainActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad * 2, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("Appolo Sample");
+        title.setTextSize(24);
+
+        final EditText email = new EditText(this);
+        email.setId(R.id.email);
+        email.setHint("Email");
+        email.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+
+        CheckBox remember = new CheckBox(this);
+        remember.setId(R.id.remember);
+        remember.setText("Remember me");
+
+        Switch notifications = new Switch(this);
+        notifications.setId(R.id.notifications);
+        notifications.setText("Notifications");
+        notifications.setChecked(true);
+
+        // A plain TextView made clickable: not a Button, but the user can tap it.
+        TextView help = new TextView(this);
+        help.setId(R.id.help);
+        help.setText("Need help?");
+        help.setPadding(0, pad / 2, 0, pad / 2);
+
+        final TextView status = new TextView(this);
+        status.setId(R.id.status);
+        status.setText("Signed out");
+
+        help.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { status.setText("Help opened"); }
+        });
+
+        Button signIn = new Button(this);
+        signIn.setId(R.id.sign_in);
+        signIn.setText("Sign in");
+        signIn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String who = email.getText().toString().trim();
+                status.setText(who.isEmpty() ? "Email is required" : "Welcome, " + who);
+            }
+        });
+
+        // Sign in sits right under the field, so the soft keyboard never covers it.
+        root.addView(title);
+        root.addView(email);
+        root.addView(signIn);
+        root.addView(status);
+        root.addView(remember);
+        root.addView(notifications);
+        root.addView(help);
+        setContentView(root);
+    }
+}

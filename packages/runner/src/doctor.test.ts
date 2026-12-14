@@ -242,3 +242,66 @@ test('doctor: workspace config, env files with unset secrets, consent and driver
   assert.equal(old.byId.node!.status, 'fail');
   assert.match(old.byId.node!.summary, /older than 22\.12/);
 });
+
+test('doctor: on a Mac, an Android device without driver APKs and no booted simulator is not ready (no platform can run)', async (t) => {
+  const dir = tempDir(t);
+  const runner = path.join(dir, 'Runner.app');
+  mkdirSync(runner);
+  const sims = JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-18-2': [{ udid: 'AAAA-1111', name: 'iPhone 16', state: 'Shutdown', isAvailable: true }] } });
+  const table = {
+    ...adb({ 'emulator-5554': 'device' }),
+    'xcodebuild -version': { stdout: 'Xcode 16.2\nBuild version 16C5032a\n' },
+    'xcrun simctl list devices --json': { stdout: sims },
+    'xcrun devicectl': 'missing' as const,
+  };
+  const ios = { APPOLO_IOS_RUNNER_APP: runner, APPOLO_IOS_RUNNER_SHA256: 'c'.repeat(64) };
+  const mixed = await doctor(t, table, { hostPlatform: 'darwin', env: { ...ios, APPOLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
+  assert.equal(mixed.byId['android-devices']!.status, 'ok', 'the device itself is ready');
+  assert.equal(mixed.byId['android-driver']!.status, 'fail', 'but nothing can drive it, and iOS has no booted simulator');
+  assert.equal(mixed.byId['ios-simulators']!.status, 'fail');
+  assert.equal(mixed.report.ok, false);
+
+  // With the APKs built, Android can run: the simulator that is not booted is only a warning.
+  const ready = await doctor(t, table, { hostPlatform: 'darwin', env: ios });
+  assert.equal(ready.byId['android-driver']!.status, 'ok');
+  assert.equal(ready.byId['ios-simulators']!.status, 'warn');
+  assert.equal(ready.report.ok, true, ready.report.checks.filter((c) => c.status === 'fail').map((c) => c.summary).join('\n'));
+});
+
+test('doctor: a hung getprop gets the signal and a timeout, and the deadline returns what finished with a timed-out check', async (t) => {
+  const props: { timeoutMs: number | undefined; signal: boolean }[] = [];
+  const table = adb({ 'emulator-5554': 'device' });
+  const base = host({ ...table, 'mitmdump --version': { stdout: MITM }, 'scrcpy --version': { stdout: 'scrcpy 2.4' } });
+  // getprop never answers: only an abort of its signal ends it.
+  const run: Runner = (file, args, opts) => {
+    if (!args.includes('getprop')) return base.run(file, args, opts);
+    props.push({ timeoutMs: opts?.timeoutMs, signal: opts?.signal !== undefined });
+    return new Promise((_resolve, reject) => opts?.signal?.addEventListener('abort', () => reject(opts.signal!.reason), { once: true }));
+  };
+  const dir = tempDir(t);
+  const started = Date.now();
+  const report = await runDoctor({
+    cwd: dir,
+    home: path.join(dir, 'home'),
+    hostPlatform: 'linux',
+    nodeVersion: '22.14.0',
+    userConfigPath: path.join(dir, 'no-config.yaml'),
+    env: { APPOLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir) },
+    run,
+    timeoutMs: 3_000,
+    deadlineMs: 200,
+  });
+  assert.ok(Date.now() - started < 2_000, 'the deadline, not the command timeout, ended it');
+  assert.deepEqual(props, [{ timeoutMs: 3_000, signal: true }], 'getprop got the signal and the command timeout');
+  const byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
+  assert.equal(byId.adb!.status, 'ok', 'what finished is reported');
+  assert.equal(byId['android-sdk']!.status, 'warn');
+  assert.equal(byId['android-devices'], undefined, 'the device listing did not finish');
+  const timedOut = byId['android-timed-out']!;
+  assert.equal(timedOut.platform, 'android');
+  assert.equal(timedOut.status, 'fail', 'Android is the only platform off macOS: nothing can run');
+  assert.match(timedOut.summary, /timed out: the Android checks did not finish within 200 ms.*finished before: adb, android-sdk/);
+  assert.match(timedOut.fix ?? '', /adb kill-server/);
+  assert.equal(byId.mitmdump!.status, 'ok', 'other groups finished');
+  assert.equal(report.ok, false);
+});

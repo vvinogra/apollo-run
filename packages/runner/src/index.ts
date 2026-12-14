@@ -170,6 +170,7 @@ export {
 export { EVENTS_FILE, jsonlSink, type JsonlSinkOptions } from './sink.js';
 export {
   DOCTOR_COMMAND_TIMEOUT_MS,
+  DOCTOR_DEADLINE_MS,
   MIN_NODE_VERSION,
   MIN_XCODE_MAJOR,
   runDoctor,

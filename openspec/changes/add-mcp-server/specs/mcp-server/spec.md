@@ -113,9 +113,35 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **WHEN** a run of the server holds the only matching device and the agent calls acquire_device
 - **THEN** the call is refused, saying a run uses the device
 
+#### Scenario: Run behind the host session
+- **WHEN** the host session holds every device a new run could use
+- **THEN** the run is refused, naming release_device
+
 #### Scenario: Idle session
 - **WHEN** a host session has no observe or act call for 10 minutes
 - **THEN** its device is released and later calls on it say the session ended
+
+### Requirement: Host session boundary
+A host session SHALL be for one of the workspace envs' apps unless the user-level config allows other apps, and `act` SHALL keep it inside that app: swipes that start in the system bars SHALL be refused and, while another app is in front, only back or launching the session's app SHALL be performed.
+
+#### Scenario: Another app
+- **WHEN** acquire_device names an app that no workspace env has as its app, such as a browser or the settings app, and the user's config does not allow other apps
+- **THEN** the call is refused and no device is leased
+
+#### Scenario: Left the app
+- **WHEN** an action brings another app to the foreground, or a swipe starts in the status or navigation bar
+- **THEN** the swipe is refused, and outside the app every action but back and launching the session's app is refused until the app is back
+
+### Requirement: Host session secrets
+Once a secret was typed on a device, its observations SHALL hide editable fields' text and send no screenshot, in later sessions on the device too, until a launch with clearState succeeds; a deep link SHALL NOT hold a secret placeholder.
+
+#### Scenario: Partial secret
+- **WHEN** a secret was typed into a field and part of it was erased, or a later session on the device observes it
+- **THEN** the field's text is hidden and no screenshot is sent
+
+#### Scenario: Secret in a deep link
+- **WHEN** act asks for a deep link whose url holds a secret placeholder
+- **THEN** the call is refused and nothing reaches the device
 
 ### Requirement: Diagnose
 `diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
@@ -137,5 +163,9 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the Xcode, simulator and devicectl checks are skipped, and fail only when iOS was asked for
 
 #### Scenario: Hung tool
-- **WHEN** a host command does not answer within its timeout
-- **THEN** its check says it timed out and diagnose still returns
+- **WHEN** a host command does not answer within its timeout, or the checks do not finish within the diagnosis deadline
+- **THEN** its check says it timed out and diagnose still returns, with the checks that finished
+
+#### Scenario: Nothing can run
+- **WHEN** on a Mac an Android device is ready but the driver APKs are not built and no simulator is booted
+- **THEN** those checks fail and diagnose is not ok

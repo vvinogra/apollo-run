@@ -55,9 +55,9 @@ export interface RunServiceOptions {
   /** Makes a run. Default: `runFromOptions` (tests replace it to reach what a real run cannot, such as a throw). */
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
   /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
-  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable'>;
-  /** `diagnose`: how its host commands run and what host it believes it is on. Tests inject fakes. */
-  doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'helperInstall'>;
+  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable' | 'callTimeoutMs'>;
+  /** `diagnose`: how its host commands run and what host it believes it is on, and its time limits. Tests inject fakes. */
+  doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'deadlineMs' | 'helperInstall'>;
 }
 
 export interface RunServiceDeps {
@@ -524,8 +524,9 @@ export class RunService {
   /**
    * Start a run in the background and return it at once. Refused (throws) when the server is
    * shutting down, there is no workspace, the run cost limit asked for is over the server's limit
-   * or over what is left of the server's total, nothing is left of that total, or
-   * `maxConcurrentRuns` runs are still running. The run's artifacts directory is created first,
+   * or over what is left of the server's total, nothing is left of that total,
+   * `maxConcurrentRuns` runs are still running, or every device the run could use is the one the
+   * host session holds (it would wait for it in silence). The run's artifacts directory is created first,
    * never reused: an id whose directory exists is replaced by a new one.
    * `addSecret` gets the value of every secret of the run's env file, once the run is planned.
    */
@@ -542,6 +543,7 @@ export class RunService {
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
       throw new Error(`maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
+    await this.#refuseIfHostHolds(request);
     const id = await this.#reserveRunDir(workspace.root);
     const dir = path.join(workspace.root, RUNS_DIR, id);
     let limitUsd: number;
@@ -566,6 +568,33 @@ export class RunService {
     run.done = this.#deps.inflight.track(this.#execute(run, addSecret));
     this.#deps.log(`run ${run.id} started (${request.tool}, cost limit ${usd(limitUsd)} USD)`);
     return run;
+  }
+
+  /**
+   * Refuse a run when the host session holds the device it names, or every device of its platform
+   * (of any platform, when none is named): the run would queue for it until release_device or the
+   * idle timeout, with nothing to say why.
+   */
+  async #refuseIfHostHolds(request: RunRequest): Promise<void> {
+    const held = this.host.active;
+    if (!held) return;
+    const id = held.device.id;
+    const release = `call release_device with session "${held.id}" first (or wait for its idle timeout)`;
+    if (request.device === id) throw new Error(`device ${id} is held by host session ${held.id} (acquire_device); ${release}, or run on another device`);
+    if (request.device !== undefined) return;
+    let devices: readonly { id: string; platform: string }[];
+    try {
+      devices = await this.#pooled().list();
+    } catch {
+      return; // The run reports what is wrong with the devices.
+    }
+    const matching = devices.filter((d) => !request.platform || d.platform === request.platform);
+    if (matching.length > 0 && matching.every((d) => d.id === id)) {
+      throw new Error(
+        `the only ${request.platform ? `${request.platform} ` : ''}device, ${id}, is held by host session ${held.id} (acquire_device), ` +
+          `so the run would wait for it; ${release}`,
+      );
+    }
   }
 
   /**

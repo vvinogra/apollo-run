@@ -96,9 +96,10 @@ tests by paths that stay inside the tests directory.
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
-    allow:                   # host-agent act only (see Host-agent mode); every key defaults to false
+    allow:                   # host-agent only (see Host-agent mode); every key defaults to false
       clear_state: true      # launch_app with clearState
-      # deep_links, set_permissions, leave_app (home), device_settings, biometrics
+      # deep_links, set_permissions, leave_app (home, system bar gestures, staying outside the app),
+      # device_settings, biometrics, other_apps (acquire_device for an app no workspace env names)
   ```
 
   The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
@@ -107,8 +108,9 @@ tests by paths that stay inside the tests directory.
   apply without a restart.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
-  releases its device when it ends, so an idle server holds none. A run that needs the device the
-  host session holds waits for it (`release_device`, the idle timeout).
+  releases its device when it ends, so an idle server holds none. A run whose every matching device
+  (the one it names, else every device of its platform) is the one the host session holds is
+  refused, naming `release_device`, instead of waiting for it in silence.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
   to every run and ends the host session (its device is released first), waits for them to end,
@@ -228,8 +230,10 @@ it; `release_device { session }` gives it back.
   marks it `inUse: run`), and acquire picks another matching device when one is free. A device
   locked by another process is waited for, at most 180 s. A session ends on `release_device`,
   after 10 minutes without an `observe` or `act` call, or at shutdown (before the pool's release);
-  a call on an ended session says why it ended. One `observe` or `act` runs at a time per session.
-  `release_device` cancels one still running; the device is then reset when it is given back.
+  a call on an ended session says why it ended. One `observe` or `act` runs at a time per session,
+  for at most 60 s: then it is cancelled (a tool error) and the session can be used again.
+  `release_device` cancels one still running; after a call was cut short the device is reset when
+  it is given back.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
@@ -248,21 +252,37 @@ it; `release_device { session }` gives it back.
   point outside the screen is refused. A device error stops the action's remaining device actions
   and is returned in `error`; a fresh observation always follows (its screenshot only with
   `includeScreenshot`).
+- **The session's app.** `app` must be the `app:` of one of the workspace's env files for the
+  device's platform (default: the session env's app; no env naming one: nothing may be launched);
+  `acquire_device` for any other app (a browser, the settings app) is refused unless the user's
+  `mcp.allow.other_apps` allows it, so releasing and acquiring again cannot widen the boundary. On
+  Android the driver's device commands are locked to the app for the lease (`setLockedPackage`:
+  adb commands on other packages are refused, and deep links open in the app only).
 - **Policy.** The planner's ActionPolicy (`policyViolation`), with its defaults: `launch_app`,
-  `kill_app` and `set_permissions` only for the session's app (`app`, else the env's app for the
-  device's platform; none: nothing may be launched), and deep links, `set_permissions`,
+  `kill_app` and `set_permissions` only for the session's app, and deep links, `set_permissions`,
   `clearState`, leaving the app (`home`, keys such as `app_switch`), device settings and biometrics
   refused unless the user's `mcp.allow` grants them (see the `mcp:` section above; read at acquire).
-  No tool argument can widen it. A refused action is a tool error; nothing reaches the device. The
-  foreground app is reported, not enforced (the live loop's outside-the-app rule is not applied).
-- **Secrets.** The session's env is `env`, else the workspace's default (dev, or the only one);
-  its secret values are added to the server's redactor at acquire, and `acquire_device` lists the
-  names that are set. `input_text` text and `deep_link` urls may use `${secrets.name}`: resolved
-  from the vault as the runner does (`secretsForStep`), the device gets the value, the result
-  keeps the placeholder. A secret that is not set, or any placeholder in a session without an env,
-  is refused before anything is typed. Element lists and errors are scrubbed with the vault, then
-  redacted. Pixels cannot be: an observation whose text had anything masked sends no screenshot,
-  and once a secret was typed the session sends none for the rest of its life.
+  No tool argument can widen it. A swipe or drag that starts in the system bars (the top 4% of the
+  screen height, the status bar, where a drag opens the notification shade and quick settings; the
+  bottom 6%, the navigation bar or home indicator) is refused. After every observation the
+  foreground app is judged as the live loop does: outside the session's app (permission prompts,
+  system dialogs (`android`) and keyboards are inside: `HOST_SYSTEM_PACKAGES`), the observation's
+  `leftApp` says so and only `back` or `launch_app` of the app is performed until it is back. Both
+  rules are lifted by `leave_app`. A refused action is a tool error; nothing reaches the device.
+- **Secrets.** The session's env is `env` (a name that does not exist is refused), else the
+  workspace's default (dev, or the only one); its secret values are added to the server's redactor
+  at acquire (a name is listed only once its value is), and `acquire_device` lists the names that
+  are set. `input_text` text may use `${secrets.name}`: resolved from the vault as the runner does
+  (`secretsForStep`), the device gets the value, the result keeps the placeholder. A secret that is
+  not set, any placeholder in a session without an env, and any placeholder in a `deep_link` url (a
+  url leaves the app) are refused before anything is typed. Element lists and errors are scrubbed
+  with the vault, then redacted; an observation whose text had anything masked sends no screenshot.
+  Masking only finds whole values, and a field keeps part of one after `erase_text`: so once a
+  secret was typed on a device, every observation of it shows editable fields' text as
+  `[hidden: may hold a secret]` and sends no screenshot. The server remembers the device: later
+  sessions on it (`acquire_device` says `secretOnDevice`) do the same, and it is reset when given
+  back, until a `launch_app` with clearState (the user's `clear_state` opt-in) of each app the
+  secret may be in succeeds.
 
 ### Diagnose
 
@@ -288,12 +308,16 @@ adds `mcp-config`.
 | `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
 | `mcp-config` | The user config's `mcp:` section is invalid (fail) or ignored (warn); else the limits and the `allow:` grants in force |
 
-A platform's blocking problems (no adb, no ready device, no driver build) fail when that platform
-was asked for, or for Android off macOS; otherwise they warn, unless no platform has a ready
-device, when they fail. Every host command is a version or list call through the devices
-package's Runner (`@appolo/security` `run`: argument arrays, no shell), with a timeout (15 s; the
-device listing keeps discovery's own, 10 to 15 s) and the call's signal; adb runs through `Adb` and
-its shell allowlist, and devices are listed the way the pool lists them. Nothing on the machine or a device
+A platform's blocking problems (no adb, no ready device, no driver build, checks that timed out)
+fail when that platform was asked for, or for Android off macOS; otherwise they warn, unless no
+platform is usable (a ready device and none of its blocking problems), when they fail: an Android
+device without driver APKs and no booted simulator on a Mac is `ok: false`. Every host command is
+a version or list call through the devices package's Runner (`@appolo/security` `run`: argument
+arrays, no shell), with a timeout (15 s, the device listing's getprop calls at most 10 s) and the
+call's signal; adb runs through `Adb` and its shell allowlist, and devices are listed the way the
+pool lists them. The whole diagnosis has a 60 s deadline: then the commands still running are
+cancelled, the checks that finished are returned, and each unfinished group adds a
+`<group>-timed-out` check (`android-timed-out` blocks Android). Nothing on the machine or a device
 is changed, and the device pool is not created. Environment variables are named, never shown; the
 registry redacts the result like any other.
 

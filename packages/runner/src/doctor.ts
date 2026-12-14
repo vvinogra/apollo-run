@@ -75,11 +75,18 @@ export interface DoctorOptions {
   helperInstall?: HelperInstallOptions;
   /** Time limit of each host command. Default DOCTOR_COMMAND_TIMEOUT_MS. */
   timeoutMs?: number;
+  /**
+   * Time limit of the whole diagnosis. Default DOCTOR_DEADLINE_MS. Checks still running then are
+   * cancelled and each unfinished group is reported as a `<group>-timed-out` check.
+   */
+  deadlineMs?: number;
   signal?: AbortSignal;
 }
 
 /** Time limit of each host command the checks run. */
 export const DOCTOR_COMMAND_TIMEOUT_MS = 15_000;
+/** Time limit of a whole diagnosis: what has finished by then is returned, the rest is reported as timed out. */
+export const DOCTOR_DEADLINE_MS = 60_000;
 /** The oldest Node.js appolo-run supports (package.json `engines`). */
 export const MIN_NODE_VERSION = { major: 22, minor: 12 } as const;
 /** The oldest Xcode the iOS driver builds with (scripts/build-drivers-ios.sh). */
@@ -89,6 +96,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
 const firstLine = (text: string): string => text.trim().split('\n')[0]?.trim() ?? '';
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+const duration = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`);
 
 const ADB_INSTALL =
   'Install the Android SDK platform-tools (Android Studio > Settings > Android SDK > SDK Tools, or `sdkmanager "platform-tools"`; ' +
@@ -97,25 +105,103 @@ const ADB_INSTALL =
 /** A host command's outcome: its result, or why it could not run. */
 type Ran = { ok: true; result: RunResult } | { ok: false; missing: boolean; error: string };
 
+/** Checks that run one after another; the groups run at once. */
+interface CheckGroup {
+  id: string;
+  title: string;
+  platform: Platform | null;
+  /** The group's checks so far, in order: what it reports if the deadline cuts it short. */
+  checks: DoctorCheck[];
+  finished: boolean;
+  done: Promise<void>;
+}
+
+/** What to do when a group of checks did not finish within the deadline. */
+const TIMED_OUT_FIX: Record<string, string> = {
+  android: 'Restart the adb server (`adb kill-server`, then `adb start-server`) and reconnect or restart the device that does not answer, then call diagnose again.',
+  ios: 'Quit Simulator.app (or reboot the Mac if CoreSimulator does not answer), open Xcode once, then call diagnose again.',
+};
+
 /**
  * Run every check and return them in a fixed order. Never throws for a failed check (an abort of
- * `signal` rejects). Checks of one platform run one after another; the groups run at once.
+ * `signal` rejects). Checks of one platform run one after another; the groups run at once. The
+ * whole diagnosis is bounded by `deadlineMs`: then the commands still running are cancelled, what
+ * finished is returned, and each unfinished group adds a `<group>-timed-out` check (for a
+ * platform, one that keeps it from running).
  */
 export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
-  const ctx = new Doctor(opts);
+  opts.signal?.throwIfAborted();
+  const deadlineMs = opts.deadlineMs ?? DOCTOR_DEADLINE_MS;
+  const deadline = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal;
+  const ctx = new Doctor({ ...opts, signal });
   const android = opts.platform !== 'ios';
   const ios = opts.platform !== 'android';
-  const groups: Promise<DoctorCheck[]>[] = [
-    Promise.resolve([ctx.node()]),
-    ctx.workspaceChecks(),
-    ctx.models().then((c) => [c]),
-    Promise.resolve([ctx.consent()]),
-    ...(android ? [ctx.androidChecks()] : []),
-    ...(ios ? [ctx.iosChecks()] : []),
-    ctx.mitmdump().then((c) => [c]),
+  const group = (id: string, title: string, platform: Platform | null, run: (out: DoctorCheck[]) => unknown): CheckGroup => {
+    const g: CheckGroup = { id, title, platform, checks: [], finished: false, done: Promise.resolve() };
+    g.done = Promise.resolve()
+      .then(() => run(g.checks))
+      .then(() => {
+        g.finished = true;
+      });
+    return g;
+  };
+  const groups: CheckGroup[] = [
+    group('node', 'Node.js', null, (out) => out.push(ctx.node())),
+    group('workspace', 'Workspace', null, (out) => ctx.workspaceChecks(out)),
+    group('models', 'Models', null, async (out) => out.push(await ctx.models())),
+    group('consent', 'Driver install consent', null, (out) => out.push(ctx.consent())),
+    ...(android ? [group('android', 'Android', 'android', (out) => ctx.androidChecks(out))] : []),
+    ...(ios ? [group('ios', 'iOS', 'ios', (out) => ctx.iosChecks(out))] : []),
+    group('mitmdump', 'mitmdump', null, async (out) => out.push(await ctx.mitmdump())),
   ];
-  const checks = (await Promise.all(groups)).flat();
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  // Settles when the deadline passes (resolves) or the caller aborts (rejects), even if a command ignores its signal.
+  const stop = new Promise<void>((resolve, reject) => {
+    timer = setTimeout(() => {
+      deadline.abort(new Error(`diagnose did not finish within ${duration(deadlineMs)}`));
+      resolve();
+    }, deadlineMs);
+    onAbort = () => reject(opts.signal!.reason);
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([
+      Promise.all(
+        groups.map((g) =>
+          g.done.catch((err: unknown) => {
+            // Cut short by the deadline: reported below. Anything else (the caller's abort) rejects.
+            if (deadline.signal.aborted && !opts.signal?.aborted) return;
+            throw err;
+          }),
+        ),
+      ),
+      stop,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) opts.signal?.removeEventListener('abort', onAbort);
+  }
   opts.signal?.throwIfAborted();
+  const checks: DoctorCheck[] = [];
+  for (const g of groups) {
+    // A snapshot: a group cut short may still push into its own list later.
+    checks.push(...g.checks);
+    if (g.finished) continue;
+    const done = g.checks.map((c) => c.id);
+    const timedOut: DoctorCheck = {
+      id: `${g.id}-timed-out`,
+      title: `${g.title} checks (time limit)`,
+      platform: g.platform,
+      status: g.platform ? ctx.severity(g.platform) : 'warn',
+      summary:
+        `timed out: the ${g.title} checks did not finish within ${duration(deadlineMs)} (a host command did not answer)` +
+        (done.length ? `; finished before: ${done.join(', ')}` : '; none finished'),
+      fix: TIMED_OUT_FIX[g.id] ?? 'Call diagnose again; if it times out again, run that tool by hand to see where it hangs.',
+    };
+    checks.push(g.platform ? ctx.blocker(timedOut) : timedOut);
+  }
   ctx.settleDeviceSeverity(checks);
   const counts: Record<DoctorStatus, number> = { ok: 0, warn: 0, fail: 0, skip: 0 };
   for (const c of checks) counts[c.status]++;
@@ -182,7 +268,8 @@ class Doctor {
     };
   }
 
-  async workspaceChecks(): Promise<DoctorCheck[]> {
+  /** The workspace and env file checks, pushed onto `checks` as they finish. */
+  async workspaceChecks(checks: DoctorCheck[] = []): Promise<DoctorCheck[]> {
     const base = { id: 'workspace', title: 'Workspace config', platform: null };
     let ws: Workspace;
     try {
@@ -190,11 +277,13 @@ class Doctor {
     } catch (err) {
       const message = messageOf(err);
       if (/No appolo workspace found/.test(message)) {
-        return [{ ...base, status: 'warn', summary: message, fix: 'Create .appolo/ (tests go in .appolo/tests/) or appolo.config.yaml in the project root, or start appolo there.' }];
+        checks.push({ ...base, status: 'warn', summary: message, fix: 'Create .appolo/ (tests go in .appolo/tests/) or appolo.config.yaml in the project root, or start appolo there.' });
+        return checks;
       }
-      return [{ ...base, status: 'fail', summary: `the workspace config does not parse: ${message}`, fix: 'Fix appolo.config.yaml as the message says (its `paths:` section).' }];
+      checks.push({ ...base, status: 'fail', summary: `the workspace config does not parse: ${message}`, fix: 'Fix appolo.config.yaml as the message says (its `paths:` section).' });
+      return checks;
     }
-    const checks: DoctorCheck[] = [{ ...base, status: 'ok', summary: `workspace at ${ws.root}`, fix: null }];
+    checks.push({ ...base, status: 'ok', summary: `workspace at ${ws.root}`, fix: null });
     let envs: { name: string; file: string }[] = [];
     try {
       envs = await listEnvNames(ws);
@@ -293,14 +382,16 @@ class Doctor {
     };
   }
 
-  async androidChecks(): Promise<DoctorCheck[]> {
+  /** The Android checks, pushed onto `checks` as they finish. */
+  async androidChecks(checks: DoctorCheck[] = []): Promise<DoctorCheck[]> {
     const adbPath = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run }).path;
     const adb = await this.adb(adbPath);
-    const checks = [adb.check, this.androidSdk()];
+    checks.push(adb.check, this.androidSdk());
     checks.push(adb.present ? await this.androidDevices(adbPath) : this.blocker({
       id: 'android-devices', title: 'Android devices', platform: 'android', status: this.severity('android'), summary: 'not checked: adb is not usable', fix: adb.check.fix,
     }));
-    checks.push(this.androidDriver(), await this.scrcpy());
+    checks.push(this.androidDriver());
+    checks.push(await this.scrcpy());
     return checks;
   }
 
@@ -346,7 +437,7 @@ class Doctor {
     let devices: DeviceInfo[];
     try {
       const adb = new Adb({ env: this.env as NodeJS.ProcessEnv, run: this.run, adbPath });
-      devices = await discoverAndroid(adb, this.opts.signal);
+      devices = await discoverAndroid(adb, this.opts.signal, { timeoutMs: this.timeoutMs });
     } catch (err) {
       this.opts.signal?.throwIfAborted();
       return this.blocker({ ...base, status: this.severity('android'), summary: `listing devices failed: ${messageOf(err)}`, fix: 'Restart the adb server: `adb kill-server`, then `adb start-server`.' });
@@ -423,7 +514,8 @@ class Doctor {
     return { ...base, status: 'ok', summary: firstLine(ran.result.stdout) || 'scrcpy present', fix: null };
   }
 
-  async iosChecks(): Promise<DoctorCheck[]> {
+  /** The iOS checks, pushed onto `checks` as they finish. */
+  async iosChecks(checks: DoctorCheck[] = []): Promise<DoctorCheck[]> {
     const ids: [string, string][] = [
       ['xcode', 'Xcode'],
       ['ios-simulators', 'iOS simulators'],
@@ -434,21 +526,26 @@ class Doctor {
     if (!this.mac) {
       // Mac-only: skipped here, and a failure only when iOS was asked for.
       const asked = this.opts.platform === 'ios';
-      return ids.map(([id, title], i) => ({
+      checks.push(...ids.map(([id, title], i) => ({
         id,
         title,
         platform: 'ios' as const,
         status: asked && i === 0 ? ('fail' as const) : ('skip' as const),
         summary: i === 0 ? 'iOS testing needs macOS with Xcode; this host is not a Mac' : 'needs macOS',
         fix: asked && i === 0 ? 'Run appolo on a Mac with Xcode for iOS simulators and devices; Android works here.' : null,
-      }));
+      })));
+      return checks;
     }
     const xcode = await this.xcode();
+    checks.push(xcode);
     if (this.blocking.has(xcode)) {
-      const unchecked = ids.slice(1, 3).map(([id, title]) => this.blocker({ id, title, platform: 'ios', status: this.severity('ios'), summary: 'not checked: Xcode is not usable', fix: xcode.fix }));
-      return [xcode, ...unchecked, this.iosRunner(), this.iosDeviceRunner()];
+      checks.push(...ids.slice(1, 3).map(([id, title]) => this.blocker({ id, title, platform: 'ios', status: this.severity('ios'), summary: 'not checked: Xcode is not usable', fix: xcode.fix })));
+    } else {
+      checks.push(await this.simulators());
+      checks.push(await this.iosDevices());
     }
-    return [xcode, await this.simulators(), await this.iosDevices(), this.iosRunner(), this.iosDeviceRunner()];
+    checks.push(this.iosRunner(), this.iosDeviceRunner());
+    return checks;
   }
 
   async xcode(): Promise<DoctorCheck> {
@@ -577,12 +674,16 @@ class Doctor {
 
   /**
    * Without a platform asked for, what keeps one platform from running is a warning (the other may
-   * be the one in use), unless no platform has a ready device: then nothing can run, and every
-   * such warning is a failure.
+   * be the one in use), unless no platform is usable: then nothing can run, and every such warning
+   * is a failure. A platform is usable when it has a ready device and none of its blocking checks
+   * (no driver build, no adb, a check that timed out, ...) is in `checks`.
    */
   settleDeviceSeverity(checks: DoctorCheck[]): void {
     if (this.opts.platform) return;
-    if (Object.values(this.ready).some((n) => (n ?? 0) > 0)) return;
+    const usable = (['android', 'ios'] as const).some(
+      (p) => (this.ready[p] ?? 0) > 0 && !checks.some((c) => c.platform === p && this.blocking.has(c)),
+    );
+    if (usable) return;
     for (const c of checks) if (this.blocking.has(c) && c.status === 'warn') c.status = 'fail';
   }
 }

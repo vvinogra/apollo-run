@@ -7,7 +7,7 @@
 import { runDoctor, type DoctorCheck, type DoctorStatus } from '@appolo/runner';
 import { z } from 'zod';
 import { defineTool, type ToolContext } from '../registry.js';
-import { HOST_ALLOW_KEYS } from '../run-config.js';
+import { HOST_ALLOW_KEYS, OTHER_APPS_KEY } from '../run-config.js';
 import { PlatformArg } from './args.js';
 
 const Status = z.enum(['ok', 'warn', 'fail', 'skip']);
@@ -20,10 +20,11 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
   const file = ctx.runs.userConfigPath ?? '~/.config/appolo/config.yaml';
   const workspace = await ctx.workspace().catch(() => undefined);
   try {
-    const { limits, allow, source, ignored } = await ctx.runs.limits(workspace);
+    const { limits, allow, allowOtherApps, source, ignored } = await ctx.runs.limits(workspace);
     const granted = Object.entries(HOST_ALLOW_KEYS)
       .filter(([, field]) => allow[field])
       .map(([key]) => key);
+    if (allowOtherApps) granted.push(OTHER_APPS_KEY);
     const summary =
       `limits from ${source}: $${limits.maxRunCostUsd} per run, ${limits.maxConcurrentRuns} concurrent run(s)` +
       `${limits.maxServerCostUsd !== undefined ? `, $${limits.maxServerCostUsd} per server` : ''}; ` +

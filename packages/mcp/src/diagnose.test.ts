@@ -155,10 +155,10 @@ test('diagnose: provider keys by name only; an invalid mcp: section fails with t
   assert.match(byId['mcp-config']!.summary, /invalid mcp: section/);
   assert.match(byId['mcp-config']!.fix ?? '', /config\.yaml as the message says/);
 
-  const granted = await connect(t, { userConfig: 'mcp:\n  allow:\n    deep_links: true\n    clear_state: true\n' });
+  const granted = await connect(t, { userConfig: 'mcp:\n  allow:\n    deep_links: true\n    clear_state: true\n    other_apps: true\n' });
   const g = await diagnose(granted.client);
   assert.equal(g.byId['mcp-config']!.status, 'ok');
-  assert.match(g.byId['mcp-config']!.summary, /also allowed \(allow:\): deep_links, clear_state/);
+  assert.match(g.byId['mcp-config']!.summary, /also allowed \(allow:\): deep_links, clear_state, other_apps/);
 });
 
 test('diagnose: unknown arguments and platforms are refused', async (t) => {

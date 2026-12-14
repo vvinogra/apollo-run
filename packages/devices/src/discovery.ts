@@ -55,24 +55,36 @@ function isMissingTool(e: unknown): boolean {
   return (e as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
-export async function discoverAndroid(adb: Adb, signal?: AbortSignal): Promise<DeviceInfo[]> {
+/**
+ * Android devices from `adb devices -l`; each ready one's OS version, AVD name and boot state from
+ * getprop. `signal` cancels every adb call (an abort rejects); `timeoutMs` bounds each of them
+ * (default: 15 s for the listing, 10 s per getprop).
+ */
+export async function discoverAndroid(adb: Adb, signal?: AbortSignal, opts: { timeoutMs?: number } = {}): Promise<DeviceInfo[]> {
   let list;
   try {
-    list = await adb.devices({ signal, timeoutMs: 15_000 });
+    list = await adb.devices({ signal, timeoutMs: opts.timeoutMs ?? 15_000 });
   } catch (e) {
     if (isMissingTool(e)) return [];
     throw e;
   }
+  const propOpts = { ...(signal ? { signal } : {}), timeoutMs: Math.min(opts.timeoutMs ?? 10_000, 10_000) };
+  // A property that cannot be read is left empty; an abort is not swallowed.
+  const prop = (serial: string, key: string): Promise<string> =>
+    adb.getprop(serial, key, propOpts).catch((e: unknown) => {
+      if (signal?.aborted) throw e;
+      return '';
+    });
   const out: DeviceInfo[] = [];
   for (const d of list) {
     const state: DeviceInfo['state'] = d.state === 'device' ? 'ready' : d.state === 'unauthorized' ? 'unauthorized' : 'offline';
     let osVersion = '';
     let name = d.model ?? d.serial;
     if (state === 'ready') {
-      osVersion = await adb.getprop(d.serial, 'ro.build.version.release').catch(() => '');
-      const avd = await adb.getprop(d.serial, 'ro.boot.qemu.avd_name').catch(() => '');
+      osVersion = await prop(d.serial, 'ro.build.version.release');
+      const avd = await prop(d.serial, 'ro.boot.qemu.avd_name');
       if (avd) name = avd;
-      const booted = await adb.getprop(d.serial, 'sys.boot_completed').catch(() => '');
+      const booted = await prop(d.serial, 'sys.boot_completed');
       if (booted !== '1') out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state: 'booting' });
       else out.push({ id: d.serial, platform: 'android', kind: kindOf(d.serial), name, osVersion, state });
       continue;

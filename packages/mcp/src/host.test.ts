@@ -8,9 +8,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, fakeLlm, loginApp, SHOP_APP, type FakeStep } from '@appolo/agent/testing';
 import type { DeviceFilter, DeviceInfo, Driver } from '@appolo/devices';
+import { findWorkspace } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { HostSessions, type HostCallContext } from './host.js';
 import { InflightCalls } from './registry.js';
+import { DEFAULT_HOST_ALLOW, DEFAULT_RUN_LIMITS } from './run-config.js';
 import type { McpPool, RunServiceOptions } from './runs.js';
 import { createServer } from './server.js';
 
@@ -31,6 +34,8 @@ interface World {
   releases: (FakeApp | 'all')[];
   resets: FakeApp[];
   devices: DeviceInfo[];
+  /** Android app locks the drivers were given (`setLockedPackage`), in order. */
+  locks: { appId: string | undefined; schemes: string[] }[];
 }
 
 interface WorldOptions {
@@ -41,9 +46,17 @@ interface WorldOptions {
   /** Planner scripts of runs, per test id. */
   scripts?: Record<string, FakeStep[]>;
   devices?: DeviceInfo[];
+  /** No env file (by default the workspace has `.appolo/env/dev.yaml` naming the shop app). */
+  noEnv?: boolean;
+  /** Write the user config inside the workspace (a checkout's HOME): its mcp: section is not trusted. */
+  userConfigInWorkspace?: boolean;
+  /** Awaited by the pool's acquire before it leases (a slow device). */
+  beforeLease?: () => Promise<void>;
 }
 
 const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
+/** The default env: the shop app only. */
+const APP_ENV = 'app:\n  android: com.example.shop\n';
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string> = {}, opts: WorldOptions = {}): Promise<World> {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-host-')));
@@ -51,26 +64,31 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const home = path.join(dir, 'home');
   await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
-  for (const [rel, body] of Object.entries(files)) {
+  for (const [rel, body] of Object.entries({ ...(opts.noEnv ? {} : { '.appolo/env/dev.yaml': APP_ENV }), ...files })) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
     await writeFile(path.join(root, rel), body);
   }
-  if (opts.userConfig !== undefined) await writeFile(path.join(home, 'config.yaml'), opts.userConfig);
+  const userConfigPath = opts.userConfigInWorkspace ? path.join(root, 'config.yaml') : path.join(home, 'config.yaml');
+  if (opts.userConfig !== undefined) await writeFile(userConfigPath, opts.userConfig);
   const stderr: string[] = [];
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const devices = opts.devices ?? [{ id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }];
-  const w: World = { root, home, client: undefined as unknown as Client, shutdown, inflight, stderr, drivers: [], releases: [], resets: [], devices };
+  const w: World = { root, home, client: undefined as unknown as Client, shutdown, inflight, stderr, drivers: [], releases: [], resets: [], devices, locks: [] };
   const leases = new Map<string, FakeApp>();
   const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id);
   const pool: McpPool = {
     list: async () => devices,
     leased: () => [...leases.keys()],
     acquire: async (filter) => {
+      await opts.beforeLease?.();
       const device = devices.find((d) => matches(d, filter) && !leases.has(d.id) && (d.state ?? 'ready') === 'ready');
       if (!device) throw new Error(`no free device for ${JSON.stringify(filter)}`);
       const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }));
-      Object.assign(app, { device: { ...device } });
+      const setLockedPackage = (appId: string | undefined, o?: { allowedSchemes?: readonly string[] }): void => {
+        w.locks.push({ appId, schemes: [...(o?.allowedSchemes ?? [])] });
+      };
+      Object.assign(app, { device: { ...device }, setLockedPackage });
       leases.set(device.id, app);
       w.drivers.push(app);
       return app;
@@ -92,7 +110,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
         createPool: () => pool,
         llm: (_config, meter, compiled) => fakeLlm({ planner: [...(opts.scripts?.[compiled.id] ?? [])] }, { meter }).llm,
         testOptions: { graceMs: 50 },
-        userConfigPath: path.join(home, 'config.yaml'),
+        userConfigPath,
         ...(opts.host ? { host: opts.host } : {}),
       },
     },
@@ -142,7 +160,15 @@ async function until(what: string, check: () => boolean): Promise<void> {
 
 interface Observed {
   session: string;
-  observation: { seq: number; foregroundApp: string; screen: { width: number; height: number } | null; elements: string; listed: number; omitted: number };
+  observation: {
+    seq: number;
+    foregroundApp: string;
+    screen: { width: number; height: number } | null;
+    elements: string;
+    listed: number;
+    omitted: number;
+    leftApp: string | null;
+  };
   screenshot: { sent: boolean; mimeType: string | null; bytes: number; note: string | null } | null;
 }
 interface Acted extends Observed {
@@ -184,8 +210,9 @@ test('host-agent: with no provider key or models config, acquire, observe and ac
   assert.match(session, /^hs-[0-9a-f]{8}$/);
   assert.equal(acquired.out.device.id, 'emulator-5554');
   assert.deepEqual(acquired.out.appIds, [SHOP_APP]);
-  assert.equal(acquired.out.env, null, 'no env files: no env');
+  assert.equal(acquired.out.env, 'dev', 'the workspace\'s default env');
   assert.ok(Object.values(acquired.out.allowed).every((v) => v === false), 'nothing beyond the app by default');
+  assert.deepEqual(w.locks, [{ appId: SHOP_APP, schemes: [] }], 'Android device commands are locked to the app');
   const again = await call<{ devices: { inUse: string | null }[]; hostSession: { session: string } }>(w, 'list_devices', {});
   assert.equal(again.out.devices[0]!.inUse, 'host');
   assert.equal(again.out.hostSession.session, session);
@@ -193,6 +220,7 @@ test('host-agent: with no provider key or models config, acquire, observe and ac
   const observed = await call<Observed>(w, 'observe', { session });
   assert.equal(observed.out.observation.seq, 1);
   assert.equal(observed.out.observation.foregroundApp, SHOP_APP);
+  assert.equal(observed.out.observation.leftApp, null);
   assert.deepEqual(observed.out.observation.screen, { width: 1080, height: 2400 });
   assert.match(observed.out.observation.elements, /"Sign in to Shop"/);
   assert.match(observed.out.observation.elements, /hint="Email"/);
@@ -279,16 +307,20 @@ test('host-agent: the planner\'s policy refuses other apps, clearState, leaving 
   // No opt-in from tool input: unknown keys are an input error.
   await refused(w, 'acquire_device', { app: SHOP_APP, allow: { clear_state: true } }, /allow|Unrecognized|unrecognized/i);
   await call(w, 'release_device', { session });
+  const { out: byDefault } = await call<{ appIds: string[] }>(w, 'acquire_device', {});
+  assert.deepEqual(byDefault.appIds, [SHOP_APP], 'without app: the env\'s app');
 
-  // Without an app id nothing may be launched.
-  const bare = await acquire(w, {});
-  await refused(w, 'act', { session: bare, action: { type: 'launch_app', appId: SHOP_APP } }, /only no apps/);
+  // Without an env naming an app nothing may be launched, and no app may be named.
+  const bareWorld = await world(t, {}, { noEnv: true });
+  await refused(bareWorld, 'acquire_device', { app: SHOP_APP }, /app "com\.example\.shop" is not the app of any env of this workspace \(no env names an app\)/);
+  const bare = await acquire(bareWorld, {});
+  await refused(bareWorld, 'act', { session: bare, action: { type: 'launch_app', appId: SHOP_APP } }, /only no apps/);
 });
 
 test('host-agent: the user config\'s mcp.allow grants opt-ins', async (t) => {
   const w = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    clear_state: true\n    biometrics: true\n' });
   const { out } = await call<{ session: string; allowed: Record<string, boolean> }>(w, 'acquire_device', { app: SHOP_APP });
-  assert.deepEqual(out.allowed, { deepLinks: false, setPermissions: false, clearState: true, leaveApp: false, deviceSettings: false, biometrics: true });
+  assert.deepEqual(out.allowed, { deepLinks: false, setPermissions: false, clearState: true, leaveApp: false, deviceSettings: false, biometrics: true, otherApps: false });
   await call(w, 'act', { session: out.session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true } });
   await call(w, 'act', { session: out.session, action: { type: 'biometric', result: 'match' } });
   await refused(w, 'act', { session: out.session, action: { type: 'home' } }, /home is not allowed/);
@@ -308,13 +340,25 @@ test('host-agent: ${secrets.x} is typed from the env vault, masked everywhere, a
   assert.equal(out.env, 'dev');
   assert.deepEqual(out.secrets, ['password'], 'names only, and only those set');
   assert.deepEqual(out.appIds, [SHOP_APP], 'the env\'s app for the device\'s platform');
+
+  // A value on screen is masked in the element list, and that screenshot is withheld.
+  w.drivers[0]!.fields.email = PASSWORD;
+  const shown = await call<Observed>(w, 'observe', { session });
+  assert.match(shown.out.observation.elements, /"\$\{secrets\.password\}"/);
+  assert.ok(!JSON.stringify(shown.result).includes(PASSWORD));
+  assert.equal(shown.out.screenshot?.sent, false);
+  assert.match(shown.out.screenshot?.note ?? '', /shows a secret value/);
+  assert.equal(images(shown.result).length, 0);
+  w.drivers[0]!.fields.email = '';
+
   const observed = await call<Observed>(w, 'observe', { session });
+  assert.equal(observed.out.screenshot?.sent, true, 'nothing secret on screen yet');
   const password = indexOf(observed.out.observation.elements, 'hint="Password"');
   const typed = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: '${secrets.password}', target: { index: password } }, includeScreenshot: true });
   assert.equal(w.drivers[0]!.fields.password, PASSWORD, 'the device got the value');
   assert.equal(typed.out.performed[1], 'input_text text="${secrets.password}"', 'the result keeps the placeholder');
   assert.equal(typed.out.screenshot?.sent, false);
-  assert.match(typed.out.screenshot?.note ?? '', /a secret was typed in this session/);
+  assert.match(typed.out.screenshot?.note ?? '', /a secret was typed on this device/);
   assert.equal(images(typed.result).length, 0);
   assert.ok(!JSON.stringify(typed.result).includes(PASSWORD));
   const later = await call<Observed>(w, 'observe', { session });
@@ -326,22 +370,67 @@ test('host-agent: ${secrets.x} is typed from the env vault, masked everywhere, a
   await refused(w, 'act', { session, action: { type: 'input_text', text: '${secrets.unset}' } }, /unset/);
   await refused(w, 'act', { session, action: { type: 'input_text', text: '${secrets.nope}' } }, /nope/);
   assert.equal(w.drivers[0]!.performed.length, before);
+});
 
-  // The value on screen is masked in the element list, and that screenshot is withheld.
+test('host-agent: once a secret is typed, editable text is hidden (a partial erase reveals nothing), in later sessions on the device too, until clearState', async (t) => {
+  const userConfig = 'mcp:\n  allow:\n    clear_state: true\n    deep_links: true\n';
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig });
+  const session = await acquire(w, {});
+  const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const email = indexOf(observed.out.observation.elements, 'hint="Email"');
+  /** Whether `text` holds a part of the password an erase leaves, or its middle (`secret` is also in the placeholder). */
+  const leaks = (text: string): boolean => text.includes(PASSWORD.slice(0, 4)) || text.includes(PASSWORD.slice(5, 12));
+
+  // Typed into a plain field, which shows what it holds; erasing one character would show the rest.
+  const typed = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: '${secrets.password}', target: { index: email } } });
+  assert.equal(w.drivers[0]!.fields.email, PASSWORD);
+  const erased = await call<Acted>(w, 'act', { session, action: { type: 'erase_text', count: 1 } });
+  assert.equal(w.drivers[0]!.fields.email, PASSWORD.slice(0, -1), 'the field holds all but the last character');
+  for (const r of [typed, erased]) {
+    assert.match(r.out.observation.elements, /"\[hidden: may hold a secret\]" id="email"/);
+    assert.ok(!leaks(JSON.stringify(r.result)), JSON.stringify(r.result));
+  }
+  assert.match(erased.out.observation.elements, /"Sign in to Shop"/, 'other text is still shown');
+
+  // A secret never goes into a deep link; a deep link of the app's own scheme is admitted by the app lock.
+  await refused(w, 'act', { session, action: { type: 'deep_link', url: 'shop://login?pw=${secrets.password}' } }, /deep_link url may not hold \$\{secrets\.\*\} placeholders/);
+  await call(w, 'act', { session, action: { type: 'deep_link', url: 'shop://cart' } });
+  assert.deepEqual(w.locks, [{ appId: SHOP_APP, schemes: [] }, { appId: SHOP_APP, schemes: ['shop'] }]);
+  assert.ok(!w.drivers[0]!.performed.some((a) => a.type === 'deep_link' && a.url.includes(PASSWORD.slice(0, 4))));
+
+  // The device keeps the mark: it is reset when given back, and the next session on it still hides.
   await call(w, 'release_device', { session });
-  const second = await acquire(w, {});
-  w.drivers[1]!.fields.email = PASSWORD;
-  const shown = await call<Observed>(w, 'observe', { session: second });
-  assert.match(shown.out.observation.elements, /"\$\{secrets\.password\}"/);
-  assert.ok(!JSON.stringify(shown.result).includes(PASSWORD));
-  assert.equal(shown.out.screenshot?.sent, false);
-  assert.match(shown.out.screenshot?.note ?? '', /shows a secret value/);
-  assert.equal(images(shown.result).length, 0);
+  assert.deepEqual(w.resets, [w.drivers[0]], 'a device that held a secret is reset when given back');
+  const second = await call<{ session: string; secretOnDevice: boolean }>(w, 'acquire_device', {});
+  assert.equal(second.out.secretOnDevice, true);
+  const device = w.drivers[1]!;
+  device.fields.email = PASSWORD.slice(0, 6);
+  const again = await call<Observed>(w, 'observe', { session: second.out.session });
+  assert.match(again.out.observation.elements, /"\[hidden: may hold a secret\]" id="email"/);
+  assert.ok(!leaks(JSON.stringify(again.result)));
+  assert.equal(again.out.screenshot?.sent, false);
+  assert.match(again.out.screenshot?.note ?? '', /typed on this device \(in this session or an earlier one\)/);
+  assert.equal(images(again.result).length, 0);
+
+  // A launch with clearState wipes the app: text and screenshots are shown again, and the mark is gone.
+  device.hooks.afterPerform = (app, action) => {
+    if (action.type === 'launch_app' && action.clearState) for (const key of Object.keys(app.fields)) delete app.fields[key];
+  };
+  const wiped = await call<Acted>(w, 'act', { session: second.out.session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true }, includeScreenshot: true });
+  assert.equal(wiped.out.error, null);
+  assert.equal(wiped.out.screenshot?.sent, true);
+  device.fields.email = EMAIL;
+  const clear = await call<Observed>(w, 'observe', { session: second.out.session, includeScreenshot: false });
+  assert.match(clear.out.observation.elements, new RegExp(`"${EMAIL}" id="email"`));
+  await call(w, 'release_device', { session: second.out.session });
+  assert.equal(w.resets.length, 1, 'no reset once wiped');
+  const third = await call<{ secretOnDevice: boolean }>(w, 'acquire_device', {});
+  assert.equal(third.out.secretOnDevice, false);
 });
 
 test('host-agent: without an env, ${secrets.x} is refused', async (t) => {
-  const w = await world(t);
-  const session = await acquire(w);
+  const w = await world(t, {}, { noEnv: true });
+  const session = await acquire(w, {});
   await refused(w, 'act', { session, action: { type: 'input_text', text: 'pw ${secrets.password}' } }, /no env, so \$\{secrets\.\*\} placeholders cannot be typed/);
   await refused(w, 'acquire_device', { app: SHOP_APP, env: 'staging' }, /one session at a time/);
 });
@@ -408,4 +497,185 @@ test('host-agent: a device error is reported and the rest of the action is not p
   assert.deepEqual(acted.out.performed.length, 1, 'the focusing tap went through');
   assert.equal(acted.out.error, 'keyboard gone while typing hello');
   assert.equal(acted.out.observation.seq, 2, 'a fresh observation follows');
+});
+
+test('host-agent: a session is for a workspace env\'s app only; another app needs the user\'s other_apps opt-in', async (t) => {
+  const w = await world(t);
+  for (const app of ['com.android.settings', 'com.android.chrome']) {
+    await refused(w, 'acquire_device', { app }, new RegExp(`app "${app.replaceAll('.', '\\.')}" is not the app of any env of this workspace \\(their apps: com\\.example\\.shop\\).*mcp\\.allow\\.other_apps`));
+  }
+  await refused(w, 'acquire_device', { app: 'com.apple.Preferences', platform: 'ios' }, /is not the app of any env of this workspace/);
+  await refused(w, 'acquire_device', { app: SHOP_APP, platform: 'ios' }, /"com\.example\.shop" is not the ios app of any env of this workspace \(it is their android app\)/);
+  assert.equal(w.drivers.length, 0, 'nothing was leased');
+  // Releasing and acquiring again does not widen it: launch_app of another app stays refused.
+  const session = await acquire(w, {});
+  await refused(w, 'act', { session, action: { type: 'launch_app', appId: 'com.android.chrome' } }, /refused by policy: launch_app on "com\.android\.chrome"/);
+  await call(w, 'release_device', { session });
+  await refused(w, 'acquire_device', { app: 'com.android.chrome' }, /not the app of any env/);
+
+  // The opt-in lets a session be for any app.
+  const opted = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    other_apps: true\n' });
+  const { out } = await call<{ session: string; appIds: string[]; allowed: Record<string, boolean> }>(opted, 'acquire_device', { app: 'com.android.chrome' });
+  assert.deepEqual(out.appIds, ['com.android.chrome']);
+  assert.equal(out.allowed.otherApps, true);
+  assert.deepEqual(opted.locks, [{ appId: 'com.android.chrome', schemes: [] }]);
+  await call(opted, 'act', { session: out.session, action: { type: 'launch_app', appId: 'com.android.chrome' } });
+
+  // mcp.allow in a user config inside the workspace (HOME in the checkout) is not trusted.
+  const inside = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    other_apps: true\n    clear_state: true\n', userConfigInWorkspace: true });
+  await refused(inside, 'acquire_device', { app: 'com.android.chrome' }, /mcp\.allow\.other_apps/);
+  const plain = await call<{ allowed: Record<string, boolean> }>(inside, 'acquire_device', {});
+  assert.ok(Object.values(plain.out.allowed).every((v) => v === false), JSON.stringify(plain.out.allowed));
+});
+
+test('host-agent: a named env that does not exist is refused before any device is leased', async (t) => {
+  const w = await world(t);
+  await refused(w, 'acquire_device', { env: 'staging' }, /env "staging" not found in .*; available: dev/);
+  await refused(w, 'acquire_device', { env: 'staging', app: SHOP_APP }, /env "staging" not found/);
+  assert.equal(w.drivers.length, 0);
+});
+
+test('host-agent: system bar swipes are refused; outside the app only back or launch_app of the app may follow', async (t) => {
+  const w = await world(t);
+  const session = await acquire(w);
+  await call(w, 'observe', { session, includeScreenshot: false });
+  const app = w.drivers[0]!;
+  await refused(w, 'act', { session, action: { type: 'drag', target: { x: 540, y: 20 }, to: { x: 540, y: 1500 } } }, /drag starting at y=20 starts in the status bar \(the top 4% of the screen, above y=96\).*notification shade/);
+  await refused(w, 'act', { session, action: { type: 'drag', target: { x: 540, y: 2300 }, to: { x: 540, y: 1200 } } }, /starts in the navigation bar \(the bottom 6% of the screen, from y=2256\)/);
+  assert.deepEqual(app.performed, [], 'no system bar gesture reached the device');
+  await call(w, 'act', { session, action: { type: 'swipe', direction: 'down' } });
+  await call(w, 'act', { session, action: { type: 'drag', target: { x: 540, y: 1500 }, to: { x: 540, y: 600 } } });
+
+  // A tap opens the browser (a link): the session has left its app.
+  app.hooks.afterPerform = (a, action) => {
+    if (action.type === 'tap') a.foreground = 'com.android.chrome';
+    if (action.type === 'back') a.foreground = SHOP_APP;
+  };
+  const tapped = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } });
+  assert.match(tapped.out.observation.leftApp ?? '', /left its app: "com\.android\.chrome" is in the foreground, not com\.example\.shop; only back, or launch_app of com\.example\.shop, may follow/);
+  const before = app.performed.length;
+  for (const action of [{ type: 'input_text', text: 'https://example.com/' }, { type: 'tap', target: { x: 540, y: 300 } }, { type: 'swipe', direction: 'up' }]) {
+    await refused(w, 'act', { session, action }, new RegExp(`left its app.*; ${action.type} was not performed`));
+  }
+  assert.equal(app.performed.length, before, 'nothing reached the device');
+  const back = await call<Acted>(w, 'act', { session, action: { type: 'back' } });
+  assert.equal(back.out.observation.leftApp, null, 'back in the app');
+
+  // A permission prompt in front is not leaving the app; the launcher is, and launch_app of the app brings it back.
+  app.foreground = 'com.android.permissioncontroller';
+  assert.equal((await call<Observed>(w, 'observe', { session, includeScreenshot: false })).out.observation.leftApp, null);
+  app.foreground = 'com.android.launcher';
+  const home = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.match(home.out.observation.leftApp ?? '', /"com\.android\.launcher" is in the foreground/);
+  const launched = await call<Acted>(w, 'act', { session, action: { type: 'launch_app', appId: SHOP_APP } });
+  assert.equal(launched.out.observation.leftApp, null);
+
+  // With the user's leave_app opt-in neither rule applies.
+  const free = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  const s2 = await acquire(free);
+  await call(free, 'act', { session: s2, action: { type: 'drag', target: { x: 540, y: 20 }, to: { x: 540, y: 1500 } } });
+  free.drivers[0]!.foreground = 'com.android.chrome';
+  const away = await call<Acted>(free, 'act', { session: s2, action: { type: 'input_text', text: 'hello' } });
+  assert.equal(away.out.observation.leftApp, null);
+});
+
+test('host-agent: a call that does not finish in time is cancelled and frees the session; the device is reset when given back', async (t) => {
+  const w = await world(t, {}, { host: { callTimeoutMs: 100 } });
+  const session = await acquire(w);
+  await call(w, 'observe', { session, includeScreenshot: false });
+  const app = w.drivers[0]!;
+  const perform = app.perform.bind(app);
+  app.perform = (action, signal) => (action.type === 'tap' ? new Promise<void>(() => {}) : perform(action, signal));
+  const started = Date.now();
+  await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } }, /act tap did not finish within 100 ms and was cancelled.*release_device/);
+  assert.ok(Date.now() - started < 5_000);
+  const after = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.equal(after.out.observation.leftApp, null, 'the session is usable again');
+  await call(w, 'release_device', { session });
+  assert.deepEqual(w.resets, [app]);
+});
+
+test('host-agent: an acquire cancelled while the device is being leased gives the device back', async (t) => {
+  let entered!: () => void;
+  const leasing = new Promise<void>((resolve) => (entered = resolve));
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  let first = true;
+  const w = await world(t, {}, {
+    beforeLease: async () => {
+      if (!first) return;
+      first = false;
+      entered();
+      await gate;
+    },
+  });
+  const controller = new AbortController();
+  const pending = w.client.callTool({ name: 'acquire_device', arguments: { app: SHOP_APP } }, { signal: controller.signal });
+  await leasing;
+  controller.abort(new Error('the user cancelled'));
+  await assert.rejects(pending);
+  // The pool hands the device over anyway (the lease raced the cancellation): it goes straight back.
+  open();
+  await until('the cancelled lease to be given back', () => w.releases.length === 1);
+  assert.deepEqual(w.releases, [w.drivers[0]]);
+  const listed = await call<{ hostSession: unknown }>(w, 'list_devices', {});
+  assert.equal(listed.out.hostSession, null, 'no session was left behind');
+  await acquire(w);
+});
+
+test('host-agent: a run is refused when the host session holds every device it could use', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const session = await acquire(w);
+  await refused(w, 'run_test', { tests: ['a.yaml'] }, new RegExp(`the only device, emulator-5554, is held by host session ${session} \\(acquire_device\\).*release_device with session "${session}"`));
+  await refused(w, 'run_test', { tests: ['a.yaml'], platform: 'android' }, /the only android device, emulator-5554, is held by host session/);
+  await refused(w, 'run_test', { tests: ['a.yaml'], device: 'emulator-5554' }, /device emulator-5554 is held by host session .*release_device/);
+  assert.equal(w.drivers.length, 1, 'no run leased a device');
+  await call(w, 'release_device', { session });
+  const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['a.yaml'] });
+  assert.ok(out.runId);
+});
+
+test('host-agent: a secret name is usable only once the redactor has its value; a failed acquire gives the device back', async (t) => {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-host-unit-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'proj');
+  await mkdir(path.join(root, '.appolo', 'env'), { recursive: true });
+  await writeFile(path.join(root, '.appolo', 'env', 'dev.yaml'), DEV_ENV);
+  const workspace = await findWorkspace(root, { home: path.join(dir, 'home') });
+  const device: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
+  const released: Driver[] = [];
+  const pool: McpPool = {
+    list: async () => [device],
+    acquire: async () => Object.assign(new FakeApp(loginApp({ email: EMAIL, password: PASSWORD })), { device }),
+    release: async (driver) => {
+      released.push(driver);
+    },
+  };
+  const host = new HostSessions({
+    pool: () => pool,
+    limits: async () => ({ limits: { ...DEFAULT_RUN_LIMITS }, allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults' }),
+    env: { APP_PASSWORD: PASSWORD },
+    inflight: new InflightCalls(),
+    log: () => {},
+  });
+  const ctx = (addSecret: (value: string) => void): HostCallContext => ({
+    signal: new AbortController().signal,
+    redact: (text) => text,
+    addSecret,
+    attachImage: () => {},
+    workspace: async () => workspace,
+  });
+  await assert.rejects(
+    host.acquire({}, ctx(() => {
+      throw new Error('the redactor refused the value');
+    })),
+    /the redactor refused the value/,
+  );
+  assert.equal(host.active, undefined, 'no session whose secret the redactor does not mask');
+  assert.equal(released.length, 1, 'the device was given back');
+  const added: string[] = [];
+  const session = await host.acquire({}, ctx((value) => added.push(value)));
+  assert.deepEqual(session.secretNames, ['password']);
+  assert.deepEqual(added, [PASSWORD]);
+  await host.release(session.id);
 });

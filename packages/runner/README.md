@@ -16,5 +16,6 @@ here for the same reason.
 files, models and provider keys by name, driver install consent, adb, the Android SDK, devices,
 driver builds, scrcpy, Xcode, simulators, devicectl, the iOS runners, mitmdump) and returns each
 check as ok, warn, fail or skip with a fix. It only runs version and list commands, through the
-injected Runner with argument arrays and timeouts. The MCP `diagnose` tool calls it; so can a CLI
-`appolo doctor`.
+injected Runner with argument arrays and timeouts, and the whole diagnosis has a deadline (60 s):
+what finished by then is returned, and each unfinished group adds a `<group>-timed-out` check. The
+MCP `diagnose` tool calls it; so can a CLI `appolo doctor`.

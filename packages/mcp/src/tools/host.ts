@@ -82,8 +82,9 @@ export const acquireDeviceTool = defineTool({
   description:
     'Lease a device and start its driver, for driving it yourself with observe and act (host-agent mode: no model or API key ' +
     'is needed on the appolo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
-    '`app` is the app id (package name or bundle id) the session may launch, stop and grant permissions to (default: the env\'s ' +
-    'app for the device\'s platform); `env` names the workspace env whose secrets act may type as ${secrets.name} (default: dev, or ' +
+    '`app` is the app the session is for (it may launch, stop and grant permissions to it, and must stay in it): one of the workspace ' +
+    'envs\' app: ids (default: the env\'s app for the device\'s platform); any other app is refused unless the user allowed it ' +
+    '(mcp.allow.other_apps). `env` names the workspace env whose secrets act may type as ${secrets.name} (default: dev, or ' +
     'the only env). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
   input: z.object({
     platform: PlatformArg.optional().describe('Lease a device of this platform'),
@@ -93,7 +94,7 @@ export const acquireDeviceTool = defineTool({
       .min(3)
       .max(200)
       .optional()
-      .describe('The app under test: launch_app, kill_app and set_permissions may name only it'),
+      .describe('The app under test, one of the workspace envs\' app: ids (default: the env\'s app): launch_app, kill_app and set_permissions may name only it'),
     env: EnvName.optional().describe('Env whose secrets ${secrets.name} placeholders in act are typed from (default: dev, or the only env)'),
   }),
   output: z.object({
@@ -105,7 +106,7 @@ export const acquireDeviceTool = defineTool({
     env: z.string().nullable(),
     /** Secret names usable as ${secrets.name} in act's text (names only). */
     secrets: z.array(z.string()),
-    /** What act may do beyond the app (the user's mcp.allow opt-ins). */
+    /** What act may do beyond the app (the user's mcp.allow opt-ins), and whether any app may be named (other_apps). */
     allowed: z.object({
       deepLinks: z.boolean(),
       setPermissions: z.boolean(),
@@ -113,7 +114,10 @@ export const acquireDeviceTool = defineTool({
       leaveApp: z.boolean(),
       deviceSettings: z.boolean(),
       biometrics: z.boolean(),
+      otherApps: z.boolean(),
     }),
+    /** A secret was typed on this device in an earlier session: editable text is hidden and no screenshot is sent until launch_app with clearState. */
+    secretOnDevice: z.boolean(),
     idleTimeoutS: z.number(),
     next: z.string(),
   }),
@@ -142,11 +146,13 @@ export const acquireDeviceTool = defineTool({
         leaveApp: p.allowLeaveApp ?? false,
         deviceSettings: p.allowDeviceSettings ?? false,
         biometrics: p.allowBiometrics ?? false,
+        otherApps: s.otherApps,
       },
+      secretOnDevice: s.secretOnDevice,
       idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
       next: s.appIds.length
         ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
-        : `Call observe with session "${s.id}". No app id: launch_app is refused; pass app to acquire_device to allow it.`,
+        : `Call observe with session "${s.id}". No app id (no env names one for ${s.device.platform}): launch_app is refused.`,
     };
   },
 });
@@ -176,8 +182,9 @@ export const observeTool = defineTool({
   description:
     'The session device\'s screen once it is stable: the foreground app, the screen size and the element list (one line per ' +
     'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
-    'is false. Name an element in act by its [index] in the latest observation. Secret values are masked; a screenshot that may ' +
-    'show one is not sent (screenshot.note says why). Needs no model or API key.',
+    'is false. Name an element in act by its [index] in the latest observation. Secret values are masked; once a secret was typed on ' +
+    'the device, editable fields\' text is hidden and no screenshot is sent until launch_app with clearState (screenshot.note says why). ' +
+    'observation.leftApp says when the screen is outside the session\'s app. Needs no model or API key.',
   input: z.object({
     session: SessionArg,
     includeScreenshot: z.boolean().optional().describe('Send the screenshot as an image (default true)'),
@@ -201,8 +208,10 @@ export const actTool = defineTool({
     'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
     'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +
     'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
-    'them. input_text may use ${secrets.name} placeholders of the session\'s env. Returns what was performed, any device error and a ' +
-    'fresh observation (its screenshot only with includeScreenshot). Needs no model or API key.',
+    'them. A swipe or drag may not start in the status or navigation bar, and once the screen is outside the app (observation.leftApp) ' +
+    'only back or launch_app of the app may follow. input_text may use ${secrets.name} placeholders of the session\'s env (a deep_link ' +
+    'may not). Returns what was performed, any device error and a fresh observation (its screenshot only with includeScreenshot). ' +
+    'Needs no model or API key; a call is cancelled after 60 s.',
   input: z.object({
     session: SessionArg,
     action: HostAction,

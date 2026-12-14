@@ -56,18 +56,30 @@ export const HOST_ALLOW_KEYS = {
   biometrics: 'allowBiometrics',
 } as const satisfies Record<string, keyof HostAllow>;
 
+/**
+ * The `mcp.allow` key that lets `acquire_device` name an app no workspace env has as its `app:`
+ * (a browser, the settings app, ...). Not an ActionPolicy field: it widens which app a session is
+ * for, not what `act` may do. Without it a session is only ever for an env's app.
+ */
+export const OTHER_APPS_KEY = 'other_apps';
+
+/** Every `mcp.allow` key. */
+export const MCP_ALLOW_KEYS: readonly string[] = [...Object.keys(HOST_ALLOW_KEYS), OTHER_APPS_KEY];
+
 /** The `mcp:` section of the user-level config. Unknown keys are an error, so a typo is not ignored. */
 const McpSection = z.strictObject({
   max_run_cost_usd: z.number().positive().max(MAX_CONFIG_RUN_COST_USD).optional(),
   max_concurrent_runs: z.number().int().min(1).max(MAX_CONCURRENT_RUNS).optional(),
   max_server_cost_usd: z.number().positive().max(MAX_CONFIG_SERVER_COST_USD).optional(),
-  allow: z.strictObject(Object.fromEntries(Object.keys(HOST_ALLOW_KEYS).map((key) => [key, z.boolean().optional()]))).optional(),
+  allow: z.strictObject(Object.fromEntries(MCP_ALLOW_KEYS.map((key) => [key, z.boolean().optional()]))).optional(),
 });
 
 export interface LoadedRunLimits {
   limits: RunLimits;
   /** What host-agent `act` may do beyond the session's app (`mcp.allow`); DEFAULT_HOST_ALLOW otherwise. */
   allow: HostAllow;
+  /** `mcp.allow.other_apps`: acquire_device may name an app that is no workspace env's `app:`. Default false. */
+  allowOtherApps: boolean;
   /** Where they came from, for messages: the file, or `defaults`. */
   source: string;
   /** Set when the file's `mcp:` section was ignored, and why. */
@@ -77,14 +89,14 @@ export interface LoadedRunLimits {
 /**
  * The run limits: the `mcp:` section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`
  * or `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from),
- * over DEFAULT_RUN_LIMITS, and its `allow:` (host-agent opt-ins) over DEFAULT_HOST_ALLOW. A user
- * config inside the workspace or its git checkout (HOME in the checkout) arrives through pull
- * requests like the workspace config, so its section is ignored; the workspace config
+ * over DEFAULT_RUN_LIMITS, and its `allow:` (host-agent opt-ins) over DEFAULT_HOST_ALLOW and no
+ * other apps. A user config inside the workspace or its git checkout (HOME in the checkout) arrives
+ * through pull requests like the workspace config, so its section is ignored; the workspace config
  * (`appolo.config.yaml`) is never read for limits or opt-ins. An invalid section is an error, not a
  * fallback.
  */
 export async function loadRunLimits(userConfigPath: string | undefined, workspace: Workspace | undefined): Promise<LoadedRunLimits> {
-  const defaults: LoadedRunLimits = { limits: { ...DEFAULT_RUN_LIMITS }, allow: { ...DEFAULT_HOST_ALLOW }, source: 'defaults' };
+  const defaults: LoadedRunLimits = { limits: { ...DEFAULT_RUN_LIMITS }, allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults' };
   if (userConfigPath === undefined || !(await stat(userConfigPath).catch(() => undefined))?.isFile()) return defaults;
   const { data } = await YamlSource.read(userConfigPath);
   if (data === null || data === undefined) return defaults;
@@ -102,6 +114,7 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
   }
   return {
     allow,
+    allowOtherApps: parsed.data.allow?.[OTHER_APPS_KEY] === true,
     limits: {
       maxRunCostUsd: parsed.data.max_run_cost_usd ?? DEFAULT_RUN_LIMITS.maxRunCostUsd,
       maxConcurrentRuns: parsed.data.max_concurrent_runs ?? DEFAULT_RUN_LIMITS.maxConcurrentRuns,

@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
 import type { DeviceFilter, DevicePool, Driver } from '@appolo/devices';
@@ -313,11 +314,13 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   const observer = deps.observer;
   const sink = (test: CompiledTest, dir: string): ArtifactSink => {
+    // A HAR left in this dir by an earlier run must not pass for this attempt's: it goes, and the
+    // reports list the HAR only when this attempt's result says it wrote one.
+    if (opts.captureNetwork) rmSync(path.join(dir, NETWORK_HAR_FILE), { force: true });
     const events = jsonlSink(dir, {
       scrub,
       relativeTo: cwd,
-      // Written by the capture's finish, before the result reaches the sink; listed only once it exists.
-      ...(opts.captureNetwork ? { extraArtifacts: [path.join(dir, NETWORK_HAR_FILE)] } : {}),
+      ...(opts.captureNetwork ? { resultArtifacts: (r: TestResult) => (r.network?.har ? [path.join(dir, r.network.har)] : []) } : {}),
     });
     if (!observer) return events;
     return {
@@ -357,7 +360,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         if (!deps.signal?.aborted) problems.push({ kind: 'config', message: messageOf(err).split('\n')[0]! });
       }
     }
-    if (!capture) tests = [];
+    // A cancel keeps the selection: runSuite reports its tests as not started.
+    if (!capture && !deps.signal?.aborted) tests = [];
   }
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'appolo',
@@ -416,7 +420,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     },
     ...(capture ? { networkCapture: (_test: CompiledTest, dir: string) => capture.hook(dir) } : {}),
   // The capture is disposed however the run ends; a forced exit is left to its exit hook.
-  }).finally(() => capture?.dispose());
+  }).finally(() => capture?.dispose().catch((err: unknown) => {
+    stderr.write(`warning: ${scrub(`network capture cleanup: ${messageOf(err).split('\n')[0]!}`)}\n`);
+  }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
   for (const p of result.problems) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);

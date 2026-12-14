@@ -27,6 +27,8 @@ const done = () => reply({ plan: '[→ step]', think: 'thinking', decision: { st
 /** An Android FakeApp that, once pointed at a proxy, fetches `url` through it with a bearer token. */
 class ProxiedApp extends FakeApp {
   readonly log: string[] = [];
+  /** Runs once the request through the proxy is done (a test's hook into the middle of the run). */
+  afterRequest: () => Promise<void> = async () => {};
   constructor(private readonly url: string) {
     super(spec);
   }
@@ -41,6 +43,7 @@ class ProxiedApp extends FakeApp {
       req.on('error', reject);
       req.end();
     });
+    await this.afterRequest();
   }
   async detachProxy(): Promise<void> {
     this.log.push('detach');
@@ -57,9 +60,9 @@ async function upstream(t: { after(fn: () => Promise<void>): void }): Promise<st
   return `http://127.0.0.1:${(server.address() as { port: number }).port}/api/profile`;
 }
 
-interface World { root: string; tmpRoot: string; app: ProxiedApp; acquired: () => number; deps: Partial<CliDeps>; stdout: { text: string }; stderr: { text: string } }
+interface World { root: string; tmpRoot: string; app: ProxiedApp; signals: EventEmitter; acquired: () => number; deps: Partial<CliDeps>; stdout: { text: string }; stderr: { text: string } }
 
-async function world(t: { after(fn: () => Promise<void>): void }, command = process.execPath): Promise<World> {
+async function world(t: { after(fn: () => Promise<void>): void }, command = process.execPath, mode = ''): Promise<World> {
   const dir = await mkdtemp(path.join(tmpdir(), 'appolo-cli-net-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
@@ -78,13 +81,14 @@ async function world(t: { after(fn: () => Promise<void>): void }, command = proc
   };
   const stdout = { text: '', write(s: string) { this.text += s; } };
   const stderr = { text: '', write(s: string) { this.text += s; } };
+  const signals = new EventEmitter();
   const deps: Partial<CliDeps> = {
     cwd: root,
     env: {},
     home,
     stdout,
     stderr,
-    signals: new EventEmitter(),
+    signals,
     exit: () => {},
     createPool: () => pool,
     llm: (_config, meter) => fakeLlm({ planner: [done()] }, { meter }).llm,
@@ -92,12 +96,12 @@ async function world(t: { after(fn: () => Promise<void>): void }, command = proc
     networkCapture: {
       command,
       commandArgs: command === process.execPath ? [FAKE_MITMDUMP] : [],
-      env: { ...process.env },
+      env: { ...process.env, FAKE_MITM_MODE: mode },
       tmpRoot,
       exitTarget: new EventEmitter() as never,
     },
   };
-  return { root, tmpRoot, app, acquired: () => acquired, deps, stdout, stderr };
+  return { root, tmpRoot, app, signals, acquired: () => acquired, deps, stdout, stderr };
 }
 
 test('parseRunArgs: --capture-network sets captureNetwork; usage names it and mitmdump', () => {
@@ -149,4 +153,31 @@ test('without --capture-network no proxy is attached and no network.har is writt
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text);
   assert.deepEqual(w.app.log, []);
   await assert.rejects(readFile(path.join(w.root, 'artifacts', 'tests', 'a', 'network.har')));
+});
+
+test('--capture-network: mitmdump crashing mid-test is a network problem (exit 2); a HAR from an earlier run is removed, not listed', async (t) => {
+  const w = await world(t, process.execPath, 'crash');
+  const stale = path.join(w.root, 'artifacts', 'tests', 'a', 'network.har');
+  await mkdir(path.dirname(stale), { recursive: true });
+  await writeFile(stale, '{"log":{"entries":[]}}');
+  w.app.afterRequest = () => new Promise((r) => setTimeout(r, 800));
+  const code = await main(['run', '--capture-network'], w.deps);
+  assert.equal(code, 2, w.stderr.text);
+  assert.match(w.stderr.text, /problem \(network\): network capture of test a: /);
+  await assert.rejects(readFile(stale), 'the stale HAR is gone');
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { status: string; artifacts: string[] }[] };
+  assert.equal(summary.tests[0]!.status, 'passed', 'the test keeps its status');
+  assert.ok(!summary.tests[0]!.artifacts.some((a) => a.endsWith('network.har')), JSON.stringify(summary.tests[0]!.artifacts));
+  assert.deepEqual(w.app.log, ['attach:ca', 'detach']);
+  assert.deepEqual(await readdir(w.tmpRoot), []);
+});
+
+test('--capture-network: Ctrl-C mid-test cancels the run, resets the proxy and removes the CA and raw HARs', async (t) => {
+  const w = await world(t);
+  w.app.afterRequest = async () => { w.signals.emit('SIGINT'); };
+  const code = await main(['run', '--capture-network'], w.deps);
+  assert.equal(code, 2, w.stderr.text + w.stdout.text);
+  assert.match(w.stdout.text, /run cancelled/);
+  assert.deepEqual(w.app.log, ['attach:ca', 'detach']);
+  assert.deepEqual(await readdir(w.tmpRoot), [], 'nothing left in tmp');
 });

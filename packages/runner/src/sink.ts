@@ -1,14 +1,14 @@
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { ArtifactSink } from './run-test.js';
+import type { ArtifactSink, TestResult } from './run-test.js';
 
 export interface JsonlSinkOptions {
   /** Masks secret values; applied to every line written. */
   scrub?: (text: string) => string;
   /** Artifact paths are reported relative to this directory when they are inside it. */
   relativeTo?: string;
-  /** Other files of the test (absolute), listed by `artifacts()` after the sink's own when they exist then. */
-  extraArtifacts?: readonly string[];
+  /** Other files of the test that its result says were written (absolute), listed by `artifacts()` after the sink's own. */
+  resultArtifacts?: (result: TestResult) => readonly string[];
 }
 
 export const EVENTS_FILE = 'events.jsonl';
@@ -36,6 +36,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   const events = path.join(dir, EVENTS_FILE);
   writeFileSync(events, '');
   const files = [events];
+  let extra: readonly string[] = [];
   let shots = 0;
   let secretSeen = false;
   // Pass 1 writes no files: every binary field becomes `{ bytes }`, so the scrubbed text can be
@@ -64,7 +65,10 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   };
   return {
     onEvent: (event) => write(event),
-    finish: (result) => write({ type: 'result', result }),
-    artifacts: () => [...files, ...(opts.extraArtifacts ?? []).filter((f) => existsSync(f))].map(shown),
+    finish: (result) => {
+      extra = opts.resultArtifacts?.(result) ?? [];
+      write({ type: 'result', result });
+    },
+    artifacts: () => [...files, ...extra].map(shown),
   };
 }

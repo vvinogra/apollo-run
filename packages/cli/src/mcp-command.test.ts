@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { USAGE, main, type CliDeps } from './main.js';
-import { CLI_BIN, EXIT_MCP_FAILED, MCP_USAGE, NPX_PACKAGE } from './mcp-command.js';
+import { CLI_BIN, EXIT_MCP_FAILED, MCP_USAGE, serverCommand } from './mcp-command.js';
 
 class Capture {
   text = '';
@@ -68,34 +68,65 @@ test('appolo --help lists the mcp commands; appolo mcp alone prints its usage', 
   for (const client of ['claude-code', 'codex', 'cursor', 'vscode', 'windsurf', 'gemini']) assert.match(MCP_USAGE, new RegExp(client));
 });
 
-test('install writes the entry with this node and bin, prints what it did; again is unchanged', async (t) => {
+test('install writes the entry with this node and bin to the user scope by default; again is unchanged', async (t) => {
   const b = box(t);
   assert.equal(await main(['mcp', 'install', '--client', 'claude-code'], b.deps), 0, b.stderr.text);
-  const config = JSON.parse(readFileSync(path.join(b.proj, '.mcp.json'), 'utf8')) as { mcpServers: Record<string, unknown> };
+  const config = JSON.parse(readFileSync(path.join(b.home, '.claude.json'), 'utf8')) as { mcpServers: Record<string, unknown> };
   assert.deepEqual(config.mcpServers.appolo, { type: 'stdio', command: '/usr/local/bin/node', args: [CLI_BIN, 'mcp', 'serve'] });
   assert.ok(path.isAbsolute(CLI_BIN) && existsSync(CLI_BIN));
-  assert.match(b.stdout.text, /^Claude Code \(project scope\)\n {2}created .*\.mcp\.json\n/);
+  assert.deepEqual(readdirSync(b.proj), [], 'nothing in the project');
+  assert.match(b.stdout.text, /^Claude Code \(user scope\)\n {2}created .*\.claude\.json\n/);
   assert.match(b.stdout.text, /server: \/usr\/local\/bin\/node .*bin\.js mcp serve/);
+  assert.doesNotMatch(b.stdout.text, /do not commit/);
   b.stdout.text = '';
   assert.equal(await main(['mcp', 'install', '--client', 'claude-code'], b.deps), 0);
-  assert.match(b.stdout.text, /unchanged .*\.mcp\.json/);
+  assert.match(b.stdout.text, /unchanged .*\.claude\.json/);
   assert.doesNotMatch(b.stdout.text, /note:/);
 });
 
-test('install --npx writes the npx command; --scope user goes to home', async (t) => {
+test('install --scope project warns that the file holds this machine\'s paths; --npx is gone', async (t) => {
   const b = box(t);
-  assert.equal(await main(['mcp', 'install', '--client', 'gemini', '--scope', 'user', '--npx'], b.deps), 0, b.stderr.text);
-  const config = JSON.parse(readFileSync(path.join(b.home, '.gemini', 'settings.json'), 'utf8')) as { mcpServers: Record<string, unknown> };
-  assert.deepEqual(config.mcpServers.appolo, { command: 'npx', args: ['-y', NPX_PACKAGE, 'mcp', 'serve'] });
+  assert.equal(await main(['mcp', 'install', '--client', 'gemini', '--scope', 'project'], b.deps), 0, b.stderr.text);
+  const config = JSON.parse(readFileSync(path.join(b.proj, '.gemini', 'settings.json'), 'utf8')) as { mcpServers: Record<string, unknown> };
+  assert.deepEqual(config.mcpServers.appolo, { command: '/usr/local/bin/node', args: [CLI_BIN, 'mcp', 'serve'] });
+  assert.match(b.stdout.text, /note: .*settings\.json now holds absolute paths on this machine .*do not commit it/);
+  // No npx entry: the @appolo npm scope is not ours, and nothing is fetched from a registry.
+  assert.doesNotMatch(MCP_USAGE, /--npx/);
+  assert.match(MCP_USAGE, /@appolo npm scope is not ours/);
+  for (const sub of ['install', 'uninstall']) {
+    const c = box(t);
+    assert.equal(await main(['mcp', sub, '--client', 'gemini', '--npx'], c.deps), 2);
+    assert.match(c.stderr.text, /Unknown option '--npx'/);
+  }
+});
+
+test('the entry on Windows: absolute node.exe and bin paths, kept apart (no shell, no PATH lookup)', async (t) => {
+  const b = box(t);
+  const node = 'C:\\Program Files\\nodejs\\node.exe';
+  const bin = 'C:\\src\\appolo run\\packages\\cli\\dist\\bin.js';
+  assert.deepEqual(serverCommand(node, bin), { command: node, args: [bin, 'mcp', 'serve'] });
+  const appdata = path.join(b.home, 'AppData', 'Roaming');
+  const deps = { ...b.deps, platform: 'win32' as const, nodePath: node, env: { APPDATA: appdata } };
+  assert.equal(await main(['mcp', 'install', '--client', 'vscode'], deps), 0, b.stderr.text);
+  const file = path.join(appdata, 'Code', 'User', 'mcp.json');
+  const config = JSON.parse(readFileSync(file, 'utf8')) as { servers: Record<string, unknown> };
+  assert.deepEqual(config.servers.appolo, { type: 'stdio', command: node, args: [CLI_BIN, 'mcp', 'serve'] });
+  assert.match(readFileSync(file, 'utf8'), /"command": "C:\\\\Program Files\\\\nodejs\\\\node\.exe"/);
 });
 
 test('install --dry-run --with-skills shows the change and writes nothing', async (t) => {
   const b = box(t);
   assert.equal(await main(['mcp', 'install', '--client', 'claude-code', '--dry-run', '--with-skills'], b.deps), 0, b.stderr.text);
   assert.match(b.stdout.text, /dry run: nothing written/);
-  assert.match(b.stdout.text, /would create .*\.mcp\.json\n {6}mcpServers\.appolo:\n {6}\+ \{/);
+  assert.match(b.stdout.text, /would create .*\.claude\.json\n {6}mcpServers\.appolo:\n {6}\+ \{/);
   assert.match(b.stdout.text, /would create .*appolo-generate-test.SKILL\.md/);
   assert.deepEqual(readdirSync(b.proj), []);
+  assert.deepEqual(readdirSync(b.home), []);
+  writeFileSync(path.join(b.home, '.claude.json'), '{}\n');
+  b.stdout.text = '';
+  assert.equal(await main(['mcp', 'install', '--client', 'claude-code', '--dry-run'], b.deps), 0, b.stderr.text);
+  assert.match(b.stdout.text, /would update .*\.claude\.json \(a backup would be saved in .*\.appolo.backups\)/);
+  assert.deepEqual(readdirSync(b.home), ['.claude.json']);
 });
 
 test('uninstall removes the entry and keeps the rest', async (t) => {
@@ -103,11 +134,12 @@ test('uninstall removes the entry and keeps the rest', async (t) => {
   const file = path.join(b.proj, '.cursor', 'mcp.json');
   mkdirSync(path.dirname(file));
   writeFileSync(file, JSON.stringify({ mcpServers: { other: { command: 'x' }, appolo: { command: 'y' } } }));
-  assert.equal(await main(['mcp', 'uninstall', '--client', 'cursor'], b.deps), 0, b.stderr.text);
+  assert.equal(await main(['mcp', 'uninstall', '--client', 'cursor', '--scope', 'project'], b.deps), 0, b.stderr.text);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { mcpServers: { other: { command: 'x' } } });
-  assert.match(b.stdout.text, /removed the appolo entry from .*mcp\.json \(backup .*mcp\.json\.bak\)/);
+  assert.match(b.stdout.text, /removed the appolo entry from .*mcp\.json \(backup .*\.appolo.backups.*-\.cursor-mcp\.json\.bak\)/);
+  assert.deepEqual(readdirSync(path.dirname(file)), ['mcp.json'], 'no backup in the project');
   b.stdout.text = '';
-  assert.equal(await main(['mcp', 'uninstall', '--client', 'cursor'], b.deps), 0);
+  assert.equal(await main(['mcp', 'uninstall', '--client', 'cursor', '--scope', 'project'], b.deps), 0);
   assert.match(b.stdout.text, /no appolo entry in/);
 });
 
@@ -116,7 +148,7 @@ test('a malformed config fails with exit 1 and nothing written', async (t) => {
   const file = path.join(b.proj, '.codex', 'config.toml');
   mkdirSync(path.dirname(file));
   writeFileSync(file, 'model = gpt-5\n');
-  assert.equal(await main(['mcp', 'install', '--client', 'codex'], b.deps), EXIT_MCP_FAILED);
+  assert.equal(await main(['mcp', 'install', '--client', 'codex', '--scope', 'project'], b.deps), EXIT_MCP_FAILED);
   assert.match(b.stderr.text, /config\.toml:1: invalid value "gpt-5"\nNothing was written\.\n$/);
   assert.equal(readFileSync(file, 'utf8'), 'model = gpt-5\n');
 });

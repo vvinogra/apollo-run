@@ -118,9 +118,11 @@ A video holds every frame of the attempt and cannot be scrubbed:
 
 `appolo mcp serve [--workspace <dir>]` runs the MCP server (`@appolo/mcp`) on stdio: what a coding
 agent starts. `appolo mcp install --client <claude-code|codex|cursor|vscode|windsurf|gemini>
-[--scope project|user] [--dry-run] [--with-skills] [--npx]` adds it to that agent's MCP config,
-keeping every other entry and backing the file up to `<file>.bak`; `appolo mcp uninstall` removes
-it again. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
+[--scope user|project] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
+by default: the entry holds this machine's absolute node and checkout paths), keeping every other
+entry and backing the file up to `~/.appolo/backups/`; `appolo mcp uninstall` removes it again.
+This package is not published, and the `@appolo` npm scope is not ours: never install `@appolo/*`
+from the registry. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
 details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2
 usage error.
 

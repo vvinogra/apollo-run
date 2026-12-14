@@ -7,7 +7,9 @@
  * statement ends its line. A file it cannot read that way is an error and is never written. Edits
  * touch only our table: the install replaces the transport keys of `[mcp_servers.<name>]` (or
  * appends the table), the uninstall removes it with its sub-tables. Everything else, comments
- * included, stays byte for byte. When the server is defined in a form a table edit cannot handle
+ * included, stays byte for byte. A comment at the end of a replaced `command` or `args` line is
+ * kept on the new line; comments inside a replaced multi-line value, and on dropped `url` and
+ * header lines, go with them (the backup has them). When the server is defined in a form a table edit cannot handle
  * safely (an inline table, dotted keys, an array of tables), the edit refuses.
  */
 import { TOML_TRANSPORT_KEYS } from './clients.js';
@@ -22,6 +24,8 @@ export interface TomlStatement {
   end: number;
   /** 1-based line of the statement's start. */
   line: number;
+  /** A pair's comment at the end of its (last) line, with the spaces before it: `  # note`. */
+  comment?: string;
 }
 
 const BARE_KEY = /[A-Za-z0-9_-]/;
@@ -215,6 +219,7 @@ export function scanToml(text: string, file: string): TomlStatement[] {
     const startLine = line;
     let kind: TomlStatement['kind'] = 'other';
     let keyPath: string[] = [];
+    let trailing: string | undefined;
     skipSpaces();
     if (newline() || i >= text.length) {
       // blank line
@@ -234,10 +239,16 @@ export function scanToml(text: string, file: string): TomlStatement[] {
       i++;
       skipSpaces();
       value();
+      const afterValue = i;
+      skipSpaces();
+      if (text[i] === '#') {
+        comment();
+        trailing = text.slice(afterValue, i);
+      }
       endOfLine();
       kind = 'pair';
     }
-    statements.push({ kind, path: keyPath, start, end: i, line: startLine });
+    statements.push({ kind, path: keyPath, start, end: i, line: startLine, ...(trailing !== undefined ? { comment: trailing } : {}) });
   }
   return statements;
 }
@@ -359,8 +370,13 @@ export function upsertTomlServer(text: string, file: string, table: string, name
   }
   const { header, items } = layout.main;
   const replaced = items.filter((s) => s.kind === 'pair' && TOML_TRANSPORT_KEYS.has(s.path[0] ?? ''));
+  // A comment at the end of a replaced `command` or `args` line moves to the new line.
+  const comments = new Map<string, string>();
+  for (const s of replaced) if (s.path.length === 1 && s.comment !== undefined && !comments.has(s.path[0] ?? '')) comments.set(s.path[0] ?? '', s.comment);
+  const keys = Object.keys(values);
+  const written = lines.map((l, k) => l + (comments.get(keys[k] ?? '') ?? ''));
   const head = text.slice(0, header.end);
-  let content = head + (head.endsWith('\n') ? '' : eol) + lines.join(eol) + eol;
+  let content = head + (head.endsWith('\n') ? '' : eol) + written.join(eol) + eol;
   let cursor = header.end;
   for (const s of replaced) {
     content += text.slice(cursor, s.start);
@@ -372,7 +388,7 @@ export function upsertTomlServer(text: string, file: string, table: string, name
     const k = s.path.join('.');
     return s.path.length === 1 && (k === 'command' || k === 'args') ? text.slice(s.start, s.end).trimEnd() : `${k} = (removed)`;
   });
-  return { content, action: 'updated', removed, added: lines };
+  return { content, action: 'updated', removed, added: written };
 }
 
 /** Removes `[<table>.<name>]` and its sub-tables. */

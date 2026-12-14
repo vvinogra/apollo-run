@@ -200,13 +200,16 @@ Diagnose from the actual output first.
 
 ```sh
 appolo mcp install --client claude-code      # also: codex, cursor, vscode, windsurf, gemini
-appolo mcp install --client codex --scope user --dry-run
+appolo mcp install --client codex --dry-run
 appolo mcp install --client claude-code --with-skills   # also copies these skills (Claude Code)
 appolo mcp uninstall --client cursor
 ```
 
-The install adds one `appolo` entry to the client's MCP config (project scope by default, `--scope
-user` for your home), keeps every other entry and backs the file up to `<file>.bak`.
+The install adds one `appolo` entry to the client's MCP config (user scope by default; `--scope
+project` writes a file in the project, which then holds this machine's absolute paths: do not
+commit it), keeps every other byte of the file and backs it up to `~/.appolo/backups/`. Run it from
+a checkout of appolo-run: the packages are not on npm, and `@appolo/*` on the npm registry is an
+unrelated project, so never install it from there.
 
 ## Coordination
 

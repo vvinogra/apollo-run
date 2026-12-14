@@ -300,7 +300,7 @@ Every row has the same keys.
 ### Two devices
 
 ```yaml
-name: Pair a watch with a code
+name: Pair a tablet with a phone using a code
 devices:
   phone: { platform: android }
   tablet: { platform: android }

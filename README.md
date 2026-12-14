@@ -38,7 +38,9 @@ expected_state:
 
 ## Coding agents
 
-`appolo mcp install --client claude-code` (or `codex`, `cursor`, `vscode`, `windsurf`, `gemini`) adds the appolo MCP server to your agent's config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. See [packages/mcp/README.md](packages/mcp/README.md#install).
+`appolo mcp install --client claude-code` (or `codex`, `cursor`, `vscode`, `windsurf`, `gemini`) adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. Run it from a checkout of this repository after `npm run build`: the entry points at this machine's node and the checkout, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md#install).
+
+**Not on npm.** The appolo packages are not published, and the `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
 
 ## Developer setup
 

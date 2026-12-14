@@ -13,8 +13,9 @@ repository. The example checks out `vvinogra/appolo-run` at a pinned commit into
 (`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: appolo` and
 `persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
 `node appolo/packages/cli/dist/bin.js run ...` from your repository's root, where your appolo
-workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Once a package is
-published, add it as a devDependency and replace the checkout and build steps with `npx appolo run ...`.
+workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Do not install
+`@appolo/cli` (or any `@appolo/*` package) from npm instead: the `@appolo` scope on the registry
+belongs to an unrelated project, so whatever is published there is not appolo-run.
 
 ## Installing the app
 

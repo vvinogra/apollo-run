@@ -141,6 +141,19 @@ test('upsert replaces the transport keys of an existing table and keeps the rest
   assert.equal(upsert(edit.content).action, 'unchanged');
 });
 
+test('upsert keeps the comment at the end of a replaced command or args line', () => {
+  const text = '[mcp_servers.appolo]\ncommand = "old"   # pinned by hand\nargs = [\n  "a.js", # first\n] # the args\nurl = "x" # dropped\n';
+  const edit = upsert(text);
+  assert.equal(
+    edit.content,
+    '[mcp_servers.appolo]\ncommand = "/usr/bin/node"   # pinned by hand\nargs = ["/opt/appolo/bin.js", "mcp", "serve"] # the args\n',
+  );
+  assert.deepEqual(edit.added, ['command = "/usr/bin/node"   # pinned by hand', 'args = ["/opt/appolo/bin.js", "mcp", "serve"] # the args']);
+  scanToml(edit.content, F);
+  assert.equal(upsert(edit.content).action, 'unchanged');
+  assert.deepEqual(scanToml('a = 1 # x\nb = 2\n', F).map((st) => st.comment), [' # x', undefined]);
+});
+
 test('upsert finds a quoted header and adds a line break after a last header', () => {
   const quoted = upsert('[mcp_servers."appolo"]\ncommand = "x"\n');
   assert.equal(quoted.content, '[mcp_servers."appolo"]\ncommand = "/usr/bin/node"\nargs = ["/opt/appolo/bin.js", "mcp", "serve"]\n');

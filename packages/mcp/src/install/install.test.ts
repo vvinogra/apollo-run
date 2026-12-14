@@ -2,11 +2,11 @@
 // empty, existing and malformed files, idempotency, backups, dry runs, uninstall, symlinks, skills.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { CLIENT_IDS, MCP_CLIENTS, WORKSPACE_FOLDER_ARGS, type ClientId, type InstallEnv, type InstallScope, type ServerCommand } from './clients.js';
-import { InstallError, resolveTarget, writeTarget } from './files.js';
+import { backupDirOf, InstallError, resolveTarget, writeTarget } from './files.js';
 import { ConfigFileError } from './json-config.js';
 import { BUNDLED_SKILLS, bundledSkillsDir, installMcpServer, uninstallMcpServer, type InstallOptions } from './install.js';
 
@@ -34,6 +34,11 @@ function sandbox(t: { after(fn: () => void): void }, vars: Record<string, string
 }
 
 const read = (file: string): string => readFileSync(file, 'utf8');
+/** The backups the installer made, oldest first. */
+const backups = (box: Box): string[] => {
+  const dir = backupDirOf(box.home);
+  return existsSync(dir) ? readdirSync(dir).sort().map((f) => path.join(dir, f)) : [];
+};
 const json = (file: string): Record<string, unknown> => JSON.parse(read(file)) as Record<string, unknown>;
 const mode = (file: string): number => statSync(file).mode & 0o777;
 
@@ -45,8 +50,8 @@ function jsonEntry(client: ClientId, file: string): unknown {
   return servers.appolo;
 }
 
-const EXPECTED_ARGS = (client: ClientId): string[] =>
-  client === 'cursor' || client === 'vscode' ? [...SERVER.args, ...WORKSPACE_FOLDER_ARGS] : [...SERVER.args];
+const EXPECTED_ARGS = (client: ClientId, scope: InstallScope): string[] =>
+  client === 'cursor' || (client === 'vscode' && scope === 'project') ? [...SERVER.args, ...WORKSPACE_FOLDER_ARGS] : [...SERVER.args];
 
 test('config paths per client and scope, including the env vars that move them', (t) => {
   const box = sandbox(t);
@@ -73,6 +78,20 @@ test('config paths per client and scope, including the env vars that move them',
   assert.deepEqual(MCP_CLIENTS.windsurf.scopes, ['user']);
 });
 
+test('user scope is the default for every client; a project install warns about its absolute paths', async (t) => {
+  for (const client of CLIENT_IDS) {
+    const box = sandbox(t);
+    const report = await installMcpServer(box.opts(client));
+    assert.equal(report.scope, 'user', client);
+    assert.ok(existsSync(MCP_CLIENTS[client].configPath('user', box.env)), client);
+    assert.deepEqual(readdirSync(box.proj), [], `${client}: nothing in the project`);
+    assert.ok(!report.notes.some((n) => n.includes('do not commit')), client);
+    if (!MCP_CLIENTS[client].scopes.includes('project')) continue;
+    const project = await installMcpServer(box.opts(client, { scope: 'project' }));
+    assert.ok(project.notes.some((n) => n.includes('absolute paths on this machine') && n.includes('do not commit')), client);
+  }
+});
+
 for (const client of CLIENT_IDS) {
   for (const scope of MCP_CLIENTS[client].scopes) {
     test(`${client} (${scope}): create, idempotent re-run, merge, backup, uninstall`, async (t) => {
@@ -85,13 +104,14 @@ for (const client of CLIENT_IDS) {
       assert.equal(created.files[0]?.action, 'created');
       assert.equal(created.files[0]?.backup, undefined);
       assert.ok(created.notes.some((n) => n.startsWith('Restart')));
+      assert.equal(created.notes.some((n) => n.includes('do not commit')), scope === 'project');
       if (scope === 'user') assert.equal(mode(file), 0o600);
       if (toml) {
         assert.equal(read(file), `[mcp_servers.appolo]\ncommand = "/usr/bin/node"\nargs = ["/opt/appolo/packages/cli/dist/bin.js", "mcp", "serve"]\n`);
       } else {
         const entry = jsonEntry(client, file) as Record<string, unknown>;
         assert.equal(entry.command, SERVER.command);
-        assert.deepEqual(entry.args, EXPECTED_ARGS(client));
+        assert.deepEqual(entry.args, EXPECTED_ARGS(client, scope));
         assert.equal(entry.type, client === 'claude-code' || client === 'vscode' ? 'stdio' : undefined);
       }
 
@@ -101,17 +121,18 @@ for (const client of CLIENT_IDS) {
       assert.equal(again.files[0]?.action, 'unchanged');
       assert.deepEqual(again.notes, []);
       assert.equal(read(file), before);
-      assert.equal(existsSync(`${file}.bak`), false);
+      assert.deepEqual(backups(box), []);
 
-      // An existing file with other servers and settings: merged, backed up first.
+      // An existing file with other servers and settings: merged, backed up first (in ~/.appolo/backups).
       const original = toml
         ? '# mine\nmodel = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\n'
         : `${JSON.stringify({ theme: 'dark', [MCP_CLIENTS[client].format.kind === 'json' && client === 'vscode' ? 'servers' : 'mcpServers']: { other: { command: 'other', args: ['x'] } } }, null, 2)}\n`;
       writeFileSync(file, original);
       const merged = await installMcpServer(box.opts(client, { scope }));
       assert.equal(merged.files[0]?.action, 'updated');
-      assert.equal(merged.files[0]?.backup, `${file}.bak`);
-      assert.equal(read(`${file}.bak`), original);
+      assert.deepEqual(backups(box), [merged.files[0]?.backup]);
+      assert.equal(read(merged.files[0]?.backup ?? ''), original);
+      assert.equal(existsSync(`${file}.bak`), false, 'no backup next to the file');
       if (toml) {
         assert.ok(read(file).startsWith(original));
       } else {
@@ -122,13 +143,13 @@ for (const client of CLIENT_IDS) {
         assert.deepEqual(Object.keys(servers), ['other', 'appolo']);
       }
 
-      // Uninstall: only our entry goes; the file is backed up again.
+      // Uninstall: only our entry goes, the file is as it was; it is backed up again.
       const merged2 = read(file);
       const removed = await uninstallMcpServer(box.opts(client, { scope }));
       assert.equal(removed.files[0]?.action, 'removed');
-      assert.equal(read(`${file}.bak`), merged2);
-      if (toml) assert.equal(read(file), original);
-      else assert.deepEqual(json(file), JSON.parse(original));
+      assert.equal(read(removed.files[0]?.backup ?? ''), merged2);
+      assert.equal(backups(box).length, 2);
+      assert.equal(read(file), original);
       assert.equal((await uninstallMcpServer(box.opts(client, { scope }))).files[0]?.action, 'absent');
     });
   }
@@ -140,12 +161,12 @@ for (const client of CLIENT_IDS) {
     const scope = MCP_CLIENTS[client].scopes[0];
     const file = MCP_CLIENTS[client].configPath(scope ?? 'user', box.env);
     mkdirSync(path.dirname(file), { recursive: true });
-    const bad = MCP_CLIENTS[client].format.kind === 'toml' ? '[mcp_servers.x\ncommand = "a"\n' : '{ "mcpServers": { // a comment\n } }\n';
+    const bad = MCP_CLIENTS[client].format.kind === 'toml' ? '[mcp_servers.x\ncommand = "a"\n' : '{ "mcpServers": { "a": 1 "b": 2 } }\n';
     writeFileSync(file, bad);
     for (const call of [installMcpServer, uninstallMcpServer]) {
       await assert.rejects(call(box.opts(client)), ConfigFileError);
       assert.equal(read(file), bad);
-      assert.equal(existsSync(`${file}.bak`), false);
+      assert.deepEqual(backups(box), []);
     }
   });
 }
@@ -155,7 +176,7 @@ test('JSON shapes the installer refuses: not an object, servers not an object, e
   const file = path.join(box.proj, '.mcp.json');
   for (const text of ['[]', '{"mcpServers": []}', '{"mcpServers": {"appolo": "x"}}', 'null']) {
     writeFileSync(file, text);
-    await assert.rejects(installMcpServer(box.opts('claude-code')), ConfigFileError, text);
+    await assert.rejects(installMcpServer(box.opts('claude-code', { scope: 'project' })), ConfigFileError, text);
     assert.equal(read(file), text);
   }
 });
@@ -164,7 +185,7 @@ test('an existing entry keeps the keys the user added; the preview does not show
   const box = sandbox(t);
   const file = path.join(box.proj, '.mcp.json');
   writeFileSync(file, JSON.stringify({ mcpServers: { appolo: { command: 'old', args: [], url: 'http://x', env: { ANTHROPIC_API_KEY: 'sk-ant-secret-value' }, alwaysLoad: true } } }));
-  const report = await installMcpServer(box.opts('claude-code'));
+  const report = await installMcpServer(box.opts('claude-code', { scope: 'project' }));
   assert.deepEqual(jsonEntry('claude-code', file), {
     type: 'stdio',
     command: SERVER.command,
@@ -185,11 +206,99 @@ test('JSON layout is kept: tabs, CRLF and the final newline', async (t) => {
   const file = path.join(box.proj, '.cursor', 'mcp.json');
   mkdirSync(path.dirname(file));
   writeFileSync(file, '{\r\n\t"mcpServers": {}\r\n}\r\n');
-  await installMcpServer(box.opts('cursor'));
+  await installMcpServer(box.opts('cursor', { scope: 'project' }));
   const text = read(file);
   assert.match(text, /^\{\r\n\t"mcpServers": \{\r\n\t\t"appolo": \{\r\n\t\t\t"command"/);
   assert.ok(text.endsWith('}\r\n'));
   assert.ok(!/[^\r]\n/.test(text));
+  await uninstallMcpServer(box.opts('cursor', { scope: 'project' }));
+  assert.equal(read(file), '{\r\n\t"mcpServers": {}\r\n}\r\n');
+});
+
+test('a UTF-8 byte order mark is set aside while editing and kept', async (t) => {
+  const box = sandbox(t);
+  const file = path.join(box.proj, '.vscode', 'mcp.json');
+  mkdirSync(path.dirname(file));
+  const original = '\uFEFF{\n  // mine\n  "servers": {}\n}\n';
+  writeFileSync(file, original);
+  assert.equal((await installMcpServer(box.opts('vscode', { scope: 'project' }))).files[0]?.action, 'updated');
+  const text = read(file);
+  assert.ok(text.startsWith('\uFEFF{\n  // mine\n  "servers": {\n    "appolo": {'), text);
+  assert.equal((await installMcpServer(box.opts('vscode', { scope: 'project' }))).files[0]?.action, 'unchanged');
+  await uninstallMcpServer(box.opts('vscode', { scope: 'project' }));
+  assert.equal(read(file), original);
+  // TOML too.
+  const toml = path.join(box.home, '.codex', 'config.toml');
+  mkdirSync(path.dirname(toml));
+  writeFileSync(toml, '\uFEFFmodel = "x"\n');
+  await installMcpServer(box.opts('codex'));
+  assert.ok(read(toml).startsWith('\uFEFFmodel = "x"\n\n[mcp_servers.appolo]\n'));
+  // A file that is not UTF-8 is refused, not mangled.
+  const latin1 = Buffer.from([0x7b, 0x22, 0xe9, 0x22, 0x3a, 0x31, 0x7d]);
+  writeFileSync(path.join(box.home, '.claude.json'), latin1);
+  await assert.rejects(installMcpServer(box.opts('claude-code')), /not valid UTF-8/);
+  assert.deepEqual(readFileSync(path.join(box.home, '.claude.json')), latin1);
+});
+
+test('backups: a byte copy in ~/.appolo/backups (private), never replacing a file, not even the user\'s own .bak', async (t) => {
+  const box = sandbox(t);
+  const file = path.join(box.home, '.gemini', 'settings.json');
+  mkdirSync(path.dirname(file));
+  writeFileSync(file, '{"theme": "a"}\n');
+  writeFileSync(`${file}.bak`, 'the user\'s own backup');
+  const first = await installMcpServer(box.opts('gemini'));
+  assert.equal(read(`${file}.bak`), 'the user\'s own backup');
+  const backup = first.files[0]?.backup ?? '';
+  assert.equal(path.dirname(backup), backupDirOf(box.home));
+  assert.match(path.basename(backup), /^\d{8}T\d{9}Z-\.gemini-settings\.json\.bak$/);
+  assert.equal(read(backup), '{"theme": "a"}\n');
+  assert.equal(mode(backup), 0o600);
+  assert.equal(mode(backupDirOf(box.home)), 0o700);
+  // Every rewrite gets a new backup; none is replaced.
+  for (let i = 0; i < 3; i++) {
+    await uninstallMcpServer(box.opts('gemini'));
+    await installMcpServer(box.opts('gemini'));
+  }
+  assert.equal(backups(box).length, 7);
+  // The original, the file with our entry, and with an empty mcpServers (uninstall leaves the key).
+  assert.equal(new Set(backups(box).map(read)).size, 3);
+  assert.equal(read(backups(box)[0] ?? ''), '{"theme": "a"}\n');
+});
+
+test('the file keeps its mode, and its owner when root rewrites it', async (t) => {
+  const box = sandbox(t);
+  const file = path.join(box.home, '.cursor', 'mcp.json');
+  mkdirSync(path.dirname(file));
+  writeFileSync(file, '{}\n');
+  chmodSync(file, 0o640);
+  const root = process.getuid?.() === 0;
+  if (root) chownSync(file, 4321, 4322);
+  await installMcpServer(box.opts('cursor'));
+  assert.equal(mode(file), 0o640);
+  if (root) {
+    assert.equal(statSync(file).uid, 4321);
+    assert.equal(statSync(file).gid, 4322);
+  }
+  chmodSync(file, 0o604);
+  await uninstallMcpServer(box.opts('cursor'));
+  assert.equal(mode(file), 0o604);
+});
+
+test('a write that fails after the backup says where the backup is', async (t) => {
+  const box = sandbox(t);
+  // A name the file system takes, but too long for the temp file next to it.
+  const file = path.join(box.proj, `${'x'.repeat(240)}.json`);
+  writeFileSync(file, '{}');
+  const target = await resolveTarget(file, [box.proj]);
+  const err = await writeTarget(target, '{"a": 1}', '{}', 0o644, backupDirOf(box.home)).then(
+    () => assert.fail('the write should fail'),
+    (e: unknown) => e,
+  );
+  assert.ok(err instanceof InstallError);
+  assert.match(err.message, /was not changed .*its backup was written to /);
+  assert.equal(err.written.length, 1);
+  assert.equal(read(err.written[0] ?? ''), '{}');
+  assert.equal(read(file), '{}');
 });
 
 test('dry run: reports and previews, writes nothing', async (t) => {
@@ -200,15 +309,17 @@ test('dry run: reports and previews, writes nothing', async (t) => {
   assert.ok(report.files[0]?.preview.some((l) => l.startsWith('+ ') && l.includes('"command": "/usr/bin/node"')));
   assert.deepEqual(readdirSync(box.proj), []);
 
-  const file = path.join(box.proj, '.mcp.json');
+  assert.deepEqual(readdirSync(box.home), []);
+
+  const file = path.join(box.home, '.claude.json');
   writeFileSync(file, '{"mcpServers": {"appolo": {"command": "x"}}}');
   const update = await installMcpServer(box.opts('claude-code', { dryRun: true }));
   assert.equal(update.files[0]?.action, 'updated');
-  assert.equal(update.files[0]?.backup, `${file}.bak`);
+  assert.equal(update.files[0]?.backup, backupDirOf(box.home));
   const remove = await uninstallMcpServer(box.opts('claude-code', { dryRun: true }));
   assert.equal(remove.files[0]?.action, 'removed');
   assert.equal(read(file), '{"mcpServers": {"appolo": {"command": "x"}}}');
-  assert.equal(existsSync(`${file}.bak`), false);
+  assert.deepEqual(readdirSync(box.home), ['.claude.json']);
 });
 
 test('a scope the client does not have, or no home directory, is refused', async (t) => {
@@ -225,14 +336,15 @@ test('symlinks: refused when they lead outside home and the project, followed in
   const victim = path.join(box.outside, 'victim.json');
   writeFileSync(victim, '{}');
   symlinkSync(victim, path.join(box.proj, '.mcp.json'));
-  await assert.rejects(installMcpServer(box.opts('claude-code')), (err: unknown) => err instanceof InstallError && /outside your home directory and the project/.test(err.message));
-  await assert.rejects(installMcpServer(box.opts('claude-code', { dryRun: true })), InstallError);
-  await assert.rejects(uninstallMcpServer(box.opts('claude-code')), InstallError);
+  const project = { scope: 'project' } as const;
+  await assert.rejects(installMcpServer(box.opts('claude-code', project)), (err: unknown) => err instanceof InstallError && /outside your home directory and the project/.test(err.message));
+  await assert.rejects(installMcpServer(box.opts('claude-code', { ...project, dryRun: true })), InstallError);
+  await assert.rejects(uninstallMcpServer(box.opts('claude-code', project)), InstallError);
   assert.equal(read(victim), '{}');
 
   // A directory on the way is a link outside.
   symlinkSync(box.outside, path.join(box.proj, '.cursor'));
-  await assert.rejects(installMcpServer(box.opts('cursor')), InstallError);
+  await assert.rejects(installMcpServer(box.opts('cursor', project)), InstallError);
   assert.equal(existsSync(path.join(box.outside, 'mcp.json')), false);
 
   // A dangling link.
@@ -249,11 +361,12 @@ test('symlinks: refused when they lead outside home and the project, followed in
   assert.equal(report.files[0]?.action, 'updated');
   assert.ok(lstatSync(path.join(box.home, '.gemini', 'settings.json')).isSymbolicLink());
   assert.equal((json(path.join(dotfiles, 'settings.json')).mcpServers as Record<string, unknown>).appolo !== undefined, true);
-  assert.equal(read(path.join(dotfiles, 'settings.json.bak')), '{"theme": "x"}\n');
+  assert.equal(read(report.files[0]?.backup ?? ''), '{"theme": "x"}\n');
+  assert.deepEqual(readdirSync(dotfiles), ['settings.json']);
 
   // A path that is not a regular file.
   mkdirSync(path.join(box.proj, '.vscode', 'mcp.json'), { recursive: true });
-  await assert.rejects(installMcpServer(box.opts('vscode')), /not a regular file/);
+  await assert.rejects(installMcpServer(box.opts('vscode', project)), /not a regular file/);
 });
 
 test('a file changed between reading and writing is not overwritten', async (t) => {
@@ -262,35 +375,38 @@ test('a file changed between reading and writing is not overwritten', async (t) 
   writeFileSync(file, 'one');
   const target = await resolveTarget(file, [box.proj]);
   writeFileSync(file, 'two');
-  await assert.rejects(writeTarget(target, 'three', 'one', 0o644), /changed while appolo was editing it/);
+  await assert.rejects(writeTarget(target, 'three', 'one', 0o644, backupDirOf(box.home)), /changed while appolo was editing it/);
   assert.equal(read(file), 'two');
   assert.deepEqual(readdirSync(box.proj), ['x.json']);
+  assert.deepEqual(backups(box), []);
 });
 
 test('skills: copied for Claude Code, idempotent, edited copies backed up and kept on uninstall', async (t) => {
   const box = sandbox(t, { CLAUDE_CONFIG_DIR: '~/claude-config' });
   const dir = path.join(box.proj, '.claude', 'skills');
-  const report = await installMcpServer(box.opts('claude-code', { withSkills: true }));
+  const project = { scope: 'project', withSkills: true } as const;
+  const report = await installMcpServer(box.opts('claude-code', project));
   assert.deepEqual(report.files.map((f) => [f.kind, f.action]), [['config', 'created'], ...BUNDLED_SKILLS.map(() => ['skill', 'created'])]);
   for (const name of BUNDLED_SKILLS) {
     assert.equal(read(path.join(dir, name, 'SKILL.md')), read(path.join(bundledSkillsDir(), name, 'SKILL.md')));
   }
-  const again = await installMcpServer(box.opts('claude-code', { withSkills: true }));
+  const again = await installMcpServer(box.opts('claude-code', project));
   assert.deepEqual(again.files.map((f) => f.action), ['unchanged', 'unchanged', 'unchanged', 'unchanged']);
 
-  // An edited copy is replaced, its edit backed up; uninstall keeps a copy that differs.
+  // An edited copy is replaced, its edit backed up (outside the project); uninstall keeps a copy that differs.
   const edited = path.join(dir, 'appolo-use-cli', 'SKILL.md');
   writeFileSync(edited, 'my notes');
-  const update = await installMcpServer(box.opts('claude-code', { withSkills: true }));
-  assert.equal(update.files.find((f) => f.path === edited)?.action, 'updated');
-  assert.equal(read(`${edited}.bak`), 'my notes');
+  const update = await installMcpServer(box.opts('claude-code', project));
+  const updated = update.files.find((f) => f.path === edited);
+  assert.equal(updated?.action, 'updated');
+  assert.equal(read(updated?.backup ?? ''), 'my notes');
+  assert.deepEqual(readdirSync(path.dirname(edited)), ['SKILL.md']);
   writeFileSync(path.join(dir, 'appolo-test-and-fix', 'SKILL.md'), 'edited again');
-  const removed = await uninstallMcpServer(box.opts('claude-code', { withSkills: true }));
+  const removed = await uninstallMcpServer(box.opts('claude-code', project));
   assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'kept', 'removed']);
   assert.ok(removed.notes.some((n) => n.includes('appolo-test-and-fix') && n.includes('left in place')));
   assert.equal(existsSync(path.join(dir, 'appolo-generate-test')), false, 'an emptied skill dir is removed');
-  assert.equal(existsSync(path.join(dir, 'appolo-use-cli', 'SKILL.md')), false);
-  assert.equal(existsSync(`${edited}.bak`), true, 'a backup stays');
+  assert.equal(existsSync(path.join(dir, 'appolo-use-cli')), false);
   assert.equal(read(path.join(dir, 'appolo-test-and-fix', 'SKILL.md')), 'edited again');
 
   // User scope goes to the Claude config dir.
@@ -299,19 +415,81 @@ test('skills: copied for Claude Code, idempotent, edited copies backed up and ke
   assert.ok(existsSync(path.join(box.home, 'claude-config', '.claude.json')));
 });
 
+/** A copy of the bundled skills in a checkout of its own (`<home>/src/appolo-run/skills`). */
+function checkoutCopy(box: Box): { checkout: string; skillsDir: string } {
+  const checkout = path.join(box.home, 'src', 'appolo-run');
+  const skillsDir = path.join(checkout, 'skills');
+  cpSync(bundledSkillsDir(), skillsDir, { recursive: true });
+  return { checkout, skillsDir };
+}
+
+test('skills: a symlinked skill file or skill directory is never removed or written through', async (t) => {
+  const box = sandbox(t);
+  const { checkout, skillsDir } = checkoutCopy(box);
+  const opts = (more: Partial<InstallOptions> = {}): InstallOptions => box.opts('claude-code', { withSkills: true, skillsDir, ...more });
+  const dest = path.join(box.home, '.claude', 'skills');
+  const source = (name: string): string => path.join(skillsDir, name, 'SKILL.md');
+  const bundled = read(source('appolo-use-cli'));
+
+  // The skill's directory is a link to the checkout's own skill: uninstall must not delete the source.
+  await installMcpServer(opts());
+  rmSync(path.join(dest, 'appolo-use-cli'), { recursive: true });
+  symlinkSync(path.join(skillsDir, 'appolo-use-cli'), path.join(dest, 'appolo-use-cli'));
+  const removed = await uninstallMcpServer(opts());
+  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'removed', 'kept']);
+  assert.ok(removed.notes.some((n) => n.includes(path.join('appolo-use-cli', 'SKILL.md')) && n.includes('left in place') && n.includes('checkout')));
+  assert.equal(read(source('appolo-use-cli')), bundled, 'the source skill is still there');
+  assert.ok(lstatSync(path.join(dest, 'appolo-use-cli')).isSymbolicLink());
+  // Install does not write through it either.
+  const installed = await installMcpServer(opts());
+  assert.equal(installed.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'skipped');
+  assert.equal(read(source('appolo-use-cli')), bundled);
+
+  // A link to a directory elsewhere in home (dotfiles): a copy identical to the bundled one is still kept.
+  rmSync(path.join(dest, 'appolo-use-cli'));
+  const dotfiles = path.join(box.home, 'dotfiles', 'appolo-use-cli');
+  mkdirSync(dotfiles, { recursive: true });
+  writeFileSync(path.join(dotfiles, 'SKILL.md'), bundled);
+  symlinkSync(dotfiles, path.join(dest, 'appolo-use-cli'));
+  const kept = await uninstallMcpServer(opts());
+  assert.equal(kept.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'kept');
+  assert.ok(kept.notes.some((n) => n.includes('leads through a symlink')));
+  assert.equal(read(path.join(dotfiles, 'SKILL.md')), bundled);
+  // Through the same link, a skill that is not there is just absent.
+  rmSync(path.join(dotfiles, 'SKILL.md'));
+  const absent = await uninstallMcpServer(opts());
+  assert.equal(absent.files.find((f) => f.path.includes('appolo-use-cli'))?.action, 'absent');
+  assert.ok(!absent.notes.some((n) => n.includes('appolo-use-cli')));
+
+  // The skills folder itself leads into the checkout: nothing is written there.
+  rmSync(path.join(box.home, '.claude'), { recursive: true });
+  mkdirSync(path.join(box.home, '.claude'));
+  symlinkSync(checkout, dest);
+  const into = await installMcpServer(opts());
+  assert.deepEqual(into.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped']);
+  assert.deepEqual(readdirSync(checkout), ['skills']);
+  assert.equal(into.files[0]?.action, 'updated', 'the config is still written');
+
+  // A project that is the checkout itself: its .claude/skills is not written either.
+  const inCheckout = await installMcpServer({ ...opts({ scope: 'project', dryRun: true }), env: { ...box.env, cwd: checkout } });
+  assert.deepEqual(inCheckout.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped']);
+});
+
 test('skills: a symlinked skill file is never removed, and a skills dir leading outside is refused', async (t) => {
   const box = sandbox(t);
+  const { skillsDir } = checkoutCopy(box);
   const dir = path.join(box.proj, '.claude', 'skills', 'appolo-use-cli');
   mkdirSync(dir, { recursive: true });
-  symlinkSync(path.join(bundledSkillsDir(), 'appolo-use-cli', 'SKILL.md'), path.join(dir, 'SKILL.md'));
-  const report = await uninstallMcpServer(box.opts('claude-code', { withSkills: true }));
+  symlinkSync(path.join(skillsDir, 'appolo-use-cli', 'SKILL.md'), path.join(dir, 'SKILL.md'));
+  const project = { scope: 'project', withSkills: true, skillsDir } as const;
+  const report = await uninstallMcpServer(box.opts('claude-code', project));
   assert.equal(report.files.find((f) => f.path.endsWith(path.join('appolo-use-cli', 'SKILL.md')))?.action, 'kept');
-  assert.ok(existsSync(path.join(bundledSkillsDir(), 'appolo-use-cli', 'SKILL.md')));
+  assert.ok(existsSync(path.join(skillsDir, 'appolo-use-cli', 'SKILL.md')));
   rmSync(path.join(box.proj, '.claude'), { recursive: true });
 
   mkdirSync(path.join(box.proj, '.claude'));
   symlinkSync(box.outside, path.join(box.proj, '.claude', 'skills'));
-  await assert.rejects(installMcpServer(box.opts('claude-code', { withSkills: true })), InstallError);
+  await assert.rejects(installMcpServer(box.opts('claude-code', project)), InstallError);
   assert.deepEqual(readdirSync(box.outside), []);
   assert.equal(existsSync(path.join(box.proj, '.mcp.json')), false, 'nothing is written when a later file is refused');
 });

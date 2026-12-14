@@ -52,6 +52,38 @@ test('check-pinned-actions: scans composite actions under .github/actions', asyn
   assert.match(r.out, /\.github\/actions\/deep\/setup\/action\.yaml:3: pin actions\/setup-node@v4/);
 });
 
+test('check-pinned-actions: every workspace package (and the root) must be private', async () => {
+  const pkg = (name: string, extra: object = {}): string => JSON.stringify({ name, version: '0.0.0', ...extra });
+  const ok = await check({
+    'package.json': pkg('root', { private: true, workspaces: ['packages/*', 'tools/one'] }),
+    'packages/a/package.json': pkg('@appolo/a', { private: true }),
+    'packages/b/package.json': pkg('@appolo/b', { private: true }),
+    'packages/notes/README.md': 'not a package',
+    'tools/one/package.json': pkg('one', { private: true }),
+  });
+  assert.equal(ok.code, 0, ok.out);
+  assert.match(ok.out, /4 packages private/);
+  const bad = await check({
+    'package.json': pkg('root', { private: true, workspaces: ['packages/*', 'tools/one'] }),
+    'packages/a/package.json': pkg('@appolo/a', { private: true }),
+    'packages/b/package.json': pkg('@appolo/b', { private: 'true' }),
+    'tools/one/package.json': pkg('one'),
+  });
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /packages\/b\/package\.json: set "private": true \(@appolo\/b must never be published/);
+  assert.match(bad.out, /tools\/one\/package\.json: set "private": true/);
+  assert.doesNotMatch(bad.out, /packages\/a\//);
+  const root = await check({ 'package.json': pkg('root', { workspaces: { packages: [] } }) });
+  assert.equal(root.code, 1);
+  assert.match(root.out, /^package\.json: set "private": true/m);
+});
+
+test('this repository: every workspace package is private', async () => {
+  const r = await run(process.execPath, [script, repoRoot]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /\d+ packages private/);
+});
+
 test('CI runs the pinned openspec devDependency, never an unpinned npx download', () => {
   const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as { devDependencies: Record<string, string>; scripts: Record<string, string> };
   assert.match(pkg.devDependencies['@fission-ai/openspec'] ?? '', /^\d+\.\d+\.\d+$/, 'openspec must be an exact version');

@@ -39,12 +39,15 @@ export type ConfigFormat =
 export interface McpClient {
   id: ClientId;
   name: string;
-  /** Scopes the client has a config file for; the first is the default. */
+  /**
+   * Scopes the client has a config file for; the first is the default. User scope comes first: the
+   * entry holds absolute paths on this machine, which a project file (often committed) should not.
+   */
   scopes: readonly InstallScope[];
   format: ConfigFormat;
   configPath(scope: InstallScope, env: InstallEnv): string;
   /** The server's entry (JSON object, or the TOML table's keys). */
-  entry(server: ServerCommand): Record<string, string | string[]>;
+  entry(server: ServerCommand, scope: InstallScope): Record<string, string | string[]>;
   /** Where the client reads skills, if this installer copies them there. */
   skillsDir?(scope: InstallScope, env: InstallEnv): string;
   /** Said after an install. */
@@ -53,7 +56,9 @@ export interface McpClient {
 
 /**
  * `${workspaceFolder}` as Cursor and VS Code expand it in `args`: those hosts may start a stdio
- * server outside the project, so the server is told where to look for the workspace.
+ * server outside the project, so the server is told where to look for the workspace. Not in VS
+ * Code's user-profile entry: there it fails to resolve in a window with no folder open (or with
+ * several), and VS Code starts the server in the window's workspace folder anyway.
  */
 export const WORKSPACE_FOLDER_ARGS = ['--workspace', '${workspaceFolder}'] as const;
 
@@ -85,7 +90,7 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
   'claude-code': {
     id: 'claude-code',
     name: 'Claude Code',
-    scopes: ['project', 'user'],
+    scopes: ['user', 'project'],
     format: { kind: 'json', container: 'mcpServers' },
     // The files `claude mcp add --scope project|user` writes: .mcp.json, ~/.claude.json (top-level mcpServers).
     configPath: (scope, env) =>
@@ -100,7 +105,7 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
   codex: {
     id: 'codex',
     name: 'Codex',
-    scopes: ['project', 'user'],
+    scopes: ['user', 'project'],
     format: { kind: 'toml', table: 'mcp_servers' },
     configPath: (scope, env) =>
       path.join(scope === 'project' ? path.join(env.cwd, '.codex') : (envDir(env, 'CODEX_HOME') ?? path.join(env.home, '.codex')), 'config.toml'),
@@ -113,7 +118,7 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
   cursor: {
     id: 'cursor',
     name: 'Cursor',
-    scopes: ['project', 'user'],
+    scopes: ['user', 'project'],
     format: { kind: 'json', container: 'mcpServers' },
     configPath: (scope, env) => path.join(scope === 'project' ? env.cwd : env.home, '.cursor', 'mcp.json'),
     entry: (server) => ({ command: server.command, args: [...server.args, ...WORKSPACE_FOLDER_ARGS] }),
@@ -122,11 +127,14 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
   vscode: {
     id: 'vscode',
     name: 'VS Code',
-    scopes: ['project', 'user'],
+    scopes: ['user', 'project'],
     format: { kind: 'json', container: 'servers' },
     configPath: (scope, env) => (scope === 'project' ? path.join(env.cwd, '.vscode', 'mcp.json') : path.join(vscodeUserDir(env), 'mcp.json')),
-    entry: (server) => ({ type: 'stdio', command: server.command, args: [...server.args, ...WORKSPACE_FOLDER_ARGS] }),
-    notes: () => [restart('VS Code')],
+    entry: (server, scope) => ({ type: 'stdio', command: server.command, args: [...server.args, ...(scope === 'project' ? WORKSPACE_FOLDER_ARGS : [])] }),
+    notes: (scope) => [
+      restart('VS Code'),
+      ...(scope === 'user' ? ['VS Code starts the server in the window\'s workspace folder; in a window with no folder open it finds no appolo workspace.'] : []),
+    ],
   },
   windsurf: {
     id: 'windsurf',
@@ -144,7 +152,7 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
   gemini: {
     id: 'gemini',
     name: 'Gemini CLI',
-    scopes: ['project', 'user'],
+    scopes: ['user', 'project'],
     format: { kind: 'json', container: 'mcpServers' },
     configPath: (scope, env) => path.join(scope === 'project' ? env.cwd : env.home, '.gemini', 'settings.json'),
     entry: plain,

@@ -23,35 +23,36 @@ import {
 export const EXIT_MCP_FAILED = 1;
 const EXIT_USAGE = 2;
 
-/** The package `npx` runs for `--npx`. */
-export const NPX_PACKAGE = '@appolo/cli';
-
 export const MCP_USAGE = `Usage: appolo mcp <serve|install|uninstall> [options]
 
   serve [--workspace <dir>]
       Serve the appolo MCP server on stdio (what a coding agent starts). It finds the workspace
       upward from --workspace, else from the current directory.
 
-  install --client <client> [--scope project|user] [--dry-run] [--with-skills] [--npx]
+  install --client <client> [--scope user|project] [--dry-run] [--with-skills]
       Add the server to a coding agent's MCP config, keeping every other entry; the file is backed
-      up to <file>.bak first. Running it again changes nothing.
-  uninstall --client <client> [--scope project|user] [--dry-run] [--with-skills]
+      up to ~/.appolo/backups/ first. Running it again changes nothing. The entry runs this
+      checkout: the absolute paths of this node and of the appolo bin.
+  uninstall --client <client> [--scope user|project] [--dry-run] [--with-skills]
       Remove the server (and, with --with-skills, the unedited appolo skills) again.
 
   --client       ${CLIENT_IDS.join(', ')}
-  --scope        project (default; a file in the current directory) or user (your home); Windsurf: user only
+  --scope        user (default; a file in your home) or project (a file in the current directory:
+                 it gets this machine's absolute paths, so do not commit it); Windsurf: user only
   --dry-run      Show what would change, write nothing
   --with-skills  Also copy the appolo skills to the client's skills folder (Claude Code)
-  --npx          Start the server with "npx -y ${NPX_PACKAGE} mcp serve" instead of this checkout's
-                 node and bin (for an installed package)
+
+The packages are not published, and the @appolo npm scope is not ours: never install @appolo/*
+from the npm registry.
 
 Config files:
-  claude-code  .mcp.json | ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json), mcpServers.appolo
-  codex        .codex/config.toml | ~/.codex/config.toml ($CODEX_HOME), [mcp_servers.appolo]
-  cursor       .cursor/mcp.json | ~/.cursor/mcp.json, mcpServers.appolo
-  vscode       .vscode/mcp.json | the user profile's mcp.json, servers.appolo
+  (user | project)
+  claude-code  ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json) | .mcp.json, mcpServers.appolo
+  codex        ~/.codex/config.toml ($CODEX_HOME) | .codex/config.toml, [mcp_servers.appolo]
+  cursor       ~/.cursor/mcp.json | .cursor/mcp.json, mcpServers.appolo
+  vscode       the user profile's mcp.json | .vscode/mcp.json, servers.appolo
   windsurf     ~/.codeium/windsurf/mcp_config.json, mcpServers.appolo
-  gemini       .gemini/settings.json | ~/.gemini/settings.json, mcpServers.appolo
+  gemini       ~/.gemini/settings.json | .gemini/settings.json, mcpServers.appolo
 `;
 
 export interface McpCommandDeps {
@@ -72,9 +73,13 @@ export interface McpCommandDeps {
 /** `dist/bin.js` of this package. */
 export const CLI_BIN = fileURLToPath(new URL('./bin.js', import.meta.url));
 
-/** The server command an install writes: this checkout's node and bin, or npx. */
-export function serverCommand(npx: boolean, nodePath: string, cliBin: string): ServerCommand {
-  return npx ? { command: 'npx', args: ['-y', NPX_PACKAGE, 'mcp', 'serve'] } : { command: nodePath, args: [cliBin, 'mcp', 'serve'] };
+/**
+ * The server command an install writes: this checkout's node and bin, both absolute (on Windows
+ * `C:\...\node.exe` and the bin's path), run directly with an argument array, never through a
+ * shell, `PATH` or a package registry.
+ */
+export function serverCommand(nodePath: string, cliBin: string): ServerCommand {
+  return { command: nodePath, args: [cliBin, 'mcp', 'serve'] };
 }
 
 class McpUsageError extends Error {}
@@ -121,6 +126,7 @@ const VERBS: Record<string, [done: string, dry: string]> = {
   unchanged: ['unchanged', 'unchanged'],
   absent: ['no appolo entry in', 'no appolo entry in'],
   kept: ['kept', 'would keep'],
+  skipped: ['skipped', 'would skip'],
 };
 
 function printReport(report: InstallReport, server: ServerCommand | undefined, out: McpCommandDeps['stdout']): void {
@@ -130,7 +136,8 @@ function printReport(report: InstallReport, server: ServerCommand | undefined, o
     let verb = report.dryRun ? dry : done;
     if (f.kind === 'skill' && f.action === 'removed') verb = report.dryRun ? 'would remove' : 'removed';
     if (f.kind === 'skill' && f.action === 'absent') verb = 'not installed:';
-    out.write(`  ${verb} ${f.path}${f.backup ? ` (backup ${report.dryRun ? 'would be ' : ''}${f.backup})` : ''}\n`);
+    const backup = f.backup ? (report.dryRun ? ` (a backup would be saved in ${f.backup})` : ` (backup ${f.backup})`) : '';
+    out.write(`  ${verb} ${f.path}${backup}\n`);
     for (const line of f.preview) out.write(`      ${line}\n`);
   }
   if (server) out.write(`  server: ${[server.command, ...server.args].join(' ')}\n`);
@@ -160,7 +167,6 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
       scope: { type: 'string' },
       'dry-run': { type: 'boolean' },
       'with-skills': { type: 'boolean' },
-      ...(install ? { npx: { type: 'boolean' } } : {}),
     });
     if (values.help) {
       deps.stdout.write(MCP_USAGE);
@@ -171,7 +177,7 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
     const scope = oneOf<InstallScope>('scope', values.scope as string | undefined, INSTALL_SCOPES);
     const { name, scopes } = MCP_CLIENTS[client];
     if (scope && !scopes.includes(scope)) throw new McpUsageError(`${name} has no ${scope} config; use --scope ${scopes.join(' or ')}`);
-    const server = install ? serverCommand(values.npx === true, deps.nodePath, deps.cliBin) : undefined;
+    const server = install ? serverCommand(deps.nodePath, deps.cliBin) : undefined;
     const options = {
       client,
       ...(scope ? { scope } : {}),

@@ -1,16 +1,17 @@
 /**
  * File handling for the installer: where a path really leads, refusing symlinks that leave the
- * user's home and the project, and atomic writes with a backup of what was there.
+ * user's home and the project, and atomic writes that keep the file's mode and owner, with a backup
+ * of what was there in the user's state dir (`~/.appolo/backups/`), never next to the file.
  */
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
+import { constants, copyFile, chmod, lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /** The installer refused, or could not do, what was asked. */
 export class InstallError extends Error {
   override readonly name = 'InstallError';
 
-  /** `written`: files changed before the failure (none when it was refused while planning). */
+  /** `written`: files changed or created before the failure (none when it was refused while planning). */
   constructor(
     message: string,
     readonly written: readonly string[] = [],
@@ -19,13 +20,17 @@ export class InstallError extends Error {
   }
 }
 
-/** Config and skill files are small; ~/.claude.json is the largest and stays far below this. */
-export const MAX_CONFIG_BYTES = 16 * 1024 * 1024;
+/**
+ * The largest config file the installer edits. ~/.claude.json keeps per-project history and grows
+ * to tens of MiB on busy machines; a larger file is refused (never truncated or partly read).
+ */
+export const MAX_CONFIG_BYTES = 64 * 1024 * 1024;
 
 const errno = (err: unknown): string | undefined =>
   typeof err === 'object' && err !== null ? ((err as { code?: unknown }).code as string | undefined) : undefined;
 
-const inside = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+/** `p` is `root` or below it. */
+export const inside = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 
 /** The real paths of the directories a symlink may lead into (those that exist). */
 export async function allowedRoots(dirs: readonly string[]): Promise<string[]> {
@@ -41,6 +46,28 @@ export async function allowedRoots(dirs: readonly string[]): Promise<string[]> {
   return roots;
 }
 
+/**
+ * Where `file` really is (or would be created): symlinks in the path and the file itself resolved.
+ * Undefined when a symlink on the way leads nowhere.
+ */
+export async function realLocation(file: string): Promise<string | undefined> {
+  const rest: string[] = [];
+  let p = path.resolve(file);
+  for (;;) {
+    try {
+      return path.join(await realpath(p), ...rest);
+    } catch (err) {
+      if (errno(err) !== 'ENOENT' && errno(err) !== 'ENOTDIR') throw err;
+      // A dangling symlink: it exists, but leads nowhere.
+      if (await lstat(p).then(() => true, () => false)) return undefined;
+      const parent = path.dirname(p);
+      if (parent === p) return undefined;
+      rest.unshift(path.basename(p));
+      p = parent;
+    }
+  }
+}
+
 /** Where a file to write really is. */
 export interface Target {
   /** The path as named. */
@@ -48,8 +75,11 @@ export interface Target {
   /** Its real location: symlinks in the path and the file itself resolved. Writes go here. */
   real: string;
   exists: boolean;
-  /** The existing file's permission bits. */
+  /** The existing file's mode bits (permissions, setuid/setgid/sticky). */
   mode?: number;
+  /** The existing file's owner. */
+  uid?: number;
+  gid?: number;
 }
 
 /**
@@ -60,8 +90,7 @@ export interface Target {
 export async function resolveTarget(file: string, roots: readonly string[]): Promise<Target> {
   const lexical = path.resolve(file);
   let real: string;
-  let exists = false;
-  let mode: number | undefined;
+  let found: { mode: number; uid: number; gid: number } | undefined;
   let linkStat;
   try {
     linkStat = await lstat(lexical);
@@ -76,8 +105,7 @@ export async function resolveTarget(file: string, roots: readonly string[]): Pro
     }
     const st = await stat(real);
     if (!st.isFile()) throw new InstallError(`refusing to write ${file}: it is not a regular file`);
-    exists = true;
-    mode = st.mode & 0o777;
+    found = { mode: st.mode & 0o7777, uid: st.uid, gid: st.gid };
   } else {
     // Missing: the nearest directory above it that exists decides where it would be created.
     let dir = path.dirname(lexical);
@@ -103,25 +131,45 @@ export async function resolveTarget(file: string, roots: readonly string[]): Pro
   if (real !== lexical && !roots.some((root) => inside(real, root))) {
     throw new InstallError(`refusing to write ${file}: it leads through a symlink to ${real}, outside your home directory and the project`);
   }
-  return { path: file, real, exists, ...(mode !== undefined ? { mode } : {}) };
+  return { path: file, real, exists: found !== undefined, ...found };
 }
 
-/** A file's text, or undefined when it does not exist. */
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** A file's bytes as text (a byte order mark kept), refusing what is not UTF-8. */
+async function readText(file: string, shown: string): Promise<string> {
+  try {
+    return utf8.decode(await readFile(file));
+  } catch (err) {
+    if (err instanceof TypeError) throw new InstallError(`${shown} is not valid UTF-8; not editing it`);
+    throw err;
+  }
+}
+
+/** A file's text (a UTF-8 byte order mark kept), or undefined when it does not exist. */
 export async function readTarget(target: Target): Promise<string | undefined> {
   if (!target.exists) return undefined;
   const st = await stat(target.real);
   if (st.size > MAX_CONFIG_BYTES) throw new InstallError(`${target.path} is larger than ${MAX_CONFIG_BYTES / (1024 * 1024)} MiB; not editing it`);
-  return readFile(target.real, 'utf8');
+  return readText(target.real, target.path);
 }
 
-/** Writes `content` to `dest` through a temp file in the same directory and a rename. */
-async function writeAtomic(dest: string, content: string, mode: number): Promise<void> {
+/**
+ * Writes `content` to `dest` through a temp file in the same directory and a rename. The temp file
+ * gets `mode` and, when running as root, the owner the file had, so the rename keeps both.
+ */
+async function writeAtomic(dest: string, content: string, mode: number, owner?: { uid: number; gid: number }): Promise<void> {
   const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.appolo-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
-  const handle = await open(tmp, 'wx', mode);
+  const handle = await open(tmp, 'wx', 0o600);
   try {
     try {
       await handle.writeFile(content, 'utf8');
-      // open's mode is masked by the umask: keep the mode the file had.
+      if (owner && process.getuid?.() === 0 && (owner.uid !== 0 || owner.gid !== 0)) {
+        // Root editing a user's file must not leave it owned by root. Best effort: a file system
+        // without owners (or a refusal) leaves the temp file's owner.
+        await handle.chown(owner.uid, owner.gid).catch(() => undefined);
+      }
+      // After chown, which clears setuid/setgid; open's mode was masked by the umask.
       await handle.chmod(mode);
       await handle.sync();
     } finally {
@@ -134,29 +182,71 @@ async function writeAtomic(dest: string, content: string, mode: number): Promise
   }
 }
 
+/** `~/.appolo/backups`: where the installer keeps what it replaced. */
+export const backupDirOf = (home: string): string => path.join(home, '.appolo', 'backups');
+
+/**
+ * A file name that says when and what was backed up: `<time>[-<n>]-<dir>-<file>.bak`, so a listing
+ * sorts oldest first (`n` counts backups made in the same millisecond).
+ */
+function backupName(file: string, now: Date, n: number): string {
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace('.', '');
+  // Short enough for any file system's name limit, whatever the file was called.
+  const tidy = (s: string): string => s.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || '_';
+  return `${stamp}${n ? `-${String(n).padStart(2, '0')}` : ''}-${tidy(path.basename(path.dirname(file)))}-${tidy(path.basename(file))}.bak`;
+}
+
+/**
+ * Copies `file`, byte for byte, to a new file in `dir` (created private). An existing file is
+ * never replaced: a name already taken gets a counter.
+ */
+async function backUp(file: string, dir: string): Promise<string> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const now = new Date();
+  for (let n = 0; ; n++) {
+    const dest = path.join(dir, backupName(file, now, n));
+    try {
+      await copyFile(file, dest, constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (errno(err) === 'EEXIST' && n < 100) continue;
+      throw err;
+    }
+    // A config may hold other servers' credentials: the copy is private, whatever the file's mode.
+    await chmod(dest, 0o600);
+    return dest;
+  }
+}
+
 export interface WriteResult {
   /** The backup of what was there, when the file existed. */
   backup?: string;
 }
 
 /**
- * Writes `content` to the target atomically. When the file existed, its current content is first
- * copied to `<file>.bak` (atomically too, replacing an older backup), and the write is refused if the
- * file changed since `previous` was read (another program, the client itself, wrote it meanwhile).
+ * Writes `content` to the target atomically. When the file existed, it is first copied to a new
+ * file in `backupDir`, and the write is refused if the file changed since `previous` was read
+ * (another program, the client itself, wrote it meanwhile). A failed write after the backup names
+ * the backup in its error (`written`).
  */
-export async function writeTarget(target: Target, content: string, previous: string | undefined, newMode: number): Promise<WriteResult> {
+export async function writeTarget(target: Target, content: string, previous: string | undefined, newMode: number, backupDir: string): Promise<WriteResult> {
   await mkdir(path.dirname(target.real), { recursive: true });
   const mode = target.mode ?? newMode;
+  const owner = target.uid !== undefined && target.gid !== undefined ? { uid: target.uid, gid: target.gid } : undefined;
   let backup: string | undefined;
   if (previous !== undefined) {
-    const now = await readFile(target.real, 'utf8').catch(() => undefined);
+    const now = await readText(target.real, target.path).catch(() => undefined);
     if (now !== previous) throw new InstallError(`${target.path} changed while appolo was editing it; nothing was written, run the command again`);
-    backup = `${target.real}.bak`;
-    await writeAtomic(backup, previous, mode);
+    backup = await backUp(target.real, backupDir);
   } else if (await lstat(target.real).then(() => true, () => false)) {
     throw new InstallError(`${target.path} was created while appolo was writing it; nothing was written, run the command again`);
   }
-  await writeAtomic(target.real, content, mode);
+  try {
+    await writeAtomic(target.real, content, mode, owner);
+  } catch (err) {
+    if (!backup) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new InstallError(`${target.path} was not changed (${message}); its backup was written to ${backup}`, [backup]);
+  }
   return backup ? { backup } : {};
 }
 
@@ -166,6 +256,6 @@ export async function removeFileAndEmptyDir(file: string): Promise<void> {
   try {
     await rmdir(path.dirname(file));
   } catch {
-    // Not empty (a backup, the user's own files): it stays.
+    // Not empty (the user's own files): it stays.
   }
 }

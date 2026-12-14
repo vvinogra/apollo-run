@@ -62,7 +62,7 @@ models:
 node /path/to/appolo-run/packages/cli/dist/bin.js run --platform android
 ```
 
-Inside the checkout, `npm exec appolo -- run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists). [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
+Inside the checkout, `npm exec --no -- appolo run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists; `--no` stops npm from fetching an unrelated `appolo` package from the registry instead). The examples below write `appolo` for whichever of these you use, or an alias to it. [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
 
 **Not on npm.** The `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
 

@@ -66,7 +66,7 @@ export class Adb {
     this.serverArgs = [...(host ? ['-H', host] : []), ...(portRaw !== undefined ? ['-P', String(portRaw)] : [])];
     const socket = env['ADB_SERVER_SOCKET'];
     this.remote = (host !== undefined && host !== '' && !isLoopbackHost(host))
-      || (socket !== undefined && socket !== '' && !/^tcp:(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(socket));
+      || (socket !== undefined && socket !== '' && !/^tcp:((localhost|127\.0\.0\.1|\[::1\]):)?\d+$/.test(socket));
   }
 
   private readonly remote: boolean;

@@ -66,3 +66,15 @@ test('ImageStage: a checked private copy under a content-hash name, removed on d
     rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a FIFO named like an image is refused without blocking', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-fifo-'));
+  try {
+    const fifo = join(dir, 'x.png');
+    execFileSync('mkfifo', [fifo]);
+    assert.throws(() => assertImageFile('x', fifo), /not a regular file/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

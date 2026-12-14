@@ -420,6 +420,7 @@ export class AndroidDriver extends GrpcDriverBase {
 
   /** A private, checked copy of the image (see ImageStage); the directory goes with the driver. */
   private stageImage(file: string): { path: string; name: string } {
+    this.assertAlive();
     if (!this.images) {
       const images = new ImageStage();
       this.images = images;

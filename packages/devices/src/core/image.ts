@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DriverActionError } from '../types.js';
@@ -36,9 +36,14 @@ export function readImageFile(action: string, file: string): { path: string; typ
   } catch {
     throw new DriverActionError(action, `image not found: ${file}`);
   }
+  // A FIFO or device would block a synchronous open: refuse non-files first, then open
+  // non-blocking and let fstat on the open file decide.
+  let pre;
+  try { pre = statSync(real); } catch { throw new DriverActionError(action, `image not found: ${file}`); }
+  if (!pre.isFile()) throw new DriverActionError(action, `image is not a regular file: ${file}`);
   let fd: number;
   try {
-    fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch {
     throw new DriverActionError(action, `image not found: ${file}`);
   }
@@ -67,7 +72,7 @@ export function readImageFile(action: string, file: string): { path: string; typ
 /**
  * A driver's private copies of injected images: each image is read and checked once, then written
  * under a content-hash name to a 0700 temp directory, and only that copy reaches adb, simctl or the
- * emulator. The copy's path has no spaces and a fresh mtime. `dispose` removes the directory.
+ * emulator. The copy has a fresh mtime. `dispose` removes the directory.
  */
 export class ImageStage {
   private dir: string | null = null;

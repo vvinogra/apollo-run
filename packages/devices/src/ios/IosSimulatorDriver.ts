@@ -269,6 +269,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       case 'inject_image': {
         if (action.to === 'camera') throw new DriverActionError('inject_image', 'the iOS simulator has no camera: use to: gallery and pick the image in the app');
         if (action.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(action.to)}: camera or gallery`);
+        this.assertAlive();
         if (!this.images) {
           const images = new ImageStage();
           this.images = images;

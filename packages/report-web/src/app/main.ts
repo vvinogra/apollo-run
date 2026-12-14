@@ -9,6 +9,7 @@ import {
   findReportedAttempt,
   parseJsonl,
   parseRoute,
+  parseRunList,
   parseSummary,
   testAttempts,
   type Attempt,
@@ -57,8 +58,7 @@ function getEvents(runId: string, a: Attempt): Promise<LoadedEvents> {
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 async function loadRuns(): Promise<RunListEntry[]> {
-  const body = (await (await get('/api/runs')).json()) as { runs?: RunListEntry[] };
-  return Array.isArray(body.runs) ? body.runs : [];
+  return parseRunList(await (await get('/api/runs')).json());
 }
 
 async function loadSummary(runId: string): Promise<RunSummary> {

@@ -43,6 +43,10 @@ export interface ReportTest extends Pick<TestResult, 'testId' | 'status' | 'mess
   flaky?: boolean;
   /** Messages of earlier failed attempts (scrubbed), oldest first. JUnit gets one Surefire `<flakyFailure>` (or `<rerunFailure>`) each. */
   flakyFailures?: readonly string[];
+  /** How many attempts ran, when the test was retried (TestResult.attempts). */
+  attempts?: number;
+  /** Replay-cache counts (TestResult.cache); for a retried test, summed over every attempt. */
+  cache?: TestResult['cache'];
 }
 
 /** A test the run did not start. */
@@ -349,8 +353,21 @@ export interface RunSummaryJson {
   durationMs: number | null;
   totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
   costUsd: number;
+  /** The tests' replay-cache counts summed; null when no test read the cache. */
+  cache: RunSummaryJsonCache | null;
   tests: RunSummaryJsonTest[];
   budget?: { costUsd: number; limitUsd: number | null; exceeded: boolean; actionsUsed: number };
+}
+
+/**
+ * Replay-cache counts: action steps replayed from the cache (`hits`), run live (`misses`), queued
+ * to self-heal (`healQueued`) and of those stored by the write after the test (`healed`).
+ */
+export interface RunSummaryJsonCache {
+  hits: number;
+  misses: number;
+  healQueued: number;
+  healed: number;
 }
 
 export interface RunSummaryJsonTest {
@@ -365,12 +382,30 @@ export interface RunSummaryJsonTest {
   budgetScope: string | null;
   message: string | null;
   durationMs: number | null;
+  /** Every attempt's spend, teardown included; null for a test that did not start. */
   costUsd: number | null;
+  /** The part of `costUsd` spent by the other attempts of a retried test (0 when not retried); null when not started. */
+  retriedCostUsd: number | null;
+  /** How many attempts ran (1 unless retried); null for a test that did not start. */
+  attempts: number | null;
+  /** Replay-cache counts over every attempt; null when the test did not read the cache. */
+  cache: RunSummaryJsonCache | null;
   artifacts: string[];
   flakyFailures: string[];
 }
 
 const finite = (n: number): number | null => (Number.isFinite(n) ? n : null);
+
+const cacheCounts = (c: NonNullable<ReportTest['cache']>): RunSummaryJsonCache =>
+  ({ hits: c.hits, misses: c.misses, healQueued: c.healQueued, healed: c.healed ?? 0 });
+
+/** The tests' cache counts summed, or null when none read the cache. */
+function cacheTotals(tests: readonly ReportTest[]): RunSummaryJsonCache | null {
+  const read = tests.flatMap((t) => (t.cache ? [cacheCounts(t.cache)] : []));
+  if (!read.length) return null;
+  const sum = (k: keyof RunSummaryJsonCache): number => read.reduce((n, c) => n + c[k], 0);
+  return { hits: sum('hits'), misses: sum('misses'), healQueued: sum('healQueued'), healed: sum('healed') };
+}
 
 /** The run summary as plain data, tests in input order, then the tests that did not start. */
 export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): RunSummaryJson {
@@ -392,6 +427,9 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       message: t.message,
       durationMs: finite(testDuration(t)),
       costUsd: finite(testCost(t)),
+      retriedCostUsd: finite(t.retriedCostUsd ?? 0),
+      attempts: t.attempts ?? 1,
+      cache: t.cache ? cacheCounts(t.cache) : null,
       artifacts: [...(t.artifacts ?? [])],
       flakyFailures: [...(t.flakyFailures ?? [])],
     })),
@@ -407,6 +445,9 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       message: notStartedText(t),
       durationMs: null,
       costUsd: null,
+      retriedCostUsd: null,
+      attempts: null,
+      cache: null,
       artifacts: [],
       flakyFailures: [],
     })),
@@ -425,6 +466,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       skipped: notStarted.length,
     },
     costUsd: finite(run.tests.reduce((sum, t) => sum + testCost(t), 0)) ?? 0,
+    cache: cacheTotals(run.tests),
     tests,
     ...(run.budget ? {
       budget: {

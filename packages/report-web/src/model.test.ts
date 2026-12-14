@@ -1,28 +1,64 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runSummaryJson } from '@appolo/runner';
-import { MAX_RETRIES } from '@appolo/spec';
+import {
+  RunBudget,
+  formatUsd as runnerFormatUsd,
+  formatUsdAgainst as runnerFormatUsdAgainst,
+  runSummaryJson,
+  runTest,
+  type ReportRun,
+  type ReportTest,
+  type RunTestInput,
+  type TestEvent,
+  type TestResult,
+} from '@appolo/runner';
+import { MAX_RETRIES, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import {
   MAX_ATTEMPTS,
+  MAX_MODELS,
   buildTimeline,
+  cacheBadge,
   compareRuns,
   defaultStep,
   describeAction,
+  deviceRole,
+  hideRememberReason,
+  rememberMessage,
+  describeCache,
+  describeStepCost,
   attemptDir,
   fileUrl,
   findReportedAttempt,
+  formatCache,
   formatDuration,
+  formatRunCost,
+  formatUsd,
+  formatUsdAgainst,
   parseJsonl,
   parseRoute,
+  parseRunList,
   parseSummary,
   reportedResultStatus,
   runOutcome,
   testAttempts,
   testRoute,
+  testVerdict,
+  toRunListEntry,
+  verdictLabel,
   type Attempt,
   type RunListEntry,
 } from './app/model.js';
-import { HOSTILE, LOGIN_EVENTS, RUN } from './test-helpers.js';
+import {
+  HOSTILE,
+  LOGIN_EVENTS,
+  PAIRING_EVENTS,
+  PAIRING_RUN,
+  REMEMBERED,
+  RUN,
+  RUN_LIMIT_USD,
+  SIGNUP_ATTEMPT_1_EVENTS,
+  SIGNUP_ATTEMPT_2_EVENTS,
+} from './test-helpers.js';
 
 test('parseSummary reads what runSummaryJson writes', () => {
   const s = parseSummary(JSON.parse(JSON.stringify(runSummaryJson(RUN))));
@@ -67,7 +103,7 @@ test('runOutcome follows the exit code: failures, then errors, not started or em
 });
 
 test('compareRuns: newest first, runs without a time last', () => {
-  const r = (id: string, startedAt: string | null): RunListEntry => ({ id, startedAt, suiteName: id, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 } });
+  const r = (id: string, startedAt: string | null): RunListEntry => ({ id, startedAt, suiteName: id, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null });
   const runs = [r('old', '2026-01-01T00:00:00Z'), r('none', null), r('new', '2026-12-01T00:00:00Z'), r('bad', 'x')];
   assert.deepEqual(runs.sort(compareRuns).map((x) => x.id), ['new', 'old', 'bad', 'none']);
 });
@@ -193,16 +229,24 @@ test('buildTimeline groups events by step, keeps text as data', () => {
   assert.equal(open!.status, 'passed');
   assert.equal(open!.durationMs, 4200);
   assert.deepEqual(open!.shots, [{ file: 'screenshot-0001.png' }, { file: 'screenshot-0002.png' }]);
-  assert.deepEqual(open!.actions, ['tap (120, 640)']);
+  assert.deepEqual(open!.actions, [{ text: 'tap (120, 640)', cached: false }]);
   assert.equal(open!.reasoning, 'The app shows a splash; tap Sign in');
   assert.equal(signIn!.status, 'failed');
   assert.equal(signIn!.message, `Screen says ${HOSTILE}`);
   assert.equal(signIn!.reasoning, HOSTILE);
   assert.deepEqual(signIn!.shots, [{ omitted: true }]);
-  assert.deepEqual(signIn!.actions, ['input_text "***"', 'failed tap: no element']);
+  assert.deepEqual(signIn!.actions.map((a) => a.text), ['input_text "***"', 'failed tap: no element']);
   assert.deepEqual(signIn!.assertions, [{ status: 'failed', text: '{"visible":"Welcome"}', message: 'not visible' }]);
-  assert.deepEqual(t.result, { status: 'failed', message: `Screen says ${HOSTILE}`, durationMs: 42000 });
+  assert.deepEqual(t.result, {
+    status: 'failed', message: `Screen says ${HOSTILE}`, durationMs: 42000, type: 'step', reason: null, budgetScope: null,
+    costUsd: 0.03, teardownCostUsd: 0.004, costByRole: [{ role: 'planner', usd: 0.025 }, { role: 'grounder', usd: 0.005 }],
+    cache: { hits: 0, misses: 2, healQueued: 0, healed: null },
+  });
   assert.equal(defaultStep(t), 1);
+  // Live steps: their cost from step-end, the planner's model.
+  assert.deepEqual(open!.cost, { usd: 0.01, inputTokens: null, outputTokens: null, modelCalls: 1, models: ['m'] });
+  assert.deepEqual(open!.verdict, { source: 'step', cause: null });
+  assert.deepEqual(signIn!.verdict, { source: 'step', cause: null });
 });
 
 test('buildTimeline: unfinished steps, unknown records and unsafe screenshot names', () => {
@@ -237,4 +281,385 @@ test('formatDuration', () => {
   assert.equal(formatDuration(4_400), '4s');
   assert.equal(formatDuration(65_000), '1m 5s');
   assert.equal(formatDuration(3_720_000), '1h 2m');
+});
+
+// ---- Verdict source, cost and cache (appolo-gqi.2) ----
+
+test('parseSummary reads cost, budget and cache from what runSummaryJson writes', () => {
+  const s = parseSummary(JSON.parse(JSON.stringify(runSummaryJson(RUN))))!;
+  const [login, signup, logout] = s.tests;
+  // login: its attempt plus teardown; signup: its reported attempt, teardown and the other attempt.
+  assert.equal(login!.costUsd, 0.03 + 0.004);
+  assert.equal(login!.retriedCostUsd, 0);
+  assert.equal(login!.attempts, 1);
+  assert.deepEqual(login!.cache, { hits: 0, misses: 2, healQueued: 0, healed: 0 });
+  assert.equal(signup!.costUsd, 0.012 + 0.002 + 0.02);
+  assert.equal(signup!.retriedCostUsd, 0.02);
+  assert.equal(signup!.attempts, 2);
+  assert.deepEqual(signup!.cache, { hits: 1, misses: 1, healQueued: 1, healed: 1 });
+  assert.deepEqual([logout!.costUsd, logout!.retriedCostUsd, logout!.attempts, logout!.cache], [null, null, null, null]);
+  assert.equal(s.costUsd, login!.costUsd! + signup!.costUsd!);
+  assert.deepEqual(s.cache, { hits: 1, misses: 3, healQueued: 1, healed: 1 });
+  assert.deepEqual(s.budget, { costUsd: RUN.budget.cost.used, limitUsd: RUN_LIMIT_USD, exceeded: false, actionsUsed: RUN.budget.actionsUsed });
+  assert.ok(Math.abs(s.budget!.costUsd - s.costUsd!) < 1e-12, 'the budget report counts the same spend');
+  // The run list entry carries the cost and budget too.
+  const entry = toRunListEntry('.', s);
+  assert.equal(entry.costUsd, s.costUsd);
+  assert.deepEqual(entry.budget, s.budget);
+});
+
+test('parseSummary: an older summary without cost, budget, cache or attempts still reads, with nulls', () => {
+  const old = {
+    schemaVersion: 1, suiteName: 'old', startedAt: null, durationMs: 1000,
+    totals: { tests: 1, passed: 0, flaky: 0, failed: 1, errors: 0, skipped: 0 },
+    tests: [{ id: 'a', name: 'a', file: null, params: null, status: 'failed', type: 'step', reason: null, message: 'm', durationMs: 5, artifacts: [], flakyFailures: [] }],
+  };
+  const s = parseSummary(old)!;
+  assert.deepEqual([s.costUsd, s.budget, s.cache], [null, null, null]);
+  const t = s.tests[0]!;
+  assert.deepEqual([t.costUsd, t.retriedCostUsd, t.attempts, t.cache, t.budgetScope], [null, null, null, null, null]);
+  assert.deepEqual(testVerdict(t), { source: 'step', cause: null });
+});
+
+test('parseSummary drops bad cost, budget, cache and code fields', () => {
+  const s = parseSummary({
+    schemaVersion: 1, tests: [
+      { id: 'a', status: 'failed', type: '<b>x</b>', reason: 'budget', budgetScope: 'RUN', costUsd: -1, retriedCostUsd: 'x', attempts: 0, cache: { hits: -2, misses: 1.5, healQueued: '1', healed: 2 } },
+      { id: 'b', status: 'error', type: 'x'.repeat(33), costUsd: Number.MAX_VALUE, attempts: 2.5, cache: [1, 2] },
+    ],
+    costUsd: 'free', budget: { costUsd: -0.5, limitUsd: 1 }, cache: 'yes',
+  })!;
+  const [a, b] = s.tests;
+  assert.deepEqual([a!.type, a!.reason, a!.budgetScope, a!.costUsd, a!.retriedCostUsd, a!.attempts], [null, 'budget', null, null, null, null]);
+  assert.deepEqual(a!.cache, { hits: 0, misses: 0, healQueued: 0, healed: 2 });
+  assert.deepEqual([b!.type, b!.costUsd, b!.attempts, b!.cache], [null, Number.MAX_VALUE, null, null]);
+  assert.deepEqual([s.costUsd, s.budget, s.cache], [null, null, null]);
+  // A budget without a limit, or a non-boolean `exceeded`.
+  const n = parseSummary({ schemaVersion: 1, tests: [], budget: { costUsd: 0.5, limitUsd: null, exceeded: 'yes', actionsUsed: -1 } })!;
+  assert.deepEqual(n.budget, { costUsd: 0.5, limitUsd: null, exceeded: false, actionsUsed: null });
+});
+
+test('parseRunList keeps only well-formed run entries', () => {
+  const s = parseSummary(runSummaryJson(RUN))!;
+  const good = toRunListEntry('nightly-1', s);
+  const runs = parseRunList(JSON.parse(JSON.stringify({ runs: [good, { ...good, id: '..' }, { ...good, id: 'a/b' }, null, { id: '.', totals: 'x', costUsd: -1, budget: 3 }] })));
+  assert.deepEqual(runs.map((r) => r.id), ['nightly-1', '.']);
+  assert.deepEqual(runs[0], good);
+  assert.deepEqual(runs[1], { id: '.', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null });
+  assert.deepEqual(parseRunList(null), []);
+  assert.deepEqual(parseRunList({ runs: 'x' }), []);
+});
+
+/** Run one ReportTest through the runner's own summary writer and read it back. */
+function verdictOf(t: Partial<ReportTest>, notStarted?: 'budget' | 'cancelled' | 'aborted'): string {
+  const run: ReportRun = notStarted
+    ? { suiteName: 's', startedAt: 0, durationMs: 0, tests: [], notStarted: [{ testId: 't', notStarted }] }
+    : { suiteName: 's', startedAt: 0, durationMs: 0, tests: [{ testId: 't', status: 'passed', message: 'm', durationMs: 1, ...t }] };
+  return verdictLabel(testVerdict(parseSummary(JSON.parse(JSON.stringify(runSummaryJson(run))))!.tests[0]!));
+}
+
+test('testVerdict names what decided each status the runner reports', () => {
+  const failedStep = (cause?: 'stuck' | 'verifier' | 'max-actions') => ({ status: 'failed', ...(cause ? { result: { cause } } : {}) });
+  assert.equal(verdictOf({}), 'Step verdict');
+  assert.equal(verdictOf({ flaky: true }), 'Step verdict');
+  assert.equal(verdictOf({ status: 'failed', cause: 'assertion' }), 'Assertion');
+  assert.equal(verdictOf({ status: 'failed', steps: [failedStep('verifier')] }), 'Verifier');
+  assert.equal(verdictOf({ status: 'failed', steps: [failedStep('stuck')] }), 'Step verdict (stuck: the screen stopped changing)');
+  assert.equal(verdictOf({ status: 'failed', steps: [failedStep('max-actions')] }), "Step verdict (the step's action cap)");
+  assert.equal(verdictOf({ status: 'failed', steps: [failedStep()] }), 'Step verdict');
+  // A failed verdict stands when the budget also tripped.
+  assert.equal(verdictOf({ status: 'failed', reason: 'budget', budgetScope: 'test', steps: [failedStep()] }), 'Step verdict (also hit the test cost limit)');
+  assert.equal(verdictOf({ status: 'failed', cause: 'assertion', reason: 'timeout' }), 'Assertion (also hit the timeout)');
+  assert.equal(verdictOf({ status: 'error', reason: 'timeout' }), 'Budget stop (timeout)');
+  assert.equal(verdictOf({ status: 'error', reason: 'budget', budgetScope: 'run' }), 'Budget stop (run cost limit)');
+  assert.equal(verdictOf({ status: 'error', reason: 'budget', budgetScope: 'actions' }), 'Budget stop (test action total)');
+  assert.equal(verdictOf({ status: 'error', reason: 'cancelled' }), 'Budget stop (run cancelled)');
+  assert.equal(verdictOf({ status: 'error', reason: 'infra' }), 'Infrastructure');
+  assert.equal(verdictOf({ status: 'error', reason: 'setup' }), 'Step verdict (a setup step did not pass)');
+  assert.equal(verdictOf({ status: 'error', cause: 'assertion' }), 'Assertion (could not be evaluated)');
+  assert.equal(verdictOf({ status: 'error' }), 'Step verdict (no verdict: model or device error)');
+  assert.equal(verdictOf({}, 'budget'), 'Budget stop (not started: run cost limit)');
+  assert.equal(verdictOf({}, 'cancelled'), 'Budget stop (not started: run cancelled)');
+  assert.equal(verdictOf({}, 'aborted'), 'Infrastructure (not started: runner error)');
+  // Codes a newer runner may add are shown as they are; a summary without codes still has a verdict.
+  assert.deepEqual(testVerdict({ status: 'error', type: 'quota', reason: 'quota', budgetScope: null }), { source: 'step', cause: 'quota' });
+  assert.deepEqual(testVerdict({ status: 'skipped', type: null, reason: null, budgetScope: null }), { source: 'infra', cause: 'not started' });
+  assert.deepEqual(testVerdict({ status: 'failed', type: 'constructor', reason: null, budgetScope: null }), { source: 'step', cause: 'constructor' });
+});
+
+test('buildTimeline: replayed, live and healed steps, their cost, models and verdicts', () => {
+  const t = buildTimeline(SIGNUP_ATTEMPT_2_EVENTS);
+  const [replayed, healed, assertStep] = t.steps;
+  assert.deepEqual(replayed!.cache, { status: 'hit', actions: 1 });
+  assert.deepEqual(replayed!.actions, [{ text: 'tap (10, 20)', cached: true }]);
+  assert.deepEqual(replayed!.shots, [{ file: 'screenshot-0001.png' }]);
+  assert.deepEqual(replayed!.cost, { usd: 0, inputTokens: 0, outputTokens: 0, modelCalls: 0, models: [] });
+  assert.deepEqual(replayed!.verdict, { source: 'replay', cause: null });
+
+  assert.deepEqual(healed!.cache, { status: 'miss', actions: 0, reason: `selector text=Accept not on screen ${HOSTILE}`, healQueued: 1 });
+  assert.deepEqual(healed!.actions, [{ text: 'tap (30, 40)', cached: false }]);
+  assert.deepEqual(healed!.cost, { usd: 0.012, inputTokens: 1200, outputTokens: 85, modelCalls: 3, models: ['planner-1', 'verifier-1'] });
+  assert.deepEqual(healed!.verify, { verdict: 'pass', reason: 'terms accepted' });
+  assert.deepEqual(healed!.verdict, { source: 'verifier', cause: null });
+  assert.equal(healed!.reasoning, 'Done');
+
+  assert.equal(assertStep!.kind, 'assert');
+  assert.equal(assertStep!.cache, undefined);
+  assert.deepEqual(assertStep!.verdict, { source: 'assertion', cause: null });
+
+  assert.deepEqual(t.result, {
+    status: 'passed', message: 'ok', durationMs: 6000, type: null, reason: null, budgetScope: null,
+    costUsd: 0.012, teardownCostUsd: 0.002, costByRole: [{ role: 'planner', usd: 0.008 }, { role: 'verifier', usd: 0.004 }],
+    cache: { hits: 1, misses: 1, healQueued: 1, healed: null },
+  });
+  assert.deepEqual(testVerdict(t.result!), { source: 'step', cause: null });
+
+  // The first attempt: the verifier failed the step, and its result line says so.
+  const first = buildTimeline(SIGNUP_ATTEMPT_1_EVENTS);
+  assert.deepEqual(first.steps[0]!.verdict, { source: 'verifier', cause: null });
+  assert.deepEqual(first.steps[0]!.verify, { verdict: 'fail', reason: 'still on the form' });
+  assert.equal(first.steps[0]!.cause, 'verifier');
+  assert.equal(first.result!.type, 'verifier');
+  assert.deepEqual(testVerdict(first.result!), { source: 'verifier', cause: null });
+});
+
+test('buildTimeline: the budget stop is the verdict of the step it stopped; step causes and errors', () => {
+  const end = (index: number, status: string, extra: object = {}) => ({ type: 'step-end', step: { index, kind: 'action', text: `s${index}`, status, ...extra } });
+  const t = buildTimeline([
+    end(0, 'passed'),
+    end(1, 'error'),
+    end(5, 'error'),
+    { type: 'result', result: { status: 'error', reason: 'budget', budgetScope: 'run', steps: [] } },
+  ]);
+  assert.deepEqual(t.steps.map((s) => s.verdict), [
+    { source: 'step', cause: null },
+    { source: 'budget', cause: 'run cost limit' },
+    // A later error (a teardown step) is its own.
+    { source: 'step', cause: 'no verdict: model or device error' },
+  ]);
+  assert.equal(t.result!.type, 'budget');
+  const stuck = buildTimeline([end(0, 'failed', { result: { cause: 'stuck' } }), { type: 'result', result: { status: 'failed', steps: [{ status: 'failed', result: { cause: 'stuck' } }] } }]);
+  assert.deepEqual(stuck.steps[0]!.verdict, { source: 'step', cause: 'stuck: the screen stopped changing' });
+  assert.equal(stuck.result!.type, 'stuck');
+  assert.deepEqual(buildTimeline([{ type: 'result', result: { status: 'failed', cause: 'assertion' } }]).result!.type, 'assertion');
+  assert.deepEqual(buildTimeline([{ type: 'result', result: { status: 'error', cause: 'assertion' } }]).result!.type, 'assertion');
+  assert.deepEqual(buildTimeline([{ type: 'result', result: { status: 'error' } }]).result!.type, 'error');
+  // A step still running has no verdict yet.
+  assert.equal(buildTimeline([{ type: 'step-start', index: 0, kind: 'action', text: 'x' }]).steps[0]!.verdict, undefined);
+});
+
+test('buildTimeline: cache records out of order or only in step-end, partial replays, bad values', () => {
+  const t = buildTimeline([
+    // Partial replay: two actions replayed, then live.
+    { type: 'replay', index: 0, status: 'attempt' },
+    { type: 'replay', index: 0, status: 'miss', actions: 2, reason: 'screen mismatch' },
+    // Only the step-end knows: its replay event is missing.
+    { type: 'step-end', step: { index: 1, status: 'passed', replay: { status: 'hit', actions: 3 }, meteredCostUsd: -1, usage: { costUsd: 0.5, inputTokens: -3, outputTokens: 'x' } } },
+    // A replay that never reported a result.
+    { type: 'replay', index: 2, status: 'attempt' },
+    // Unknown status, bad index.
+    { type: 'replay', index: 3, status: 'weird' },
+    { type: 'replay', index: -1, status: 'hit', actions: 1 },
+    // Many models, non-string ids, a long one.
+    ...Array.from({ length: 10 }, (_, i) => ({ type: 'agent', index: 4, event: { type: 'plan', decision: {}, modelId: `m${i % 6}` } })),
+    { type: 'agent', index: 4, event: { type: 'plan', decision: {}, modelId: 7 } },
+    { type: 'agent', index: 5, event: { type: 'verify', verdict: 'maybe', modelId: 'x'.repeat(500) } },
+  ]);
+  const [partial, onlyEnd, pending, unknown, models, verify] = t.steps;
+  assert.deepEqual(partial!.cache, { status: 'miss', actions: 2, reason: 'screen mismatch' });
+  assert.deepEqual(cacheBadge(partial!.cache!), { tone: 'live', label: 'Partly replayed' });
+  assert.deepEqual(onlyEnd!.cache, { status: 'hit', actions: 3 });
+  // meteredCostUsd is negative: the step's own usage stands in; bad token counts are unknown.
+  assert.deepEqual([onlyEnd!.cost.usd, onlyEnd!.cost.inputTokens, onlyEnd!.cost.outputTokens], [0.5, null, null]);
+  assert.deepEqual(pending!.cache, { status: 'attempt', actions: 0 });
+  assert.deepEqual(cacheBadge(pending!.cache!), { tone: 'pending', label: 'Replaying' });
+  assert.equal(unknown!.cache, undefined);
+  assert.equal(models!.cost.modelCalls, 11);
+  assert.deepEqual(models!.cost.models, ['m0', 'm1', 'm2', 'm3']);
+  assert.equal(models!.cost.models.length, MAX_MODELS);
+  assert.equal(verify!.verify, undefined);
+  assert.equal(verify!.cost.models[0]!.length, 80);
+});
+
+test('formatUsd and formatUsdAgainst agree with the runner', () => {
+  for (const n of [0, 0.001, 0.0042, 0.0099, 0.01, 0.068, 1, 12.345]) assert.equal(formatUsd(n), runnerFormatUsd(n), String(n));
+  assert.equal(formatUsd(null), 'NA');
+  assert.equal(formatUsd(Number.NaN), 'NA');
+  for (const [used, limit, exceeded] of [[0.996, 1, false], [1, 1, true], [0.068, 0.1, false], [0.0004, 0.001, false], [2, 1, true], [0.00999, 0.01, false]] as const) {
+    assert.equal(formatUsdAgainst(used, limit, exceeded), runnerFormatUsdAgainst({ used, limit, exceeded, fraction: used / limit }), `${used} / ${limit}`);
+  }
+});
+
+test('formatRunCost: against the limit with a percent that never contradicts it', () => {
+  const budget = (costUsd: number, limitUsd: number | null, exceeded: boolean) => ({ costUsd, limitUsd, exceeded, actionsUsed: 0 });
+  assert.equal(formatRunCost(0.068, budget(0.068, 0.1, false)), '$0.07 / $0.10 (68%)');
+  assert.equal(formatRunCost(0.996, budget(0.996, 1, false)), '$0.996 / $1.000 (99%)');
+  assert.equal(formatRunCost(1.2, budget(1.2, 1, true)), '$1.20 / $1.00 (120%)');
+  assert.equal(formatRunCost(0.5, budget(0.5, null, false)), '$0.50 (no limit)');
+  assert.equal(formatRunCost(0, budget(0, 0, true)), '$0.00 / $0.00');
+  assert.equal(formatRunCost(0.25, null), '$0.25');
+  assert.equal(formatRunCost(null, null), 'NA');
+});
+
+test('cache and step cost text', () => {
+  assert.equal(formatCache({ hits: 3, misses: 1, healQueued: 1, healed: 1 }), '3 replayed · 1 live · 1 healed');
+  assert.equal(formatCache({ hits: 0, misses: 2, healQueued: 2, healed: 1 }), '0 replayed · 2 live · 1 healed (2 queued)');
+  assert.equal(formatCache({ hits: 1, misses: 1, healQueued: 1, healed: null }), '1 replayed · 1 live · 1 heal queued');
+  assert.deepEqual(cacheBadge({ status: 'hit', actions: 2 }), { tone: 'replayed', label: 'Replayed' });
+  assert.deepEqual(cacheBadge({ status: 'miss', actions: 0 }), { tone: 'live', label: 'Live' });
+  assert.deepEqual(cacheBadge({ status: 'miss', actions: 0, healQueued: 2 }), { tone: 'healed', label: 'Healed' });
+  assert.equal(describeCache({ status: 'hit', actions: 1 }), 'replayed 1 action from the cache');
+  assert.equal(describeCache({ status: 'miss', actions: 2, reason: 'gone', healQueued: 3 }), 'replayed 2 actions, then ran live; miss: gone; new entry of 3 actions queued to replace the cached one');
+  assert.equal(describeCache({ status: 'attempt', actions: 0 }), 'replay from the cache started');
+  assert.equal(describeStepCost({ usd: 0.012, inputTokens: 1200, outputTokens: 85, modelCalls: 1, models: ['m'] }), '$0.01 · 1200 in / 85 out tokens · 1 model call (m)');
+  assert.equal(describeStepCost({ usd: null, inputTokens: null, outputTokens: null, modelCalls: 0, models: [] }), 'NA');
+});
+
+// ---- Multi-device tests and shared memory ----
+
+test('buildTimeline: each step\'s device role; remember steps by key, never their value', () => {
+  const t = buildTimeline(PAIRING_EVENTS);
+  assert.deepEqual(t.steps.map((s) => [s.index, s.kind, s.device, s.memoryKey, s.status]), [
+    [0, 'remember', 'alice', 'code', 'passed'],
+    [1, 'action', 'bob', undefined, 'passed'],
+    [2, 'remember', 'bob', 'echo', 'passed'],
+    [3, 'assert', 'alice', undefined, 'passed'],
+    [4, 'remember', 'bob', 'again', 'failed'],
+  ]);
+  const [code, open, echo, , again] = t.steps;
+  // The text names the key and the selector as written: placeholders, not values.
+  assert.equal(code!.text, 'remember code: text of id:pair_code');
+  assert.equal(echo!.text, 'remember echo: text of id:row-${memory.code}');
+  // The runner's messages quote the filled selector and the matches' text; the report's do not.
+  assert.equal(code!.message, 'remembered code (the value is not shown: it may be a secret)');
+  assert.equal(echo!.message, 'remembered echo (the value is not shown: it may be a secret)');
+  assert.equal(again!.message, 'could not remember again: 2 elements matched, not one');
+  assert.equal(open!.message, 'done');
+  assert.deepEqual(open!.actions, [{ text: 'tap (50, 60)', cached: false }]);
+  assert.deepEqual([code!.verdict, again!.verdict], [{ source: 'step', cause: null }, { source: 'step', cause: null }]);
+  assert.equal(t.result!.message, 'step 5 (remember again: text of id:code): could not remember again: 2 elements matched, not one');
+  assert.equal(defaultStep(t), 4);
+  assert.ok(JSON.stringify(PAIRING_EVENTS).includes(REMEMBERED), 'the fixture holds the value where the runner writes it');
+  assert.ok(!JSON.stringify(t).includes(REMEMBERED), 'the timeline does not');
+  assert.ok(!JSON.stringify(t).includes(HOSTILE), 'nor the other match\'s screen text');
+});
+
+test('parseSummary: a failed remember step quoted in the test message loses its reason', () => {
+  const s = parseSummary(JSON.parse(JSON.stringify(runSummaryJson(PAIRING_RUN))))!;
+  const raw = runSummaryJson(PAIRING_RUN).tests[0]!.message!;
+  assert.ok(raw.includes(REMEMBERED));
+  assert.equal(s.tests[0]!.message, 'step 5 (remember again: text of id:code): could not remember again: 2 elements matched, not one');
+  // An earlier attempt's message (flakyFailures) too.
+  const retried = parseSummary(runSummaryJson({ ...PAIRING_RUN, tests: [{ ...PAIRING_RUN.tests[0]!, status: 'passed', flaky: true, flakyFailures: [raw] }] }))!;
+  assert.deepEqual(retried.tests[0]!.flakyFailures, [s.tests[0]!.message]);
+  assert.ok(!JSON.stringify(s).includes(REMEMBERED));
+});
+
+test('rememberMessage: a fixed reason for each way runTest fails a remember step; anything else is not shown', () => {
+  const failed = (m: string): string => rememberMessage('code', 'failed', m);
+  const v = REMEMBERED;
+  for (const [runner, shown] of [
+    [`remember code: "id:code": ambiguous selector (3 matches): TextView#code "${v}", TextView "x", TextView "y" after 5000 ms (9 attempts)`, '3 elements matched, not one'],
+    [`remember code: "id:code" has text "${v}" once on a frame that was not stable, not yet confirmed after 5000 ms (9 attempts)`, 'the text read was not confirmed by a second reading in time'],
+    [`remember code: "id:row-${v}" is not visible after 5000 ms (9 attempts)`, 'no element matched'],
+    [`remember code: "id:row-${v}" has no text after 5000 ms (9 attempts)`, 'the element has no text'],
+    [`remember code: could not read the screen: observe timed out after 5000 ms (1 attempt)`, 'the screen could not be read'],
+    [`remember code: invalid selector: bad "id:${v}["`, 'invalid selector'],
+    [`remember code: the text read contains "\${", which is not allowed (it could form a placeholder)`, 'the text read contains "${", which is not allowed'],
+    ['remember code: aborted', 'aborted'],
+    ['aborted; the step was still running 2000 ms later', 'aborted'],
+    ['memory "pin" was not set (the step that remembers it did not run)', 'memory "pin" was not set (the step that remembers it did not run)'],
+    ['a remembered value joins the text next to it into ${secrets.…}, which is not allowed', 'a remembered value would join its selector into a ${...} reference'],
+  ] as const) {
+    assert.equal(failed(runner), `could not remember code: ${shown}`, runner);
+  }
+  // A message in no known form (a newer runner, an unexpected error): no reason at all.
+  assert.equal(failed(`unexpected error: ${v}`), 'could not remember code (the reason is not shown: it can hold screen text)');
+  assert.equal(failed(`memory "${HOSTILE}" was not set`), 'could not remember code (the reason is not shown: it can hold screen text)');
+  assert.equal(rememberMessage(undefined, 'error', v), 'could not remember a value (the reason is not shown: it can hold screen text)');
+  assert.equal(rememberMessage('code', 'passed', `remembered code (6 characters) from "id:${v}"`), 'remembered code (the value is not shown: it may be a secret)');
+  assert.equal(rememberMessage('code', 'unfinished', v), '');
+});
+
+test('hideRememberReason: only the part a remember step wrote is replaced', () => {
+  const v = REMEMBERED;
+  assert.equal(
+    hideRememberReason(`run cancelled; step 2 (remember code: text of id:a): remember code: "id:a" has text "${v}" once on a frame that was not stable, not yet confirmed after 9 ms (1 attempt)`),
+    'run cancelled; step 2 (remember code: text of id:a): could not remember code: the text read was not confirmed by a second reading in time',
+  );
+  assert.equal(
+    hideRememberReason(`setup step 1 (remember code: text of id:a\nb): remember code: "id:a\nb" has no text ${v}`),
+    'setup step 1 (remember code: text of id:a\nb): could not remember code: the element has no text',
+  );
+  // A selector holding "): " ends the quoted text early: more is hidden, never less.
+  assert.ok(!hideRememberReason(`step 1 (remember k: text of id:a): b): remember k: "id:a): b" is not visible ${v}`).includes(v));
+  for (const other of ['all steps passed', `step 1 (Type ${v}): stuck`, 'step 1 (remember: x): y']) assert.equal(hideRememberReason(other), other);
+  // Many openings and no close: returned as it is, in linear time (a lazy regex would take minutes).
+  const long = '(remember a: text of '.repeat(100_000);
+  assert.equal(hideRememberReason(long), long);
+  assert.equal(hideRememberReason(`${long}x): ${v}`), `${long}x): could not remember a (the reason is not shown: it can hold screen text)`);
+});
+
+test('buildTimeline checks the device role and kind; a remember step in another form shows no text', () => {
+  assert.equal(deviceRole('alice'), 'alice');
+  assert.equal(deviceRole('b0b_2-x'), 'b0b_2-x');
+  for (const bad of ['Alice', '1bob', '', 'a'.repeat(65), `a${HOSTILE}`, 'a b', 7, null]) assert.equal(deviceRole(bad), undefined, String(bad));
+  const t = buildTimeline([
+    { type: 'step-start', index: 0, kind: 'remember', text: `remember the code ${REMEMBERED}`, device: HOSTILE },
+    { type: 'step-end', step: { index: 0, kind: 'remember', status: 'passed', device: 'Alice', message: `remembered ${REMEMBERED}` } },
+    { type: 'step-start', index: 1, kind: '<b>x</b>', text: 'x', device: 'bob' },
+    { type: 'step-end', step: { index: 1, kind: 'action', status: 'passed', device: ['bob'] } },
+    // A step-end's role is the final word.
+    { type: 'step-start', index: 2, kind: 'action', text: 'y', device: 'alice' },
+    { type: 'step-end', step: { index: 2, kind: 'action', status: 'passed', device: 'bob' } },
+    // A remember step still running: no message yet.
+    { type: 'step-start', index: 3, kind: 'remember', text: 'remember pin: text of id:pin', device: 'bob' },
+  ]);
+  assert.deepEqual(t.steps.map((s) => [s.kind, s.text, s.device, s.memoryKey, s.message]), [
+    ['remember', 'remember', undefined, undefined, 'remembered a value (the value is not shown: it may be a secret)'],
+    ['action', 'x', 'bob', undefined, ''],
+    ['action', 'y', 'bob', undefined, ''],
+    ['remember', 'remember pin: text of id:pin', 'bob', 'pin', ''],
+  ]);
+});
+
+test('the runner\'s own events for a multi-device test with memory: roles and keys shown, values never', async () => {
+  const source = { file: 'tests/pairing.yaml', flows: [] };
+  const remember = (as: string, selector: string, device: string): ResolvedStep => ({ kind: 'remember', as, selector, source, device });
+  const t: CompiledTest = {
+    id: 'pairing', name: 'pairing', file: 'tests/pairing.yaml', relativePath: 'pairing.yaml', tags: [], retries: 0,
+    devices: [{ role: 'alice' }, { role: 'bob' }],
+    setup: [], expected_state: [], teardown: [], secrets: [], memory: ['again', 'code', 'echo'],
+    steps: [remember('code', 'id:pair_code', 'alice'), remember('echo', 'id:row-${memory.code}', 'bob'), remember('again', 'id:code', 'bob')],
+  };
+  // Devices that only show a screen: remember steps read it and take no action (and no model is called).
+  const node = (id: string, text: string) => ({ index: 0, role: 'android.widget.TextView', id, text, bounds: { x: 0, y: 0, width: 100, height: 40 }, enabled: true, children: [] });
+  const device = (id: string, hierarchy: unknown[]) => ({
+    device: { id, platform: 'android', kind: 'emulator', name: id, osVersion: '1' },
+    waitForStable: async () => ({ screenshot: new Uint8Array(), hierarchy, foregroundApp: 'com.example', takenAt: 0, screen: { width: 1080, height: 2400 }, stable: true, waitedMs: 0, polls: 1 }),
+  }) as unknown as RunTestInput['driver'];
+  const alice = device('emulator-5554', [node('pair_code', REMEMBERED)]);
+  const bob = device('emulator-5556', [node(`row-${REMEMBERED}`, REMEMBERED), node('code', REMEMBERED), node('code', 'other')]);
+  const events: TestEvent[] = [];
+  let result: TestResult | undefined;
+  const r = await runTest({
+    test: t, driver: alice, devices: { alice: { driver: alice }, bob: { driver: bob } },
+    llm: (() => ({})) as unknown as RunTestInput['llm'], budget: new RunBudget().startTest(t), assertionTimeoutMs: 300,
+    sink: { onEvent: (e) => events.push(e), finish: (x) => { result = x; } },
+  });
+  assert.equal(r.status, 'failed', r.message);
+  // As the CLI sink writes them: JSON lines, the result last.
+  const records = JSON.parse(JSON.stringify([...events, { type: 'result', result }])) as unknown[];
+  const timeline = buildTimeline(records);
+  assert.deepEqual(timeline.steps.map((s) => [s.kind, s.device, s.memoryKey, s.status, s.text, s.message]), [
+    ['remember', 'alice', 'code', 'passed', 'remember code: text of id:pair_code', 'remembered code (the value is not shown: it may be a secret)'],
+    ['remember', 'bob', 'echo', 'passed', 'remember echo: text of id:row-${memory.code}', 'remembered echo (the value is not shown: it may be a secret)'],
+    ['remember', 'bob', 'again', 'failed', 'remember again: text of id:code', 'could not remember again: 2 elements matched, not one'],
+  ]);
+  const summary = parseSummary(JSON.parse(JSON.stringify(runSummaryJson({ suiteName: 'pairing', startedAt: 0, durationMs: 1, tests: [{ ...r, artifacts: [] }] }))))!;
+  assert.equal(summary.tests[0]!.message, 'step 3 (remember again: text of id:code): could not remember again: 2 elements matched, not one');
+  // The runner writes the value (the filled selector, the matches' text); the report never shows it.
+  assert.ok(JSON.stringify(records).includes(REMEMBERED));
+  assert.ok(!JSON.stringify(timeline).includes(REMEMBERED));
+  assert.ok(!JSON.stringify(summary).includes(REMEMBERED));
 });

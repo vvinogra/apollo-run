@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
-import { buildTimeline, parseSummary, testAttempts, type RunListEntry } from './app/model.js';
+import { buildTimeline, parseSummary, testAttempts, toRunListEntry, type RunListEntry } from './app/model.js';
 import { renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
-import { HOSTILE, LOGIN_EVENTS, RUN } from './test-helpers.js';
+import { HOSTILE, LOGIN_EVENTS, PAIRING_EVENTS, PAIRING_RUN, REMEMBERED, RUN, SIGNUP_ATTEMPT_2_EVENTS } from './test-helpers.js';
 
 /** The part of the DOM the views use: elements with attributes and children, and text nodes. */
 class FakeNode {
@@ -39,9 +39,9 @@ const elements = (el: unknown, tag: string): FakeNode[] => nodes(el).filter((n) 
 const attemptTabs = (el: unknown): FakeNode[] => nodes(el).filter((n) => /^attempt-tab( |$)/.test(n.attrs.get('class') ?? ''));
 
 /** Hostile text only ever lands in text nodes; no element or event handler comes from data. */
-function assertInert(el: unknown): void {
+function assertInert(el: unknown, { shown = true } = {}): void {
   const all = nodes(el);
-  assert.ok(all.some((n) => n.tag === '#text' && n.text!.includes(HOSTILE)), 'the hostile text is shown');
+  if (shown) assert.ok(all.some((n) => n.tag === '#text' && n.text!.includes(HOSTILE)), 'the hostile text is shown');
   assert.equal(all.filter((n) => n.tag === 'script').length, 0);
   for (const n of all) {
     for (const [k, v] of n.attrs) {
@@ -56,7 +56,7 @@ function assertInert(el: unknown): void {
 const summary = parseSummary(runSummaryJson(RUN))!;
 
 test('run list links each run', () => {
-  const runs: RunListEntry[] = [{ id: '.', suiteName: HOSTILE, startedAt: '2026-12-13T10:00:00Z', durationMs: 1000, totals: summary.totals }];
+  const runs: RunListEntry[] = [{ id: '.', suiteName: HOSTILE, startedAt: '2026-12-13T10:00:00Z', durationMs: 1000, totals: summary.totals, costUsd: null, budget: null }];
   const el = renderRunList(doc, runs);
   assertInert(el);
   assert.deepEqual(elements(el, 'a').map((a) => a.attrs.get('href')), ['#/run/.']);
@@ -147,4 +147,164 @@ test('test view of a retried test: one tab per attempt, links stay on the shown 
   const once = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, attempts: testAttempts(summary.tests[0]!), attempt: 1, reportedAttempt: 1, events: { timeline, dir: 'tests/login', badLines: 0 } });
   assert.equal(attemptTabs(once).length, 0);
   assert.ok(nodes(once).filter((n) => n.attrs.get('class')?.startsWith('step-button')).every((n) => !n.attrs.get('href')!.includes('/attempt/')));
+});
+
+// ---- Verdict source, cost and cache (appolo-gqi.2) ----
+
+const byClass = (el: unknown, cls: string): FakeNode[] => nodes(el).filter((n) => (n.attrs.get('class') ?? '').split(' ').includes(cls));
+/** The value of each meta card, by label. */
+const cards = (el: unknown): Record<string, string> =>
+  Object.fromEntries(byClass(el, 'detail-meta-card').map((c) => [c.children[0]!.textContent, c.children[1]!.textContent]));
+
+test('run list: cost against the run budget', () => {
+  const el = renderRunList(doc, [toRunListEntry('.', summary), { ...toRunListEntry('old', summary), costUsd: null, budget: null }]);
+  assert.deepEqual(elements(el, 'th').map((th) => th.textContent), ['Suite', 'Started', 'Duration', 'Passed', 'Cost', 'Status']);
+  assert.deepEqual(byClass(el, 'cost-cell').map((c) => c.textContent), ['$0.07 / $0.10 (68%)', 'NA']);
+  const over = renderRunList(doc, [{ ...toRunListEntry('.', summary), budget: { costUsd: 0.2, limitUsd: 0.1, exceeded: true, actionsUsed: 3 } }]);
+  assert.deepEqual(byClass(over, 'over-budget').map((c) => c.textContent), ['$0.20 / $0.10 (200%)']);
+});
+
+test('run view: verdict source and cost per test, run cost against budget and cache totals', () => {
+  const el = renderRun(doc, '.', summary);
+  assertInert(el);
+  assert.deepEqual(elements(el, 'th').map((th) => th.textContent), ['Test', 'Duration', 'Status', 'Decided by', 'Cost', 'Message']);
+  assert.deepEqual(byClass(el, 'verdict-cell').map((c) => c.textContent), ['Step verdict', 'Step verdict', 'Budget stop (not started: run cancelled)']);
+  assert.deepEqual(byClass(el, 'cost-cell').map((c) => c.textContent), ['$0.03', '$0.03 (1 other attempt $0.02)', 'NA']);
+  const c = cards(el);
+  assert.equal(c['Cost / budget'], '$0.07 / $0.10 (68%)');
+  assert.equal(c['Replay cache'], '1 replayed · 3 live · 1 healed');
+  assert.equal(byClass(el, 'over-budget').length, 0);
+});
+
+test('run view of an older summary: no cost or cache cards it cannot fill', () => {
+  const old = JSON.parse(JSON.stringify(runSummaryJson(RUN))) as Record<string, unknown> & { tests: Record<string, unknown>[] };
+  delete old.budget;
+  delete old.cache;
+  delete old.costUsd;
+  for (const t of old.tests) for (const k of ['costUsd', 'retriedCostUsd', 'attempts', 'cache']) delete t[k];
+  const s = parseSummary(old)!;
+  const el = renderRun(doc, '.', s);
+  assertInert(el);
+  const c = cards(el);
+  assert.equal(c.Cost, 'NA');
+  assert.equal(c['Replay cache'], undefined);
+  assert.deepEqual(byClass(el, 'cost-cell').map((x) => x.textContent), ['NA', 'NA', 'NA']);
+  const t = renderTest(doc, { runId: '.', suiteName: 'smoke', test: s.tests[1]! });
+  assert.equal(cards(t).Cost, 'NA');
+  assert.equal(cards(t)['Replay cache'], undefined);
+});
+
+test('test view: verdict, cost over every attempt, cache; the shown attempt and its steps', () => {
+  const flaky = summary.tests[1]!;
+  const attempts = testAttempts(flaky);
+  const timeline = buildTimeline(SIGNUP_ATTEMPT_2_EVENTS);
+  const at = (step: number) => renderTest(doc, { runId: '.', suiteName: 'smoke', test: flaky, attempts, attempt: 2, reportedAttempt: 2, events: { timeline, dir: 'attempts/2/auth/signup[0]', badLines: 0 }, step });
+  const el = at(1);
+  assertInert(el);
+  const c = cards(el);
+  assert.equal(c['Decided by'], 'Step verdict');
+  assert.equal(c.Cost, '$0.03 (1 other attempt $0.02)');
+  assert.equal(c['Replay cache'], '1 replayed · 1 live · 1 healed');
+  // The attempt's own result line: its verdict, spend with teardown and roles apart, its cache use.
+  const summaryEl = byClass(el, 'attempt-summary')[0]!;
+  assert.deepEqual(byClass(summaryEl, 'attempt-fact').map((f) => f.textContent), [
+    'Decided by Step verdict',
+    'Cost $0.01 + teardown $0.0020',
+    'By role planner $0.0080 · verifier $0.0040',
+    'Cache 1 replayed · 1 live · 1 heal queued',
+  ]);
+  assert.match(summaryEl.textContent, /^Attempt 2Passed/);
+  // Each step row: its cache badge and cost.
+  const rows = byClass(el, 'step-button');
+  assert.deepEqual(rows.map((r) => byClass(r, 'step-badges')[0]?.children.map((b) => [b.attrs.get('class'), b.textContent])), [
+    [['cache-badge replayed', 'Replayed'], ['cost-chip', '$0.00']],
+    [['cache-badge healed', 'Healed'], ['cost-chip', '$0.01']],
+    [['cost-chip', '$0.00']],
+  ]);
+  // The selected step: what decided it, the verifier's verdict, its cost and cache use.
+  const facts = byClass(el, 'step-fact').map((f) => f.textContent);
+  assert.deepEqual(facts, [
+    'Decided by Verifier',
+    'Verifier pass: terms accepted',
+    'Cost $0.01 · 1200 in / 85 out tokens · 3 model calls (planner-1, verifier-1)',
+    `Cache ran live; miss: selector text=Accept not on screen ${HOSTILE}; new entry of 1 action queued to replace the cached one`,
+  ]);
+  // A replayed step: its actions are marked as coming from the cache.
+  const replayed = at(0);
+  assertInert(replayed, { shown: false });
+  assert.ok(byClass(replayed, 'step-fact').some((f) => f.textContent === 'Decided by Replayed from cache'));
+  const actions = elements(byClass(replayed, 'step-actions')[0], 'li');
+  assert.deepEqual(actions.map((li) => [byClass(li, 'cache-badge').length, li.textContent]), [[1, 'cache tap (10, 20)']]);
+  // An assert step.
+  assert.ok(byClass(at(2), 'step-fact').some((f) => f.textContent === 'Decided by Assertion'));
+});
+
+test('test view of a test that ran once: "This run" summary from its result line', () => {
+  const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, attempts: testAttempts(summary.tests[0]!), attempt: 1, reportedAttempt: 1, events: { timeline: buildTimeline(LOGIN_EVENTS), dir: 'tests/login', badLines: 0 } });
+  assertInert(el);
+  const s = byClass(el, 'attempt-summary')[0]!;
+  assert.match(s.textContent, /^This runFailed/);
+  assert.deepEqual(byClass(s, 'attempt-fact').map((f) => f.textContent), [
+    'Decided by Step verdict',
+    'Cost $0.03 + teardown $0.0040',
+    'By role planner $0.03 · grounder $0.0050',
+    'Cache 0 replayed · 2 live · 0 heal queued',
+  ]);
+  assert.equal(cards(el).Cost, '$0.03');
+  // No result line yet (a test still running): no summary.
+  const running = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(LOGIN_EVENTS.slice(0, 3)), dir: 'tests/login', badLines: 0 } });
+  assert.equal(byClass(running, 'attempt-summary').length, 0);
+});
+
+// ---- Multi-device tests and shared memory ----
+
+/** No text node or attribute of the tree holds `value`. */
+function assertNowhere(el: unknown, value: string): void {
+  for (const n of nodes(el)) {
+    assert.ok(!(n.text ?? '').includes(value), `text node ${JSON.stringify(n.text)}`);
+    for (const [k, v] of n.attrs) assert.ok(!v.includes(value), `attribute ${k}=${v}`);
+  }
+}
+
+test('test view of a multi-device test: each step\'s role; remember steps by key, never their value', () => {
+  const pairing = parseSummary(runSummaryJson(PAIRING_RUN))!.tests[0]!;
+  const timeline = buildTimeline(PAIRING_EVENTS);
+  const at = (step?: number) => renderTest(doc, {
+    runId: '.', suiteName: 'pairing', test: pairing, attempts: testAttempts(pairing), attempt: 1, reportedAttempt: 1,
+    events: { timeline, dir: 'tests/pairing', badLines: 0 }, ...(step !== undefined ? { step } : {}),
+  });
+  const el = at();
+  assertInert(el, { shown: false });
+  const rows = byClass(el, 'step-button');
+  assert.deepEqual(rows.map((r) => byClass(r, 'step-kind')[0]!.textContent), [
+    '1 · remember · alice', '2 · action · bob', '3 · remember · bob', '4 · assert · alice', '5 · remember · bob',
+  ]);
+  assert.deepEqual(rows.map((r) => byClass(r, 'device-chip').map((c) => c.textContent)), [['alice'], ['bob'], ['bob'], ['alice'], ['bob']]);
+  assert.deepEqual(rows.map((r) => byClass(r, 'step-title')[0]!.textContent), [
+    'remember code: text of id:pair_code', 'Open the pairing screen', 'remember echo: text of id:row-${memory.code}', '{"visible":"Paired"}', 'remember again: text of id:code',
+  ]);
+  // It opens on the remember step that failed: its key and a fixed reason, not the matches' text.
+  const selected = rows.find((r) => r.attrs.get('class') === 'step-button is-selected')!;
+  assert.equal(selected.attrs.get('href'), '#/run/./test/pairing/step/4');
+  assert.equal(byClass(selected, 'step-message')[0]!.textContent, 'could not remember again: 2 elements matched, not one');
+  assert.deepEqual(byClass(selected, 'step-fact').map((f) => f.textContent), ['Remembers ${memory.again}', 'Decided by Step verdict', 'Cost $0.00 · 0 in / 0 out tokens']);
+  // The test's own message quotes that step the same way.
+  assert.equal(byClass(el, 'analysis-card')[0]!.textContent, 'step 5 (remember again: text of id:code): could not remember again: 2 elements matched, not one');
+  // A passed remember step whose runner message quotes the value in its filled selector.
+  const echo = rows.find((r) => r.attrs.get('href') === '#/run/./test/pairing/step/2')!;
+  assert.equal(byClass(at(2), 'step-message')[0]!.textContent, 'remembered echo (the value is not shown: it may be a secret)');
+  assert.equal(byClass(echo, 'step-message').length, 0, 'only the selected step is expanded');
+  // Whichever step is open, the value is nowhere: not in a text node, not in an attribute.
+  for (const step of [undefined, 0, 1, 2, 3, 4]) assertNowhere(at(step), REMEMBERED);
+  // The run view's message cell too.
+  const run = renderRun(doc, '.', parseSummary(runSummaryJson(PAIRING_RUN))!);
+  assertInert(run, { shown: false });
+  assertNowhere(run, REMEMBERED);
+  assert.equal(byClass(run, 'message-cell')[0]!.textContent, 'step 5 (remember again: text of id:code): could not remember again: 2 elements matched, not one');
+});
+
+test('test view of a one-device test: no device role', () => {
+  const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(LOGIN_EVENTS), dir: 'tests/login', badLines: 0 } });
+  assert.equal(byClass(el, 'device-chip').length, 0);
+  assert.deepEqual(byClass(el, 'step-kind').map((k) => k.textContent), ['1 · action', '2 · action']);
 });

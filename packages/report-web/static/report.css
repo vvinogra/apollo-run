@@ -2,7 +2,8 @@
    Source: packages/report-web/src/ui/styles/shared.css, run-index.css and run-detail.css.
    Changes: a subset for the run list, run and test views; variables on :root instead of the
    embeddable .fr-report-ui scope; screenshot panel and thumbnails instead of the video player;
-   step rows are links; a flaky tone; attempt tabs. */
+   step rows are links; a flaky tone; attempt tabs; verdict, cost and replay-cache badges; the
+   device role of a multi-device step. */
 
 :root {
   --bg: #F4F7FE;
@@ -98,6 +99,33 @@ th { color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap
 .attempt-tab:hover { text-decoration: none; background: var(--selected); }
 .attempt-tab.is-selected { border-color: var(--accent); color: var(--accent); }
 
+/* Cost and budget */
+.cost-cell { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.verdict-cell { color: var(--muted); }
+.over-budget, .detail-meta-card.over-budget span { color: var(--failure); }
+.detail-meta-card.over-budget { border-color: rgba(238, 93, 80, 0.4); }
+
+/* The shown attempt's own result */
+.attempt-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 14px 18px;
+  border: 1px solid var(--border); border-radius: 16px; background: var(--panel); font-size: 13px;
+}
+.attempt-summary-title { font-size: 14px; }
+.attempt-fact, .step-fact { overflow-wrap: anywhere; }
+.fact-label { color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* Replay cache and cost badges */
+.step-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cache-badge, .cost-chip {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; white-space: nowrap; font-family: "DM Sans", "Helvetica Neue", Arial, sans-serif;
+}
+.cache-badge.replayed { background: rgba(67, 24, 255, 0.1); color: var(--accent); }
+.cache-badge.live { background: rgba(112, 126, 174, 0.14); color: var(--muted); }
+.cache-badge.healed { background: rgba(5, 205, 153, 0.14); color: #04a37a; }
+.cache-badge.pending { background: rgba(255, 146, 12, 0.14); color: var(--warning); }
+.cost-chip { background: var(--panel-alt); color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* Workspace: screenshot left, steps right */
 .workspace {
   display: grid; grid-template-columns: minmax(300px, 0.8fr) minmax(300px, 1.2fr);
@@ -127,6 +155,10 @@ th { color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap
 .step-icon.error, .step-icon.flaky { background: var(--warning); }
 .step-icon.aborted { background: var(--aborted); }
 .step-kind { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+.device-chip {
+  display: inline-block; padding: 0 6px; border-radius: 999px; background: rgba(67, 24, 255, 0.1); color: var(--accent);
+  font-weight: 700; text-transform: none; letter-spacing: 0; overflow-wrap: anywhere;
+}
 .step-title { font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
 .duration-chip { padding: 6px 10px; border-radius: 999px; background: var(--panel-alt); color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
 .step-expanded { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(188, 197, 225, 0.65); display: flex; flex-direction: column; gap: 8px; font-size: 13px; }

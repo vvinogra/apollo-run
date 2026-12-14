@@ -492,12 +492,14 @@ test('summary.json: deterministic run data from the same input, no step text', (
   assert.deepEqual({ ...json, tests: undefined }, {
     schemaVersion: 1, suiteName: 'appolo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
     totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1 },
-    costUsd: 0.36, tests: undefined, budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
+    costUsd: 0.36, cache: null, tests: undefined, budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });
   assert.deepEqual(json.tests[0], {
     id: 'auth/login[0]', name: 'auth/login[0] [user=a]', file: 'e2e/auth/login.yaml', params: { user: 'a' }, status: 'flaky',
-    type: null, reason: null, budgetScope: null, message: 'all steps passed', durationMs: 1234, costUsd: 0.12, artifacts: ['a.png'], flakyFailures: [],
+    type: null, reason: null, budgetScope: null, message: 'all steps passed', durationMs: 1234, costUsd: 0.12,
+    retriedCostUsd: 0, attempts: 1, cache: null, artifacts: ['a.png'], flakyFailures: [],
   });
+  assert.deepEqual(json.tests.map((t) => [t.retriedCostUsd, t.attempts, t.cache]).at(-1), [null, null, null], 'a test that did not start');
   assert.deepEqual(json.tests.map((t) => [t.id, t.status, t.type, t.reason, t.budgetScope]), [
     ['auth/login[0]', 'flaky', null, null, null],
     ['cart', 'failed', 'assertion', null, null],
@@ -506,6 +508,31 @@ test('summary.json: deterministic run data from the same input, no step text', (
   ]);
   const keys = (o: object): string[] => Object.keys(o);
   assert.deepEqual(keys(json.tests[3]!), keys(json.tests[0]!), 'every test has the same fields');
+});
+
+test('summary.json: attempts, retried spend and replay-cache counts per test and for the run', () => {
+  const tests = [
+    result({
+      testId: 'retried', meteredCostUsd: 0.1, teardown: { status: 'passed', skipped: false, message: '', steps: [], costUsd: 0.02, usage: zero, durationMs: 1 },
+      retriedCostUsd: 0.25, attempts: 3, cache: { hits: 4, misses: 2, healQueued: 1, healed: 1 },
+    }),
+    // healed is unknown on a result the write never reached: counted as 0, like the budget report.
+    result({ testId: 'cached', cache: { hits: 1, misses: 0, healQueued: 1 } }),
+    result({ testId: 'live' }),
+  ];
+  const json = runSummaryJson(run(tests));
+  assert.deepEqual(json.tests.map((t) => [t.id, t.costUsd, t.retriedCostUsd, t.attempts, t.cache]), [
+    ['retried', 0.1 + 0.02 + 0.25, 0.25, 3, { hits: 4, misses: 2, healQueued: 1, healed: 1 }],
+    ['cached', 0.12, 0, 1, { hits: 1, misses: 0, healQueued: 1, healed: 0 }],
+    ['live', 0.12, 0, 1, null],
+  ]);
+  assert.deepEqual(json.cache, { hits: 5, misses: 2, healQueued: 2, healed: 1 });
+  assert.equal(runSummaryJson(run([result()])).cache, null);
+  assert.equal(runSummaryJson(run([result({ retriedCostUsd: Number.NaN })])).tests[0]!.retriedCostUsd, null);
+  // The run's cache totals match the budget report's for the same tests.
+  const limits = { timeoutMs: 1000, maxCostUsd: 1, maxActionsPerStep: 1, maxActionsPerTest: 1 };
+  const budget = runBudgetReport(tests.map((t) => testBudgetReport(t, limits)), { maxCostUsd: 1 });
+  assert.deepEqual(budget.cache, { hits: json.cache!.hits, misses: json.cache!.misses, healed: json.cache!.healed });
 });
 
 test('the XML also parses with a real XML parser (xmllint or python3)', (t) => {

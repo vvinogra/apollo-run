@@ -24,6 +24,38 @@ await report.close();
   last).
   When an events file cannot be loaded, the test view says so and still shows the test's result.
 
+## Verdict, cost and cache
+
+- **Decided by**: what settled each test's status, from summary.json's `type`, `reason` and
+  `budgetScope` (`testVerdict`): an assertion, the pro verifier, the step's own verdict (with its
+  cause: stuck, the step's action cap, a setup step, a model or device error), a budget stop
+  (timeout, cost or action limit, run cancel) or infrastructure. The shown attempt gets the same
+  from its `result` line, and each step from its events: its assert, a `verify` event, a replay
+  with no model call, or the budget stop that ended the attempt.
+- **Cost**: per run against the run's limit (`budget`), per test over every attempt with the other
+  attempts' share (`retriedCostUsd`), per shown attempt with teardown and model roles apart, and
+  per step (step-end `meteredCostUsd`, tokens, planner and verifier calls and their model ids).
+- **Replay cache**: per run and test (`cache` in summary.json: replayed, live, healed) and per step
+  from its `replay` events: a Replayed, Live, Partly replayed or Healed badge, the miss reason, and
+  each action replayed from the cache (`source: 'cache'`) marked.
+
+Every field is checked before use; one an older summary.json lacks shows as `NA` or is left out,
+never guessed.
+
+## Multi-device tests and shared memory
+
+- **Device role**: each step of a multi-device test shows the role it ran on (`device` on its
+  `step-start` and `step-end` events; a role that is not a valid role name is left out).
+- **`remember` steps** show their kind, their text (`remember <key>: text of <selector>`, the
+  selector as written, with `${memory.x}` placeholders) and their key, never the value read: it may
+  be a secret. The runner's message for such a step can quote the value (its selector with earlier
+  values filled in, the text of the elements an ambiguous selector matched, a reading not yet
+  confirmed), so the report shows fixed text instead (`remembered code`, `could not remember code:
+  no element matched`), and does the same for the part of a test or attempt message that quotes a
+  failed remember step. A remember step whose text is not in that form shows as `remember`.
+- A value a later step uses (`${memory.x}` in its goal or assertion) is not hidden: the text the
+  agent typed, its reasoning and an assertion's message can hold it, as they can any other text.
+
 ## Layout
 
 - `static/`: `index.html` and `report.css` (not built).
@@ -45,5 +77,5 @@ sinks; the page has no inline script or style.
 
 ## Not yet
 
-Verdict source, cost and cache fields (appolo-gqi.2), live progress over SSE (appolo-gqi.3), video
-and the seek fix (appolo-gqi.4), and `appolo report serve` in the CLI.
+Live progress over SSE (appolo-gqi.3), video and the seek fix (appolo-gqi.4), and
+`appolo report serve` in the CLI.

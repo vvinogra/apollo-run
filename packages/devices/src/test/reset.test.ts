@@ -35,7 +35,7 @@ test('Android dispose without reset leaves the apps alone', async () => {
   assert.ok(!after.includes('shell input keyevent KEYCODE_HOME'));
 });
 
-test('a failed reset rejects with DeviceResetError; a lost lease is never reset', async () => {
+test('a failed reset rejects with DeviceResetError; a lost lease is never reset nor blamed', async () => {
   const { driver, host } = makeAndroid();
   await driver.start();
   host.hooks.push(async (call) => (call.args.includes('KEYCODE_HOME') ? { code: 1, stdout: '', stderr: 'device offline' } : undefined));
@@ -48,7 +48,7 @@ test('a failed reset rejects with DeviceResetError; a lost lease is never reset'
   await lost.driver.start();
   lease.abort(new Error('lock taken over'));
   const before = lost.host.adbCommands().length;
-  await assert.rejects(lost.driver.dispose({ reset: true }), /lease was lost/);
+  await lost.driver.dispose({ reset: true });
   assert.ok(!lost.host.adbCommands().slice(before).includes('shell input keyevent KEYCODE_HOME'), 'someone else\'s device is not touched');
 });
 
@@ -66,7 +66,7 @@ const devices: DeviceInfo[] = [
   { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'b', osVersion: '14', state: 'ready' },
 ];
 
-function fakeDriver(device: DeviceInfo, log: string[], failReset: Set<string>): Driver {
+function fakeDriver(device: DeviceInfo, log: string[], failReset: Set<string>, failCleanup: Set<string>): Driver {
   return {
     device,
     observe: async () => { throw new Error('unused'); },
@@ -76,17 +76,18 @@ function fakeDriver(device: DeviceInfo, log: string[], failReset: Set<string>): 
     stopRecording: async () => undefined,
     dispose: async (opts?: DisposeOptions) => {
       log.push(`dispose ${device.id}${opts?.reset ? ' reset' : ''}`);
-      if (opts?.reset && failReset.has(device.id)) throw new Error('adb: device offline');
+      if (opts?.reset && failReset.has(device.id)) throw new DeviceResetError(device.id, 'adb: device offline');
+      if (failCleanup.has(device.id)) throw new AggregateError([new Error('logcat would not stop')], 'dispose failed');
     },
   };
 }
 
-function makePool(failReset = new Set<string>()) {
+function makePool(failReset = new Set<string>(), failCleanup = new Set<string>()) {
   const log: string[] = [];
   const pool = new LocalDevicePool({
     lockDir: testTempDir('appolo-locks-'), pollMs: 10,
     discover: async () => devices,
-    createDriver: async (d) => fakeDriver(d, log, failReset),
+    createDriver: async (d) => fakeDriver(d, log, failReset, failCleanup),
   });
   return { pool, log };
 }
@@ -128,4 +129,24 @@ test('pool: a waiting acquire is not handed a device whose reset failed', async 
   const c = await waiting;
   assert.equal(c.device.id, 'emulator-5556');
   await pool.release(c);
+});
+
+test('pool: a cleanup error alone does not quarantine the device', async () => {
+  const { pool } = makePool(new Set(), new Set(['emulator-5554']));
+  const a = await pool.acquire({ id: 'emulator-5554' });
+  await assert.rejects(pool.release(a, { reset: true }), (e: unknown) => e instanceof AggregateError && !(e instanceof DeviceResetError));
+  assert.equal(pool.quarantinedDevices().size, 0);
+});
+
+test('Android: a launch the app lock refuses is not recorded, so reset never touches that app', async () => {
+  const { driver, host } = makeAndroid();
+  await driver.start();
+  driver.setLockedPackage('com.example.app');
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'com.other.app' }));
+  await assert.rejects(driver.perform({ type: 'launch_app', appId: 'not a package' }));
+  const before = host.adbCommands().length;
+  await driver.dispose({ reset: true });
+  const after = host.adbCommands().slice(before);
+  assert.ok(!after.some((c) => c.includes('com.other.app') || c.includes('not a package')), after.join(' | '));
+  assert.ok(after.includes('shell input keyevent KEYCODE_HOME'));
 });

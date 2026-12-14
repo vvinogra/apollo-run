@@ -161,16 +161,16 @@ export abstract class GrpcDriverBase implements Driver {
     this.unregisterSignals = null;
     // The driver is stopped first, so no call that was still running can land after the reset.
     let resetError: DeviceResetError | undefined;
-    if (opts.reset) {
-      if (this.leaseSignal?.aborted) {
-        // The device belongs to someone else now: touching it would disturb their test.
-        resetError = new DeviceResetError(this.device.id, 'the device lease was lost, so the device was not touched');
-      } else {
-        try {
-          await this.resetDevice([...this.launchedApps], AbortSignal.timeout(RESET_TIMEOUT_MS));
-        } catch (e) {
-          resetError = new DeviceResetError(this.device.id, (e as Error).message, { cause: e });
-        }
+    // Skipped when the lease was lost: the device belongs to someone else now, and touching it
+    // would disturb their test. That is not a dirty device, so it is no reset failure either.
+    if (opts.reset && !this.leaseSignal?.aborted) {
+      const timeout = AbortSignal.timeout(RESET_TIMEOUT_MS);
+      const signal = this.leaseSignal ? AbortSignal.any([timeout, this.leaseSignal]) : timeout;
+      try {
+        await this.resetDevice([...this.launchedApps], signal);
+      } catch (e) {
+        // Lost the lease mid-reset: stop touching the device, and do not blame it.
+        if (!this.leaseSignal?.aborted) resetError = new DeviceResetError(this.device.id, (e as Error).message, { cause: e });
       }
     }
     if (resetError) throw errors.length > 0 ? new DeviceResetError(this.device.id, resetError.message, { cause: new AggregateError(errors) }) : resetError;
@@ -182,6 +182,12 @@ export abstract class GrpcDriverBase implements Driver {
    * Runs with host tools only (adb, simctl); the on-device driver is gone by then.
    */
   protected abstract resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void>;
+
+  /**
+   * Throws when `appId` is not an id this driver may launch (malformed, or outside the app lock).
+   * Checked before a launch is recorded for reset. The platform's launch checks it again.
+   */
+  protected abstract assertLaunchable(appId: string): void;
 
   async observe(signal?: AbortSignal): Promise<Observation> {
     signal = this.withLease(signal);
@@ -221,8 +227,12 @@ export abstract class GrpcDriverBase implements Driver {
   async perform(action: DriverAction, signal?: AbortSignal): Promise<void> {
     signal = this.withLease(signal);
     if (signal?.aborted) throw abortError(signal);
-    // Recorded before the launch: an app whose launch failed half way may still be running.
-    if (action.type === 'launch_app') this.launchedApps.add(action.appId);
+    // Recorded before the launch (one that failed half way may still be running), but only once
+    // the id is valid and allowed: reset must never touch an app the session could not launch.
+    if (action.type === 'launch_app') {
+      this.assertLaunchable(action.appId);
+      this.launchedApps.add(action.appId);
+    }
     if (await this.performOnHost(action, signal)) return;
     switch (action.type) {
       case 'tap': {

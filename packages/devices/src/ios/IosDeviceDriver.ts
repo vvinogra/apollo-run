@@ -30,6 +30,9 @@ import { Devicectl, assertUdid } from './devicectl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 import { testTargets, writeSessionXctestrun, XctestrunError } from './xctestrun.js';
 import { parsePlist, type PlistValue } from '../core/plist.js';
+
+/** An installed app's bundle url from devicectl: `file:///…/Bundle/Application/<id>/<name>.app/`. */
+const APP_BUNDLE_URL = /^file:\/\/\/.+\/Bundle\/Application\/[^/]+\/[^/]+\.app\/?$/;
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from './IosSimulatorDriver.js';
 
 export const DEFAULT_DEVICE_READINESS_TIMEOUT_MS = 120_000;
@@ -324,7 +327,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     }
     const url = apps.find((a) => a.bundleId === this.runnerBundleId)?.url;
     // Use the url as a prefix only if it really names an installed app bundle.
-    if (!url || !/^file:\/\/\/.+\/Bundle\/Application\/[^/]+\/[^/]+\.app\/?$/.test(url)) return;
+    if (!url || !APP_BUNDLE_URL.test(url)) return;
     const prefix = url.endsWith('/') ? url : `${url}/`;
     const procs = await this.devicectl.listProcesses(this.udid, signal).catch(() => []);
     for (const p of procs) {
@@ -336,6 +339,10 @@ export class IosDeviceDriver extends GrpcDriverBase {
    * Reset after the runner stopped (appolo-gmd.2): end the processes of every app this session
    * launched (devicectl has no terminate-by-bundle-id, so the app's bundle url picks them out).
    */
+  protected assertLaunchable(appId: string): void {
+    assertAppId(appId);
+  }
+
   protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
     if (apps.length === 0) return;
     for (const app of apps) assertAppId(app);
@@ -343,7 +350,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     const procs = await this.devicectl.listProcesses(this.udid, signal);
     for (const app of apps) {
       const url = installed.find((a) => a.bundleId === app)?.url;
-      if (!url || !/^file:\/\/\/.+\.app\/?$/.test(url)) continue; // not installed: nothing runs
+      if (!url || !APP_BUNDLE_URL.test(url)) continue; // not installed: nothing runs
       const prefix = url.endsWith('/') ? url : `${url}/`;
       for (const p of procs) if (p.executable.startsWith(prefix)) await this.devicectl.terminate(this.udid, p.pid, signal);
     }

@@ -193,7 +193,10 @@ test('sample app on Android: dispose({ reset: true }) stops the launched app and
     if (!disposed) await driver.dispose();
   }
   // `pidof` exits 1 when no process has that name.
-  const pid = await run('adb', ['-s', serial!, 'shell', 'pidof', SAMPLE]).then((r) => r.stdout.trim(), () => '');
+  const pid = await run('adb', ['-s', serial!, 'shell', 'pidof', SAMPLE]).then(
+    (r) => r.stdout.trim(),
+    (e: { code?: unknown }) => { if (e.code === 1) return ''; throw e; },
+  );
   assert.equal(pid, '', 'the sample app is still running after reset');
   const top = (await run('adb', ['-s', serial!, 'shell', 'dumpsys', 'activity', 'activities'])).stdout;
   const resumed = /(?:mResumedActivity|topResumedActivity)[^\n]*/.exec(top)?.[0] ?? '';

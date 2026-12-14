@@ -348,8 +348,13 @@ export class IosSimulatorDriver extends GrpcDriverBase {
    * Reset after the runner stopped (appolo-gmd.2): terminate every app this session launched.
    * Terminating the app in front returns the simulator to the home screen; simctl has no Home key.
    */
-  protected async resetDevice(apps: readonly string[], _signal: AbortSignal): Promise<void> {
+  protected assertLaunchable(appId: string): void {
+    assertAppId(appId);
+  }
+
+  protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
     for (const app of apps) {
+      signal.throwIfAborted();
       assertAppId(app);
       await this.simctl.terminate(this.udid, app);
     }

@@ -563,6 +563,11 @@ export class AndroidDriver extends GrpcDriverBase {
    * press Home. Uses the base policy, not the app lock: the lock guards what a test may do, and a
    * reset only stops apps the session itself started.
    */
+  protected assertLaunchable(appId: string): void {
+    assertPackageName(appId);
+    this.assertInsideLock('launch_app', appId);
+  }
+
   protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
     for (const app of apps) {
       assertPackageName(app);

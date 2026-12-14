@@ -555,10 +555,9 @@ export class LocalDevicePool implements DevicePool {
     try {
       await driver.dispose(opts.reset ? { reset: true } : undefined);
     } catch (e) {
-      if (!opts.reset) throw e;
-      const err = e instanceof DeviceResetError ? e : new DeviceResetError(id, (e as Error).message, { cause: e });
-      this.quarantined.set(id, err.message);
-      throw err;
+      // Only a failed reset leaves the device dirty; a cleanup error alone does not.
+      if (e instanceof DeviceResetError) this.quarantined.set(id, e.message);
+      throw e;
     } finally {
       this.free(id);
     }

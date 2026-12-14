@@ -316,8 +316,8 @@ jobs:
           status=0
           node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js' || status=$?
           if [ $status -ne 0 ]; then
-            echo '--- simulator log for the runner (last 5 min) ---'
-            xcrun simctl spawn '${{ steps.sim.outputs.udid }}' log show --last 5m --style compact --predicate 'process CONTAINS "appolo" OR eventMessage CONTAINS "appolo"' | tail -150 || true
+            echo '--- simulator log for the runner (last 20 min) ---'
+            xcrun simctl spawn "$APPOLO_SMOKE_IOS" log show --last 20m --style compact --predicate 'process CONTAINS "appolo" OR eventMessage CONTAINS "appolo"' | tail -150 || true
           fi
           exit $status
       # Real-device build without signing: catches device-only build breakage (no device in CI).

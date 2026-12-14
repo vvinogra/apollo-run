@@ -12,7 +12,7 @@ fails if one is committed (`npm run check:signing`).
 | Item | Version | Why |
 | --- | --- | --- |
 | macOS with Xcode | Xcode 16 or newer (devicectl needs 15+) | builds and starts the runner, `xcrun devicectl` |
-| iPhone or iPad | iOS / iPadOS 18 or newer | the runner's deployment target is 18.0 |
+| iPhone or iPad | iOS / iPadOS 18 or newer | the runner's deployment target is 18.0 (gRPC Swift 2 needs iOS 18) |
 | USB cable | | devices on Wi-Fi only are not used (usbmux needs a cable) |
 | `iproxy` | libusbmuxd 2.0.2 or newer | port forward (`-s` bind address) |
 | `idevicesyslog` | libimobiledevice 1.3.0 or newer | device log capture |

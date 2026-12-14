@@ -307,6 +307,11 @@ jobs:
           # Naming the simulator is consent to install the runner on this throwaway simulator.
           APPOLO_SMOKE_IOS: ${{ steps.sim.outputs.udid }}
         run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js'
+      # Real-device build without signing: catches device-only build breakage (no device in CI).
+      # After the smoke tests so it does not delay them; it runs even when they fail.
+      - name: Compile the iOS driver for real devices (unsigned)
+        if: ${{ !cancelled() }}
+        run: scripts/build-drivers-ios.sh --device --unsigned
       - name: Simulator log on failure
         if: ${{ failure() && steps.sim.outputs.udid != '' }}
         env:

@@ -63,7 +63,7 @@ async function withStub(fn) {
 const stubModels = (port) => ({
   default: 'stub/planner',
   roles: { grounder: { model: 'stub/grounder' }, verifier: { model: 'stub/verifier' } },
-  providers: { stub: { type: 'openai-compatible', baseUrl: `http://127.0.0.1:${port}/v1` } },
+  providers: { stub: { type: 'openai-compatible', baseUrl: `http://127.0.0.1:${port}/v1`, structuredOutputs: true } },
   retry: { maxAttempts: 1 },
 });
 
@@ -161,5 +161,13 @@ test('the CLI runs the e2e workspace against a fake device through the stub and 
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+test('the stub answers bad requests with 400 and keeps serving', async () => {
+  await withStub(async (port) => {
+    const post = (body) => fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    for (const body of ['null', '[1]', '"x"', '{not json']) assert.equal((await post(body)).status, 400, body);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
   });
 });

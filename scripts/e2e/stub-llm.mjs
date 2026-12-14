@@ -256,11 +256,18 @@ export function startStubServer({ port = DEFAULT_PORT, log = (line) => process.s
       send(res, 404, { error: { message: `stub-llm: no route ${req.method} ${url.pathname}`, type: 'not_found' } });
       return;
     }
+    const tooLarge = () => {
+      res.setHeader('connection', 'close');
+      send(res, 413, { error: { message: 'request too large', type: 'invalid_request_error' } });
+      req.resume(); // drain the rest so the response reaches the client
+    };
+    if (Number(req.headers['content-length'] ?? 0) > MAX_BODY_BYTES) { tooLarge(); return; }
     const chunks = [];
     let size = 0;
     req.on('data', (c) => {
+      if (res.writableEnded) return;
       size += c.length;
-      if (size > MAX_BODY_BYTES) { send(res, 413, { error: { message: 'request too large', type: 'invalid_request_error' } }); req.destroy(); return; }
+      if (size > MAX_BODY_BYTES) { chunks.length = 0; tooLarge(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -270,6 +277,10 @@ export function startStubServer({ port = DEFAULT_PORT, log = (line) => process.s
         body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch (e) {
         send(res, 400, { error: { message: `invalid JSON: ${e.message}`, type: 'invalid_request_error' } });
+        return;
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        send(res, 400, { error: { message: 'the body must be a JSON object', type: 'invalid_request_error' } });
         return;
       }
       if (body.stream) {

@@ -24,6 +24,8 @@ for _ in $(seq 1 50); do
   if curl -fsS "http://127.0.0.1:$PORT/health" > /dev/null 2>&1; then break; fi
   sleep 0.2
 done
+# Our stub, not some other listener on the port: it must still be running.
+kill -0 "$STUB_PID"
 curl -fsS "http://127.0.0.1:$PORT/health" > /dev/null
 
 status=0
@@ -42,5 +44,8 @@ if [ "$status" -ne 0 ]; then
   cat "$ARTIFACTS/run/summary.md" 2>/dev/null || true
   echo "--- stub LLM log (tail) ---"
   tail -100 "$ARTIFACTS/stub-llm.log" || true
+  adb -s "$SERIAL" logcat -d > "$ARTIFACTS/logcat.txt" || true
+  echo "--- driver log (tail) ---"
+  grep -iE 'appolo|AndroidRuntime|TestRunner' "$ARTIFACTS/logcat.txt" | tail -100 || true
 fi
 exit "$status"

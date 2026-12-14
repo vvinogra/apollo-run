@@ -167,12 +167,31 @@ object AppoloActions {
         check(DeviceCache.uiDevice.pressKeyCode(code)) { "pressKeyCode($code) returned false" }
     }
 
+    /**
+     * Empties the focused field. Right after a tap the keyboard is still opening:
+     * the window layout changes and the focused node read a moment earlier can
+     * refuse ACTION_SET_TEXT (seen on the API 34 emulator). So each try reads the
+     * focused node again and refreshes it, and a refused action is retried until
+     * CLEAR_FIELD_TIMEOUT_MS. A field that is already empty (no text, or only its
+     * hint) needs no action.
+     */
     fun clearFocusedField() = runBlocking {
-        val node = AccessibilityStreamer.getStableFocusedNode()
-            ?: throw IllegalStateException("no focused text field")
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "") }
-        check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) { "ACTION_SET_TEXT was refused" }
+        val deadline = now() + CLEAR_FIELD_TIMEOUT_MS
+        while (true) {
+            val node = AccessibilityStreamer.getStableFocusedNode()
+                ?: throw IllegalStateException("no focused text field")
+            node.refresh()
+            val hintOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+            if (hintOnly || node.text.isNullOrEmpty()) return@runBlocking
+            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return@runBlocking
+            check(now() < deadline) { "ACTION_SET_TEXT was refused" }
+            debugLog("clearFocusedField: ACTION_SET_TEXT refused, retrying")
+            SystemClock.sleep(250)
+        }
     }
+
+    private const val CLEAR_FIELD_TIMEOUT_MS = 3_000L
 
     fun openDeepLink(url: String, packageName: String?) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -403,3 +403,14 @@ test('a value on screen before its remember step reads it is masked in the final
   assert.ok(reported2.includes('${memory.n}'), 'the value is masked where it is text');
   assert.ok(!/"(hash|before|after|modelId)":"[^"]*\$\{memory/.test(reported2), 'hashes and model ids kept');
 });
+
+test('a remember whose selector is the value it reads: step-end and the record mask it', async () => {
+  const t = compiled({ steps: [remember('v', 'text:Pair 4821')], memory: ['v'] });
+  const h = harness([], t);
+  h.alice.screen = [node({ text: 'Pair 4821' })];
+  const r = await runTest(h.input({ devices: undefined }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.equal(r.steps[0]!.text, 'remember v: text of text:${memory.v}');
+  const end = h.events.find((e) => e.type === 'step-end');
+  assert.ok(end && !JSON.stringify(end).includes('Pair 4821'));
+});

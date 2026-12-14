@@ -920,6 +920,8 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const done = (): StepRun => {
       if (!settled && !record.message.includes('still running')) record.message += `; a driver call was still running ${graceMs} ms later`;
       record.message = scrub(record.message);
+      // A remember step's selector can be the value it reads: its text is masked from step-end on.
+      record.text = scrub(record.text);
       if (record.result && memory.size) record.result = redactDeep(record.result, (t) => memory.redact(t));
       record.meteredCostUsd = ctx.spent() - spentBefore;
       record.durationMs = budget.elapsedMs() - startedAt;

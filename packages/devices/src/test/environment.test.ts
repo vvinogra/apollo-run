@@ -135,3 +135,17 @@ test('ios biometric: BiometricKit notifications through simctl spawn notifyutil'
     await driver.dispose();
   }
 });
+
+test('android biometric: an abort during the hold still lifts the finger', async () => {
+  const host = hostWithDumpsys(ENROLLED);
+  const ac = new AbortController();
+  host.hooks.push((c) => { if (c.args.join(' ').endsWith('finger touch 1')) setImmediate(() => ac.abort(new Error('cancelled'))); return undefined; });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await assert.rejects(driver.perform({ type: 'biometric', result: 'match' }, ac.signal));
+    assert.ok(host.adbCommands().includes('emu finger remove'), 'finger lifted after the abort');
+  } finally {
+    await driver.dispose();
+  }
+});

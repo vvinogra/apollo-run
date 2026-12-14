@@ -348,8 +348,12 @@ export class AndroidDriver extends GrpcDriverBase {
     if (result === 'enroll') return; // finger 1 is enrolled already
     try {
       await this.adb.emu(s, ['finger', 'touch', result === 'match' ? '1' : '10'], { signal });
-      await this.clock.sleep(FINGER_HOLD_MS, signal);
-      await this.adb.emu(s, ['finger', 'remove'], { signal });
+      try {
+        await this.clock.sleep(FINGER_HOLD_MS, signal);
+      } finally {
+        // Lift the finger even when aborted mid-hold, so the sensor is not left pressed.
+        await this.adb.emu(s, ['finger', 'remove']);
+      }
     } catch (e) {
       throw new DriverActionError('biometric', (e as Error).message, { cause: e });
     }

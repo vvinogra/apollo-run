@@ -143,7 +143,7 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
-            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; fi; exit $status
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; fi; exit $status
             scripts/e2e/run-android.sh emulator-5554 "$APPOLO_SAMPLE_APK" device-artifacts/e2e
       - name: Upload device logs
         if: ${{ always() }}
@@ -300,13 +300,26 @@ jobs:
           echo "iOS $sdk, $runtime, $devtype -> $udid"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          # A just-booted simulator is still busy after bootstatus (data migration, first app
+          # launches); warm it up with one system app launch so the runner's launch is not the first.
+          xcrun simctl launch "$udid" com.apple.Preferences && sleep 5 && xcrun simctl terminate "$udid" com.apple.Preferences || true
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Smoke tests on the simulator
         env:
           APPOLO_IOS_RUNNER_APP: ${{ github.workspace }}/resources/ios/appolo-ios-test-Runner.app
           # Naming the simulator is consent to install the runner on this throwaway simulator.
           APPOLO_SMOKE_IOS: ${{ steps.sim.outputs.udid }}
-        run: node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js'
+          # A shared CI macOS runner can take well over the 60s default to bring the XCTest
+          # runner up on a fresh simulator; the budget covers both launch attempts.
+          APPOLO_READINESS_TIMEOUT_MS: '180000'
+        run: |
+          status=0
+          node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js' || status=$?
+          if [ $status -ne 0 ]; then
+            echo '--- simulator log for the runner (last 5 min) ---'
+            xcrun simctl spawn '${{ steps.sim.outputs.udid }}' log show --last 5m --style compact --predicate 'process CONTAINS "appolo" OR eventMessage CONTAINS "appolo"' | tail -150 || true
+          fi
+          exit $status
       # Real-device build without signing: catches device-only build breakage (no device in CI).
       # After the smoke tests so it does not delay them; it runs even when they fail.
       - name: Compile the iOS driver for real devices (unsigned)

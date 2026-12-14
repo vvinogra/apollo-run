@@ -197,15 +197,26 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (action.type === 'launch_app') await this.syncAppIds(signal);
   }
 
-  private awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
+  private async awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
     const child = this.runner;
-    return awaitDriverReady(this.rpc, {
-      platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
-      now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
-      processExited: () => (child && child.hasExited()
-        ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
-        : null),
-    });
+    try {
+      await awaitDriverReady(this.rpc, {
+        platform: 'ios', timeoutMs, pollMs: this.readinessPollMs, signal,
+        now: () => this.clock.now(), sleep: (ms, s) => this.clock.sleep(ms, s),
+        processExited: () => (child && child.hasExited()
+          ? `XCTest runner exited (code ${String(child.exitCode())}): ${this.runnerLog.recent(5).join(' | ') || 'no output'}`
+          : null),
+      });
+    } catch (e) {
+      // A runner that is still up but never answered: say so, with what it printed, so a slow
+      // launch can be told from a hung or crashed runner.
+      if (e instanceof DriverNotReadyError && (e.reason === 'grpc_unreachable' || e.reason === 'hierarchy_unavailable')
+        && child && !child.hasExited()) {
+        const detail = e.message.replace(/^driver not ready \([^)]*\): /, '');
+        throw new DriverNotReadyError(e.reason, `${detail}; the XCTest runner is still running, its recent output: ${this.runnerLog.recent(5).join(' | ') || 'none'}`, { cause: e });
+      }
+      throw e;
+    }
   }
 
   private spawnRunner(): void {

@@ -356,7 +356,9 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             if (success) {
                 sendSuccessResponse(responseObserver, "App launched successfully")
             } else {
-                sendErrorResponse(responseObserver, "Failed to launch app")
+                // appolo-run: say what is in front instead, so a failed launch can be diagnosed.
+                val front = try { DeviceCache.uiDevice.currentPackageName } catch (_: Exception) { null }
+                sendErrorResponse(responseObserver, "Failed to launch app: ${request.packageName} not in front after ${request.timeoutSeconds}s; in front: ${front ?: "unknown"}")
             }
         } catch (e: Exception) {
             sendErrorResponse(responseObserver, "CheckAppInForeground failed: ${e.message}")

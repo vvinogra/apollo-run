@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-13
 - Beads: `appolo-a2g.1` (this decision), `appolo-a2g.2` (signing docs), `appolo-a2g.3` (app metadata); epic `appolo-a2g`
-- OpenSpec change: `add-ios-real-devices` (details in its `design.md`)
+- OpenSpec change: `add-ios-real-devices`, archived; details in `openspec/changes/archive/2026-12-14-add-ios-real-devices/design.md`, requirements in `openspec/specs/ios-real-devices/spec.md`
 - Versions: Xcode 15+ (devicectl), iOS/iPadOS 18+ devices (the runner's deployment target; devicectl itself needs iOS 17+), libusbmuxd 2.0.2+ (`iproxy`), libimobiledevice 1.3.0+ (`idevicesyslog`)
 - Upstream reference: google/artemis PR #175 (native iOS through simctl, WebDriverAgent and devicectl; not merged)
 

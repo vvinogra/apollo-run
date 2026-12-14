@@ -82,11 +82,11 @@ for (const profile of ['flash', 'pro'] as const) {
     ]);
     // Actions are recorded with placeholders and with the selectors replay needs: the resource id
     // without its package, the parsed role, the text unless it holds a secret (the pre-filled Email
-    // field), the empty Password field's hint as its text, as the driver reports it.
+    // field). The empty Password field has no text: the driver reports its placeholder as a hint.
     assert.deepEqual(res.actions.map((a) => [a.action.type, a.action.type === 'input_text' ? a.action.text : undefined, a.selector]), [
       ['tap', undefined, { id: 'email', role: 'text_field', index: ids.email }],
       ['input_text', '${secrets.email}', undefined],
-      ['tap', undefined, { id: 'password', text: 'Password', role: 'text_field', index: ids.password }],
+      ['tap', undefined, { id: 'password', role: 'text_field', index: ids.password }],
       ['input_text', '${secrets.password}', undefined],
       ['tap', undefined, { id: 'login', text: 'Log in', role: 'button', index: ids.login }],
     ]);
@@ -100,7 +100,7 @@ for (const profile of ['flash', 'pro'] as const) {
     const screens = observed(events);
     // Before anything was typed: the pre-filled field, masked on the first screen and in the first prompt.
     assert.equal(screens[0]!.find((n) => n.id === 'email')?.text, '${secrets.email}');
-    assert.match(textOf(planner[0]!), /text_field "\$\{secrets\.email\}" @\(60,500,/);
+    assert.match(textOf(planner[0]!), /text_field "\$\{secrets\.email\}" hint="Email" @\(60,500,/);
     // Home: the account and the unused vault secret, both masked. They are plain text, so the
     // planner sees them only in the screenshot; the verifier's element list (below) shows them.
     assert.ok(screens.some((h) => h.some((n) => n.text === 'Welcome, ${secrets.email}')));
@@ -366,7 +366,7 @@ test('abort mid-step while the planner call is in flight ends the step as aborte
   assert.equal(calls.length, 2);
   const second = promptOf(calls[1]!);
   assert.ok(!second.includes(EMAIL), 'the typed value reached the planner');
-  assert.match(textOf(calls[1]!), /text_field "\$\{secrets\.email\}" @\(60,500,/);
+  assert.match(textOf(calls[1]!), /text_field "\$\{secrets\.email\}" hint="Email" @\(60,500,/);
 });
 
 test('abort mid-step from the device side (between two actions) stops before the next action', async () => {

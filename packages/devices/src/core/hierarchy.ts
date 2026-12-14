@@ -53,7 +53,7 @@ function androidRole(clazz: string | undefined, json: Json): string {
 }
 
 /** iOS element types whose value is an on/off state. */
-const IOS_TOGGLE_ROLES = new Set(['switch', 'toggle', 'checkbox']);
+const IOS_TOGGLE_ROLES = new Set(['switch', 'toggle', 'checkbox', 'radio']);
 
 function iosToggleValue(v: unknown): boolean | undefined {
   if (v === '1' || v === 1 || v === true) return true;

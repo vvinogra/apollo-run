@@ -228,16 +228,23 @@ jobs:
           node-version: 22
           cache: npm
       - name: Select Xcode 16
+        id: xcode
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
           xcodebuild -version
-      - run: brew install protobuf
+          echo "version=$(xcodebuild -version | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Install protoc
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew install protobuf
+          protoc --version
       - name: Cache Swift code generators
         id: gen-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.appolo-swift-gen
-          key: swift-gen-${{ runner.os }}-${{ env.SWIFT_PROTOBUF_SHA }}-${{ env.GRPC_SWIFT_PROTOBUF_SHA }}
+          key: swift-gen-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.xcode.outputs.version }}-${{ env.SWIFT_PROTOBUF_SHA }}-${{ env.GRPC_SWIFT_PROTOBUF_SHA }}-${{ hashFiles('drivers/ios/appolo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Build protoc-gen-swift and protoc-gen-grpc-swift-2
         if: ${{ steps.gen-cache.outputs.cache-hit != 'true' }}
         run: |
@@ -251,6 +258,8 @@ jobs:
           cp "$src/swift-protobuf/.build/release/protoc-gen-swift" ~/.appolo-swift-gen/bin/
           git clone --depth 1 --branch "$GRPC_SWIFT_PROTOBUF_VERSION" https://github.com/grpc/grpc-swift-protobuf.git "$src/grpc-swift-protobuf"
           test "$(git -C "$src/grpc-swift-protobuf" rev-parse HEAD)" = "$GRPC_SWIFT_PROTOBUF_SHA"
+          # The plugin's own dependencies (grpc-swift-2, swift-protobuf, ...) at the driver's pins.
+          cp drivers/ios/appolo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved "$src/grpc-swift-protobuf/Package.resolved"
           swift build -c release --package-path "$src/grpc-swift-protobuf" --product protoc-gen-grpc-swift-2
           cp "$src/grpc-swift-protobuf/.build/release/protoc-gen-grpc-swift-2" ~/.appolo-swift-gen/bin/
       - run: echo "$HOME/.appolo-swift-gen/bin" >> "$GITHUB_PATH"
@@ -258,15 +267,26 @@ jobs:
         run: scripts/build-drivers-ios.sh
       - run: npm ci
       - run: npm run build
+      # A simulator on the runtime that matches the selected Xcode's SDK, so the runner's XCTest
+      # matches the OS (the image may also carry newer runtimes for a newer Xcode).
       - name: Boot a simulator
         id: sim
         run: |
           set -euo pipefail
-          udid=$(xcrun simctl list devices available --json | node -e '
-            const d = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
-            const runtimes = Object.keys(d).filter((r) => r.includes("iOS")).sort().reverse();
-            for (const r of runtimes) { const p = d[r].find((x) => /^iPhone \d+$/.test(x.name)) ?? d[r].find((x) => x.name.startsWith("iPhone")); if (p) { console.log(p.udid); process.exit(0); } }
-            process.exit(1);')
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          runtime=$(xcrun simctl list runtimes --json | node -e '
+            const want = process.argv[1];
+            const rs = JSON.parse(require("fs").readFileSync(0, "utf8")).runtimes
+              .filter((r) => r.isAvailable && r.platform === "iOS" && (r.version === want || r.version.startsWith(want + ".")));
+            if (!rs.length) { console.error(`no iOS ${want} runtime`); process.exit(1); }
+            console.log(rs[0].identifier);' "$sdk")
+          devtype=$(xcrun simctl list devicetypes --json | node -e '
+            const ts = JSON.parse(require("fs").readFileSync(0, "utf8")).devicetypes.filter((t) => /^iPhone \d+$/.test(t.name));
+            ts.sort((a, b) => Number(b.name.split(" ")[1]) - Number(a.name.split(" ")[1]));
+            if (!ts.length) process.exit(1);
+            console.log(ts[0].identifier);')
+          udid=$(xcrun simctl create appolo-ci "$devtype" "$runtime")
+          echo "iOS $sdk, $runtime, $devtype -> $udid"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
@@ -280,4 +300,15 @@ jobs:
         if: ${{ failure() && steps.sim.outputs.udid != '' }}
         env:
           UDID: ${{ steps.sim.outputs.udid }}
-        run: xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process CONTAINS "appolo" OR subsystem CONTAINS "appolo"' | tail -300
+        run: |
+          mkdir -p device-artifacts
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process CONTAINS "appolo" OR subsystem CONTAINS "appolo"' > device-artifacts/simulator.log || true
+          tail -300 device-artifacts/simulator.log
+      - name: Upload device logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-simulator-device-artifacts
+          path: device-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

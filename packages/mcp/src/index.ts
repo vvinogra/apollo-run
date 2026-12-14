@@ -23,6 +23,7 @@ export {
   MAX_ENDED_RUNS,
   MAX_RUN_ID_ATTEMPTS,
   POOL_RELEASE_MARGIN_MS,
+  poolCloseTimeoutMs,
   poolReleaseDelayMs,
   Run,
   RUN_ID,

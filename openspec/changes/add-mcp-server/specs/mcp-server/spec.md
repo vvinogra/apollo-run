@@ -42,7 +42,7 @@ Every run started from MCP SHALL have a run cost limit, by default the CLI's, an
 - **THEN** the run is cancelled, its device released and the pool shut down before the server exits
 
 ### Requirement: Server cost total
-When the user-level config sets a cost total for the server, the runs of one server process SHALL NOT together be given more than it: a run's limit SHALL be lowered to what is left, and a call SHALL be refused when it asks for more than is left or nothing is left.
+When the user-level config sets a cost total for the server, the runs of one server process SHALL NOT together be given more than it: a run's limit SHALL be lowered to what is left, and a call SHALL be refused when it asks for more than is left or nothing is left. Model calls in flight when a limit is reached are still charged, so a run MAY end over its limit and the runs over the total by as much.
 
 #### Scenario: Server total used up
 - **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_test

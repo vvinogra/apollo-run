@@ -16,6 +16,7 @@ import {
   EVENTS_FILE,
   runFromOptions,
   type RunFromOptions,
+  type RunFromOptionsDeps,
   type RunFromOptionsResult,
   type SuiteTestOptions,
   type TestEvent,
@@ -31,8 +32,11 @@ export type McpPool = DevicePool & { releaseAll?(): Promise<void> };
 
 /** How runs are made; tests inject fakes. */
 export interface RunServiceOptions {
-  /** Called once, when the first test of any run needs a device. Default: `createDevicePool()`. */
-  createPool?(): McpPool;
+  /**
+   * Called once, when the first test of any run needs a device, with the pool's own close timeout
+   * (`poolCloseTimeoutMs`). Default: `createDevicePool(options)`.
+   */
+  createPool?(options: { closeTimeoutMs: number }): McpPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over the models config. */
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
@@ -43,6 +47,8 @@ export interface RunServiceOptions {
   limits?: Partial<RunLimits>;
   /** New run ids, each matching RUN_ID (tests force a collision). Default: UTC start time and random hex. */
   runId?(): string;
+  /** Makes a run. Default: `runFromOptions` (tests replace it to reach what a real run cannot, such as a throw). */
+  runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
 }
 
 export interface RunServiceDeps {
@@ -58,7 +64,8 @@ export interface RunServiceDeps {
   /**
    * The bound on that wait (runStdio's `closeTimeoutMs`), after which the process exits. The pool's
    * release starts when every run has ended, or `poolReleaseDelayMs(closeTimeoutMs)` after shutdown
-   * began if runs are still ending, so the pool is released before the exit. Default:
+   * began if runs are still ending, so it starts before the exit; its wait for drivers still being
+   * created is `poolCloseTimeoutMs(closeTimeoutMs)`, shorter than what is left. Default:
    * DEFAULT_CLOSE_TIMEOUT_MS.
    */
   closeTimeoutMs?: number;
@@ -99,8 +106,9 @@ export const MAX_LOG_LINES = 100;
 /** Tests listed in a status; the rest are counted in `omittedTests`. */
 export const MAX_TESTS_LISTED = 500;
 /**
- * Artifact paths listed per test in a status: its `events.jsonl` files (one per attempt) only. The
- * rest (screenshots next to them, attempts past this) are counted in `omittedArtifacts`.
+ * Artifact paths listed per test in a status: its `events.jsonl` files (one per attempt) only, the
+ * first attempt's and the last ones' (the last decides the verdict). The rest (screenshots next to
+ * them, attempts in between) are counted in `omittedArtifacts`.
  */
 export const MAX_ARTIFACTS_LISTED = 3;
 /** Tries at a run id whose directory does not exist yet. */
@@ -118,6 +126,15 @@ export function poolReleaseDelayMs(closeTimeoutMs: number): number {
   return Math.max(closeTimeoutMs / 2, closeTimeoutMs - POOL_RELEASE_MARGIN_MS);
 }
 
+/**
+ * The device pool's own close timeout: how long its release waits for drivers still being created.
+ * Two thirds of the time between the latest start of that release (`poolReleaseDelayMs`) and
+ * `closeTimeoutMs`, so the wait ends before the exit: 1 s for the default 5 s bound.
+ */
+export function poolCloseTimeoutMs(closeTimeoutMs: number): number {
+  return Math.floor(((closeTimeoutMs - poolReleaseDelayMs(closeTimeoutMs)) * 2) / 3);
+}
+
 const TestVerdict = z.object({
   id: z.string(),
   name: z.string(),
@@ -130,11 +147,11 @@ const TestVerdict = z.object({
   durationMs: z.number().nullable(),
   costUsd: z.number().nullable(),
   /**
-   * The test's `events.jsonl` (one per attempt, at most MAX_ARTIFACTS_LISTED), relative to the
-   * workspace root; its screenshots are next to it.
+   * The test's `events.jsonl` (one per attempt, at most MAX_ARTIFACTS_LISTED: the first attempt's
+   * and the last ones'), relative to the workspace root; its screenshots are next to it.
    */
   artifacts: z.array(z.string()),
-  /** The test's other artifact files (screenshots, further attempts), not listed. */
+  /** The test's other artifact files (screenshots, attempts in between), not listed. */
   omittedArtifacts: z.number().int(),
 });
 
@@ -192,10 +209,22 @@ const clip = (text: string): string => (text.length > MAX_TEXT ? `${text.slice(0
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 /** USD for messages: at most 4 decimals. */
 const usd = (n: number): string => String(Math.round(n * 10_000) / 10_000);
+/**
+ * USD rounded down to 4 decimals, for an amount a call may ask for. It is over `n` by less than
+ * USD_TOLERANCE at most: the 1e-6 (of a ten-thousandth) only absorbs float error, such as
+ * 448.99999999999994 for 449.
+ */
+const usdDown = (n: number): number => Math.floor(n * 10_000 + 1e-6) / 10_000;
+/** How far over what is left an asked limit may be and still be accepted (it is lowered to what is left anyway). */
+const USD_TOLERANCE = 1e-9;
 
-/** A test's artifacts as a status lists them: its events.jsonl files (capped), and how many others. */
+/**
+ * A test's artifacts as a status lists them: its events.jsonl files, at most MAX_ARTIFACTS_LISTED
+ * (the first attempt's and the last ones', in order), and how many others.
+ */
 function compactArtifacts(all: readonly string[]): { artifacts: string[]; omittedArtifacts: number } {
-  const artifacts = all.filter((file) => path.posix.basename(toPosix(file)) === EVENTS_FILE).slice(0, MAX_ARTIFACTS_LISTED);
+  const events = all.filter((file) => path.posix.basename(toPosix(file)) === EVENTS_FILE);
+  const artifacts = events.length <= MAX_ARTIFACTS_LISTED ? events : [events[0]!, ...events.slice(events.length - (MAX_ARTIFACTS_LISTED - 1))];
   return { artifacts, omittedArtifacts: all.length - artifacts.length };
 }
 
@@ -558,15 +587,29 @@ export class RunService {
     const left = total - committed;
     const where = `mcp.max_server_cost_usd in ${source}`;
     if (left < 0.01) {
+      const running = [...this.#runs.values()].filter((r) => !r.ended);
+      if (running.length && total - this.#endedSpentUsd >= 0.01) {
+        // Used up only by what running runs may still spend: what they do not spend comes back.
+        const reserved = usd(committed - this.#endedSpentUsd);
+        const which = running.length === 1
+          ? `run ${running[0]!.id} may still spend ${reserved} USD of it (up to its cost limit); wait for it to end (get_run with runId "${running[0]!.id}"): `
+          : `runs ${running.map((r) => r.id).join(', ')} may still spend ${reserved} USD of it (up to their cost limits); wait for one to end (get_run with its runId): `;
+        throw new Error(
+          `this server's total cost limit of ${total} USD (${where}) is used up for now: its ended runs spent ${usd(this.#endedSpentUsd)} USD and ${which}` +
+            'what a run does not spend becomes available again',
+        );
+      }
       throw new Error(
         `this server's total cost limit of ${total} USD (${where}) is used up: its runs have spent or may still spend ${usd(committed)} USD; ` +
           'the user can raise it, or restart the server',
       );
     }
-    if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > left) {
+    if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > left + USD_TOLERANCE) {
+      const most = usdDown(left);
       throw new Error(
         `maxRunCostUsd ${request.maxRunCostUsd} is over what is left of this server's total cost limit of ${total} USD (${where}): ` +
-          `${usd(left)} USD; ask for ${usd(left)} or less`,
+          `${most} USD; ask for ${most} or less, or leave maxRunCostUsd out to get the smaller of this server's run cost limit ` +
+          `(${limits.maxRunCostUsd} USD) and what is left`,
       );
     }
     return Math.min(limitUsd, left);
@@ -595,8 +638,12 @@ export class RunService {
 
   #pooled(): McpPool {
     if (this.#poolClosed) throw new Error('the device pool was released: the server is shutting down');
-    this.#pool ??= (this.#deps.options?.createPool ?? createDevicePool)();
+    this.#pool ??= (this.#deps.options?.createPool ?? createDevicePool)({ closeTimeoutMs: poolCloseTimeoutMs(this.#closeTimeoutMs) });
     return this.#pool;
+  }
+
+  get #closeTimeoutMs(): number {
+    return this.#deps.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
   }
 
   async #execute(run: Run, addSecret: (value: string) => void): Promise<void> {
@@ -621,7 +668,7 @@ export class RunService {
       install: r.install ?? true,
     };
     try {
-      const result = await runFromOptions(opts, {
+      const result = await (options?.runner ?? runFromOptions)(opts, {
         // From the root: artifact paths in the reports are relative to it, and the run finds the same workspace.
         cwd: run.workspace.root,
         env,
@@ -649,7 +696,9 @@ export class RunService {
       this.#deps.log(`run ${run.id} ended: exit code ${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}`);
     } catch (err) {
       run.end({ error: err });
-      this.#endedSpentUsd += run.usedUsd;
+      // Without a result the run's spend is unknown (tests may have spent without a result yet):
+      // count its whole cost limit, or what it is known to have spent if that is more.
+      this.#endedSpentUsd += Math.max(run.limitUsd, run.usedUsd);
       this.#deps.log(`run ${run.id} failed: ${messageOf(err)}`);
     }
   }
@@ -662,14 +711,14 @@ export class RunService {
   /**
    * Shutdown: cancel every run, wait for them to end, then release the pool. If runs are still
    * ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release starts anyway, so
-   * the pool is released before shutdown's bound ends the process.
+   * it starts before shutdown's bound ends the process; from then on no pool is created.
    */
   #close(): void {
     const reason = this.#deps.shutdown.reason instanceof Error ? this.#deps.shutdown.reason.message : 'the server is shutting down';
     const running = [...this.#runs.values()].filter((r) => !r.ended);
     for (const run of running) this.stop(run, reason);
     if (!running.length && !this.#pool) return;
-    const delayMs = poolReleaseDelayMs(this.#deps.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS);
+    const delayMs = poolReleaseDelayMs(this.#closeTimeoutMs);
     this.#deps.inflight.track(
       (async () => {
         let timer: NodeJS.Timeout | undefined;
@@ -678,12 +727,15 @@ export class RunService {
           new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), delayMs))),
         ]);
         clearTimeout(timer);
-        if (late) {
-          const ending = running.filter((r) => !r.ended).length;
-          this.#deps.log(`${ending} run(s) still ending ${delayMs} ms after shutdown began; releasing the device pool now`);
-        }
         this.#poolClosed = true;
         const pool = this.#pool;
+        if (late) {
+          const ending = running.filter((r) => !r.ended).length;
+          this.#deps.log(
+            `${ending} run(s) still ending ${delayMs} ms after shutdown began; ` +
+              (pool?.releaseAll ? 'releasing the device pool now' : 'no device pool to release, and none is created from now on'),
+          );
+        }
         if (!pool?.releaseAll) return;
         try {
           await pool.releaseAll();

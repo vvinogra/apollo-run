@@ -61,8 +61,9 @@ tests by paths that stay inside the tests directory.
   passed, 1 failed, 2 error or cancelled), per-test verdicts as in `summary.json` (status, failure
   type, message, time, cost), totals, the run's spend against its cost limit, problems, report
   paths and the last 100 output lines. A test's artifacts are listed compactly: its `events.jsonl`
-  (one per attempt, at most 3) and `omittedArtifacts`, the count of the rest (screenshots next to
-  it, further attempts); all of them are under `artifactsDir`. Paths are relative to the
+  (one per attempt, at most 3: the first attempt's and the last two, as the last one decides the
+  verdict) and `omittedArtifacts`, the count of the rest (screenshots next to it, attempts in
+  between); all of them are under `artifactsDir`. Paths are relative to the
   workspace root. Messages are scrubbed with the env's vault, then go through the server's
   redactor.
 - **Limits.** Every run has a cost limit, and it is per run: by default 20 USD (the CLI's
@@ -70,9 +71,16 @@ tests by paths that stay inside the tests directory.
   gets the whole limit again, so a host that starts runs one after another can spend it many
   times over; for a cap on everything a server spends, set `max_server_cost_usd`. Then a run's
   limit is lowered to what is left of that total (the spend of ended runs and the limits of
-  running ones count), a call asking for more than is left is refused, and once less than 0.01
-  USD is left every run is refused until the server restarts or the user raises it. The total is
-  per server process. One run at a time: a second `run_*` call is refused while a run is
+  running ones count; a run whose runner failed counts with its whole limit, as its spend is not
+  known). A call asking for more than is left is refused with the most it may ask for, rounded
+  down to 4 decimals so that asking for it is accepted; leaving `maxRunCostUsd` out gets the
+  smaller of the run limit and what is left. Once less than 0.01 USD is left every run is
+  refused: if running runs hold it, until one of them ends (what it does not spend becomes
+  available again, and the refusal names the run to wait for), else until the server restarts or
+  the user raises it. The total is per server process. Limits are checked as model calls are
+  charged: the call that reaches a limit, and calls already in flight (one per running test), are
+  still charged, so a run can end somewhat over its limit, and the server's total can be overshot
+  by as much. One run at a time: a second `run_*` call is refused while a run is
   running. Only the user changes these, in the `mcp:`
   section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`, else
   `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from):
@@ -95,8 +103,12 @@ tests by paths that stay inside the tests directory.
   to every run, waits for them to end, then releases the device pool. The runs and the pool
   release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
   the process exits anyway). If runs are still ending 1.5 s before that bound (3.5 s; half the
-  bound when it is under 3 s), the pool's release starts anyway, so the pool is released before
-  the process exits.
+  bound when it is under 3 s), the pool's release starts anyway, so the release starts before the
+  exit, and no pool is created after it. The release disposes the leased drivers and waits for
+  drivers still being created for at most two thirds of that margin (1 s; the pool's
+  `closeTimeoutMs`), so that wait ends before the exit. The pool does not bound a driver's
+  dispose: one still going at the exit is cut short, and the device's lock, whose owner has
+  exited, is taken over by the next process that wants the device.
 - **Secrets.** When a run is planned, the values of its env file's secrets are added to the
   server's redactor (`ctx.addSecret`), so no later result, error or log line of any tool shows
   them. `list_tests` loads the env against an empty environment and reads no secret at all.

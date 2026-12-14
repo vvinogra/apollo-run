@@ -8,14 +8,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import type { DeviceInfo, Driver } from '@appolo/devices';
-import type { RunFromOptionsResult } from '@appolo/runner';
+import { runFromOptions, type RunFromOptionsResult } from '@appolo/runner';
 import { workspaceAt } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { defineTool, InflightCalls, type AnyTool } from './registry.js';
 import { DEFAULT_RUN_LIMITS, loadRunLimits } from './run-config.js';
-import { MAX_ARTIFACTS_LISTED, Run, RUN_ID, type McpPool, type RunServiceOptions, type RunStatus } from './runs.js';
+import { MAX_ARTIFACTS_LISTED, poolCloseTimeoutMs, Run, RUN_ID, type McpPool, type RunServiceOptions, type RunStatus } from './runs.js';
 import { createServer } from './server.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 
@@ -57,6 +57,8 @@ interface World {
   /** Acquires started (before the gate). */
   acquiring: number;
   poolReleased: boolean;
+  /** The options of each createPool call. */
+  poolsCreated: { closeTimeoutMs: number }[];
   /** Each acquire waits for this gate; open by default. */
   gate: Promise<void>;
   /** Planner calls so far (a hanging call counts once it started). */
@@ -86,7 +88,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const calls: unknown[][] = [];
-  const w = { root, home, stderr, shutdown, inflight, released: [], acquired: 0, acquiring: 0, poolReleased: false, gate: Promise.resolve() } as unknown as World;
+  const w = { root, home, stderr, shutdown, inflight, released: [], acquired: 0, acquiring: 0, poolReleased: false, poolsCreated: [], gate: Promise.resolve() } as unknown as World;
   Object.defineProperty(w, 'plannerCalls', { get: () => calls.reduce((n, c) => n + c.length, 0) });
   const pool: McpPool = {
     list: async () => [],
@@ -112,7 +114,10 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
     {
       ...(opts.tools ? { tools: opts.tools } : {}),
       runs: {
-        createPool: () => pool,
+        createPool: (options) => {
+          w.poolsCreated.push(options);
+          return pool;
+        },
         llm: (_config, meter, test) => {
           const fake = fakeLlm(
             { planner: [...(opts.scripts?.[test.id] ?? [tap(), done()])] },
@@ -411,9 +416,13 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
 
   const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 0.05 } });
   assert.equal(over.isError, true);
-  assert.match(text(over), /maxRunCostUsd 0\.05 is over what is left of this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*config\.yaml\): 0\.0449 USD; ask for 0\.0449 or less/);
+  assert.match(
+    text(over),
+    /maxRunCostUsd 0\.05 is over what is left of this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*config\.yaml\): 0\.0449 USD; ask for 0\.0449 or less, or leave maxRunCostUsd out/,
+  );
 
-  const second = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  // The amount suggested is accepted when sent back (what is left may be 0.0449 less float error).
+  const second = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 0.0449, waitS: 30 });
   assert.equal(second.outcome, 'passed');
   assert.ok(Math.abs(second.cost.limitUsd - 0.0449) < 1e-9, JSON.stringify(second.cost));
 
@@ -431,7 +440,14 @@ test('server cost total: a running run counts with its whole cost limit', async 
   const second = await call(w, 'run_test', { tests: ['a'] });
   assert.equal(second.cost.limitUsd, 30 - DEFAULT_RUN_LIMITS.maxRunCostUsd, 'what the first run may still spend is reserved');
   const third = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
-  assert.match(text(third), /is used up: its runs have spent or may still spend 30 USD/);
+  assert.match(
+    text(third),
+    new RegExp(
+      `is used up for now: its ended runs spent 0 USD and runs ${first.runId}, ${second.runId} may still spend 30 USD of it ` +
+        '\\(up to their cost limits\\); wait for one to end \\(get_run with its runId\\): what a run does not spend becomes available again',
+    ),
+  );
+  assert.doesNotMatch(text(third), /restart the server/);
   // Once a run has ended, only what it spent counts.
   await call(w, 'stop_run', { runId: first.runId, waitS: 30 });
   const fourth = await call(w, 'run_test', { tests: ['a'] });
@@ -478,12 +494,15 @@ test('shutdown releases the device pool before its bound, even while a run is st
   const log = w.stderr.join('');
   assert.match(log, /1 run\(s\) still ending 100 ms after shutdown began; releasing the device pool now/);
   assert.doesNotMatch(log, new RegExp(`run ${started.runId} ended`), 'the run had not ended yet');
+  // The pool's own wait for drivers being created ends before the bound: 2/3 of the 100 ms left.
+  assert.deepEqual(w.poolsCreated, [{ closeTimeoutMs: 66 }]);
+  assert.equal(poolCloseTimeoutMs(5_000), 1_000, 'by default 1 s, from 3.5 s on: done before the 5 s bound');
   open();
   await w.inflight.settled();
   assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
 });
 
-test('status: per test, only the events.jsonl files are listed (capped); other artifacts are counted', () => {
+test('status: per test, only the events.jsonl files are listed, the first attempt\'s and the last two; other artifacts are counted', () => {
   const root = path.join(tmpdir(), 'appolo-mcp-status');
   const run = new Run('20261214-093000-a1b2c3', { tool: 'run_test', tests: ['a'] }, workspaceAt(root), 20);
   const dir = 'artifacts/mcp/20261214-093000-a1b2c3';
@@ -500,9 +519,179 @@ test('status: per test, only the events.jsonl files are listed (capped); other a
   } as unknown as RunFromOptionsResult;
   run.end({ result });
   const [a, b] = run.status().tests;
-  assert.deepEqual(a!.artifacts, attempts.slice(0, MAX_ARTIFACTS_LISTED).map((d) => `${d}/events.jsonl`));
+  // 5 attempts: the first and the last two (the last one decides the verdict).
+  assert.equal(MAX_ARTIFACTS_LISTED, 3);
+  assert.deepEqual(a!.artifacts, [attempts[0]!, attempts[3]!, attempts[4]!].map((d) => `${d}/events.jsonl`));
   assert.equal(a!.omittedArtifacts, artifacts.length - MAX_ARTIFACTS_LISTED);
   assert.deepEqual([b!.artifacts, b!.omittedArtifacts], [[], 0]);
+  // Up to MAX_ARTIFACTS_LISTED attempts: every one, in order.
+  const few = new Run('20261214-093000-a1b2c4', { tool: 'run_test', tests: ['a'] }, workspaceAt(root), 20);
+  few.end({ result: { ...result, summary: { ...result.summary, tests: [{ ...verdict, artifacts: artifacts.slice(0, 18) }] } } as unknown as RunFromOptionsResult });
+  assert.deepEqual(few.status().tests[0]!.artifacts, attempts.slice(0, 2).map((d) => `${d}/events.jsonl`));
+  assert.equal(few.status().tests[0]!.omittedArtifacts, 16);
+});
+
+test('server cost total: the amount a refusal suggests is rounded down, so asking for it is accepted', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { runs: { limits: { maxServerCostUsd: 0.966567 } } });
+  const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 1 } });
+  assert.equal(over.isError, true);
+  const asked = /: ([\d.]+) USD; ask for ([\d.]+) or less, or leave maxRunCostUsd out to get the smaller of this server's run cost limit \(20 USD\) and what is left$/.exec(text(over));
+  assert.ok(asked, text(over));
+  assert.deepEqual([asked[1], asked[2]], ['0.9665', '0.9665'], 'rounded down: 0.9666 would be over the 0.966567 left');
+  const run = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: Number(asked[2]), waitS: 30 });
+  assert.equal(run.outcome, 'passed');
+  assert.equal(run.cost.limitUsd, 0.9665);
+  // Left out, the run gets the smaller of the run limit and what is left.
+  const rest = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  assert.ok(Math.abs(rest.cost.limitUsd - 0.966567) < 1e-9, JSON.stringify(rest.cost));
+});
+
+test('server cost total: used up only by a running run, the refusal says to wait for it, not to restart', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 20\n  max_concurrent_runs: 2\n');
+  const first = await call(w, 'run_test', { tests: ['a'] });
+  const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  assert.equal(refused.isError, true);
+  assert.match(
+    text(refused),
+    new RegExp(
+      `is used up for now: its ended runs spent 0 USD and run ${first.runId} may still spend 20 USD of it \\(up to its cost limit\\); ` +
+        `wait for it to end \\(get_run with runId "${first.runId}"\\): what a run does not spend becomes available again$`,
+    ),
+  );
+  // What it did not spend is available again once it ended.
+  await call(w, 'stop_run', { runId: first.runId, waitS: 30 });
+  assert.equal((await call(w, 'run_test', { tests: ['a'] })).cost.limitUsd, 20);
+});
+
+test('server cost total: a run whose runner throws counts with its whole cost limit, or its spend if higher', async (t) => {
+  let calls = 0;
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+    runs: {
+      limits: { maxServerCostUsd: 30, maxRunCostUsd: 50 },
+      runner: async (opts, deps) => {
+        calls++;
+        if (calls === 1) throw new Error('runner bug before any result');
+        if (calls === 2) {
+          // A test reports $2.5, then the runner throws: its spend is unknown, so the whole limit counts.
+          const test = { id: 'a', name: 'A', file: path.join(w.root, '.appolo', 'tests', 'a.yaml') };
+          deps.observer?.onResult?.(test as never, { status: 'passed', meteredCostUsd: 2.5, message: null, durationMs: 1 } as never);
+          throw new Error('runner bug after a result');
+        }
+        return runFromOptions(opts, deps);
+      },
+    },
+  });
+  const first = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 4, waitS: 30 });
+  assert.equal(first.outcome, 'error');
+  assert.equal(first.cost.usedUsd, 0);
+  const second = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 2, waitS: 30 });
+  assert.equal(second.outcome, 'error');
+  assert.equal(second.cost.usedUsd, 2.5, 'over its limit of 2');
+  assert.match(w.stderr.join(''), /failed: runner bug after a result/);
+  // 30 - 4 (first: its limit, as it spent less) - 2.5 (second: its spend, as it is over its limit).
+  const probe = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 24 } });
+  assert.equal(probe.isError, true);
+  assert.match(text(probe), /maxRunCostUsd 24 is over what is left of this server's total cost limit of 30 USD .*: 23\.5 USD; ask for 23\.5 or less/);
+  assert.equal(calls, 2, 'the refused call ran nothing');
+});
+
+test('a run whose first acquire comes after the late pool release is refused; no second pool is created', async (t) => {
+  let calls = 0;
+  let refused: string | undefined;
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+    closeTimeoutMs: 200,
+    runs: {
+      runner: async (opts, deps) => {
+        if (calls++ === 0) return runFromOptions(opts, deps);
+        // A runner that reaches its first acquire only after the pool's release, cancel or not.
+        await until('the late pool release', () => w.poolReleased);
+        try {
+          deps.pool();
+        } catch (err) {
+          refused = (err as Error).message;
+          throw err;
+        }
+        throw new Error('a pool was handed out after the release');
+      },
+    },
+  });
+  const first = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  assert.equal(first.outcome, 'passed');
+  assert.equal(w.poolsCreated.length, 1, 'the first run created the pool');
+  const second = await call(w, 'run_test', { tests: ['a'] });
+  w.shutdown.abort(new Error('appolo-mcp is shutting down: SIGTERM'));
+  await w.inflight.settled();
+  assert.equal(refused, 'the device pool was released: the server is shutting down');
+  assert.equal(w.poolsCreated.length, 1, 'createPool was called once');
+  const log = w.stderr.join('');
+  assert.match(log, /1 run\(s\) still ending 100 ms after shutdown began; releasing the device pool now/);
+  assert.match(log, new RegExp(`run ${second.runId} failed: the device pool was released`));
+});
+
+test('a late shutdown with no device pool says so, and creates none', async (t) => {
+  let refused: string | undefined;
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+    closeTimeoutMs: 200,
+    runs: {
+      runner: async (_opts, deps) => {
+        await until('the late release', () => w.stderr.join('').includes('still ending'));
+        try {
+          deps.pool();
+        } catch (err) {
+          refused = (err as Error).message;
+        }
+        throw new Error('cancelled');
+      },
+    },
+  });
+  await call(w, 'run_test', { tests: ['a'] });
+  w.shutdown.abort(new Error('appolo-mcp is shutting down: SIGTERM'));
+  await w.inflight.settled();
+  const log = w.stderr.join('');
+  assert.match(log, /1 run\(s\) still ending 100 ms after shutdown began; no device pool to release, and none is created from now on/);
+  assert.doesNotMatch(log, /releasing the device pool now|device pool released/);
+  assert.equal(refused, 'the device pool was released: the server is shutting down');
+  assert.deepEqual(w.poolsCreated, []);
+  assert.equal(w.poolReleased, false);
+});
+
+test('calls at once: one run at a time holds when run calls arrive together', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const results = await Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } })));
+  const started = results.filter((r) => !r.isError).map((r) => (r.structuredContent as RunStatus).runId);
+  assert.equal(started.length, 1, results.map((r) => (r.isError ? text(r) : 'started')).join('\n'));
+  for (const r of results.filter((x) => x.isError)) {
+    assert.match(text(r), new RegExp(`run ${started[0]} is still running and this server runs at most 1 at a time`));
+  }
+  assert.deepEqual(await readdir(path.join(w.root, 'artifacts', 'mcp')), started, 'the refused calls left no run directory');
+});
+
+test('calls at once: the server cost total holds when run calls arrive together', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 4\n');
+  const runAll = (args: Record<string, unknown>): Promise<CallResult[]> =>
+    Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], ...args } })));
+  const stopAll = async (results: CallResult[]): Promise<void> => {
+    for (const r of results.filter((x) => !x.isError)) await call(w, 'stop_run', { runId: (r.structuredContent as RunStatus).runId, waitS: 30 });
+  };
+
+  // Default limits: 20, then the 10 left; the others are refused.
+  const plain = await runAll({});
+  const limits = plain.filter((r) => !r.isError).map((r) => (r.structuredContent as RunStatus).cost.limitUsd);
+  assert.deepEqual([...limits].sort((a, b) => a - b), [10, 20], plain.map((r) => (r.isError ? text(r) : 'started')).join('\n'));
+  const refused = plain.filter((r) => r.isError).map(text);
+  assert.equal(refused.length, 2);
+  for (const message of refused) assert.match(message, /is used up for now: .* may still spend 30 USD of it/);
+  await stopAll(plain);
+
+  // Each asking for 20: one gets it, the others are refused with what is left.
+  const asked = await runAll({ maxRunCostUsd: 20 });
+  const granted = asked.filter((r) => !r.isError);
+  assert.equal(granted.length, 1);
+  assert.equal((granted[0]!.structuredContent as RunStatus).cost.limitUsd, 20);
+  for (const r of asked.filter((x) => x.isError)) assert.match(text(r), /maxRunCostUsd 20 is over what is left of .*: 10 USD; ask for 10 or less/);
+  await stopAll(asked);
 });
 
 test('secrets: env secret values never appear in results; the server redacts them in every tool from then on', async (t) => {

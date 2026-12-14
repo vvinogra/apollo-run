@@ -71,12 +71,13 @@ test('readiness: paired, wired, Developer Mode on, iOS 18+', () => {
   const state = (o: Parameters<typeof device>[0]): string => deviceStateOf(parseDevicectlDevices({ devices: [device(o)] })[0]!);
   assert.equal(state({}), 'ready');
   assert.equal(state({ tunnel: 'disconnected' }), 'ready', 'tunnel comes up on demand');
-  assert.equal(state({ transport: 'localNetwork' }), 'offline', 'Wi-Fi only');
-  assert.equal(state({ transport: null }), 'offline', 'not connected');
+  assert.equal(state({ transport: 'localNetwork' }), 'needs_action', 'Wi-Fi only');
+  assert.equal(state({ transport: null }), 'needs_action', 'not connected (left out by discovery)');
   assert.equal(state({ pairing: 'unpaired' }), 'unauthorized');
-  assert.equal(state({ devMode: 'disabled' }), 'offline');
+  assert.equal(state({ devMode: 'disabled' }), 'needs_action');
   assert.equal(state({ devMode: null, tunnel: 'disconnected' }), 'ready', 'Developer Mode not reported while the tunnel is down');
-  assert.equal(state({ os: '17.5' }), 'offline', 'older than the runner');
+  assert.equal(state({ os: '17.5' }), 'unsupported', 'older than the runner: waiting cannot help');
+  assert.equal(state({ os: '17.5', transport: 'localNetwork' }), 'unsupported');
   assert.equal(state({ os: '' }), 'offline');
   assert.equal(state({ os: '26.1' }), 'ready');
 });
@@ -97,11 +98,12 @@ test('discovery lists only physical iOS devices with their state', async () => {
     device({ udid: 'U-WATCH', platform: 'watchOS' }),
     device({ udid: 'U-VIRT', reality: 'virtual' }),
     device({ udid: 'U-OLD', os: '16.7' }),
+    device({ udid: 'U-GONE', transport: null }),
   ] } } }));
   assert.deepEqual(await discoverIosDevices(devicectl), [
     { id: 'U-READY', platform: 'ios', kind: 'physical', name: 'Ready Phone', osVersion: '18.2', state: 'ready' },
-    { id: 'U-WIFI', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '18.2', state: 'offline' },
-    { id: 'U-OLD', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '16.7', state: 'offline' },
+    { id: 'U-WIFI', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '18.2', state: 'needs_action', stateReason: 'connected over localNetwork; connect it with a cable' },
+    { id: 'U-OLD', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '16.7', state: 'unsupported', stateReason: "iOS 16.7 is older than the runner's minimum, iOS 18" },
   ]);
 });
 
@@ -131,13 +133,17 @@ test('other devicectl failures surface with devicectl\'s own message', async () 
   await assert.rejects(noJson.devicectl.listDevices(), /no JSON result/);
 });
 
-test('discoverDevices includes physical iOS devices only when asked', async () => {
+test('discoverDevices includes physical iOS devices unless turned off, and survives devicectl failures', async () => {
   const sim = new Simctl(async () => ({ code: 0, stderr: '', stdout: JSON.stringify({ devices: {} }) }));
   const { devicectl, calls } = fakeDevicectl(() => ({ json: { result: { devices: [device({ udid: 'U1' })] } } }));
-  assert.deepEqual(await discoverDevices({ android: false, ios: true, simctl: sim, devicectl }), []);
+  assert.deepEqual(await discoverDevices({ android: false, ios: true, iosDevices: false, simctl: sim, devicectl }), []);
   assert.equal(calls.length, 0);
-  const listed = await discoverDevices({ android: false, ios: true, iosDevices: true, simctl: sim, devicectl });
+  const listed = await discoverDevices({ android: false, ios: true, simctl: sim, devicectl });
   assert.deepEqual(listed.map((d) => [d.id, d.kind]), [['U1', 'physical']]);
+  const broken = fakeDevicectl(() => ({ code: 1, noFile: true, stderr: 'CoreDevice service timed out' }));
+  const errors: unknown[] = [];
+  assert.deepEqual(await discoverDevices({ android: false, ios: true, simctl: sim, devicectl: broken.devicectl, onIosDeviceError: (e) => errors.push(e) }), []);
+  assert.match(String(errors[0]), /CoreDevice service timed out/);
 });
 
 test('apps, processes, install, uninstall and terminate use argument arrays', async () => {

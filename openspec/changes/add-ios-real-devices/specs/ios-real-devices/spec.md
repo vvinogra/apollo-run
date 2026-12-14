@@ -7,11 +7,11 @@ as disabled and runs iOS/iPadOS 18 or newer.
 
 #### Scenario: Phone without Developer Mode
 - **WHEN** a paired iPhone is connected by cable but Developer Mode is off
-- **THEN** discovery lists it as `offline` and the pool does not lease it
+- **THEN** discovery lists it as `needs_action` with the reason, and an acquire fails at once instead of waiting
 
 #### Scenario: Paired over Wi-Fi only
 - **WHEN** a paired iPhone with Developer Mode on is reachable only over the local network
-- **THEN** discovery lists it as `offline`
+- **THEN** discovery lists it as `needs_action` (connect a cable), and an acquire fails at once instead of waiting
 
 #### Scenario: Cabled phone whose tunnel is down
 - **WHEN** a paired iPhone is connected by cable and its CoreDevice tunnel is disconnected, so devicectl does not report
@@ -24,7 +24,11 @@ as disabled and runs iOS/iPadOS 18 or newer.
 
 #### Scenario: iOS too old for the runner
 - **WHEN** a paired, cabled iPhone with Developer Mode on runs iOS 17.5
-- **THEN** discovery lists it as `offline` and the pool does not lease it
+- **THEN** discovery lists it as `unsupported` with the reason, and an acquire fails at once instead of waiting for it
+
+#### Scenario: Paired before but not connected now
+- **WHEN** devicectl lists a phone that was paired once but is not connected
+- **THEN** discovery leaves it out
 
 #### Scenario: Xcode tools missing
 - **WHEN** `xcrun devicectl` is not installed

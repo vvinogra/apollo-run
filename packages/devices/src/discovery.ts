@@ -1,7 +1,7 @@
 import type { DeviceInfo } from './types.js';
 import { Adb } from './android/adb.js';
 import { Simctl } from './ios/simctl.js';
-import { Devicectl, deviceStateOf, isDevicectlMissing } from './ios/devicectl.js';
+import { Devicectl, deviceStateOf, isDevicectlMissing, notReadyReason } from './ios/devicectl.js';
 
 export interface DiscoveryOptions {
   adb?: Adb;
@@ -10,11 +10,14 @@ export interface DiscoveryOptions {
   /** Skip iOS discovery (default: skip when not on macOS). */
   ios?: boolean;
   android?: boolean;
-  /**
-   * Also list physical iOS devices with devicectl (only where iOS discovery
-   * runs). Off by default until the real-device adapter is wired into the pool.
-   */
+  /** Also list physical iOS devices with devicectl (only where iOS discovery runs). Default true. */
   iosDevices?: boolean;
+  /**
+   * Called when physical iOS discovery fails for a reason other than a missing
+   * devicectl. Those devices are then left out, so a stuck CoreDevice service
+   * does not break Android or simulator runs. Default: a process warning.
+   */
+  onIosDeviceError?: (e: unknown) => void;
   signal?: AbortSignal;
 }
 
@@ -28,9 +31,24 @@ export async function discoverDevices(opts: DiscoveryOptions = {}): Promise<Devi
   if (opts.android !== false) out.push(...(await discoverAndroid(opts.adb ?? new Adb(), opts.signal)));
   if (opts.ios ?? process.platform === 'darwin') {
     out.push(...(await discoverIos(opts.simctl ?? new Simctl(), opts.signal)));
-    if (opts.iosDevices) out.push(...(await discoverIosDevices(opts.devicectl ?? new Devicectl(), opts.signal)));
+    if (opts.iosDevices !== false) {
+      try {
+        out.push(...(await discoverIosDevices(opts.devicectl ?? new Devicectl(), opts.signal)));
+      } catch (e) {
+        if (opts.signal?.aborted) throw e;
+        (opts.onIosDeviceError ?? warnOnce)(e);
+      }
+    }
   }
   return out;
+}
+
+let warned = false;
+/** Discovery runs on every acquire poll: warn about a broken devicectl once per process. */
+function warnOnce(err: unknown): void {
+  if (warned) return;
+  warned = true;
+  process.emitWarning(`physical iOS devices not listed: ${err instanceof Error ? err.message : String(err)}`);
 }
 
 function isMissingTool(e: unknown): boolean {
@@ -99,7 +117,13 @@ export async function discoverIosDevices(devicectl: Devicectl, signal?: AbortSig
     if (isDevicectlMissing(e)) return [];
     throw e;
   }
+  // Devices paired once but not connected now have no transport: leave them out, so a
+  // phone in a drawer does not make iOS acquires wait for it.
   return devices
-    .filter((d) => d.reality === 'physical' && d.platform === 'iOS' && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(d.udid))
-    .map((d) => ({ id: d.udid, platform: 'ios' as const, kind: 'physical' as const, name: d.name, osVersion: d.osVersion, state: deviceStateOf(d) }));
+    .filter((d) => d.reality === 'physical' && d.platform === 'iOS' && d.transportType !== undefined && /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(d.udid))
+    .map((d) => {
+      const state = deviceStateOf(d);
+      const reason = notReadyReason(d);
+      return { id: d.udid, platform: 'ios' as const, kind: 'physical' as const, name: d.name, osVersion: d.osVersion, state, ...(state !== 'ready' && reason ? { stateReason: reason } : {}) };
+    });
 }

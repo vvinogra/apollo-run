@@ -401,3 +401,19 @@ test('flash: a fingerprint prompt is answered with the biometric intent only whe
   assert.notEqual(no.res.status, 'passed');
   assert.deepEqual(refused.performed, [], 'a refused biometric never reaches the device');
 });
+
+test('flash: going offline shows the app\'s offline banner when device settings are allowed', async () => {
+  const spec = {
+    appId: SHOP_APP,
+    start: 'feed',
+    screens: {
+      feed: { render: (a: FakeApp) => [{ key: 'banner', className: 'android.widget.TextView', text: a.data.offline ? 'You are offline' : 'Latest deals', bounds: { x: 0, y: 200, width: 1080, height: 120 } }] },
+    },
+  };
+  const hooks = { afterPerform: (a: FakeApp, action: { type: string; mode?: string }) => { if (action.type === 'set_network') a.data.offline = action.mode === 'offline'; } };
+  const app = new FakeApp(spec, hooks);
+  const r = await runOn(app, { planner: [act({ type: 'set_network', mode: 'offline' }), done('You are offline is shown')] }, { goal: 'Turn the network off and check the offline banner', allow: { allowDeviceSettings: true } });
+  assert.equal(r.res.status, 'passed');
+  assert.deepEqual(app.performed, [{ type: 'set_network', mode: 'offline' }]);
+  assert.equal(app.find('banner').text, 'You are offline');
+});

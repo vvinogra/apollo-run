@@ -238,3 +238,69 @@ test('ios push: simctl push with the APNs JSON on stdin, capped at 4 KB', async 
     await driver.dispose();
   }
 });
+
+test('android network: offline parks the capture proxy, online restores it; presets go to the console', async () => {
+  const host = new FakeHost();
+  let proxy = '127.0.0.1:8080';
+  host.hooks.push((c) => {
+    const cmd = c.args.join(' ');
+    if (cmd.endsWith('settings get global http_proxy')) return { code: 0, stdout: `${proxy}\n`, stderr: '' };
+    const m = / settings put global http_proxy (\S+)$/.exec(cmd);
+    if (m) { proxy = m[1]!; return { code: 0, stdout: '', stderr: '' }; }
+    return undefined;
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    const n = host.calls.length;
+    await driver.perform({ type: 'set_network', mode: 'offline' });
+    assert.equal(proxy, ':0', 'a loopback capture proxy would reach the host over adb reverse');
+    await driver.perform({ type: 'set_network', mode: 'online', speed: 'edge', delay: 'umts' });
+    assert.equal(proxy, '127.0.0.1:8080');
+    assert.deepEqual(host.calls.slice(n).map((c) => c.args.slice(2).join(' ')), [
+      'shell settings get global http_proxy',
+      'shell settings put global http_proxy :0',
+      'shell svc wifi disable',
+      'shell svc data disable',
+      'shell svc wifi enable',
+      'shell svc data enable',
+      'shell settings put global http_proxy 127.0.0.1:8080',
+      'emu network speed edge',
+      'emu network delay umts',
+    ]);
+    proxy = 'corp-proxy:3128';
+    await driver.perform({ type: 'set_network', mode: 'offline' });
+    assert.equal(proxy, 'corp-proxy:3128', 'only appolo\'s loopback proxy is touched');
+    await assert.rejects(driver.perform({ type: 'set_network' }), /nothing to change/);
+    await assert.rejects(driver.perform({ type: 'set_network', speed: 'warp' as never }), /unknown speed preset/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('network: physical, wireless-adb and iOS limits fail before any command', async () => {
+  const usb = makeAndroid({ device: { ...androidDevice, id: 'R58M123', kind: 'physical' } });
+  await usb.driver.start();
+  try {
+    await usb.driver.perform({ type: 'set_network', mode: 'offline' });
+    assert.ok(usb.host.adbCommands().includes('shell svc wifi disable'), 'offline works on a USB device');
+    await assert.rejects(usb.driver.perform({ type: 'set_network', speed: 'edge' }), /need an Android emulator/);
+  } finally {
+    await usb.driver.dispose();
+  }
+  const wifi = makeAndroid({ device: { ...androidDevice, id: '192.168.1.20:5555', kind: 'physical' } });
+  await wifi.driver.start();
+  try {
+    await assert.rejects(wifi.driver.perform({ type: 'set_network', mode: 'offline' }), /wireless adb/);
+    assert.ok(!wifi.host.adbCommands().some((c) => c.includes('svc')));
+  } finally {
+    await wifi.driver.dispose();
+  }
+  const ios = makeIos();
+  await ios.driver.start();
+  try {
+    await assert.rejects(ios.driver.perform({ type: 'set_network', mode: 'offline' }), /not supported on ios simulator/);
+  } finally {
+    await ios.driver.dispose();
+  }
+});

@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
-  assertDeepLink, assertPackageName, isEmulatorSerial,
+  EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, isEmulatorSerial,
 } from '@appolo/security';
 import type { BiometricResult, DriverAction } from '../types.js';
 import { assertPushContent } from '../core/push.js';
@@ -92,6 +92,8 @@ export class AndroidDriver extends GrpcDriverBase {
   private forwardedPort: number | null = null;
   private recorder: CaptureProcess | null = null;
   private logs: CaptureProcess | null = null;
+  /** The capture proxy cleared by `set_network offline`, restored by `online`. */
+  private parkedProxy: string | null = null;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -312,6 +314,9 @@ export class AndroidDriver extends GrpcDriverBase {
       case 'send_push':
         await this.sendPush(action, signal);
         return true;
+      case 'set_network':
+        await this.setNetwork(action, signal);
+        return true;
       case 'launch_app':
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
@@ -360,6 +365,45 @@ export class AndroidDriver extends GrpcDriverBase {
       }
     } catch (e) {
       throw new DriverActionError('biometric', (e as Error).message, { cause: e });
+    }
+  }
+
+  /**
+   * Offline: `svc wifi disable` and `svc data disable`, and a loopback capture proxy (reached over
+   * `adb reverse`, which survives both) is cleared so the app really is offline; online undoes
+   * both. Speed and delay presets go to the emulator console. Refused over wireless adb, where
+   * turning wifi off would cut this very connection.
+   */
+  private async setNetwork(a: Extract<DriverAction, { type: 'set_network' }>, signal?: AbortSignal): Promise<void> {
+    const s = this.serial;
+    if (a.mode === undefined && a.speed === undefined && a.delay === undefined) throw new DriverActionError('set_network', 'nothing to change: give mode, speed or delay');
+    if (a.speed !== undefined && !(EMULATOR_SPEED_PRESETS as readonly string[]).includes(a.speed)) throw new DriverActionError('set_network', `unknown speed preset ${JSON.stringify(a.speed)}`);
+    if (a.delay !== undefined && !(EMULATOR_DELAY_PRESETS as readonly string[]).includes(a.delay)) throw new DriverActionError('set_network', `unknown delay preset ${JSON.stringify(a.delay)}`);
+    if ((a.speed !== undefined || a.delay !== undefined) && !isEmulatorSerial(s)) {
+      throw new DriverActionError('set_network', `speed and delay presets need an Android emulator; ${s} is a physical device`);
+    }
+    if (a.mode !== undefined && /:\d+$/.test(s)) {
+      throw new DriverActionError('set_network', `${s} is connected over wireless adb: turning the network off would disconnect it`);
+    }
+    try {
+      if (a.mode === 'offline') {
+        const proxy = (await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal })).trim();
+        if (/^127\.0\.0\.1:\d+$/.test(proxy)) {
+          await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal });
+          this.parkedProxy = proxy;
+        }
+        for (const radio of ['wifi', 'data']) await this.adb.shellChecked(s, ['svc', radio, 'disable'], { signal });
+      } else if (a.mode === 'online') {
+        for (const radio of ['wifi', 'data']) await this.adb.shellChecked(s, ['svc', radio, 'enable'], { signal });
+        if (this.parkedProxy) {
+          await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', this.parkedProxy], { signal });
+          this.parkedProxy = null;
+        }
+      }
+      if (a.speed !== undefined) await this.adb.emu(s, ['network', 'speed', a.speed], { signal });
+      if (a.delay !== undefined) await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
+    } catch (e) {
+      throw new DriverActionError('set_network', (e as Error).message, { cause: e });
     }
   }
 

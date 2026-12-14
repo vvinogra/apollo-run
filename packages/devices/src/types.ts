@@ -98,9 +98,18 @@ export type DriverAction =
    * without it, a notification posted by the shell (API 29+): it is attributed to Shell, tapping it
    * does not open the app, and `data` is refused.
    */
+  /**
+   * Network conditions (Android): `mode` turns wifi and mobile data off or on; `speed` and `delay`
+   * are emulator link presets. The iOS simulator shares the host's network: unsupported there.
+   */
+  | { type: 'set_network'; mode?: 'online' | 'offline'; speed?: NetworkSpeedPreset; delay?: NetworkDelayPreset }
   | { type: 'send_push'; appId: string; title: string; body: string; data?: Record<string, string>; androidAction?: string };
 
 export type BiometricResult = 'enroll' | 'match' | 'no_match';
+/** Emulator console `network speed` presets. */
+export type NetworkSpeedPreset = 'gsm' | 'hscsd' | 'gprs' | 'edge' | 'umts' | 'hsdpa' | 'lte' | 'evdo' | 'full';
+/** Emulator console `network delay` presets. */
+export type NetworkDelayPreset = 'gprs' | 'edge' | 'umts' | 'none';
 
 export interface WaitForStableOptions {
   /** Poll interval. Default 300 ms. */

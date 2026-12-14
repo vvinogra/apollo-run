@@ -44,7 +44,7 @@ export type PlannerDecision = z.infer<typeof PlannerDecision>;
  * - leaving the app (`home`, and `press_key` with a key in LEAVE_APP_KEYS such as home, app_switch,
  *   search, assist or lock) only with `allowLeaveApp`;
  * - `biometric` only with `allowBiometrics` (a hostile screen could ask the model to approve a payment);
- * - device-wide settings (DEVICE_SETTINGS_ACTIONS: `rotate`, `set_location`, `set_appearance`,
+ * - device-wide settings (DEVICE_SETTINGS_ACTIONS: `rotate`, `set_location`, `set_appearance`, `set_network`,
  *   `set_locale`) only with `allowDeviceSettings`;
  * - with `allowedActions`, only those action types at all (in addition to the rules above).
  * In-app actions (tap, input_text, swipe, back, other keys, wait, ...) are always allowed.
@@ -65,7 +65,7 @@ export interface ActionPolicy {
 }
 
 /** Intents that change a device-wide setting rather than the app under test. */
-export const DEVICE_SETTINGS_ACTIONS: readonly ActionIntentType[] = ['rotate', 'set_location', 'set_appearance', 'set_locale'];
+export const DEVICE_SETTINGS_ACTIONS: readonly ActionIntentType[] = ['rotate', 'set_location', 'set_appearance', 'set_locale', 'set_network'];
 
 /** `press_key` keys (normalised: lower case, `_` for spaces and dashes, no `keycode_` prefix) that leave the app. */
 export const LEAVE_APP_KEYS: readonly string[] = ['home', 'app_switch', 'recents', 'search', 'assist', 'voice_assist', 'lock', 'power', 'sleep'];

@@ -316,7 +316,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const sink = (test: CompiledTest, dir: string): ArtifactSink => {
     // A HAR left in this dir by an earlier run must not pass for this attempt's: it goes, and the
     // reports list the HAR only when this attempt's result says it wrote one.
-    if (opts.captureNetwork) rmSync(path.join(dir, NETWORK_HAR_FILE), { force: true });
+    if (opts.captureNetwork) rmSync(path.join(dir, NETWORK_HAR_FILE), { force: true, recursive: true });
     const events = jsonlSink(dir, {
       scrub,
       relativeTo: cwd,
@@ -357,11 +357,12 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         });
       } catch (err) {
         // A cancel during the check is the run's cancel (runSuite reports it), not a config problem.
-        if (!deps.signal?.aborted) problems.push({ kind: 'config', message: messageOf(err).split('\n')[0]! });
+        const cancelled = deps.signal?.aborted && (err === deps.signal.reason || (err instanceof Error && err.name === 'AbortError'));
+        if (!cancelled) problems.push({ kind: 'config', message: messageOf(err).split('\n')[0]! });
       }
     }
     // A cancel keeps the selection: runSuite reports its tests as not started.
-    if (!capture && !deps.signal?.aborted) tests = [];
+    if (!capture && !(deps.signal?.aborted && !problems.length)) tests = [];
   }
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'appolo',

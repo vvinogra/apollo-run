@@ -82,6 +82,41 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
   }
 });
 
+/** True when the on-screen keyboard is up, read from the input method service. */
+async function keyboardShown(): Promise<boolean> {
+  const { stdout } = await run('adb', ['-s', serial!, 'shell', 'dumpsys', 'input_method']);
+  return /mInputShown=true/.test(stdout);
+}
+
+test('sample app on Android: input_text with clear replaces the text while the keyboard is up', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: 'first@example.com' });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'first@example.com'));
+    assert.equal(byId(obs, 'email').text, 'first@example.com');
+    // The keyboard's window sits above the app's and can hold a focused node of its own: clearing
+    // must still find the app's field (it once picked the keyboard's node and was refused).
+    const end = Date.now() + 5_000;
+    while (!(await keyboardShown()) && Date.now() < end) await new Promise((r) => setTimeout(r, 200));
+    assert.ok(await keyboardShown(), 'the keyboard is up before the clearing input');
+
+    // Tap the field again, as the agent does before each input, then type with clear.
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: 'qa@example.com', clear: true });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'qa@example.com'));
+    assert.equal(byId(obs, 'email').text, 'qa@example.com');
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: checked state only on checkable nodes, editable and hint (appolo-gmd.1)', { skip }, async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({

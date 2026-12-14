@@ -23,7 +23,7 @@ import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess } from '../core/capture.js';
-import { awaitDriverReady, DEFAULT_READINESS_TIMEOUT_MS } from '../core/readiness.js';
+import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
 import { assertLocale } from '../core/quote.js';
@@ -33,7 +33,8 @@ import { Adb, ANDROID_DRIVER_PACKAGE, ANDROID_HELPER_PACKAGES, ANDROID_KEYCODES,
 export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
 
 /** Share of the readiness budget the first attempt may use; the restart gets the rest. */
-const FIRST_ATTEMPT_SHARE = 2 / 3;
+// Half: a cold restart costs about as much as the first start (dex verification, first read).
+const FIRST_ATTEMPT_SHARE = 1 / 2;
 /** Ports tried for the adb forward before giving up. */
 const FORWARD_ATTEMPTS = 5;
 
@@ -99,7 +100,7 @@ export class AndroidDriver extends GrpcDriverBase {
     this.spawn = opts.spawn ?? defaultSpawner;
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveAndroidArtifacts();
-    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
+    this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
     this.readinessPollMs = opts.readinessPollMs ?? 500;
     this.helperInstall = { ...helperInstallFromEnv(), ...stripUndefined(opts.helperInstall ?? {}) };
     if (opts.lockedPackage !== undefined || opts.allowedSchemes !== undefined) this.setLockedPackage(opts.lockedPackage, { allowedSchemes: opts.allowedSchemes });

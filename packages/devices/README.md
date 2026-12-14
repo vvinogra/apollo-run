@@ -26,7 +26,7 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 | `android/AndroidDriver.ts`, `android/adb.ts` | install APKs, `adb forward`, `am instrument`, adb-side actions |
 | `ios/IosSimulatorDriver.ts`, `ios/simctl.ts` | install runner, `simctl launch`, simctl-side actions |
 | `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS, like finalrun) |
-| `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout, named cause |
+| `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (`APPOLO_READINESS_TIMEOUT_MS`), named cause |
 | `core/stable.ts` | screenshot-hash polling, 300 ms poll, 5 s cap |
 | `core/cleanup.ts` | cleanup stack run on success, failure, abort and SIGINT/SIGTERM |
 | `core/capture.ts` | recorder/log processes with SIGINT stop and awaited file finalisation |

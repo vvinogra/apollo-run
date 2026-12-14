@@ -8,7 +8,7 @@ Android and iOS drivers SHALL implement the same `Driver` interface, and the age
 - **THEN** both runs use the same agent code path
 
 ### Requirement: Readiness check
-A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL fail within 30 seconds otherwise with a named cause.
+A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL fail within 60 seconds otherwise with a named cause.
 
 #### Scenario: Stale UiAutomation
 - **WHEN** the second run reuses a dead UiAutomation binding
@@ -16,7 +16,7 @@ A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL
 
 #### Scenario: Restart within the same deadline
 - **WHEN** the driver never becomes ready, even after its one restart
-- **THEN** setup fails within 30 seconds in total, not 30 seconds per attempt
+- **THEN** setup fails within 60 seconds in total, not 60 seconds per attempt
 
 ### Requirement: Resource cleanup
 A driver SHALL release port forwards, recordings and temp files on success, failure and SIGINT.

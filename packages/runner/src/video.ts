@@ -5,8 +5,8 @@
 //
 // A video can show a secret, and pixels cannot be scrubbed, so a recording is only ever written
 // under a dot-name (`.video.mp4.part`, see videoPartFileName) that the report server never serves.
-// It becomes `video.mp4` only when the sink keeps it after a clean `video` event (the CLI's
-// jsonlSink, which deletes it as soon as a line of the attempt holds a secret). Only a sink that
+// It becomes `video.mp4` only when the sink keeps it after a clean `video` event (jsonlSink in
+// sink.ts, which deletes it as soon as a line of the attempt holds a secret). Only a sink that
 // says it does that (`ArtifactSink.handlesVideo`) gets a recording: with any other sink, or none,
 // runTest records nothing and says so in a `recording` warning. Every recording that does not end
 // with a `video` event (a failed or timed-out start or stop) has its file deleted here. One that

@@ -26,8 +26,13 @@ export interface IosAppMetadata {
   supportedPlatforms: string[];
   /** DTPlatformName from the build, e.g. `iphoneos` or `iphonesimulator`. */
   platformName?: string;
-  /** Which kind of target the build runs on, from the two fields above. */
-  target: 'device' | 'simulator' | 'unknown';
+  /**
+   * Which kind of target the build runs on, from the two fields above:
+   * `iphoneos` (iPhone and iPad devices) or `iphonesimulator`; `other` for any
+   * other platform (watchOS, tvOS, visionOS, Mac Catalyst, mixed); `unknown`
+   * when the plist names no platform.
+   */
+  target: 'device' | 'simulator' | 'other' | 'unknown';
 }
 
 export class AppMetadataError extends Error {
@@ -67,14 +72,15 @@ export function readIosAppMetadata(path: string): IosAppMetadata {
     }
   } catch (e) {
     if (e instanceof AppMetadataError) throw e;
-    if (e instanceof ZipError) throw new AppMetadataError(path, [`not a valid iOS app: ${e.message}`]);
+    // RangeError: a read past a buffer that a bounds check missed; still a broken file.
+    if (e instanceof ZipError || e instanceof RangeError) throw new AppMetadataError(path, [`not a valid iOS app: ${e.message}`]);
     throw e;
   }
   let info: PlistValue;
   try {
     info = parsePlist(plist);
   } catch (e) {
-    if (e instanceof PlistError) throw new AppMetadataError(path, [`Info.plist is not a valid property list: ${e.message}`]);
+    if (e instanceof PlistError || e instanceof RangeError) throw new AppMetadataError(path, [`Info.plist is not a valid property list: ${e.message}`]);
     throw e;
   }
   if (!info || typeof info !== 'object' || Array.isArray(info) || info instanceof Date || Buffer.isBuffer(info)) {
@@ -94,7 +100,7 @@ export function readIosAppMetadata(path: string): IosAppMetadata {
     version: str('CFBundleShortVersionString'),
     build: str('CFBundleVersion'),
     displayName: str('CFBundleDisplayName') ?? str('CFBundleName'),
-    minimumOsVersion: str('MinimumOSVersion') ?? str('LSMinimumSystemVersion'),
+    minimumOsVersion: str('MinimumOSVersion'),
     supportedPlatforms: platforms,
     platformName,
     target: targetOf(platforms, platformName),
@@ -102,12 +108,11 @@ export function readIosAppMetadata(path: string): IosAppMetadata {
 }
 
 function targetOf(platforms: readonly string[], platformName: string | undefined): IosAppMetadata['target'] {
-  const names = [...platforms, platformName ?? ''].map((p) => p.toLowerCase());
-  const sim = names.some((p) => p.endsWith('simulator'));
-  const dev = names.some((p) => p === 'iphoneos' || p === 'ipados');
-  if (sim && !dev) return 'simulator';
-  if (dev && !sim) return 'device';
-  return 'unknown';
+  const names = new Set([...platforms, ...(platformName ? [platformName] : [])].map((p) => p.toLowerCase()));
+  if (names.size === 0) return 'unknown';
+  if (names.size === 1 && names.has('iphoneos')) return 'device';
+  if (names.size === 1 && names.has('iphonesimulator')) return 'simulator';
+  return 'other';
 }
 
 /** Compare dotted version strings numerically (`17.10` > `17.9`). Missing parts count as 0. */
@@ -134,7 +139,10 @@ export function iosAppProblems(meta: IosAppMetadata, device: Pick<DeviceInfo, 'p
   const problems: string[] = [];
   if (device.platform !== 'ios') problems.push(`the target is an ${device.platform} device, not iOS`);
   const wantsSimulator = device.kind === 'simulator';
-  if (wantsSimulator && (meta.target === 'device' || meta.format === 'ipa')) {
+  if (meta.target === 'other') {
+    const names = [...new Set([...meta.supportedPlatforms, ...(meta.platformName ? [meta.platformName] : [])])].join(', ');
+    problems.push(`it is built for ${names}, not for iPhone or iPad (iphoneos or iphonesimulator)`);
+  } else if (wantsSimulator && (meta.target === 'device' || meta.format === 'ipa')) {
     problems.push('it is a device build (iphoneos); simulators need a build for iphonesimulator');
   } else if (!wantsSimulator && meta.target === 'simulator') {
     problems.push('it is a simulator build (iphonesimulator); real devices need a signed build for iphoneos');
@@ -148,7 +156,12 @@ export function iosAppProblems(meta: IosAppMetadata, device: Pick<DeviceInfo, 'p
   return problems;
 }
 
-/** Read the file's metadata and throw `AppMetadataError` unless it can be installed on `device`. */
+/**
+ * Read the file's metadata and throw `AppMetadataError` unless it can be
+ * installed on `device`. This guards against mistakes (the wrong build, an
+ * old device), not against an attacker: the file is read again by the install
+ * tool, and only Info.plist is checked.
+ */
 export function validateIosApp(file: string, device: Pick<DeviceInfo, 'platform' | 'kind' | 'osVersion'>, opts: ValidateIosAppOptions = {}): IosAppMetadata {
   const meta = readIosAppMetadata(file);
   const problems = iosAppProblems(meta, device, opts);

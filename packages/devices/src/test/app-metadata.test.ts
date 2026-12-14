@@ -253,3 +253,90 @@ test('simulator installApp reports a simctl failure as install_app', async () =>
   await assert.rejects(driver.installApp(appBundle(SIM_INFO)), (e: Error) => e instanceof DriverActionError && /Failed to install the app/.test(e.message));
   await driver.dispose();
 });
+
+/** A bplist from raw object bodies: 1-byte refs, 2-byte offsets, top object 0. */
+function rawBplist(objects: Buffer[]): Buffer {
+  const header = Buffer.from('bplist00', 'latin1');
+  const offsets: number[] = [];
+  let pos = 8;
+  for (const o of objects) { offsets.push(pos); pos += o.length; }
+  const table = Buffer.alloc(offsets.length * 2);
+  offsets.forEach((o, i) => table.writeUInt16BE(o, i * 2));
+  const trailer = Buffer.alloc(32);
+  trailer[6] = 2;
+  trailer[7] = 1;
+  trailer.writeBigUInt64BE(BigInt(objects.length), 8);
+  trailer.writeBigUInt64BE(0n, 16);
+  trailer.writeBigUInt64BE(BigInt(pos), 24);
+  return Buffer.concat([header, ...objects, table, trailer]);
+}
+
+test('binary plist: shared references are parsed once (no exponential blow-up)', () => {
+  // 12 nested arrays, each holding 15 references to the next: 15^12 paths, 13 objects.
+  const objects: Buffer[] = [];
+  for (let i = 0; i < 12; i++) objects.push(Buffer.concat([Buffer.from([0xaf, 0x10, 15]), Buffer.alloc(15, i + 1)]));
+  objects.push(Buffer.from([0x50]));
+  const started = Date.now();
+  const v = parseBinaryPlist(rawBplist(objects)) as unknown[];
+  assert.equal(v.length, 15);
+  assert.ok(Date.now() - started < 2_000);
+});
+
+test('binary plist: bad length nibbles and UID sizes are PlistErrors, not RangeErrors', () => {
+  // Data object whose extended length says a 16-byte integer follows.
+  assert.throws(() => parseBinaryPlist(rawBplist([Buffer.from([0x4f, 0x14, ...Buffer.alloc(16)])])), /bad length marker/);
+  assert.throws(() => parseBinaryPlist(rawBplist([Buffer.from([0x86, 1, 2, 3, 4, 5, 6, 7])])), /bad UID size/);
+  assert.equal(parseBinaryPlist(rawBplist([Buffer.from([0x81, 0x01, 0x02])])), 0x0102);
+  // A UID whose bytes run into the offset table.
+  assert.throws(() => parseBinaryPlist(rawBplist([Buffer.from([0x87])])), PlistError);
+  assert.throws(() => readIosAppMetadata(ipa(rawBplist([Buffer.from([0x4f, 0x14, ...Buffer.alloc(16)])]))), /not a valid property list/);
+});
+
+test('XML plist: signed hex integers', () => {
+  assert.equal(parseXmlPlist('<plist><integer>-0x10</integer></plist>'), -16);
+  assert.equal(parseXmlPlist('<plist><integer>+7</integer></plist>'), 7);
+});
+
+test('builds for other Apple platforms are refused on both simulators and devices', () => {
+  const cases: [string[], string][] = [
+    [['WatchSimulator'], 'watchsimulator'], [['AppleTVSimulator'], 'appletvsimulator'], [['XRSimulator'], 'xrsimulator'],
+    [['MacOSX'], 'macosx'], [['WatchOS'], 'watchos'], [['AppleTVOS'], 'appletvos'], [['XROS'], 'xros'],
+    [['iPhoneOS', 'iPhoneSimulator'], 'iphoneos'],
+  ];
+  for (const [platforms, name] of cases) {
+    const meta = readIosAppMetadata(appBundle({ ...SIM_INFO, CFBundleSupportedPlatforms: platforms, DTPlatformName: name }));
+    assert.equal(meta.target, 'other', platforms.join());
+    assert.match(iosAppProblems(meta, sim).join(), /not for iPhone or iPad/);
+    assert.match(iosAppProblems(meta, phone).join(), /not for iPhone or iPad/);
+  }
+  // iPad apps report iPhoneOS too.
+  assert.equal(readIosAppMetadata(appBundle({ ...DEVICE_INFO, UIDeviceFamily: ['2'] })).target, 'device');
+  // A macOS minimum version is never compared with the iOS version.
+  const mac = readIosAppMetadata(appBundle({ CFBundleIdentifier: 'com.x', LSMinimumSystemVersion: '99.0' }));
+  assert.equal(mac.minimumOsVersion, undefined);
+  assert.equal(mac.target, 'unknown');
+});
+
+test('zip: a comment that contains the end-of-directory signature is not mistaken for it', () => {
+  const fake = Buffer.alloc(22);
+  fake.writeUInt32LE(0x06054b50, 0);
+  fake.writeUInt16LE(5, 10);
+  const p = file('comment.ipa', makeZip([{ name: 'Payload/E.app/Info.plist', data: makeBinaryPlist(DEVICE_INFO) }], { comment: `x${fake.toString('latin1')}y` }));
+  assert.equal(readIosAppMetadata(p).bundleId, 'com.example.app');
+});
+
+test('zip: encrypted entries, multi-disk archives and broken extra fields are refused', () => {
+  const enc = makeZip([{ name: 'Payload/E.app/Info.plist', data: makeBinaryPlist(DEVICE_INFO) }]);
+  // Set the encrypted flag in the central directory entry (flags at +8).
+  const cdAt = enc.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  enc.writeUInt16LE(1, cdAt + 8);
+  assert.throws(() => readIosAppMetadata(file('enc.ipa', enc)), /is encrypted/);
+  const multi = makeZip([{ name: 'a', data: 'b' }]);
+  multi.writeUInt16LE(1, multi.length - 22 + 4);
+  assert.throws(() => withZip(file('multi.zip', multi), (z) => z.entries()), /multi-disk/);
+  const z64 = makeZip([{ name: 'Payload/E.app/Info.plist', data: makeBinaryPlist(DEVICE_INFO) }], { zip64: true });
+  const cd = z64.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  const nameLen = z64.readUInt16LE(cd + 28);
+  z64.writeUInt16LE(200, cd + 46 + nameLen + 2); // extra field claims 200 bytes
+  assert.throws(() => readIosAppMetadata(file('badextra.ipa', z64)), /not a valid iOS app/);
+});

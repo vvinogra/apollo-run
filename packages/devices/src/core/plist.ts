@@ -17,6 +17,8 @@ export function parsePlist(buf: Buffer): PlistValue {
 }
 
 const MAX_DEPTH = 64;
+/** Objects read per parse (shared references count each time): stops reference "bombs". */
+const MAX_READS = 100_000;
 
 /** Define rather than assign, so a key like `__proto__` is plain data and never touches the prototype. */
 function setKey(obj: Record<string, PlistValue>, key: string, value: PlistValue): void {
@@ -35,6 +37,7 @@ export function parseBinaryPlist(buf: Buffer): PlistValue {
   if (numObjects <= 0 || top >= numObjects || tableAt < 8 || tableAt + numObjects * offsetSize > t) throw new PlistError('bad trailer');
 
   const uint = (at: number, size: number): number => {
+    if (size !== 1 && size !== 2 && size !== 4 && size !== 8) throw new PlistError(`bad integer size ${size}`);
     if (at < 0 || at + size > buf.length) throw new PlistError('reference out of range');
     if (size === 8) {
       const v = buf.readBigUInt64BE(at);
@@ -50,11 +53,14 @@ export function parseBinaryPlist(buf: Buffer): PlistValue {
     return off;
   };
   const visiting = new Set<number>();
+  let reads = 0;
+  const memo = new Map<number, PlistValue>();
 
   const lengthAt = (at: number, info: number): { len: number; start: number } => {
     if (info !== 0xf) return { len: info, start: at + 1 };
+    if (at + 2 > tableAt) throw new PlistError('object runs past the offset table');
     const marker = buf.readUInt8(at + 1);
-    if (marker >> 4 !== 0x1) throw new PlistError('bad length marker');
+    if (marker >> 4 !== 0x1 || (marker & 0xf) > 3) throw new PlistError('bad length marker');
     const size = 1 << (marker & 0xf);
     return { len: uint(at + 2, size), start: at + 2 + size };
   };
@@ -65,7 +71,16 @@ export function parseBinaryPlist(buf: Buffer): PlistValue {
 
   const read = (ref: number, depth: number): PlistValue => {
     if (depth > MAX_DEPTH) throw new PlistError('nesting too deep');
+    // A shared reference is parsed once; without this, a small file with many
+    // refs to the same nested array costs exponential time.
+    if (memo.has(ref)) return memo.get(ref)!;
+    const v = readUncached(ref, depth);
+    memo.set(ref, v);
+    return v;
+  };
+  const readUncached = (ref: number, depth: number): PlistValue => {
     if (visiting.has(ref)) throw new PlistError('reference cycle');
+    if (++reads > MAX_READS) throw new PlistError('too many objects');
     const at = offsetOf(ref);
     const marker = buf.readUInt8(at);
     const type = marker >> 4;
@@ -109,8 +124,12 @@ export function parseBinaryPlist(buf: Buffer): PlistValue {
         const bytes = Buffer.from(slice(start, len * 2));
         return bytes.swap16().toString('utf16le');
       }
-      case 0x8:
-        return uint(at + 1, info + 1);
+      case 0x8: {
+        const size = info + 1;
+        if (size !== 1 && size !== 2 && size !== 4 && size !== 8) throw new PlistError('bad UID size');
+        slice(at + 1, size); // bounds check against the offset table
+        return uint(at + 1, size);
+      }
       case 0xa:
       case 0xc: {
         const { len, start } = lengthAt(at, info);
@@ -197,8 +216,9 @@ export function parseXmlPlist(text: string): PlistValue {
       case 'string': return t.selfClose ? '' : textUntil('string');
       case 'integer': {
         const s = t.selfClose ? '' : textUntil('integer').trim();
-        if (!/^[+-]?(0x[0-9a-fA-F]+|\d+)$/.test(s)) throw new PlistError(`bad integer ${JSON.stringify(s)}`);
-        const n = Number(s.replace(/^\+/, ''));
+        const m = /^([+-]?)(0x[0-9a-fA-F]+|\d+)$/.exec(s);
+        if (!m) throw new PlistError(`bad integer ${JSON.stringify(s)}`);
+        const n = (m[1] === '-' ? -1 : 1) * Number(m[2]);
         if (!Number.isSafeInteger(n)) throw new PlistError('integer too large');
         return n;
       }

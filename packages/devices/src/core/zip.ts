@@ -17,6 +17,7 @@ export interface ZipEntry {
   compressedSize: number;
   uncompressedSize: number;
   localHeaderOffset: number;
+  encrypted: boolean;
 }
 
 const EOCD_SIG = 0x06054b50;
@@ -65,10 +66,13 @@ export class ZipReader {
     const tailLen = Math.min(this.size, 22 + MAX_COMMENT);
     const tail = this.read(this.size - tailLen, tailLen);
     let eocd = -1;
+    // The record must end exactly where its comment ends, so a comment that
+    // happens to contain the signature is not taken for the record.
     for (let i = tail.length - 22; i >= 0; i--) {
-      if (tail.readUInt32LE(i) === EOCD_SIG) { eocd = i; break; }
+      if (tail.readUInt32LE(i) === EOCD_SIG && i + 22 + tail.readUInt16LE(i + 20) === tail.length) { eocd = i; break; }
     }
     if (eocd < 0) throw new ZipError('not a zip archive (no end of central directory)');
+    if (tail.readUInt16LE(eocd + 4) !== 0 || tail.readUInt16LE(eocd + 6) !== 0) throw new ZipError('multi-disk archives are not supported');
     let count = tail.readUInt16LE(eocd + 10);
     let cdSize = tail.readUInt32LE(eocd + 12);
     let cdOffset = tail.readUInt32LE(eocd + 16);
@@ -89,6 +93,7 @@ export class ZipReader {
     let p = 0;
     for (let i = 0; i < count; i++) {
       if (p + 46 > cd.length || cd.readUInt32LE(p) !== CENTRAL_SIG) throw new ZipError('central directory is corrupt');
+      const flags = cd.readUInt16LE(p + 8);
       const method = cd.readUInt16LE(p + 10);
       let compressedSize = cd.readUInt32LE(p + 20);
       let uncompressedSize = cd.readUInt32LE(p + 24);
@@ -104,6 +109,7 @@ export class ZipReader {
       while (e + 4 <= extraEnd) {
         const id = cd.readUInt16LE(e);
         const len = cd.readUInt16LE(e + 2);
+        if (e + 4 + len > extraEnd) throw new ZipError('extra field is corrupt');
         if (id === 0x0001) {
           let q = e + 4;
           const take = (): number => {
@@ -116,7 +122,7 @@ export class ZipReader {
         }
         e += 4 + len;
       }
-      out.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
+      out.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset, encrypted: (flags & 0x1) !== 0 });
       p += 46 + nameLen + extraLen + commentLen;
     }
     this.entriesCache = out;
@@ -125,6 +131,7 @@ export class ZipReader {
 
   /** Extract one entry. Refuses entries larger than `maxBytes` (default 16 MiB) before reading them. */
   extract(entry: ZipEntry, maxBytes = 16 * 1024 * 1024): Buffer {
+    if (entry.encrypted) throw new ZipError(`${entry.name} is encrypted`);
     if (entry.uncompressedSize > maxBytes || entry.compressedSize > maxBytes) throw new ZipError(`${entry.name} is larger than ${maxBytes} bytes`);
     const header = this.read(entry.localHeaderOffset, 30);
     if (header.readUInt32LE(0) !== LOCAL_SIG) throw new ZipError(`local header of ${entry.name} is corrupt`);

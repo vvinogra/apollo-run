@@ -23,14 +23,15 @@ The example installs the APK itself (`adb install -r` in the emulator script) an
 (`app_file.android` / `app_file.ios`, see [Replay cache](#replay-cache)) and the device's driver can
 install apps (iOS simulators and devices today), `appolo run` installs it once on each device it
 leases (every role's device in a multi-device test), before that device's first test and outside
-the test's time and cost limits. "Once" assumes nothing else (another job, a person) reinstalls or
-removes the app on that device while the run is going. The build is refused before any device
+the test's time and cost limits. "Once" assumes nothing else reinstalls or removes the app on that
+device while the run is going: another `appolo run` on this host sharing the device, another job or
+a person breaks it, and appolo does not check again. The build is refused before any device
 command when it does not fit the device (a device build on a simulator, a minimum OS above the
 device's) or, when the env file sets `app.<platform>`, its app id is not that one. A failed install
 makes the tests leased on that device infrastructure errors (exit 2), with one warning per device.
-The device stays in the pool, so a later test that leases it fails at once, without another
-install; tests on other devices still run. Drivers that cannot install (Android) expect the app to
-be installed already, as the example does.
+The device stays in the pool, so a later test that leases it fails right after the driver starts,
+without a second install; tests on other devices still run. Drivers that cannot install (Android)
+expect the app to be installed already, as the example does.
 
 ## Exit codes
 

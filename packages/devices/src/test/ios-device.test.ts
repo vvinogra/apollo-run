@@ -295,7 +295,7 @@ test('a later lease\'s driver adopts an earlier install with no device command, 
   await driver.dispose();
 });
 
-test('installApp refuses a simulator build or a too-new app before any device command', async () => {
+test('installApp refuses a simulator build, a too-new app or an invalid bundle id before any device command', async () => {
   const { driver, state } = makeDevice();
   await driver.start();
   const dir = testTempDir('appolo-devapp-');
@@ -308,6 +308,11 @@ test('installApp refuses a simulator build or a too-new app before any device co
   const before = state.calls.length;
   await assert.rejects(driver.installApp(simApp), (e: Error) => e instanceof DriverActionError && /simulator build/.test(e.message));
   await assert.rejects(driver.installApp(newApp), (e: Error) => e instanceof DriverActionError && /needs iOS 26\.0 or newer, but the device runs iOS 18\.2/.test(e.message));
+  // A bundle id that launch_app, clearState or adoptInstalledApp would refuse is refused before the install.
+  const badId = join(dir, 'BadId.app');
+  mkdirSync(badId);
+  writeFileSync(join(badId, 'Info.plist'), makeBinaryPlist({ CFBundleIdentifier: 'com.example.app;rm', CFBundleSupportedPlatforms: ['iPhoneOS'] }));
+  await assert.rejects(driver.installApp(badId), (e: Error) => e instanceof DriverActionError && /bundle id "com\.example\.app;rm" is not a valid app id/.test(e.message));
   assert.equal(state.calls.length, before);
   await driver.dispose();
 });

@@ -1,4 +1,4 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
 import type { Driver, Observation, Platform } from '@appolo/devices';
 import { UNKNOWN_APP_VERSION, stepKeys, type CacheScope, type CachedStep, type StepEntryInput } from '@appolo/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
@@ -432,6 +432,12 @@ export interface RunTestInput {
   cache?: TestCacheOptions;
   /** `driver.waitForStable` settings for every step: the live loop's, replay's and the replay scope's first observation. */
   stable?: { pollMs?: number; capMs?: number };
+  /**
+   * The live agent's opt-ins beyond the test's app ids (ActionPolicy, such as `allowClearState`);
+   * default none. Replay keeps the default policy, so a cached action that needs one is a miss and
+   * its step runs live.
+   */
+  allow?: Omit<ActionPolicy, 'appIds'>;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -952,6 +958,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(dev.appIds ? { appIds: dev.appIds } : {}),
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
+        ...(input.allow ? { allow: input.allow } : {}),
         ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets } } : {}),
         onEvent: (event) => {
           noteForCache(index, event);

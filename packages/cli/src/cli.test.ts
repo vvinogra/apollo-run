@@ -637,41 +637,128 @@ test('app install: once per device across tests and shards, before each device\'
   }
 });
 
-test('app install: a later lease of a device gets a new driver, which adopts the run\'s install so it can clear state', async (t) => {
-  const w = await world(t, iosFiles(['a', 'b', 'c']));
-  const log: string[] = [];
+/** The planner's turn for "Relaunch the app from a fresh start": launch_app of the app under test with clearState. */
+const relaunchFresh = (): FakeStep => reply({ ...base, decision: { status: 'act', action: { type: 'launch_app', appId: SHOP_APP, clearState: true } } });
+/** Tests whose one step relaunches the app with clearState, with the iOS env and build. */
+const freshStartFiles = (ids: string[]): Record<string, string> => ({
+  ...iosFiles([]),
+  ...Object.fromEntries(ids.map((id) => [`.appolo/tests/${id}.yaml`, `name: ${id.toUpperCase()}\nsteps:\n  - Relaunch the app from a fresh start\n`])),
+});
+
+/**
+ * A pool over the one device sim-1 that, like the default pool, creates a new driver for every
+ * lease; `make` builds that driver. The drivers are kept in `drivers`, in lease order.
+ */
+function newDriverPerLease(w: World, make: () => Driver): { drivers: Driver[] } {
   const drivers: Driver[] = [];
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => { const d = make(); drivers.push(d); return d; },
+    release: async (d) => { w.released.push(d); },
+  });
+  return { drivers };
+}
+
+test('app install: a later lease of a device gets a new driver, which adopts the run\'s install, so its clearState step passes', async (t) => {
+  const ids = ['a', 'b', 'c'];
+  const w = await world(t, freshStartFiles(ids), Object.fromEntries(ids.map((id) => [id, [relaunchFresh(), done()]])));
+  const log: string[] = [];
   const adopted: (InstalledApp & { path: string })[][] = [];
   let installs = 0;
   /**
-   * A new driver of the one device sim-1, as a pool makes for every lease. Like IosDeviceDriver, it
-   * can clear an app's state only when it installed the app from a file itself or adopted that install.
+   * Like IosDeviceDriver, a driver clears an app's state (reinstalling it) only when it installed
+   * the app from a file itself or adopted such an install; otherwise the launch fails.
    */
-  const lease = (): Driver => {
+  const { drivers } = newDriverPerLease(w, () => {
     const installed = new Map<string, string>();
     const mine: (InstalledApp & { path: string })[] = [];
+    adopted.push(mine);
     const d: Driver = fakeDevice('sim-1', 'ios', log, async (file) => { installs++; installed.set(INSTALLED.appId, file); return INSTALLED; });
     d.adoptInstalledApp = (app) => { mine.push(app); installed.set(app.appId, app.path); };
     const perform = d.perform.bind(d);
     d.perform = async (a, s) => {
-      if (a.type !== 'launch_app' || !a.clearState) return perform(a, s);
-      if (!installed.has(a.appId)) throw new Error(`clearState for ${a.appId} needs the app installed from a file in this run`);
-      log.push(`clear ${installed.get(a.appId)!}`);
+      if (a.type === 'launch_app' && a.clearState) {
+        const from = installed.get(a.appId);
+        if (from === undefined) throw new Error(`clearState for ${a.appId} needs the app installed from a file in this run`);
+        log.push(`clear ${from}`);
+      }
+      return perform(a, s);
     };
-    drivers.push(d);
-    adopted.push(mine);
     return d;
-  };
-  w.deps.createPool = () => ({ list: async () => [], acquire: async () => lease(), release: async (d) => { w.released.push(d); } });
+  });
+  // The runner's policy refuses clearState unless the run opts in.
+  w.deps.testOptions = { ...w.deps.testOptions, allow: { allowClearState: true } };
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
   assert.equal(drivers.length, 3, 'one driver per lease');
   assert.equal(installs, 1, 'installed once, by the first lease\'s driver');
   assert.equal((w.stdout.text.match(/^installed /gm) ?? []).length, 1, w.stdout.text);
   const file = path.join(w.root, 'build', 'Shop.app');
   assert.deepEqual(adopted, [[], [{ ...INSTALLED, path: file }], [{ ...INSTALLED, path: file }]], 'each later lease\'s driver adopts the install once');
-  // The second and third leases can clear the app's state (a real device reinstalls it from the file).
-  for (const d of drivers) await d.perform({ type: 'launch_app', appId: SHOP_APP, clearState: true });
+  // Every test's clearState step reached its lease's driver during the run and reinstalled from the file;
+  // a refused clearState would have left an action-failed event (the planner's script says done regardless).
   assert.deepEqual(log.filter((l) => l.startsWith('clear')), [`clear ${file}`, `clear ${file}`, `clear ${file}`]);
+  for (const id of ids) {
+    const events = await readFile(path.join(w.root, 'artifacts', 'tests', id, 'events.jsonl'), 'utf8');
+    assert.doesNotMatch(events, /action-failed/, id);
+  }
+
+  // Without the opt-in the policy refuses the planner's clearState before any driver sees it.
+  log.length = 0;
+  w.deps.testOptions = { graceMs: 50 };
+  w.deps.llm = (_config, meter) => fakeLlm({ planner: [relaunchFresh(), done()] }, { meter }).llm;
+  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log.filter((l) => l.startsWith('clear')), []);
+  const refused = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  for (const x of refused.tests) {
+    assert.equal(x.status, 'error', x.id);
+    assert.match(x.message ?? '', /launch_app with clearState is not allowed/, x.id);
+  }
+});
+
+test('app install: a lease after a failed install gets a new driver that neither installs again nor adopts the failed install', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b', 'c']));
+  let installs = 0;
+  let adopts = 0;
+  const log: string[] = [];
+  const { drivers } = newDriverPerLease(w, () => {
+    const d: Driver = fakeDevice('sim-1', 'ios', log, async () => { installs++; throw new Error('disk full'); });
+    d.adoptInstalledApp = () => { adopts++; };
+    return d;
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(drivers.length, 3, 'every test still leased the device, each with a new driver');
+  assert.equal(installs, 1, 'no second install');
+  assert.equal(adopts, 0, 'a failed install is never adopted');
+  assert.deepEqual(log.filter((l) => l.startsWith('use')), [], 'no test ran on the device');
+  assert.deepEqual(w.released, drivers, 'each lease is given back');
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  for (const x of summary.tests) {
+    assert.deepEqual([x.status, x.reason], ['error', 'infra'], x.id);
+    assert.equal(x.message, 'not run: app_file.ios could not be installed on Fake sim-1 (sim-1): disk full', x.id);
+  }
+  assert.equal((w.stderr.text.match(/^warning: app_file\.ios could not be installed/gm) ?? []).length, 1, w.stderr.text);
+});
+
+test('app install: a later lease whose driver refuses to adopt the install is an install error for that test, not "no device"', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b', 'c']));
+  let installs = 0;
+  const { drivers } = newDriverPerLease(w, () => {
+    const d: Driver = fakeDevice('sim-1', 'ios', [], async () => { installs++; return INSTALLED; });
+    // As IosDeviceDriver's assertAppId would for an id it cannot use.
+    d.adoptInstalledApp = (app) => { throw new TypeError(`invalid app id: ${JSON.stringify(app.appId)}`); };
+    return d;
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(installs, 1);
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['b', 'error', 'infra'], ['c', 'error', 'infra']]);
+  for (const x of [summary.tests[1]!, summary.tests[2]!]) {
+    assert.equal(x.message, `not run: app_file.ios was installed on Fake sim-1 (sim-1) earlier in this run, but this lease's driver could not adopt that install: invalid app id: "${SHOP_APP}"`, x.id);
+  }
+  assert.doesNotMatch(w.stdout.text + w.stderr.text, /no device/);
+  assert.equal((w.stderr.text.match(/^warning: .*could not adopt that install.*; later tests on this device are not run$/gm) ?? []).length, 1, w.stderr.text);
+  assert.deepEqual(w.released, drivers, 'each lease is given back');
 });
 
 test('app install: a failed install is an infra error for the tests on that device only, with one scrubbed warning', async (t) => {

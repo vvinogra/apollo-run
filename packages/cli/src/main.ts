@@ -110,10 +110,11 @@ device's driver can install apps (iOS simulators and devices), appolo installs i
 device the run leases (every role's device in a multi-device test), before that device's first
 test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
 the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
-device during the run. A failed install makes the tests leased on that device infrastructure
-errors (exit 2), with one warning; the device stays in the pool, so later tests that lease it fail
-at once, without another install, while other devices go on. Drivers that cannot install (Android)
-expect the app installed already (adb install).
+device during the run: another appolo run on this host sharing the device, another job or a person
+breaks it, and appolo does not check again. A failed install makes the tests leased on that device
+infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
+that leases it fails right after the driver starts, without a second install, while other devices
+go on. Drivers that cannot install (Android) expect the app installed already (adb install).
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;
@@ -432,7 +433,9 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     // before its first test's budget starts; a later lease's new driver adopts that install); a
     // failure makes the tests on that device infra errors. A device whose install failed is still
     // released after each such lease: the pool cannot set a device aside for the rest of the run, and
-    // holding its lease would leave the other tests waiting forever when it is the only device.
+    // holding its lease would leave the other tests waiting forever when it is the only device. So a
+    // later lease of it still gets a new, started driver from the pool, then fails here without a
+    // second install; the pool may hand the device to the next test again (it has no way to skip it).
     const installer = opts.install
       ? appInstaller({
         appFile: plan?.env.appFile ?? {},

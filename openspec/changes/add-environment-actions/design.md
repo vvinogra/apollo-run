@@ -52,9 +52,15 @@ the test's secret names so later steps may write `${secrets.<name>}`.
 **OTP.** `@appolo/otp` exports `totp(seed, {digits, period, algorithm, now})` (RFC 6238, base32
 seed, tested against the RFC vectors) and `InboxProvider` with `waitForCode({to?, subject?,
 pattern, since, timeoutMs, signal})`. Providers: Mailpit (`GET /api/v1/search?query=...` to find the message, then
-`GET /api/v1/message/{ID}` for its body; self-hosted, used in tests with a local HTTP fake) and
-Mailosaur (`POST /api/messages/await?server=<id>` with the search criteria in the body, API key
-from the vault). TOTP waits for the next period when fewer than 5 s are left in the current one,
+`GET /api/v1/message/{ID}` for its body; self-hosted, used in tests with a local HTTP fake;
+messages created up to 2 s before `since` count, to allow for clock skew) and Mailosaur, polled
+as its official SDK (`mailosaur` 11.x) does: `POST /api/messages/search?server=<id>&receivedAfter=<since>&page=0&itemsPerPage=50`
+with `{sentTo, subject, match: "ALL"}` in the body, waiting the `x-ms-delay` response header's
+delays (bounded by the time left) while nothing new matches, then `GET /api/messages/{id}` for
+the full message; API key from the vault. Both providers track message ids: one read without a
+code is not fetched again in that wait, and one already returned is never returned again. Every
+request, body included, is bounded by the time left in the wait, so a hung server ends in the
+timeout error. TOTP waits for the next period when fewer than 5 s are left in the current one,
 and the seed's name is added to the test's secret names like any other secret.
 Inbox config lives in the env file under `inboxes:`; API keys are `${secrets.x}` references. The
 default pattern is the first 4-8 digit run. The compiler lists `save_as` names separately as

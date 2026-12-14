@@ -62,6 +62,31 @@ interface Patterns {
   byBytes: Map<string, string>;
 }
 
+/**
+ * Runtime secrets of one scoped vault (`forTest(names, { runtime })`): values a step produces
+ * mid-test, such as a one-time code saved with `save_as`. Owned by that scoped vault alone, never
+ * by the shared state, so two tests (or shards) never see each other's values; it is dropped with
+ * the scoped vault.
+ */
+interface RuntimeOverlay {
+  names: ReadonlySet<string>;
+  values: Map<string, string>;
+  /** Values replaced by a later `setRuntime` of the same name: still scrubbed. */
+  retired: Array<[string, string]>;
+  /** Base values plus overlay values; cleared by `setRuntime`. */
+  patterns?: Patterns;
+}
+
+export interface ForTestOptions {
+  /**
+   * Names of runtime secrets (a compiled test's `runtimeSecrets`): accepted without a value and
+   * set later with `setRuntime`. They may also appear in `names`.
+   */
+  runtime?: Iterable<string>;
+}
+
+const SECRET_NAME = /^[A-Za-z0-9_-]+$/;
+
 /** Shared by a vault and the scoped vaults made from it. */
 interface VaultState {
   values: ReadonlyMap<string, string>;
@@ -85,13 +110,16 @@ export class SecretVault {
   readonly #state: VaultState;
   /** Names `resolve` may type. `undefined` on the unscoped env vault. */
   readonly #allowed: ReadonlySet<string> | undefined;
+  /** Runtime secrets of this scoped vault, if it declared any. */
+  readonly #runtime: RuntimeOverlay | undefined;
 
   constructor(values: Readonly<Record<string, string>> = {}, options: SecretVaultOptions = {}) {
     const map = new Map(Object.entries(values));
-    const scoped = (options as { [SCOPE]?: { state: VaultState; allowed: ReadonlySet<string> } })[SCOPE];
+    const scoped = (options as { [SCOPE]?: { state: VaultState; allowed: ReadonlySet<string>; runtime?: RuntimeOverlay } })[SCOPE];
     if (scoped) {
       this.#state = scoped.state;
       this.#allowed = scoped.allowed;
+      this.#runtime = scoped.runtime;
       return;
     }
     this.#state = {
@@ -99,6 +127,7 @@ export class SecretVault {
       unavailable: new Map(Object.entries(options.unavailable ?? {}).filter(([k]) => !map.has(k))),
     };
     this.#allowed = undefined;
+    this.#runtime = undefined;
     const short = this.unscrubbableNames();
     if (short.length && !options.allowShortSecrets) throw new ShortSecretError(short);
   }
@@ -110,16 +139,77 @@ export class SecretVault {
   /**
    * The vault to type a test's text with: it resolves only `names` (a compiled test's `secrets`)
    * and throws on any other placeholder. Throws now if a named secret is unknown or has no value.
+   *
+   * `runtime` names (a compiled test's `runtimeSecrets`) need no value yet: the test sets them with
+   * `setRuntime` on the returned vault. Each call gets its own empty overlay, so runtime values
+   * never reach the shared vault or another scoped vault. A runtime name may not shadow a secret
+   * that has a value. Called on a scoped vault, the new vault copies the parent's value of each
+   * runtime name it redeclares and still scrubs every runtime value the parent holds.
    */
-  forTest(names: Iterable<string>): SecretVault {
-    const allowed = new Set(names);
+  forTest(names: Iterable<string>, options: ForTestOptions = {}): SecretVault {
+    const runtime = new Set(options.runtime ?? []);
+    const allowed = new Set([...names, ...runtime]);
     const problems: string[] = [];
     for (const name of [...allowed].sort()) {
       if (this.#allowed && !this.#allowed.has(name)) problems.push(`secret "${name}" is outside this vault's scope`);
-      else if (!this.#state.values.has(name)) problems.push(this.#missing(name));
+      else if (runtime.has(name)) {
+        if (!SECRET_NAME.test(name)) problems.push(`runtime secret name "${name}" may only use letters, digits, _ and -`);
+        else if (this.#state.values.has(name)) problems.push(`runtime secret "${name}" has the same name as a secret that already has a value`);
+      } else if (!this.#state.values.has(name)) problems.push(this.#missing(name));
     }
     if (problems.length) throw new Error(problems.join('; '));
-    return new SecretVault({}, { [SCOPE]: { state: this.#state, allowed } } as SecretVaultOptions);
+    const parent = this.#runtime;
+    let overlay: RuntimeOverlay | undefined;
+    if (runtime.size) {
+      // A nested scope copies the values its parent already holds for the names it redeclares;
+      // later setRuntime calls on either vault do not reach the other.
+      const values = new Map<string, string>();
+      for (const name of runtime) {
+        const v = parent?.values.get(name);
+        if (v !== undefined) values.set(name, v);
+      }
+      overlay = { names: runtime, values, retired: [] };
+    }
+    if (parent && (parent.values.size || parent.retired.length)) {
+      // Every value the parent holds stays scrubbed in the child, in scope or not.
+      overlay ??= { names: runtime, values: new Map(), retired: [] };
+      for (const [name, v] of [...parent.values, ...parent.retired]) if (overlay.values.get(name) !== v) overlay.retired.push([name, v]);
+    }
+    return new SecretVault({}, { [SCOPE]: { state: this.#state, allowed, runtime: overlay } } as SecretVaultOptions);
+  }
+
+  /**
+   * Store the value of a runtime secret declared with `forTest(names, { runtime })`, e.g. a
+   * one-time code. Only this scoped vault sees it: `resolve` types it from now on, and `scrub`,
+   * `scrubBytes` and `scrubDeep` on this vault redact it from now on (its pattern cache is
+   * rebuilt). A replaced value stays scrubbed.
+   *
+   * The value must be at least MIN_SCRUBBABLE_SECRET_LENGTH (3) characters, because a shorter one
+   * cannot be scrubbed; there is no opt-out here. One-time codes are 4 or more characters (the
+   * default inbox pattern needs 4-8 digits, TOTP gives 6-8), so they always qualify.
+   */
+  setRuntime(name: string, value: string): void {
+    const overlay = this.#runtime;
+    if (!overlay || !overlay.names.has(name)) {
+      const declared = overlay ? [...overlay.names].sort().join(', ') : '';
+      throw new Error(`"${name}" is not a runtime secret of this vault (runtime secrets: ${declared || 'none'})`);
+    }
+    if (typeof value !== 'string') throw new TypeError(`runtime secret "${name}" must be a string`);
+    if (value.length < MIN_SCRUBBABLE_SECRET_LENGTH) throw new ShortSecretError([name]);
+    const previous = overlay.values.get(name);
+    if (previous !== undefined && previous !== value) overlay.retired.push([name, previous]);
+    overlay.values.set(name, value);
+    overlay.patterns = undefined;
+  }
+
+  /** Runtime secret names this scoped vault declared (set or not), never values. */
+  get runtimeNames(): string[] {
+    return this.#runtime ? [...this.#runtime.names].sort() : [];
+  }
+
+  /** Whether a declared runtime secret has been set. */
+  hasRuntime(name: string): boolean {
+    return this.#runtime?.values.has(name) ?? false;
   }
 
   /** Names `resolve` may type, or `undefined` when the vault is not scoped to a test. */
@@ -147,7 +237,7 @@ export class SecretVault {
 
   /** The placeholder the agent sees for a secret. Throws for an unknown name. */
   placeholderFor(name: string): string {
-    if (!this.#state.values.has(name) && !this.#state.unavailable.has(name)) {
+    if (!this.#state.values.has(name) && !this.#state.unavailable.has(name) && !this.#runtime?.names.has(name)) {
       throw new Error(`unknown secret "${name}"${this.#hint()}`);
     }
     return secretPlaceholder(name);
@@ -167,6 +257,13 @@ export class SecretVault {
     return text.replace(SECRET_PLACEHOLDER, (_m, name: string) => {
       if (this.#allowed && !this.#allowed.has(name)) {
         throw new Error(`secret "${name}" is not referenced by this test and cannot be typed (allowed: ${this.scope!.join(', ') || 'none'})`);
+      }
+      if (this.#runtime?.names.has(name)) {
+        const runtimeValue = this.#runtime.values.get(name);
+        if (runtimeValue === undefined) {
+          throw new Error(`runtime secret "${name}" has no value yet: the step that saves it (save_as: ${name}) has not run`);
+        }
+        return runtimeValue;
       }
       const value = this.#state.values.get(name);
       if (value === undefined) throw new Error(this.#missing(name));
@@ -264,24 +361,13 @@ export class SecretVault {
   }
 
   #patterns(): Patterns {
-    if (this.#state.patterns) return this.#state.patterns;
-    const byValue = new Map<string, string>();
-    for (const [name, value] of this.#state.values) {
-      if (value.length < MIN_SCRUBBABLE_SECRET_LENGTH) continue;
-      for (const form of encodedForms(value)) {
-        if (form.length >= MIN_SCRUBBABLE_SECRET_LENGTH && !byValue.has(form)) byValue.set(form, secretPlaceholder(name));
-      }
+    const overlay = this.#runtime;
+    if (overlay && (overlay.values.size || overlay.retired.length)) {
+      // Base values first: on an identical form the declared secret's placeholder wins.
+      overlay.patterns ??= buildPatterns([...this.#state.values, ...overlay.values, ...overlay.retired]);
+      return overlay.patterns;
     }
-    const byBytes = new Map<string, string>();
-    for (const [form, placeholder] of byValue) {
-      const binary = Buffer.from(form, 'utf8').toString('latin1');
-      if (!byBytes.has(binary)) byBytes.set(binary, placeholder);
-    }
-    const build = (forms: Iterable<string>): RegExp | undefined => {
-      const sorted = [...forms].sort((a, b) => b.length - a.length);
-      return sorted.length ? new RegExp([...sorted.map(escapeRegExp), PLACEHOLDER_TOKEN_ALTERNATIVE].join('|'), 'g') : undefined;
-    };
-    this.#state.patterns = { pattern: build(byValue.keys()), byValue, bytePattern: build(byBytes.keys()), byBytes };
+    this.#state.patterns ??= buildPatterns(this.#state.values);
     return this.#state.patterns;
   }
 
@@ -291,18 +377,39 @@ export class SecretVault {
   }
 
   #hint(): string {
-    const names = [...new Set([...this.names, ...this.unavailableNames])].sort();
+    const names = [...new Set([...this.names, ...this.unavailableNames, ...this.runtimeNames])].sort();
     return names.length ? ` (known secrets: ${names.join(', ')})` : ' (no secrets are defined)';
   }
 
   /** Never serialise values. */
   toJSON(): Record<string, string> {
-    return Object.fromEntries(this.names.map((n) => [n, secretPlaceholder(n)]));
+    return Object.fromEntries([...new Set([...this.names, ...this.runtimeNames])].sort().map((n) => [n, secretPlaceholder(n)]));
   }
 
   [inspect.custom](): string {
-    return `SecretVault { ${this.names.map((n) => `${n}: '${secretPlaceholder(n)}'`).join(', ')} }`;
+    return `SecretVault { ${[...new Set([...this.names, ...this.runtimeNames])].sort().map((n) => `${n}: '${secretPlaceholder(n)}'`).join(', ')} }`;
   }
+}
+
+/** Scrub patterns for (name, value) pairs; values too short to scrub are skipped. */
+function buildPatterns(entries: Iterable<[string, string]>): Patterns {
+  const byValue = new Map<string, string>();
+  for (const [name, value] of entries) {
+    if (value.length < MIN_SCRUBBABLE_SECRET_LENGTH) continue;
+    for (const form of encodedForms(value)) {
+      if (form.length >= MIN_SCRUBBABLE_SECRET_LENGTH && !byValue.has(form)) byValue.set(form, secretPlaceholder(name));
+    }
+  }
+  const byBytes = new Map<string, string>();
+  for (const [form, placeholder] of byValue) {
+    const binary = Buffer.from(form, 'utf8').toString('latin1');
+    if (!byBytes.has(binary)) byBytes.set(binary, placeholder);
+  }
+  const build = (forms: Iterable<string>): RegExp | undefined => {
+    const sorted = [...forms].sort((a, b) => b.length - a.length);
+    return sorted.length ? new RegExp([...sorted.map(escapeRegExp), PLACEHOLDER_TOKEN_ALTERNATIVE].join('|'), 'g') : undefined;
+  };
+  return { pattern: build(byValue.keys()), byValue, bytePattern: build(byBytes.keys()), byBytes };
 }
 
 /**

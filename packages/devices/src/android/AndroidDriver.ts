@@ -21,7 +21,7 @@ import {
 import type { BiometricResult, DriverAction, PermissionState } from '../types.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
-import { DriverActionError, DriverNotReadyError } from '../types.js';
+import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { CaptureProcess } from '../core/capture.js';
@@ -167,7 +167,16 @@ export class AndroidDriver extends GrpcDriverBase {
       if (port !== null) await this.adb.removeForward(this.serial, port);
     });
     this.port = await this.forwardFreePort(signal);
-    this.cleanup.add('instrumentation', async () => { await this.stopInstrumentation(5_000); });
+    // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.
+    this.cleanup.add('instrumentation', async () => {
+      let gone: boolean;
+      try {
+        gone = await this.stopInstrumentation(5_000);
+      } catch (e) {
+        throw new DriverStopError(this.serial, `could not confirm the instrumentation stopped: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      }
+      if (!gone) throw new DriverStopError(this.serial, `the instrumentation (${ANDROID_DRIVER_PACKAGE}) was still running after 5000 ms`);
+    });
     this.cleanup.add('rpc', () => this.rpc.close());
     this.assertAlive();
     this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });

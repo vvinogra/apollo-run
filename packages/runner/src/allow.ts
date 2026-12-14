@@ -85,31 +85,46 @@ export interface AllowConfig {
   ignored: string[];
 }
 
+export interface LoadAllowConfigOptions {
+  /** The user-level config file (see defaultUserConfigPath); none when undefined. */
+  userConfigPath?: string;
+  /** The `--models` file, absolute (resolved against the cwd). */
+  flagPath?: string;
+  workspace?: Workspace;
+}
+
 /**
  * The opt-ins granted by config: the top-level `allow:` of the user-level config
  * (`$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`), read whichever
  * models config the run uses. Only that file can grant them, and only when it is outside the
- * workspace (by the `--models` check): the workspace `appolo.config.yaml`, and a user-level config
- * inside the workspace, arrive through pull requests, so an `allow:` in them is ignored, with a
- * warning (it grants nothing). `--allow` is the other trusted source; the caller merges the two.
- * An invalid `allow:` in the user-level config throws.
+ * workspace and its git checkout (insideWorkspace, the `--models` check): the workspace
+ * `appolo.config.yaml`, and a user-level config in the checkout (HOME or XDG_CONFIG_HOME pointing
+ * into it, or a symlink into it), arrive through pull requests, so an `allow:` in them is ignored,
+ * with a warning (it grants nothing). An `allow:` in a `--models` file is ignored too, with a
+ * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source; the caller
+ * merges the two. An invalid `allow:` in the user-level config throws.
  */
-export async function loadAllowConfig(opts: { userConfigPath?: string; workspace?: Workspace }): Promise<AllowConfig> {
+export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<AllowConfig> {
   const out: AllowConfig = { names: [], ignored: [] };
   const user = opts.userConfigPath;
   if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {
     const raw = await readAllowKey(user);
     if (raw !== undefined) {
       if (await insideWorkspace(opts.workspace, user)) {
-        out.ignored.push(`${user}: allow: is ignored: this user-level config is inside the workspace, so it is untrusted; use --allow`);
+        out.ignored.push(`${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`);
       } else {
         out.names = allowValue(raw, `${user}: allow`);
       }
     }
   }
+  const flag = opts.flagPath;
+  // A --models file that cannot be read is reported by the models loader.
+  if (flag !== undefined && flag !== user && (await isFile(flag)) && (await readAllowKey(flag).catch(() => undefined)) !== undefined) {
+    out.ignored.push(`${flag}: allow: is ignored in a --models file; use --allow or the user-level config`);
+  }
   const ws = opts.workspace?.configPath;
   // A workspace config that cannot be read is reported by the workspace and models loaders.
-  if (ws && ws !== user && (await isFile(ws)) && (await readAllowKey(ws).catch(() => undefined)) !== undefined) {
+  if (ws && ws !== user && ws !== flag && (await isFile(ws)) && (await readAllowKey(ws).catch(() => undefined)) !== undefined) {
     out.ignored.push(`${ws}: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config`);
   }
   return out;

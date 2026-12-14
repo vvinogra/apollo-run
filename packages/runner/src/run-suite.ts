@@ -45,9 +45,11 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  *      only once the test will run, so every sink that is created gets `finish` exactly once.
  *   5. Release the device with `{ reset: true }` when a driver call may still be running on it or
  *      the test was stopped part-way (`needsDeviceReset`: not settled, a timeout, cancel, cost or
- *      action limit, a setup step that did not pass, a driver or model error), else
- *      `{ reset: false }` (a pass, or a failed verdict: an assertion's or the agent's). The release
- *      is awaited before the worker leases a device again, so a retry starts on a reset device.
+ *      action limit, a setup step that did not pass, a driver or model error, a teardown that
+ *      stopped part-way), else `{ reset: false }` (a pass, or a failed verdict: an assertion's or
+ *      the agent's). The release is awaited before the worker leases a device again, so a retry
+ *      starts on a reset device. Warnings it resolves with (a quarantined device) are `device`
+ *      problems marked `warning`: in the reports, but not in the exit code.
  *   6. Retries: while the result is a test failure (`failed`, a timeout, the test's own cost or
  *      action limit, a failed setup step: exit 1 in exit-codes.ts) and the test has retries left
  *      (`input.retries`, else `test.retries`, at most MAX_RETRIES), run steps 3 to 5 again, if
@@ -97,6 +99,11 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * cost matches the run meter.
  */
 
+/** What a lease's release reports when it recovered from a failure (see `DriverLease.release`). */
+export interface ReleaseOutcome {
+  warnings?: readonly string[];
+}
+
 /** A leased device for one test. */
 export interface DriverLease {
   /** The device of a one-device test; of a multi-device test, the default (first) role's. */
@@ -107,9 +114,11 @@ export interface DriverLease {
    * one of its devices (all of them, even if one release fails) and with `reset: true` resets them
    * all. runSuite awaits it before the same worker leases again (a retry starts on a reset device);
    * a rejection is a `device` problem, so a lease that can recover (a failed reset that set the
-   * device aside, a cleanup error) should warn and resolve instead.
+   * device aside, a cleanup error) should warn and resolve instead. It may resolve with `warnings`
+   * (such as the quarantine of a device whose reset failed): each becomes a `device` problem of the
+   * test marked `warning`, in the reports, that does not change the exit code.
    */
-  release(options: { reset: boolean }): void | Promise<void>;
+  release(options: { reset: boolean }): void | ReleaseOutcome | Promise<void | ReleaseOutcome>;
   platform?: Platform;
   /** A multi-device test's devices, one per role (`RunTestInput.devices`); a role's `appIds` override `testOptions.appIds`. */
   devices?: Readonly<Record<string, RoleDevice>>;
@@ -285,12 +294,17 @@ function cacheOver(attempts: readonly TestResult[]): Pick<TestResult, 'cache'> {
  * call may still be running on it, or the test stopped part-way and left the app in an unknown
  * state. That is a step or teardown step that had not settled (`deviceSettled: false`), any
  * `error` (a timeout, cancel, cost or action limit, a setup step that did not pass, a driver or
- * model error, a runner error) and a failed verdict reached as the budget tripped (`reason` set).
- * A pass, or a failed verdict on its own (an assertion's or the agent's), leaves the device as the
- * test drove it: no reset. The spec DSL has no per-test reset option.
+ * model error, a runner error), a failed verdict reached as the budget tripped (`reason` set) and
+ * a teardown that stopped part-way (`teardown.status` `error`: its timer, cost cap, a driver or
+ * model error, or skipped), whatever the test's own verdict. A pass, or a failed verdict on its
+ * own (an assertion's or the agent's, in the steps or in teardown), leaves the device as the test
+ * drove it: no reset. The spec DSL has no per-test reset option.
  */
-export function needsDeviceReset(result: Pick<TestResult, 'status' | 'reason' | 'deviceSettled'>): boolean {
-  return !result.deviceSettled || result.status === 'error' || (result.status === 'failed' && result.reason !== undefined);
+export function needsDeviceReset(result: Pick<TestResult, 'status' | 'reason' | 'deviceSettled' | 'teardown'>): boolean {
+  return !result.deviceSettled
+    || result.status === 'error'
+    || (result.status === 'failed' && result.reason !== undefined)
+    || result.teardown?.status === 'error';
 }
 
 /** Wait for `releases` to settle, at most LATE_LEASE_WAIT_MS (a hung acquire must not hold up the reports). */
@@ -489,7 +503,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };
       } finally {
         try {
-          await lease.release({ reset });
+          const released = await lease.release({ reset });
+          for (const w of released?.warnings ?? []) slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(w), warning: true });
         } catch (err) {
           slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
         }
@@ -630,6 +645,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       suiteName: input.suiteName,
       tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
       notStarted,
+      // Every problem known so far (a failed report write is added after): CI sees them in the reports.
+      problems: [...problems],
       startedAt,
       durationMs: clock.now() - startedAt,
       ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),

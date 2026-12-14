@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type {
   DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PermissionState, StableObservation, WaitForStableOptions,
 } from '../types.js';
-import { DeviceResetError, DriverActionError, DriverNotReadyError } from '../types.js';
+import { DeviceResetError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
 import { CleanupStack, sharedSignalCleanup, type SignalCleanup } from './cleanup.js';
 import { parseHierarchy } from './hierarchy.js';
@@ -164,16 +164,24 @@ export abstract class GrpcDriverBase implements Driver {
     // Skipped when the lease was lost: the device belongs to someone else now, and touching it
     // would disturb their test. That is not a dirty device, so it is no reset failure either.
     if (opts.reset && !this.leaseSignal?.aborted) {
-      const timeout = AbortSignal.timeout(RESET_TIMEOUT_MS);
-      const signal = this.leaseSignal ? AbortSignal.any([timeout, this.leaseSignal]) : timeout;
-      try {
-        await this.resetDevice([...this.launchedApps], signal);
-      } catch (e) {
-        // Lost the lease mid-reset: stop touching the device, and do not blame it.
-        if (!this.leaseSignal?.aborted) resetError = new DeviceResetError(this.device.id, (e as Error).message, { cause: e });
+      // The on-device driver may still be running (its stop failed): a call can still land, so no
+      // reset can be trusted. The device is dirty, not just a cleanup left over.
+      const notStopped = errors.find((e) => e.cause instanceof DriverStopError);
+      if (notStopped) {
+        resetError = new DeviceResetError(this.device.id, `the on-device driver did not stop: ${notStopped.message}`, { cause: notStopped });
+      } else {
+        const timeout = AbortSignal.timeout(RESET_TIMEOUT_MS);
+        const signal = this.leaseSignal ? AbortSignal.any([timeout, this.leaseSignal]) : timeout;
+        try {
+          await this.resetDevice([...this.launchedApps], signal);
+        } catch (e) {
+          // Lost the lease mid-reset: stop touching the device, and do not blame it.
+          if (!this.leaseSignal?.aborted) resetError = new DeviceResetError(this.device.id, (e as Error).message, { cause: e });
+        }
       }
     }
-    if (resetError) throw errors.length > 0 ? new DeviceResetError(this.device.id, resetError.message, { cause: new AggregateError(errors) }) : resetError;
+    // With cleanup errors too, they are the cause; the message keeps the reset's own reason (once).
+    if (resetError) throw errors.length > 0 ? new DeviceResetError(this.device.id, resetError.reason, { cause: new AggregateError(errors) }) : resetError;
     if (errors.length > 0) throw new AggregateError(errors, `dispose ${this.device.id}: ${errors.map((e) => e.message).join('; ')}`);
   }
 

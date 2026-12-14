@@ -69,7 +69,7 @@ function parseXml(xml: string): El {
   return root;
 }
 
-const cases = (xml: string): El[] => parseXml(xml).children[0]!.children;
+const cases = (xml: string): El[] => parseXml(xml).children[0]!.children.filter((c) => c.name === 'testcase');
 const child = (el: El, name: string): El | undefined => el.children.find((c) => c.name === name);
 
 // ---- Fixtures ----
@@ -492,7 +492,7 @@ test('summary.json: deterministic run data from the same input, no step text', (
   assert.deepEqual({ ...json, tests: undefined }, {
     schemaVersion: 1, suiteName: 'appolo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
     totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1 },
-    costUsd: 0.36, cache: null, tests: undefined, budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
+    costUsd: 0.36, cache: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });
   assert.deepEqual(json.tests[0], {
     id: 'auth/login[0]', name: 'auth/login[0] [user=a]', file: 'e2e/auth/login.yaml', params: { user: 'a' }, status: 'flaky',
@@ -535,12 +535,39 @@ test('summary.json: attempts, retried spend and replay-cache counts per test and
   assert.deepEqual(budget.cache, { hits: json.cache!.hits, misses: json.cache!.misses, healed: json.cache!.healed });
 });
 
+test('run problems reach summary.json and JUnit: a test\'s in its case\'s <system-err>, the run\'s in the suite\'s; warnings marked', () => {
+  const r = run([result({ testId: 'a', status: 'error', message: 'timed out' }), result({ testId: 'b' })], {
+    notStarted: [{ testId: 'c', notStarted: 'aborted' }],
+    problems: [
+      { kind: 'config', message: 'bad <flag>' },
+      { kind: 'device', testId: 'a', message: 'device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb & co', warning: true },
+      { kind: 'sink', testId: 'c', message: 'artifact sink failed' },
+      { kind: 'device', testId: 'gone', message: 'a test with no case' },
+    ],
+  });
+  assert.deepEqual(runSummaryJson(r).problems, [
+    { kind: 'config', testId: null, message: 'bad <flag>', warning: false },
+    { kind: 'device', testId: 'a', message: 'device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb & co', warning: true },
+    { kind: 'sink', testId: 'c', message: 'artifact sink failed', warning: false },
+    { kind: 'device', testId: 'gone', message: 'a test with no case', warning: false },
+  ]);
+  const xml = junitXml(r);
+  const byName = new Map(cases(xml).map((tc) => [tc.attrs.name, tc.children.map((c) => c.name)]));
+  assert.deepEqual(byName.get('a'), ['error', 'system-err']);
+  assert.deepEqual(byName.get('b'), [], 'a test with no problem has no system-err');
+  assert.deepEqual(byName.get('c'), ['skipped', 'system-err']);
+  assert.match(xml, /<testcase name="a"[^]*?<system-err>warning \(device\): device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb &amp; co<\/system-err>\n {4}<\/testcase>/);
+  assert.match(xml, /<system-err>problem \(sink\): artifact sink failed<\/system-err>/);
+  assert.match(xml, /\n {4}<system-err>problem \(config\): bad &lt;flag&gt;\nproblem \(device\): a test with no case<\/system-err>\n {2}<\/testsuite>/, 'the run\'s own, after the cases');
+  assert.doesNotMatch(junitXml(run([result({ testId: 'a' })])), /system-err/);
+});
+
 test('the XML also parses with a real XML parser (xmllint or python3)', (t) => {
   const nasty = 'a\u0000b\u0008c ]]> <tag attr="x"> & \'q\' \u{1F680} \uD800 ￾ tab\there\nline2\r\n';
   const xml = junitXml(run([
     result({ testId: `id ${nasty}`, status: 'failed', message: nasty, file: `f]]>"<.yaml`, params: { p: nasty }, artifacts: [`shots/${nasty}.png`], flakyFailures: [nasty] }),
     result({ testId: 'e', status: 'error', reason: 'budget', budgetScope: 'actions', message: nasty }),
-  ], { notStarted: [{ testId: 'n', notStarted: 'budget', params: { p: nasty } }] }));
+  ], { notStarted: [{ testId: 'n', notStarted: 'budget', params: { p: nasty } }], problems: [{ kind: 'device', testId: 'e', message: nasty, warning: true }, { kind: 'config', message: nasty }] }));
   let checked = 0;
   if (tool('xmllint', ['--version'])) {
     execFileSync('xmllint', ['--noout', '-'], { input: xml });

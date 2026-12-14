@@ -10,7 +10,7 @@ import path from 'node:path';
 import type { CompiledTest } from '@appolo/spec';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import { DeviceSetupError, needsDeviceReset, runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
-import type { ArtifactSink, TestResult } from './run-test.js';
+import type { ArtifactSink, TeardownResult, TestResult } from './run-test.js';
 import type { DriverAction } from '@appolo/devices';
 import type { RunSummaryJson } from './reports.js';
 import { MemoryReplayCache, stepKeys, type CacheScope } from '@appolo/replay';
@@ -880,6 +880,13 @@ test('needsDeviceReset: a stopped or unsettled test resets its device; a pass or
   assert.equal(needsDeviceReset(r('failed', 'timeout')), true, 'a failed verdict reached as the timer fired');
   assert.equal(needsDeviceReset(r('passed', undefined, false)), true, 'a teardown step still running');
   assert.equal(needsDeviceReset(r('failed', undefined, false)), true);
+  // A teardown that stopped part-way (its timer, cost cap, a driver or model error, skipped) resets
+  // whatever the test's own verdict; a teardown's failed verdict does not.
+  const td = (status: TeardownResult['status']): TeardownResult => ({ status }) as TeardownResult;
+  assert.equal(needsDeviceReset({ ...r('passed'), teardown: td('error') }), true, 'a pass whose teardown stopped part-way');
+  assert.equal(needsDeviceReset({ ...r('failed'), teardown: td('error') }), true);
+  assert.equal(needsDeviceReset({ ...r('passed'), teardown: td('failed') }), false, 'a teardown verdict');
+  assert.equal(needsDeviceReset({ ...r('passed'), teardown: td('passed') }), false);
 });
 
 test('release: reset after a timeout, a cost limit or an error; not after a pass, a failed verdict or a failed assertion', async (t) => {
@@ -925,6 +932,37 @@ test('release: reset after a timeout, a cost limit or an error; not after a pass
   assert.deepEqual(h.released.map((r) => [r.testId, r.reset]), [
     ['pass', false], ['fail', false], ['assertfail', false], ['error', true], ['timeout', true], ['cost', true],
   ]);
+});
+
+test('release: reset after an action limit or a teardown that stopped part-way; not after a teardown\'s failed verdict', async (t) => {
+  const teardown = [{ kind: 'action' as const, text: 'Tap Next', source }];
+  const h = await harness([], {
+    // Two taps, one allowed: the action limit stops the test part-way.
+    actions: [tap(), tap(), done()],
+    // The test passes; teardown's planner has no reply: a model error stops teardown part-way.
+    tderror: [tap(), done()],
+    // Teardown's agent gives a failed verdict: the device is as teardown left it.
+    tdfailed: [tap(), done(), failed()],
+    tdpassed: [tap(), done(), tap(), done()],
+  });
+  h.input = {
+    ...h.input,
+    tests: [
+      { ...compiled('actions'), max_actions: 1 },
+      { ...compiled('tderror'), teardown },
+      { ...compiled('tdfailed'), teardown },
+      { ...compiled('tdpassed'), teardown },
+    ],
+  };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason ?? null, r.budgetScope ?? null, r.teardown?.status ?? null]), [
+    ['actions', 'error', 'budget', 'actions', null],
+    ['tderror', 'passed', null, null, 'error'],
+    ['tdfailed', 'passed', null, null, 'failed'],
+    ['tdpassed', 'passed', null, null, 'passed'],
+  ]);
+  assert.deepEqual(h.released.map((r) => [r.testId, r.reset]), [['actions', true], ['tderror', true], ['tdfailed', false], ['tdpassed', false]]);
 });
 
 test('a retry that ends in an error keeps the failed result and its earlier rerun failures, and adds a retry problem: exit 2', async (t) => {

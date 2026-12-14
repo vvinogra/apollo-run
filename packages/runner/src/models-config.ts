@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { loadProvidersConfig, type Env, type ProvidersConfig } from '@appolo/providers';
 import { YamlSource, isWithin, realpathOr, type Workspace } from '@appolo/spec';
@@ -10,7 +10,9 @@ import { YamlSource, isWithin, realpathOr, type Workspace } from '@appolo/spec';
  *   1. `--models <file>`: trusted when the file is outside the workspace; a file inside the
  *      workspace arrives through pull requests like the workspace config, so it is untrusted.
  *      "Inside" is checked on the lexical path and on its realpath, against both the lexical and
- *      the real workspace root, so a workspace symlink to an outside file is still untrusted.
+ *      the real workspace root, so a workspace symlink to an outside file is still untrusted. The
+ *      git checkout that holds the workspace (its nearest ancestor with a `.git`) counts as the
+ *      workspace: a workspace in a subdirectory does not make the rest of the checkout trusted.
  *   2. The user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
  *      `~/.config/appolo/config.yaml`): trusted. Its `models:` section (or, without one, the
  *      whole file but its `allow:` key, the run's opt-ins: see allow.ts) is the models config.
@@ -56,12 +58,29 @@ export function defaultUserConfigPath(env: Env, home: string | undefined): strin
 }
 
 /**
+ * The nearest directory at or above `dir` that holds a `.git` (a directory, or the file of a
+ * worktree or submodule): the git checkout `dir` is in. Undefined when there is none.
+ */
+export async function gitRootOf(dir: string): Promise<string | undefined> {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (await lstat(path.join(d, '.git')).then(() => true, () => false)) return d;
+    if (path.dirname(d) === d) return undefined;
+  }
+}
+
+/**
  * Whether `file` is inside the workspace: its lexical path or realpath, against the lexical or real
- * root. A config file inside the workspace arrives through pull requests, so it is not trusted.
+ * root, or against the git checkout that holds the workspace (gitRootOf either root). A config
+ * file there arrives through pull requests, so it is not trusted: HOME or XDG_CONFIG_HOME pointing
+ * anywhere into the checkout, or a directory symlink into it, does not make it the user's.
  */
 export async function insideWorkspace(workspace: Workspace | undefined, file: string): Promise<boolean> {
   if (!workspace) return false;
   const roots = [path.resolve(workspace.root), await realpathOr(workspace.root)];
+  for (const root of [...roots]) {
+    const checkout = await gitRootOf(root);
+    if (checkout !== undefined) roots.push(checkout);
+  }
   const files = [path.resolve(file), await realpathOr(file)];
   return roots.some((root) => files.some((f) => isWithin(root, f)));
 }
@@ -104,7 +123,9 @@ export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{
   if (opts.flagPath !== undefined) {
     const file = path.resolve(opts.cwd, opts.flagPath);
     if (!(await isFile(file))) throw new Error(`--models ${opts.flagPath}: file not found`);
-    return load(file, !(await insideWorkspace(opts.workspace, file)), 'flag', true);
+    // A whole-file --models config may carry the user-level config's `allow:`: not models config
+    // (it grants nothing from here: loadAllowConfig warns that it is ignored).
+    return load(file, !(await insideWorkspace(opts.workspace, file)), 'flag', true, ['allow']);
   }
   const user = opts.userConfigPath;
   if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {

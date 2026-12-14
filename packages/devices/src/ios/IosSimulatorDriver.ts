@@ -16,7 +16,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
 import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
-import { DriverActionError, DriverNotReadyError } from '../types.js';
+import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
@@ -106,7 +106,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       throw new DriverNotReadyError('install_failed', e instanceof Error ? e.message : String(e), { cause: e });
     }
     this.cleanup.add('port', () => this.ports.release(this.udid));
-    this.cleanup.add('runner', () => this.stopRunner());
+    this.cleanup.add('runner', () => this.stopRunner({ strict: true }));
     this.cleanup.add('rpc', () => this.rpc.close());
     // Simulators share the host's loopback, so another runner process may have
     // probed the same free port at the same moment. Its runner then answers on
@@ -220,11 +220,20 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.runner = child;
   }
 
-  private async stopRunner(): Promise<void> {
+  /**
+   * Stop the XCTest runner. `strict` (dispose): a failed `simctl terminate` (one that is not "not
+   * running") is a DriverStopError, so a dispose with reset quarantines the device; otherwise
+   * (a restart) it is ignored, as the next launch uses --terminate-running-process.
+   */
+  private async stopRunner(opts: { strict?: boolean } = {}): Promise<void> {
     const child = this.runner;
     this.runner = null;
     if (child) await stopChild(child, { graceMs: 2_000 });
-    await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID).catch(() => undefined);
+    try {
+      await this.simctl.terminate(this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID);
+    } catch (e) {
+      if (opts.strict) throw new DriverStopError(this.udid, `the XCTest runner did not stop: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+    }
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {

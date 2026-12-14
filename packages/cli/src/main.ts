@@ -83,7 +83,7 @@ Run options:
   --max-actions <n>        Cap on each test's device actions
   --platform android|ios   Only use devices of this platform
   --device <serial>        Use this device
-  --models <file>          Models config (trusted unless inside the workspace)
+  --models <file>          Models config (trusted unless inside the workspace or its git checkout)
   --no-cache               Do not read or write the replay cache (.appolo/cache)
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
@@ -121,12 +121,13 @@ workspace, is ignored with a warning. Replayed steps keep the default policy: a 
 needs an opt-in runs live.
 
 Device reset: a test that stopped part-way or may have left a driver call running (a timeout, a
-cancel, a cost or action limit, any error) resets its device when it gives it back: the driver
-stops, the apps the test launched are force-stopped and the device goes to its home screen. A pass
-or a failed verdict (an assertion's or the agent's) leaves the device as it is. A retry starts only
-after that reset. A device whose reset fails is quarantined: one warning names it, and the run
-does not lease it again; a test left with no device to run on is "not run: no device" (exit 2),
-naming why the reset failed. A cleanup error alone is a warning; the device stays in use.
+cancel, a cost or action limit, any error, a teardown that stopped part-way) resets its device when
+it gives it back: the driver stops, the apps the test launched are force-stopped and the device goes
+to its home screen. A pass or a failed verdict (an assertion's or the agent's) leaves the device as
+it is. A retry starts only after that reset. A device whose reset fails (or whose driver did not
+stop) is quarantined: one warning names it, also in summary.json and junit.xml, and the run does
+not lease it again; a test left with no device to run on is "not run: no device" (exit 2), naming
+why the reset failed. A cleanup error alone is a warning; the device stays in use.
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;

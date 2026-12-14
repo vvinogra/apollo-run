@@ -255,10 +255,26 @@ export class DriverActionError extends Error {
   }
 }
 
+/**
+ * The on-device driver (Android instrumentation, iOS XCTest runner) could not be confirmed stopped
+ * when the driver was disposed: a call it was running may still land on the device. A dispose
+ * asked to reset turns it into DeviceResetError (no reset can be trusted then, so the pool
+ * quarantines the device); without a reset it is one of the cleanup errors.
+ */
+export class DriverStopError extends Error {
+  override readonly name = 'DriverStopError';
+  constructor(readonly deviceId: string, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+  }
+}
+
 /** Resetting a device after a test failed; the pool will not lease that device again. */
 export class DeviceResetError extends Error {
   override readonly name = 'DeviceResetError';
+  /** Why the reset failed, without the `reset of <id> failed: ` prefix. */
+  readonly reason: string;
   constructor(readonly deviceId: string, message: string, options?: { cause?: unknown }) {
     super(`reset of ${deviceId} failed: ${message}`, options);
+    this.reason = message;
   }
 }

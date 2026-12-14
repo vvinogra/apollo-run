@@ -54,6 +54,7 @@ export {
   type ReportTest,
   type RunSummaryJson,
   type RunSummaryJsonCache,
+  type RunSummaryJsonProblem,
   type RunSummaryJsonTest,
 } from './reports.js';
 export {
@@ -115,6 +116,7 @@ export {
   needsDeviceReset,
   runSuite,
   type DriverLease,
+  type ReleaseOutcome,
   type RunSuiteInput,
   type RunSuiteResult,
   type SuiteTestOptions,
@@ -142,6 +144,7 @@ export {
   mergeAllow,
   parseAllow,
   type AllowConfig,
+  type LoadAllowConfigOptions,
   type AllowName,
   type AllowPolicy,
 } from './allow.js';
@@ -157,6 +160,7 @@ export {
 export {
   OTHER_CONFIG_SECTIONS,
   defaultUserConfigPath,
+  gitRootOf,
   insideWorkspace,
   loadModelsConfig,
   type LoadModelsConfigOptions,

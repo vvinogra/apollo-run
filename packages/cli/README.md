@@ -18,9 +18,13 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
    it is inside the workspace. Skipped when neither XDG_CONFIG_HOME nor HOME is an absolute path.
 3. The `models:` section of the workspace `appolo.config.yaml`: untrusted.
 
+"Inside the workspace" includes the whole git checkout that holds it (the nearest ancestor of the
+workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
+make a config file trusted.
+
 A config file without a `models:` section is the models config itself, minus its `mcp:` section
-(the MCP server's run limits, see packages/mcp/README.md) and, in the user-level config, its
-`allow:` key (below).
+(the MCP server's run limits, see packages/mcp/README.md) and its `allow:` key (below). An
+`allow:` in a `--models` file grants nothing: it is ignored with a warning.
 
 Agent opt-ins (`--allow <list>`, comma-separated, repeat to add): by default the agent may not
 clear the app's data (`launch_app` with `clearState`: `clear-state`), change device-wide settings
@@ -30,7 +34,9 @@ leave the app (`leave-app`). An unknown name is a usage error that lists the val
 user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
 it is merged with `--allow`, and the run prints the result (`allow: ...`). The workspace
 `appolo.config.yaml` arrives through pull requests and cannot grant them: an `allow:` there, or in
-a user-level config inside the workspace (or a symlink into it), is ignored with a warning.
+a user-level config inside the workspace or its git checkout (or a symlink into it), is ignored
+with a warning. The MCP server's runs get the user-level config's `allow:` but take no opt-in from
+tool input.
 Replayed steps keep the default policy: a cached action that needs an opt-in is a miss and runs
 live.
 
@@ -42,13 +48,17 @@ models:
 ```
 
 Device reset: after a test that stopped part-way or may have left a driver call running (a timeout,
-a cancel, a cost or action limit, any error), the device is reset as it is given back
-(`pool.release(driver, { reset: true })`): the driver stops, the apps the test launched are
-force-stopped and the device goes to its home screen. A pass or a failed verdict (an assertion's or
-the agent's) gives the device back as it is. A retry leases a device only after that reset. When a
-reset fails, a warning names the device (and its role in a multi-device test) and the pool does not
-lease it again for the rest of the run; a test left with no device is `not run: no device` (exit 2),
-with why the reset failed. A cleanup error on release is only a warning: the device stays in use.
+a cancel, a cost or action limit, any error, a teardown that stopped part-way), the device is reset
+as it is given back (`pool.release(driver, { reset: true })`): the driver stops, the apps the test
+launched are force-stopped and the device goes to its home screen. A pass or a failed verdict (an
+assertion's or the agent's) gives the device back as it is. A retry leases a device only after that
+reset. When a reset fails, or the on-device driver could not be confirmed stopped, a warning names
+the device (and its role in a multi-device test) and the pool does not lease it again for the rest
+of the run; a test left with no device is `not run: no device` (exit 2), with why the reset failed.
+The warning is also in `summary.json` (`problems`, with `warning: true`) and in the test's
+`<system-err>` in `junit.xml`; it does not change the exit code by itself. The quarantine lasts for
+this run only: another `appolo run` may lease the device. A cleanup error on release is only a
+warning on stderr: the device stays in use.
 
 Screenshots cannot be scrubbed. Once a test's events reference a secret (a step whose text uses
 `${secrets.x}`, a typed secret, or a masked secret value), its later screenshots are not written:

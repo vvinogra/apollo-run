@@ -42,7 +42,7 @@ export class CleanupStack {
         try {
           await entry.fn();
         } catch (e) {
-          errors.push(new Error(`cleanup ${entry.name}: ${e instanceof Error ? e.message : String(e)}`));
+          errors.push(new Error(`cleanup ${entry.name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e }));
         }
       }
       return errors;

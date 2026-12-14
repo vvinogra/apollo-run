@@ -210,6 +210,7 @@ test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0
 interface SummaryJson {
   totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
   tests: { id: string; status: string; reason: string | null; budgetScope: string | null }[];
+  problems: { kind: string; testId: string | null; message: string; warning: boolean }[];
 }
 const readSummary = async (w: World): Promise<SummaryJson> =>
   JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as SummaryJson;
@@ -491,6 +492,71 @@ test('device reset: a failed reset quarantines the device with one warning; with
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
   assert.equal(summary.tests[1]!.message, 'not run: no device: every matching device is quarantined: reset of emu-1 failed: adb: device offline');
   assert.deepEqual([...pool.quarantinedDevices().keys()], ['emu-1']);
+  // The quarantine is in the reports too (a warning: it does not change the exit code by itself).
+  const quarantine = 'device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb: device offline';
+  assert.deepEqual((await readSummary(w)).problems, [{ kind: 'device', testId: 'a', message: quarantine, warning: true }]);
+  const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.match(junit, new RegExp(`<testcase name="a"[^]*?<system-err>warning \\(device\\): ${quarantine.replace(/[.()]/g, '\\$&')}</system-err>\\n {4}</testcase>`));
+});
+
+test('device reset: an action limit, a teardown that stopped part-way and a runner error reset the device', async (t) => {
+  // --max-actions 1 with two taps: the action limit stops the test part-way.
+  const limited = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { a: [tap(), tap(), done()] });
+  const limitedLog: string[] = [];
+  limited.deps.createPool = () => loggingPool(limitedLog);
+  assert.equal(await main(['run', '--no-cache', '--max-actions', '1'], limited.deps), 1, limited.stderr.text + limited.stdout.text);
+  assert.deepEqual((await readSummary(limited)).tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'error', 'budget', 'actions']]);
+  assert.deepEqual(limitedLog, ['acquire 1', 'release reset', 'released']);
+
+  // The test passes, then teardown's planner has no reply: teardown stopped part-way (the verdict stands).
+  const td = await world(t, { '.appolo/tests/a.yaml': `${TEST_YAML('A')}teardown:\n  - Tap Next\n` }, { a: [tap(), done()] });
+  const tdLog: string[] = [];
+  td.deps.createPool = () => loggingPool(tdLog);
+  assert.equal(await main(['run', '--no-cache'], td.deps), 0, td.stderr.text + td.stdout.text);
+  assert.deepEqual(tdLog, ['acquire 1', 'release reset', 'released']);
+
+  // A runner error (an invalid assertion timeout throws in runTest): the device is reset before main rejects.
+  const bug = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  bug.deps.testOptions = { graceMs: 50, assertionTimeoutMs: -1 };
+  const bugLog: string[] = [];
+  bug.deps.createPool = () => loggingPool(bugLog);
+  await assert.rejects(main(['run', '--no-cache'], bug.deps), RangeError);
+  assert.deepEqual(bugLog, ['acquire 1', 'release reset', 'released']);
+});
+
+test('device reset: --shards 2 on one device whose reset fails: the waiting worker gets "not run: no device", naming why', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { a: [] });
+  const log: string[] = [];
+  const pool = await resettingPool(t, ['emu-1'], new Set(['emu-1']), log);
+  // a's planner waits until b's acquire is waiting for the one device, then errors (no reply): a reset.
+  // The second acquire (b's) starts once the first (a's) has its lease.
+  let waiting!: () => void;
+  const bWaits = new Promise<void>((r) => { waiting = r; });
+  const acquire = pool.acquire.bind(pool);
+  let first: Promise<Driver> | undefined;
+  pool.acquire = async (filter, signal) => {
+    if (!first) return (first = acquire(filter, signal));
+    await first.catch(() => {});
+    const second = acquire(filter, signal);
+    setTimeout(waiting, 50); // b is in the pool's wait by then
+    return second;
+  };
+  w.deps.llm = (_config, meter, test) => {
+    const { llm } = fakeLlm({ planner: [] }, { meter });
+    if (test.id === 'a') {
+      const original = llm.generateStructured.bind(llm);
+      llm.generateStructured = (async (opts: Parameters<typeof original>[0]) => { await bWaits; return original(opts); }) as typeof original;
+    }
+    return llm;
+  };
+  w.deps.createPool = () => pool;
+  assert.equal(await main(['run', '--no-cache', '--shards', '2'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never got the device');
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
+  assert.equal(summary.tests[1]!.message, 'not run: no device: every matching device is quarantined: reset of emu-1 failed: adb: device offline');
+  assert.deepEqual(summary.problems.map((p) => [p.kind, p.testId, p.warning]), [['device', 'a', true]]);
+  assert.equal((w.stderr.text.match(/^warning: device emu-1 is quarantined after test a/gm) ?? []).length, 1, w.stderr.text);
 });
 
 test('device reset: after a quarantine, later tests run on the devices that are left', async (t) => {
@@ -563,7 +629,7 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   await writeFile(inside, 'allow: [clear-state]\n');
   await rm(wsConfig);
   assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, workspace }), {
-    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace, so it is untrusted; use --allow`],
+    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`],
   });
   const link = path.join(w.home, 'xdg', 'appolo', 'config.yaml');
   await mkdir(path.dirname(link), { recursive: true });
@@ -635,6 +701,78 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   assert.equal(bad.code, 2);
   assert.equal(bad.test, undefined, 'no test ran');
   assert.match(bad.w.stderr.text, /problem \(config\): .*allow: unknown name "everything"; valid names: /);
+});
+
+test('allow: in a --models file is ignored with a warning, with or without a models: section', async (t) => {
+  // A whole-file config (no models:) with allow: loads as models config; allow: grants nothing.
+  for (const body of ['allow: [clear-state]\ndefault: openai/gpt-x\n', 'allow: [clear-state]\nmodels:\n  default: openai/gpt-x\n']) {
+    const w = await world(t, CLEAR_STATE_FILES, { fresh: [relaunchFresh(), done()] });
+    const models = path.join(w.home, 'models.yaml');
+    const apps: FakeApp[] = [];
+    w.deps.createPool = () => ({
+      list: async () => [],
+      acquire: async () => { const app = new FakeApp(counterApp()); apps.push(app); return app; },
+      release: async () => {},
+    });
+    await writeFile(models, body);
+    assert.equal(await main(['run', '--no-cache', '--models', models], w.deps), 2, w.stderr.text + w.stdout.text);
+    assert.match(w.stdout.text, new RegExp(`^models: ${models.replace(/[.]/g, '\\.')} \\(flag, trusted\\)$`, 'm'), 'the file loads as models config');
+    assert.doesNotMatch(w.stderr.text, /Unrecognized key|problem \(config\)/);
+    assert.match(w.stderr.text, new RegExp(`^warning: ${models.replace(/[.]/g, '\\.')}: allow: is ignored in a --models file; use --allow or the user-level config$`, 'm'));
+    assert.doesNotMatch(w.stdout.text, /^allow:/m, 'nothing granted');
+    assert.equal(apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length, 0);
+    assert.equal((await loadModelsConfig({ flagPath: models, env: {}, cwd: w.root })).config.default, 'openai/gpt-x');
+  }
+});
+
+test('trust: a user-level config anywhere in the git checkout that holds the workspace is untrusted (allow: and models)', async (t) => {
+  const w = await world(t, {});
+  // The checkout is the world's dir: proj/ (the workspace) and home/ are both in it.
+  const checkout = path.dirname(w.root);
+  await mkdir(path.join(checkout, '.git'));
+  const workspace = workspaceAt(w.root, {});
+  const env = { OPENAI_API_KEY: 'sk-real' };
+  for (const userConfigPath of [defaultUserConfigPath({}, w.home)!, defaultUserConfigPath({ XDG_CONFIG_HOME: path.join(checkout, 'xdg') }, w.home)!]) {
+    await mkdir(path.dirname(userConfigPath), { recursive: true });
+    await writeFile(userConfigPath, 'allow: [clear-state]\ndefault: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+    assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
+      names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`],
+    });
+    await assert.rejects(loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root }), /untrusted/, 'the models config is untrusted too');
+  }
+  // Through main, with HOME in the checkout: untrusted models, the allow: ignored with a warning.
+  await writeFile(defaultUserConfigPath({}, w.home)!, 'allow: [clear-state]\ndefault: openai/gpt-x\n');
+  await main(['run'], w.deps);
+  assert.match(w.stdout.text, /\(user, untrusted\)/);
+  assert.match(w.stderr.text, /^warning: .*allow: is ignored: this user-level config is inside the workspace or its git checkout/m);
+  // A worktree's .git is a file: the same.
+  await rm(path.join(checkout, '.git'), { recursive: true });
+  await writeFile(path.join(checkout, '.git'), 'gitdir: /elsewhere/.git/worktrees/x\n');
+  assert.equal((await loadAllowConfig({ userConfigPath: defaultUserConfigPath({}, w.home)!, workspace })).names.length, 0);
+  // Outside any checkout, the same file is the user's.
+  await rm(path.join(checkout, '.git'));
+  assert.deepEqual((await loadAllowConfig({ userConfigPath: defaultUserConfigPath({}, w.home)!, workspace })).names, ['clear-state']);
+});
+
+test('trust: a user-level config reached through a directory symlink into the workspace is untrusted', async (t) => {
+  const w = await world(t, {});
+  const workspace = workspaceAt(w.root, {});
+  // XDG_CONFIG_HOME is outside the workspace, but its appolo/ dir is a symlink to a workspace dir.
+  const inside = path.join(w.root, 'cfg');
+  await mkdir(inside, { recursive: true });
+  await writeFile(path.join(inside, 'config.yaml'), 'allow: [clear-state]\ndefault: openai/gpt-x\n');
+  const xdg = path.join(w.home, 'xdg');
+  await mkdir(xdg, { recursive: true });
+  await symlink(inside, path.join(xdg, 'appolo'), 'dir');
+  const userConfigPath = defaultUserConfigPath({ XDG_CONFIG_HOME: xdg }, w.home)!;
+  assert.equal(userConfigPath, path.join(xdg, 'appolo', 'config.yaml'));
+  const allow = await loadAllowConfig({ userConfigPath, workspace });
+  assert.deepEqual([allow.names, allow.ignored.length], [[], 1]);
+  assert.equal((await loadModelsConfig({ userConfigPath, workspace, env: {}, cwd: w.root })).source.trusted, false);
+  w.deps.env = { XDG_CONFIG_HOME: xdg };
+  await main(['run'], w.deps);
+  assert.match(w.stdout.text, /\(user, untrusted\)/);
+  assert.match(w.stderr.text, /allow: is ignored: this user-level config is inside the workspace or its git checkout/);
 });
 
 test('usage errors exit 2 with a message; --help exits 0', async () => {

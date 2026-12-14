@@ -183,7 +183,7 @@ export interface Driver {
    * Install the app under test from a file after checking its metadata against
    * this device (platform, simulator vs device build, minimum OS, expected id).
    * A file that does not fit is refused before any device command runs.
-   * Optional; the iOS adapters implement it.
+   * Optional; the iOS and Android adapters implement it.
    */
   installApp?(path: string, opts?: InstallAppOptions): Promise<InstalledApp>;
   /**

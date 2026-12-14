@@ -18,7 +18,9 @@ import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
 } from '@appolo/security';
-import type { BiometricResult, DriverAction, PermissionState } from '../types.js';
+import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
+import { validateAndroidApp } from './app-metadata.js';
+import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
 import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
@@ -131,6 +133,48 @@ export class AndroidDriver extends GrpcDriverBase {
   setLockedPackage(appId: string | undefined, opts: { allowedSchemes?: readonly string[] } = {}): void {
     const policy = new AdbShellPolicy({ helperPackages: ANDROID_HELPER_PACKAGES, lockedPackage: appId, allowedSchemes: opts.allowedSchemes });
     this.adb = this.baseAdb.withPolicy(policy);
+  }
+
+  /**
+   * Install the app under test after checking the APK against this device (API level, ABIs,
+   * preview codename, package name, split APKs): a file that does not fit is refused before
+   * `adb install` runs. A locked lease only installs its own app.
+   */
+  async installApp(path: string, opts: InstallAppOptions = {}): Promise<InstalledApp> {
+    const signal = this.withLease(opts.signal);
+    this.assertAlive();
+    const s = this.serial;
+    // A property the device does not report is not guessed: that check is skipped (or, for a
+    // preview build, the refusal says the codename is unknown).
+    const prop = (key: string): Promise<string | undefined> => this.adb.getprop(s, key, signal).then((v) => v || undefined, () => undefined);
+    const [sdk, abilist, codename] = await Promise.all([prop('ro.build.version.sdk'), prop('ro.product.cpu.abilist'), prop('ro.build.version.codename')]);
+    signal?.throwIfAborted();
+    const apiLevel = sdk !== undefined && /^\d+$/.test(sdk) ? Number.parseInt(sdk, 10) : undefined;
+    let meta;
+    try {
+      meta = validateAndroidApp(path, {
+        platform: this.device.platform,
+        ...(apiLevel !== undefined ? { apiLevel } : {}),
+        ...(abilist ? { abis: abilist.split(',').map((a) => a.trim()).filter(Boolean) } : {}),
+        ...(codename ? { codename } : {}),
+      }, opts.expectedAppId !== undefined ? { expectedPackage: opts.expectedAppId } : {});
+    } catch (e) {
+      if (e instanceof AppMetadataError) throw new DriverActionError('install_app', e.message, { cause: e });
+      throw e;
+    }
+    this.assertInsideLock('install_app', meta.packageName);
+    this.assertAlive();
+    try {
+      await this.adb.installApp(s, resolve(path), { testOnly: meta.testOnly }, signal);
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new DriverActionError('install_app', (e as Error).message, { cause: e });
+    }
+    return {
+      appId: meta.packageName,
+      ...(meta.versionName !== undefined ? { version: meta.versionName } : {}),
+      ...(meta.versionCode !== undefined ? { build: String(meta.versionCode) } : {}),
+    };
   }
 
   private assertInsideLock(action: string, appId: string): void {

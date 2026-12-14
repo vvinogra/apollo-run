@@ -13,7 +13,9 @@ until the test ran against the wrong app.
   needs a newer API level than the device, has native code for none of the device's ABIs, or has another or an invalid
   package name.
 - `installApp` on the Android adapter: validate, then `adb install -r` (with `-t` for `testOnly` builds), so
-  `appolo run` installs `app_file.android` like it does on iOS.
+  `appolo run` installs `app_file.android` like it does on iOS. It does not pass `-g`: runtime permissions are not
+  granted up front, so tests see the app's permission prompts (a reinstall keeps grants the app already has).
+  A locked lease installs only its own app.
 
 ## Out of scope
 

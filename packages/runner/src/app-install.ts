@@ -12,9 +12,11 @@ import { DeviceSetupError } from './run-suite.js';
  * "Once per run" assumes nothing else reinstalls or removes the app on the device between two
  * leases (another `appolo run` on this host sharing the device, another job, a person): the
  * Driver API cannot list a device's installed apps, so appolo does not check it again.
- * A driver without `installApp` (Android today) is skipped silently: the app is expected to be
- * installed already. The driver checks the file against the device, and against the expected app
- * id (`app.<platform>`) when the env sets one, before any device command runs.
+ * Every platform takes this path: an Android build (`app_file.android`) is installed through
+ * `Driver.installApp` when the device's driver implements it, as an iOS one is. Only a driver
+ * without `installApp` is skipped, silently: the app is expected to be installed already. The
+ * driver checks the file against the device, and against the expected app id (`app.<platform>`)
+ * when the env sets one, before any device command runs.
  */
 export interface AppInstallerOptions {
   /** `app_file` per platform, absolute paths. */

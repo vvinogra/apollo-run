@@ -1219,7 +1219,9 @@ test('app install: --no-install skips it; a driver without installApp is skipped
   }
   assert.equal(log.filter((l) => l.startsWith('install')).length, 1, 'only the run without --no-install installed');
 
-  // The default fake device is an Android one with no installApp: app_file.android is not installed, and nothing is said.
+  // The default fake device is an Android one whose driver does not implement installApp: that driver
+  // is skipped, so app_file.android is not installed, and nothing is said. An Android driver that
+  // implements installApp is installed through it like any other (next test).
   const a = await world(t, {
     '.appolo/tests/a.yaml': TEST_YAML('A'),
     '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\napp_file:\n  android: ../../build/app.apk\n  ios: ../../build/Shop.app\n`,
@@ -1227,6 +1229,44 @@ test('app install: --no-install skips it; a driver without installApp is skipped
   });
   assert.equal(await main(['run'], a.deps), 0, a.stderr.text + a.stdout.text);
   assert.doesNotMatch(a.stdout.text + a.stderr.text, /install/);
+});
+
+test('app install: an Android driver with installApp installs app_file.android once per device; later leases adopt it', async (t) => {
+  const ids = ['a', 'b', 'c', 'd'];
+  const w = await world(t, {
+    ...Object.fromEntries(ids.map((id) => [`.appolo/tests/${id}.yaml`, TEST_YAML(id.toUpperCase())])),
+    '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\napp_file:\n  android: ../../build/app.apk\n`,
+    'build/app.apk': 'apk',
+  });
+  const log: string[] = [];
+  const calls = new Map<string, InstallCall[]>();
+  const adopted = new Map<string, (InstalledApp & { path: string })[]>();
+  // Like the default pool, a new driver for every lease; one shard, so the leases alternate emu-1, emu-2.
+  let leases = 0;
+  const { drivers } = newDriverPerLease(w, () => {
+    const id = `emu-${(leases++ % 2) + 1}`;
+    const d: Driver = fakeDevice(id, 'android', log, async (file, opts) => {
+      calls.set(id, [...(calls.get(id) ?? []), { path: file, opts }]);
+      return INSTALLED;
+    });
+    d.adoptInstalledApp = (app) => { adopted.set(id, [...(adopted.get(id) ?? []), app]); };
+    return d;
+  });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), ids.map((id) => [id, 'passed']));
+  assert.deepEqual(drivers.map((d) => d.device.id), ['emu-1', 'emu-2', 'emu-1', 'emu-2'], 'one driver per lease');
+  const apk = path.join(w.root, 'build', 'app.apk');
+  assert.deepEqual([...calls.keys()].sort(), ['emu-1', 'emu-2']);
+  for (const [id, list] of calls) {
+    assert.equal(list.length, 1, `${id}: installed once, by its first lease's driver`);
+    assert.equal(list[0]!.path, apk, 'app_file.android, resolved from the env file');
+    assert.equal(list[0]!.opts?.expectedAppId, SHOP_APP);
+    assert.ok(log.indexOf(`install ${id}`) < log.indexOf(`use ${id}`), `${id}: installed before its first test used it`);
+  }
+  assert.deepEqual(Object.fromEntries(adopted), { 'emu-1': [{ ...INSTALLED, path: apk }], 'emu-2': [{ ...INSTALLED, path: apk }] }, 'each device\'s later lease adopts its install, once');
+  assert.equal((w.stdout.text.match(/^installed com\.example\.shop 2\.4\.0 \(311\) on Fake emu-\d \(emu-\d\)$/gm) ?? []).length, 2, w.stdout.text);
+  assert.doesNotMatch(w.stderr.text, /install/);
+  assert.deepEqual(w.released, drivers, 'each lease is given back');
 });
 
 test('app install: a cancel during the install aborts it; the run is cancelled with no install warning and the device is given back', async (t) => {

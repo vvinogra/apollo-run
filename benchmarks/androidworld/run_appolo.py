@@ -1,0 +1,411 @@
+"""Runs Google's AndroidWorld benchmark with appolo-run as the agent.
+
+AndroidWorld (https://github.com/google-research/android_world, Apache-2.0) sets each task up on
+an API 33 emulator and scores it by reading the device state afterwards. This script asks
+AndroidWorld for a task, turns its goal into a one-step appolo test, runs `appolo run` against the
+same emulator, and then asks AndroidWorld whether the task succeeded. appolo never sees the
+checker; AndroidWorld never sees appolo's own verdict.
+
+With --agent=claude_mcp, headless Claude Code drives the same emulator instead, through appolo's
+MCP host tools (acquire_device, observe, act, release_device), so the model's key or subscription
+token belongs to Claude Code and appolo holds none.
+
+Information-retrieval tasks need a typed answer. The goal asks the agent to end its `done` reason
+(or Claude Code's final reply) with `ANSWER: <answer>`; the script reads that line from the run's artifacts and hands it to
+AndroidWorld as the answer, the same way AndroidWorld's own agents use their `answer` action.
+
+Usage (emulator already running with -grpc 8554, apps set up once with --perform_emulator_setup):
+
+  python benchmarks/androidworld/run_appolo.py \
+      --appolo_bin packages/cli/dist/bin.js \
+      --model anthropic/claude-sonnet-5-5 \
+      --tasks ContactsAddContact,ClockStopWatchRunning \
+      --output_dir ~/aw-results
+
+Writes <output_dir>/results.jsonl (one line per task episode) and <output_dir>/summary.md.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import random
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+import traceback
+from collections.abc import Sequence
+
+from absl import app
+from absl import flags
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+_ADB_PATH = flags.DEFINE_string('adb_path', shutil.which('adb') or 'adb', 'Path to adb.')
+_CONSOLE_PORT = flags.DEFINE_integer('console_port', 5554, 'Emulator console port.')
+_GRPC_PORT = flags.DEFINE_integer('grpc_port', 8554, 'Emulator gRPC port (emulator -grpc).')
+_EMULATOR_SETUP = flags.DEFINE_boolean(
+    'perform_emulator_setup', False, 'Install and set up the AndroidWorld apps first (once per emulator).'
+)
+_TASKS = flags.DEFINE_list('tasks', None, 'Task names to run (default: the whole AndroidWorld suite).')
+_SHARD_INDEX = flags.DEFINE_integer('shard_index', 0, 'This shard (0-based); tasks are dealt round-robin.')
+_NUM_SHARDS = flags.DEFINE_integer('num_shards', 1, 'How many shards split the task list.')
+_N_COMBINATIONS = flags.DEFINE_integer('n_task_combinations', 1, 'Parameter combinations per task.')
+_SEED = flags.DEFINE_integer('seed', 30, 'Seed for task parameters (AndroidWorld run.py default: 30).')
+_APPOLO_BIN = flags.DEFINE_string(
+    'appolo_bin', str(_REPO_ROOT / 'packages/cli/dist/bin.js'), 'The appolo CLI entry (bin.js).'
+)
+_MODEL = flags.DEFINE_string('model', 'anthropic/claude-sonnet-5-5', 'appolo model for every role.')
+_MODELS_FILE = flags.DEFINE_string('models_file', None, 'A full appolo models config; overrides --model.')
+_PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'appolo agent profile.')
+_STEP_FACTOR = flags.DEFINE_float(
+    'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
+)
+_MAX_COST_PER_TASK = flags.DEFINE_float('max_cost_usd_per_task', 1.0, 'appolo cost cap per task.')
+_MAX_TOTAL_COST = flags.DEFINE_float('max_total_cost_usd', 50.0, 'Stop starting tasks past this total.')
+_AGENT = flags.DEFINE_enum(
+    'agent', 'appolo', ['appolo', 'claude_mcp'],
+    'appolo: `appolo run` plans and acts with its own agent (needs an LLM key for --model). '
+    'claude_mcp: headless Claude Code drives the device through appolo\'s MCP host tools '
+    '(observe/act); appolo holds no key, Claude Code needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.',
+)
+_CLAUDE_BIN = flags.DEFINE_string('claude_bin', shutil.which('claude') or 'claude', 'Claude Code CLI (claude_mcp).')
+_CLAUDE_MODEL = flags.DEFINE_string('claude_model', 'sonnet', 'Claude Code --model (claude_mcp).')
+_TIME_BUDGET_S = flags.DEFINE_integer(
+    'time_budget_s', 0, 'Stop starting tasks after this many seconds (0: no limit); CI jobs have a 6 h cap.'
+)
+_SUMMARIZE_ONLY = flags.DEFINE_boolean(
+    'summarize_only', False, 'Only (re)write summary.md from <output_dir>/results.jsonl (merged shards).'
+)
+_OUTPUT_DIR = flags.DEFINE_string(
+    'output_dir', os.path.expanduser('~/androidworld-results'),
+    'Where results and appolo artifacts go. Keep it outside this git checkout: appolo does not trust '
+    'a models config inside the workspace or its checkout.',
+)
+
+_ANSWER_RE = re.compile(r'ANSWER:\s*(.+?)\s*(?:$|["\n\\])', re.MULTILINE)
+
+
+# What the agent may do beyond appolo's default policy. AndroidWorld tasks start on the home screen
+# and often span several apps, so the agent must be able to go home and move between apps (it opens
+# them from the launcher: launch_app only names a test's own app). Permission prompts may appear.
+ALLOW = ('leave-app', 'set-permissions')
+
+
+def _goal_text(task, is_answer_task: bool) -> str:
+  parts = [
+      task.goal.strip(),
+      'The device starts on the home screen; open apps from the launcher or the app drawer.',
+  ]
+  if is_answer_task:
+    parts.append(
+        'This task asks a question. Do not change any data. When you know the answer, '
+        + ('finish with done and make the last line of your reason' if _AGENT.value == 'appolo'
+           else 'make the last line of your final reply')
+        + ' exactly "ANSWER: <the answer>" (only the answer, in the format the question asks for).'
+    )
+  return ' '.join(parts)
+
+
+def _write_workspace(ws: pathlib.Path, name: str, goal: str, max_actions: int, timeout_s: int) -> None:
+  (ws / 'tests').mkdir(parents=True, exist_ok=True)
+  (ws / 'env').mkdir(parents=True, exist_ok=True)
+  (ws / 'appolo.config.yaml').write_text('paths:\n  tests: tests\n  env: env\n', encoding='utf-8')
+  (ws / 'env' / 'dev.yaml').write_text('app: {}\n', encoding='utf-8')
+  test = {
+      'name': name,
+      'tags': ['androidworld'],
+      'timeout_s': timeout_s,
+      'max_actions': max_actions,
+      'steps': [goal],
+  }
+  # JSON is valid YAML and quotes the goal safely.
+  (ws / 'tests' / 'task.yaml').write_text(json.dumps(test, indent=2), encoding='utf-8')
+
+
+def _find_answer(artifacts: pathlib.Path) -> str | None:
+  found = None
+  for path in sorted(artifacts.rglob('*')):
+    if not path.is_file() or path.suffix not in ('.json', '.md', '.jsonl', '.txt'):
+      continue
+    try:
+      text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+      continue
+    for m in _ANSWER_RE.finditer(text):
+      value = m.group(1).strip().strip('"').strip()
+      if value and not value.startswith('<the answer>'):  # Not the instruction echoed in the step text.
+        found = value
+  return found
+
+
+def _appolo_summary(artifacts: pathlib.Path) -> dict:
+  try:
+    data = json.loads((artifacts / 'summary.json').read_text(encoding='utf-8'))
+  except (OSError, ValueError):
+    return {}
+  test = (data.get('tests') or [{}])[0]
+  return {
+      'appolo_status': test.get('status'),
+      'appolo_message': (test.get('message') or '')[:500],
+      'cost_usd': data.get('costUsd') or 0.0,
+  }
+
+
+def _run_appolo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path, serial: str,
+                max_actions: int, timeout_s: int) -> tuple[int, float]:
+  cmd = [
+      'node', _APPOLO_BIN.value, 'run',
+      '--models', str(models),
+      '--artifacts', str(artifacts),
+      '--device', serial, '--platform', 'android',
+      '--profile', _PROFILE.value,
+      '--no-cache',
+      '--retries', '0',
+      '--max-actions', str(max_actions),
+      '--timeout-s', str(timeout_s),
+      '--max-cost-usd', str(_MAX_COST_PER_TASK.value),
+      '--max-run-cost-usd', str(_MAX_COST_PER_TASK.value),
+  ]
+  cmd += ['--allow', ','.join(ALLOW)]
+  env = dict(os.environ, APPOLO_ALLOW_HELPER_INSTALL='1')
+  started = time.monotonic()
+  with open(artifacts.parent / 'appolo.log', 'w', encoding='utf-8') as log:
+    proc = subprocess.run(cmd, cwd=ws, env=env, stdout=log, stderr=subprocess.STDOUT,
+                          timeout=timeout_s + 300, check=False)
+  return proc.returncode, time.monotonic() - started
+
+
+_CLAUDE_PROMPT = """You are being evaluated on an Android task. Drive the Android emulator {serial} with the
+appolo MCP tools only: call acquire_device with deviceId "{serial}" (no app), then observe and act
+until the task is done, then release_device. Each act returns a fresh element list; call observe
+again when you need the screenshot. You have at most {max_actions} act calls. Do not ask questions:
+nobody will answer. When you are finished, reply with a short summary.
+
+Task: {goal}
+"""
+
+_MCP_TOOLS = ('list_devices', 'acquire_device', 'observe', 'act', 'release_device')
+
+
+def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal: str,
+                    max_actions: int, timeout_s: int) -> dict:
+  """Runs one task with headless Claude Code driving the device through appolo's MCP host tools."""
+  artifacts.mkdir(parents=True, exist_ok=True)
+  config_home = ws / 'xdg'
+  (config_home / 'appolo').mkdir(parents=True, exist_ok=True)
+  # The MCP server takes the host-mode opt-ins only from the user-level config. other-apps: a
+  # session with no app of its own (AndroidWorld tasks span several apps).
+  allow = ', '.join((*ALLOW, 'other-apps'))
+  (config_home / 'appolo' / 'config.yaml').write_text(f'allow: [{allow}]\n', encoding='utf-8')
+  mcp_server = str(pathlib.Path(_APPOLO_BIN.value).resolve().parents[2] / 'mcp' / 'dist' / 'bin.js')
+  mcp_config = {
+      'mcpServers': {
+          'appolo': {
+              'command': 'node',
+              'args': [mcp_server],
+              'env': {'APPOLO_ALLOW_HELPER_INSTALL': '1', 'XDG_CONFIG_HOME': str(config_home)},
+          }
+      }
+  }
+  mcp_path = ws / 'mcp.json'
+  mcp_path.write_text(json.dumps(mcp_config), encoding='utf-8')
+  tools = ','.join(f'mcp__appolo__{t}' for t in _MCP_TOOLS)
+  cmd = [
+      _CLAUDE_BIN.value, '-p', _CLAUDE_PROMPT.format(serial=serial, goal=goal, max_actions=max_actions),
+      '--model', _CLAUDE_MODEL.value,
+      '--mcp-config', str(mcp_path), '--strict-mcp-config',
+      '--allowedTools', tools,
+      '--tools', '',  # No built-in tools (Bash, files, web): only the device.
+      '--max-turns', str(max_actions + 10),
+      '--output-format', 'json',
+  ]
+  env = dict(os.environ, XDG_CONFIG_HOME=str(config_home))
+  started = time.monotonic()
+  try:
+    proc = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True,
+                          timeout=timeout_s + 300, check=False)
+    stdout, stderr, code = proc.stdout, proc.stderr, proc.returncode
+  except subprocess.TimeoutExpired as e:
+    stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or '')
+    stderr, code = 'timeout', -1
+  (artifacts / 'claude.json').write_text(stdout, encoding='utf-8')
+  (artifacts.parent / 'claude.stderr.log').write_text(stderr or '', encoding='utf-8')
+  try:
+    out = json.loads(stdout)
+  except ValueError:
+    out = {}
+  return {
+      'claude_exit': code,
+      'seconds': round(time.monotonic() - started, 1),
+      'appolo_status': out.get('subtype'),
+      'appolo_message': str(out.get('result') or '')[:500],
+      'cost_usd': out.get('total_cost_usd') or 0.0,
+      'turns': out.get('num_turns'),
+  }
+
+
+def _main() -> None:
+  from android_world import registry
+  from android_world.env import env_launcher
+  from android_world.task_evals.information_retrieval import information_retrieval
+
+  out = pathlib.Path(_OUTPUT_DIR.value).resolve()
+  out.mkdir(parents=True, exist_ok=True)
+  models = out / 'models.yaml'
+  if _MODELS_FILE.value:
+    shutil.copyfile(_MODELS_FILE.value, models)
+  else:
+    models.write_text(f'models:\n  default: {_MODEL.value}\n  retry: {{ maxAttempts: 3 }}\n', encoding='utf-8')
+
+  env = env_launcher.load_and_setup_env(
+      console_port=_CONSOLE_PORT.value,
+      emulator_setup=_EMULATOR_SETUP.value,
+      adb_path=_ADB_PATH.value,
+      grpc_port=_GRPC_PORT.value,
+  )
+  serial = f'emulator-{_CONSOLE_PORT.value}'
+  suite = registry.TaskRegistry().get_registry(registry.TaskRegistry.ANDROID_WORLD_FAMILY)
+  names = _TASKS.value or sorted(suite)
+  unknown = [n for n in names if n not in suite]
+  if unknown:
+    raise ValueError(f'unknown AndroidWorld task(s): {", ".join(unknown)}')
+  if not 0 <= _SHARD_INDEX.value < _NUM_SHARDS.value:
+    raise ValueError('--shard_index must be from 0 to --num_shards - 1')
+  names = names[_SHARD_INDEX.value::_NUM_SHARDS.value]
+
+  results_path = out / 'results.jsonl'
+  done = set()
+  if results_path.exists():  # Resume: skip episodes already scored.
+    for line in results_path.read_text(encoding='utf-8').splitlines():
+      if line.strip():
+        r = json.loads(line)
+        done.add((r['task'], r['instance']))
+
+  total_cost = 0.0
+  started = time.monotonic()
+  for name in names:
+    for instance in range(_N_COMBINATIONS.value):
+      if (name, instance) in done:
+        continue
+      over_time = _TIME_BUDGET_S.value and time.monotonic() - started >= _TIME_BUDGET_S.value
+      if total_cost >= _MAX_TOTAL_COST.value or over_time:
+        why = 'time budget' if over_time else f'total cost ${total_cost:.2f}'
+        print(f'Stopping before {name} #{instance}: {why} reached the cap.', flush=True)
+        _write_summary(out)
+        env.close()
+        return
+      random.seed(f'{_SEED.value}:{name}:{instance}')
+      task_type = suite[name]
+      record = {'task': name, 'instance': instance}
+      task = None
+      try:
+        params = task_type.generate_random_params()
+        task = task_type(params)
+        is_answer = isinstance(task, information_retrieval.InformationRetrieval)
+        max_actions = max(1, int(round(task.complexity * _STEP_FACTOR.value)))
+        timeout_s = max(300, max_actions * 45)
+        record.update(goal=task.goal, complexity=task.complexity, answer_task=is_answer,
+                      max_actions=max_actions)
+        print(f'[{name} #{instance}] {task.goal}', flush=True)
+
+        env.reset(go_home=True)
+        task.initialize_task(env)
+
+        ep_dir = out / 'episodes' / f'{name}-{instance}'
+        if ep_dir.exists():
+          shutil.rmtree(ep_dir)
+        ws, artifacts = ep_dir / 'workspace', ep_dir / 'artifacts'
+        goal = _goal_text(task, is_answer)
+        _write_workspace(ws, f'{name} #{instance}', goal, max_actions, timeout_s)
+        if _AGENT.value == 'appolo':
+          code, seconds = _run_appolo(ws, artifacts, models, serial, max_actions, timeout_s)
+          record.update(appolo_exit=code, seconds=round(seconds, 1), **_appolo_summary(artifacts))
+        else:
+          record.update(_run_claude_mcp(ws, artifacts, serial, goal, max_actions, timeout_s))
+
+        # appolo's driver holds UiAutomation, which mutes other accessibility services (AndroidWorld
+        # reads the screen through its forwarder app). Make sure it is gone before scoring.
+        subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'am', 'force-stop', 'app.appolo.android'],
+                       capture_output=True, timeout=30, check=False)
+
+        if is_answer:
+          answer = _find_answer(artifacts)
+          record['answer'] = answer
+          env.interaction_cache = answer or ''
+        score = float(task.is_successful(env))
+        record['success'] = score
+      except Exception as e:  # pylint: disable=broad-exception-caught
+        record['success'] = 0.0
+        record['error'] = f'{type(e).__name__}: {e}'
+        traceback.print_exc()
+      finally:
+        if task is not None:
+          try:
+            task.tear_down(env)
+          except Exception:  # pylint: disable=broad-exception-caught
+            traceback.print_exc()
+      total_cost += float(record.get('cost_usd') or 0.0)
+      mark = 'PASS' if record['success'] == 1.0 else 'FAIL'
+      print(f'  -> {mark} success={record["success"]} cost=${record.get("cost_usd", 0):.3f} '
+            f'appolo={record.get("appolo_status")} {record.get("error", "")}', flush=True)
+      with results_path.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(record) + '\n')
+
+  _write_summary(out)
+  env.close()
+
+
+def _write_summary(out: pathlib.Path) -> None:
+  if not (out / 'results.jsonl').exists():
+    return
+  rows = [json.loads(l) for l in (out / 'results.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]
+  if not rows:
+    return
+  ok = sum(r['success'] for r in rows)
+  ir = [r for r in rows if r.get('answer_task')]
+  other = [r for r in rows if not r.get('answer_task')]
+  cost = sum(float(r.get('cost_usd') or 0) for r in rows)
+  errors = sum(1 for r in rows if r.get('error'))
+  lines = [
+      '# AndroidWorld with appolo-run',
+      '',
+      f'- Success rate: **{ok / len(rows):.1%}** ({ok:g} of {len(rows)} episodes)',
+  ]
+  if other:
+    lines.append(f'- Action tasks: {sum(r["success"] for r in other) / len(other):.1%} of {len(other)}')
+  if ir:
+    lines.append(f'- Information-retrieval tasks: {sum(r["success"] for r in ir) / len(ir):.1%} of {len(ir)}')
+  lines += [f'- Harness errors: {errors}', f'- LLM cost: ${cost:.2f}', '',
+            '| Task | Result | appolo | Actions cap | Cost | Note |', '|---|---|---|---|---|---|']
+  for r in rows:
+    note = r.get('error') or (f'answer: {r.get("answer")}' if r.get('answer_task') else '')
+    note = textwrap.shorten(str(note).replace('|', '/'), 80)
+    lines.append(f'| {r["task"]} #{r["instance"]} | {"✅" if r["success"] == 1.0 else "❌"} | '
+                 f'{r.get("appolo_status") or "-"} | {r.get("max_actions", "-")} | '
+                 f'${float(r.get("cost_usd") or 0):.3f} | {note} |')
+  text = '\n'.join(lines) + '\n'
+  (out / 'summary.md').write_text(text, encoding='utf-8')
+  print(text, flush=True)
+  step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
+  if step_summary:
+    with open(step_summary, 'a', encoding='utf-8') as f:
+      f.write(text)
+
+
+def main(argv: Sequence[str]) -> None:
+  if len(argv) > 1:
+    raise app.UsageError(f'unexpected arguments: {argv[1:]}')
+  if _SUMMARIZE_ONLY.value:
+    _write_summary(pathlib.Path(_OUTPUT_DIR.value).resolve())
+    return
+  _main()
+
+
+if __name__ == '__main__':
+  sys.setrecursionlimit(10000)
+  app.run(main)

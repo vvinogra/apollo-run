@@ -1,0 +1,91 @@
+# AndroidWorld with appolo-run
+
+[AndroidWorld](https://github.com/google-research/android_world) (Google Research, Apache-2.0) is a
+benchmark of 116 tasks in 20 real apps on an Android 13 (API 33) emulator. Each task is set up with
+random parameters, and AndroidWorld checks the device state afterwards to decide whether it was done.
+
+`run_appolo.py` plugs appolo-run in as the agent. For each task it:
+
+1. asks AndroidWorld to set the task up on the emulator;
+2. writes a one-step appolo test whose step is the task's goal, with an action cap of
+   `complexity x 10` (AndroidWorld's own step budget);
+3. runs `appolo run` on that emulator (appolo's own agent, `--profile flash` by default);
+4. asks AndroidWorld whether the task succeeded (appolo's own verdict is recorded but not used).
+
+Information-retrieval tasks (25 of the 116) expect a typed answer. The goal asks the agent to end
+its `done` reason with `ANSWER: <answer>`; the harness reads that line from the run's artifacts and
+gives it to AndroidWorld, the way AndroidWorld's own agents use their `answer` action.
+
+The run lets the agent go home and move between apps and answer permission prompts
+(`--allow leave-app,set-permissions`). `launch_app` stays limited to a test's own app, and these
+tests have none, so the agent opens apps from the launcher, as a person would.
+
+## Run it on your machine
+
+Your API key stays in your shell: the scripts read it from the environment and never write it.
+
+1. **Create the emulator** (once). In Android Studio's Device Manager create an AVD with hardware
+   **Pixel 6**, system image **Tiramisu, API 33, Google APIs** (not "Google Play": AndroidWorld
+   needs `adb root`), named **AndroidWorldAvd**. On Apple Silicon pick the `arm64-v8a` image; on
+   Intel/AMD the `x86_64` one.
+2. **Start it from a terminal** with the gRPC port AndroidWorld uses:
+
+   ```bash
+   ~/Library/Android/sdk/emulator/emulator -avd AndroidWorldAvd -no-snapshot -grpc 8554   # macOS
+   ~/Android/Sdk/emulator/emulator -avd AndroidWorldAvd -no-snapshot -grpc 8554           # Linux
+   ```
+
+3. **Export your key** in the shell you run from, for the model you use:
+
+   ```bash
+   export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY / GEMINI_API_KEY
+   ```
+
+4. **Try a few tasks first:**
+
+   ```bash
+   benchmarks/androidworld/run-local.sh \
+     --tasks=ContactsAddContact,ClockStopWatchRunning,SystemWifiTurnOff,SimpleCalendarEventsOnDate
+   ```
+
+   The first run builds appolo and its Android driver (needs JDK 17 and the Android SDK), creates a
+   Python 3.11 venv with AndroidWorld in `~/.cache/appolo-androidworld`, and installs AndroidWorld's
+   apps on the emulator (several minutes, once per emulator).
+
+5. **Run the whole suite** by leaving out `--tasks`:
+
+   ```bash
+   benchmarks/androidworld/run-local.sh --max_total_cost_usd=40
+   ```
+
+   It takes several hours (each task is a few minutes). Stop it any time with Ctrl-C: the next run
+   with the same `--output_dir` skips the tasks already scored.
+
+## Results
+
+Everything goes to `~/androidworld-results` (change with `--output_dir`; keep it outside this
+checkout, because appolo does not trust a models config inside its own checkout):
+
+- `summary.md`: the success rate, split into action and information-retrieval tasks, and a row per task;
+- `results.jsonl`: one line per episode (goal, success, appolo's status and message, cost, answer);
+- `episodes/<task>-<n>/`: the generated appolo workspace, `appolo.log` and appolo's artifacts
+  (reports, screenshots, `events.jsonl`) for that task.
+
+## Options
+
+| Flag | Default | |
+|---|---|---|
+| `--tasks` | all 116 | Comma-separated task names ([task list](https://google-research.github.io/android_world/task_list.html)) |
+| `--model` | `anthropic/claude-sonnet-5-5` | appolo model for every role |
+| `--models_file` | | A full appolo models config instead (roles, providers, pricing) |
+| `--profile` | `flash` | appolo agent profile (`pro` adds the validator and verifier) |
+| `--n_task_combinations` | 1 | Random parameter sets per task |
+| `--seed` | 30 | Seed for task parameters |
+| `--step_factor` | 10 | Action cap = complexity x this |
+| `--max_cost_usd_per_task` | 1 | appolo cost cap per task |
+| `--max_total_cost_usd` | 50 | Stop starting tasks past this total |
+| `--agent` | `appolo` | `claude_mcp`: headless Claude Code drives the device through appolo's MCP host tools instead (needs the `claude` CLI signed in) |
+| `--num_shards`, `--shard_index` | 1, 0 | Split the task list over several emulators (`AW_SERIAL=emulator-5556 ... --grpc_port=8556`, each started with its own `-grpc` port) |
+
+`run-local.sh` takes `AW_SERIAL` (default `emulator-5554`), `AW_HOME`, `AW_PYTHON`, `AW_SETUP=1`
+(redo the app setup) and `AW_REBUILD=1` (rebuild appolo after a pull).

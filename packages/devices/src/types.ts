@@ -156,6 +156,18 @@ export interface Driver {
   /** Wait until consecutive screenshots stop changing, or the cap is hit. */
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
   perform(action: DriverAction, signal?: AbortSignal): Promise<void>;
+  /**
+   * Network capture: route the device's HTTP(S) traffic through a proxy listening on this host's
+   * loopback `port`. Android: `adb reverse tcp:<port>` and `http_proxy 127.0.0.1:<port>` (a stale
+   * loopback proxy from a crashed run is cleared first). iOS simulator: `caCertPath` becomes a
+   * trusted root; the simulator uses the host's network and proxy settings, so its traffic is
+   * captured only when the host routes it through the proxy. Android's changes are undone by
+   * `detachProxy` and on dispose; the iOS root certificate stays in the simulator's keychain.
+   * Optional: drivers that cannot do it omit it.
+   */
+  attachProxy?(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void>;
+  /** Undo `attachProxy`; does nothing when no proxy is attached. */
+  detachProxy?(): Promise<void>;
   startRecording(path: string): Promise<void>;
   stopRecording(): Promise<void>;
   /** Stream device logs (logcat / simulator log) to a file. Optional for fakes. */

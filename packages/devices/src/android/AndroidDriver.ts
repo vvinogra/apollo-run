@@ -101,6 +101,8 @@ export class AndroidDriver extends GrpcDriverBase {
   private dropNetworkCleanup: (() => void) | null = null;
   private networkOp: Promise<void> = Promise.resolve();
   private images: ImageStage | null = null;
+  private proxyPort: number | null = null;
+  private dropProxyCleanup: (() => void) | null = null;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -451,16 +453,14 @@ export class AndroidDriver extends GrpcDriverBase {
     if (a.mode === 'offline' && isWirelessAdbSerial(s)) {
       throw new DriverActionError('set_network', `${s} is connected over wireless adb: turning the network off would disconnect it`);
     }
-    this.assertAlive();
     // Dispose aborts the lifetime first: an in-flight change then rolls itself back, and the
     // cleanup entry waits for it before undoing anything, so the two never interleave.
-    const sig = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
-    const op = this.applyNetwork(a, sig);
-    this.networkOp = op.catch(() => undefined);
+    let aborted = (): boolean => false;
     try {
-      await op;
+      await this.inNetworkChain(signal, (sig) => { aborted = () => sig.aborted; return this.applyNetwork(a, sig); });
     } catch (e) {
-      if (sig.aborted) throw e;
+      // A lost lease or a dispose stays a not-ready error, never the app's fault.
+      if (aborted() || signal?.aborted || e instanceof DriverNotReadyError) throw e;
       throw new DriverActionError('set_network', (e as Error).message, { cause: e });
     }
   }
@@ -469,7 +469,13 @@ export class AndroidDriver extends GrpcDriverBase {
     const s = this.serial;
     if (a.mode === 'offline') {
       this.trackNetwork({ offline: true });
-      await this.goOffline(signal);
+      try {
+        await this.goOffline(signal);
+      } catch (e) {
+        // goOffline rolled the radios back: the device is online (its cleanup entry stays, harmlessly).
+        this.network.offline = false;
+        throw e;
+      }
     } else if (a.mode === 'online') {
       await this.goOnline({ signal });
       this.trackNetwork({ offline: false });
@@ -482,6 +488,95 @@ export class AndroidDriver extends GrpcDriverBase {
       this.trackNetwork({ delay: a.delay });
       await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
     }
+  }
+
+  /**
+   * Network capture (see `Driver.attachProxy`). Runs in turn with set_network (one chain), on the
+   * caller's signal and the driver's lifetime, so dispose or SIGINT stops it and its cleanup waits
+   * for it. A loopback `http_proxy` already on the device (or parked by offline) whose matching
+   * `adb reverse` exists is a leftover of a crashed run: both are cleared first. A failed attach
+   * puts everything back.
+   */
+  async attachProxy(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void> {
+    const port = opts.port;
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new TypeError(`invalid proxy port: ${String(port)}`);
+    await this.inNetworkChain(signal, async (sig) => {
+      if (this.proxyPort !== null) throw new Error(`a capture proxy is already attached on port ${this.proxyPort}`);
+      const s = this.serial;
+      const current = (await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal: sig })).trim();
+      const stale = /^127\.0\.0\.1:(\d+)$/.exec(this.parkedProxy ?? current);
+      if (stale && Number(stale[1]) > 0 && Number(stale[1]) <= 65535 && await this.adb.hasReverse(s, Number(stale[1]), sig).catch(() => false)) {
+        if (current !== ':0') await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal: sig });
+        await this.adb.removeReverse(s, Number(stale[1]), sig);
+        this.parkedProxy = null;
+      }
+      this.assertAlive();
+      this.proxyPort = port;
+      this.dropProxyCleanup = this.cleanup.add('network-proxy', async () => {
+        this.dropProxyCleanup = null;
+        // Dispose: wait for an attach or network change in flight (it stops on the lifetime signal).
+        await this.networkOp;
+        await this.resetProxy(port);
+      });
+      try {
+        await this.adb.reverse(s, port, sig);
+        // Offline: keep the device offline; going online puts the proxy in place.
+        if (this.network.offline) {
+          // Parked proxies come back only over `:0` (see restoreProxy), so make sure that is what the device holds.
+          if ((await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal: sig })).trim() !== ':0') {
+            await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal: sig });
+          }
+          this.parkedProxy = `127.0.0.1:${port}`;
+        }
+        else await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', `127.0.0.1:${port}`], { signal: sig });
+      } catch (e) {
+        // Dispose has started: its own entry resets the device and dispose waits for it.
+        if (this.lifetime.signal.aborted) throw e;
+        if (this.dropProxyCleanup) {
+          this.dropProxyCleanup();
+          this.dropProxyCleanup = null;
+          await this.resetProxy(port).catch(() => undefined);
+        }
+        this.proxyPort = null;
+        throw e;
+      }
+    });
+  }
+
+  async detachProxy(): Promise<void> {
+    await this.inNetworkChain(undefined, async () => {
+      const port = this.proxyPort;
+      if (port === null || !this.dropProxyCleanup) return;
+      // The entry stays until the reset succeeds, so dispose retries a failed one.
+      await this.resetProxy(port);
+      this.dropProxyCleanup?.();
+      this.dropProxyCleanup = null;
+    }, { whileShuttingDown: true });
+  }
+
+  /** `http_proxy :0` and the reverse removed; a proxy parked by offline is dropped too. */
+  private async resetProxy(port: number): Promise<void> {
+    this.parkedProxy = null;
+    const errors: unknown[] = [];
+    await this.adb.shellChecked(this.serial, ['settings', 'put', 'global', 'http_proxy', ':0'], { timeoutMs: 10_000 }).catch((e) => errors.push(e));
+    await this.adb.removeReverse(this.serial, port).catch((e) => errors.push(e));
+    if (errors.length) throw errors[0];
+    this.proxyPort = null;
+  }
+
+  /**
+   * Run a network change after the previous one settles, on `signal` plus the driver's lifetime.
+   * Every proxy and network change goes through here, so they never interleave.
+   */
+  private inNetworkChain<T>(signal: AbortSignal | undefined, fn: (sig: AbortSignal) => Promise<T>, opts: { whileShuttingDown?: boolean } = {}): Promise<T> {
+    if (!opts.whileShuttingDown) this.assertAlive();
+    const sig = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    const op = this.networkOp.then(() => {
+      if (!opts.whileShuttingDown) this.assertAlive();
+      return fn(opts.whileShuttingDown ? (signal ?? new AbortController().signal) : sig);
+    });
+    this.networkOp = op.then(() => undefined, () => undefined);
+    return op;
   }
 
   /** Park a loopback proxy, then turn the radios off; on any failure put back what was changed. */

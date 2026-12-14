@@ -148,9 +148,9 @@ export class Adb {
   }
 
   /** Remove one reverse forward. A missing one is fine. */
-  async removeReverse(serial: string, port: number): Promise<void> {
+  async removeReverse(serial: string, port: number, signal?: AbortSignal): Promise<void> {
     assertPort(port);
-    const r = await this.run(serial, ['reverse', '--remove', `tcp:${port}`], { timeoutMs: 15_000 });
+    const r = await this.run(serial, ['reverse', '--remove', `tcp:${port}`], { signal, timeoutMs: 15_000 });
     if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
       throw new Error(`adb reverse --remove tcp:${port} failed: ${r.stderr.trim()}`);
     }
@@ -179,6 +179,13 @@ export class Adb {
     if (r.code !== 0 && !/not found|no devices|offline/i.test(r.stderr + r.stdout)) {
       throw new Error(`adb forward --remove tcp:${localPort} failed: ${r.stderr.trim()}`);
     }
+  }
+
+  /** Whether `adb reverse --list` on this device holds `tcp:<port> tcp:<port>`. */
+  async hasReverse(serial: string, port: number, signal?: AbortSignal): Promise<boolean> {
+    assertPort(port);
+    const out = await this.checked(serial, ['reverse', '--list'], { signal, timeoutMs: 15_000 });
+    return out.split('\n').some((l) => l.trim().endsWith(`tcp:${port} tcp:${port}`));
   }
 
   async listForwards(serial?: string): Promise<{ serial: string; local: string; remote: string }[]> {

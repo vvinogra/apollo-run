@@ -93,7 +93,8 @@ process.on('SIGTERM', shutdown);
 if (mode === 'never-ready') {
   setInterval(() => undefined, 1000);
 } else {
-  server.listen(port, host);
+  // Like mitmdump's info log line, which `NetworkCapture` waits for besides the TCP probe.
+  server.listen(port, host, () => { process.stdout.write(`HTTP(S) proxy listening at ${host}:${port}.\n`); });
 }
 if (mode === 'crash') {
   setTimeout(() => { process.stderr.write('Traceback: fake crash in addon\n'); process.exit(5); }, 300);

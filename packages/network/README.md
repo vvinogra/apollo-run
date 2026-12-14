@@ -32,7 +32,7 @@ try {
 | `allocateLoopbackPort`, `probeLoopbackPort`, `parseMitmdumpVersion` | helpers, exported for tests and callers |
 
 mitmdump runs as `mitmdump --listen-host 127.0.0.1 --listen-port <port> --set
-hardump=<private tmp>/raw-<n>.har --set confdir=<confdir> -q`. It never listens on
+hardump=<private tmp>/raw-<n>.har --set confdir=<confdir> --set flow_detail=0` and is ready once it logs "proxy listening at" that port and the port accepts connections. It never listens on
 a public interface. Readiness polls a TCP connect on the injected `Clock` (no
 sleeps on a guess); if the process exits first, `start` fails with its stderr.
 Cleanup is registered before the process is spawned and runs on failure, abort

@@ -169,6 +169,11 @@ export function probeLoopbackPort(port: number, timeoutMs = 1000): Promise<boole
 }
 
 const MAX_STDERR = 8 * 1024;
+
+/** mitmdump's info line: "HTTP(S) proxy listening at 127.0.0.1:8080." (10.x and 11.x). */
+export function listening(output: string, port: number): boolean {
+  return new RegExp(`proxy listening at (?:\\*|127\\.0\\.0\\.1|localhost|\\[?::1?\\]?):${port}\\b`, 'i').test(output);
+}
 const CRASH_STDERR_TAIL = 2 * 1024;
 const BIND_FAILURE = /address already in use|EADDRINUSE|could not bind|bind\(\) failed|error binding/i;
 
@@ -191,6 +196,8 @@ export class NetworkCapture {
   private rawHar: string | undefined;
   private seq = 0;
   private stderr = '';
+  /** Tail of stdout, scanned for the listening line. */
+  private stdout = '';
   private disposed = false;
   private crashInfo: CaptureCrash | null = null;
 
@@ -257,6 +264,7 @@ export class NetworkCapture {
     const rawHarPath = path.join(tmp, `raw-${++this.seq}.har`);
     this.rawHar = rawHarPath;
     this.stderr = '';
+    this.stdout = '';
 
     // Registered before spawn: whatever happens next, the process is killed.
     this.cleanup.add('mitmdump', async () => { await this.kill(); });
@@ -266,7 +274,10 @@ export class NetworkCapture {
       '--listen-port', String(port),
       '--set', `hardump=${rawHarPath}`,
       '--set', `confdir=${confdir}`,
-      '-q',
+      // No -q: the info log line "proxy listening at <host>:<port>" proves that mitmdump itself
+      // owns the port (the TCP probe alone could reach another process). flow_detail=0 keeps
+      // per-request lines out of stdout.
+      '--set', 'flow_detail=0',
     ];
     const command = this.opts.command ?? 'mitmdump';
     let child: ChildHandle;
@@ -278,7 +289,7 @@ export class NetworkCapture {
     }
     this.child = child;
     child.stderr?.on('data', (d: Buffer) => { this.stderr = (this.stderr + d.toString()).slice(-MAX_STDERR); });
-    child.stdout?.resume();
+    child.stdout?.on('data', (d: Buffer) => { this.stdout = (this.stdout + d.toString()).slice(-MAX_STDERR); });
 
     try {
       await this.waitReady(child, port, command, signal);
@@ -361,9 +372,9 @@ export class NetworkCapture {
         await this.drainStderr(child);
         throw new MitmdumpStartError(`mitmdump exited before it was ready (code ${String(child.exitCode())})`, this.stderr.trim());
       }
-      if (await probe(port)) {
-        // A different process may own the port and ours may be on its way out
-        // after failing to bind: give it a moment, then make sure it is alive.
+      // Ready only when mitmdump says it listens on this port AND the port accepts connections:
+      // a probe alone could reach another process that grabbed the port first.
+      if (await probe(port) && listening(this.stdout + this.stderr, port)) {
         await this.clock.sleep(this.opts.readyGraceMs ?? 100, signal);
         if (!child.hasExited()) return;
         continue;

@@ -37,7 +37,7 @@ export const DEFAULT_MASKED_KEYS: readonly string[] = ['access_token', 'refresh_
  * field name for error and status codes, and an authorization code is
  * single-use, short-lived and (with PKCE) useless without the verifier.
  */
-export const MASKED_KEY_PATTERN = /(token|secret|password|passwd|api[-_]?key|session|otp)/i;
+export const MASKED_KEY_PATTERN = /(token|secret|passw(or)?d|pwd|api[-_]?key|private[-_]?key|session|otp|auth(?!ors?$)|bearer|jwt|credential|cookie)/i;
 export const DEFAULT_MAX_BODY_BYTES = 64 * 1024;
 export { REDACTED };
 

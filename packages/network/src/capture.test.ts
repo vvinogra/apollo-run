@@ -141,7 +141,7 @@ test('start, capture, stop: the HAR is flushed on SIGINT and the private dirs ar
   }
 });
 
-test('argv: mitmdump runs on 127.0.0.1 with hardump, confdir and -q; a given port is used as is', async () => {
+test('argv: mitmdump runs on 127.0.0.1 with hardump, confdir and flow_detail=0; a given port is used as is', async () => {
   const root = tmpRoot();
   const spy = recordingSpawner();
   const confdir = path.join(root, 'run-confdir');
@@ -157,7 +157,8 @@ test('argv: mitmdump runs on 127.0.0.1 with hardump, confdir and -q; a given por
       '--listen-port', String(given),
       '--set', `hardump=${rawHarPath}`,
       '--set', `confdir=${confdir}`,
-      '-q',
+      '--set',
+      'flow_detail=0',
     ]);
     assert.equal(cap.caCertPath, path.join(confdir, 'mitmproxy-ca-cert.pem'));
     assert.ok(!rawHarPath.startsWith(confdir), 'the HAR never lives next to the CA key');
@@ -439,4 +440,13 @@ test('real mitmdump captures a request to a local server', { skip: realMitmdump 
     await srv.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('listening line: only mitmdump announcing this port counts', async () => {
+  const { listening } = await import('./capture.js');
+  assert.equal(listening('HTTP(S) proxy listening at 127.0.0.1:8080.\n', 8080), true);
+  assert.equal(listening('[12:00:00.000] HTTP(S) proxy listening at *:8080.', 8080), true);
+  assert.equal(listening('HTTP(S) proxy listening at 127.0.0.1:80801.', 8080), false);
+  assert.equal(listening('HTTP(S) proxy listening at 127.0.0.1:9090.', 8080), false);
+  assert.equal(listening('', 8080), false);
 });

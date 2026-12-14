@@ -7,7 +7,9 @@ Tests already write artifacts per test (video, logs, screenshots). mitmproxy 10.
 
 **Process.** `NetworkCapture.start({ port?, harPath, signal })` spawns `mitmdump` with an argument
 array: `--listen-host 127.0.0.1 --listen-port <port> --set hardump=<tmp>.har --set
-confdir=<private dir> -q`. Readiness: poll a TCP connect to the port (no sleeps). `stop()` sends
+confdir=<private dir> --set flow_detail=0`. Readiness: mitmdump's "proxy listening at
+127.0.0.1:<port>" log line plus a TCP connect to the port, polled (no sleeps), so another process
+holding the port is never mistaken for the proxy. `stop()` sends
 SIGINT so the addon flushes the HAR, waits up to 10 s, then SIGKILL. Cleanup is registered before
 the process starts. A preflight at run start (`mitmdump --version`, at least 10.1 for `hardump`)
 fails the run before the first test with the install hint. One confdir (and so one CA) per run,

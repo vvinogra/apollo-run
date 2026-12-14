@@ -321,3 +321,24 @@ test('masked keys and secrets are applied inside private _ fields and websocket 
   assert.deepEqual((out.request as Record<string, unknown>)._meta, { password: '***', nested: { apiKey: '***' }, ok: 'yes' });
   assert.equal(out.response._transferSize, 10);
 });
+
+test('bearer tokens and credentials in bodies, websocket frames and query strings are masked by key', () => {
+  const har = {
+    log: {
+      version: '1.2', creator: { name: 't', version: '0' }, entries: [{
+        startedDateTime: '2026-01-01T00:00:00.000Z', time: 1,
+        request: {
+          method: 'POST', url: 'https://api.test/x?privateKey=k1&author=ann', httpVersion: 'HTTP/1.1', headers: [], cookies: [],
+          queryString: [{ name: 'privateKey', value: 'k1' }, { name: 'author', value: 'ann' }], headersSize: -1, bodySize: 0,
+          postData: { mimeType: 'application/json', text: '{"authorization":"Bearer abc","privateKey":"k2","pwd":"p1","author":"ann"}' },
+        },
+        response: { status: 200, statusText: 'OK', httpVersion: 'HTTP/1.1', headers: [], cookies: [], content: { size: 0, mimeType: 'text/plain', text: '' }, redirectURL: '', headersSize: -1, bodySize: 0 },
+        _webSocketMessages: [{ type: 'send', time: 1, opcode: 1, data: '{"type":"connection_init","payload":{"Authorization":"Bearer wsTok"}}' }],
+        cache: {}, timings: { send: 0, wait: 0, receive: 0 },
+      }],
+    },
+  };
+  const out = JSON.stringify(redactHar(har as never, {}));
+  for (const leaked of ['abc', 'k1', 'k2', 'p1', 'wsTok']) assert.ok(!out.includes(leaked), `${leaked} leaked: ${out}`);
+  assert.ok(out.includes('ann'), 'author is not a credential');
+});

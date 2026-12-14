@@ -26,8 +26,8 @@
 
 ## 5. Camera and QR injection (appolo-biy.5)
 
-- [ ] 5.1 `inject_image` driver action: emulator virtual scene, gallery on both platforms
-- [ ] 5.2 Tests: path validation, commands, fakes
+- [x] 5.1 `inject_image` driver action: emulator virtual scene, gallery on both platforms
+- [x] 5.2 Tests: path validation, commands, fakes
 
 ## 6. DSL step (filed as a new child bead of appolo-biy)
 

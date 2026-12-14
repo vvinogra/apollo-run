@@ -67,7 +67,7 @@ export type RunProblemKind =
   | 'config'
   /** No device matched, or the pool could not be reached. */
   | 'no-device'
-  /** Releasing or resetting a device failed. */
+  /** Releasing, resetting or preparing a device (DeviceSetupError, such as an app install) failed. */
   | 'device'
   /** An artifact sink's `finish` failed (SinkError). */
   | 'sink'

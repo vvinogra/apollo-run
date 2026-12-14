@@ -23,7 +23,7 @@ import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertAppId } from '../core/quote.js';
+import { assertAppId, assertCoordinates } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
@@ -155,7 +155,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private devicePort = 0;
   private starts = 0;
   private logs: CaptureProcess | null = null;
-  /** Apps this driver installed in this lease: bundle id -> file. */
+  /** Apps installed from a file, by this driver or by an earlier lease's (adoptInstalledApp): bundle id -> file. */
   private readonly installed = new Map<string, string>();
 
   constructor(opts: IosDeviceDriverOptions) {
@@ -413,6 +413,12 @@ export class IosDeviceDriver extends GrpcDriverBase {
     return { appId: meta.bundleId, version: meta.version, build: meta.build };
   }
 
+  /** Record an install an earlier lease's driver made from `path`, so clearState can reinstall it. No device command. */
+  adoptInstalledApp(app: InstalledApp & { path: string }): void {
+    assertAppId(app.appId);
+    this.installed.set(app.appId, resolve(app.path));
+  }
+
   private async deviceInstall(file: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.devicectl.install(this.udid, file, signal);
@@ -444,8 +450,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
         this.unsupported('set_permissions', 'there is no simctl privacy on a device, and XCTest cannot grant or deny (its resetAuthorizationStatus could serve unset; not wired yet)');
         break;
       case 'set_location':
-        this.unsupported('set_location', 'location simulation is only available on simulators for now');
-        break;
+        // The runner sets XCUIDevice.location; bad coordinates never reach it.
+        assertCoordinates(action.lat, action.lon);
+        return false;
       case 'launch_app': {
         assertAppId(action.appId);
         if (action.permissions && Object.keys(action.permissions).length > 0) {

@@ -573,7 +573,15 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     }
     
     nonisolated func setLocation(request: APSetLocationRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
-        return unsupportedOnIOS("SetLocation")
+        let latitude = request.latitude, longitude = request.longitude
+        let result = await MainActor.run { () -> (Bool, String) in
+            AppoloActions.setLocation(latitude: latitude, longitude: longitude)
+        }
+        var response = APActionResponse()
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
+        logRpc("SetLocation", params: "\(latitude),\(longitude)", success: result.0)
+        return response
     }
     
     // MARK: - Screenshot and Hierarchy

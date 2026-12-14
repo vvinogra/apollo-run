@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceFilter, Driver } from '@appolo/devices';
+import type { DeviceFilter, DeviceInfo, Driver, InstallAppOptions, InstalledApp } from '@appolo/devices';
 import { promptText } from '@appolo/providers/testing';
 import { main, type CliDeps, type CliPool } from './main.js';
 
@@ -166,4 +166,68 @@ test('appolo run: a test with one platforms: entry pins unpinned roles; each rol
   });
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(w.leases, [[{ platform: 'android' }, { platform: 'android' }]]);
+});
+
+// ---- app install across a multi-device lease: every role's device, once per device per run ----
+
+const IOS_CHAT_ENV = `app:\n  ios: ${SHOP_APP}\napp_file:\n  ios: ../../build/Shop.app\n`;
+
+/**
+ * Turns alice and bob into iOS devices with their own ids whose drivers can install apps; each
+ * install and each first use is logged (`install <id>`, `use <id>`). `fail` names a device whose install throws.
+ */
+function installable(w: Awaited<ReturnType<typeof world>>, fail?: string) {
+  const log: string[] = [];
+  const calls: { id: string; path: string; opts: InstallAppOptions | undefined }[] = [];
+  for (const [app, id] of [[w.alice, 'sim-alice'], [w.bob, 'sim-bob']] as const) {
+    (app as { device: DeviceInfo }).device = { id, platform: 'ios', kind: 'simulator', name: `Sim ${id}`, osVersion: '18.0' };
+    const waitForStable = app.waitForStable.bind(app);
+    app.waitForStable = (opts) => { log.push(`use ${id}`); return waitForStable(opts); };
+    const observe = app.observe.bind(app);
+    app.observe = (signal) => { log.push(`use ${id}`); return observe(signal); };
+    (app as Driver).installApp = async (file, opts): Promise<InstalledApp> => {
+      log.push(`install ${id}`);
+      calls.push({ id, path: file, opts });
+      await new Promise((r) => setTimeout(r, 5));
+      if (id === fail) throw new Error(`no space left on ${id}`);
+      return { appId: SHOP_APP, version: '2.4.0', build: '311' };
+    };
+  }
+  return { log, calls };
+}
+
+test('appolo run: a multi-device test installs app_file on every role\'s device before either is used; --no-install skips it', async (t) => {
+  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST, '.appolo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
+  const { log, calls } = installable(w);
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(calls.map((c) => c.id).sort(), ['sim-alice', 'sim-bob']);
+  for (const c of calls) {
+    assert.equal(c.path, path.join(w.root, 'build', 'Shop.app'), 'app_file, resolved from the env file');
+    assert.equal(c.opts?.expectedAppId, SHOP_APP);
+    assert.ok(c.opts?.signal instanceof AbortSignal, 'the run signal is passed');
+  }
+  const firstUse = Math.min(log.indexOf('use sim-alice'), log.indexOf('use sim-bob'));
+  assert.ok(firstUse > log.lastIndexOf('install sim-bob') && firstUse > log.lastIndexOf('install sim-alice'), log.join(', '));
+  assert.equal((w.stdout.text.match(/^installed com\.example\.shop 2\.4\.0 \(311\) on Sim sim-(alice|bob) \(sim-\1\)$/gm) ?? []).length, 2, w.stdout.text);
+  assert.doesNotMatch(w.stderr.text, /install/);
+
+  // --no-install leaves both devices alone.
+  const w2 = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST, '.appolo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
+  const second = installable(w2);
+  assert.equal(await main(['run', '--no-install'], w2.deps), 0, w2.stderr.text + w2.stdout.text);
+  assert.deepEqual(second.calls, []);
+  assert.doesNotMatch(w2.stdout.text, /^installed /m);
+});
+
+test('appolo run: a failed install on one role\'s device makes the multi-device test an infra error; both devices are given back unused', async (t) => {
+  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST, '.appolo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
+  const { log } = installable(w, 'sim-bob');
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log.filter((l) => l.startsWith('install')).sort(), ['install sim-alice', 'install sim-bob']);
+  assert.deepEqual(log.filter((l) => l.startsWith('use')), [], 'no step ran');
+  assert.deepEqual(new Set(w.released), new Set([w.alice, w.bob]), 'both devices released');
+  const warnings = w.stderr.text.match(/^warning: app_file\.ios could not be installed on Sim sim-bob \(sim-bob\): no space left on sim-bob; tests on this device are not run$/gm) ?? [];
+  assert.equal(warnings.length, 1, w.stderr.text);
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { id: string; status: string; reason: string | null }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['chat', 'error', 'infra']]);
 });

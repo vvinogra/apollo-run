@@ -105,6 +105,7 @@ export {
   type RunProblemKind,
 } from './exit-codes.js';
 export {
+  DeviceSetupError,
   runSuite,
   type DriverLease,
   type RunSuiteInput,

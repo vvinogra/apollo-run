@@ -23,7 +23,9 @@ prompt, log, event or report. Non-goals: physical-device biometrics, iOS network
 | `set_network` profile | `adb emu network speed <preset>` + `network delay <preset>`; speed `gsm hscsd gprs edge umts hsdpa lte evdo full`, delay `gprs edge umts none` | unsupported |
 | `send_push` | `cmd notification post -t <title> appolo <body>` (shell notification), or with `android_action` an `am broadcast -p <app> -a <action> --es title … --es body … --es <k> <v>` to the app's debug receiver | `simctl push <udid> <bundle> -` with the APNs JSON on stdin |
 | `inject_image camera` | `adb emu virtualscene-image wall <abs path>`; the AVD's back camera must be `virtualscene` (`hw.camera.back=virtualscene`, set by the CI AVD and documented; the host cannot query it, so an end-to-end QR decode test on the emulator proves it). The path is read by the emulator on the adb host, so a remote adb server (`ADB_SERVER_HOST`) is refused | unsupported (no camera) |
-| `inject_image gallery` | `adb push <file> /sdcard/Pictures/appolo/<name>` + media scan broadcast | `simctl addmedia <udid> <file>` |
+| `inject_image gallery` | `adb push <copy> /sdcard/Pictures/appolo/appolo-<sha256/16>.<ext>`, then MediaProvider `content call … scan_volume` (API 29+) or the scan broadcast pinned to `com.android.providers.media` (older), then `content query` until the provider lists the name (5 s) | `simctl addmedia <udid> <copy>` |
+
+Every image is read once (realpath, no final symlink, regular file, at most 10 MB, PNG/JPEG magic) and written to a 0700 temp directory owned by the driver; only that private copy reaches adb, simctl or the emulator, so the file cannot be swapped after the check. The directory is removed when the driver is disposed. Pushed gallery images stay on the device: they are content-addressed, so a rerun reuses the same name.
 
 `adb emu` takes host-side arguments that the emulator console parses, so it gets its own
 allowlist (`EmuConsolePolicy`) with fixed command shapes and validated operands; emulators only

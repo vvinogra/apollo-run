@@ -21,10 +21,11 @@ import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
+import { assertAppId, assertCoordinates, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { apnsPayload, assertPushContent } from '../core/push.js';
+import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 
@@ -64,6 +65,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private readonly simctl: Simctl;
   private readonly spawn: Spawner;
   private readonly ports: PortAllocator;
+  private images: ImageStage | null = null;
   private readonly artifacts: IosDriverArtifacts;
   private readonly readinessTimeoutMs: number;
   private readonly readinessPollMs: number;
@@ -239,8 +241,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         await this.hostAction('deep_link', ['openurl', u, action.url], signal);
         return true;
       case 'set_location':
-        assertFinite('set_location', action.lat, action.lon);
-        if (Math.abs(action.lat) > 90 || Math.abs(action.lon) > 180) throw new DriverActionError('set_location', `coordinates out of range: ${action.lat},${action.lon}`);
+        assertCoordinates(action.lat, action.lon);
         await this.hostAction('set_location', ['location', u, 'set', `${action.lat},${action.lon}`], signal);
         return true;
       case 'set_appearance':
@@ -264,6 +265,19 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       case 'biometric':
         await this.biometric(action.result, signal);
         return true;
+      case 'inject_image': {
+        if (action.to === 'camera') throw new DriverActionError('inject_image', 'the iOS simulator has no camera: use to: gallery and pick the image in the app');
+        if (action.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(action.to)}: camera or gallery`);
+        this.assertAlive();
+        if (!this.images) {
+          const images = new ImageStage();
+          this.images = images;
+          this.cleanup.add('images', () => { images.dispose(); this.images = null; });
+        }
+        const image = this.images.stage('inject_image', action.path);
+        await this.hostAction('inject_image', ['addmedia', u, image.path], signal);
+        return true;
+      }
       case 'send_push': {
         assertAppId(action.appId);
         assertPushContent(action);

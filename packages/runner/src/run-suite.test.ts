@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { CompiledTest } from '@appolo/spec';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
+import { DeviceSetupError, runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
 import type { ArtifactSink, TestResult } from './run-test.js';
 import type { DriverAction } from '@appolo/devices';
 import type { RunSummaryJson } from './reports.js';
@@ -687,6 +687,35 @@ test('a retry that gets no device keeps the failed result and adds a no-device p
   assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['no-device', 'a']]);
   assert.match(out.problems[0]!.message, /^retry 1 of test a not run: no device: emulator crashed$/);
   assert.equal(out.exitCode, 2);
+});
+
+test('a DeviceSetupError from acquireDriver keeps its own message (no "no device" prefix); on a retry it is a device problem', async (t) => {
+  class InstallFailed extends DeviceSetupError { override readonly name = 'InstallFailed'; }
+  const h = await harness(['a', 'b']);
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    if (test.id === 'b') throw new InstallFailed('app_file.ios could not be installed on sim-1: disk full');
+    return acquire(test, signal);
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 2);
+  assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'passed', undefined], ['b', 'error', 'infra']]);
+  assert.equal(out.results[1]!.message, 'not run: app_file.ios could not be installed on sim-1: disk full');
+  assert.match(await readFile(out.reports!.junit, 'utf8'), /<error message="not run: app_file\.ios could not be installed on sim-1: disk full" type="infra">/);
+
+  const r = await harness([]);
+  r.input = { ...r.input, tests: [withRetries('a', 2)] };
+  t.after(() => rm(r.dir, { recursive: true, force: true }));
+  perAttempt(r, { a: [[failed()]] });
+  const first = r.input.acquireDriver;
+  r.input.acquireDriver = async (test, signal) => {
+    if (r.acquired.length) throw new DeviceSetupError('app_file.ios could not be installed on sim-2: disk full');
+    return first(test, signal);
+  };
+  const retried = await runSuite(r.input);
+  assert.deepEqual([retried.results[0]!.status, retried.results[0]!.attempts], ['failed', undefined]);
+  assert.deepEqual(retried.problems.map((p) => [p.kind, p.testId, p.message]), [['device', 'a', 'retry 1 of test a not run: app_file.ios could not be installed on sim-2: disk full']]);
 });
 
 test('input.retries overrides the tests\' own retries', async (t) => {

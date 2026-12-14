@@ -65,7 +65,19 @@ The driver SHALL put a PNG or JPEG image in front of the Android emulator's virt
 
 #### Scenario: QR code on the emulator camera
 - **WHEN** a test runs `device: { image: { file: qr.png, to: camera } }` on an Android emulator
-- **THEN** `adb emu virtualscene-image wall <absolute path>` runs with that file
+- **THEN** `adb emu virtualscene-image wall <absolute path>` runs with a private checked copy of that file
+
+#### Scenario: Image into the photo library
+- **WHEN** a test runs `device: { image: { file: avatar.jpg, to: gallery } }`
+- **THEN** on Android the copy is pushed under a content-hash name and the step waits until the media provider lists it, failing if it never does; on iOS it is added with `simctl addmedia`
+
+#### Scenario: Camera where the emulator cannot read the file
+- **WHEN** the target is `camera` on a physical Android device or through a remote adb server
+- **THEN** the step fails before any command runs
+
+#### Scenario: Not an image
+- **WHEN** the file is not a PNG or JPEG, is over 10 MB, or is not a regular file
+- **THEN** the step fails before any command runs
 
 #### Scenario: Camera on the iOS simulator
 - **WHEN** the target is `camera` on iOS

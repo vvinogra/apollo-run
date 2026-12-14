@@ -97,7 +97,7 @@ export type ActionIntentType = ActionIntent['type'];
 // except `wait` is a DriverAction kind. Adding a driver action without an intent fails the build.
 type AssertNever<T extends never> = T;
 /** Driver actions only a test author may use (the `device:` step); the planner has no intent for them. */
-export const AUTHOR_ONLY_ACTIONS = ['send_push'] as const;
+export const AUTHOR_ONLY_ACTIONS = ['send_push', 'inject_image'] as const;
 export type AuthorOnlyAction = (typeof AUTHOR_ONLY_ACTIONS)[number];
 export type _EveryDriverActionHasIntent = AssertNever<Exclude<DriverAction['type'], ActionIntentType | AuthorOnlyAction>>;
 export type _EveryIntentIsADriverAction = AssertNever<Exclude<ActionIntentType, DriverAction['type'] | 'wait'>>;

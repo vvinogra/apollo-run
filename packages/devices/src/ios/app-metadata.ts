@@ -10,6 +10,7 @@ import { basename, join } from 'node:path';
 import type { DeviceInfo } from '../types.js';
 import { parsePlist, PlistError, type PlistValue } from '../core/plist.js';
 import { withZip, ZipError } from '../core/zip.js';
+import { assertAppId } from '../core/quote.js';
 
 export interface IosAppMetadata {
   /** Where the metadata came from: an `.ipa` archive or an `.app` bundle directory. */
@@ -154,6 +155,13 @@ export function iosAppProblems(meta: IosAppMetadata, device: Pick<DeviceInfo, 'p
   }
   if (opts.expectedBundleId !== undefined && opts.expectedBundleId !== meta.bundleId) {
     problems.push(`its bundle id is ${meta.bundleId}, expected ${opts.expectedBundleId}`);
+  }
+  // Every later use of the id (launch, clearState's reinstall, adopting the install) checks it the
+  // same way: a build whose id would fail there is refused here, before anything is installed.
+  try {
+    assertAppId(meta.bundleId);
+  } catch {
+    problems.push(`its bundle id ${JSON.stringify(meta.bundleId)} is not a valid app id (like com.example.app)`);
   }
   return problems;
 }

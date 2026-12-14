@@ -109,6 +109,12 @@ export type DriverAction =
    */
   | { type: 'set_network'; mode?: 'online' | 'offline'; speed?: NetworkSpeedPreset; delay?: NetworkDelayPreset }
   /**
+   * Put a PNG/JPEG in front of the camera or into the photo library (test-author only). `camera`:
+   * the Android emulator's virtual scene (AVD back camera set to `virtualscene`); the iOS simulator
+   * has no camera. `gallery`: the photo library on both platforms. `path` is absolute on this host.
+   */
+  | { type: 'inject_image'; path: string; to: 'camera' | 'gallery' }
+  /**
    * A push notification for `appId` (test-author only, never chosen by the model). iOS simulator:
    * delivered to the app with `simctl push`. Android: with `androidAction`, a broadcast with
    * `title`, `body` and `data` extras to the app's own exported (debug) receiver, which must exist;
@@ -168,6 +174,14 @@ export interface Driver {
    * Optional; the iOS adapters implement it.
    */
   installApp?(path: string, opts?: InstallAppOptions): Promise<InstalledApp>;
+  /**
+   * Take over an install that another driver of this device made earlier in the run (pools create
+   * a driver per lease), as if this driver had installed `app` from `path` itself: on a real iOS
+   * device, `launch_app` with `clearState` then reinstalls from `path`. No device command runs; the
+   * caller vouches that the app is still the one installed from `path` (nothing reinstalled it
+   * since). Optional; drivers that keep no record of their installs need not implement it.
+   */
+  adoptInstalledApp?(app: InstalledApp & { path: string }): void;
   /**
    * Stop the on-device driver and release every host resource. With `reset`, afterwards also stop
    * the apps this session launched and bring the device back to its home screen, so a driver call

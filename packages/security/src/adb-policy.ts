@@ -303,6 +303,12 @@ function match(a: readonly string[]): Match | null {
       // MediaProvider rescan of shared storage (API 29+), so pushed images show up in the gallery.
       if (n === 8 && sub === 'call' && a[2] === '--uri' && a[3] === 'content://media' && a[4] === '--method' && a[5] === 'scan_volume'
         && a[6] === '--arg' && a[7] === 'external_primary') return { pkgs: [] };
+      // Did the scan index an image appolo pushed? Only its own content-hash media names.
+      if (n === 8 && sub === 'query' && a[2] === '--uri' && a[3] === 'content://media/external/images/media'
+        && a[4] === '--projection' && a[5] === '_display_name' && a[6] === '--where') {
+        const m = /^_display_name='([^']*)'$/.exec(a[7]!);
+        if (m && MEDIA_FILE_RE.test(m[1]!)) return { pkgs: [] };
+      }
       return null;
     case 'svc':
       if ((sub === 'wifi' || sub === 'data') && n === 3 && oneOf('enable', 'disable')(a[2]!)) return { pkgs: [] };

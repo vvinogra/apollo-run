@@ -238,7 +238,14 @@ test('device behaviour table: runner RPCs, refusals, launch and app ids', async 
   await driver.perform({ type: 'set_locale', locale: 'de_DE' });
   await driver.perform({ type: 'kill_app', appId: 'com.example.app' });
   await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
-  assert.deepEqual(sent().slice(n0), ['openDeepLink', 'setAppearance', 'setLocale', 'killApp', 'launchApp', 'updateAppIds']);
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  assert.deepEqual(sent().slice(n0), ['openDeepLink', 'setAppearance', 'setLocale', 'killApp', 'launchApp', 'updateAppIds', 'setLocation']);
+  assert.deepEqual(rpc.calls.at(-1)!.req, { latitude: 52.52, longitude: 13.405 });
+  for (const bad of [{ lat: 91, lon: 0 }, { lat: 0, lon: -181 }, { lat: Number.NaN, lon: 0 }]) {
+    const before = sent().length;
+    await assert.rejects(driver.perform({ type: 'set_location', ...bad }), (e: Error) => /set_location/.test(e.message));
+    assert.equal(sent().length, before, 'bad coordinates never reach the runner');
+  }
   // Nothing went to simctl on a device.
   assert.equal(host.simctlCommands().length, 0);
   const refused = async (action: Parameters<IosDeviceDriver['perform']>[0], re: RegExp): Promise<void> => {
@@ -247,7 +254,6 @@ test('device behaviour table: runner RPCs, refusals, launch and app ids', async 
     assert.equal(sent().length, before, 'nothing sent to the runner');
   };
   await refused({ type: 'set_permissions', appId: 'com.example.app', permissions: { camera: 'grant' } }, /set_permissions/);
-  await refused({ type: 'set_location', lat: 1, lon: 2 }, /set_location/);
   await refused({ type: 'launch_app', appId: 'com.example.app', permissions: { camera: 'grant' } }, /permissions/);
   await assert.rejects(driver.perform({ type: 'deep_link', url: 'javascript:alert(1)' }));
   await assert.rejects(driver.startRecording(), (e: Error) => e instanceof DriverActionError && /not supported on real iOS devices/.test(e.message));
@@ -272,7 +278,30 @@ test('clearState reinstalls an app this driver installed, and fails for others',
   await driver.dispose();
 });
 
-test('installApp refuses a simulator build or a too-new app before any device command', async () => {
+test('a later lease\'s driver adopts an earlier install with no device command, then clearState reinstalls from its file', async () => {
+  const appDir = testTempDir('appolo-devapp-');
+  const app = join(appDir, 'Example.app');
+  mkdirSync(app);
+  writeFileSync(join(app, 'Info.plist'), makeXmlPlist({ CFBundleIdentifier: 'com.example.app', CFBundleSupportedPlatforms: ['iPhoneOS'], DTPlatformName: 'iphoneos', MinimumOSVersion: '17.0', CFBundleShortVersionString: '1.0' }));
+  // First lease: its driver installs the app, then the lease ends.
+  const first = makeDevice();
+  await first.driver.start();
+  await first.driver.installApp(app, { expectedAppId: 'com.example.app' });
+  await first.driver.dispose();
+  // Second lease of the same device: a new driver, which knows nothing of that install until it adopts it.
+  const { driver, state } = makeDevice({ state: { apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: RUNNER_URL }, { bundleIdentifier: 'com.example.app' }] } });
+  await driver.start();
+  const before = state.calls.length;
+  driver.adoptInstalledApp({ appId: 'com.example.app', path: app, version: '1.0' });
+  assert.equal(state.calls.length, before, 'adopting runs no device command');
+  assert.throws(() => driver.adoptInstalledApp({ appId: 'bad id;rm', path: app }), /invalid app id/);
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app', clearState: true });
+  const changes = state.calls.slice(before).filter((c) => c[1] === 'install' || c[1] === 'uninstall');
+  assert.deepEqual(changes, [['device', 'uninstall', 'app', '--device', UDID, 'com.example.app'], ['device', 'install', 'app', '--device', UDID, app]]);
+  await driver.dispose();
+});
+
+test('installApp refuses a simulator build, a too-new app or an invalid bundle id before any device command', async () => {
   const { driver, state } = makeDevice();
   await driver.start();
   const dir = testTempDir('appolo-devapp-');
@@ -285,6 +314,11 @@ test('installApp refuses a simulator build or a too-new app before any device co
   const before = state.calls.length;
   await assert.rejects(driver.installApp(simApp), (e: Error) => e instanceof DriverActionError && /simulator build/.test(e.message));
   await assert.rejects(driver.installApp(newApp), (e: Error) => e instanceof DriverActionError && /needs iOS 26\.0 or newer, but the device runs iOS 18\.2/.test(e.message));
+  // A bundle id that launch_app, clearState or adoptInstalledApp would refuse is refused before the install.
+  const badId = join(dir, 'BadId.app');
+  mkdirSync(badId);
+  writeFileSync(join(badId, 'Info.plist'), makeBinaryPlist({ CFBundleIdentifier: 'com.example.app;rm', CFBundleSupportedPlatforms: ['iPhoneOS'] }));
+  await assert.rejects(driver.installApp(badId), (e: Error) => e instanceof DriverActionError && /bundle id "com\.example\.app;rm" is not a valid app id/.test(e.message));
   assert.equal(state.calls.length, before);
   await driver.dispose();
 });

@@ -10,10 +10,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { Driver } from '@appolo/devices';
+import type { DeviceInfo, Driver, InstallAppOptions, InstalledApp, Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
 import { hashAppBuild } from './app-hash.js';
+import { versionLabel } from './app-install.js';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
@@ -99,11 +100,13 @@ const TEST_YAML = (name: string) => `name: ${name}\nsteps:\n  - Tap Next\n`;
 test('parseRunArgs: flags, defaults and validation', () => {
   const o = parseRunArgs(['a.yaml', 'dir', '--profile', 'pro', '--strict', '--max-cost-usd', '0.5', '--timeout-s', '30', '--max-actions', '12', '--platform', 'ios', '--device', 'X1', '--models', 'm.yaml', '--env', 'ci']);
   assert.deepEqual(o, {
-    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', help: false, env: 'ci',
+    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', install: true, help: false, env: 'ci',
     maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', device: 'X1', models: 'm.yaml',
   });
-  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', help: false });
+  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, help: false });
   assert.equal(parseRunArgs(['--no-cache']).cache, 'off');
+  assert.equal(parseRunArgs(['--no-install']).install, false);
+  assert.match(USAGE, /--no-install/);
   assert.equal(parseRunArgs(['--update-cache']).cache, 'update');
   assert.throws(() => parseRunArgs(['--no-cache', '--update-cache']), { name: 'UsageError', message: /cannot be used together/ });
   for (const bad of [['--profile', 'max'], ['--platform', 'web'], ['--max-actions', '1.5'], ['--max-cost-usd', '-1'], ['--timeout-s', 'abc'], ['--bogus'], ['--env', '']]) {
@@ -523,6 +526,335 @@ test('replay cache: the recorder\'s warnings reach stderr (a device that reports
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.match(w.stderr.text, /warning: replay cache: the driver reported no screen size, so nothing is recorded/);
   await assert.rejects(readdir(path.join(w.root, '.appolo', 'cache')), { code: 'ENOENT' });
+});
+
+// ---- app install: app_file through Driver.installApp, once per device per run ----
+
+/** A fake device of `platform`; with `install`, its driver can install apps. Logs `install <id>` and `use <id>` to `log`. */
+function fakeDevice(id: string, platform: Platform, log: string[], install?: (path: string, opts?: InstallAppOptions) => Promise<InstalledApp>): FakeApp {
+  const app = new FakeApp(counterApp());
+  (app as { device: DeviceInfo }).device = { id, platform, kind: platform === 'ios' ? 'simulator' : 'emulator', name: `Fake ${id}`, osVersion: '18.0' };
+  const waitForStable = app.waitForStable.bind(app);
+  app.waitForStable = (opts) => { log.push(`use ${id}`); return waitForStable(opts); };
+  const perform = app.perform.bind(app);
+  app.perform = (a, s) => { log.push(`use ${id}`); return perform(a, s); };
+  if (install) {
+    (app as Driver).installApp = async (file, opts) => {
+      log.push(`install ${id}`);
+      return install(file, opts);
+    };
+  }
+  return app;
+}
+
+/** A pool over `devices`: an acquire takes the first free one, waiting for a release when none is; a release puts it last. */
+function poolOf(w: World, devices: readonly Driver[]): CliPool {
+  const free = [...devices];
+  const waiters: (() => void)[] = [];
+  return {
+    list: async () => devices.map((d) => d.device),
+    acquire: async () => {
+      while (!free.length) await new Promise<void>((r) => waiters.push(r));
+      return free.shift()!;
+    },
+    release: async (d) => { w.released.push(d); free.push(d); waiters.shift()?.(); },
+  };
+}
+
+interface InstallCall { path: string; opts: InstallAppOptions | undefined }
+const INSTALLED: InstalledApp = { appId: SHOP_APP, version: '2.4.0', build: '311' };
+const IOS_ENV = `app:\n  ios: ${SHOP_APP}\napp_file:\n  ios: ../../build/Shop.app\n`;
+const iosFiles = (ids: string[], env = IOS_ENV): Record<string, string> => ({
+  ...Object.fromEntries(ids.map((id) => [`.appolo/tests/${id}.yaml`, TEST_YAML(id.toUpperCase())])),
+  '.appolo/env/dev.yaml': env,
+  'build/Shop.app/Info.plist': 'plist',
+});
+/** A model client that counts planner calls in `counter.calls`. */
+const countingLlm = (counter: { calls: number }): CliDeps['llm'] => (_config, meter) => {
+  const fake = fakeLlm({ planner: [tap(), done()] }, { meter });
+  const generateStructured: typeof fake.llm.generateStructured = (...args) => { counter.calls++; return fake.llm.generateStructured(...args); };
+  return { generateStructured };
+};
+
+test('app install: once per device across tests and shards, before each device\'s first test, with the env app id and the run signal', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b', 'c', 'd']));
+  const log: string[] = [];
+  const calls = new Map<string, InstallCall[]>();
+  let installed: InstalledApp = INSTALLED;
+  const device = (id: string): FakeApp => fakeDevice(id, 'ios', log, async (file, opts) => {
+    calls.set(id, [...(calls.get(id) ?? []), { path: file, opts }]);
+    await new Promise((r) => setTimeout(r, 5));
+    return installed;
+  });
+  const devices = [device('sim-1'), device('sim-2')];
+  w.deps.createPool = () => poolOf(w, devices);
+  const counter = { calls: 0 };
+  w.deps.llm = countingLlm(counter);
+  assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed'], ['d', 'passed']]);
+  assert.deepEqual([...calls.keys()].sort(), ['sim-1', 'sim-2']);
+  for (const [id, list] of calls) {
+    assert.equal(list.length, 1, `${id} installed once for all its tests`);
+    const [call] = list;
+    assert.equal(call!.path, path.join(w.root, 'build', 'Shop.app'), 'app_file, resolved from the env file');
+    assert.equal(call!.opts?.expectedAppId, SHOP_APP);
+    assert.ok(call!.opts?.signal instanceof AbortSignal, 'the run signal is passed');
+    assert.equal(call!.opts.signal.aborted, false);
+    assert.ok(log.indexOf(`install ${id}`) < log.indexOf(`use ${id}`), `${id}: installed before its first test used it`);
+  }
+  assert.equal(w.released.length, 4);
+  assert.equal((w.stdout.text.match(/^installed com\.example\.shop 2\.4\.0 \(311\) on Fake sim-\d \(sim-\d\)$/gm) ?? []).length, 2, w.stdout.text);
+  assert.doesNotMatch(w.stderr.text, /install/);
+
+  // The cache entries keep the build's sha256 in their keys; the installed version does not label them.
+  const cacheDir = path.join(w.root, '.appolo', 'cache');
+  const files = (await readdir(cacheDir)).sort();
+  assert.deepEqual(files.map((f) => f.replace(/-[0-9a-f]{12}\./, '.')), ['a.ios.json', 'b.ios.json', 'c.ios.json', 'd.ios.json']);
+  for (const f of files) {
+    const file = JSON.parse(await readFile(path.join(cacheDir, f), 'utf8')) as { platform: string; appVersion: string };
+    assert.deepEqual([file.platform, file.appVersion], ['ios', 'unknown'], f);
+  }
+
+  // A new run installs again (once per device per run) and replays.
+  counter.calls = 0;
+  w.stdout.text = '';
+  assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual([...calls.values()].map((l) => l.length), [2, 2]);
+  assert.equal(counter.calls, 0, 'every step replayed');
+  assert.match(w.stdout.text, /^cache {2}4 steps replayed {2}0 live {2}0 healed$/m);
+
+  // Another installed version from the same app_file bytes still replays: the build's hash pins the
+  // entries, and none is dropped for the version. The install line still names the version.
+  installed = { appId: SHOP_APP, version: '2.5.0' };
+  w.stdout.text = '';
+  assert.equal(await main(['run', '--shards', '2'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.equal(counter.calls, 0, 'every step replayed');
+  assert.match(w.stdout.text, /^cache {2}4 steps replayed {2}0 live {2}0 healed$/m);
+  assert.match(w.stdout.text, /^installed com\.example\.shop 2\.5\.0 on Fake sim-\d \(sim-\d\)$/m);
+  for (const f of files) {
+    const file = JSON.parse(await readFile(path.join(cacheDir, f), 'utf8')) as { appVersion: string; steps: unknown[] };
+    assert.deepEqual([file.appVersion, file.steps.length], ['unknown', 1], f);
+  }
+});
+
+/** The planner's turn for "Relaunch the app from a fresh start": launch_app of the app under test with clearState. */
+const relaunchFresh = (): FakeStep => reply({ ...base, decision: { status: 'act', action: { type: 'launch_app', appId: SHOP_APP, clearState: true } } });
+/** Tests whose one step relaunches the app with clearState, with the iOS env and build. */
+const freshStartFiles = (ids: string[]): Record<string, string> => ({
+  ...iosFiles([]),
+  ...Object.fromEntries(ids.map((id) => [`.appolo/tests/${id}.yaml`, `name: ${id.toUpperCase()}\nsteps:\n  - Relaunch the app from a fresh start\n`])),
+});
+
+/**
+ * A pool over the one device sim-1 that, like the default pool, creates a new driver for every
+ * lease; `make` builds that driver. The drivers are kept in `drivers`, in lease order.
+ */
+function newDriverPerLease(w: World, make: () => Driver): { drivers: Driver[] } {
+  const drivers: Driver[] = [];
+  w.deps.createPool = () => ({
+    list: async () => [],
+    acquire: async () => { const d = make(); drivers.push(d); return d; },
+    release: async (d) => { w.released.push(d); },
+  });
+  return { drivers };
+}
+
+test('app install: a later lease of a device gets a new driver, which adopts the run\'s install, so its clearState step passes', async (t) => {
+  const ids = ['a', 'b', 'c'];
+  const w = await world(t, freshStartFiles(ids), Object.fromEntries(ids.map((id) => [id, [relaunchFresh(), done()]])));
+  const log: string[] = [];
+  const adopted: (InstalledApp & { path: string })[][] = [];
+  let installs = 0;
+  /**
+   * Like IosDeviceDriver, a driver clears an app's state (reinstalling it) only when it installed
+   * the app from a file itself or adopted such an install; otherwise the launch fails.
+   */
+  const { drivers } = newDriverPerLease(w, () => {
+    const installed = new Map<string, string>();
+    const mine: (InstalledApp & { path: string })[] = [];
+    adopted.push(mine);
+    const d: Driver = fakeDevice('sim-1', 'ios', log, async (file) => { installs++; installed.set(INSTALLED.appId, file); return INSTALLED; });
+    d.adoptInstalledApp = (app) => { mine.push(app); installed.set(app.appId, app.path); };
+    const perform = d.perform.bind(d);
+    d.perform = async (a, s) => {
+      if (a.type === 'launch_app' && a.clearState) {
+        const from = installed.get(a.appId);
+        if (from === undefined) throw new Error(`clearState for ${a.appId} needs the app installed from a file in this run`);
+        log.push(`clear ${from}`);
+      }
+      return perform(a, s);
+    };
+    return d;
+  });
+  // The runner's policy refuses clearState unless the run opts in.
+  w.deps.testOptions = { ...w.deps.testOptions, allow: { allowClearState: true } };
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'passed'], ['c', 'passed']]);
+  assert.equal(drivers.length, 3, 'one driver per lease');
+  assert.equal(installs, 1, 'installed once, by the first lease\'s driver');
+  assert.equal((w.stdout.text.match(/^installed /gm) ?? []).length, 1, w.stdout.text);
+  const file = path.join(w.root, 'build', 'Shop.app');
+  assert.deepEqual(adopted, [[], [{ ...INSTALLED, path: file }], [{ ...INSTALLED, path: file }]], 'each later lease\'s driver adopts the install once');
+  // Every test's clearState step reached its lease's driver during the run and reinstalled from the file;
+  // a refused clearState would have left an action-failed event (the planner's script says done regardless).
+  assert.deepEqual(log.filter((l) => l.startsWith('clear')), [`clear ${file}`, `clear ${file}`, `clear ${file}`]);
+  for (const id of ids) {
+    const events = await readFile(path.join(w.root, 'artifacts', 'tests', id, 'events.jsonl'), 'utf8');
+    assert.doesNotMatch(events, /action-failed/, id);
+  }
+
+  // Without the opt-in the policy refuses the planner's clearState before any driver sees it.
+  log.length = 0;
+  w.deps.testOptions = { graceMs: 50 };
+  w.deps.llm = (_config, meter) => fakeLlm({ planner: [relaunchFresh(), done()] }, { meter }).llm;
+  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log.filter((l) => l.startsWith('clear')), []);
+  const refused = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  for (const x of refused.tests) {
+    assert.equal(x.status, 'error', x.id);
+    assert.match(x.message ?? '', /launch_app with clearState is not allowed/, x.id);
+  }
+});
+
+test('app install: a lease after a failed install gets a new driver that neither installs again nor adopts the failed install', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b', 'c']));
+  let installs = 0;
+  let adopts = 0;
+  const log: string[] = [];
+  const { drivers } = newDriverPerLease(w, () => {
+    const d: Driver = fakeDevice('sim-1', 'ios', log, async () => { installs++; throw new Error('disk full'); });
+    d.adoptInstalledApp = () => { adopts++; };
+    return d;
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(drivers.length, 3, 'every test still leased the device, each with a new driver');
+  assert.equal(installs, 1, 'no second install');
+  assert.equal(adopts, 0, 'a failed install is never adopted');
+  assert.deepEqual(log.filter((l) => l.startsWith('use')), [], 'no test ran on the device');
+  assert.deepEqual(w.released, drivers, 'each lease is given back');
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  for (const x of summary.tests) {
+    assert.deepEqual([x.status, x.reason], ['error', 'infra'], x.id);
+    assert.equal(x.message, 'not run: app_file.ios could not be installed on Fake sim-1 (sim-1): disk full', x.id);
+  }
+  assert.equal((w.stderr.text.match(/^warning: app_file\.ios could not be installed/gm) ?? []).length, 1, w.stderr.text);
+});
+
+test('app install: a later lease whose driver refuses to adopt the install is an install error for that test, not "no device"', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b', 'c']));
+  let installs = 0;
+  const { drivers } = newDriverPerLease(w, () => {
+    const d: Driver = fakeDevice('sim-1', 'ios', [], async () => { installs++; return INSTALLED; });
+    // As IosDeviceDriver's assertAppId would for an id it cannot use.
+    d.adoptInstalledApp = (app) => { throw new TypeError(`invalid app id: ${JSON.stringify(app.appId)}`); };
+    return d;
+  });
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(installs, 1);
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['b', 'error', 'infra'], ['c', 'error', 'infra']]);
+  for (const x of [summary.tests[1]!, summary.tests[2]!]) {
+    assert.equal(x.message, `not run: app_file.ios was installed on Fake sim-1 (sim-1) earlier in this run, but this lease's driver could not adopt that install: invalid app id: "${SHOP_APP}"`, x.id);
+  }
+  assert.doesNotMatch(w.stdout.text + w.stderr.text, /no device/);
+  assert.equal((w.stderr.text.match(/^warning: .*could not adopt that install.*; later tests on this device are not run$/gm) ?? []).length, 1, w.stderr.text);
+  assert.deepEqual(w.released, drivers, 'each lease is given back');
+});
+
+test('app install: a failed install is an infra error for the tests on that device only, with one scrubbed warning', async (t) => {
+  const env = `${IOS_ENV}secrets:\n  password: \${APP_PASSWORD}\n`;
+  const w = await world(t, iosFiles(['a', 'b', 'c', 'd'], env));
+  w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+  const log: string[] = [];
+  let badCalls = 0;
+  const bad = fakeDevice('bad-1', 'ios', log, async () => {
+    badCalls++;
+    throw new Error('bundle id is com.evil.hunter2-secret, expected com.example.shop');
+  });
+  const good = fakeDevice('good-1', 'ios', log, async () => INSTALLED);
+  // One shard; the pool alternates: a and c lease bad-1, b and d good-1.
+  w.deps.createPool = () => poolOf(w, [bad, good]);
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', 'infra'], ['b', 'passed', null], ['c', 'error', 'infra'], ['d', 'passed', null]]);
+  for (const x of [summary.tests[0]!, summary.tests[2]!]) {
+    // The device was there: the message says the install failed, not "no device".
+    assert.match(x.message ?? '', /^not run: app_file\.ios could not be installed on Fake bad-1 \(bad-1\): bundle id is com\.evil\.\$\{secrets\.password\}, expected com\.example\.shop$/);
+  }
+  assert.equal(badCalls, 1, 'not tried again on the same device');
+  assert.equal(log.filter((l) => l === 'use bad-1').length, 0, 'no test ran on the device');
+  assert.deepEqual(w.released.map((d) => d.device.id), ['bad-1', 'good-1', 'bad-1', 'good-1'], 'the device is given back after each failed lease');
+  const warnings = w.stderr.text.match(/^warning: app_file\.ios could not be installed on Fake bad-1 \(bad-1\): .*; tests on this device are not run$/gm) ?? [];
+  assert.equal(warnings.length, 1, w.stderr.text);
+  const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  for (const text of [w.stderr.text, w.stdout.text, junit, JSON.stringify(summary)]) assert.doesNotMatch(text, /hunter2-secret/);
+});
+
+test('app install: --no-install skips it; a driver without installApp is skipped silently', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b']));
+  const log: string[] = [];
+  w.deps.createPool = () => poolOf(w, [fakeDevice('sim-1', 'ios', log, async () => INSTALLED)]);
+  const counter = { calls: 0 };
+  w.deps.llm = countingLlm(counter);
+  assert.equal(await main(['run', '--no-install'], w.deps), 0, w.stderr.text + w.stdout.text);
+  assert.deepEqual(log.filter((l) => l.startsWith('install')), []);
+  assert.doesNotMatch(w.stdout.text, /^installed /m);
+  // The entries keep the build hash only, as with an install.
+  const cacheDir = path.join(w.root, '.appolo', 'cache');
+  for (const f of await readdir(cacheDir)) {
+    assert.equal((JSON.parse(await readFile(path.join(cacheDir, f), 'utf8')) as { appVersion: string }).appVersion, 'unknown');
+  }
+  // A run that installs the same build replays what the --no-install run recorded, and back.
+  for (const args of [['run'], ['run', '--no-install']]) {
+    counter.calls = 0;
+    w.stdout.text = '';
+    assert.equal(await main(args, w.deps), 0, w.stderr.text + w.stdout.text);
+    assert.equal(counter.calls, 0, `${args.join(' ')}: every step replayed`);
+    assert.match(w.stdout.text, /^cache {2}2 steps replayed {2}0 live {2}0 healed$/m);
+  }
+  assert.equal(log.filter((l) => l.startsWith('install')).length, 1, 'only the run without --no-install installed');
+
+  // The default fake device is an Android one with no installApp: app_file.android is not installed, and nothing is said.
+  const a = await world(t, {
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+    '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\napp_file:\n  android: ../../build/app.apk\n  ios: ../../build/Shop.app\n`,
+    'build/app.apk': 'apk',
+  });
+  assert.equal(await main(['run'], a.deps), 0, a.stderr.text + a.stdout.text);
+  assert.doesNotMatch(a.stdout.text + a.stderr.text, /install/);
+});
+
+test('app install: a cancel during the install aborts it; the run is cancelled with no install warning and the device is given back', async (t) => {
+  const w = await world(t, iosFiles(['a', 'b']));
+  let seen: AbortSignal | undefined;
+  const device = fakeDevice('sim-1', 'ios', [], (_file, opts) => new Promise((_resolve, reject) => {
+    seen = opts?.signal;
+    opts?.signal?.addEventListener('abort', () => reject(new Error('install aborted')), { once: true });
+    setImmediate(() => w.signals.emit('SIGINT'));
+  }));
+  w.deps.createPool = () => poolOf(w, [device]);
+  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(seen?.aborted, true);
+  assert.match(w.stdout.text, /run cancelled/);
+  assert.doesNotMatch(w.stderr.text, /could not be installed/);
+  assert.deepEqual(w.released, [device]);
+  assert.deepEqual(w.exits, []);
+});
+
+test('app install: the install runs before the test\'s budget starts (not charged to --timeout-s)', async (t) => {
+  const w = await world(t, iosFiles(['a']));
+  const slow = fakeDevice('sim-1', 'ios', [], async () => { await new Promise((r) => setTimeout(r, 400)); return INSTALLED; });
+  w.deps.createPool = () => poolOf(w, [slow]);
+  assert.equal(await main(['run', '--timeout-s', '0.3'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { durationMs: number }[] };
+  assert.ok(summary.tests[0]!.durationMs < 300, String(summary.tests[0]!.durationMs));
+});
+
+test('versionLabel: version and build, version alone, nothing without a version', () => {
+  assert.equal(versionLabel({ version: '2.4.0', build: '311' }), '2.4.0 (311)');
+  assert.equal(versionLabel({ version: '2.4.0', build: '2.4.0' }), '2.4.0');
+  assert.equal(versionLabel({ version: '2.4.0' }), '2.4.0');
+  assert.equal(versionLabel({ build: '311' }), undefined);
 });
 
 test('a failing test exits 1', async (t) => {

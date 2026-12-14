@@ -104,9 +104,12 @@ What works differently from the simulator:
 | deep links, appearance, locale, kill app, launch app | done by the runner |
 | `launch_app` with `clearState` | uninstall and reinstall, only for an app appolo-run installed from a file |
 | permissions (`set_permissions`, `launch_app` with `permissions`) | not supported |
-| `set_location` | not supported |
+| `set_location` | done by the runner (`XCUIDevice.location`) |
 | video recording | not supported |
 | device log | `idevicesyslog` |
+
+A location set with `set_location` stays for the rest of the session on that device (later tests on the same
+lease see it) and ends when the runner stops.
 
 Unsupported actions fail the step with "not supported on real iOS devices".
 
@@ -176,7 +179,7 @@ version and Xcode version in the PR.
    and press Ctrl+C twice: it exits at once with code 130. In both cases step 5 still holds.
 7. Lock the device and start a run: it fails at once with the "unlock the device" hint.
 8. Start a run with Wi-Fi only (cable unplugged): the device is reported as needs_action, without waiting.
-9. A test with `clearState` on an app installed from a file reinstalls it; `set_location` fails with "not supported
-   on real iOS devices".
+9. A test with `clearState` on an app installed from a file reinstalls it; `set_location` to a far-away place shows
+   that place in Maps.
 10. The device log capture file has lines from the device.
 11. Two devices at once (`--shards 2`) each get their own runner and port.

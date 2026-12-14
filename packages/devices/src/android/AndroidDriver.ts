@@ -144,8 +144,11 @@ export class AndroidDriver extends GrpcDriverBase {
     const signal = this.withLease(opts.signal);
     this.assertAlive();
     const s = this.serial;
-    const prop = (key: string): Promise<string | undefined> => this.adb.getprop(s, key).then((v) => v || undefined, () => undefined);
+    // A property the device does not report is not guessed: that check is skipped (or, for a
+    // preview build, the refusal says the codename is unknown).
+    const prop = (key: string): Promise<string | undefined> => this.adb.getprop(s, key, signal).then((v) => v || undefined, () => undefined);
     const [sdk, abilist, codename] = await Promise.all([prop('ro.build.version.sdk'), prop('ro.product.cpu.abilist'), prop('ro.build.version.codename')]);
+    signal?.throwIfAborted();
     const apiLevel = sdk !== undefined && /^\d+$/.test(sdk) ? Number.parseInt(sdk, 10) : undefined;
     let meta;
     try {

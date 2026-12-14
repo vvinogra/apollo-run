@@ -160,8 +160,8 @@ export class Adb {
     return parseAdbDevices(await this.checked(undefined, ['devices', '-l'], opts));
   }
 
-  async getprop(serial: string, key: string): Promise<string> {
-    return (await this.shellChecked(serial, ['getprop', key], { timeoutMs: 10_000 })).trim();
+  async getprop(serial: string, key: string, signal?: AbortSignal): Promise<string> {
+    return (await this.shellChecked(serial, ['getprop', key], { timeoutMs: 10_000, ...(signal ? { signal } : {}) })).trim();
   }
 
   /**
@@ -210,7 +210,10 @@ export class Adb {
   async installApp(serial: string, apkPath: string, opts: { testOnly?: boolean } = {}, signal?: AbortSignal): Promise<void> {
     const r = await this.run(serial, ['install', '-r', ...(opts.testOnly ? ['-t'] : []), apkPath], { signal, timeoutMs: 300_000 });
     if (r.code !== 0 || /Failure \[/.test(r.stdout)) {
-      throw new Error(`adb install ${apkPath} failed: ${(r.stdout + r.stderr).trim().slice(0, 500)}`);
+      const out = (r.stdout + r.stderr).trim().slice(0, 500);
+      const hint = /INSTALL_FAILED_(VERSION_DOWNGRADE|UPDATE_INCOMPATIBLE)/.test(out)
+        ? ' (a newer build or one signed with another key is installed: uninstall the app first)' : '';
+      throw new Error(`adb install ${apkPath} failed: ${out}${hint}`);
     }
   }
 

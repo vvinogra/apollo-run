@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { DriverActionError } from '../types.js';
 import { FakeHost, stripAdbPrefix } from '../testing/fakes.js';
 import { makeZip, type ZipInput } from './fixtures-zip-plist.js';
@@ -73,11 +73,18 @@ test('installApp: a preview build installs on that preview; a locked lease insta
   driver.setLockedPackage('com.example.locked');
   await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop' })), /outside the locked app com\.example\.locked/);
   assert.equal(installs(host).length, 1);
+  driver.setLockedPackage('com.example.shop');
+  await driver.installApp(apk({ pkg: 'com.example.shop' }));
+  assert.equal(installs(host).length, 2, 'a locked lease installs its own app');
   driver.setLockedPackage(undefined);
 
   host.hooks.unshift((call) => (stripAdbPrefix(call.args).rest[0] === 'install' && String(call.args.at(-1)).endsWith('shop.apk')
     ? { code: 0, stdout: 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]', stderr: '' } : undefined));
-  await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop' })), (e: Error) => e instanceof DriverActionError && /INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(e.message));
+  await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop' })), (e: Error) => e instanceof DriverActionError && /INSTALL_FAILED_UPDATE_INCOMPATIBLE.*uninstall the app first/.test(e.message));
+  host.hooks.shift();
+  host.hooks.unshift((call) => (stripAdbPrefix(call.args).rest[0] === 'install' && String(call.args.at(-1)).endsWith('shop.apk')
+    ? { code: 1, stdout: '', stderr: 'adb: device offline' } : undefined));
+  await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop' })), (e: Error) => e instanceof DriverActionError && /device offline/.test(e.message));
   await driver.dispose();
   await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop' })), /disposed/);
 });
@@ -88,5 +95,35 @@ test('installApp does not guess when the device does not report its API level or
   await driver.start();
   await driver.installApp(apk({ pkg: 'com.example.shop', minSdk: 99 }, [{ name: 'lib/mips/libx.so', data: 'elf' }]));
   assert.equal(installs(host).length, 1);
+  await driver.dispose();
+});
+
+test('installApp: getprop errors skip that check; a preview build then names the unknown codename; paths are absolute', async () => {
+  const host = new FakeHost();
+  host.hooks.push((call) => {
+    const rest = stripAdbPrefix(call.args).rest;
+    return rest[0] === 'shell' && rest[1] === 'getprop' && rest[2]?.startsWith('ro.') ? { code: 1, stdout: '', stderr: 'error: closed' } : undefined;
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop', minSdk: 'Baklava' })), /did not report its codename/);
+  const file = apk({ pkg: 'com.example.shop', minSdk: 99 });
+  const rel = relative(process.cwd(), file);
+  await driver.installApp(rel);
+  assert.deepEqual(installs(host), [`install -r ${file}`], 'resolved to an absolute path');
+  await driver.dispose();
+});
+
+test('installApp: an abort during the install is rethrown as is, not wrapped', async () => {
+  const host = device();
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  const controller = new AbortController();
+  host.hooks.unshift((call) => {
+    if (stripAdbPrefix(call.args).rest[0] !== 'install' || !String(call.args.at(-1)).endsWith('shop.apk')) return undefined;
+    controller.abort(new Error('stopped'));
+    return { code: 1, stdout: '', stderr: 'killed' };
+  });
+  await assert.rejects(driver.installApp(apk({ pkg: 'com.example.shop' }), { signal: controller.signal }), (e: Error) => !(e instanceof DriverActionError));
   await driver.dispose();
 });

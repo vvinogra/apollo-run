@@ -92,6 +92,7 @@ Run options:
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
   --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
                            ${ALLOW_FLAG_NAMES}
+  --record-video           Record each device's screen per test attempt, for the report viewer
   -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
@@ -128,6 +129,13 @@ it is. A retry starts only after that reset. A device whose reset fails (or whos
 stop) is quarantined: one warning names it, also in summary.json and junit.xml, and the run does
 not lease it again; a test left with no device to run on is "not run: no device" (exit 2), naming
 why the reset failed. A cleanup error alone is a warning; the device stays in use.
+
+Video (--record-video): each attempt's screen is recorded from before its first step to after
+its teardown, as video.mp4 (video-<role>.mp4 per role of a multi-device test) next to its
+events.jsonl, and the report viewer plays it in step with the steps. Android records with scrcpy
+(install it), iOS simulators with simctl; real iOS devices cannot record. A device that cannot
+record, or a recorder that fails, is a warning: the test runs and is judged the same. Like
+screenshots, a video is left out of the artifacts once the test references a secret.
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;
@@ -206,6 +214,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'no-install': { type: 'boolean' },
         'capture-network': { type: 'boolean' },
         allow: { type: 'string', multiple: true },
+        'record-video': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -225,6 +234,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
     install: !values['no-install'],
     ...(values['capture-network'] ? { captureNetwork: true } : {}),
+    recordVideo: values['record-video'] ?? false,
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);

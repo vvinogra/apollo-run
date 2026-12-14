@@ -65,6 +65,18 @@ Screenshots cannot be scrubbed. Once a test's events reference a secret (a step 
 the event records `{ omitted: 'secret' }`. A secret the app shows on its own, without the test
 referencing it, is not detected, so treat kept screenshots as sensitive.
 
+Video (`--record-video`, off by default): each test attempt's screen is recorded from before its
+first step (setup included) to after its teardown, as `video.mp4` next to the attempt's
+`events.jsonl` (`video-<role>.mp4` per role of a multi-device test), and listed in the test's
+artifacts. The `video` event gives its start time and every `step-start` its own (`at`), so the
+report viewer can play the video in step with the steps. Android records with scrcpy (it must be
+installed), iOS simulators with `simctl io recordVideo`; real iOS devices cannot record. A device
+that cannot record, or a recorder that fails or does not answer within 10 s, is a `recording`
+event and a `warning:` line on stderr: the test runs and is judged as it would be without
+recording. Starting and stopping count toward the test's time. A video holds every frame of the
+attempt and cannot be scrubbed: once a test's events reference a secret, its video is deleted and
+the `video` event records `{ omitted: 'secret' }`, as for screenshots.
+
 ## Installing the `appolo` command
 
 The build (`npm run build`) marks `dist/bin.js` executable. npm links the `appolo` bin at install

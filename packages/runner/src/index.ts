@@ -170,6 +170,7 @@ export {
 export { EVENTS_FILE, jsonlSink, type JsonlSinkOptions } from './sink.js';
 export { hashAppBuild } from './app-hash.js';
 export { AppInstallError, appInstaller, versionLabel, type AppInstaller, type AppInstallerOptions } from './app-install.js';
+export { DEFAULT_RECORDING_TIMEOUT_MS, VIDEO_FILE, startRecordings, videoFileName, type RecordingEvent, type RecordingOptions, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
 /** The file-backed replay cache, for callers that wire `cache` without depending on @appolo/replay. */
 export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@appolo/replay';
 

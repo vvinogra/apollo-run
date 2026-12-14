@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ArtifactSink, TestResult } from './run-test.js';
 
@@ -12,6 +12,9 @@ export interface JsonlSinkOptions {
 }
 
 export const EVENTS_FILE = 'events.jsonl';
+
+/** The videos runTest records next to events.jsonl (`recordVideo`): `video.mp4`, `video-<role>.mp4`. */
+const VIDEO_FILE = /^video(-[a-z][a-z0-9_-]*)?\.mp4$/;
 
 /** A `${secrets.x}` placeholder: in a step's text, or where `scrub` masked a secret value. */
 const SECRET_PLACEHOLDER = /\$\{secrets\.[A-Za-z0-9_-]+\}/;
@@ -29,6 +32,11 @@ const SECRET_PLACEHOLDER = /\$\{secrets\.[A-Za-z0-9_-]+\}/;
  * `{ omitted: 'secret', bytes }` and no file is written, since the secret may stay on screen.
  * Limitation: a secret the app shows without the test referencing or typing it, and without its
  * value appearing in any text the sink sees, is not detected, and such screenshots are kept.
+ *
+ * Videos (`--record-video`): runTest records them into `dir` and emits a `video` event once one
+ * stopped cleanly, after the attempt's last step. The file is listed in `artifacts()`. A video
+ * holds every frame of the attempt, so when any line of the attempt held a secret placeholder the
+ * file is deleted and the event keeps `{ omitted: 'secret' }` instead of `file`.
  */
 export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSink {
   const scrub = opts.scrub ?? ((s: string) => s);
@@ -53,8 +61,21 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     files.push(path.join(dir, name));
     return { file: name, bytes: value.byteLength };
   };
+  /** A `video` event: its file listed, or deleted and left out after a secret. */
+  const video = (record: { file?: unknown }): unknown => {
+    const file = typeof record.file === 'string' && VIDEO_FILE.test(record.file) ? path.join(dir, record.file) : undefined;
+    if (file === undefined) return record;
+    if (secretSeen) {
+      rmSync(file, { force: true });
+      const { file: _left, ...rest } = record;
+      return { ...rest, omitted: 'secret' };
+    }
+    if (existsSync(file)) files.push(file);
+    return record;
+  };
   const write = (record: unknown): void => {
     if (!secretSeen && SECRET_PLACEHOLDER.test(scrub(JSON.stringify(record, sizes)))) secretSeen = true;
+    if (typeof record === 'object' && record !== null && (record as { type?: unknown }).type === 'video') record = video(record);
     const line = scrub(JSON.stringify(record, replacer));
     appendFileSync(events, `${line}\n`);
   };

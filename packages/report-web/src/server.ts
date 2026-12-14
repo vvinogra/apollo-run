@@ -45,8 +45,8 @@ export interface ReportServer {
 }
 
 /**
- * Same-origin scripts, styles, images, fetches and event streams (`connect-src` covers EventSource)
- * only; no inline script or style, no framing, and
+ * Same-origin scripts, styles, images, media (the recordings) and fetches and event streams
+ * (`connect-src` covers EventSource) only; no inline script or style, no framing, and
  * Trusted Types required for DOM sinks that take script or HTML (the app uses none of them).
  */
 export const CONTENT_SECURITY_POLICY = [

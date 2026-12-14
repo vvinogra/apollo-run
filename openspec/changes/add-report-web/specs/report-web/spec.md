@@ -66,11 +66,23 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 - **THEN** the server answers 401
 
 ### Requirement: Step and video sync
-Selecting a step SHALL seek the video to that step's time and show its screenshot, actions, verdict and cost.
+Selecting a step SHALL show its screenshot, actions, verdict and cost and, when the attempt was recorded (`--record-video`), seek the video to just after that step's start. The step's screenshot SHALL cover the video until the video has a decoded frame there, and while the video plays the step being played SHALL be marked. A recording that failed or could not start SHALL NOT change the test's result.
 
 #### Scenario: Click step 4
-- **WHEN** the user clicks step 4
-- **THEN** the video jumps to step 4
+- **WHEN** the user clicks step 4 of a recorded test
+- **THEN** the video jumps to just after step 4's start
+
+#### Scenario: Seek without a black frame
+- **WHEN** the video has not decoded the frame at step 4's start yet
+- **THEN** step 4's screenshot is shown over the video until it has
+
+#### Scenario: Playing
+- **WHEN** the video plays past the start of step 5
+- **THEN** step 5 is marked as the step being played
+
+#### Scenario: Device that cannot record
+- **WHEN** a test runs with `--record-video` on a device that cannot record
+- **THEN** the test's result is the one it gets without recording, and the report says why there is no video
 
 ### Requirement: Live progress
 While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress, or as unfinished once none of its events has changed for 10 minutes.

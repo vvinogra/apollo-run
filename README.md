@@ -34,7 +34,7 @@ expected_state:
 
 ## CI
 
-`appolo run` writes `junit.xml`, `summary.md` and `summary.json` and exits 0 (passed), 1 (a test failed) or 2 (config or infrastructure error). [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator and explains artifacts, retries, `--strict` and sharding.
+`appolo run` writes `junit.xml`, `summary.md` and `summary.json` and exits 0 (passed), 1 (a test failed) or 2 (config or infrastructure error). [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator and explains artifacts, retries, `--strict` and sharding. With `--record-video` each test attempt's screen is recorded next to its events, and the report viewer (`@appolo/report-web`) plays it in step with the steps.
 
 ## Developer setup
 

@@ -5,5 +5,5 @@
 - [x] 1.1 Port report app
 - [x] 1.2 Verdict, cost and cache fields
 - [x] 1.3 SSE progress
-- [ ] 1.4 Seek fix
+- [x] 1.4 Seek fix
 - [ ] 1.5 Tests

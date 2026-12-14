@@ -1,7 +1,8 @@
 # @appolo/report-web
 
 Local report viewer for an `appolo run` artifacts dir: the runs it holds, each run's tests, and a
-test's step timeline with screenshots. Requirements: `openspec/changes/add-report-web`.
+test's step timeline with screenshots and, when the run was recorded (`appolo run --record-video`),
+its video in step with the steps. Requirements: `openspec/changes/add-report-web`.
 
 ```ts
 import { serveReport } from '@appolo/report-web';
@@ -119,6 +120,35 @@ is visible (and at once when the tab is shown again), and follows the run again 
 Every field is checked before use; one an older summary.json lacks shows as `NA` or is left out,
 never guessed.
 
+## Video
+
+`appolo run --record-video` records each attempt's screen, from before its first step to after its
+teardown, as `video.mp4` next to its events.jsonl (`video-<role>.mp4` per role of a multi-device
+test). Its `video` event gives the file and the time it started; each `step-start` gives `at`, the
+time the step started, on the same clock. The test view then shows the video instead of the
+screenshot:
+
+- **Seek to the step**: selecting a step seeks the video to `at - startedAt`, plus 0.05 s (a seek
+  to the exact start can land on the frame before, or before the first keyframe), kept within
+  `[0, duration - 0.05]` (`seekTarget`). A multi-device step shows its role's video.
+- **No black frame on seek** (finalrun #107): the step's screenshot (its first, else the last one
+  before it) stays over the video until the seek has a decoded frame:
+  `requestVideoFrameCallback` where the browser has it (or 1.5 s after `seeked` when the video has
+  data for its position but reports no frame), else `canplay` (or data already there) plus 150 ms.
+  Playing the video removes it too. The overlay lets clicks through to the video's controls.
+- **The step being played**: as the video plays or is moved (`timeupdate`), the step that started
+  last at or before its position is marked in the list (`is-playing`), apart from the selected one.
+- The video is loaded with `preload="metadata"` from `/files/` (byte ranges, so seeking does not
+  download the whole file; CSP `media-src 'self'`). A refresh after live events that shows the same
+  video from the same step keeps the player, so a playing video is not cut off.
+- Choosing a screenshot (its thumbnail) shows that screenshot, with a link back to the video.
+- A recording the CLI left out because the test referenced a secret (`{ omitted: 'secret' }`), or
+  one that did not start or stop cleanly (a `recording` event: a real iOS device, scrcpy missing),
+  is said so under the screenshots. Runs recorded by an older runner have no step times: the video
+  then plays from its start.
+- Only `video.mp4` and `video-<role>.mp4` (the role checked as for steps) next to the attempt's
+  events.jsonl are played.
+
 ## Multi-device tests and shared memory
 
 - **Device role**: each step of a multi-device test shows the role it ran on (`device` on its
@@ -150,8 +180,10 @@ never guessed.
 - `src/app/`: the browser modules, compiled by `tsc` to `dist/app/` and loaded as ES modules
   (no framework, no bundler). `model.ts` is pure and shared with Node; `views.ts` builds DOM nodes
   and puts every value from the artifacts in a text node; `main.ts` routes on `location.hash`;
-  `live-feed.ts` follows a run's event stream and `refresh-controller.ts` decides when a view is
-  loaded again (both without the DOM, so they are tested in Node with fakes).
+  `live-feed.ts` follows a run's event stream, `events-tail.ts` fetches what an events.jsonl being
+  written gained, `refresh-controller.ts` decides when a view is loaded again and `video-sync.ts`
+  seeks the video and marks the step being played (all without the DOM, so they are tested in Node
+  with fakes).
 - `src/server.ts`: `serveReport`; `src/runs.ts`: the runs in a dir and the attempts found on disk;
   `src/live.ts`: the progress reader and the event streams.
 
@@ -167,7 +199,9 @@ are served from `dir` only, through `openInside` (no `..`, encoded or not, no sy
 dir, no directory listings), and only with an allowlisted type: never HTML, SVG or scripts. Files
 are opened non-blocking, so a FIFO is refused instead of hanging the request, and exactly the size
 they had when the response started is sent: a file that grows meanwhile sends no extra bytes, and
-one that shrinks closes the connection.
+one that shrinks closes the connection. Every response carries a Content-Security-Policy that
+allows same-origin scripts, styles, images and media only and requires Trusted Types for script and
+HTML sinks; the page has no inline script or style.
 
 `/files/` answers one byte range per GET, so a browser can seek in a recording: `Range:
 bytes=a-b`, `bytes=a-` or `bytes=-n` gets 206 with `Content-Range` and the range's exact
@@ -175,11 +209,8 @@ bytes=a-b`, `bytes=a-` or `bytes=-n` gets 206 with `Content-Range` and the range
 and sent with the same guarantees as a whole file. A range that starts at or past the end, or
 `bytes=-0`, gets 416 with `Content-Range: bytes */<size>`. Several ranges, another unit, a malformed
 or invalid range (`b` < `a`), a request with `If-Range` (there is no ETag to match) and HEAD get
-the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`. Every response carries a Content-Security-Policy that
-allows same-origin scripts, styles and images only and requires Trusted Types for script and HTML
-sinks; the page has no inline script or style.
+the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
 
 ## Not yet
 
-Video and the seek fix (appolo-gqi.4), live updates of the run list itself, and
-`appolo report serve` in the CLI.
+Live updates of the run list itself, and `appolo report serve` in the CLI.

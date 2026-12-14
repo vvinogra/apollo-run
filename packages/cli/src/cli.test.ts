@@ -97,10 +97,13 @@ const TEST_YAML = (name: string) => `name: ${name}\nsteps:\n  - Tap Next\n`;
 test('parseRunArgs: flags, defaults and validation', () => {
   const o = parseRunArgs(['a.yaml', 'dir', '--profile', 'pro', '--strict', '--max-cost-usd', '0.5', '--timeout-s', '30', '--max-actions', '12', '--platform', 'ios', '--device', 'X1', '--models', 'm.yaml', '--env', 'ci']);
   assert.deepEqual(o, {
-    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', install: true, help: false, env: 'ci',
+    paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', install: true, recordVideo: false, help: false, env: 'ci',
     maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', device: 'X1', models: 'm.yaml',
   });
-  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, help: false });
+  assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, recordVideo: false, help: false });
+  assert.equal(parseRunArgs(['--record-video']).recordVideo, true);
+  assert.match(USAGE, /--record-video/);
+  assert.throws(() => parseRunArgs(['--record-video=yes']), { name: 'UsageError' });
   assert.equal(parseRunArgs(['--no-cache']).cache, 'off');
   assert.equal(parseRunArgs(['--no-install']).install, false);
   assert.match(USAGE, /--no-install/);
@@ -1375,6 +1378,95 @@ test('jsonlSink: an event whose own text reveals a secret keeps no screenshot', 
   assert.doesNotMatch(line, /hunter2/);
   assert.deepEqual(await readdir(dir), ['events.jsonl']);
   assert.deepEqual(sink.artifacts?.(), [path.join(dir, 'events.jsonl')]);
+});
+
+/**
+ * A fake device whose startRecording writes `bytes` at the path it is given (as scrcpy would once
+ * stopped), or rejects like a real iOS device.
+ */
+function recordingApp(mode: 'records' | 'unsupported', paths: string[]): Driver {
+  const fake = new FakeApp(counterApp());
+  const startRecording = async (p: string): Promise<void> => {
+    paths.push(p);
+    if (mode === 'unsupported') throw new Error('not supported on real iOS devices: there is no supported screen capture path');
+    await writeFile(p, 'mp4-bytes');
+  };
+  return new Proxy(fake, {
+    get: (target, prop) => {
+      if (prop === 'startRecording') return startRecording;
+      const v: unknown = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  }) as unknown as Driver;
+}
+
+test('--record-video: a video per attempt next to its events, listed in summary.json; steps carry their start time', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const paths: string[] = [];
+  w.deps.createPool = () => ({ list: async () => [], acquire: async () => recordingApp('records', paths), release: async () => undefined });
+  assert.equal(await main(['run', '--record-video'], w.deps), 0, w.stderr.text);
+  const dir = path.join(w.root, 'artifacts', 'tests', 'a');
+  assert.deepEqual(paths, [path.join(dir, 'video.mp4')]);
+  const lines = (await readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+  const video = lines.find((l) => l.type === 'video')!;
+  assert.equal(video.file, 'video.mp4');
+  assert.equal(typeof video.startedAt, 'number');
+  const start = lines.find((l) => l.type === 'step-start')!;
+  assert.ok((start.at as number) >= (video.startedAt as number));
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { artifacts: string[] }[] };
+  assert.ok(summary.tests[0]!.artifacts.includes('artifacts/tests/a/video.mp4'), summary.tests[0]!.artifacts.join(', '));
+  assert.doesNotMatch(w.stderr.text, /recording/);
+
+  // Without the flag nothing is recorded.
+  const w2 = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const none: string[] = [];
+  w2.deps.createPool = () => ({ list: async () => [], acquire: async () => recordingApp('records', none), release: async () => undefined });
+  assert.equal(await main(['run'], w2.deps), 0, w2.stderr.text);
+  assert.deepEqual(none, []);
+});
+
+test('--record-video on a device that cannot record: one warning on stderr, the test passes as without it', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const paths: string[] = [];
+  w.deps.createPool = () => ({ list: async () => [], acquire: async () => recordingApp('unsupported', paths), release: async () => undefined });
+  assert.equal(await main(['run', '--record-video'], w.deps), 0, w.stderr.text);
+  assert.equal(paths.length, 1);
+  assert.match(w.stderr.text, /^warning: a: screen recording did not start on .*not supported on real iOS devices/m);
+  const events = await readFile(path.join(w.root, 'artifacts', 'tests', 'a', 'events.jsonl'), 'utf8');
+  assert.match(events, /"type":"recording"/);
+  assert.doesNotMatch(events, /"type":"video"/);
+});
+
+test('--record-video: a test that references a secret keeps no video, as it keeps no later screenshots', async (t) => {
+  const w = await world(t, {
+    '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n  - Type ${secrets.password} into the field\n',
+  }, { a: [tap(), done(), done()] });
+  w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+  const paths: string[] = [];
+  w.deps.createPool = () => ({ list: async () => [], acquire: async () => recordingApp('records', paths), release: async () => undefined });
+  assert.equal(await main(['run', '--record-video'], w.deps), 0, w.stderr.text);
+  const dir = path.join(w.root, 'artifacts', 'tests', 'a');
+  assert.equal(paths.length, 1);
+  assert.deepEqual((await readdir(dir)).filter((f) => f.endsWith('.mp4')), [], 'the file is deleted');
+  const video = (await readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.type === 'video')!;
+  assert.equal(video.omitted, 'secret');
+  assert.equal(video.file, undefined);
+  const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { artifacts: string[] }[] };
+  assert.ok(!summary.tests[0]!.artifacts.some((a) => a.endsWith('.mp4')));
+});
+
+test('jsonlSink: a video event lists only a video file of its own dir', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-sink-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, 'video-bob.mp4'), 'x');
+  await writeFile(path.join(dir, 'other.mp4'), 'x');
+  const sink = jsonlSink(dir);
+  sink.onEvent?.({ type: 'video', file: 'video-bob.mp4', device: 'bob', startedAt: 1, stoppedAt: 2 });
+  sink.onEvent?.({ type: 'video', file: '../other.mp4', startedAt: 1, stoppedAt: 2 });
+  sink.onEvent?.({ type: 'video', file: 'other.mp4', startedAt: 1, stoppedAt: 2 });
+  sink.onEvent?.({ type: 'video', file: 'video-gone.mp4', startedAt: 1, stoppedAt: 2 });
+  assert.deepEqual(sink.artifacts?.(), [path.join(dir, 'events.jsonl'), path.join(dir, 'video-bob.mp4')]);
 });
 
 test('findWorkspace uses deps.home: a .appolo dir in the injected home is not a workspace', async (t) => {

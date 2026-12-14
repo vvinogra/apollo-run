@@ -77,7 +77,9 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * from the run's report files; a retry's in `<artifactsDir>/attempts/<n>/<id>` (n = 2, 3, ...), a
  * separate tree so no test id can collide with an attempt directory. runSuite does not create
  * these directories: it passes them to the sink factory, and a sink that writes files creates
- * them. The sinks' `artifacts()` paths (every attempt's, in order) go in the reports.
+ * them. The sinks' `artifacts()` paths (every attempt's, in order) go in the reports. With
+ * `testOptions.recordVideo`, runTest records each attempt's videos into that same dir
+ * (`artifactsDir`), creating it.
  *
  * Infrastructure failures never throw: `acquireDriver` or the sink factory throwing, an invalid
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
@@ -128,6 +130,7 @@ export interface DriverLease {
 export type SuiteTestOptions = Pick<
   RunTestInput,
   'profile' | 'appIds' | 'vault' | 'inboxes' | 'inboxFetch' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd' | 'cache' | 'stable' | 'allow'
+  | 'recordVideo' | 'recordingTimeoutMs'
 >;
 
 export interface RunSuiteInput {
@@ -448,11 +451,21 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             networkCapture = { start: () => Promise.reject(err instanceof Error ? err : new Error(String(err))) };
           }
         }
+        // `recordVideo`: the attempt's videos go next to its events (a dir that cannot be named is a recording warning).
+        let artifactsDir: string | undefined;
+        if (testOptions.recordVideo) {
+          try {
+            artifactsDir = dir();
+          } catch {
+            artifactsDir = undefined;
+          }
+        }
         let result: TestResult;
         try {
           result = await runTest({
             ...testOptions,
             ...(networkCapture ? { networkCapture } : {}),
+            ...(artifactsDir !== undefined ? { artifactsDir } : {}),
             test,
             driver: lease.driver,
             llm: (meter) => input.llm(meter, test),

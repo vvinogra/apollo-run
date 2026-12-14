@@ -4,10 +4,10 @@
 // A run with no summary.json yet is in progress: its views come from `/api/progress` and follow
 // its event stream (`/api/events`, server-sent events, through LiveFeed), re-rendering in place as
 // steps finish, each attempt's events.jsonl fetched a byte range at a time (EventsTail). One that
-// stopped writing (unfinished) is shown the same way, without following it,
-// and asked about again every minute while the tab is visible (RefreshController): written to
-// again, it is followed again. A load the server cannot answer for now is tried again, later each
-// time.
+// stopped writing (unfinished) is shown the same way, without following it, and asked about again
+// every minute while the tab is visible (RefreshController): written to again, it is followed
+// again. A load the server cannot answer for now is tried again, later each time. A test view with
+// a recording plays it in step with the steps (attachVideo, VideoSync).
 import { EventsTail, type RangeGet } from './events-tail.js';
 import { LiveFeed, type FeedState } from './live-feed.js';
 import {
@@ -34,6 +34,7 @@ import {
   type TestTimeline,
 } from './model.js';
 import { RefreshController } from './refresh-controller.js';
+import { VideoSync } from './video-sync.js';
 import { renderLiveRun, renderMessage, renderRun, renderRunList, renderTest, type TestViewInput } from './views.js';
 
 class HttpError extends Error {
@@ -266,6 +267,43 @@ const feed = new LiveFeed(
   },
 );
 
+// ---- The video panel ----
+
+/** The video shown, its controller and what it shows (the video and the step it was opened at). */
+let player: { sync: VideoSync; media: Element; key: string } | undefined;
+
+/** Mark the step being played (VideoSync reports it as the video plays or is moved). */
+function highlight(index: number | undefined): void {
+  for (const el of document.querySelectorAll('.step-button.is-playing')) el.classList.remove('is-playing');
+  if (index !== undefined) document.querySelector(`.step-button[data-step-index="${index}"]`)?.classList.add('is-playing');
+}
+
+/**
+ * Wire the view's video, before the view replaces the page: a page showing the same video from
+ * the same step (a refresh after live events) gets the player already there, moved into the new
+ * view, so it keeps playing; any other gets a new VideoSync, which seeks to the step.
+ */
+function attachVideo(view: HTMLElement): void {
+  const video = view.querySelector<HTMLVideoElement>('video.step-video');
+  const media = video?.closest('.media-shell') ?? undefined;
+  const key = video ? `${video.getAttribute('src') ?? ''} ${video.getAttribute('data-seek') ?? ''}` : undefined;
+  if (player && media && key === player.key && player.media.isConnected) {
+    media.replaceWith(player.media);
+    return;
+  }
+  player?.sync.dispose();
+  player = undefined;
+  if (!video || !media || key === undefined) return;
+  const marks = [...view.querySelectorAll('.step-button[data-video-at]')]
+    .map((el) => ({ index: Number(el.getAttribute('data-step-index')), at: Number(el.getAttribute('data-video-at')) }))
+    .filter((m) => Number.isSafeInteger(m.index) && Number.isFinite(m.at))
+    .sort((a, b) => a.at - b.at || a.index - b.index);
+  const offset = Number(video.getAttribute('data-seek'));
+  const overlay = media.querySelector<HTMLElement>('.video-overlay') ?? { hidden: true };
+  const sync = new VideoSync(video, overlay, timers, { offset: Number.isFinite(offset) ? offset : 0, marks, onStep: highlight });
+  player = { sync, media, key };
+}
+
 // ---- Views ----
 
 let generation = 0;
@@ -364,7 +402,9 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
   feed.follow(liveRun);
   const before = root.querySelector('.timeline-scroll')?.scrollTop;
   const selectedBefore = root.querySelector('.step-button.is-selected')?.getAttribute('data-step-index');
+  attachVideo(view);
   root.replaceChildren(view);
+  player?.sync.announce();
   if (liveRun !== undefined) showFeedState(feedState.state, feedState.text);
   const selected = view.querySelector('.step-button.is-selected');
   const timeline = view.querySelector('.timeline-scroll');

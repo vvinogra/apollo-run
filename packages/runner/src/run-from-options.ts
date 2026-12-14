@@ -85,6 +85,8 @@ export interface RunFromOptions {
    * it from tool input.
    */
   allow?: readonly AllowName[];
+  /** `--record-video`: record each device's screen per attempt (runTest `recordVideo`). */
+  recordVideo?: boolean;
 }
 
 export interface TextOutput {
@@ -388,17 +390,20 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       relativeTo: cwd,
       ...(opts.captureNetwork ? { resultArtifacts: (r: TestResult) => (r.network?.har ? [path.join(dir, r.network.har)] : []) } : {}),
     });
-    if (!observer) return events;
+    if (!observer && !opts.recordVideo) return events;
     return {
+      ...events,
       onEvent: (event) => {
-        quietly(() => observer.onEvent?.(test, event));
+        quietly(() => observer?.onEvent?.(test, event));
         events.onEvent?.(event);
+        // A recording warning (a device that cannot record, a recorder that failed) also goes to stderr.
+        if (opts.recordVideo && event.type === 'recording') stderr.write(`warning: ${scrub(`${test.id}: ${event.message}`)}\n`);
       },
       finish: async (result) => {
         try {
           await events.finish(result);
         } finally {
-          quietly(() => observer.onResult?.(test, result));
+          quietly(() => observer?.onResult?.(test, result));
         }
       },
       artifacts: () => events.artifacts?.() ?? [],
@@ -479,6 +484,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...(ids.length ? { appIds: ids } : {}),
       ...(cache ? { cache } : {}),
       ...(allow.length ? { allow: allowPolicy(allow) } : {}),
+      ...(opts.recordVideo ? { recordVideo: true } : {}),
       ...deps.testOptions,
     },
     ...(capture ? { networkCapture: (_test: CompiledTest, dir: string) => capture.hook(dir) } : {}),

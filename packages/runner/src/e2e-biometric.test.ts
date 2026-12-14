@@ -1,4 +1,5 @@
-// End to end: a fake app's fingerprint prompt (openspec/specs/environment-actions, task 1.4)
+// End to end (openspec/specs/environment-actions; task 1.4 of the archived add-environment-actions
+// change): a fake app's fingerprint prompt
 // answered by a deterministic `device: {biometric}` step, and by the agent's `biometric` intent only
 // when the run opts in (allowBiometrics). Compiled tests run through runTest against a stateful fake
 // app (@appolo/agent/testing) with a scripted fake planner, on a fake clock.

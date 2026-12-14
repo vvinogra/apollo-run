@@ -13,7 +13,7 @@ import { DriverActionError } from '../types.js';
 
 /**
  * On-device checks of the environment actions (openspec/specs/environment-actions) and the
- * capture proxy (add-network-capture) on a real Android emulator: what each action changes on the
+ * capture proxy (openspec/specs/network-capture) on a real Android emulator: what each action changes on the
  * device is read back with adb, not taken from the driver's word. Skipped unless a device is named:
  *   APPOLO_SMOKE_ANDROID=emulator-5554 npm test -w @appolo/devices
  * CI runs it in .github/workflows/devices.yml. The emulator there has no fingerprint enrolled, so

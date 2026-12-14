@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The report viewer shows runs, tests, attempts and steps (screenshots, actions, verdict and its source, cost, cache use) from a run's artifacts, follows a run in progress over server-sent events, and plays an attempt's recording in step with its steps. It is served read-only on loopback behind a session token and a strict Content-Security-Policy, and never shows a recording or screenshot that may hold a secret or remembered value.
+The report viewer shows runs, tests, attempts and steps (screenshots, actions, verdict and its source, cost, cache use) from a run's artifacts, follows a run in progress over server-sent events, and plays an attempt's recording in step with its steps. It is served read-only on loopback behind a session token and a strict Content-Security-Policy, keeps no recording that may show a secret or remembered value, and the pages it builds never show a remembered value.
 
 ## Requirements
 

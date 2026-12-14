@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The MCP server lets a coding agent list, run, follow and stop appolo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe and act inside the workspace's apps. It runs on stdio under user-level run limits and opt-ins, never shows or types secrets, masks remembered values, and installs into common coding agents' MCP configs without disturbing them.
+The MCP server lets a coding agent list, run, follow and stop appolo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe and act inside the workspace's apps unless the user opts in to others. It runs on stdio under user-level run limits and opt-ins, never types secrets, masks secrets and remembered values, and installs into common coding agents' MCP configs without disturbing them.
 
 ## Requirements
 

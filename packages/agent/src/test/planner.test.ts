@@ -174,6 +174,9 @@ test('policy: leaving the app and device settings are refused unless allowed (ta
     ['settings flag does not allow leaving', { type: 'home' }, settings, /leaving the app/],
     ['leave flag does not allow settings', { type: 'set_appearance', mode: 'dark' }, leave, /device settings/],
     ['empty policy refuses too', { type: 'home' }, {}, /leaving the app/],
+    ['biometric refused', { type: 'biometric', result: 'match' }, p, /biometric is not allowed/],
+    ['biometric not a device setting', { type: 'biometric', result: 'match' }, settings, /biometric is not allowed/],
+    ['biometric allowed', { type: 'biometric', result: 'no_match' }, { ...p, allowBiometrics: true }, undefined],
   ];
   for (const [name, action, policy, expected] of cases) {
     const got = policyViolation(ActionIntent.parse(action), policy);

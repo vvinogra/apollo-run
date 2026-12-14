@@ -16,9 +16,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
-  assertDeepLink, assertPackageName,
+  assertDeepLink, assertPackageName, isEmulatorSerial,
 } from '@appolo/security';
-import type { DriverAction } from '../types.js';
+import type { BiometricResult, DriverAction } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -305,6 +305,9 @@ export class AndroidDriver extends GrpcDriverBase {
         assertPackageName(action.appId);
         await this.adb.forceStop(s, action.appId, signal);
         return true;
+      case 'biometric':
+        await this.biometric(action.result, signal);
+        return true;
       case 'launch_app':
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
@@ -322,6 +325,29 @@ export class AndroidDriver extends GrpcDriverBase {
         return true;
       default:
         return false;
+    }
+  }
+
+  /**
+   * Fingerprint on the emulator through its console: `finger touch 1` (the enrolled finger) for a
+   * match, `finger touch 2` (never enrolled) for a non-match, then `finger remove`. A touch with no
+   * enrolled finger does nothing on the device, so enrollment is checked first and reported.
+   */
+  private async biometric(result: BiometricResult, signal?: AbortSignal): Promise<void> {
+    const s = this.serial;
+    if (!isEmulatorSerial(s)) throw new DriverActionError('biometric', `fingerprint simulation needs an Android emulator; ${s} is a physical device`);
+    const r = await this.adb.shell(s, ['dumpsys', 'fingerprint'], { signal, timeoutMs: 15_000 });
+    const out = r.stdout + r.stderr;
+    if (r.code !== 0 || /Can't find service|service not found/i.test(out)) {
+      throw new DriverActionError('biometric', `this emulator has no fingerprint sensor (dumpsys fingerprint: ${out.trim().slice(0, 200) || `exit ${r.code}`})`);
+    }
+    if (!fingerprintEnrolled(out)) throw new DriverActionError('biometric', ANDROID_ENROLL_HINT);
+    if (result === 'enroll') return; // finger 1 is enrolled already
+    try {
+      await this.adb.emu(s, ['finger', 'touch', result === 'match' ? '1' : '2'], { signal });
+      await this.adb.emu(s, ['finger', 'remove'], { signal });
+    } catch (e) {
+      throw new DriverActionError('biometric', (e as Error).message, { cause: e });
     }
   }
 
@@ -371,6 +397,20 @@ export class AndroidDriver extends GrpcDriverBase {
     this.logs = null;
     await this.cleanup.runOne('logcat');
   }
+}
+
+export const ANDROID_ENROLL_HINT = 'no fingerprint is enrolled on this emulator: set a screen lock PIN and enroll finger 1 '
+  + '(Settings > Security > Fingerprint; touch the sensor with `adb -s <serial> emu finger touch 1` when asked), '
+  + 'then save the AVD snapshot';
+
+/**
+ * Whether `dumpsys fingerprint` shows an enrolled finger. Android 9+ prints JSON stats with a
+ * per-user `"count"`; older releases list "Fingerprint" entries with an id.
+ */
+export function fingerprintEnrolled(dumpsys: string): boolean {
+  const counts = [...dumpsys.matchAll(/"count"\s*:\s*(\d+)/g)].map((m) => Number(m[1]));
+  if (counts.length) return counts.some((c) => c > 0);
+  return /\bFingerprint\{|enrolled[^\n]*:\s*[1-9]/i.test(dumpsys);
 }
 
 function stripUndefined<T extends object>(o: T): Partial<T> {

@@ -80,6 +80,9 @@ export const ACTION_VARIANTS = [
       // One entry per permission: two entries for the same name would leave the final state to driver order.
       .refine((list) => new Set(list.map((p) => p.permission.trim().toLowerCase())).size === list.length, 'permissions must not name the same permission twice'),
   }),
+  v('biometric', 'Answer a fingerprint / Face ID prompt on an emulator or simulator: `match` succeeds, `no_match` fails. Only when the goal asks for it.', {
+    result: z.enum(['match', 'no_match']),
+  }),
   v('wait', 'Wait for loading to finish, at most 30 s (not a device action).', { seconds: inRange('seconds', 0, 30, { exclusiveMin: true }) }),
 ] as const;
 

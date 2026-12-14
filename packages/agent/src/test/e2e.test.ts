@@ -379,3 +379,25 @@ test('abort mid-step from the device side (between two actions) stops before the
   assert.equal(calls.length, 1);
   assert.equal(app.screen, 'login');
 });
+
+test('flash: a fingerprint prompt is answered with the biometric intent only when the policy allows it', async () => {
+  const spec = {
+    appId: SHOP_APP,
+    start: 'pay',
+    screens: {
+      pay: { render: () => [{ key: 'prompt', className: 'android.widget.TextView', text: 'Touch the fingerprint sensor to pay', bounds: { x: 0, y: 800, width: 1080, height: 200 } }] },
+      paid: { render: () => [{ key: 'ok', className: 'android.widget.TextView', text: 'Payment complete', bounds: { x: 0, y: 800, width: 1080, height: 200 } }] },
+    },
+  };
+  const hooks = { afterPerform: (a: FakeApp, action: { type: string; result?: string }) => { if (action.type === 'biometric' && action.result === 'match') a.goTo('paid'); } };
+  const allowed = new FakeApp(spec, hooks);
+  const ok = await runOn(allowed, { planner: [act({ type: 'biometric', result: 'match' }), done('Payment complete is shown')] }, { goal: 'Pay with the fingerprint', allow: { allowBiometrics: true } });
+  assert.equal(ok.res.status, 'passed');
+  assert.deepEqual(allowed.performed, [{ type: 'biometric', result: 'match' }]);
+  assert.equal(allowed.screen, 'paid');
+
+  const refused = new FakeApp(spec, hooks);
+  const no = await runOn(refused, { planner: [act({ type: 'biometric', result: 'match' }), act({ type: 'biometric', result: 'match' }), act({ type: 'biometric', result: 'match' })] }, { goal: 'Pay with the fingerprint' });
+  assert.notEqual(no.res.status, 'passed');
+  assert.deepEqual(refused.performed, [], 'a refused biometric never reaches the device');
+});

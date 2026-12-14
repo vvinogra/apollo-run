@@ -251,6 +251,9 @@ export abstract class GrpcDriverBase implements Driver {
         }, signal, 60_000);
         return;
       case 'kill_app': await this.write('killApp', { packageName: action.appId }, signal); return;
+      case 'biometric':
+        // Host-only: adapters that support it handle it in performOnHost.
+        throw new DriverActionError('biometric', `biometrics are not supported on ${this.device.platform} ${this.device.kind} devices`);
       default: {
         const never: never = action;
         throw new DriverActionError('perform', `unknown action ${JSON.stringify(never)}`);

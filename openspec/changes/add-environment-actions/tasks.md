@@ -2,9 +2,9 @@
 
 ## 1. Biometrics (appolo-biy.1)
 
-- [ ] 1.1 `biometric` driver action: Android `adb emu finger touch`, iOS notifyutil via `simctl spawn`
-- [ ] 1.2 `EmuConsolePolicy` allowlist for `adb emu`
-- [ ] 1.3 `biometric` intent behind `allowBiometrics`
+- [x] 1.1 `biometric` driver action: Android `adb emu finger touch`, iOS notifyutil via `simctl spawn`
+- [x] 1.2 `EmuConsolePolicy` allowlist for `adb emu`
+- [x] 1.3 `biometric` intent behind `allowBiometrics`
 - [ ] 1.4 Tests: unit tests with recorded commands, fake app biometric prompt end to end
 
 ## 2. Push notifications (appolo-biy.2)

@@ -14,7 +14,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
-import type { DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
+import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess } from '../core/capture.js';
@@ -260,6 +260,9 @@ export class IosSimulatorDriver extends GrpcDriverBase {
         assertAppId(action.appId);
         try { await this.simctl.terminate(u, action.appId); } catch (e) { throw new DriverActionError('kill_app', (e as Error).message, { cause: e }); }
         return true;
+      case 'biometric':
+        await this.biometric(action.result, signal);
+        return true;
       case 'launch_app':
         assertAppId(action.appId);
         if (action.clearState) await this.clearAppData(action.appId);
@@ -268,6 +271,22 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       default:
         return false;
     }
+  }
+
+  /**
+   * Face ID / Touch ID on the simulator through BiometricKit's Darwin notifications (what Xcode's
+   * Features > Face ID menu posts), sent with `simctl spawn <udid> notifyutil`. A match or non-match
+   * is posted for both Face ID (pearl) and Touch ID (fingerTouch): the simulator listens for its own.
+   */
+  private async biometric(result: BiometricResult, signal?: AbortSignal): Promise<void> {
+    const notify = (args: string[]) => this.hostAction('biometric', ['spawn', this.udid, 'notifyutil', ...args], signal);
+    if (result === 'enroll') {
+      await notify(['-s', 'com.apple.BiometricKit.enrollmentChanged', '1']);
+      await notify(['-p', 'com.apple.BiometricKit.enrollmentChanged']);
+      return;
+    }
+    const outcome = result === 'match' ? 'match' : 'nomatch';
+    for (const kind of ['pearl', 'fingerTouch']) await notify(['-p', `com.apple.BiometricKit_Sim.${kind}.${outcome}`]);
   }
 
   private async hostAction(name: string, args: string[], signal?: AbortSignal): Promise<void> {

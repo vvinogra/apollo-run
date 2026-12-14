@@ -96,6 +96,10 @@ Android:
   `ACTION_SET_TEXT ""` instead of 100 `input keyevent 67` commands.
 - No `java.time` (API 26+): the device time is formatted with
   `SimpleDateFormat`, so the driver runs on its minSdk 23.
+- `Home` and `Back` send the key with `pressKeyCode` and succeed when it is
+  delivered (`UiDevice.pressHome`/`pressBack` returned false when no window event
+  followed, e.g. Home on the home screen); Home then waits up to 3 s for the
+  launcher to be in front when the launcher is known.
 - `HideKeyboard` sets `FLAG_RETRIEVE_INTERACTIVE_WINDOWS` before reading the
   window list (it was always empty, so the keyboard looked hidden) and falls back
   to `dumpsys input_method`.

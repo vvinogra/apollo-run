@@ -18,6 +18,9 @@ async function smoke(driver: Driver): Promise<void> {
   assert.ok(obs.screenshot.length > 1000, 'real screenshot');
   assert.ok(obs.hierarchy.length > 0, 'real hierarchy');
   await driver.perform({ type: 'home' });
+  // Home and Back on the home screen change nothing on screen, and must still succeed.
+  await driver.perform({ type: 'home' });
+  await driver.perform({ type: 'back' });
   const stable = await driver.waitForStable({ capMs: 5_000 });
   assert.equal(typeof stable.stable, 'boolean');
 }

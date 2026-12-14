@@ -17,7 +17,7 @@ artifacts/
 *.gate.lock*
 
 # Native driver builds (scripts/build-drivers-*.sh)
-resources/
+/resources/
 drivers/android/.gradle/
 drivers/android/**/build/
 drivers/android/local.properties

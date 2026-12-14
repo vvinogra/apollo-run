@@ -1,7 +1,9 @@
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@appolo/agent';
 import type { DeviceFilter, DevicePool, Driver } from '@appolo/devices';
 import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
+import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@appolo/network';
 import { FileReplayCache } from '@appolo/replay';
 import { findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { hashAppBuild } from './app-hash.js';
@@ -69,6 +71,13 @@ export interface RunFromOptions {
    * expects the app installed already.
    */
   install: boolean;
+  /**
+   * `--capture-network`: record each test attempt's HTTP(S) traffic through mitmdump into a
+   * redacted `network.har` in its artifacts dir (Android devices only). mitmdump is checked and
+   * its CA created before any device is leased: a missing or old mitmdump is a `config` problem
+   * and no test runs.
+   */
+  captureNetwork?: boolean;
 }
 
 export interface TextOutput {
@@ -105,6 +114,12 @@ export interface RunFromOptionsDeps {
   /** Called once the run is planned, before any test starts. A throw is a programmer error. */
   onPlan?(plan: RunPlan, workspace: Workspace): void;
   observer?: RunObserver;
+  /**
+   * RunNetworkCapture options for `captureNetwork` (tests: a fake mitmdump, a temp root, an exit
+   * target). The run's signal and its graceful cancel are always its own: the capture is disposed
+   * when the run ends, and its exit hook covers a forced exit.
+   */
+  networkCapture?: Omit<RunNetworkCaptureOptions, 'signal' | 'signalCleanup'>;
 }
 
 export interface RunFromOptionsResult extends RunSuiteResult {
@@ -299,7 +314,14 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   const observer = deps.observer;
   const sink = (test: CompiledTest, dir: string): ArtifactSink => {
-    const events = jsonlSink(dir, { scrub, relativeTo: cwd });
+    // A HAR left in this dir by an earlier run must not pass for this attempt's: it goes, and the
+    // reports list the HAR only when this attempt's result says it wrote one.
+    if (opts.captureNetwork) rmSync(path.join(dir, NETWORK_HAR_FILE), { force: true, recursive: true });
+    const events = jsonlSink(dir, {
+      scrub,
+      relativeTo: cwd,
+      ...(opts.captureNetwork ? { resultArtifacts: (r: TestResult) => (r.network?.har ? [path.join(dir, r.network.har)] : []) } : {}),
+    });
     if (!observer) return events;
     return {
       onEvent: (event) => {
@@ -318,7 +340,30 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   };
 
   // With a spec or config problem nothing runs; runSuite still writes the reports.
-  const tests = problems.length || !plan || !config ? [] : plan.selected;
+  let tests = problems.length || !plan || !config ? [] : plan.selected;
+  // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
+  // run's CA exists before shards start at once.
+  let capture: RunNetworkCapture | undefined;
+  if (opts.captureNetwork && tests.length) {
+    if (opts.platform === 'ios') {
+      problems.push({ kind: 'config', message: '--capture-network works on Android devices only (an iOS simulator shares the host\'s network)' });
+    } else {
+      try {
+        capture = await RunNetworkCapture.open({
+          ...deps.networkCapture,
+          env: deps.networkCapture?.env ?? env,
+          signalCleanup: null,
+          ...(deps.signal ? { signal: deps.signal } : {}),
+        });
+      } catch (err) {
+        // A cancel during the check is the run's cancel (runSuite reports it), not a config problem.
+        const cancelled = deps.signal?.aborted && (err === deps.signal.reason || (err instanceof Error && err.name === 'AbortError'));
+        if (!cancelled) problems.push({ kind: 'config', message: messageOf(err).split('\n')[0]! });
+      }
+    }
+    // A cancel keeps the selection: runSuite reports its tests as not started.
+    if (!capture && !(deps.signal?.aborted && !problems.length)) tests = [];
+  }
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'appolo',
     tests,
@@ -374,7 +419,11 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...(cache ? { cache } : {}),
       ...deps.testOptions,
     },
-  });
+    ...(capture ? { networkCapture: (_test: CompiledTest, dir: string) => capture.hook(dir) } : {}),
+  // The capture is disposed however the run ends; a forced exit is left to its exit hook.
+  }).finally(() => capture?.dispose().catch((err: unknown) => {
+    stderr.write(`warning: ${scrub(`network capture cleanup: ${messageOf(err).split('\n')[0]!}`)}\n`);
+  }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
   for (const p of result.problems) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);

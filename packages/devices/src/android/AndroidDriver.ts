@@ -19,6 +19,7 @@ import {
   assertDeepLink, assertPackageName, isEmulatorSerial,
 } from '@appolo/security';
 import type { BiometricResult, DriverAction } from '../types.js';
+import { assertPushContent } from '../core/push.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -308,6 +309,9 @@ export class AndroidDriver extends GrpcDriverBase {
       case 'biometric':
         await this.biometric(action.result, signal);
         return true;
+      case 'send_push':
+        await this.sendPush(action, signal);
+        return true;
       case 'launch_app':
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
@@ -357,6 +361,29 @@ export class AndroidDriver extends GrpcDriverBase {
     } catch (e) {
       throw new DriverActionError('biometric', (e as Error).message, { cause: e });
     }
+  }
+
+  /**
+   * With `androidAction`: `am broadcast -p <app> -a <action> --es title .. --es body .. --es k v`
+   * to the app's exported receiver (the policy keeps it inside the locked app). Without it: a
+   * notification posted by the shell, `cmd notification post -t <title> appolo <body>`.
+   */
+  private async sendPush(p: Extract<DriverAction, { type: 'send_push' }>, signal?: AbortSignal): Promise<void> {
+    assertPackageName(p.appId);
+    this.assertInsideLock('send_push', p.appId);
+    assertPushContent(p);
+    let r;
+    if (p.androidAction) {
+      const extras = Object.entries({ title: p.title, body: p.body, ...(p.data ?? {}) }).flatMap(([k, v]) => ['--es', k, v]);
+      r = await this.adb.shell(this.serial, ['am', 'broadcast', '-p', p.appId, '-a', p.androidAction, ...extras], { signal });
+    } else {
+      if (p.data && Object.keys(p.data).length) {
+        throw new DriverActionError('send_push', 'data needs android_action: a notification posted by the shell cannot carry data to the app');
+      }
+      r = await this.adb.shell(this.serial, ['cmd', 'notification', 'post', '-t', p.title, 'appolo', p.body], { signal });
+    }
+    const out = (r.stdout + r.stderr).trim();
+    if (r.code !== 0 || /Exception|Error:|Security/i.test(out)) throw new DriverActionError('send_push', out.slice(0, 500) || `exit ${r.code}`);
   }
 
   private async applyPermissions(appId: string, perms: Record<string, 'grant' | 'deny'>, signal?: AbortSignal): Promise<void> {

@@ -24,6 +24,7 @@ import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type
 import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
+import { apnsPayload, assertPushContent } from '../core/push.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 
@@ -263,6 +264,17 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       case 'biometric':
         await this.biometric(action.result, signal);
         return true;
+      case 'send_push': {
+        assertAppId(action.appId);
+        assertPushContent(action);
+        if (action.androidAction !== undefined) throw new DriverActionError('send_push', 'android_action applies to Android only');
+        try {
+          await this.simctl.checked(['push', u, action.appId, '-'], { signal, input: apnsPayload(action) });
+        } catch (e) {
+          throw new DriverActionError('send_push', (e as Error).message, { cause: e });
+        }
+        return true;
+      }
       case 'launch_app':
         assertAppId(action.appId);
         if (action.clearState) await this.clearAppData(action.appId);

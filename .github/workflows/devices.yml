@@ -14,6 +14,10 @@ on:
       - drivers/**
       - proto/**
       - scripts/build-drivers-*.sh
+      - scripts/e2e/**
+      - examples/e2e-android/**
+      - packages/cli/**
+      - packages/replay/**
       - packages/devices/**
       - packages/security/**
       # The multi-device job runs the spec compiler, agent loop, runner and assertions against two emulators.
@@ -32,6 +36,10 @@ on:
       - drivers/**
       - proto/**
       - scripts/build-drivers-*.sh
+      - scripts/e2e/**
+      - examples/e2e-android/**
+      - packages/cli/**
+      - packages/replay/**
       - packages/devices/**
       - packages/security/**
       # The multi-device job runs the spec compiler, agent loop, runner and assertions against two emulators.
@@ -117,6 +125,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # Device tests, then one end-to-end `appolo run` of examples/e2e-android with the stub LLM.
       - name: Smoke tests on the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
@@ -135,6 +144,7 @@ jobs:
             mkdir -p device-artifacts
             adb logcat -c || true
             node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; fi; exit $status
+            scripts/e2e/run-android.sh emulator-5554 "$APPOLO_SAMPLE_APK" device-artifacts/e2e
       - name: Upload device logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,8 @@
+name: Sign in on the sample app
+tags: [e2e, smoke]
+timeout_s: 300
+max_cost_usd: 0.10
+steps:
+  - Type qa@example.com in the Email field and tap Sign in
+  - assert:
+      visible: "Welcome, qa@example.com"

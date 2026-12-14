@@ -203,6 +203,17 @@ export class Adb {
     }
   }
 
+  /**
+   * Install the app under test: `-r` keeps its data on reinstall; `-t` only for a `testOnly` build.
+   * No `-g`: runtime permissions stay as the app would get them, so tests can exercise the prompts.
+   */
+  async installApp(serial: string, apkPath: string, opts: { testOnly?: boolean } = {}, signal?: AbortSignal): Promise<void> {
+    const r = await this.run(serial, ['install', '-r', ...(opts.testOnly ? ['-t'] : []), apkPath], { signal, timeoutMs: 300_000 });
+    if (r.code !== 0 || /Failure \[/.test(r.stdout)) {
+      throw new Error(`adb install ${apkPath} failed: ${(r.stdout + r.stderr).trim().slice(0, 500)}`);
+    }
+  }
+
   async forceStop(serial: string, pkg: string, signal?: AbortSignal): Promise<void> {
     assertPackageName(pkg);
     await this.shellChecked(serial, ['am', 'force-stop', pkg], { timeoutMs: 15_000, signal });

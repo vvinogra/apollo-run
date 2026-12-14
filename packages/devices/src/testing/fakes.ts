@@ -107,6 +107,11 @@ export class FakeChild implements ChildHandle {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly signals: string[] = [];
+  /**
+   * How SIGINT ends it: the exit code of a process that handles it (as a recorder does: it
+   * finalises its file and exits 0), or null for one the signal itself kills.
+   */
+  sigintExitCode: number | null = 0;
   private code: number | null | undefined = null;
   private done = false;
   private resolveExit!: (v: { code: number | null; signal: NodeJS.Signals | null }) => void;
@@ -120,7 +125,8 @@ export class FakeChild implements ChildHandle {
   kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
     if (this.done) return false;
     this.signals.push(signal);
-    this.exit(null, signal);
+    if (signal === 'SIGINT' && this.sigintExitCode !== null) this.exit(this.sigintExitCode);
+    else this.exit(null, signal);
     return true;
   }
 

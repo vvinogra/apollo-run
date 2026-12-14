@@ -10,7 +10,7 @@ import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, 
 import { replayStep } from './replayer.js';
 import { describeDeviceStep, runDeviceStep } from './device-step.js';
 import type { InboxConfig, InboxProvider } from '@appolo/otp';
-import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
+import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -179,7 +179,8 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, startRecordings
  * `video-<role>.mp4` per role of a multi-device test), started once the test will run, before its
  * first step (setup included), and stopped after teardown, also after a failure, timeout or cancel.
  * A test that uses secrets (`${secrets.x}`, device secrets, saved one-time codes) is not recorded:
- * one `recording` warning, "not recorded: the test uses secrets". Each recording is written under a
+ * one `recording` warning, "not recorded: the test uses secrets"; nor is any test whose sink does
+ * not declare `handlesVideo` (a warning too). Each recording is written under a
  * dot-name (`.video.mp4.part`) that a sink renames when it keeps the video (see video.ts); one that
  * gets no `video` event has its file deleted. Each start and stop call is bounded by
  * `recordingTimeoutMs` (default 10 s) and made on the raw driver, so a recorder never counts as a
@@ -471,6 +472,13 @@ export interface ArtifactSink {
    * attachments, `summary.json`). A throw is a sink problem; the test keeps its result.
    */
   artifacts?(): readonly string[];
+  /**
+   * The sink keeps or deletes the recordings of `recordVideo` (see video.ts): it renames a `video`
+   * event's part file to its `file` when it keeps it, deletes it otherwise, and deletes every part
+   * file of the attempt at `finish`. Without it, runTest records nothing (a `recording` warning):
+   * no one would ever rename or delete the files.
+   */
+  readonly handlesVideo?: true;
 }
 
 /** `sink.finish` threw: the test's result is kept on the error. */
@@ -1283,8 +1291,11 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     ? test.devices!.map((d) => ({ driver: input.devices![d.role]!.driver, role: d.role }))
     : [{ driver: input.driver }]);
   // A test that uses secrets is not recorded at all: every frame would be kept, and pixels cannot be scrubbed.
-  const recordsVideo = input.recordVideo && !blocked && !usesSecrets(test);
-  if (input.recordVideo && !blocked && !recordsVideo) emit({ type: 'recording', phase: 'start', message: SECRET_TEST_NOT_RECORDED });
+  // Nor is one whose sink does not handle videos: nothing would rename or delete its part files.
+  const recordsVideo = input.recordVideo && !blocked && !usesSecrets(test) && input.sink?.handlesVideo === true;
+  if (input.recordVideo && !blocked && !recordsVideo) {
+    emit({ type: 'recording', phase: 'start', message: usesSecrets(test) ? SECRET_TEST_NOT_RECORDED : SINK_KEEPS_NO_VIDEO });
+  }
   const recordings: Recordings | undefined = recordsVideo
     ? await startRecordings({
       targets: recordTargets(),

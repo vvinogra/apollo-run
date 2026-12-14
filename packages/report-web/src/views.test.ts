@@ -506,14 +506,14 @@ const loginView = (records: unknown[], at: { step?: number; shot?: number } = {}
   renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(records), dir: 'tests/login', badLines: 0 }, ...at });
 
 test('test view with a recording: the video from the selected step, its screen over it, each step\'s start in it', () => {
-  const el = loginView(recorded({ type: 'video', file: 'video.mp4', startedAt: T0, stopRequestedAt: T0 + 59_000, stoppedAt: T0 + 60_000 }), { step: 1 });
+  const el = loginView(recorded({ type: 'video', file: 'video.mp4', startRequestedAt: T0 - 400, startedAt: T0, stopRequestedAt: T0 + 59_000, stoppedAt: T0 + 60_000 }), { step: 1 });
   assertInert(el, { shown: true });
   const [video, ...others] = elements(el, 'video');
   assert.equal(others.length, 0);
   // The times the player places the steps with, once it knows the video's duration.
   assert.deepEqual(Object.fromEntries(video!.attrs), {
     class: 'step-video', src: '/files/tests/login/video.mp4', preload: 'metadata', controls: '', 'aria-label': 'Recording, from step 2',
-    'data-started-at': String(T0), 'data-stop-requested-at': String(T0 + 59_000), 'data-step-at': String(T0 + 6000),
+    'data-start-requested-at': String(T0 - 400), 'data-started-at': String(T0), 'data-stop-requested-at': String(T0 + 59_000), 'data-step-at': String(T0 + 6000),
   });
   // Step 2's own screenshot was left out (a secret): the last one before it is shown over the video.
   const overlay = byClass(el, 'video-overlay');
@@ -524,6 +524,7 @@ test('test view with a recording: the video from the selected step, its screen o
   const first = loginView(recorded({ type: 'video', file: 'video.mp4', startedAt: T0 }), { step: 0 });
   assert.equal(elements(first, 'video')[0]!.attrs.get('data-step-at'), String(T0 + 1000));
   assert.equal(elements(first, 'video')[0]!.attrs.has('data-stop-requested-at'), false, 'an older runner wrote none');
+  assert.equal(elements(first, 'video')[0]!.attrs.has('data-start-requested-at'), false);
   assert.equal(byClass(first, 'video-overlay')[0]!.attrs.get('src'), '/files/tests/login/screenshot-0001.png');
   assert.deepEqual(byClass(first, 'shot-thumb').map((n) => n.attrs.get('href')), ['#/run/./test/login/step/0/shot/0', '#/run/./test/login/step/0/shot/1']);
 });

@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { appendFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, writeFileSync, writeSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
+import { CleanupStack, DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
 import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, versionLabel, type TestResult } from '@appolo/runner';
@@ -1383,20 +1383,30 @@ test('jsonlSink: an event whose own text reveals a secret keeps no screenshot', 
 
 /**
  * A fake device that records as the real drivers do: startRecording creates the file at the path
- * it is given (a dot-file) and stopRecording finalises it; or one that rejects like a real iOS
- * device. `spec`: the app it shows (default: the counter app).
+ * it is given (a dot-file) and keeps it open, and stopRecording finalises it through that
+ * descriptor, as a recorder does on SIGINT (so a file deleted meanwhile is not recreated: on POSIX
+ * the recorder writes to a file no name reaches); or one that rejects like a real iOS device.
+ * `spec`: the app it shows (default: the counter app). `finalisers` gets its finalise (driver
+ * cleanup: dispose, a signal).
  */
-function recordingApp(mode: 'records' | 'unsupported', paths: string[], spec: FakeAppSpec = counterApp()): Driver {
+function recordingApp(mode: 'records' | 'unsupported', paths: string[], spec: FakeAppSpec = counterApp(), finalisers: (() => void)[] = []): Driver {
   const fake = new FakeApp(spec);
-  let file: string | undefined;
+  let fd: number | undefined;
+  const finalise = (): void => {
+    if (fd === undefined) return;
+    writeSync(fd, '-moov');
+    closeSync(fd);
+    fd = undefined;
+  };
+  finalisers.push(finalise);
   const startRecording = async (p: string): Promise<void> => {
     paths.push(p);
     if (mode === 'unsupported') throw new Error('not supported on real iOS devices: there is no supported screen capture path');
-    file = p;
-    writeFileSync(p, 'mp4-head');
+    fd = openSync(p, 'w');
+    writeSync(fd, 'mp4-head');
   };
   const stopRecording = async (): Promise<void> => {
-    if (file !== undefined) appendFileSync(file, '-moov');
+    finalise();
   };
   return new Proxy(fake, {
     get: (target, prop) => {
@@ -1500,59 +1510,117 @@ test('--record-video: a secret value seen on screen (the test references none): 
   assert.ok(!summary.tests[0]!.artifacts.some((a) => a.endsWith('.mp4')));
 });
 
-test('--record-video, then a second Ctrl-C: the process exits before the sink finishes; no video is left under a served name, and the next run deletes the dot-file', async (t) => {
-  const w = await world(t, { '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n', '.appolo/tests/a.yaml': TEST_YAML('A') });
-  w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
-  const dir = path.join(w.root, 'artifacts', 'tests', 'a');
-  let atExit: string[] | undefined;
-  w.deps.exit = (code) => {
-    w.exits.push(code);
-    // Where a real exit stops: nothing after this point is written.
-    atExit = readdirSync(dir);
+/**
+ * A device whose second look at the screen hangs; `then` runs at that moment (a user pressing
+ * Ctrl-C). `spec`, `paths`, `finalisers`: as for recordingApp.
+ */
+function hangsOnSecondLook(spec: FakeAppSpec, paths: string[], finalisers: (() => void)[], then: () => void): Driver {
+  const app = recordingApp('records', paths, spec, finalisers);
+  let looks = 0;
+  const look = (name: 'observe' | 'waitForStable') => async (...args: unknown[]): Promise<unknown> => {
+    if (++looks === 1) return (app[name] as (...a: unknown[]) => Promise<unknown>)(...args);
+    if (looks === 2) setImmediate(then);
+    return new Promise(() => {});
   };
-  const paths: string[] = [];
-  /** The device: its second look at the screen hangs, and the user presses Ctrl-C twice then. */
-  const device = (): Driver => {
-    const app = recordingApp('records', paths, secretOnScreen('hunter2-secret'));
-    let looks = 0;
-    const look = (name: 'observe' | 'waitForStable') => async (...args: unknown[]): Promise<unknown> => {
-      if (++looks === 1) return (app[name] as (...a: unknown[]) => Promise<unknown>)(...args);
-      if (looks === 2) setImmediate(() => { w.signals.emit('SIGINT'); w.signals.emit('SIGINT'); });
-      return new Promise(() => {});
+  return new Proxy(app, { get: (target, prop) => (prop === 'observe' || prop === 'waitForStable' ? look(prop) : Reflect.get(target, prop, target)) });
+}
+
+for (const secret of [false, true]) {
+  test(`--record-video, then a second Ctrl-C${secret ? ' after a secret was on screen' : ''}: the process exits before the sink finishes; no video is left under a served name${secret ? ', nor any part file' : ', and the next run deletes the dot-file'}`, async (t) => {
+    const w = await world(t, { '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n', '.appolo/tests/a.yaml': TEST_YAML('A') });
+    w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+    const dir = path.join(w.root, 'artifacts', 'tests', 'a');
+    let atExit: string[] | undefined;
+    w.deps.exit = (code) => {
+      w.exits.push(code);
+      // Where a real exit stops: nothing after this point is written.
+      atExit = readdirSync(dir);
     };
-    return new Proxy(app, { get: (target, prop) => (prop === 'observe' || prop === 'waitForStable' ? look(prop) : Reflect.get(target, prop, target)) });
-  };
-  w.deps.createPool = () => ({
-    list: async () => [],
-    acquire: async () => device(),
-    release: async () => undefined,
-    // Disposing the driver finalises the recording, as SIGINT to scrcpy does: a playable file.
-    releaseAll: async () => { for (const p of paths) appendFileSync(p, '-moov'); },
+    const paths: string[] = [];
+    const finalisers: (() => void)[] = [];
+    const spec = secret ? secretOnScreen('hunter2-secret') : counterApp();
+    w.deps.createPool = () => ({
+      list: async () => [],
+      acquire: async () => hangsOnSecondLook(spec, paths, finalisers, () => { w.signals.emit('SIGINT'); w.signals.emit('SIGINT'); }),
+      release: async () => undefined,
+      // Disposing the driver finalises the recording, as SIGINT to scrcpy does: a playable file.
+      releaseAll: async () => { for (const f of finalisers) f(); },
+    });
+    await main(['run', '--record-video'], w.deps);
+    assert.deepEqual(w.exits, [130]);
+    assert.ok(atExit, 'exited');
+    assert.deepEqual(servedVideos(atExit), [], 'at exit, no recording has a served name');
+    if (secret) {
+      // Deleted as the line that held the secret was written, while it was still being recorded.
+      assert.ok(!atExit.includes('.video.mp4.part'), atExit.join(', '));
+    } else {
+      assert.ok(atExit.includes('.video.mp4.part'), atExit.join(', '));
+    }
+
+    // This test's exit is not real, so the run went on and the sink finished: the video is kept
+    // only when no secret was on screen.
+    assert.deepEqual((await readdir(dir)).filter((f) => f.includes('video')), secret ? [] : ['video.mp4']);
+
+    // A dot-file an exited run left behind, and a video an earlier run kept, are deleted when the
+    // dir is used again: a video next to the events is always theirs.
+    writeFileSync(path.join(dir, '.video.mp4.part'), 'left by an exited run');
+    w.deps.exit = (code) => { w.exits.push(code); };
+    w.deps.createPool = () => ({ list: async () => [], acquire: async () => new FakeApp(counterApp()), release: async () => undefined });
+    assert.equal(await main(['run'], w.deps), 0, w.stderr.text);
+    assert.deepEqual((await readdir(dir)).filter((f) => f.includes('video')), []);
   });
-  await main(['run', '--record-video'], w.deps);
-  assert.deepEqual(w.exits, [130]);
-  assert.ok(atExit, 'exited');
-  assert.ok(atExit.includes('.video.mp4.part'), atExit.join(', '));
-  assert.deepEqual(servedVideos(atExit), [], 'at exit, the finalised recording has a dot-name only');
 
-  // This test's exit is not real, so the run went on: the secret on screen kept the video out.
-  assert.deepEqual((await readdir(dir)).filter((f) => f.includes('video')), []);
-
-  // A dot-file an exited run left behind is deleted when the dir is used again.
-  writeFileSync(path.join(dir, '.video.mp4.part'), 'left by an exited run');
-  w.deps.exit = (code) => { w.exits.push(code); };
-  w.deps.createPool = () => ({ list: async () => [], acquire: async () => new FakeApp(counterApp()), release: async () => undefined });
-  assert.equal(await main(['run'], w.deps), 0, w.stderr.text);
-  assert.deepEqual((await readdir(dir)).filter((f) => f.includes('video')), []);
-});
+  test(`--record-video, then one Ctrl-C${secret ? ' after a secret was on screen' : ''}: the drivers' SignalCleanup stops the recorder but never exits; the run stops in order and ${secret ? 'no part file is left' : 'the video is kept'}`, async (t) => {
+    const w = await world(t, { '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n', '.appolo/tests/a.yaml': TEST_YAML('A') });
+    w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+    const dir = path.join(w.root, 'artifacts', 'tests', 'a');
+    const paths: string[] = [];
+    const finalisers: (() => void)[] = [];
+    /** The dir when the signal's cleanup finalised the recording. */
+    let atCleanup: string[] | undefined;
+    w.deps.createPool = ({ signals }) => ({
+      list: async () => [],
+      acquire: async () => {
+        const driver = hangsOnSecondLook(secret ? secretOnScreen('hunter2-secret') : counterApp(), paths, finalisers, () => { w.signals.emit('SIGINT'); });
+        // As GrpcDriverBase.start does: the driver's cleanup (its recorder) runs on a signal.
+        const stack = new CleanupStack();
+        stack.add('recording', () => {
+          atCleanup = readdirSync(dir);
+          for (const f of finalisers) f();
+        });
+        signals.register(stack);
+        return driver;
+      },
+      release: async () => undefined,
+    });
+    const code = await main(['run', '--record-video'], w.deps);
+    assert.deepEqual(w.exits, [], 'one signal never exits the process');
+    assert.equal(code, 2, 'a cancelled run');
+    assert.match(w.stdout.text, /run cancelled/);
+    assert.ok(atCleanup, 'the signal ran the driver\'s cleanup');
+    assert.equal(atCleanup.includes('.video.mp4.part'), !secret, `at the signal: ${atCleanup.join(', ')}`);
+    const files = await readdir(dir);
+    assert.deepEqual(files.filter((f) => f.includes('video')), secret ? [] : ['video.mp4'], files.join(', '));
+    if (!secret) assert.equal(await readFile(path.join(dir, 'video.mp4'), 'utf8'), 'mp4-head-moov', 'the recording finalised by the cleanup');
+    const lines = await eventLines(dir);
+    assert.equal(lines.at(-1)!.type, 'result', 'the sink finished');
+    const video = lines.find((l) => l.type === 'video')!;
+    assert.deepEqual([video.file, video.omitted], secret ? [undefined, 'secret'] : ['video.mp4', undefined]);
+  });
+}
 
 test('jsonlSink: a video event is held until finish, then its dot-file is kept under the video name and listed', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'appolo-sink-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  // Left by an earlier run that exited first: deleted when the sink is created.
+  // Left by an earlier run that exited first, and videos an earlier run kept in this dir (a test
+  // dir is reused by the next run): deleted when the sink is created.
   await writeFile(path.join(dir, '.video-old.mp4.part'), 'x');
+  await writeFile(path.join(dir, 'video.mp4'), 'an earlier run\'s');
+  await writeFile(path.join(dir, 'video-alice.mp4'), 'an earlier run\'s');
+  await writeFile(path.join(dir, 'screenshot-0001.png'), 'kept: the sink overwrites its own names');
   const sink = jsonlSink(dir);
-  assert.deepEqual(await readdir(dir), ['events.jsonl']);
+  assert.deepEqual((await readdir(dir)).sort(), ['events.jsonl', 'screenshot-0001.png']);
+  await rm(path.join(dir, 'screenshot-0001.png'));
   await writeFile(path.join(dir, '.video-bob.mp4.part'), 'x');
   await writeFile(path.join(dir, '.video-carol.mp4.part'), 'never got its event');
   await writeFile(path.join(dir, 'other.mp4'), 'x');
@@ -1565,6 +1633,34 @@ test('jsonlSink: a video event is held until finish, then its dot-file is kept u
   assert.deepEqual(sink.artifacts?.(), [path.join(dir, 'events.jsonl'), path.join(dir, 'video-bob.mp4')]);
   const lines = await eventLines(dir);
   assert.deepEqual(lines.map((l) => [l.type, l.file]), [['video', 'video-bob.mp4'], ['video', '../other.mp4'], ['video', 'other.mp4'], ['result', undefined]]);
+});
+
+test('jsonlSink: the first line that holds a secret deletes the attempt\'s part files at once, while they are recorded', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-sink-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const warnings: string[] = [];
+  const sink = jsonlSink(dir, { warn: (m) => warnings.push(m), scrub: (s) => s.replaceAll('hunter2', '${secrets.pw}') });
+  // Two roles' recordings, still open in their recorders.
+  const fds = ['.video-alice.mp4.part', '.video-bob.mp4.part'].map((n) => {
+    const fd = openSync(path.join(dir, n), 'w');
+    writeSync(fd, 'mp4-head');
+    return fd;
+  });
+  sink.onEvent?.({ type: 'step-start', index: 0, kind: 'action', text: 'Tap Next', source: { file: 't.yaml', flows: [] }, at: 1 });
+  assert.deepEqual((await readdir(dir)).sort(), ['.video-alice.mp4.part', '.video-bob.mp4.part', 'events.jsonl'], 'no secret yet');
+  sink.onEvent?.({ type: 'agent', index: 0, event: { type: 'observe', observation: { hierarchy: { text: 'hunter2' } }, hash: 'h' } } as never);
+  assert.deepEqual(await readdir(dir), ['events.jsonl'], 'deleted as the line was written, before finish');
+  // The recorders finalise into files no name reaches, and a clean stop still sends its event.
+  for (const fd of fds) {
+    writeSync(fd, '-moov');
+    closeSync(fd);
+  }
+  sink.onEvent?.({ type: 'video', file: 'video-alice.mp4', device: 'alice', startedAt: 1, stoppedAt: 2 });
+  await sink.finish(result('passed'));
+  assert.deepEqual(await readdir(dir), ['events.jsonl']);
+  assert.deepEqual(warnings, []);
+  const video = (await eventLines(dir)).find((l) => l.type === 'video')!;
+  assert.deepEqual([video.file, video.omitted], [undefined, 'secret']);
 });
 
 test('jsonlSink: a rename that fails is a warning and the line says so; a result that shows a secret drops the video', async (t) => {

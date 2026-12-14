@@ -307,6 +307,7 @@ function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
     const attrs: Record<string, string> = {
       class: 'step-video', src: m.videoUrl!, preload: 'metadata', controls: '', 'aria-label': label, 'data-started-at': String(m.video.startedAt),
     };
+    if (m.video.startRequestedAt !== undefined) attrs['data-start-requested-at'] = String(m.video.startRequestedAt);
     if (m.video.stopRequestedAt !== undefined) attrs['data-stop-requested-at'] = String(m.video.stopRequestedAt);
     if (step?.startedAt !== undefined) attrs['data-step-at'] = String(step.startedAt);
     media = h(doc, 'div', { class: 'media-shell has-video' },

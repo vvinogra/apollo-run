@@ -17,7 +17,7 @@ import type { CompiledTest, ResolvedStep } from '@appolo/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 import { runSuite, type DriverLease } from './run-suite.js';
-import { SECRET_TEST_NOT_RECORDED, VIDEO_FILE, usesSecrets, videoFileName, videoPartFileName } from './video.js';
+import { SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, VIDEO_FILE, usesSecrets, videoFileName, videoPartFileName } from './video.js';
 
 const PLANNER = 'anthropic/fake-planner';
 const GROUNDER = 'google/fake-grounder';
@@ -160,6 +160,7 @@ async function harness(planner: FakeStep[], t: CompiledTest = compiled(), opts: 
   const events: TestEvent[] = [];
   const finished: TestResult[] = [];
   const sink: ArtifactSink = {
+    handlesVideo: true,
     onEvent: (e) => {
       events.push(e);
       log.push(`event ${e.type}`);
@@ -194,8 +195,10 @@ test('a passing test: recording starts before the first step and stops after tea
   assert.ok(stop > h.log.lastIndexOf('event step-end'), 'stopped after the last (teardown) step');
   assert.deepEqual(h.log.slice(stop), ['stop emulator-5554', 'event video', 'finish']);
   const [video] = ofType(h.events, 'video');
-  assert.deepEqual(video, { type: 'video', file: 'video.mp4', startedAt: video!.startedAt, stopRequestedAt: video!.stopRequestedAt, stoppedAt: video!.stoppedAt });
-  assert.ok(video!.startedAt <= video!.stopRequestedAt! && video!.stopRequestedAt! <= video!.stoppedAt);
+  assert.deepEqual(video, {
+    type: 'video', file: 'video.mp4', startRequestedAt: video!.startRequestedAt, startedAt: video!.startedAt, stopRequestedAt: video!.stopRequestedAt, stoppedAt: video!.stoppedAt,
+  });
+  assert.ok(video!.startRequestedAt! <= video!.startedAt && video!.startedAt <= video!.stopRequestedAt! && video!.stopRequestedAt! <= video!.stoppedAt);
   // The runner never renames it: only a sink that keeps the video does.
   assert.deepEqual(await readdir(h.dir), ['.video.mp4.part']);
   const starts = ofType(h.events, 'step-start');
@@ -406,6 +409,7 @@ test('runSuite: each attempt records into its own dir, next to its events', asyn
     artifactsDir: path.join(dir, 'artifacts'),
     acquireDriver: async (): Promise<DriverLease> => ({ driver: app(), platform: 'android', release: () => undefined }),
     llm: (meter) => fakeLlm({ planner: [agentReply({ ...base, decision: { status: attempt++ === 0 ? 'failed' : 'done', reason: 'r' } })] }, { meter, pricing: { [PLANNER_MODEL]: { input: 0, output: 0 } } }).llm,
+    sink: () => ({ handlesVideo: true, finish: () => {} }),
     testOptions: { recordVideo: true, graceMs: 20 },
   });
   assert.equal(out.results[0]!.status, 'passed');
@@ -414,4 +418,31 @@ test('runSuite: each attempt records into its own dir, next to its events', asyn
     path.join(dir, 'artifacts', 'tests', 'auth', 'login', '.video.mp4.part'),
     path.join(dir, 'artifacts', 'attempts', '2', 'auth', 'login', '.video.mp4.part'),
   ]);
+});
+
+test('runSuite: a sink that does not handle videos, or none, gets nothing recorded (a warning): no part file is ever left', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-video-nosink-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const log: string[] = [];
+  for (const sink of ['events only', 'none'] as const) {
+    const events: TestEvent[] = [];
+    const driver = new FakeDriver(log);
+    const out = await runSuite({
+      suiteName: 'smoke',
+      tests: [compiled()],
+      artifactsDir: path.join(dir, sink === 'none' ? 'none' : 'plain'),
+      acquireDriver: async (): Promise<DriverLease> => ({ driver, platform: 'android', release: () => undefined }),
+      llm: (meter) => llmFactory([tap(), done()])(meter),
+      ...(sink === 'none' ? {} : { sink: () => ({ onEvent: (e: TestEvent) => { events.push(e); }, finish: () => {} }) }),
+      testOptions: { recordVideo: true, graceMs: 20 },
+    });
+    assert.equal(out.results[0]!.status, 'passed', `${sink}: ${out.results[0]!.message}`);
+    assert.ok(!log.some((l) => l.startsWith('start ')), `${sink}: never started`);
+    if (sink === 'events only') {
+      assert.deepEqual(ofType(events, 'recording').map((w) => w.message), [SINK_KEEPS_NO_VIDEO]);
+      assert.deepEqual(ofType(events, 'video'), [], 'no video event names a file no one keeps');
+    }
+    const files = await readdir(dir, { recursive: true });
+    assert.ok(!files.some((f) => /\.mp4/.test(f)), `${sink}: ${files.join(', ')}`);
+  }
 });

@@ -1,9 +1,9 @@
 // The video panel's player, apart from the DOM so it can be tested in Node with fakes: it seeks to
 // the selected step once the video's metadata is there, SEEK_AFTER_START_S past the step's start
 // and within the video (seekTarget). Where a step is in the video is known only then: the video's
-// start is its stop request less its duration (videoStartAt), so the steps' places are worked out
-// from the duration, not from when the recorder's start answered (which is late by the
-// recorder's own startup). It keeps the step's screenshot over the video until the seek
+// start is its stop request less its duration (videoStartAt, when that fits the start's times), so
+// the steps' places are worked out from the duration, not from when the recorder's start answered
+// (which can be before or after the first frame). It keeps the step's screenshot over the video until the seek
 // has a decoded frame (requestVideoFrameCallback where there is one, else `canplay` or data for the
 // position plus FRAME_FALLBACK_MS) or the video plays, so a seek never shows a black frame (the
 // problem of finalrun issue #107). While the video plays or is moved, it reports the step being

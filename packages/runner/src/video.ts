@@ -6,10 +6,15 @@
 // A video can show a secret, and pixels cannot be scrubbed, so a recording is only ever written
 // under a dot-name (`.video.mp4.part`, see videoPartFileName) that the report server never serves.
 // It becomes `video.mp4` only when the sink keeps it after a clean `video` event (the CLI's
-// jsonlSink, which also leaves it out once a line of the attempt held a secret). Every recording
-// that does not end with a `video` event (a failed or timed-out start or stop) has its file deleted
-// here. One that never reaches the sink at all (the process exited first) stays a dot-file, and the
-// sink deletes it when the attempt's dir is used again.
+// jsonlSink, which deletes it as soon as a line of the attempt holds a secret). Only a sink that
+// says it does that (`ArtifactSink.handlesVideo`) gets a recording: with any other sink, or none,
+// runTest records nothing and says so in a `recording` warning. Every recording that does not end
+// with a `video` event (a failed or timed-out start or stop) has its file deleted here. One that
+// never reaches the sink at all (the process exited first) stays a dot-file, and the sink deletes
+// it when the attempt's dir is used again.
+//
+// Windows: a dot-name does not hide a file there (only the report server refuses it), and a file
+// the recorder still has open cannot be deleted (EBUSY): the sink warns and deletes it at `finish`.
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Driver } from '@appolo/devices';
@@ -22,6 +27,8 @@ export const VIDEO_FILE = 'video.mp4';
 export const DEFAULT_RECORDING_TIMEOUT_MS = 10_000;
 /** The `recording` warning of a test that is not recorded because it uses secrets. */
 export const SECRET_TEST_NOT_RECORDED = 'not recorded: the test uses secrets';
+/** The `recording` warning of a test that is not recorded because its sink does not keep videos (`ArtifactSink.handlesVideo`). */
+export const SINK_KEEPS_NO_VIDEO = 'not recorded: the artifact sink does not keep videos';
 
 /** `video.mp4`, or `video-<role>.mp4` for a role of a multi-device test (a role name is a safe file name part). */
 export const videoFileName = (role?: string): string => (role ? `video-${role}.mp4` : VIDEO_FILE);
@@ -49,17 +56,21 @@ export const usesSecrets = (test: Pick<CompiledTest, 'secrets' | 'deviceSecrets'
  * the role (multi-device), and times on the budget's clock (epoch ms with the real clock), the
  * same clock as each `step-start`'s `at`:
  *
- *   - `startedAt`: when `startRecording` resolved. The first frame is earlier (the recorder's
- *     startup check takes a few hundred ms), so this is an upper bound of the video's start.
- *   - `stopRequestedAt`: just before `stopRecording` was called. The last frame is at or after it,
- *     so `stopRequestedAt - duration` is the video's start, within the stop's own delay; a viewer
- *     takes the earlier of the two (absent from older runners: use `startedAt`).
+ *   - `startRequestedAt`: just before `startRecording` was called. No frame is earlier.
+ *   - `startedAt`: when `startRecording` resolved. That is no bound of the first frame: a
+ *     recorder's start answers once it survived a short startup check (300 ms), and scrcpy's first
+ *     frame can come up to about a second after it launched, so after `startedAt`.
+ *   - `stopRequestedAt`: just before `stopRecording` was called. The last frame is at or just
+ *     after it, so `stopRequestedAt - duration` is the video's start, within the stop's own delay.
+ *     A viewer uses it when it lies between `startRequestedAt` and `startedAt` + 2 s, and
+ *     `startedAt` otherwise (a video cut short, or an older runner that wrote neither field).
  *   - `stoppedAt`: when `stopRecording` resolved.
  */
 export interface VideoEvent {
   type: 'video';
   file: string;
   device?: string;
+  startRequestedAt?: number;
   startedAt: number;
   stopRequestedAt?: number;
   stoppedAt: number;
@@ -181,12 +192,13 @@ export async function startRecordings(opts: RecordingOptions): Promise<Recording
     if (opts.signal?.aborted) return [];
     return Promise.all(targets.map(async (t) => {
       const file = videoFileName(t.role);
+      const startRequestedAt = clock.now();
       const out = await bounded(() => t.driver.startRecording(path.join(dir, videoPartFileName(file))), clock, timeoutMs, opts.signal);
       if (!out.ok) warn('start', `screen recording did not start on ${describe(t)}: ${out.why}`, t.role);
       // A start that timed out may still begin: it is stopped too, but has no video event. One that
       // failed may have left a file behind.
       if (!out.ok && !out.timedOut) await discard(file, t.role);
-      return { target: t, file, startedAt: out.ok ? clock.now() : undefined, stop: out.ok || out.timedOut };
+      return { target: t, file, startRequestedAt, startedAt: out.ok ? clock.now() : undefined, stop: out.ok || out.timedOut };
     }));
   });
   if (!started) return none;
@@ -204,7 +216,7 @@ export async function startRecordings(opts: RecordingOptions): Promise<Recording
         }
         emit({
           type: 'video', file: s.file, ...(s.target.role ? { device: s.target.role } : {}),
-          startedAt: s.startedAt, stopRequestedAt, stoppedAt: clock.now(),
+          startRequestedAt: s.startRequestedAt, startedAt: s.startedAt, stopRequestedAt, stoppedAt: clock.now(),
         });
       }));
     }),

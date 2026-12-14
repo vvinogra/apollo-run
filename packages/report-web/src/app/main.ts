@@ -305,11 +305,16 @@ function attachVideo(view: HTMLElement): void {
   const steps = [...view.querySelectorAll('.step-button[data-step-at]')]
     .map((el) => ({ index: Number(el.getAttribute('data-step-index')), startedAt: time(el, 'data-step-at') }))
     .filter((m): m is { index: number; startedAt: number } => Number.isSafeInteger(m.index) && m.startedAt !== undefined);
+  const startRequestedAt = time(video, 'data-start-requested-at');
   const startedAt = time(video, 'data-started-at') ?? 0;
   const stopRequestedAt = time(video, 'data-stop-requested-at');
   const overlay = media.querySelector<HTMLElement>('.video-overlay') ?? { hidden: true };
   const sync = new VideoSync(video, overlay, timers, {
-    timing: { startedAt, ...(stopRequestedAt !== undefined ? { stopRequestedAt } : {}) },
+    timing: {
+      ...(startRequestedAt !== undefined ? { startRequestedAt } : {}),
+      startedAt,
+      ...(stopRequestedAt !== undefined ? { stopRequestedAt } : {}),
+    },
     stepAt: time(video, 'data-step-at'),
     steps,
     onStep: highlight,

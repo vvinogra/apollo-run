@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import type { StructuredLlm } from '@appolo/agent';
-import { createDevicePool, type DevicePool } from '@appolo/devices';
+import { SignalCleanup, createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import { MAX_SHARDS, runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
 import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
@@ -19,8 +19,8 @@ export interface Output {
 
 /** Where SIGINT/SIGTERM come from (process by default). */
 export interface SignalSource {
-  on(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
-  off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+  on(signal: 'SIGINT' | 'SIGTERM', listener: (signal: NodeJS.Signals) => void): unknown;
+  off(signal: 'SIGINT' | 'SIGTERM', listener: (signal: NodeJS.Signals) => void): unknown;
 }
 
 /** A device pool; `releaseAll` (LocalDevicePool) is called when the run ends. */
@@ -38,8 +38,13 @@ export interface CliDeps {
   signals: SignalSource;
   /** Called on the second Ctrl-C only, and at most once. */
   exit(code: number): void;
-  /** Called once, when the first test needs a device. */
-  createPool(): CliPool;
+  /**
+   * Called once, when the first test needs a device. `signals`: where the pool's drivers register
+   * their cleanup (createDevicePool `signals`). It runs their cleanup on SIGINT/SIGTERM and never
+   * exits: the CLI's own handling cancels the run, so each test's sink still finishes (a video that
+   * may show a secret is deleted, not left behind) and the reports are written.
+   */
+  createPool(opts: { signals: SignalCleanup }): CliPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over `config`. */
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
@@ -57,7 +62,7 @@ function defaultDeps(): CliDeps {
     stderr: process.stderr,
     signals: process,
     exit: (code) => process.exit(code),
-    createPool: () => createDevicePool(),
+    createPool: ({ signals }) => createDevicePool({ signals }),
   };
 }
 
@@ -340,6 +345,10 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   };
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
+  // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
+  // too, but never exit the process (the default SignalCleanup does, before any sink finished):
+  // the cancel above drives the stop, and a second signal still exits at once.
+  const driverSignals = new SignalCleanup(deps.signals, () => {});
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
 
@@ -351,7 +360,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
       stdout,
       stderr,
-      pool: () => (pool ??= deps.createPool()),
+      pool: () => (pool ??= deps.createPool({ signals: driverSignals })),
       ...(deps.llm ? { llm: deps.llm } : {}),
       ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
       ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),

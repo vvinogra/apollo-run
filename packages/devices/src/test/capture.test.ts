@@ -163,6 +163,78 @@ test('CaptureProcess.stop: true on SIGINT, false when it took SIGKILL or the pro
   assert.equal(await died.stop(20), false);
 });
 
+test('CaptureProcess.stop: a recorder that exits on SIGINT is clean only with exit code 0', async () => {
+  const host = new FakeHost();
+  /** A recorder whose SIGINT ends it with `code` (null: the signal itself killed it, no handler ran). */
+  const stopWith = async (code: number | null): Promise<boolean> => {
+    const rec = new CaptureProcess(host.spawn, 'scrcpy recording');
+    await rec.start('scrcpy', ['--record', 'x.mp4'], { settleMs: 5 });
+    const child = host.spawned.at(-1)!;
+    child.sigintExitCode = code;
+    const clean = await rec.stop(20);
+    assert.deepEqual(child.signals, ['SIGINT'], `exited on SIGINT (${String(code)}), no SIGKILL`);
+    return clean;
+  };
+  assert.equal(await stopWith(0), true, 'it finalised its file and exited 0');
+  assert.equal(await stopWith(1), false, 'an error while finalising');
+  assert.equal(await stopWith(2), false);
+  assert.equal(await stopWith(null), false, 'killed by the signal: its file was never finalised');
+
+  // Through ScreenRecording: a DriverActionError, as for a recorder that needed SIGKILL.
+  const rec = new ScreenRecording({ spawn: host.spawn, label: 'scrcpy recording', cleanup: new CleanupStack(), file: 'scrcpy', args: ['--record', 'y.mp4'], stopGraceMs: 20 });
+  host.spawned.at(-1)!.sigintExitCode = 1;
+  await rec.started;
+  await assert.rejects(rec.stop(), (e: Error) => e instanceof DriverActionError && /did not stop cleanly/.test(e.message));
+});
+
+/** A recorder that takes `ms` to finalise its file after SIGINT, then exits 0. */
+function slowToStop(child: FakeChild, ms: number): void {
+  const kill = child.kill.bind(child);
+  child.kill = (signal: NodeJS.Signals = 'SIGTERM'): boolean => {
+    if (signal !== 'SIGINT') return kill(signal);
+    child.signals.push(signal);
+    setTimeout(() => child.exit(0), ms);
+    return true;
+  };
+}
+
+for (const platform of ['android', 'ios'] as const) {
+  test(`${platform}: startRecording right after stopRecording waits for the last recorder to exit before it launches the next`, async () => {
+    const { driver, host } = platform === 'android' ? makeAndroid() : makeIos();
+    await driver.start();
+    const dir = testTempDir('appolo-rec-');
+    const before = host.spawned.length;
+    await driver.startRecording(join(dir, 'a.mp4'));
+    const first = host.spawned[before]!;
+    slowToStop(first, 30);
+    let spawnedWhenFirstExited: number | undefined;
+    void first.exited.then(() => { spawnedWhenFirstExited = host.spawned.length; });
+    // The runner stops one attempt's recording and starts the next one's without waiting.
+    const stopping = driver.stopRecording();
+    const starting = driver.startRecording(join(dir, 'b.mp4'));
+    const third = driver.startRecording(join(dir, 'c.mp4')).then(() => 'started', (e: Error) => e.message);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(host.spawned.length, before + 1, 'no new recorder while the last one finalises its file');
+    await stopping;
+    await starting;
+    assert.match(await third, /already running/, 'one recorder at a time: the other waiting start finds it running');
+    assert.equal(spawnedWhenFirstExited, before + 1, 'the next recorder launched only once the last one had exited');
+    assert.equal(host.spawned.length, before + 2);
+    assert.ok(host.spawned[before + 1]!.args.includes(join(dir, 'b.mp4')));
+    // A second stop with nothing to stop waits for one still in progress, then resolves.
+    const second = host.spawned.at(-1)!;
+    slowToStop(second, 20);
+    const s1 = driver.stopRecording();
+    let s2Done = false;
+    const s2 = driver.stopRecording().then(() => { s2Done = true; });
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(s2Done, false, 'waits for the stop in progress');
+    await Promise.all([s1, s2]);
+    assert.ok(second.hasExited());
+    await driver.dispose();
+  });
+}
+
 test('ScreenRecording: a recorder that needs SIGKILL fails the stop with a DriverActionError; dispose stops one without throwing', async () => {
   const host = new FakeHost();
   const cleanup = new CleanupStack();

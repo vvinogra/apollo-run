@@ -59,10 +59,16 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 - **Screen recording** (`ScreenRecording` in `core/capture.ts`): the recorder
   is known as soon as its start is asked for, so `stopRecording` while the start
   is still settling waits for it, then stops it (never a no-op that leaves it
-  running). `stopRecording` throws a `DriverActionError` when the recorder did
-  not stop cleanly on SIGINT (it needed SIGKILL, or had already ended on its own
-  with an error): the file may be cut short or unplayable, so a caller must not
-  keep it. Dispose stops a recording without throwing.
+  running), and `startRecording` while a stop is still finishing waits for it
+  before it launches the next recorder (`RecordingSlot`). `stopRecording` throws
+  a `DriverActionError` when the recorder did not exit with code 0 on SIGINT (it
+  exited with an error code or by the signal, needed SIGKILL, or had already
+  ended on its own): the file may be cut short or unplayable, so a caller must
+  not keep it. Dispose stops a recording without throwing.
+- **Signals**: drivers register their cleanup with a `SignalCleanup`
+  (`createDevicePool({ signals })`; default `sharedSignalCleanup()`, which exits
+  the process after cleanup). The CLI passes one that never exits, so its own
+  cancel finishes each test's artifacts before the process ends.
 - **Recovery**: if the driver dies, read-only calls (observe, screenshots) are
   retried once after a restart; state-changing actions are never replayed: they
   fail with "not replayed" after the restart (finalrun #167). Restarts are

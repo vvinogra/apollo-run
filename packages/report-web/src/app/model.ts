@@ -979,12 +979,14 @@ function parseNetwork(v: unknown): NetworkInfo | null {
 
 /**
  * A recording that can be played: a file next to events.jsonl and its times on the clock of the
- * steps' `startedAt` (ms): `startedAt` when the recorder's start answered (an upper bound of the
- * first frame), `stopRequestedAt` just before it was asked to stop (older runners: absent). See
- * videoStartAt. `device`: its role, in a multi-device test.
+ * steps' `startedAt` (ms): `startRequestedAt` just before the recorder was asked to start (no frame
+ * is earlier), `startedAt` when its start answered (the first frame can come before or after it),
+ * `stopRequestedAt` just before it was asked to stop (older runners: the first and last absent).
+ * See videoStartAt. `device`: its role, in a multi-device test.
  */
 export interface PlayableVideo {
   file: string;
+  startRequestedAt?: number;
   startedAt: number;
   stopRequestedAt?: number;
   device?: string;
@@ -1025,11 +1027,19 @@ function videoOf(r: Rec): TimelineVideo | undefined {
   if (r.omitted !== undefined) return { omitted: true, ...role };
   const file = str(r.file);
   const m = file !== undefined ? VIDEO_FILE.exec(file) : null;
+  const startRequestedAt = num(r.startRequestedAt);
   const startedAt = num(r.startedAt);
   const stopRequestedAt = num(r.stopRequestedAt);
   // The file names its role: never another role's (or a longer one than deviceRole takes).
   if (!m || startedAt === undefined || (m[1] ?? undefined) !== device || !isSafeSegment(file!)) return undefined;
-  return { file: file!, startedAt, ...(stopRequestedAt !== undefined && stopRequestedAt >= startedAt ? { stopRequestedAt } : {}), ...role };
+  // A time on the wrong side of `startedAt` is not one: left out.
+  return {
+    file: file!,
+    ...(startRequestedAt !== undefined && startRequestedAt <= startedAt ? { startRequestedAt } : {}),
+    startedAt,
+    ...(stopRequestedAt !== undefined && stopRequestedAt >= startedAt ? { stopRequestedAt } : {}),
+    ...role,
+  };
 }
 
 function shotOf(v: unknown): Shot | undefined {
@@ -1315,17 +1325,28 @@ export function videoForStep(t: TestTimeline, step: TimelineStep | undefined): T
 }
 
 /** The times of a recording videoStartAt needs. */
-export type VideoTiming = Pick<PlayableVideo, 'startedAt' | 'stopRequestedAt'>;
+export type VideoTiming = Pick<PlayableVideo, 'startRequestedAt' | 'startedAt' | 'stopRequestedAt'>;
+
+/**
+ * How long after its start answered a recording's first frame may come: scrcpy's start answers
+ * once it survived a 300 ms startup check, and its first frame comes about 0.5 to 1 s after launch.
+ */
+export const FIRST_FRAME_LATE_MS = 2000;
 
 /**
  * When the video's first frame was taken, on the steps' clock (ms), once its `duration` (seconds)
- * is known: its last frame is at or just after `stopRequestedAt`, so `stopRequestedAt - duration`,
- * never later than `startedAt` (the start answered after the recorder began). Without a finite
- * duration or `stopRequestedAt` (an older runner), `startedAt`: steps then show a little late.
+ * is known: its last frame is at or just after `stopRequestedAt`, so `stopRequestedAt - duration`.
+ * Used only within its window: not before `startRequestedAt` (no frame is earlier) and not after
+ * `startedAt` + FIRST_FRAME_LATE_MS. Outside it the duration does not fit the times (a video cut
+ * short, frames dropped): `startedAt`. So is it without a finite duration, `startRequestedAt` or
+ * `stopRequestedAt` (an older runner).
  */
 export function videoStartAt(video: VideoTiming, duration?: number): number {
-  if (video.stopRequestedAt === undefined || duration === undefined || !Number.isFinite(duration) || duration <= 0) return video.startedAt;
-  return Math.min(video.startedAt, video.stopRequestedAt - duration * 1000);
+  const { startRequestedAt, startedAt, stopRequestedAt } = video;
+  if (startRequestedAt === undefined || stopRequestedAt === undefined) return startedAt;
+  if (duration === undefined || !Number.isFinite(duration) || duration <= 0) return startedAt;
+  const first = stopRequestedAt - duration * 1000;
+  return first >= startRequestedAt && first <= startedAt + FIRST_FRAME_LATE_MS ? first : startedAt;
 }
 
 /** Where (seconds into the video) a step that started at `at` (ms) is, never before 0. `duration`: as for videoStartAt. */

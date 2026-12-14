@@ -85,13 +85,19 @@ A video holds every frame of the attempt and cannot be scrubbed:
 - A recording is written as a dot-file, `.video.mp4.part`, which the report server never serves.
   The sink renames it to `video.mp4` only at the end of the attempt, after a clean `video` event,
   and only when no line of the attempt (the result included) held a secret placeholder (a secret
-  value the app showed and the scrubber masked): otherwise the file is deleted and the `video`
-  event records `{ omitted: 'secret' }`, as for screenshots.
-- A recording that did not stop cleanly, or whose start failed or timed out, is deleted. When the
-  process exits first (a second Ctrl-C, or CI's cancel sending SIGINT then SIGTERM, while the
-  driver finalises its recording), the file stays a dot-file and is deleted when the attempt's
-  dir is next used. A rename or delete that fails is a `warning:` line, and the event's line is
-  still written (`{ omitted: 'error' }`).
+  value the app showed and the scrubber masked): the first such line deletes the attempt's
+  recordings at once, while they are still recorded, and the `video` event then records
+  `{ omitted: 'secret' }`, as for screenshots.
+- A recording that did not stop cleanly, or whose start failed or timed out, is deleted. The
+  first Ctrl-C (or SIGTERM) stops the recorders and cancels the run, and each attempt's sink still
+  finishes: a recording is kept or deleted as above. When the process exits first (a second
+  Ctrl-C, or CI's cancel sending SIGINT then SIGTERM, while the driver finalises its recording),
+  the file stays a dot-file and is deleted when the attempt's dir is next used, as is a video an
+  earlier run kept there. A rename or delete that fails is a `warning:` line, and the event's line
+  is still written (`{ omitted: 'error' }`).
+- Windows: the dot-name does not hide the file (only the report server refuses it), and a file
+  the recorder still has open cannot be deleted (EBUSY): a `warning:` line, and the sink deletes
+  it when the attempt finishes.
 - Remembered values (`${memory.x}`) do not stop a recording, as they do not stop screenshots:
   they are not secrets.
 

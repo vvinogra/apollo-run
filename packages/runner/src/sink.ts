@@ -38,34 +38,45 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
  * Limitation: a secret the app shows without the test referencing or typing it, and without its
  * value appearing in any text the sink sees, is not detected, and such screenshots are kept.
  *
- * Videos (`--record-video`): runTest does not record a test that uses secrets, records the others
- * into `dir` under a dot-name (`.video.mp4.part`, which the report server never serves) and emits
- * a `video` event once one stopped cleanly, after the attempt's last step. The sink holds that
- * event until `finish`, so the result line is checked for a secret too, then keeps the video only
- * when no line of the attempt held a secret placeholder: it renames the file to `video.mp4` and
- * lists it in `artifacts()`. Otherwise the file is deleted and the event keeps
- * `{ omitted: 'secret' }` instead of `file`. A rename that fails is a warning and the event keeps
- * `{ omitted: 'error', message }`: its line is always written. `finish` also deletes every part
- * file still in `dir` (a recording that never got its event). One left by a process that exited
- * before `finish` (a second Ctrl-C) stays a dot-file and is deleted when a sink is next created
- * for the same dir.
+ * Videos (`--record-video`, `handlesVideo`): runTest does not record a test that uses secrets,
+ * records the others into `dir` under a dot-name (`.video.mp4.part`, which the report server never
+ * serves) and emits a `video` event once one stopped cleanly, after the attempt's last step. The
+ * sink holds that event until `finish`, so the result line is checked for a secret too, then keeps
+ * the video only when no line of the attempt held a secret placeholder: it renames the file to
+ * `video.mp4` and lists it in `artifacts()`. Otherwise the event keeps `{ omitted: 'secret' }`
+ * instead of `file`, and the file is already gone: the first line that holds a secret deletes the
+ * attempt's part files at once, while they are still being recorded (on POSIX the recorder goes on
+ * writing to a file no name reaches, which is freed when it stops), so no later exit can leave
+ * them behind. A rename that fails is a warning and the event keeps `{ omitted: 'error', message }`:
+ * its line is always written. `finish` also deletes every part file still in `dir` (a recording
+ * that never got its event). One left by a process that exited before `finish` (a second Ctrl-C)
+ * stays a dot-file and is deleted when a sink is next created for the same dir, as are the videos
+ * an earlier run kept there: a video in the dir is always this attempt's.
+ *
+ * Windows: the dot-name does not hide a part file there (only the report server refuses to serve
+ * it), and one the recorder still has open cannot be deleted (EBUSY): that is a warning, and
+ * `finish`, after the recorder stopped, deletes it.
  */
 export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSink {
   const scrub = opts.scrub ?? ((s: string) => s);
   const warn = (message: string): void => opts.warn?.(scrub(message));
   mkdirSync(dir, { recursive: true });
-  /** Delete `name` in `dir`; false (and a warning) when that failed. */
-  const remove = (name: string): boolean => {
+  /**
+   * Delete `name` in `dir`; false (and a warning) when that failed. `busy`: what to add when the
+   * file is open elsewhere (EBUSY, Windows: a recorder still writing it).
+   */
+  const remove = (name: string, busy?: string): boolean => {
     try {
       rmSync(path.join(dir, name), { force: true });
       return true;
     } catch (err) {
-      warn(`${path.join(dir, name)} could not be deleted: ${messageOf(err)}`);
+      const code = (err as NodeJS.ErrnoException).code;
+      warn(`${path.join(dir, name)} could not be deleted: ${messageOf(err)}${busy !== undefined && code === 'EBUSY' ? `; ${busy}` : ''}`);
       return false;
     }
   };
   /** Delete the part files in `dir` (and, `videos`, the kept videos too). */
-  const sweep = (videos: boolean): void => {
+  const sweep = (videos: boolean, busy?: string): void => {
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -74,11 +85,12 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
       return;
     }
     for (const name of names) {
-      if (VIDEO_PART_FILE.test(name) || (videos && VIDEO_FILE.test(name))) remove(name);
+      if (VIDEO_PART_FILE.test(name) || (videos && VIDEO_FILE.test(name))) remove(name, busy);
     }
   };
-  // A recording an earlier run left unkept (its process exited before the sink finished).
-  sweep(false);
+  // A recording an earlier run left unkept (its process exited before the sink finished), and the
+  // videos an earlier run kept: this attempt keeps its own or none.
+  sweep(true);
   const events = path.join(dir, EVENTS_FILE);
   writeFileSync(events, '');
   const files = [events];
@@ -122,7 +134,11 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     return record;
   };
   const noteSecret = (record: unknown): void => {
-    if (!secretSeen && SECRET_PLACEHOLDER.test(scrub(JSON.stringify(record, sizes)))) secretSeen = true;
+    if (secretSeen || !SECRET_PLACEHOLDER.test(scrub(JSON.stringify(record, sizes)))) return;
+    secretSeen = true;
+    // The recording may show it: deleted now, while it is still being recorded, so that no exit
+    // before `finish` can leave it behind. One the recorder holds open on Windows goes at `finish`.
+    sweep(false, 'it is deleted when the test finishes');
   };
   const write = (record: unknown): void => {
     noteSecret(record);
@@ -139,6 +155,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     return rel.startsWith('..') || path.isAbsolute(rel) ? file : rel.split(path.sep).join('/');
   };
   return {
+    handlesVideo: true,
     onEvent: (event) => {
       if (isVideo(event)) held.push(event);
       else write(event);

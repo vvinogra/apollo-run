@@ -26,7 +26,7 @@ import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
-import { CaptureProcess, ScreenRecording } from '../core/capture.js';
+import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
@@ -95,7 +95,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private port = 0;
   /** The local port whose forward this driver created (or may have, if aborted mid-command). */
   private forwardedPort: number | null = null;
-  private recording: ScreenRecording | null = null;
+  private readonly recording = new RecordingSlot();
   private logs: CaptureProcess | null = null;
   /** The capture proxy cleared by `set_network offline`, restored by `online`. */
   private parkedProxy: string | null = null;
@@ -785,26 +785,16 @@ export class AndroidDriver extends GrpcDriverBase {
 
   /**
    * The recorder is known before its start settles: a stopRecording while it starts waits for the
-   * start, then stops it. stopRecording throws when the recorder did not stop cleanly (see
-   * ScreenRecording): the file may be cut short or unplayable.
+   * start, then stops it. A startRecording while a stop is still finishing waits for that stop
+   * before it launches a new recorder (RecordingSlot). stopRecording throws when the recorder did
+   * not stop cleanly (see ScreenRecording): the file may be cut short or unplayable.
    */
   async startRecording(path: string): Promise<void> {
-    if (this.recording?.active) throw new DriverActionError('startRecording', 'a recording is already running');
-    const recording = new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] });
-    this.recording = recording;
-    try {
-      await recording.started;
-    } catch (err) {
-      if (this.recording === recording) this.recording = null;
-      throw err;
-    }
+    await this.recording.start(() => new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] }));
   }
 
   async stopRecording(): Promise<void> {
-    const recording = this.recording;
-    if (!recording) return;
-    this.recording = null;
-    await recording.stop();
+    await this.recording.stop();
   }
 
   async startLogCapture(path: string): Promise<void> {

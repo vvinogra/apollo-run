@@ -126,15 +126,17 @@ never guessed.
 
 `appolo run --record-video` records each attempt's screen, from before its first step to after its
 teardown, as `video.mp4` next to its events.jsonl (`video-<role>.mp4` per role of a multi-device
-test). Its `video` event gives the file, `startedAt` (when the recorder's start answered) and
-`stopRequestedAt` (just before it was asked to stop); each `step-start` gives `at`, the time the
-step started, on the same clock. The test view then shows the video instead of the screenshot:
+test). Its `video` event gives the file, `startRequestedAt` (just before the recorder was asked to
+start), `startedAt` (when its start answered) and `stopRequestedAt` (just before it was asked to
+stop); each `step-start` gives `at`, the time the step started, on the same clock. The test view
+then shows the video instead of the screenshot:
 
 - **Where a step is in the video**: the video's first frame is taken to be at `stopRequestedAt`
-  less the video's duration, once the browser knows it (`loadedmetadata`), never later than
-  `startedAt`, which comes after the recorder's own startup check (`videoStartAt`). Without a
-  finite duration, or from an older runner without `stopRequestedAt`, it is `startedAt`, and
-  steps show a little late.
+  less the video's duration, once the browser knows it (`loadedmetadata`), when that lies between
+  `startRequestedAt` and `startedAt` + 2 s (`videoStartAt`): a recorder's start answers after a
+  300 ms startup check, and scrcpy's first frame comes up to about a second after launch, so
+  after it. Outside that window (a video cut short), without a finite duration, or from an older
+  runner without those times, it is `startedAt`.
 - **Seek to the step**: selecting a step seeks the video to the step's `at` less that start, plus
   0.05 s (a seek to the exact start can land on the frame before, or before the first keyframe),
   kept within `[0, duration - 0.05]` (`seekTarget`). A multi-device step shows its role's video;

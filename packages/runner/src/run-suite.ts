@@ -79,7 +79,8 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * these directories: it passes them to the sink factory, and a sink that writes files creates
  * them. The sinks' `artifacts()` paths (every attempt's, in order) go in the reports. With
  * `testOptions.recordVideo`, runTest records each attempt's videos into that same dir
- * (`artifactsDir`), creating it.
+ * (`artifactsDir`), creating it, when the attempt's sink declares `handlesVideo` (it renames or
+ * deletes them); with another sink, or none, nothing is recorded (a `recording` warning).
  *
  * Infrastructure failures never throw: `acquireDriver` or the sink factory throwing, an invalid
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
@@ -438,6 +439,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         let finishCalled = false;
         const tracked: ArtifactSink = {
           ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
+          // Only a sink that keeps or deletes the videos gets them recorded (runTest checks it).
+          ...(sink?.handlesVideo === true ? { handlesVideo: true } : {}),
           finish: (r) => {
             finishCalled = true;
             return sink?.finish(r);

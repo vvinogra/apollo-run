@@ -1,7 +1,8 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
 // Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
 // Binds 127.0.0.1 only and rejects calls without the per-session token
-// (SessionTokenInterceptor); GetDriverInfo reports the simulator udid.
+// (SessionTokenInterceptor); GetDriverInfo reports the simulator udid, or on a real
+// device the udid the host started it for (appoloDeviceId).
 
 // MARK: - GrpcDriverServer.swift
 // gRPC server for the iOS driver using grpc-swift v2.x
@@ -818,7 +819,11 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         response.osVersion = await MainActor.run { UIDevice.current.systemVersion }
         response.hierarchyReady = AppoloActions.hierarchyReady.get()
         // The simulator's own udid, so the host can tell it reached the runner it launched.
-        response.deviceID = ProcessInfo.processInfo.environment["SIMULATOR_UDID"] ?? ""
+        // On a real device there is none: the host passes the udid it started the runner
+        // for (appoloDeviceId, from the session's .xctestrun), which shows which session
+        // started this runner; the per-udid usbmux forward ties the port to the device.
+        let env = ProcessInfo.processInfo.environment
+        response.deviceID = env["SIMULATOR_UDID"] ?? env["appoloDeviceId"] ?? env["TEST_RUNNER_appoloDeviceId"] ?? ""
         response.capabilities = ["tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag",
                                  "pinch", "home", "back", "hide_keyboard", "press_key", "set_orientation",
                                  "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale"]

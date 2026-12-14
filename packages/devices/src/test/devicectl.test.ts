@@ -131,13 +131,17 @@ test('other devicectl failures surface with devicectl\'s own message', async () 
   await assert.rejects(noJson.devicectl.listDevices(), /no JSON result/);
 });
 
-test('discoverDevices includes physical iOS devices only when asked', async () => {
+test('discoverDevices includes physical iOS devices unless turned off, and survives devicectl failures', async () => {
   const sim = new Simctl(async () => ({ code: 0, stderr: '', stdout: JSON.stringify({ devices: {} }) }));
   const { devicectl, calls } = fakeDevicectl(() => ({ json: { result: { devices: [device({ udid: 'U1' })] } } }));
-  assert.deepEqual(await discoverDevices({ android: false, ios: true, simctl: sim, devicectl }), []);
+  assert.deepEqual(await discoverDevices({ android: false, ios: true, iosDevices: false, simctl: sim, devicectl }), []);
   assert.equal(calls.length, 0);
-  const listed = await discoverDevices({ android: false, ios: true, iosDevices: true, simctl: sim, devicectl });
+  const listed = await discoverDevices({ android: false, ios: true, simctl: sim, devicectl });
   assert.deepEqual(listed.map((d) => [d.id, d.kind]), [['U1', 'physical']]);
+  const broken = fakeDevicectl(() => ({ code: 1, noFile: true, stderr: 'CoreDevice service timed out' }));
+  const errors: unknown[] = [];
+  assert.deepEqual(await discoverDevices({ android: false, ios: true, simctl: sim, devicectl: broken.devicectl, onIosDeviceError: (e) => errors.push(e) }), []);
+  assert.match(String(errors[0]), /CoreDevice service timed out/);
 });
 
 test('apps, processes, install, uninstall and terminate use argument arrays', async () => {

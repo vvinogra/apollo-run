@@ -10,11 +10,14 @@ export interface DiscoveryOptions {
   /** Skip iOS discovery (default: skip when not on macOS). */
   ios?: boolean;
   android?: boolean;
-  /**
-   * Also list physical iOS devices with devicectl (only where iOS discovery
-   * runs). Off by default until the real-device adapter is wired into the pool.
-   */
+  /** Also list physical iOS devices with devicectl (only where iOS discovery runs). Default true. */
   iosDevices?: boolean;
+  /**
+   * Called when physical iOS discovery fails for a reason other than a missing
+   * devicectl. Those devices are then left out, so a stuck CoreDevice service
+   * does not break Android or simulator runs. Default: a process warning.
+   */
+  onIosDeviceError?: (e: unknown) => void;
   signal?: AbortSignal;
 }
 
@@ -28,7 +31,14 @@ export async function discoverDevices(opts: DiscoveryOptions = {}): Promise<Devi
   if (opts.android !== false) out.push(...(await discoverAndroid(opts.adb ?? new Adb(), opts.signal)));
   if (opts.ios ?? process.platform === 'darwin') {
     out.push(...(await discoverIos(opts.simctl ?? new Simctl(), opts.signal)));
-    if (opts.iosDevices) out.push(...(await discoverIosDevices(opts.devicectl ?? new Devicectl(), opts.signal)));
+    if (opts.iosDevices !== false) {
+      try {
+        out.push(...(await discoverIosDevices(opts.devicectl ?? new Devicectl(), opts.signal)));
+      } catch (e) {
+        if (opts.signal?.aborted) throw e;
+        (opts.onIosDeviceError ?? ((err: unknown) => process.emitWarning(`physical iOS devices not listed: ${err instanceof Error ? err.message : String(err)}`)))(e);
+      }
+    }
   }
   return out;
 }

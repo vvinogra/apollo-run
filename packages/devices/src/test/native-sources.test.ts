@@ -56,6 +56,8 @@ test('iOS: loopback only, session token interceptor, udid reported', () => {
   assert.match(server, /interceptors\.append\(SessionTokenInterceptor\(token: token\)\)/);
   assert.match(server, /code: \.unauthenticated/);
   assert.match(server, /SIMULATOR_UDID/);
+  // Real devices: the runner reports the udid the host started it for.
+  assert.match(server, /env["appoloDeviceId"]/);
   assert.match(read(ios, 'AppoloDriverTest.swift'), /environment\["appoloToken"\]/);
 });
 

@@ -20,11 +20,11 @@
 
 ## 4. Real device adapter (appolo-a2g.1)
 
-- [ ] 4.1 Runner reports the device id from `appoloDeviceId` when not on a simulator
-- [ ] 4.2 `IosDeviceDriver`: per-session `.xctestrun` copy (absolute paths, FormatVersion 1 and 2), hints for known xcodebuild failures, xcodebuild start, iproxy forward, leftover runner cleanup, readiness, identity, restart, cleanup
-- [ ] 4.3 Device behaviour table from design.md: runner RPCs, clear state by reinstall, `installApp`, log capture with idevicesyslog, `DriverActionError` for unsupported actions
-- [ ] 4.4 Default pool picks the adapter by device kind; discovery includes devices on macOS
-- [ ] 4.5 Tests: `.xctestrun` rewrite fixtures, xcodebuild output hint fixtures, forward resets before the runner listens, fake processes for setup, xcodebuild and iproxy exits, identity mismatch, leftover runner, token never in argv, cleanup on abort, each row of the behaviour table
+- [x] 4.1 Runner reports the device id from `appoloDeviceId` when not on a simulator
+- [x] 4.2 `IosDeviceDriver`: per-session `.xctestrun` copy (absolute paths, FormatVersion 1 and 2), hints for known xcodebuild failures, xcodebuild start, iproxy forward, leftover runner cleanup, readiness, identity, restart, cleanup
+- [x] 4.3 Device behaviour table from design.md: runner RPCs, clear state by reinstall, `installApp`, log capture with idevicesyslog, `DriverActionError` for unsupported actions
+- [x] 4.4 Default pool picks the adapter by device kind; discovery includes devices on macOS
+- [x] 4.5 Tests: `.xctestrun` rewrite fixtures, xcodebuild output hint fixtures, forward resets before the runner listens, fake processes for setup, xcodebuild and iproxy exits, identity mismatch, leftover runner, token never in argv, cleanup on abort, each row of the behaviour table
 
 ## 5. Signing, provisioning and checklist (appolo-a2g.2)
 

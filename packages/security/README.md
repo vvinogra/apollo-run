@@ -9,7 +9,7 @@ dependencies. Threat model and reporting: [SECURITY.md](../../SECURITY.md).
 | `adb-policy.ts` | `AdbShellPolicy`, `assertAllowedAdbShell`, `adbShellArgs`, `CommandNotAllowed`, `isPackageName`, `assertPackageName`, `assertDeepLink`, `quoteForDeviceShell` | artemis #55, #259 |
 | `paths.ts` | `safeJoin`, `openInside`, `runDir`, `assertRunId`, `assertEnvName`, `assertSafeRelativePath`, `PathEscapeError` | finalrun #129 |
 | `escape.ts` | `escapeHtml`, `sanitizeForTerminal` | finalrun #129 |
-| `redact.ts` | `redact`, `createRedactor`, `REDACTED` | secrets in logs |
+| `redact.ts` | `redact`, `createRedactor`, `secretForms`, `REDACTED` | secrets in logs |
 | `http-auth.ts` | `createLocalAuth`, `assertLoopbackBind`, `listenLocal` | artemis unauthenticated console/API |
 | `integrity.ts` | `verifySha256`, `sha256File`, `InstallPolicy`, `hasInstallConsent`, `IntegrityError`, `ConsentRequired` | artemis #119, Maestro uninstall |
 

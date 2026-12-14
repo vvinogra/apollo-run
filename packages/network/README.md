@@ -1,0 +1,81 @@
+# @appolo/network
+
+Per-test network capture through `mitmdump` (mitmproxy 10.1+, for its
+`savehar` addon), redaction of the HAR before it becomes an artifact, and a
+summary for the report's Network tab. OpenSpec change: `add-network-capture`.
+
+```ts
+import { NetworkCapture, preflightMitmdump, writeRedactedHar, summarizeHar } from '@appolo/network';
+
+await preflightMitmdump({ signal });                    // once per run; throws MitmdumpUnavailableError with the install hint
+const capture = new NetworkCapture({ confdir: runConfdir }); // one confdir (one CA) per run
+try {
+  const { port } = await capture.start({ signal });     // 127.0.0.1:<port>, ready when it accepts TCP
+  // ... point the device at 127.0.0.1:<port> and run the test ...
+  const raw = await capture.stop();                     // SIGINT, up to 10 s for the HAR to flush, then SIGKILL
+  if (raw) {
+    const har = writeRedactedHar(raw, path.join(testDir, 'network.har'), { secrets: vault.entries() });
+    report.network = summarizeHar(har);
+  }
+} finally {
+  await capture.dispose();                              // kills mitmdump, removes private temp files
+}
+```
+
+## Capture
+
+| Export | What |
+| --- | --- |
+| `preflightMitmdump({ run?, command?, commandArgs?, signal? })` | runs `mitmdump --version` (argument array, no shell); needs 10.1 or newer |
+| `NetworkCapture` | `start({ port?, signal })`, `stop()`, `dispose()`, `confdir`, `caCertPath`, `running` |
+| `MitmdumpUnavailableError`, `MitmdumpStartError` | missing/old binary (with `pipx install mitmproxy` / `brew install mitmproxy`); exit before ready or readiness timeout (with stderr) |
+| `allocateLoopbackPort`, `probeLoopbackPort`, `parseMitmdumpVersion` | helpers, exported for tests and callers |
+
+mitmdump runs as `mitmdump --listen-host 127.0.0.1 --listen-port <port> --set
+hardump=<private tmp>/raw-<n>.har --set confdir=<confdir> --set flow_detail=0` and is ready once it logs "proxy listening at" that port and the port accepts connections. It never listens on
+a public interface. Readiness polls a TCP connect on the injected `Clock` (no
+sleeps on a guess); if the process exits first, `start` fails with its stderr.
+Cleanup is registered before the process is spawned and runs on failure, abort
+and SIGINT/SIGTERM (through `@appolo/devices` `SignalCleanup`).
+
+The HAR's temp directory and a confdir created by `NetworkCapture` are mode
+0700 and removed by `dispose()`; a `confdir` you pass in is left alone. The
+confdir holds the CA private key (`mitmproxy-ca.pem`): only `caCertPath`
+(`mitmproxy-ca-cert.pem`, public) may be handed to a device, and nothing from
+the confdir goes into artifacts. The HAR is written outside the confdir.
+
+Tests and callers can swap the program with `command` / `commandArgs` (the
+tests run a fake mitmdump with `process.execPath`), the `spawn`er, `clock`,
+`probe` and `allocatePort`.
+
+## Redaction
+
+`redactHar(har, opts)` returns a redacted copy; `writeRedactedHar(raw, out,
+opts)` reads the raw HAR, writes the redacted one with mode 0600 and deletes
+the raw file (also when redaction fails).
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `secrets: { name, value }[]` | none | every string in the HAR has the value replaced by `${secrets.<name>}`, in plain, URL-encoded, form-encoded, JSON-escaped, HTML-escaped and base64 forms (`secretForms` from `@appolo/security`); values under 3 characters are ignored |
+| `scrub: (text) => string` | none | extra scrubber run on every string after `secrets`, e.g. `createRedactor(...)` |
+| `maskHeaders` | `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key` | header values become `***` (names match in any case) |
+| `maskJsonKeys` | `access_token`, `refresh_token`, `id_token`, `password`, `client_secret`, `otp` | values become `***` in JSON bodies (recursive, any case; a pattern match when the JSON does not parse), form bodies, `postData.params`, `queryString` and the query or fragment of URLs and Location/Referer headers |
+| `maxBodyBytes` | 65536 | longer text bodies are cut on a UTF-8 boundary, with a note in `comment` |
+
+Every `cookies` entry's value is masked. Bodies with `encoding: base64` or a
+non-text MIME type are dropped, with a note in `comment`. Secrets are replaced
+before bodies are cut, so a cut never leaves part of a secret.
+
+## Summary
+
+`summarizeHar(har)` → `{ total, failed, slowest, byHost }`: `failed` counts
+status >= 400 or 0 (no response), `slowest` holds the five slowest requests
+(`{ method, url, status, timeMs }`, slowest first), `byHost` counts requests
+per `host[:port]`.
+
+## Tests
+
+`npm test -w @appolo/network`. A fake mitmdump (`src/test-support/fake-mitmdump.ts`)
+proxies HTTP, writes a HAR on SIGINT and can misbehave on request. When a real
+`mitmdump` is on PATH, one more test captures a request to a local server
+through it; otherwise that test is skipped.

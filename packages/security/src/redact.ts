@@ -13,6 +13,10 @@ export const REDACTED = '***';
 /** Secrets shorter than this are ignored: masking "a" or "1" would destroy the log. */
 export const MIN_SECRET_LENGTH = 3;
 
+/**
+ * The spellings `secret` can take inside logged text: plain, URL and form
+ * encoded, JSON-escaped, HTML-escaped and base64 / base64url fragments.
+ */
 function forms(secret: string): string[] {
   const out = new Set<string>([secret]);
   const enc = encodeURIComponent(secret);

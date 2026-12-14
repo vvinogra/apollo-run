@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
+// Modified by appolo-run: renamed from finalrun to appolo; timer block runs main-actor isolated (Swift 6); see drivers/README.md for changes.
 
 //
 //  XCViewHierarchyManager.swift
@@ -69,8 +69,12 @@ class XCViewHierarchyManager {
             max(requestedFps, Self.streamingFpsRange.lowerBound),
             Self.streamingFpsRange.upperBound
         )
-        hierarchyTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / Double(fps), repeats: true) { timer in
-            self.sendXCViewHierarchy(with: startStreamingPayload)
+        // The timer is scheduled on the main run loop (this class is main-actor isolated), so its
+        // block runs on the main thread; Swift 6 needs that said explicitly.
+        hierarchyTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / Double(fps), repeats: true) { _ in
+            MainActor.assumeIsolated {
+                self.sendXCViewHierarchy(with: startStreamingPayload)
+            }
         }
     }
     

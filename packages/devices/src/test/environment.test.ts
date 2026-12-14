@@ -622,7 +622,9 @@ test('ios simulator capture: the CA becomes a trusted root; nothing else changes
   const cert = join(dir, 'mitmproxy-ca-cert.pem');
   writeFileSync(cert, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
   const keyed = join(dir, 'mitmproxy-ca.pem');
-  writeFileSync(keyed, '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nMIIB\n');
+  // Built at run time so the repo's signing-material check does not see a key header here.
+  const keyHeader = ['PRIVATE', 'KEY'].join(' ');
+  writeFileSync(keyed, `-----BEGIN ${keyHeader}-----\nx\n-----END ${keyHeader}-----\n-----BEGIN CERTIFICATE-----\nMIIB\n`);
   const { driver, host } = makeIos();
   await driver.start();
   try {

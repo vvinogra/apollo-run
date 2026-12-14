@@ -58,9 +58,12 @@ const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b
  * one at the stored `index` that also contains the point counts, else a miss (index alone picks the
  * neighbour when a node inserted above shifts the indices by one; point alone picks a twin that
  * moved under it). What the hint adds over a role and index alone: a field still where the action
- * was recorded is found after the indices shifted or on another screen size. A field that moved
- * (a banner above the form) is a miss, run live: hints repeat, so a unique match elsewhere may be
- * another row's field, and a miss costs a model call where a wrong field is a silent wrong replay.
+ * was recorded is found after the indices shifted. A field that moved (a banner above the form) is a
+ * miss, run live: hints repeat, so a unique match elsewhere may be another row's field, and a miss
+ * costs a model call where a wrong field is a silent wrong replay. For the same reason a single
+ * visible `hintOnly` match with no id at a shifted index is a miss when the full hierarchy (hidden
+ * nodes included) holds more than one node with that hint and role: the recorded field may be gone
+ * (a recycled row, another carousel page) and a twin sit under the point.
  *
  * A selector with only a role (and index) matches only on the same screen, at the same index and
  * holding the point. A disabled match is a miss.
@@ -95,6 +98,12 @@ export function refind(selector: CachedSelector, hierarchy: readonly UiNode[], o
     }
     if (found && !named && !(options.point && inside(options.point, found.bounds))) {
       return { ok: false, reason: `the element matching ${describe(selector)} is not where the action was recorded (a selector with no text or label needs the recorded point)` };
+    }
+    // A lone visible match at a shifted index (several matches already need the stored index): a twin
+    // anywhere in the hierarchy, hidden ones included, means the recorded field may be gone.
+    if (found && hintOnly && selector.id === undefined && found.index !== selector.index) {
+      const twins = hierarchy.filter((n) => n.hint === selector.hint && (selector.role === undefined || n.role === selector.role)).length;
+      if (twins > 1) return { ok: false, reason: `the one visible element matching ${describe(selector)} is not at the recorded index and ${twins} elements in the hierarchy share its hint (it may be another field of the same template)` };
     }
   } else {
     if (!options.sameScreen) return { ok: false, reason: 'the selector has no id, text, label or hint and the screen differs' };

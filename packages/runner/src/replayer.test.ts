@@ -558,6 +558,32 @@ test('list rows share an id and a hint: after a scroll, the one row left elsewhe
   assert.equal(row.ok && row.node.index, 12);
 });
 
+test('a hint with no id: the one visible match at a shifted index is a miss when the hierarchy holds a twin, hidden ones included', async () => {
+  const screen = { width: 1080, height: 2400 };
+  const qty = (index: number, y: number, extra: Partial<UiNode> = {}): UiNode => hintField(index, y, { hint: 'Qty', bounds: { x: 800, y, width: 200, height: 120 }, ...extra });
+  // Recorded on the row at index 12, tapped at its centre. That row is gone (recycled, or the
+  // carousel moved on a page): another row's field sits under the point at index 14, and the rest
+  // of the list is hidden (off the visible page), so it is the only visible match.
+  const tapQty = { action: { type: 'tap' as const, target: { x: 900, y: 660 } }, selector: { hint: 'Qty', role: 'text_field', index: 12 }, before: 'a', after: 'b' };
+  const recycled = [qty(14, 600), qty(15, 800, { visibleToUser: false }), qty(16, 1000, { visibleToUser: false })];
+  assert.match(missReason(refind(tapQty.selector, recycled, { screen, point: tapQty.action.target })), /not at the recorded index and 3 elements in the hierarchy share its hint/);
+  const { driver, performed } = stubDriver(recycled);
+  const out = await replayOn(driver, [tapQty]);
+  assert.equal(out.kind, 'miss');
+  assert.deepEqual(performed, [], 'no row was tapped');
+  // At the recorded index the twins do not matter; with no twin (or one of another role) the shifted field is found.
+  const same = refind(tapQty.selector, [qty(12, 600), qty(15, 800, { visibleToUser: false })], { screen, point: tapQty.action.target });
+  assert.equal(same.ok && same.node.index, 12);
+  const alone = refind(tapQty.selector, [qty(14, 600)], { screen, point: tapQty.action.target });
+  assert.equal(alone.ok && alone.node.index, 14);
+  const otherRole = refind(tapQty.selector, [qty(14, 600), qty(15, 800, { role: 'button', visibleToUser: false })], { screen, point: tapQty.action.target });
+  assert.equal(otherRole.ok && otherRole.node.index, 14);
+  // With an id the rule does not apply: the id plus the point are the context, as for an id alone.
+  const withId = { id: 'qty', ...tapQty.selector };
+  const r = refind(withId, recycled.map((n) => ({ ...n, id: 'qty' })), { screen, point: tapQty.action.target });
+  assert.equal(r.ok && r.node.index, 14);
+});
+
 test('an entry recorded without a hint still parses and replays as before', async () => {
   const entry = entryOf([nextTapAction()]);
   const parsed = parseCacheFile(JSON.stringify({ schema: CACHE_SCHEMA_VERSION, testId: 't', platform: 'android', appVersion: '1', steps: [entry] }));

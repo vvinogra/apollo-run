@@ -74,7 +74,6 @@ function compiled(steps: ResolvedStep[]): CompiledTest {
 const base = { plan: '[→ step]', think: 'thinking' };
 const useFinger = (result: 'match' | 'no_match'): FakeStep => reply({ ...base, decision: { status: 'act', action: { type: 'biometric', result } } });
 const done = (): FakeStep => reply({ ...base, decision: { status: 'done', reason: 'unlocked' } });
-const failed = (): FakeStep => reply({ ...base, decision: { status: 'failed', reason: 'cannot answer the prompt' } });
 
 async function run(t: CompiledTest, planner: FakeStep[], input: Partial<RunTestInput> = {}): Promise<{ res: TestResult; app: FakeApp; calls: FakeCall[] }> {
   const clock = new FakeClock();
@@ -120,7 +119,9 @@ test('the agent answers the prompt with its biometric intent when the run allows
 
 test('without allowBiometrics the agent\'s biometric intent never reaches the device', async () => {
   const t = compiled([act('Unlock the app with your fingerprint')]);
-  const { res, app } = await run(t, [useFinger('match'), failed()]);
-  assert.notEqual(res.status, 'passed');
+  const { res, app, calls } = await run(t, [useFinger('match')]);
+  assert.equal(res.status, 'error');
+  assert.match(res.message, /biometric is not allowed/);
+  assert.equal(calls.length, 1, 'refused at the first plan');
   assert.deepEqual(biometrics(app), [], 'the device got no biometric action');
 });

@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { crc32, deflateSync } from 'node:zlib';
 import { AndroidDriver } from '../android/AndroidDriver.js';
+import { resolveAdbPath } from '../android/adb.js';
 import { DriverActionError } from '../types.js';
 
 /**
@@ -21,13 +23,17 @@ const serial = process.env['APPOLO_SMOKE_ANDROID'];
 const skip = !serial && 'set APPOLO_SMOKE_ANDROID=<serial>';
 const run = promisify(execFile);
 
+/** The same adb as the driver's, so a second adb version never restarts the server under it. */
+const ADB = resolveAdbPath();
+const RUN_OPTS = { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 };
+
 async function shell(...args: string[]): Promise<string> {
-  const { stdout } = await run('adb', ['-s', serial!, 'shell', ...args], { timeout: 30_000 });
+  const { stdout } = await run(ADB, ['-s', serial!, 'shell', ...args], RUN_OPTS);
   return stdout.trim();
 }
 
 async function adb(...args: string[]): Promise<string> {
-  const { stdout } = await run('adb', ['-s', serial!, ...args], { timeout: 30_000 });
+  const { stdout } = await run(ADB, ['-s', serial!, ...args], RUN_OPTS);
   return stdout.trim();
 }
 
@@ -64,7 +70,10 @@ function png(seed: number): Buffer {
 }
 
 const wifiOn = async (): Promise<string> => shell('settings', 'get', 'global', 'wifi_on');
-const mobileData = async (): Promise<string> => shell('settings', 'get', 'global', 'mobile_data');
+/** `mobile_data`, or the per-subscription `mobile_data<subId>` telephony writes on a multi-SIM device. */
+const mobileData = async (): Promise<string> => /^mobile_data\d*=(\d)/m.exec(await shell('settings', 'list', 'global'))?.[1] ?? '';
+/** The emulator console's current network speed and delay. */
+const emuNetwork = async (): Promise<string> => adb('emu', 'network', 'status');
 const httpProxy = async (): Promise<string> => shell('settings', 'get', 'global', 'http_proxy');
 
 test('environment actions on an Android emulator', { skip }, async (t) => {
@@ -94,14 +103,21 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
       await driver.perform({ type: 'set_network', mode: 'online', speed: 'edge', delay: 'gprs' });
       await until(wifiOn, (v) => v !== '0', 'wifi back on');
       await until(mobileData, (v) => v !== '0', 'mobile data back on');
+      const shaped = await emuNetwork();
       await driver.perform({ type: 'set_network', mode: 'online', speed: 'full', delay: 'none' });
+      const full = await emuNetwork();
+      assert.notEqual(shaped, full, `the edge/gprs presets changed the console's network status:\n${shaped}`);
     });
 
     await t.test('inject_image to the gallery is indexed by the media provider', async () => {
       const file = path.join(dir, 'qr.png');
-      writeFileSync(file, png(Date.now()));
+      const bytes = png(Date.now());
+      writeFileSync(file, bytes);
       await driver.perform({ type: 'inject_image', path: file, to: 'gallery' });
-      const listed = await shell('content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name:relative_path');
+      // The driver names the copy after its content (ImageStage): look for exactly this image.
+      const name = `appolo-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.png`;
+      const listed = await shell('content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name:relative_path', '--where', `"_display_name='${name}'"`);
+      assert.match(listed, new RegExp(`_display_name=${name.replace('.', '\\.')}`), `indexed: ${listed}`);
       assert.match(listed, /relative_path=Pictures\/appolo\//, 'the image sits in Pictures/appolo/');
     });
 
@@ -135,8 +151,11 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
     const port = 41_000 + (Date.now() % 1000);
     await driver.attachProxy!({ port }).catch(() => undefined);
     await driver.perform({ type: 'set_network', mode: 'offline' }).catch(() => undefined);
-    await driver.dispose();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await driver.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
   // Dispose reset everything the driver changed.
   await until(httpProxy, (v) => v === ':0' || v === 'null' || v === '', 'dispose reset the proxy');

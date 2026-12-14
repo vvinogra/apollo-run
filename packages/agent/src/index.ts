@@ -57,6 +57,7 @@ export {
   formatObservation,
   formatNode,
   keepNode,
+  insideClickable,
   listPriority,
   onScreen,
   screenSize,

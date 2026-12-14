@@ -112,3 +112,23 @@ test('sample app on Android: checked state only on checkable nodes, editable and
     await driver.dispose();
   }
 });
+
+test('sample app on Android: clickable flag on buttons, toggles and a clickable text, not on plain text (appolo-xcf.9)', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'help'));
+    for (const id of ['sign_in', 'remember', 'notifications', 'help']) assert.equal(byId(obs, id).clickable, true, `${id} is clickable`);
+    assert.equal(byId(obs, 'status').clickable, undefined, 'plain text is not clickable');
+    // The clickable plain text works.
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'help')) });
+    const after = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'status' && n.text === 'Help opened'));
+    assert.equal(byId(after, 'status').text, 'Help opened');
+  } finally {
+    await driver.dispose();
+  }
+});

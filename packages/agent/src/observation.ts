@@ -40,23 +40,43 @@ function named(n: UiNode): boolean {
   return Boolean(n.text || n.label || n.hint);
 }
 
-function interactive(n: UiNode): boolean {
-  return INTERACTIVE_ROLE.test(n.role) || Boolean(n.editable || n.scrollable) || n.checked !== undefined;
+/**
+ * Whether a node looks like something the user can act on: the driver says it is clickable, or its
+ * role, editable/scrollable flags or checked state say so. `insideClickable` marks a node within a
+ * clickable ancestor, such as the label of a Compose button whose click handler sits on the
+ * unnamed parent: tapping the label taps the button.
+ */
+function interactive(n: UiNode, insideClickable = false): boolean {
+  return n.clickable === true || insideClickable || INTERACTIVE_ROLE.test(n.role)
+    || Boolean(n.editable || n.scrollable) || n.checked !== undefined;
+}
+
+/** Indices of nodes that have a clickable ancestor (cycle-safe; children lists come from the driver). */
+export function insideClickable(hierarchy: readonly UiNode[]): Set<number> {
+  const byIndex = new Map(hierarchy.map((n) => [n.index, n]));
+  const out = new Set<number>();
+  const stack = hierarchy.filter((n) => n.clickable === true).flatMap((n) => n.children);
+  while (stack.length > 0) {
+    const i = stack.pop()!;
+    const node = byIndex.get(i);
+    if (out.has(i) || !node) continue;
+    out.add(i);
+    stack.push(...node.children);
+  }
+  return out;
 }
 
 /**
  * Hidden (`visibleToUser: false`) and zero-size nodes are never listed.
  * Planner: named elements that look interactive (finalrun kept only accessible images and buttons;
- * we also keep fields, toggles and scroll containers). Grounder: every visible element with
- * something to match on, so the index answer is reliable.
- * Known gap: `UiNode` has no `clickable` flag, so interactivity is guessed from the role and the
- * editable/scrollable/checked flags. A clickable Compose `view` or iOS `static_text` is therefore
- * listed to the grounder but not the planner, which still sees it in the screenshot.
+ * we also keep fields, toggles, scroll containers, clickable elements and the labels inside them).
+ * Grounder: every visible element with something to match on, so the index answer is reliable.
+ * iOS reports no clickable flag, so there interactivity is still guessed from the role.
  */
-export function keepNode(n: UiNode, mode: ObservationMode): boolean {
+export function keepNode(n: UiNode, mode: ObservationMode, ctx: { insideClickable?: boolean } = {}): boolean {
   if (area(n) === 0 || n.visibleToUser === false) return false;
-  if (mode === 'planner') return named(n) && interactive(n);
-  return named(n) || Boolean(n.id) || interactive(n);
+  if (mode === 'planner') return named(n) && interactive(n, ctx.insideClickable);
+  return named(n) || Boolean(n.id) || interactive(n, ctx.insideClickable);
 }
 
 /** Android roles come fully qualified (`android.widget.Button`); keep the last segment. */
@@ -225,7 +245,8 @@ export function formatObservation(
   const maxField = opts.limits?.maxFieldChars ?? 80;
   const size = screenSize(obs);
   // Hidden (visibleToUser false) and zero-size nodes go in keepNode; off-screen ones here, when the size is known.
-  const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode) && (!size || onScreen(n, size)));
+  const nested = insideClickable(obs.hierarchy);
+  const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode, { insideClickable: nested.has(n.index) }) && (!size || onScreen(n, size)));
   // Pick what fits by priority (stable sort keeps reading order within a priority), then list in reading order.
   // Pinned nodes come first and are listed even past the limits.
   const pin = new Set(opts.pin ?? []);

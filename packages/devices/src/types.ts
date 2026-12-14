@@ -40,6 +40,11 @@ export interface UiNode {
   scrollable?: boolean;
   editable?: boolean;
   selected?: boolean;
+  /**
+   * The element reacts to a tap (Android `is_clickable` or `is_long_clickable`). Absent means not
+   * reported: iOS snapshots carry no such flag, so iOS leaves it out.
+   */
+  clickable?: boolean;
   /** Android `is_visible_to_user`, kept only when the driver reports it. */
   visibleToUser?: boolean;
   hint?: string;

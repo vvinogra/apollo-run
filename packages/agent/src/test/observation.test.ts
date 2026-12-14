@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { actionable, formatObservation, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
+import { actionable, formatObservation, insideClickable, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
 import { node, observation } from '../testing/support.js';
 
 const button = node({ index: 7, role: 'android.widget.Button', text: 'Sign in', id: 'com.example:id/login' });
@@ -191,4 +191,22 @@ test('actionable: a tap target needs at least MIN_TARGET_SIZE x MIN_TARGET_SIZE 
   assert.equal(actionable(row({ x: 0, y: 9000, width: 2, height: 100 }), undefined), false);
   assert.equal(actionable(row({ x: 0, y: 9000, width: 4, height: 4 }), undefined), true);
   assert.equal(actionable(row({ x: 0, y: 1000, width: 1080, height: 200 }, { visibleToUser: false }), screen), false, 'hidden');
+});
+
+test('planner lists clickable plain views and the labels inside a clickable container (appolo-xcf.9)', () => {
+  // A plain TextView with a click handler, and a Compose-style button: an unnamed clickable
+  // container whose label is a plain text child, plus a grandchild one level further down.
+  const link = node({ index: 20, role: 'android.widget.TextView', text: 'Need help?', clickable: true });
+  const container = node({ index: 21, role: 'android.view.View', clickable: true, children: [22] });
+  const inner = node({ index: 22, role: 'android.view.View', children: [23] });
+  const composeLabel = node({ index: 23, role: 'android.widget.TextView', text: 'Continue' });
+  const plain = node({ index: 24, role: 'android.widget.TextView', text: 'Just text' });
+  const out = formatObservation(observation([link, container, inner, composeLabel, plain]), { mode: 'planner' });
+  assert.deepEqual([...out.listed.keys()], [20, 23]);
+});
+
+test('insideClickable survives a cycle and children that point nowhere', () => {
+  const a = node({ index: 0, role: 'View', clickable: true, children: [1, 99] });
+  const b = node({ index: 1, role: 'View', children: [0] });
+  assert.deepEqual([...insideClickable([a, b])].sort(), [0, 1]);
 });

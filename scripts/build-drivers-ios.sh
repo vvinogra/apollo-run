@@ -4,12 +4,47 @@
 # before the build instead of being committed, so it can never drift from the proto;
 # a SHA-256 manifest of the runner bundle is written for the host's install check.
 #
-# Builds the iOS XCUITest driver for the simulator.
+# Builds the iOS XCUITest driver.
+#   scripts/build-drivers-ios.sh                      simulator build (unsigned)
+#   scripts/build-drivers-ios.sh --device             signed build for real devices; needs
+#                                                     APPOLO_IOS_TEAM_ID (your Apple team id)
+#   scripts/build-drivers-ios.sh --device --unsigned  device build without signing (CI compile check)
+# Optional: APPOLO_IOS_BUNDLE_ID_PREFIX (default app.appolo) when your team cannot use the
+# app.appolo.* bundle ids. See docs/ios-real-devices.md. No signing material is stored here.
 # Needs: macOS, Xcode 16+, protoc, protoc-gen-swift (swift-protobuf 1.33.x) and
 # protoc-gen-grpc-swift-2 (grpc-swift-protobuf 2.1.x), e.g.
 #   brew install protobuf swift-protobuf
 #   (protoc-gen-grpc-swift-2 is built from https://github.com/grpc/grpc-swift-protobuf)
 set -euo pipefail
+
+MODE=simulator
+SIGN=yes
+for arg in "$@"; do
+  case "$arg" in
+    --device) MODE=device ;;
+    --unsigned) SIGN=no ;;
+    *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+if [[ "$SIGN" == no && "$MODE" != device ]]; then
+  printf -- '--unsigned only applies to --device (simulator builds are always unsigned)\n' >&2; exit 2
+fi
+BUNDLE_PREFIX="${APPOLO_IOS_BUNDLE_ID_PREFIX:-app.appolo}"
+if [[ ! "$BUNDLE_PREFIX" =~ ^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$ ]]; then
+  printf 'APPOLO_IOS_BUNDLE_ID_PREFIX must look like com.example.appolo, got: %s\n' "$BUNDLE_PREFIX" >&2; exit 2
+fi
+TEAM=""
+if [[ "$MODE" == device && "$SIGN" == yes ]]; then
+  TEAM="${APPOLO_IOS_TEAM_ID:-}"
+  if [[ -z "$TEAM" ]]; then
+    printf 'APPOLO_IOS_TEAM_ID is not set: a device build must be signed with your Apple development team.\n' >&2
+    printf 'Find the 10-character team id in Xcode > Settings > Accounts, or at developer.apple.com/account; see docs/ios-real-devices.md.\n' >&2
+    exit 2
+  fi
+  if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+    printf 'APPOLO_IOS_TEAM_ID must be the 10-character team id (letters and digits), got: %s\n' "$TEAM" >&2; exit 2
+  fi
+fi
 
 # Writes appolo-checksums.json (artifact file name -> SHA-256) into a directory.
 # The host refuses to install a helper whose hash differs (artemis #119). A
@@ -61,6 +96,42 @@ protoc \
 # Xcode project expects Generated/appolo/driver.pb.swift and driver.grpc.swift.
 test -f "$GENERATED/appolo/driver.pb.swift"
 test -f "$GENERATED/appolo/driver.grpc.swift"
+
+if [[ "$MODE" == device ]]; then
+  DEVICE_DERIVED="$IOS_ROOT/.derived-data-device"
+  DEVICE_PRODUCTS="$DEVICE_DERIVED/Build/Products"
+  rm -rf "$DEVICE_DERIVED"
+  SIGNING=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="")
+  PROVISIONING=()
+  if [[ "$SIGN" == yes ]]; then
+    # Command-line settings override the project's (unsigned, manual) target settings.
+    SIGNING=(CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$TEAM")
+    PROVISIONING=(-allowProvisioningUpdates)
+  fi
+  xcodebuild \
+    -project "$PROJECT_PATH" \
+    -scheme appolo-ios \
+    -configuration Debug \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath "$DEVICE_DERIVED" \
+    ${PROVISIONING[@]+"${PROVISIONING[@]}"} \
+    APPOLO_BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
+    "${SIGNING[@]}" \
+    build-for-testing
+  RUNNER_PATH="$DEVICE_PRODUCTS/Debug-iphoneos/appolo-ios-test-Runner.app"
+  [[ -d "$RUNNER_PATH" ]] || { printf 'Expected bundle not found: %s\n' "$RUNNER_PATH" >&2; exit 1; }
+  shopt -s nullglob
+  XCTESTRUNS=("$DEVICE_PRODUCTS"/*.xctestrun)
+  shopt -u nullglob
+  [[ ${#XCTESTRUNS[@]} -eq 1 ]] || { printf 'Expected one .xctestrun in %s, found %d\n' "$DEVICE_PRODUCTS" "${#XCTESTRUNS[@]}" >&2; exit 1; }
+  # Sidecar checksum: catches a runner that changed or got corrupted after this build
+  # (it cannot be pinned in the repo, because every team signs its own runner).
+  rm -f "$DEVICE_PRODUCTS/Debug-iphoneos/appolo-checksums.json"
+  write_checksums "$DEVICE_PRODUCTS/Debug-iphoneos" "$RUNNER_PATH"
+  printf 'iOS device runner built: %s\n' "${XCTESTRUNS[0]}"
+  printf 'appolo-run finds it there; or set APPOLO_IOS_DEVICE_XCTESTRUN=%s\n' "${XCTESTRUNS[0]}"
+  exit 0
+fi
 
 rm -rf "$DERIVED_DATA_PATH"
 xcodebuild \

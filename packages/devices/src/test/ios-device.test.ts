@@ -506,3 +506,19 @@ test('biometrics are refused on a physical iPhone, with nothing sent', async () 
     await driver.dispose();
   }
 });
+
+test('a custom runner bundle id from the build is used to find leftover runners', async () => {
+  const url = 'file:///private/var/containers/Bundle/Application/C1/appolo-ios-test-Runner.app/';
+  const custom = structuredClone(XCTESTRUN_V2) as typeof XCTESTRUN_V2 & Record<string, unknown>;
+  (custom.TestConfigurations[0]!.TestTargets[0] as Record<string, unknown>)['TestHostBundleIdentifier'] = 'com.example.qa.iosUITests.xctrunner';
+  const { driver, state } = makeDevice({
+    artifacts: deviceArtifacts(custom as unknown as PlistValue),
+    state: {
+      apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: RUNNER_URL }, { bundleIdentifier: 'com.example.qa.iosUITests.xctrunner', url }],
+      processes: [{ processIdentifier: 51, executable: `${url}appolo-ios-test-Runner` }, { processIdentifier: 52, executable: `${RUNNER_URL}appolo-ios-test-Runner` }],
+    },
+  });
+  await driver.start();
+  assert.deepEqual(state.calls.filter((c) => c.includes('terminate')).map((c) => c.at(-1)), ['51']);
+  await driver.dispose();
+});

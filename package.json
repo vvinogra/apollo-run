@@ -22,7 +22,8 @@
     "check:attribution": "node scripts/check-attribution.mjs",
     "changeset": "changeset",
     "version-packages": "changeset version",
-    "check:actions": "node scripts/check-pinned-actions.mjs"
+    "check:actions": "node scripts/check-pinned-actions.mjs",
+    "check:signing": "node scripts/check-signing-material.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.0",

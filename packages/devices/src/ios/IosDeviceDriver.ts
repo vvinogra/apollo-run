@@ -1,7 +1,7 @@
 /**
  * Real iPhone/iPad adapter. Same XCUITest runner and gRPC protocol as the
  * simulator; see docs/adr/0001-ios-real-device-transport.md and
- * openspec/changes/add-ios-real-devices/design.md.
+ * openspec/changes/archive/2026-12-14-add-ios-real-devices/design.md.
  *
  * Setup:
  * 1. Consent and checksum for the runner (as for simulators).

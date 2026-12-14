@@ -1,6 +1,6 @@
 /**
  * Per-session copies of the `.xctestrun` file that `xcodebuild build-for-testing`
- * writes for the device runner. See openspec/changes/add-ios-real-devices/design.md.
+ * writes for the device runner. See openspec/changes/archive/2026-12-14-add-ios-real-devices/design.md.
  *
  * The copy lives in the driver's private temp dir, so:
  * - `__TESTROOT__` (which xcodebuild resolves to the directory of the

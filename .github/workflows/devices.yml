@@ -266,6 +266,9 @@ jobs:
       - run: echo "$HOME/.appolo-swift-gen/bin" >> "$GITHUB_PATH"
       - name: Build the iOS driver
         run: scripts/build-drivers-ios.sh
+      # Real-device build without signing: catches device-only build breakage (no device in CI).
+      - name: Compile the iOS driver for real devices (unsigned)
+        run: scripts/build-drivers-ios.sh --device --unsigned
       - run: npm ci
       - run: npm run build
       # A simulator on the runtime that matches the selected Xcode's SDK, so the runner's XCTest

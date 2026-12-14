@@ -100,7 +100,7 @@ export function manifest(o: {
   if (o.versionName !== undefined) rootAttrs.push(a('versionName', 0x0101021c, o.versionName));
   rootAttrs.push({ name: 'package', value: o.pkg ?? 'com.example.app' });
   if (o.split !== undefined) rootAttrs.push({ name: 'split', value: o.split });
-  if (o.requiredSplitTypes !== undefined) rootAttrs.push(a('requiredSplitTypes', 0x01010660, o.requiredSplitTypes));
+  if (o.requiredSplitTypes !== undefined) rootAttrs.push(a('requiredSplitTypes', 0x0101064e, o.requiredSplitTypes));
   const sdk: XAttr[] = [];
   if (o.minSdk !== undefined) sdk.push(a('minSdkVersion', 0x0101020c, o.minSdk));
   if (o.targetSdk !== undefined) sdk.push(a('targetSdkVersion', 0x01010270, o.targetSdk));

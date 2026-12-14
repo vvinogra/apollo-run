@@ -80,8 +80,10 @@ test('binary XML: broken input throws AxmlError, never hangs or reads out of ran
   const endTags: number[] = [];
   for (let i = 8; i + 8 <= open.length; i += open.readUInt32LE(i + 4)) if (open.readUInt16LE(i) === 0x0103) endTags.push(i);
   assert.throws(() => parseAxml(dropChunk(open, endTags.at(-1)!)), /is never closed/);
-  // Many offsets pointing at one huge string: refused, without decoding it 200k times.
-  assert.throws(() => parseAxml(stringBomb()), /out of range|too many/);
+  // One huge string reads as '' (no check needs it); many offsets on one string just under the cap
+  // run out of the pool's decode budget instead of using gigabytes.
+  assert.equal(parseAxml(stringBomb(1, 600_000)).name, '');
+  assert.throws(() => parseAxml(stringBomb(2_000, 32_000, true)), /overlap beyond the pool size/);
   // Flip every byte once in a region: any error must be an AxmlError (or RangeError), never a crash of another kind.
   for (let i = 8; i < Math.min(good.length, 400); i += 3) {
     const b = Buffer.from(good); b[i] = b[i]! ^ 0xff;
@@ -97,10 +99,8 @@ function dropChunk(doc: Buffer, off: number): Buffer {
   return out;
 }
 
-/** A pool of 100k UTF-16 offsets all pointing at one 600k-unit string, then a root element using it. */
-function stringBomb(): Buffer {
-  const count = 100_000;
-  const units = 600_000;
+/** A pool of `count` UTF-16 offsets all pointing at one `units`-long string, and a root element; `useAll` adds an attribute per index. */
+function stringBomb(count: number, units: number, useAll = false): Buffer {
   const str = Buffer.alloc(4 + units * 2);
   str.writeUInt16LE(0x8000 | (units >>> 16), 0);
   str.writeUInt16LE(units & 0xffff, 2);
@@ -109,10 +109,18 @@ function stringBomb(): Buffer {
   header.writeUInt32LE(count, 8); header.writeUInt32LE(28 + count * 4, 20);
   const pool = Buffer.concat([header, Buffer.alloc(count * 4), str]);
   pool.writeUInt32LE(pool.length, 4);
-  const el = Buffer.alloc(16 + 20);
+  const attrs = useAll ? count : 0;
+  const el = Buffer.alloc(16 + 20 + attrs * 20);
   el.writeUInt16LE(0x0102, 0); el.writeUInt16LE(16, 2); el.writeUInt32LE(el.length, 4);
-  el.writeUInt32LE(0xffffffff, 16); el.writeUInt32LE(0, 20); el.writeUInt16LE(20, 24); el.writeUInt16LE(20, 26);
-  const doc = Buffer.concat([Buffer.alloc(8), pool, el]);
+  el.writeUInt32LE(0xffffffff, 16); el.writeUInt32LE(0, 20); el.writeUInt16LE(20, 24); el.writeUInt16LE(20, 26); el.writeUInt16LE(attrs, 28);
+  for (let i = 0; i < attrs; i++) {
+    const a = 36 + i * 20;
+    el.writeUInt32LE(0xffffffff, a); el.writeUInt32LE(i, a + 4); el.writeUInt32LE(0xffffffff, a + 8);
+    el.writeUInt16LE(8, a + 12); el[a + 15] = 0x10;
+  }
+  const close = Buffer.alloc(24);
+  close.writeUInt16LE(0x0103, 0); close.writeUInt16LE(16, 2); close.writeUInt32LE(24, 4); close.writeUInt32LE(0xffffffff, 16);
+  const doc = Buffer.concat([Buffer.alloc(8), pool, el, close]);
   doc.writeUInt16LE(0x0003, 0); doc.writeUInt16LE(8, 2); doc.writeUInt32LE(doc.length, 4);
   return doc;
 }

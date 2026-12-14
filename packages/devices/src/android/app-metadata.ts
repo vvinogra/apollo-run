@@ -49,6 +49,7 @@ const ATTR = {
   debuggable: 0x0101000f,
   testOnly: 0x01010272,
   isSplitRequired: 0x01010591,
+  requiredSplitTypes: 0x0101064e,
   name: 0x01010003,
   value: 0x01010024,
 } as const;
@@ -117,7 +118,7 @@ export function readAndroidAppMetadata(path: string): AndroidAppMetadata {
   const versionCode = code === undefined ? undefined : code >>> 0;
   const metaData = app ? app.children.filter((c) => c.name === 'meta-data') : [];
   const requiresSplits = (app ? axmlAttr(app, 'isSplitRequired', ATTR.isSplitRequired) === true : false)
-    || asString(axmlAttr(root, 'requiredSplitTypes')) !== undefined
+    || asString(axmlAttr(root, 'requiredSplitTypes', ATTR.requiredSplitTypes)) !== undefined
     || metaData.some((m) => axmlAttr(m, 'name', ATTR.name) === 'com.android.vending.splits.required' && axmlAttr(m, 'value', ATTR.value) === true);
   const targetSdk = usesSdk ? asInt(axmlAttr(usesSdk, 'targetSdkVersion', ATTR.targetSdkVersion)) : undefined;
   const versionName = asString(axmlAttr(root, 'versionName', ATTR.versionName));

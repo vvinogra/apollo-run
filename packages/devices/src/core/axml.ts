@@ -55,7 +55,7 @@ const TYPE_INT_BOOLEAN = 0x12;
 const MAX_STRINGS = 200_000;
 const MAX_ELEMENTS = 200_000;
 const MAX_DEPTH = 256;
-/** No manifest string needs more; a longer one is a broken or hostile file. */
+/** Longer strings are read as '' (no check needs them); also bounds a single decode. */
 const MAX_STRING_BYTES = 64 * 1024;
 
 function u16(buf: Buffer, off: number, end: number): number {
@@ -86,6 +86,9 @@ function readStringPool(buf: Buffer, start: number, end: number): StringPool {
   if (count > 0 && (stringsStart < headerSize || base > end)) throw new AxmlError('string pool data is out of range');
   const utf8 = (flags & UTF8_FLAG) !== 0;
   const cache = new Map<number, string>();
+  // Real pools never overlap, so all their strings together fit in the chunk. Overlapping
+  // offsets (many indices on one string) are the only way past this budget.
+  let budget = 2 * (end - start);
   const decode = (i: number): string => {
     let p = base + u32(buf, start + headerSize + i * 4, end);
     if (utf8) {
@@ -96,7 +99,10 @@ function readStringPool(buf: Buffer, start: number, end: number): StringPool {
       };
       len();
       const bytes = len();
-      if (bytes > MAX_STRING_BYTES || p + bytes > end) throw new AxmlError('string pool entry is out of range');
+      if (p + bytes > end) throw new AxmlError('string pool entry is out of range');
+      // No check reads a string this long (a long meta-data value, say): keep the document readable without it.
+      if (bytes > MAX_STRING_BYTES) return '';
+      charge(bytes);
       return buf.toString('utf8', p, p + bytes);
     }
     let units = u16(buf, p, end);
@@ -105,9 +111,15 @@ function readStringPool(buf: Buffer, start: number, end: number): StringPool {
       units = ((units & 0x7fff) << 16) | u16(buf, p, end);
       p += 2;
     }
-    if (units * 2 > MAX_STRING_BYTES || p + units * 2 > end) throw new AxmlError('string pool entry is out of range');
+    if (p + units * 2 > end) throw new AxmlError('string pool entry is out of range');
+    if (units * 2 > MAX_STRING_BYTES) return '';
+    charge(units * 2);
     return buf.toString('utf16le', p, p + units * 2);
   };
+  function charge(bytes: number): void {
+    budget -= bytes;
+    if (budget < 0) throw new AxmlError('string pool strings overlap beyond the pool size');
+  }
   return {
     count,
     get(i: number): string {

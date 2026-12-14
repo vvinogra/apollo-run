@@ -226,6 +226,23 @@ and sent with the same guarantees as a whole file. A range that starts at or pas
 or invalid range (`b` < `a`), a request with `If-Range` (there is no ETag to match) and HEAD get
 the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
 
+## Tests
+
+- `npm test -w @appolo/report-web`: the model, views, live feed and video sync in Node with fakes
+  (no DOM), and the server over HTTP. `src/report-web-spec.test.ts` maps every scenario of the
+  report-web spec to the tests that cover it and fails when one is missing or renamed.
+- `npm run test:e2e-report` (after `npm run build`; `npm test` runs it too): the viewer in headless
+  Chromium through Playwright (`scripts/e2e/report-web.test.mjs`). It runs `appolo run` on fake
+  devices with scripted models into a temp artifacts dir, serves it with `serveReport` and drives
+  the page: run list to timeline, a step's screenshot, verdict source, cost and cache, a failed
+  test, remembered values and secrets in no page or response, the session token, a recording that
+  seeks per step (byte ranges, the screenshot over it until seeked, the step played marked), and a
+  run in progress that gains a step without a reload. Playwright is not a dependency: it is loaded
+  from `NODE_PATH` or a global install, and without it, or when Chromium does not launch, the
+  tests are skipped with the reason. The video test needs `ffmpeg` with libx264 on PATH (it makes
+  the recording), else it is skipped. `APPOLO_E2E_SHOTS=<dir>` saves a screenshot of each page
+  checked there, for debugging; they are not committed.
+
 ## Not yet
 
 Live updates of the run list itself, and `appolo report serve` in the CLI.

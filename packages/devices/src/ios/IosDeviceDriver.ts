@@ -23,7 +23,7 @@ import { CaptureProcess } from '../core/capture.js';
 import { awaitDriverReady } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { attachRing, defaultSpawner, LineRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
-import { assertAppId } from '../core/quote.js';
+import { assertAppId, assertCoordinates } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
@@ -420,8 +420,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
         this.unsupported('set_permissions', 'there is no simctl privacy on a device, and XCTest cannot grant or deny (its resetAuthorizationStatus could serve unset; not wired yet)');
         break;
       case 'set_location':
-        this.unsupported('set_location', 'location simulation is only available on simulators for now');
-        break;
+        // The runner sets XCUIDevice.location; bad coordinates never reach it.
+        assertCoordinates(action.lat, action.lon);
+        return false;
       case 'launch_app': {
         assertAppId(action.appId);
         if (action.permissions && Object.keys(action.permissions).length > 0) {

@@ -9,7 +9,7 @@ import { DriverActionError, DriverNotReadyError } from '../types.js';
 import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
 import { CleanupStack, sharedSignalCleanup, type SignalCleanup } from './cleanup.js';
 import { parseHierarchy } from './hierarchy.js';
-import { assertFinite } from './quote.js';
+import { assertCoordinates, assertFinite } from './quote.js';
 import { pollUntilStable } from './stable.js';
 import { abortError } from './process.js';
 import { systemClock, type Clock } from './clock.js';
@@ -231,7 +231,7 @@ export abstract class GrpcDriverBase implements Driver {
         return;
       case 'deep_link': await this.write('openDeepLink', { url: action.url }, signal); return;
       case 'set_location':
-        assertFinite('set_location', action.lat, action.lon);
+        assertCoordinates(action.lat, action.lon);
         await this.write('setLocation', { latitude: action.lat, longitude: action.lon }, signal);
         return;
       case 'set_appearance':

@@ -2,6 +2,7 @@
 // XCUITest driver; uses XCUITest public API only. Not compiled in CI yet (needs
 // Xcode); see drivers/README.md.
 
+import CoreLocation
 import Foundation
 import UIKit
 import XCTest
@@ -105,6 +106,17 @@ enum AppoloActions {
             return (true, "")
         }
         return (false, "SetAppearance needs iOS 17+; the host uses `simctl ui appearance` instead")
+    }
+
+    /// Simulated device location for every app (XCUIDevice.location, iOS 16.4+; the runner
+    /// targets 18). Works on real devices too, where the host has no simctl. It lasts until
+    /// the runner stops.
+    static func setLocation(latitude: Double, longitude: Double) -> (Bool, String) {
+        guard latitude.isFinite, longitude.isFinite, abs(latitude) <= 90, abs(longitude) <= 180 else {
+            return (false, "SetLocation: coordinates out of range: \(latitude),\(longitude)")
+        }
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: latitude, longitude: longitude))
+        return (true, "")
     }
 
     /// `-AppleLanguages (de-DE)` / `-AppleLocale de_DE` launch arguments for the pending locale.

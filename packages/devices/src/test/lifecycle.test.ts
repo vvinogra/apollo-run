@@ -329,3 +329,15 @@ test('iOS runner bundle is checked with the tree hash the build script writes', 
   assert.ok(ok.host.simctlCommands().some((c) => c.startsWith('simctl install AAAA-BBBB')));
   await ok.driver.dispose();
 });
+
+test('Android set_location: out-of-range or non-finite coordinates never reach the driver', async () => {
+  const a = makeAndroid();
+  await a.driver.start();
+  const sent = (): number => a.rpc.methods().filter((m) => m === 'setLocation').length;
+  await assert.rejects(a.driver.perform({ type: 'set_location', lat: 91, lon: 1 }), /out of range/);
+  await assert.rejects(a.driver.perform({ type: 'set_location', lat: 1, lon: Number.POSITIVE_INFINITY }), /finite/);
+  assert.equal(sent(), 0);
+  await a.driver.perform({ type: 'set_location', lat: 52.5, lon: 13.4 });
+  assert.equal(sent(), 1);
+  await a.driver.dispose();
+});

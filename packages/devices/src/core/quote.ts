@@ -1,4 +1,5 @@
 import { assertDeepLink } from '@appolo/security';
+import { DriverActionError } from '../types.js';
 /**
  * `adb shell a b c` joins its arguments with spaces and hands the result to
  * the device's `sh -c`. Passing an argument array on the host is therefore not
@@ -37,4 +38,10 @@ export function assertUrl(url: string): string {
 
 export function assertFinite(name: string, ...values: number[]): void {
   for (const v of values) if (!Number.isFinite(v)) throw new TypeError(`${name} must be a finite number, got ${v}`);
+}
+
+/** set_location coordinates: finite, latitude within ±90 and longitude within ±180. */
+export function assertCoordinates(lat: number, lon: number): void {
+  assertFinite('set_location', lat, lon);
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new DriverActionError('set_location', `coordinates out of range: ${lat},${lon}`);
 }

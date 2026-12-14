@@ -19,6 +19,7 @@ import {
   assertDeepLink, assertPackageName, isEmulatorSerial,
 } from '@appolo/security';
 import type { BiometricResult, DriverAction } from '../types.js';
+import { assertPushContent } from '../core/push.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
@@ -308,6 +309,9 @@ export class AndroidDriver extends GrpcDriverBase {
       case 'biometric':
         await this.biometric(action.result, signal);
         return true;
+      case 'send_push':
+        await this.sendPush(action, signal);
+        return true;
       case 'launch_app':
         assertPackageName(action.appId);
         this.assertInsideLock('launch_app', action.appId);
@@ -359,6 +363,43 @@ export class AndroidDriver extends GrpcDriverBase {
     }
   }
 
+  /**
+   * With `androidAction`: `am broadcast -p <app> -a <action> --es title .. --es body .. --es k v`
+   * to the app's exported receiver (the policy keeps it inside the locked app). Without it: a
+   * notification posted by the shell, `cmd notification post -t <title> appolo <body>`.
+   */
+  private async sendPush(p: Extract<DriverAction, { type: 'send_push' }>, signal?: AbortSignal): Promise<void> {
+    assertPackageName(p.appId);
+    this.assertInsideLock('send_push', p.appId);
+    assertPushContent(p);
+    let r;
+    if (p.androidAction) {
+      // `am broadcast` reports result=0 whether or not anything received it, and the system drops a
+      // broadcast to a non-exported receiver at delivery: check for an exported receiver first.
+      const q = await this.adb.shell(this.serial, ['cmd', 'package', 'query-receivers', '-a', p.androidAction, '-p', p.appId], { signal });
+      const receivers = q.code === 0 ? receiverExports(q.stdout, p.appId) : [];
+      if (!receivers.includes(true)) {
+        throw new DriverActionError('send_push', receivers.length
+          ? `${p.appId}'s receiver for ${p.androidAction} is not exported, so the shell cannot reach it: set android:exported="true" on the debug receiver`
+          : `${p.appId} has no receiver for ${p.androidAction}: add an exported debug receiver for that action`);
+      }
+      const extras = Object.entries({ title: p.title, body: p.body, ...(p.data ?? {}) }).flatMap(([k, v]) => ['--es', k, v]);
+      r = await this.adb.shell(this.serial, ['am', 'broadcast', '-p', p.appId, '-a', p.androidAction, ...extras], { signal });
+    } else {
+      if (p.data && Object.keys(p.data).length) {
+        throw new DriverActionError('send_push', 'data needs android_action: a notification posted by the shell cannot carry data to the app');
+      }
+      if (p.title.startsWith('-') || p.body.startsWith('-')) {
+        throw new DriverActionError('send_push', 'a shell-posted notification cannot start its title or body with "-" (cmd would read it as an option); use android_action');
+      }
+      r = await this.adb.shell(this.serial, ['cmd', 'notification', 'post', '-t', p.title, 'appolo', p.body], { signal });
+    }
+    // The `Broadcasting: Intent { act=... }` echo names the action, which may itself contain "Error".
+    const out = (r.stdout + r.stderr).split('\n').filter((l) => !l.startsWith('Broadcasting:')).join('\n').trim();
+    // `cmd notification post` needs API 29+; older releases print "Unknown command" and exit 0.
+    if (r.code !== 0 || /\bException\b|^Error|Unknown command|^usage:/im.test(out)) throw new DriverActionError('send_push', out.slice(0, 500) || `exit ${r.code}`);
+  }
+
   private async applyPermissions(appId: string, perms: Record<string, 'grant' | 'deny'>, signal?: AbortSignal): Promise<void> {
     assertPackageName(appId);
     this.assertInsideLock('set_permissions', appId);
@@ -405,6 +446,18 @@ export class AndroidDriver extends GrpcDriverBase {
     this.logs = null;
     await this.cleanup.runOne('logcat');
   }
+}
+
+/**
+ * The `exported` flag of each of `appId`'s receivers in `cmd package query-receivers` output
+ * (one ResolveInfo dump per receiver, starting "Receiver #n:" or "ResolveInfo"; its ActivityInfo
+ * holds the component name and `exported=true|false`).
+ */
+export function receiverExports(out: string, appId: string): boolean[] {
+  return out.split(/^(?=\s*(?:Receiver #\d+:|ResolveInfo\{))/m)
+    // The dump names the app as `packageName=<app>` (ActivityInfo) and/or in `<app>/.Receiver`.
+    .filter((block) => block.includes(`${appId}/`) || new RegExp(`\\bpackageName=${appId.replace(/\./g, '\\.')}\\s`).test(block))
+    .map((block) => /\bexported=true\b/.test(block));
 }
 
 export const ANDROID_ENROLL_HINT = 'no fingerprint is enrolled on this emulator: set a screen lock PIN and enroll finger 1 '

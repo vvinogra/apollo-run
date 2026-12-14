@@ -9,8 +9,8 @@
 
 ## 2. Push notifications (appolo-biy.2)
 
-- [ ] 2.1 `send_push` driver action: `simctl push` with stdin JSON; Android notification post or broadcast to the locked app
-- [ ] 2.2 Tests: argument arrays, payload validation, fakes
+- [x] 2.1 `send_push` driver action: `simctl push` with stdin JSON; Android notification post or broadcast to the locked app
+- [x] 2.2 Tests: argument arrays, payload validation, fakes
 
 ## 3. Network shaping and offline mode (appolo-biy.3)
 

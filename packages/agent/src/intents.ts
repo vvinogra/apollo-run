@@ -93,7 +93,10 @@ export type ActionIntentType = ActionIntent['type'];
 // Compile-time link to @appolo/devices: every DriverAction kind has an intent, and every intent
 // except `wait` is a DriverAction kind. Adding a driver action without an intent fails the build.
 type AssertNever<T extends never> = T;
-export type _EveryDriverActionHasIntent = AssertNever<Exclude<DriverAction['type'], ActionIntentType>>;
+/** Driver actions only a test author may use (the `device:` step); the planner has no intent for them. */
+export const AUTHOR_ONLY_ACTIONS = ['send_push'] as const;
+export type AuthorOnlyAction = (typeof AUTHOR_ONLY_ACTIONS)[number];
+export type _EveryDriverActionHasIntent = AssertNever<Exclude<DriverAction['type'], ActionIntentType | AuthorOnlyAction>>;
 export type _EveryIntentIsADriverAction = AssertNever<Exclude<ActionIntentType, DriverAction['type'] | 'wait'>>;
 
 /** Intents that need a grounded point before they can be performed. */

@@ -149,3 +149,92 @@ test('android biometric: an abort during the hold still lifts the finger', async
     await driver.dispose();
   }
 });
+
+/** `cmd package query-receivers` output for one receiver of com.example.app (ResolveInfo dump). */
+function receiverDump(exported: boolean): string {
+  return ['Receiver #0:', '  priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false',
+    '  ActivityInfo:', '    name=com.example.app.debug.PushReceiver', '    packageName=com.example.app',
+    `    enabled=true exported=${exported} directBootAware=false`, '    taskAffinity=null targetActivity=null persistableMode=PERSIST_ROOT_ONLY',
+    '    ApplicationInfo:', '      packageName=com.example.app', '      enabled=true minSdkVersion=26 targetSdkVersion=34', ''].join('\n');
+}
+
+test('receiver dumps: several receivers, exported or not', async () => {
+  const { receiverExports } = await import('../android/AndroidDriver.js');
+  assert.deepEqual(receiverExports(receiverDump(true), 'com.example.app'), [true]);
+  assert.deepEqual(receiverExports(receiverDump(false) + receiverDump(true).replace('Receiver #0', 'Receiver #1'), 'com.example.app'), [false, true]);
+  assert.deepEqual(receiverExports('No receivers found\n', 'com.example.app'), []);
+  assert.deepEqual(receiverExports(receiverDump(true), 'com.other.app'), []);
+  assert.deepEqual(receiverExports(`2 receivers found:\n${receiverDump(true)}`, 'com.example.ap'), [], 'no prefix match');
+  assert.deepEqual(receiverExports(receiverDump(true).replace('com.example.app/.debug.PushReceiver', ''), 'com.example.app'), [true], 'packageName= identifies the app');
+});
+
+test('android push: a shell notification, or a broadcast with extras to the app receiver', async () => {
+  const host = new FakeHost();
+  host.hooks.push((c) => (c.args.includes('broadcast') ? { code: 0, stdout: `Broadcasting: Intent { act=${c.args[c.args.indexOf('-a') + 1]} pkg=com.example.app }\nBroadcast completed: result=0\n`, stderr: '' } : undefined));
+  host.hooks.push((c) => {
+    if (!c.args.includes('query-receivers')) return undefined;
+    const action = c.args[c.args.indexOf('-a') + 1]!;
+    if (action.endsWith('NOBODY')) return { code: 0, stdout: 'No receivers found\n', stderr: '' };
+    return { code: 0, stdout: receiverDump(!action.endsWith('PRIVATE')), stderr: '' };
+  });
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Sale', body: '50% off; $(reboot)' });
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Order', body: 'Shipped', data: { order_id: '42' }, androidAction: 'com.example.app.DEBUG_PUSH' });
+    const cmds = host.adbCommands();
+    assert.ok(cmds.includes("shell cmd notification post -t Sale appolo '50% off; $(reboot)'"), cmds.join('\n'));
+    assert.ok(cmds.includes('shell cmd package query-receivers -a com.example.app.DEBUG_PUSH -p com.example.app'));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.PRIVATE' }), /is not exported/);
+    assert.ok(cmds.includes('shell am broadcast -p com.example.app -a com.example.app.DEBUG_PUSH --es title Order --es body Shipped --es order_id 42'));
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.SecurityErrorPush' });
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.NOBODY' }), /has no receiver for com\.example\.app\.NOBODY/);
+    assert.ok(!host.adbCommands().some((c) => c.includes('NOBODY') && c.includes('broadcast')), 'nothing broadcast without a receiver');
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, ''])), androidAction: 'com.example.app.DEBUG_PUSH' });
+    const n = host.calls.length;
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: { k: 'v' } }), /data needs android_action/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: '', body: 'B' }), /title must be one line/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'a\nb' }), /body must be one line/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: { aps: 'x' }, androidAction: 'com.example.app.P' }), /invalid data key/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'bad action' }), /invalid Android broadcast action/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'x;rm', title: 'T', body: 'B' }), /invalid package name/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: '-50% off' }), /cannot start its title or body with "-"/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`k${i}`, 'v'])), androidAction: 'com.example.app.DEBUG_PUSH' }), /at most 30 data entries/);
+    assert.equal(host.calls.length, n, 'nothing ran for refused pushes');
+    host.hooks.unshift((c) => (c.args.includes('notification') ? { code: 0, stdout: 'Unknown command: post\n', stderr: '' } : undefined));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B' }), /Unknown command/, 'API < 29 says so with exit 0');
+    host.hooks.unshift((c) => (c.args.includes('notification') ? { code: 255, stdout: '', stderr: 'java.lang.SecurityException: denied' } : undefined));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B' }), /SecurityException/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android push stays inside the locked app', async () => {
+  const { driver } = makeAndroid();
+  await driver.start();
+  try {
+    driver.setLockedPackage?.('com.example.app');
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.other.app', title: 'T', body: 'B', androidAction: 'com.other.app.P' }), /outside the locked app/);
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('ios push: simctl push with the APNs JSON on stdin, capped at 4 KB', async () => {
+  const { driver, host } = makeIos();
+  await driver.start();
+  try {
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Hi', body: 'Sale "today"', data: { deal: '7' } });
+    const call = host.calls.filter((c) => c.file === 'xcrun').at(-1)!;
+    assert.deepEqual(call.args, ['simctl', 'push', 'AAAA-BBBB', 'com.example.app', '-']);
+    assert.deepEqual(JSON.parse(String(call.opts?.input)), { aps: { alert: { title: 'Hi', body: 'Sale "today"' }, sound: 'default' }, deal: '7' });
+    const data = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`k${i}`, 'x'.repeat(1000)]));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data }), /APNs allows 4096/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.P' }), /Android only/);
+    host.hooks.push((c) => (c.args.includes('push') ? { code: 1, stdout: '', stderr: 'Invalid device: AAAA-BBBB' } : undefined));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B' }), /Invalid device/);
+  } finally {
+    await driver.dispose();
+  }
+});

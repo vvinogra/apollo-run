@@ -251,6 +251,8 @@ export abstract class GrpcDriverBase implements Driver {
         }, signal, 60_000);
         return;
       case 'kill_app': await this.write('killApp', { packageName: action.appId }, signal); return;
+      case 'send_push':
+        throw new DriverActionError('send_push', `push notifications are not supported on ${this.device.platform} ${this.device.kind} devices`);
       case 'biometric':
         // Host-only: adapters that support it handle it in performOnHost.
         throw new DriverActionError('biometric', `biometrics are not supported on ${this.device.platform} ${this.device.kind} devices`);

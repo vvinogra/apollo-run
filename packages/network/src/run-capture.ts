@@ -190,6 +190,8 @@ export class RunNetworkCapture {
     this.disposed = true;
     try {
       await Promise.allSettled([this.cleanup.runAll(), ...[...this.live].map((c) => this.release(c))]);
+      // Again: a capture that was still starting may have made mitmproxy recreate it.
+      rmSync(this.confdir, { recursive: true, force: true });
     } finally {
       this.unregisterSignal();
       (this.opts.exitTarget ?? process).off('exit', this.onExit);
@@ -207,7 +209,11 @@ export class RunNetworkCapture {
       }
     }
     this.live.clear();
-    rmSync(this.confdir, { recursive: true, force: true });
+    try {
+      rmSync(this.confdir, { recursive: true, force: true });
+    } catch {
+      // A throw in an exit listener would skip the others and change the exit code.
+    }
     this.unregisterSignal();
     (this.opts.exitTarget ?? process).off('exit', this.onExit);
   }
@@ -245,6 +251,8 @@ async function startSession(
     abort: async () => {
       aborted = true;
       await release(capture).catch(() => undefined);
+      // A finish already past its write: the runner reported no HAR, so none stays.
+      rmSync(path.join(dir, NETWORK_HAR_FILE), { force: true });
     },
     finish: async (scrub): Promise<CaptureSummary> => {
       if (finished) throw new Error('network capture already finished');
@@ -276,8 +284,8 @@ async function startSession(
           problems.push(`stopping mitmdump failed: ${firstLine(err)}`);
         }
         const crash = capture.crash;
-        // A cancelled run: Ctrl-C in a terminal reaches mitmdump too, which is not a crash.
-        if (crash && !signal.aborted) {
+        // A cancelled run: Ctrl-C in a terminal sends SIGINT to mitmdump too; its clean shutdown is not a crash.
+        if (crash && !(signal.aborted && (crash.signal === 'SIGINT' || crash.exitCode === 0))) {
           // Not its stderr: a traceback can print a request with its URL, unmasked.
           const how = crash.signal ? `signal ${crash.signal}` : `code ${String(crash.exitCode)}`;
           problems.push(`mitmdump exited during the test (${how}); requests after that were not captured`);

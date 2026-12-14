@@ -145,15 +145,22 @@ test('a mitmdump that crashes mid-test: a problem without its stderr, no HAR', a
   assert.deepEqual(d.log, ['attach:ca', 'detach'], 'the proxy is reset even so');
 });
 
-test('a crash after the test was cancelled is not reported (Ctrl-C reaches mitmdump too)', async (t) => {
+test('a clean shutdown after the test was cancelled is not reported (Ctrl-C reaches mitmdump too); a crash still is', async (t) => {
   const root = await tmp(t);
-  const run = await RunNetworkCapture.open(options(root, 'crash', { capture: { readyGraceMs: 10 } }));
+  const run = await RunNetworkCapture.open(options(root, 'sigint-300', { capture: { readyGraceMs: 10 } }));
   t.after(() => run.dispose());
   const ac = new AbortController();
   const session = await run.hook(path.join(root, 'a')).start(device('android', () => new Promise((r) => setTimeout(r, 600))), ac.signal);
   ac.abort();
   const summary = await session.finish(scrub);
   assert.equal(summary.problem, undefined);
+  assert.equal(summary.har, NETWORK_HAR_FILE, 'the HAR it wrote on the way out is kept');
+  const crashing = await RunNetworkCapture.open(options(root, 'crash', { capture: { readyGraceMs: 10 } }));
+  t.after(() => crashing.dispose());
+  const ac2 = new AbortController();
+  const s2 = await crashing.hook(path.join(root, 'b')).start(device('android', () => new Promise((r) => setTimeout(r, 600))), ac2.signal);
+  ac2.abort();
+  assert.match((await s2.finish(scrub)).problem ?? '', /exited during the test \(code 5\)/, 'a budget stop does not hide a real crash');
 });
 
 test('a proxy reset that fails or hangs is a problem and proxyReset is false', async (t) => {
@@ -176,6 +183,11 @@ test('abort kills the capture and a late finish writes nothing', async (t) => {
   assert.ok((await leftovers(root)).some((f) => f.startsWith('appolo-network-')), 'the raw HAR dir exists while it runs');
   await session.abort();
   const late = await session.finish(scrub);
+  // An abort that lands after finish wrote the HAR removes it too.
+  const other = await run.hook(path.join(root, 'tests', 'b')).start(device(), signal());
+  assert.equal((await other.finish(scrub)).har, NETWORK_HAR_FILE);
+  await other.abort();
+  assert.equal(existsSync(path.join(root, 'tests', 'b', NETWORK_HAR_FILE)), false);
   assert.equal(late.har, undefined);
   assert.equal(existsSync(path.join(dir, NETWORK_HAR_FILE)), false);
   await run.dispose();

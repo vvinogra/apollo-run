@@ -160,8 +160,9 @@ export class Adb {
     return parseAdbDevices(await this.checked(undefined, ['devices', '-l'], opts));
   }
 
-  async getprop(serial: string, key: string, signal?: AbortSignal): Promise<string> {
-    return (await this.shellChecked(serial, ['getprop', key], { timeoutMs: 10_000, ...(signal ? { signal } : {}) })).trim();
+  /** One system property; `opts` may shorten the 10 s timeout and cancel it. */
+  async getprop(serial: string, key: string, opts?: Pick<RunOptions, 'signal' | 'timeoutMs'>): Promise<string> {
+    return (await this.shellChecked(serial, ['getprop', key], { timeoutMs: 10_000, ...opts })).trim();
   }
 
   /**

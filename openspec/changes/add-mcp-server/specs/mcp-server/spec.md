@@ -95,15 +95,120 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
 
 ### Requirement: Host-agent mode
-`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.
+`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set
 - **THEN** observe and act still work
 
+#### Scenario: Stale index
+- **WHEN** act names an element index and the screen no longer shows that element as the last observation did
+- **THEN** the call is a tool error and nothing is performed
+
+#### Scenario: Outside the app
+- **WHEN** act launches an app other than the session's, or asks for clearState without the user's opt-in
+- **THEN** the call is refused and nothing reaches the device
+
+#### Scenario: Device used by a run
+- **WHEN** a run of the server holds the only matching device and the agent calls acquire_device
+- **THEN** the call is refused, saying a run uses the device
+
+#### Scenario: Run behind the host session
+- **WHEN** the host session holds every device a new run could use (of its platform, else of the platforms its env names an app for)
+- **THEN** the run is refused, naming release_device
+
+#### Scenario: Call cut short
+- **WHEN** an act call was cancelled after its time limit and its device action is still running
+- **THEN** the next observe or act waits briefly for it, else is refused, and nothing else reaches the device meanwhile
+
+#### Scenario: Idle session
+- **WHEN** a host session has no observe or act call for 10 minutes
+- **THEN** its device is released and later calls on it say the session ended
+
+### Requirement: Host session app
+A host session SHALL be for one of the workspace envs' apps; a session for another app, or with no app, SHALL need the user-level config's opt-in, and system apps and browsers SHALL NOT be a session's app without it even when an env names them.
+
+#### Scenario: Another app
+- **WHEN** acquire_device names an app that no workspace env has as its app, or a browser or the settings app that an env names, and the user's config does not allow other apps
+- **THEN** the call is refused and no device is leased
+
+#### Scenario: No app
+- **WHEN** acquire_device names no app, no env names one for the device's platform, and the user's config allows neither other apps nor leaving the app
+- **THEN** the call is refused and no device is leased
+
+### Requirement: Host session boundary
+`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
+
+#### Scenario: Left the app
+- **WHEN** another app is in the foreground, even one that came to the front after the host's last observation, or an action touches the status or navigation bar
+- **THEN** the touch is refused, and outside the app every action but back and launching the session's app is refused until the app is back
+
+#### Scenario: Permission prompt
+- **WHEN** a permission prompt is in the foreground and the user's config does not allow setting permissions
+- **THEN** only back is performed on it
+
+#### Scenario: iOS system alert
+- **WHEN** a SpringBoard alert is shown over the session's app on iOS and the user's config does not allow setting permissions
+- **THEN** observe says a system dialog is in front, and act performs nothing until it is gone
+
+#### Scenario: Another app's window
+- **WHEN** on Android a touch of the action lands on a window of another package than the app's, the foreground's or a keyboard's, such as a heads-up notification
+- **THEN** the action is refused and nothing reaches the device
+
+#### Scenario: Share chooser
+- **WHEN** the android package is in the foreground and act taps anything but an app-not-responding or crash dialog's button
+- **THEN** the tap is refused and nothing reaches the device; back is performed
+
+#### Scenario: Tap brings another app to the front
+- **WHEN** input_text's tap on its field brings another app or a system dialog to the front
+- **THEN** the text is not typed and the result's error says why
+
+### Requirement: Host mode types no secrets
+Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal before any text is cut, and an observation in which any node's text was masked SHALL send no screenshot.
+
+#### Scenario: Secret on the screen
+- **WHEN** the screen shows the value of any env's secret, even a 6-digit one or on an element the element list leaves out
+- **THEN** the value is masked and no screenshot is sent
+
+#### Scenario: Secret across a refusal's cut
+- **WHEN** a refusal quotes an element whose text holds a secret value across the point where the text is cut
+- **THEN** no part of the value is in the refusal
+
+#### Scenario: Short secret inside a word
+- **WHEN** a secret value under 8 characters appears only next to a letter or digit (inside a longer word or id), or in a package name (the foreground app, an app a message names)
+- **THEN** it is not masked there, and the screenshot is sent unless something else on the screen is masked
+
+#### Scenario: Placeholder refused
+- **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
+- **THEN** the call is refused, saying to use a test with secrets and run_test, and nothing is typed or performed
+
 ### Requirement: Diagnose
-`diagnose` SHALL check host tools, devices and drivers and return each problem with a fix.
+`diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
 
 #### Scenario: No adb
 - **WHEN** adb is missing
 - **THEN** diagnose says so and how to install it
+
+#### Scenario: Unauthorized device
+- **WHEN** the only device is an Android device that is unauthorized
+- **THEN** the device check fails and says to accept the USB debugging prompt
+
+#### Scenario: Optional tool missing
+- **WHEN** mitmdump is missing
+- **THEN** its check is a warning with how to install it, and the result is still ok
+
+#### Scenario: Not a Mac
+- **WHEN** diagnose runs on Linux
+- **THEN** the Xcode, simulator and devicectl checks are skipped, and fail only when iOS was asked for
+
+#### Scenario: Hung tool
+- **WHEN** a host command does not answer within its timeout, or the checks do not finish within the diagnosis deadline
+- **THEN** its check says it timed out and diagnose still returns, with the checks that finished
+
+#### Scenario: Nothing can run
+- **WHEN** on a Mac an Android device is ready but the driver APKs are not built and no simulator is booted
+- **THEN** those checks fail and diagnose is not ok
+
+#### Scenario: Real iPhone only
+- **WHEN** on a Mac a real iPhone and its signed runner are ready but no simulator is booted and the simulator runner is not built
+- **THEN** the simulator checks only warn and diagnose is ok, also when iOS was asked for

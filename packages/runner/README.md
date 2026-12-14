@@ -11,3 +11,11 @@ reports. The CLI and the MCP server both call it, so a run started by an agent i
 one started from a terminal. The models config loader (`loadModelsConfig`), the per-test events
 sink (`jsonlSink`), `hashAppBuild` and the app installer (`appInstaller`, `AppInstallError`) live
 here for the same reason.
+
+`runDoctor` (`src/doctor.ts`) checks what testing on this machine needs (Node.js, workspace and env
+files, models and provider keys by name, driver install consent, adb, the Android SDK, devices,
+driver builds, scrcpy, Xcode, simulators, devicectl, the iOS runners, mitmdump) and returns each
+check as ok, warn, fail or skip with a fix. It only runs version and list commands, through the
+injected Runner with argument arrays and timeouts, and the whole diagnosis has a deadline (60 s):
+what finished by then is returned, and each unfinished group adds a `<group>-timed-out` check. The
+MCP `diagnose` tool calls it; so can a CLI `appolo doctor`.

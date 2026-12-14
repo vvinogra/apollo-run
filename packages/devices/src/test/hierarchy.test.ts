@@ -5,8 +5,18 @@ import { ANDROID_HIERARCHY, IOS_HIERARCHY } from '../testing/fakes.js';
 
 test('Android flat payload -> UiNode[] with child indices and x/y/width/height bounds', () => {
   const nodes = parseHierarchy(ANDROID_HIERARCHY, 'android');
-  assert.deepEqual(nodes[1], { index: 1, role: 'button', id: 'sign_in', text: 'Sign in', bounds: { x: 100, y: 200, width: 400, height: 100 }, enabled: true, children: [] });
+  assert.deepEqual(nodes[1], { index: 1, role: 'button', id: 'sign_in', text: 'Sign in', bounds: { x: 100, y: 200, width: 400, height: 100 }, enabled: true, package: 'com.example.app', children: [] });
   assert.deepEqual(nodes[0]!.children, [1]);
+});
+
+test('Android: each node keeps the package of its window; iOS nodes have none', () => {
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'a', class: 'android.widget.FrameLayout', package: 'com.example.app', children: [] },
+    { uuid: 'b', class: 'android.widget.FrameLayout', package: 'com.android.systemui', text: 'New message', children: [] },
+    { uuid: 'c', class: 'android.widget.FrameLayout', package: '', children: [] },
+  ]), 'android');
+  assert.deepEqual(nodes.map((n) => n.package), ['com.example.app', 'com.android.systemui', undefined]);
+  assert.equal(parseHierarchy(JSON.stringify([{ elementType: 7, package: 'com.apple.springboard' }]), 'ios')[0]!.package, undefined);
 });
 
 test('iOS flat payload maps element types and labels', () => {

@@ -34,9 +34,14 @@ their abort listeners run, but does not wait for their cleanup.
 | `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `stop_run` | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
+| `list_devices` | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
+| `acquire_device` | Host-agent mode: lease a device for `observe` / `act` (from the runs' pool); returns a session id | not destructive, closed-world |
+| `observe` | The session's screen: the agent's compact element list and the screenshot as an image | read-only, idempotent, closed-world |
+| `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
+| `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
+| `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
-Planned (later beads): `diagnose`, `generate_test`, and host-agent `observe` / `act` (no API key
-needed).
+Planned (later beads): `generate_test`.
 
 ### Runs
 
@@ -91,17 +96,28 @@ tests by paths that stay inside the tests directory.
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
+    allow:                   # host-agent only (see Host-agent mode); every key defaults to false
+      clear_state: true      # launch_app with clearState
+      # deep_links, set_permissions (also: more than back on a permission prompt), leave_app (home,
+      # touches in the system bars, staying outside the app, a session with no app), device_settings,
+      # biometrics, other_apps (a session for an app no workspace env names, a system app or browser,
+      # or with no app)
   ```
 
   The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
   in the checkout) is not trusted and its section is ignored; the workspace's
   `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
   apply without a restart.
-- **Devices.** One device pool per server, created when the first test needs a device and shared
-  by every run; each test releases its device when it ends, so an idle server holds none.
+- **Devices.** One device pool per server, created when the first test (or `list_devices`,
+  `acquire_device`) needs a device and shared by every run and the host session; each test
+  releases its device when it ends, so an idle server holds none. A run whose every matching device
+  (the one it names, else every device of its platform, else of the platforms its env names an
+  app for: the env the run loads, read without secrets) is the one the host session holds is
+  refused, naming `release_device`, instead of waiting for it in silence.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
-  to every run, waits for them to end, then releases the device pool. The runs and the pool
+  to every run and ends the host session (its device is released first), waits for them to end,
+  then releases the device pool. The runs and the pool
   release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
   the process exits anyway). If runs are still ending 1.5 s before that bound (3.5 s; half the
   bound when it is under 3 s), the pool's release starts anyway, so the release starts before the
@@ -203,6 +219,192 @@ same way.
   A value not found (or past the 128 masked per call) may stay in the text: its key is listed in
   `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent.
 
+### Host-agent mode
+
+The host's own model drives a device: no appolo model, provider key or budget is involved, so it
+works with no models config at all (artemis's host-agent idea, written from scratch here).
+`acquire_device { platform?, deviceId?, app?, env? }` leases a device and starts its driver;
+`observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
+it; `release_device { session }` gives it back.
+
+- **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
+  that holds a device). The device comes from the pool the runs use, so a run and the host session
+  never hold one device at once: a device a run of this server leases is refused (`list_devices`
+  marks it `inUse: run`), and acquire picks another matching device when one is free. A device
+  locked by another process is waited for, at most 180 s. A session ends on `release_device`,
+  after 10 minutes without an `observe` or `act` call, or at shutdown (before the pool's release,
+  which also waits for a session that was already being given back); a call on an ended session
+  says why it ended, and `release_device` on one still being given back resolves once it is. One `observe` or `act` runs at a time per session,
+  for at most 60 s: then it is cancelled (a tool error). The driver call it was waiting for may
+  still run: the next `observe` or `act` waits up to 5 s for it, else is refused ("the previous
+  action is still running"), so nothing is sent to the device behind it. `release_device` cancels
+  a call still running and gives the device back at once; after a call was cut short the device is
+  reset when it is given back.
+- **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
+  and the agent's own element list (`formatObservation`, grounder mode: every visible element with
+  text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
+  `(n more elements not listed)`), as `[12] Button "Sign in" id="login" @(40,900,1000,120)`. The
+  screenshot follows as an image block (PNG or JPEG, at most 1.5 MiB; otherwise `screenshot.note`
+  says why). Every observation has a `seq`; indices refer to the latest one. `leftApp` says when
+  the foreground is outside the session's app, and `systemDialog` when a system dialog is in front
+  (Android: the permission, install or system dialog package in the foreground; iOS:
+  `com.apple.springboard` while a SpringBoard alert, sheet or popover is shown).
+- **Act.** `action` is the planner's action schema (`ACTION_VARIANTS` in `@appolo/agent`: tap,
+  long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
+  home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
+  set_appearance, set_locale, set_permissions, set_network, biometric, wait), strict, with each
+  `target` / `to` an element `{ index }` or a point `{ x, y }` in screen units. It becomes device
+  actions as the live loop does (`intentToAction`: input_text with a target taps the field first, a
+  swipe without one scrolls the whole screen). Before anything is performed, `act` observes the
+  screen afresh, and judges the action on that observation, never on the last one the host saw
+  (which may be stale, or missing): the foreground app, the system bars, and its targets. An index
+  must be listed in the latest observation, and is checked against the fresh one
+  (`validateTarget`, as pro does): found in place or moved, the action uses where it is now; gone or
+  ambiguous, the call is refused and nothing is done. A point outside the screen is refused. Before
+  each device action after the first (input_text with a target: the tap on the field, then the
+  typing), `act` observes the screen again and judges the foreground on it as below: a tap that
+  brought another app or a system dialog to the front stops the action there, and `error` says why.
+  What changes between an observation and the device action right after it (a notification, a
+  dialog that opens by itself, an app that starts itself) is not seen: the driver cannot make the
+  check and the action one step, so that window stays open (on Android the app lock covers adb
+  commands, not touches). A device error stops the action's remaining device actions and is
+  returned in `error`; a fresh observation always follows (its screenshot only with
+  `includeScreenshot`).
+- **The session's app.** `app` must be the `app:` of one of the workspace's env files for the
+  device's platform (default: the session env's app, and only devices of the platforms it names an
+  app for are leased). A session needs an app: with none (no env, or none naming an app for the
+  platform) `acquire_device` is refused before any device is leased, unless the user's
+  `mcp.allow.other_apps` or `leave_app` allows a session without one (then nothing may be
+  launched). Any other app is refused unless `other_apps` allows it, and so are system apps and
+  browsers (`SYSTEM_APP_IDS`: Android's settings, System UI, launchers, Play Store, phone and
+  messages (AOSP, Google, Samsung), files, shell, permission and install prompts, Play services,
+  Chrome, Firefox and other browsers, Apple's `com.apple.*` apps, and Chrome, Edge, Firefox, Brave
+  and DuckDuckGo for iOS) even when an env names them, since env files come with the workspace.
+  So releasing and acquiring again cannot widen the boundary. On Android the driver's device
+  commands are locked to the app for the lease (`setLockedPackage`: adb commands on other packages
+  are refused, and deep links open in the app only).
+- **Policy.** The planner's ActionPolicy (`policyViolation`), with its defaults: `launch_app`,
+  `kill_app` and `set_permissions` only for the session's app, and deep links, `set_permissions`,
+  `clearState`, leaving the app (`home`, keys such as `app_switch`), device settings and biometrics
+  refused unless the user's `mcp.allow` grants them (see the `mcp:` section above; read at acquire).
+  No tool argument can widen it. No touch point of an action may lie in the system bars: a tap
+  (repeated or not), a long press, input_text's tap on its field, the start of a swipe or drag, a
+  pinch's centre and its two fingers (where the Android driver puts them: on a horizontal line
+  through the centre, up to 90% of the way to the nearest edge). From the status bar a drag opens
+  the notification shade and quick settings; from the navigation bar or home indicator a touch goes
+  home or to the app switcher. A bar the observation shows is taken from it (Android's
+  `statusBarBackground` / `navigationBarBackground` views and System UI's bars, iOS's status bar
+  element), but never narrows a band below 60 units (a 1 px `statusBarBackground` does not open
+  the top of the screen); one it does not show is estimated: the top 8% of the screen height and the
+  bottom 8%, each at least 60 units (an iPhone's status bar is 54-62 of 852 pt, Android's 24 dp is
+  5.8% of a landscape phone's height), and on Android in landscape also 6% of the width at each
+  side (where a phone's 3-button bar goes). An element named by index whose tap point is in a bar
+  but that reaches out of it is acted on at the middle of its part outside the bars, when a touch
+  there lands on it or inside it (the last element in hierarchy order under the point); another
+  element over that part makes it a refusal. The foreground app of the fresh observation is judged
+  as the live loop does: outside the session's app, only `back` or `launch_app` of the app is
+  performed until it is back (the observation's `leftApp` says so). Permission and install prompts
+  and system dialogs (`android`) are inside (`HOST_SYSTEM_PACKAGES`), but only `tap` and `back` are
+  performed on them; on a permission prompt only `back` (which dismisses it, denying the
+  permission) unless the user allows `set_permissions`, since a tap may grant it. The `android`
+  package also shows, up to API 33, the share chooser and app picker (ResolverActivity,
+  ChooserActivity), which hand the app's content to another app: while it is in front only `back`
+  is performed, and a tap only when it lands on an app-not-responding or crash dialog's button or
+  inside one (`android:id/aerr_*`: close, wait, restart, report, app info, mute). From API 34 the
+  chooser is `com.android.intentresolver`, another app. A keyboard is not a foreground app. On iOS
+  the driver adds SpringBoard's alerts, sheets and popovers (permission prompts among them) to the
+  hierarchy, each as a root of its own after the app's tree, but still reports the app as the
+  foreground: while one is shown (`IOS_SYSTEM_ALERT_ROLE` roots; an alert of the app's own is
+  inside its tree) nothing is performed without the user's `set_permissions` (iOS has no back that
+  dismisses it, and any of them may be a permission prompt; observe still works, and the user can
+  answer it on the device), and with it only a tap that lands on the alert. On Android, a touch
+  point (as for the bars) on another app's window while the app keeps the focus, such as a
+  heads-up notification, a bubble or an overlay, is refused: the driver's hierarchy holds every
+  window with its package (`UiNode.package`) but in no z-order, so every shown node under the
+  point counts; nodes of the session's apps, of the foreground (a system dialog has its own rules)
+  and of a keyboard (`IME_PACKAGE`: input methods, Gboard, Samsung, SwiftKey, Baidu
+  `com.baidu.input*`, OpenWnn, any package naming itself a keyboard; the driver does not report the
+  device's default input method, so another keyboard counts as another app) are fine. These rules but the permission prompt's (and the iOS alert's
+  without `set_permissions`) are lifted by `leave_app`. A refused action is a tool error; nothing
+  reaches the device.
+- **No secrets.** Host mode types no secrets: the host agent types only values it already knows,
+  and secrets are for tests (`run_test` with a test that declares `secrets:`). A `${secrets.*}` or
+  `${memory.*}` placeholder in any string of an action (input_text's text, a deep link's url,
+  set_permissions' entries, nested ones too) is refused before anything is observed or performed:
+  "host mode does not type secrets; use a test with secrets: and run_test". Nothing is resolved,
+  so a host session never types a secret, and leaves none on a device. Defence in depth: the
+  secret values of every env file of the workspace (not only the session's `env`: a name that does
+  not exist is refused, else the workspace's default, dev or the only one), read from the server's
+  environment at acquire, are masked in every result: the server's redactor takes those of 8
+  characters or more (as a run's), and the session's own mask (`HostSession.mask`) every one of 3
+  or more, the env loader's minimum (a 6-digit PIN), in their NFC and NFD forms and encoded forms
+  too. A value under 8 characters is masked only as a whole word, where it is not next to a letter
+  or digit: a PIN `1234` in `PIN: 1234`, not in `id:row-12345`; `shop` alone, not in `shopping`.
+  Every node's text, label, hint and id and every act error and refusal (they may quote the
+  screen) goes through both, before any of it is cut: a refusal quotes an element as the list
+  does, each field masked and then cut to 80 characters, so a secret across the cut leaves no
+  prefix. Package names are not scanned: the observation's `foregroundApp`, `leftApp` and
+  `systemDialog`, and the package names a message quotes (the session's apps, system dialogs, and
+  every app and window package an observation of the session showed) are kept as they are, so the
+  agent is always told which app to go back to. An observation in which the text, label, hint or id
+  of any node was masked, listed or not (one past the list's limits, hidden or off screen), sends
+  no screenshot. That is decided in one pass over all of a screen's strings, joined by a NUL (no
+  secret holds one; a text that changed is checked on its own), not one pass per string: a
+  5,000-node screen with 40 secrets takes a few milliseconds. Residual: a secret the app itself
+  shows only in part (a prefix left after `erase_text` with a count, a field that shows its last
+  digits) does not match the value and is not masked; a value under 8 characters inside a longer
+  word is not masked either. Host mode never types a secret, so this is only about what the app
+  shows on its own. `launch_app` with clearState needs the user's `clear_state` opt-in like any
+  other.
+- **Known limitations.** On Android a heads-up notification (or a bubble, or another app's
+  overlay) over the app makes a touch under it a refusal until it goes away
+  (`foreignTouchRefusal`): the agent can `wait` and observe again, or act elsewhere on the screen.
+  A tablet's taskbar (Android 12L and later on large screens) is the launcher's window along the
+  bottom edge: a touch on it is refused the same way, so an element of the app under it is out of
+  reach until the app scrolls it above the taskbar. Both are lifted by the user's `leave_app`
+  opt-in.
+
+### Diagnose
+
+`diagnose { platform? }` checks the machine as this server's runs and host sessions see it (its
+working directory, HOME, environment and user config) and returns `checks` in a fixed order, each
+`{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
+`platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
+`@appolo/runner` (`src/doctor.ts`), so a CLI `appolo doctor` can print the same list; this tool
+adds `mcp-config`.
+
+| Check | Fails or warns when, and the fix names |
+| --- | --- |
+| `node` | Node.js older than 22.12 (fail) |
+| `workspace`, `env-files` | No workspace (warn), `appolo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
+| `models` | No model configured (warn: runs need one, observe and act do not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
+| `helper-consent` | `APPOLO_ALLOW_HELPER_INSTALL` is not set, so no driver can be installed (fail) |
+| `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
+| `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
+| `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
+| `scrcpy` | Missing or failing (warn: no video) |
+| `xcode`, `ios-simulators`, `ios-devices` | macOS only (`skip` elsewhere, `fail` for `xcode` when `platform: ios`): Xcode missing, older than 16, pointed at the Command Line Tools or its license not accepted; no simulator installed or booted (`xcrun simctl boot <udid>`); devicectl missing or a real device not ready (warn) |
+| `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APPOLO_IOS_TEAM_ID` is set) |
+| `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
+| `mcp-config` | The user config's `mcp:` section is invalid (fail) or ignored (warn); else the limits and the `allow:` grants in force |
+
+A platform's blocking problems (no adb, no ready device, no driver build, checks that timed out)
+fail when that platform was asked for, or for Android off macOS; otherwise they warn, unless no
+platform is usable (a ready device and none of its blocking problems), when they fail: an Android
+device without driver APKs and no booted simulator on a Mac is `ok: false`. iOS is usable when one
+kind of target is: a booted simulator with the simulator runner, or a ready real device with the
+signed device runner. Then what blocks only the other kind (no booted simulator, no simulator
+runner) is a warning, also when iOS was asked for: a real iPhone with its runner needs no
+simulator. Every host command is
+a version or list call through the devices package's Runner (`@appolo/security` `run`: argument
+arrays, no shell), with a timeout (15 s, the device listing's getprop calls at most 10 s) and the
+call's signal; adb runs through `Adb` and its shell allowlist, and devices are listed the way the
+pool lists them. The whole diagnosis has a 60 s deadline: then the commands still running are
+cancelled, the checks that finished are returned, and each unfinished group adds a
+`<group>-timed-out` check (`android-timed-out` blocks Android). Nothing on the machine or a device
+is changed, and the device pool is not created. Environment variables are named, never shown; the
+registry redacts the result like any other.
+
 ### Adding a tool
 
 Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOOLS`
@@ -257,8 +459,12 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, no
   agent opt-ins (`appolo run --allow`: a run gets only the user-level config's `allow:`, under the
   CLI's trust rule), and env, suite and test arguments that cannot name a file outside the
-  workspace. `stop_run` is not marked destructive (stopping is the safe direction) and `get_run`,
-  `list_tests` and `inspect_trace` are read-only.
+  workspace. `act` taps and types in the app, so it is destructive and open-world too (the app may
+  reach the network); it spends nothing, and the planner's policy, widened only by the user's
+  `mcp.allow`, keeps it inside the session's app. `acquire_device` and `release_device` are not
+  destructive (a lease, the driver's helper apps). `stop_run` is not marked destructive (stopping is
+  the safe direction) and `get_run`, `list_tests`, `inspect_trace`, `list_devices` and `observe` are
+  read-only.
   Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
   schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass
@@ -280,6 +486,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a
   dev dependency, for tests only.
 - The tool set follows the ideas of artemis's MCP server (run, manage, device state, inspect trace,
-  diagnose). It is written from scratch in TypeScript; no artemis code is used. Where artemis has
-  one `manage_task` tool with an action argument (status, stop), this server has `get_run`
-  (read-only) and `stop_run`, so hosts can allow polling without allowing anything else.
+  diagnose, host-agent observe and act). It is written from scratch in TypeScript; no artemis code
+  is used. Where artemis has one `manage_task` tool with an action argument (status, stop), this
+  server has `get_run` (read-only) and `stop_run`, so hosts can allow polling without allowing
+  anything else.

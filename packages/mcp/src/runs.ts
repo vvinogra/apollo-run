@@ -13,6 +13,7 @@ import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import {
   defaultUserConfigPath,
+  type DoctorOptions,
   EVENTS_FILE,
   runFromOptions,
   type RunFromOptions,
@@ -22,13 +23,17 @@ import {
   type TestEvent,
   type TestResult,
 } from '@appolo/runner';
-import { findWorkspace, isWithin, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+import { findWorkspace, isWithin, resolveEnv, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
+import { HostSessions, type HostSessionsDeps } from './host.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
 
-/** A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down. */
-export type McpPool = DevicePool & { releaseAll?(): Promise<void> };
+/**
+ * A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down, `leased`
+ * (LocalDevicePool) tells host sessions which devices this process's runs hold.
+ */
+export type McpPool = DevicePool & { releaseAll?(): Promise<void>; leased?(): string[] };
 
 /** How runs are made; tests inject fakes. */
 export interface RunServiceOptions {
@@ -49,6 +54,10 @@ export interface RunServiceOptions {
   runId?(): string;
   /** Makes a run. Default: `runFromOptions` (tests replace it to reach what a real run cannot, such as a throw). */
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
+  /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
+  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable' | 'callTimeoutMs' | 'pendingWaitMs'>;
+  /** `diagnose`: how its host commands run and what host it believes it is on, and its time limits. Tests inject fakes. */
+  doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'deadlineMs' | 'helperInstall'>;
 }
 
 export interface RunServiceDeps {
@@ -458,9 +467,11 @@ export class Run {
   }
 }
 
-/** Starts, tracks and stops runs; owns the device pool. See the top of this file. */
+/** Starts, tracks and stops runs; owns the device pool and the host-agent sessions. See the top of this file. */
 export class RunService {
   readonly #deps: RunServiceDeps;
+  /** Host-agent sessions (observe / act): they lease from this service's pool, so a run and a session never share a device. */
+  readonly host: HostSessions;
   readonly #runs = new Map<string, Run>();
   #pool: McpPool | undefined;
   /** Set when the pool's release starts at shutdown: no pool is created after it. */
@@ -470,6 +481,14 @@ export class RunService {
 
   constructor(deps: RunServiceDeps) {
     this.#deps = deps;
+    this.host = new HostSessions({
+      pool: () => this.#pooled(),
+      limits: (workspace) => this.limits(workspace),
+      env: deps.env,
+      inflight: deps.inflight,
+      log: deps.log,
+      ...deps.options?.host,
+    });
     if (deps.shutdown.aborted) this.#close();
     else deps.shutdown.addEventListener('abort', () => this.#close(), { once: true });
   }
@@ -477,6 +496,12 @@ export class RunService {
   /** The user config the run limits (and the models config) come from. */
   get userConfigPath(): string | undefined {
     return this.#deps.options?.userConfigPath ?? defaultUserConfigPath(this.#deps.env, this.#deps.home);
+  }
+
+  /** What `runDoctor` (`diagnose`) needs to check the machine as this server's runs see it. */
+  doctorOptions(): Omit<DoctorOptions, 'platform' | 'signal'> {
+    const { cwd, home, env, options } = this.#deps;
+    return { cwd, home, env, ...(this.userConfigPath !== undefined ? { userConfigPath: this.userConfigPath } : {}), ...options?.doctor };
   }
 
   async limits(workspace: Workspace | undefined): Promise<LoadedRunLimits> {
@@ -499,8 +524,9 @@ export class RunService {
   /**
    * Start a run in the background and return it at once. Refused (throws) when the server is
    * shutting down, there is no workspace, the run cost limit asked for is over the server's limit
-   * or over what is left of the server's total, nothing is left of that total, or
-   * `maxConcurrentRuns` runs are still running. The run's artifacts directory is created first,
+   * or over what is left of the server's total, nothing is left of that total,
+   * `maxConcurrentRuns` runs are still running, or every device the run could use is the one the
+   * host session holds (it would wait for it in silence). The run's artifacts directory is created first,
    * never reused: an id whose directory exists is replaced by a new one.
    * `addSecret` gets the value of every secret of the run's env file, once the run is planned.
    */
@@ -517,6 +543,7 @@ export class RunService {
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
       throw new Error(`maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
+    await this.#refuseIfHostHolds(request, workspace);
     const id = await this.#reserveRunDir(workspace.root);
     const dir = path.join(workspace.root, RUNS_DIR, id);
     let limitUsd: number;
@@ -541,6 +568,46 @@ export class RunService {
     run.done = this.#deps.inflight.track(this.#execute(run, addSecret));
     this.#deps.log(`run ${run.id} started (${request.tool}, cost limit ${usd(limitUsd)} USD)`);
     return run;
+  }
+
+  /**
+   * Refuse a run when the host session holds the device it names, or every device it could use:
+   * of its platform, else of the platforms its env names an app for (the env the run loads: its
+   * `env`, else the workspace's default; a device of another platform has no app to test), else of
+   * any platform. The run would queue for the device until release_device or the idle timeout,
+   * with nothing to say why.
+   */
+  async #refuseIfHostHolds(request: RunRequest, workspace: Workspace): Promise<void> {
+    const held = this.host.active;
+    if (!held) return;
+    const id = held.device.id;
+    const release = `call release_device with session "${held.id}" first (or wait for its idle timeout)`;
+    if (request.device === id) throw new Error(`device ${id} is held by host session ${held.id} (acquire_device); ${release}, or run on another device`);
+    if (request.device !== undefined) return;
+    let devices: readonly { id: string; platform: string }[];
+    try {
+      devices = await this.#pooled().list();
+    } catch {
+      return; // The run reports what is wrong with the devices.
+    }
+    const platforms: readonly string[] | undefined = request.platform ? [request.platform] : await envAppPlatforms(workspace, request.env);
+    const matching = devices.filter((d) => !platforms || platforms.includes(d.platform));
+    if (matching.length > 0 && matching.every((d) => d.id === id)) {
+      const which = platforms?.length === 1 ? `${platforms[0]} ` : '';
+      const why = !request.platform && platforms ? ` (the env's app is ${platforms.join(' and ')} only)` : '';
+      throw new Error(
+        `the only ${which}device${why}, ${id}, is held by host session ${held.id} (acquire_device), ` +
+          `so the run would wait for it; ${release}`,
+      );
+    }
+  }
+
+  /**
+   * The device pool runs and host sessions share, created on first need (`createPool`). Throws once
+   * it was released at shutdown.
+   */
+  pool(): McpPool {
+    return this.#pooled();
   }
 
   /** A run by id, or the latest one started when `id` is undefined. */
@@ -710,21 +777,23 @@ export class RunService {
   }
 
   /**
-   * Shutdown: cancel every run, wait for them to end, then release the pool. If runs are still
-   * ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release starts anyway, so
-   * it starts before shutdown's bound ends the process; from then on no pool is created.
+   * Shutdown: cancel every run and end the host session, wait for them, then release the pool. If
+   * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release
+   * starts anyway, so it starts before shutdown's bound ends the process; from then on no pool is
+   * created.
    */
   #close(): void {
     const reason = this.#deps.shutdown.reason instanceof Error ? this.#deps.shutdown.reason.message : 'the server is shutting down';
     const running = [...this.#runs.values()].filter((r) => !r.ended);
     for (const run of running) this.stop(run, reason);
+    const hostReleased = this.host.close(reason);
     if (!running.length && !this.#pool) return;
     const delayMs = poolReleaseDelayMs(this.#closeTimeoutMs);
     this.#deps.inflight.track(
       (async () => {
         let timer: NodeJS.Timeout | undefined;
         const late = await Promise.race([
-          Promise.allSettled(running.map((r) => r.done)).then(() => false),
+          Promise.allSettled([...running.map((r) => r.done), hostReleased]).then(() => false),
           new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), delayMs))),
         ]);
         clearTimeout(timer);
@@ -746,5 +815,19 @@ export class RunService {
         }
       })(),
     );
+  }
+}
+
+/**
+ * The platforms the env a run loads (`name`, else the workspace's default) names an app for, read
+ * without its secrets; undefined when it names none, or does not load (the run says why).
+ */
+async function envAppPlatforms(workspace: Workspace, name: string | undefined): Promise<('android' | 'ios')[] | undefined> {
+  try {
+    const env = await resolveEnv(workspace, name, { processEnv: {}, cwd: workspace.root });
+    const platforms = (['android', 'ios'] as const).filter((p) => !!env.app[p]);
+    return platforms.length ? platforms : undefined;
+  } catch {
+    return undefined;
   }
 }

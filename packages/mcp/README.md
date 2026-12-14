@@ -596,6 +596,23 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
 - **stdout is the protocol.** Only JSON-RPC goes to stdout. Logs go to stderr, `console.*` is
   rerouted to stderr, and the SDK's own diagnostics are sent to stderr.
 
+## Tests
+
+`npm test` (or `npm test -w @appolo/mcp` after `npm run build`) runs them all; none needs a
+device, a model key or the network.
+
+- Per tool, in process: the official client over an in-memory transport, a temp workspace, a fake
+  device pool (FakeApp) and scripted models (`runs.test.ts`, `trace.test.ts`, `host.test.ts`,
+  `diagnose.test.ts`, `server.test.ts`).
+- Over a real pipe: `stdio.test.ts` spawns `dist/bin.js` (protocol eras, stdout, signals, crashes).
+  `e2e.test.ts` spawns `dist/fixtures/e2e-bin.js`, the same `main()` with a fake pool of
+  emulators, scripted models and a host with no adb passed in as `RunServiceOptions` (no
+  environment hook in the shipped bin), and drives it with the official client: tools/list,
+  runs polled to the end, inspect_trace, stop_run, diagnose, host mode, and shutdown on stdin
+  close and SIGTERM with every device and the pool released (the fake pool logs to a file).
+- `mcp-spec.test.ts` maps every scenario of the spec to the tests that prove it and fails when a
+  scenario or a named test is missing.
+
 ## Design notes
 
 - SDK: `@modelcontextprotocol/server` v2, the stable line that replaces `@modelcontextprotocol/sdk`

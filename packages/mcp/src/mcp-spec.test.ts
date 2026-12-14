@@ -1,0 +1,234 @@
+// Scenario coverage for the mcp-server spec (openspec/changes/add-mcp-server/specs/mcp-server/spec.md,
+// openspec/specs/mcp-server/spec.md once the change is archived). Every scenario of the spec maps
+// to the tests that prove it, as `<path from the repo root> > <test name>`, the name being the
+// test's first argument as written (a template literal's `${...}` included). Scenarios are listed
+// under their requirement, since two requirements have a scenario of the same name. The test at the
+// end of this file checks the map: every scenario is listed, in spec order, nothing else is, and
+// every named test is declared (`test(` or `it(` with exactly that name) in its file. The end-to-end
+// tests over stdio (a spawned server, the official client, a fake device pool) are in e2e.test.ts.
+//
+// Requirement: Stdio server
+// Scenario: Host lists and calls tools
+//   packages/mcp/src/stdio.test.ts > a stdio client (${mode} era) lists tools and calls version
+//   packages/mcp/src/stdio.test.ts > stdout carries only JSON-RPC; logs go to stderr; no secret is echoed
+//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
+//   packages/cli/src/mcp-command.test.ts > appolo mcp serve speaks MCP on stdio and finds the workspace given
+// Scenario: Unknown argument
+//   packages/mcp/src/server.test.ts > unknown arguments are an input error the model can read
+//   packages/mcp/src/server.test.ts > registry: nested objects reject unknown keys too
+//   packages/mcp/src/e2e.test.ts > stdio e2e: an unknown argument is a tool error and the tool does not run
+// Scenario: Host goes away
+//   packages/mcp/src/stdio.test.ts > shutdown (${how}) waits for a running tool's 200 ms cleanup before the process exits
+//   packages/mcp/src/stdio.test.ts > when the host dies (all three pipes close), a running tool still cleans up and the server exits 0
+//   packages/mcp/src/stdio.test.ts > runStdio: the wait for running tools is bounded by closeTimeoutMs
+//   packages/mcp/src/e2e.test.ts > stdio e2e: the host closes stdin mid-run: the run is cancelled, its device released and the pool shut down before the server exits 0
+// Requirement: Run from an agent
+// Scenario: Agent runs a test
+//   packages/mcp/src/runs.test.ts > run_test: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts
+//   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+// Scenario: Agent stops a run
+//   packages/mcp/src/runs.test.ts > stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released
+//   packages/mcp/src/e2e.test.ts > stdio e2e: stop_run ends a long run cancelled: the step ends, the reports are written, the device is released
+// Requirement: Run limits
+// Scenario: Cost limit over the cap
+//   packages/mcp/src/runs.test.ts > run cost limit: always set, capped by the server limit unless the user config raises it, and enforced
+// Scenario: Second run while one runs
+//   packages/mcp/src/runs.test.ts > one run at a time: a second run is refused while the first runs, and allowed once it ended
+//   packages/mcp/src/runs.test.ts > calls at once: one run at a time holds when run calls arrive together
+// Scenario: Server shuts down mid-run
+//   packages/mcp/src/runs.test.ts > server shutdown aborts the run, waits for it, then releases the device pool; new calls are refused
+//   packages/mcp/src/runs.test.ts > shutdown releases the device pool before its bound, even while a run is still ending
+//   packages/mcp/src/e2e.test.ts > stdio e2e: the host closes stdin mid-run: the run is cancelled, its device released and the pool shut down before the server exits 0
+//   packages/mcp/src/e2e.test.ts > stdio e2e: SIGTERM with a run and a host session open: both end, their devices are released, then the pool, and the server exits 143
+// Requirement: Server cost total
+// Scenario: Server total used up
+//   packages/mcp/src/runs.test.ts > server cost total: max_server_cost_usd caps what all runs of the server spend together
+//   packages/mcp/src/runs.test.ts > server cost total: used up only by a running run, the refusal says to wait for it, not to restart
+// Requirement: Trace inspection
+// Scenario: Agent inspects a failed test
+//   packages/mcp/src/trace.test.ts > a failing run: the first step that did not pass is shown; step picks another; an unknown step is an error
+//   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+// Scenario: Retried test
+//   packages/mcp/src/trace.test.ts > a retried test: the reported (here the last) attempt by default, attempt picks an earlier one
+//   packages/mcp/src/trace.test.ts > the default attempt is the one the summary reports, as the viewer picks it, not always the last
+// Scenario: Run still running
+//   packages/mcp/src/trace.test.ts > a running run: the partial trace so far, marked running
+//   packages/mcp/src/trace.test.ts > no summary.json yet: complete lines only (a cut last line is ignored), bad lines counted
+// Scenario: CLI run in progress
+//   packages/mcp/src/trace.test.ts > runId "cli" while a newer appolo run writes artifacts/: the older summary is ignored and only the new attempts shown
+// Scenario: Path outside the run
+//   packages/mcp/src/trace.test.ts > invalid ids, traversal and symlinks out of the run are refused
+// Scenario: Screenshot inline
+//   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap; over it, not a PNG, refused or left out by the run: path and a note only
+//   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+// Requirement: Trace masking
+// Scenario: Secret on the screen
+//   packages/mcp/src/trace.test.ts > secrets: a value the server knows is masked everywhere in the trace
+//   packages/mcp/src/trace.test.ts > secrets are masked before any text is cut: a secret straddling a length limit leaves no prefix
+//   packages/mcp/src/e2e.test.ts > stdio e2e: a step that typed a secret: its screenshot is withheld and the value is in no result
+// Scenario: Remembered value used later
+//   packages/mcp/src/trace.test.ts > remembered values: read back from the screen the remember step read, masked in every later step, screenshots withheld
+//   packages/mcp/src/trace.test.ts > a real run with a remember step: the runner's messages as they are today, the value masked everywhere
+// Scenario: Value shown in another form
+//   packages/mcp/src/trace.test.ts > screenshots: withheld from the first step that holds a remembered value on, on that device, whatever form the screen shows
+// Scenario: Value not confirmed
+//   packages/mcp/src/trace.test.ts > remembered values: a text of the length on one screen only is masked but not taken as found
+// Requirement: Installer
+// Scenario: Merge into an existing config
+//   packages/mcp/src/install/install.test.ts > ${client} (${scope}): create, idempotent re-run, merge, backup, uninstall
+//   packages/mcp/src/install/install.test.ts > JSON layout is kept: tabs, CRLF and the final newline
+//   packages/mcp/src/install/install.test.ts > backups: a byte copy in ~/.appolo/backups (private), never replacing a file, not even the user's own .bak
+// Scenario: Malformed config
+//   packages/mcp/src/install/install.test.ts > ${client}: a malformed config is an error and is not written
+//   packages/cli/src/mcp-command.test.ts > a malformed config fails with exit 1 and nothing written
+// Scenario: Symlink out of home
+//   packages/mcp/src/install/install.test.ts > symlinks: refused when they lead outside home and the project, followed inside
+// Scenario: No registry package
+//   packages/cli/src/mcp-command.test.ts > install writes the entry with this node and bin to the user scope by default; again is unchanged
+//   packages/cli/src/mcp-command.test.ts > the entry on Windows: absolute node.exe and bin paths, kept apart (no shell, no PATH lookup)
+// Scenario: Project scope
+//   packages/mcp/src/install/install.test.ts > user scope is the default for every client; a project install warns about its absolute paths
+//   packages/cli/src/mcp-command.test.ts > install --scope project warns that the file holds this machine's paths; --npx is gone
+// Scenario: Skills
+//   packages/mcp/src/install/install.test.ts > skills: copied for Claude Code, idempotent, edited copies backed up and kept on uninstall
+//   packages/mcp/src/install/install.test.ts > bundled skills: Claude Code frontmatter and the finalrun attribution header
+// Scenario: Linked skills
+//   packages/mcp/src/install/install.test.ts > skills: nothing in the appolo-run checkout is written or removed, whichever link leads there
+//   packages/mcp/src/install/install.test.ts > skills: links inside home are followed by install and uninstall alike (dotfiles); links elsewhere are refused by both
+// Scenario: Private backups
+//   packages/mcp/src/install/install.test.ts > the backup folder is private: a wider one is narrowed, a symlinked one or another user's is refused before anything is written
+// Requirement: Host-agent mode
+// Scenario: No API key
+//   packages/mcp/src/host.test.ts > host-agent: with no provider key or models config, acquire, observe and act drive the device
+//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
+// Scenario: Stale index
+//   packages/mcp/src/host.test.ts > host-agent: an index must be listed in the last observation and still be on the screen
+// Scenario: Outside the app
+//   packages/mcp/src/host.test.ts > host-agent: the planner's policy refuses other apps, clearState, leaving the app, device settings and biometrics unless the user allows them
+// Scenario: Device used by a run
+//   packages/mcp/src/host.test.ts > host-agent: a device a run is using is refused; another one is leased
+// Scenario: Run behind the host session
+//   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds every device it could use
+//   packages/mcp/src/host.test.ts > host-agent: a run without a platform is refused when the host session holds every device of the platforms its env names an app for
+//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
+// Scenario: Call cut short
+//   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back
+// Scenario: Idle session
+//   packages/mcp/src/host.test.ts > host-agent: one session at a time; it is released after the idle timeout
+// Requirement: Host session app
+// Scenario: Another app
+//   packages/mcp/src/host.test.ts > host-agent: a session is for a workspace env's app only; another app needs the user's other_apps opt-in
+// Scenario: No app
+//   packages/mcp/src/host.test.ts > host-agent: a session needs an app: an env with only an ios app on an Android device is refused, and so is a system app an env names
+// Requirement: Host session boundary
+// Scenario: Left the app
+//   packages/mcp/src/host.test.ts > host-agent: touches in the system bars are refused; outside the app only back or launch_app of the app may follow
+//   packages/mcp/src/host.test.ts > host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action
+// Scenario: Permission prompt
+//   packages/mcp/src/host.test.ts > host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set_permissions; a keyboard is not inside the app
+// Scenario: iOS system alert
+//   packages/mcp/src/host.test.ts > host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set_permissions, with it only a tap on it
+// Scenario: Another app's window
+//   packages/mcp/src/host.test.ts > host-agent: Android: a touch on another app's window over the app (a heads-up notification) is refused; the keyboard is not another app
+// Scenario: Share chooser
+//   packages/mcp/src/host.test.ts > host-agent: on the android package (a share chooser up to API 33) only back, and taps on an app-not-responding or crash dialog's buttons
+// Scenario: Tap brings another app to the front
+//   packages/mcp/src/host.test.ts > host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action
+// Requirement: Host mode types no secrets
+// Scenario: Secret on the screen
+//   packages/mcp/src/host.test.ts > host-agent: the secret values of every env, from 3 characters, are masked in observations, errors and refusals; the screenshot is withheld
+//   packages/mcp/src/host.test.ts > host-agent: a secret on an element the list leaves out (node 211 of 211) still withholds the screenshot
+// Scenario: Secret across a refusal's cut
+//   packages/mcp/src/host.test.ts > host-agent: a refusal that quotes an element masks a secret before the 80-character cut, in every refusal path: no part of it is left
+// Scenario: Short secret inside a word
+//   packages/mcp/src/host.test.ts > host-agent: a secret value under 8 characters is masked only as a whole word; package names are never masked
+// Scenario: Placeholder refused
+//   packages/mcp/src/host.test.ts > host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} placeholder anywhere in an action is refused and nothing is performed
+//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
+// Requirement: Diagnose
+// Scenario: No adb
+//   packages/mcp/src/diagnose.test.ts > diagnose: adb missing fails and says how to install it (scenario)
+//   packages/runner/src/doctor.test.ts > doctor: adb missing fails and says how to install it; the device check is not run
+//   packages/mcp/src/e2e.test.ts > stdio e2e: diagnose on a host with no adb says so and how to install it
+// Scenario: Unauthorized device
+//   packages/runner/src/doctor.test.ts > doctor: an unauthorized device fails with the prompt to accept; no device says how to start one
+// Scenario: Optional tool missing
+//   packages/runner/src/doctor.test.ts > doctor: mitmdump and scrcpy missing are warnings with install hints
+// Scenario: Not a Mac
+//   packages/mcp/src/diagnose.test.ts > diagnose: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for
+//   packages/runner/src/doctor.test.ts > doctor: macOS-only checks are skipped on linux, and run on darwin
+// Scenario: Hung tool
+//   packages/runner/src/doctor.test.ts > doctor: every host command has a timeout; one that times out is reported, not waited for
+//   packages/runner/src/doctor.test.ts > doctor: a hung getprop gets the signal and a timeout, and the deadline returns what finished with a timed-out check
+// Scenario: Nothing can run
+//   packages/runner/src/doctor.test.ts > doctor: on a Mac, an Android device without driver APKs and no booted simulator is not ready (no platform can run)
+// Scenario: Real iPhone only
+//   packages/runner/src/doctor.test.ts > doctor: a real iPhone with the signed runner built is enough for iOS: no booted simulator or simulator runner then only warns
+//
+// Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
+// server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never
+// appear in results; ...), the output cap (trace.test.ts > output cap: ...) and `uninstall`
+// removing only its entry (cli mcp-command.test.ts > uninstall removes the entry and keeps the rest).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+/** The repo root: this file runs as packages/mcp/dist/mcp-spec.test.js. */
+const repo = path.resolve(here, '..', '..', '..');
+/** This file, as the map names it. */
+const SELF = 'packages/mcp/src/mcp-spec.test.ts';
+/** The spec: the change's while it is proposed, the merged one once it is archived. */
+const SPECS = ['openspec/changes/add-mcp-server/specs/mcp-server/spec.md', 'openspec/specs/mcp-server/spec.md'];
+
+/** `s` as regular expression source that matches it literally. */
+const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+test('every scenario of the mcp-server spec maps to tests that exist', async () => {
+  const specPath = SPECS.find((p) => existsSync(path.join(repo, p)));
+  assert.ok(specPath, `no spec at ${SPECS.join(' or ')}`);
+  const spec = await readFile(path.join(repo, specPath), 'utf8');
+  const scenarios: string[] = [];
+  let requirement = '';
+  for (const line of spec.split(/\r?\n/)) {
+    const r = /^### Requirement: (.+)$/.exec(line);
+    const s = /^#### Scenario: (.+)$/.exec(line);
+    if (r) requirement = r[1]!.trim();
+    else if (s) scenarios.push(`${requirement} / ${s[1]!.trim()}`);
+  }
+  assert.ok(scenarios.length >= 50, `${scenarios.length} scenarios`);
+
+  const lines = (await readFile(path.join(repo, SELF), 'utf8')).split(/\r?\n/);
+  // The header comment block: the map. Everything after it is code.
+  const headerEnd = lines.findIndex((line) => !line.startsWith('//'));
+  const map = new Map<string, { file: string; name: string }[]>();
+  let current: { file: string; name: string }[] | undefined;
+  requirement = '';
+  for (const line of lines.slice(0, headerEnd)) {
+    const r = /^\/\/ Requirement: (.+)$/.exec(line);
+    const s = /^\/\/ Scenario: (.+)$/.exec(line);
+    const ref = /^\/\/ {3}(\S+) > (.+)$/.exec(line);
+    if (r) requirement = r[1]!.trim();
+    else if (s) map.set(`${requirement} / ${s[1]!.trim()}`, (current = []));
+    else if (ref && current) current.push({ file: ref[1]!, name: ref[2]!.replace(/\\'/g, "'") });
+  }
+  assert.deepEqual([...map.keys()], scenarios, 'the map lists every scenario, under its requirement, in spec order, and nothing else');
+
+  const sources = new Map<string, string>();
+  for (const [scenario, refs] of map) {
+    assert.ok(refs.length > 0, `${scenario}: no test`);
+    for (const { file, name } of refs) {
+      if (!sources.has(file)) {
+        // This file is searched below its header only: the header names every test.
+        const body = file === SELF ? lines.slice(headerEnd).join('\n') : await readFile(path.join(repo, file), 'utf8');
+        sources.set(file, body.replace(/\\'/g, "'"));
+      }
+      // The declaration: `test(` or `it(` whose first argument is exactly this name, in any quotes.
+      const declared = new RegExp(`\\b(?:test|it)\\(\\s*(['"\`])${literal(name)}\\1`);
+      assert.ok(declared.test(sources.get(file)!), `${scenario}: no test(${JSON.stringify(name)}) declared in ${file}`);
+    }
+  }
+});

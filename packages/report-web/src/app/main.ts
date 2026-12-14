@@ -3,10 +3,12 @@
 // <script type="module" src="/app/main.js">; no inline script, so the CSP can forbid them.
 // A run with no summary.json yet is in progress: its views come from `/api/progress` and follow
 // its event stream (`/api/events`, server-sent events, through LiveFeed), re-rendering in place as
-// steps finish. One that stopped writing (unfinished) is shown the same way, without following it,
-// and asked about again every minute while the tab is visible (RefreshController): written to
-// again, it is followed again. A load the server cannot answer for now is tried again, later each
-// time.
+// steps finish, each attempt's events.jsonl fetched a byte range at a time (EventsTail). One that
+// stopped writing (unfinished) is shown the same way, without following it, and asked about again
+// every minute while the tab is visible (RefreshController): written to again, it is followed
+// again. A load the server cannot answer for now is tried again, later each time. A test view with
+// a recording plays it in step with the steps (attachVideo, VideoSync).
+import { EventsTail, type RangeGet } from './events-tail.js';
 import { LiveFeed, type FeedState } from './live-feed.js';
 import {
   SUMMARY_FILE,
@@ -32,6 +34,7 @@ import {
   type TestTimeline,
 } from './model.js';
 import { RefreshController } from './refresh-controller.js';
+import { VideoSync } from './video-sync.js';
 import { renderLiveRun, renderMessage, renderRun, renderRunList, renderTest, type TestViewInput } from './views.js';
 
 class HttpError extends Error {
@@ -75,17 +78,55 @@ interface LoadedEvents {
   badLines: number;
 }
 const events = new Map<string, Promise<LoadedEvents>>();
+
+/** `fetch` for EventsTail: 200, 206 and 416 come back, other statuses throw as `get` does. */
+const rangeGet: RangeGet = async (url, headers) => {
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { Accept: 'application/x-ndjson', ...headers }, credentials: 'same-origin' });
+  } catch (err) {
+    throw new Unreachable(`${url}: ${errorText(err)}`);
+  }
+  if (!res.ok && res.status !== 416) {
+    void res.body?.cancel();
+    throw new HttpError(res.status, `${url}: ${res.status} ${res.statusText}`);
+  }
+  return {
+    status: res.status,
+    header: (name) => res.headers.get(name),
+    bytes: async () => new Uint8Array(await res.arrayBuffer()),
+    discard: () => void res.body?.cancel(),
+  };
+};
+
+/** The events.jsonl of attempts of runs in progress, read so far; the oldest is dropped past MAX_TAILS. */
+const tails = new Map<string, EventsTail>();
+const MAX_TAILS = 32;
+
 /**
  * An attempt's events.jsonl, parsed once (picking the reported attempt reads it too). `partial`:
- * the run is in progress, so a last line without its newline is still being written and is left out.
+ * the run is in progress, so the file is followed with an EventsTail: a later load (after its
+ * cache entry was dropped by an event) fetches only what was appended, and a last line without
+ * its newline is still being written and is left out.
  */
 function getEvents(runId: string, a: Attempt, partial = false): Promise<LoadedEvents> {
   const url = fileUrl(runId, a.events);
-  // TODO(appolo-gqi.4): `/files/` has no byte ranges yet, so a live attempt's events.jsonl is
-  // fetched whole on every change; once it answers `Range: bytes=<offset>-`, fetch only what was
-  // appended since the last fetch (and parse it onto the timeline kept here).
   return cached(events, url, async () => {
-    const { records, badLines } = parseJsonl(await (await get(url)).text(), { partial });
+    if (!partial) {
+      tails.delete(url);
+      const { records, badLines } = parseJsonl(await (await get(url)).text());
+      return { timeline: buildTimeline(records), badLines };
+    }
+    let tail = tails.get(url);
+    if (!tail) {
+      tail = new EventsTail(url, rangeGet);
+      tails.set(url, tail);
+      for (const old of tails.keys()) {
+        if (tails.size <= MAX_TAILS) break;
+        tails.delete(old);
+      }
+    }
+    const { records, badLines } = await tail.update();
     return { timeline: buildTimeline(records), badLines };
   });
 }
@@ -168,10 +209,13 @@ function onLiveEvent(runId: string, type: string, data: string): void {
       // Done: every file is final now. Load them again once, and stop following.
       texts.clear();
       events.clear();
+      tails.clear();
       feed.follow(undefined);
     } else if (e.data.unfinished) {
-      // Stopped writing: nothing more will come.
+      // Stopped writing: nothing more will come. If it is written again, it may be a new run in
+      // the same dir: read its files whole.
       events.clear();
+      tails.clear();
       feed.follow(undefined);
     }
   } else {
@@ -224,6 +268,59 @@ const feed = new LiveFeed(
     },
   },
 );
+
+// ---- The video panel ----
+
+/** The video shown, its controller and what it shows (the video and the step it was opened at). */
+let player: { sync: VideoSync; media: Element; key: string } | undefined;
+
+/** Mark the step being played (VideoSync reports it as the video plays or is moved). */
+function highlight(index: number | undefined): void {
+  for (const el of document.querySelectorAll('.step-button.is-playing')) el.classList.remove('is-playing');
+  if (index !== undefined) document.querySelector(`.step-button[data-step-index="${index}"]`)?.classList.add('is-playing');
+}
+
+/**
+ * Wire the view's video, before the view replaces the page: a page showing the same video from
+ * the same step (a refresh after live events) gets the player already there, moved into the new
+ * view, so it keeps playing; any other gets a new VideoSync, which seeks to the step.
+ */
+function attachVideo(view: HTMLElement): void {
+  const video = view.querySelector<HTMLVideoElement>('video.step-video');
+  const media = video?.closest('.media-shell') ?? undefined;
+  const key = video ? `${video.getAttribute('src') ?? ''} ${video.getAttribute('data-step-at') ?? ''}` : undefined;
+  if (player && media && key === player.key && player.media.isConnected) {
+    media.replaceWith(player.media);
+    return;
+  }
+  player?.sync.dispose();
+  player = undefined;
+  if (!video || !media || key === undefined) return;
+  /** A time attribute (ms), when it is a number. */
+  const time = (el: Element, name: string): number | undefined => {
+    const raw = el.getAttribute(name);
+    const n = raw === null || raw === '' ? Number.NaN : Number(raw);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const steps = [...view.querySelectorAll('.step-button[data-step-at]')]
+    .map((el) => ({ index: Number(el.getAttribute('data-step-index')), startedAt: time(el, 'data-step-at') }))
+    .filter((m): m is { index: number; startedAt: number } => Number.isSafeInteger(m.index) && m.startedAt !== undefined);
+  const startRequestedAt = time(video, 'data-start-requested-at');
+  const startedAt = time(video, 'data-started-at') ?? 0;
+  const stopRequestedAt = time(video, 'data-stop-requested-at');
+  const overlay = media.querySelector<HTMLElement>('.video-overlay') ?? { hidden: true };
+  const sync = new VideoSync(video, overlay, timers, {
+    timing: {
+      ...(startRequestedAt !== undefined ? { startRequestedAt } : {}),
+      startedAt,
+      ...(stopRequestedAt !== undefined ? { stopRequestedAt } : {}),
+    },
+    stepAt: time(video, 'data-step-at'),
+    steps,
+    onStep: highlight,
+  });
+  player = { sync, media, key };
+}
 
 // ---- Views ----
 
@@ -323,7 +420,9 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
   feed.follow(liveRun);
   const before = root.querySelector('.timeline-scroll')?.scrollTop;
   const selectedBefore = root.querySelector('.step-button.is-selected')?.getAttribute('data-step-index');
+  attachVideo(view);
   root.replaceChildren(view);
+  player?.sync.announce();
   if (liveRun !== undefined) showFeedState(feedState.state, feedState.text);
   const selected = view.querySelector('.step-button.is-selected');
   const timeline = view.querySelector('.timeline-scroll');

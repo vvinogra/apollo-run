@@ -10,6 +10,7 @@ import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, 
 import { replayStep } from './replayer.js';
 import { describeDeviceStep, runDeviceStep } from './device-step.js';
 import type { InboxConfig, InboxProvider } from '@appolo/otp';
+import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -173,6 +174,25 @@ import type { InboxConfig, InboxProvider } from '@appolo/otp';
  * every stored value, but events sent before the read (agent events such as an `observe` of that
  * screen, and the earlier steps' `step-start`, `step-end` and `assertion` events) keep it, since an
  * event cannot be recalled once the sink has it. Events from the read on are masked.
+ *
+ * Video (`recordVideo`): each device's screen is recorded into `artifactsDir` (`video.mp4`, or
+ * `video-<role>.mp4` per role of a multi-device test), started once the test will run, before its
+ * first step (setup included), and stopped after teardown, also after a failure, timeout or cancel.
+ * A test that uses secrets (`${secrets.x}`, device secrets, saved one-time codes) is not recorded:
+ * one `recording` warning, "not recorded: the test uses secrets"; nor is any test whose sink does
+ * not declare `handlesVideo` (a warning too). Each recording is written under a
+ * dot-name (`.video.mp4.part`) that a sink renames when it keeps the video (see video.ts); one that
+ * gets no `video` event has its file deleted. Each start and stop call is bounded by
+ * `recordingTimeoutMs` (default 10 s) and made on the raw driver, so a recorder never counts as a
+ * step's driver call still running; a start also gives up when the test's signal fires (a run
+ * cancel). Recording never changes the result: a device that cannot record (a real iOS device), a
+ * recorder that fails or does not answer, or no `artifactsDir` is a `recording` warning event. A
+ * recording that stopped cleanly gets a `video` event (its file, role, `startedAt`,
+ * `stopRequestedAt`, `stoppedAt`) before the result; every `step-start` carries `at`, on the same
+ * clock, so a viewer can find a step's time in the video. The test's timeout clock is paused while
+ * recordings start and stop (TestBudget.pauseTimeout), so a slow recorder never times a test out;
+ * that time still counts in `durationMs`. Remembered values (`${memory.x}`) do not stop a recording,
+ * as they do not stop screenshots: they are not secrets.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -411,7 +431,8 @@ export interface TestResult {
 }
 
 export type TestEvent =
-  | { type: 'step-start'; index: number; kind: ResolvedStep['kind']; text: string; source: SourceRef; device?: string }
+  /** `at`: when the step started, on the budget's clock (epoch ms with the real clock); a `video` event's times are on the same clock. */
+  | { type: 'step-start'; index: number; kind: ResolvedStep['kind']; text: string; source: SourceRef; device?: string; at?: number }
   /** `source: 'cache'`: an observation or action of a replayed step (no model involved). */
   | { type: 'agent'; index: number; event: FlashEvent; source?: 'cache' }
   /**
@@ -430,7 +451,11 @@ export type TestEvent =
    */
   | { type: 'replay'; index: number; status: 'heal-queued'; actions: number }
   | { type: 'step-end'; step: StepRecord }
-  | { type: 'assertion'; assertion: AssertionRecord };
+  | { type: 'assertion'; assertion: AssertionRecord }
+  /** `recordVideo`: a device's recording that ended cleanly (see video.ts), emitted after teardown. */
+  | VideoEvent
+  /** `recordVideo`: a recording that did not start or stop cleanly. A warning: the result does not change. */
+  | RecordingEvent;
 
 /** Where a test's events and final result go (report, logs, JUnit). */
 export interface ArtifactSink {
@@ -447,6 +472,13 @@ export interface ArtifactSink {
    * attachments, `summary.json`). A throw is a sink problem; the test keeps its result.
    */
   artifacts?(): readonly string[];
+  /**
+   * The sink keeps or deletes the recordings of `recordVideo` (see video.ts): it renames a `video`
+   * event's part file to its `file` when it keeps it, deletes it otherwise, and deletes every part
+   * file of the attempt at `finish`. Without it, runTest records nothing (a `recording` warning):
+   * no one would ever rename or delete the files.
+   */
+  readonly handlesVideo?: true;
 }
 
 /** `sink.finish` threw: the test's result is kept on the error. */
@@ -523,6 +555,15 @@ export interface RunTestInput {
   allow?: Omit<ActionPolicy, 'appIds'>;
   /** Network capture for this test (see "Network capture" at the top of this file). Default: none. */
   networkCapture?: NetworkCaptureHook;
+  /**
+   * Record each device's screen for this attempt (`--record-video`) into `artifactsDir`:
+   * `video.mp4`, or `video-<role>.mp4` per role of a multi-device test. See "Video" at the top.
+   */
+  recordVideo?: boolean;
+  /** The attempt's artifacts dir, next to its events.jsonl (runSuite sets it); videos go there. */
+  artifactsDir?: string;
+  /** How long one startRecording or stopRecording call may take. Default 10000 ms. */
+  recordingTimeoutMs?: number;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -1038,7 +1079,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           : `remember ${step.as}: text of ${step.selector}`);
     const dev = deviceOf(step);
     const device = multi ? (step.device ?? test.devices![0]!.role) : undefined;
-    emit({ type: 'step-start', index, kind: step.kind, text, source: step.source, ...(device ? { device } : {}) });
+    emit({ type: 'step-start', index, kind: step.kind, text, source: step.source, ...(device ? { device } : {}), at: budget.clock.now() });
     const spentBefore = ctx.spent();
     const startedAt = budget.elapsedMs();
     const record: StepRecord = {
@@ -1243,176 +1284,206 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     }
   }
   const blocked = unsupported || captureFailed;
-  if (!blocked) try {
-    llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
-    for (const [index, planned] of plan.entries()) {
-      if (signal.aborted) {
-        outcome = aborted();
+  // ---- Video (recordVideo): started before the first step, stopped after teardown ----
+  // The raw drivers, not the tracked ones: a recorder that hangs is not a driver call of a step.
+  // (Every role has a device here: a missing one is `unsupported`; nothing runs when `blocked`.)
+  const recordTargets = (): RecordingTarget[] => (multi
+    ? test.devices!.map((d) => ({ driver: input.devices![d.role]!.driver, role: d.role }))
+    : [{ driver: input.driver }]);
+  // A test that uses secrets is not recorded at all: every frame would be kept, and pixels cannot be scrubbed.
+  // Nor is one whose sink does not handle videos: nothing would rename or delete its part files.
+  const recordsVideo = input.recordVideo && !blocked && !usesSecrets(test) && input.sink?.handlesVideo === true;
+  if (input.recordVideo && !blocked && !recordsVideo) {
+    emit({ type: 'recording', phase: 'start', message: usesSecrets(test) ? SECRET_TEST_NOT_RECORDED : SINK_KEEPS_NO_VIDEO });
+  }
+  const recordings: Recordings | undefined = recordsVideo
+    ? await startRecordings({
+      targets: recordTargets(),
+      dir: input.artifactsDir,
+      clock: budget.clock,
+      timeoutMs: input.recordingTimeoutMs ?? DEFAULT_RECORDING_TIMEOUT_MS,
+      signal,
+      ...(budget.pauseTimeout ? { pauseTimeout: () => budget.pauseTimeout!() } : {}),
+      emit,
+      scrub,
+    })
+    : undefined;
+  let meteredCostUsd = 0;
+  const costByRole: Partial<Record<Role, number>> = {};
+  let teardown: TeardownResult | undefined;
+  try {
+    if (!blocked) try {
+      llm = typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
+      for (const [index, planned] of plan.entries()) {
+        if (signal.aborted) {
+          outcome = aborted();
+          break;
+        }
+        const remaining = perTest - actionsUsed;
+        const { record, settled, actionsExhausted } = await runStep(planned, index, {
+          signal,
+          testId: budget.testId,
+          maxActions: Math.min(perStep, remaining),
+          // Equal limits: a step that uses its whole cap has also used up the test's total.
+          testCapBinding: remaining <= perStep,
+          spent: () => budget.spentUsd(),
+        });
+        if (!settled) deviceSettled = false;
+        steps.push(record);
+        const screen = screens.get(index);
+        const noted: RecordedStep = {
+          index,
+          // The compiled step text, never the profile's goal: flash and pro share keys.
+          text: cacheStepText(planned.step, planned.expected),
+          cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
+          ...(record.result ? { actions: record.result.actions } : {}),
+          ...(screen ? { screen } : {}),
+          ...(detoured.has(index) ? { detoured: true } : {}),
+        };
+        recorded.push(noted);
+        addUsage(usage, record.usage);
+        actionsUsed += record.actionsUsed;
+        emit({ type: 'step-end', step: record });
+        const assertion = noteAssertion(record, planned.phase);
+        if (assertion) assertions.push(assertion);
+        if (record.status === 'passed' && !signal.aborted) {
+          if (record.replay?.status === 'miss' && attempted.has(index) && replayScope) {
+            // Self-heal: queue this step's entry under the key the lookup used; it is written after the test.
+            const entry = healEntry({ step: noted, key: replayScope.keys[index]!, profile, redact: scrub });
+            // The step carrying the expected-state check waits for the expected_state asserts after it.
+            if (entry && planned.expected !== undefined && plan.at(-1)!.phase === 'expected') heldHeal = entry;
+            else if (entry) queueHeal(entry);
+          }
+          if (heldHeal && index === plan.length - 1) {
+            // The last expected_state assert passed (the sequence stops at the first step that does not).
+            queueHeal(heldHeal);
+            heldHeal = undefined;
+          }
+        }
+        if (record.status === 'passed') continue;
+        const where = `step ${index + 1} (${record.text}): ${record.message}`;
+        // An assert decided the outcome (unless the budget stopped it): it failed or could not be evaluated.
+        const byAssertion = record.kind === 'assert' && (record.status === 'failed' || !signal.aborted)
+          ? { cause: 'assertion' as const, ...(record.assertion?.diff ? { diff: record.assertion.diff } : {}) }
+          : {};
+        if (actionsExhausted) {
+          outcome = { status: 'error', reason: 'budget', budgetScope: 'actions', message: where };
+        } else if (record.status === 'failed') {
+          // A failed verdict stays failed; the budget abort, if any, is noted beside it.
+          outcome = planned.phase === 'setup'
+            ? { status: 'error', reason: 'setup', message: `setup ${where}`, ...byAssertion }
+            : { status: 'failed', message: where, ...abortInfo(), ...byAssertion };
+        } else if (signal.aborted) {
+          outcome = { ...aborted(), message: scrub(`${aborted().message}; ${where}`) };
+        } else if (planned.phase === 'setup') {
+          outcome = { status: 'error', reason: 'setup', message: `setup ${where}`, ...byAssertion };
+        } else {
+          // Inconclusive or error: no verdict.
+          outcome = { status: 'error', message: where, ...byAssertion };
+        }
         break;
       }
-      const remaining = perTest - actionsUsed;
-      const { record, settled, actionsExhausted } = await runStep(planned, index, {
-        signal,
-        testId: budget.testId,
-        maxActions: Math.min(perStep, remaining),
-        // Equal limits: a step that uses its whole cap has also used up the test's total.
-        testCapBinding: remaining <= perStep,
-        spent: () => budget.spentUsd(),
-      });
-      if (!settled) deviceSettled = false;
-      steps.push(record);
-      const screen = screens.get(index);
-      const noted: RecordedStep = {
-        index,
-        // The compiled step text, never the profile's goal: flash and pro share keys.
-        text: cacheStepText(planned.step, planned.expected),
-        cacheable: planned.step.kind === 'action' && planned.phase !== 'check',
-        ...(record.result ? { actions: record.result.actions } : {}),
-        ...(screen ? { screen } : {}),
-        ...(detoured.has(index) ? { detoured: true } : {}),
-      };
-      recorded.push(noted);
-      addUsage(usage, record.usage);
-      actionsUsed += record.actionsUsed;
-      emit({ type: 'step-end', step: record });
-      const assertion = noteAssertion(record, planned.phase);
-      if (assertion) assertions.push(assertion);
-      if (record.status === 'passed' && !signal.aborted) {
-        if (record.replay?.status === 'miss' && attempted.has(index) && replayScope) {
-          // Self-heal: queue this step's entry under the key the lookup used; it is written after the test.
-          const entry = healEntry({ step: noted, key: replayScope.keys[index]!, profile, redact: scrub });
-          // The step carrying the expected-state check waits for the expected_state asserts after it.
-          if (entry && planned.expected !== undefined && plan.at(-1)!.phase === 'expected') heldHeal = entry;
-          else if (entry) queueHeal(entry);
-        }
-        if (heldHeal && index === plan.length - 1) {
-          // The last expected_state assert passed (the sequence stops at the first step that does not).
-          queueHeal(heldHeal);
-          heldHeal = undefined;
-        }
-      }
-      if (record.status === 'passed') continue;
-      const where = `step ${index + 1} (${record.text}): ${record.message}`;
-      // An assert decided the outcome (unless the budget stopped it): it failed or could not be evaluated.
-      const byAssertion = record.kind === 'assert' && (record.status === 'failed' || !signal.aborted)
-        ? { cause: 'assertion' as const, ...(record.assertion?.diff ? { diff: record.assertion.diff } : {}) }
-        : {};
-      if (actionsExhausted) {
-        outcome = { status: 'error', reason: 'budget', budgetScope: 'actions', message: where };
-      } else if (record.status === 'failed') {
-        // A failed verdict stays failed; the budget abort, if any, is noted beside it.
-        outcome = planned.phase === 'setup'
-          ? { status: 'error', reason: 'setup', message: `setup ${where}`, ...byAssertion }
-          : { status: 'failed', message: where, ...abortInfo(), ...byAssertion };
-      } else if (signal.aborted) {
-        outcome = { ...aborted(), message: scrub(`${aborted().message}; ${where}`) };
-      } else if (planned.phase === 'setup') {
-        outcome = { status: 'error', reason: 'setup', message: `setup ${where}`, ...byAssertion };
-      } else {
-        // Inconclusive or error: no verdict.
-        outcome = { status: 'error', message: where, ...byAssertion };
-      }
-      break;
+    } catch (err) {
+      outcome = signal.aborted ? aborted() : { status: 'error', message: scrub(`unexpected error: ${messageOf(err)}`) };
     }
-  } catch (err) {
-    outcome = signal.aborted ? aborted() : { status: 'error', message: scrub(`unexpected error: ${messageOf(err)}`) };
-  }
 
-  // ---- Teardown ----
-  // The test's own spend, before teardown. Teardown is charged to `<testId>#teardown`, never to the test's id.
-  const meteredCostUsd = budget.spentUsd();
-  const costByRole: Partial<Record<Role, number>> = {};
-  for (const [role, u] of Object.entries(budget.meter.summary(budget.testId).byRole) as [Role, { costUsd: number }][]) costByRole[role] = u.costUsd;
-  let teardown: TeardownResult | undefined;
-  if (test.teardown.length && !blocked) {
-    const runSignal = budget.runSignal;
-    const skipped = (message: string, reason?: AbortReason): TeardownResult => ({
-      status: 'error', skipped: true, message, ...(reason ? { reason } : {}), steps: [], costUsd: 0, usage: zero(), durationMs: 0,
-    });
-    if (budget.reason === 'cancelled' || runSignal?.aborted) {
-      teardown = skipped('skipped: run cancelled', 'cancelled');
-    } else if (!deviceSettled) {
-      teardown = skipped('skipped: a step was still running on the device');
-    } else {
-      const tdStartedAt = budget.elapsedMs();
-      teardown = { status: 'passed', skipped: false, message: 'teardown passed', steps: [], costUsd: 0, usage: zero(), durationMs: 0 };
-      // Teardown always runs under its own budget: its own id, dollar cap and timer, plus the run's
-      // cancel signal. Whichever fires first is teardown's stop reason.
-      const tdTestId = `${budget.testId}#teardown`;
-      const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
-      const timerCtrl = new AbortController();
-      const costCtrl = new AbortController();
-      const tdSignal = AbortSignal.any([...(runSignal ? [runSignal] : []), timerCtrl.signal, costCtrl.signal]);
-      type TeardownStop = { reason: AbortReason; scope?: BudgetAbortScope; message: string };
-      let tdStop: TeardownStop | undefined;
-      const stopTeardown = (ctrl: AbortController, reason: AbortReason, message: string, scope?: BudgetAbortScope): void => {
-        if (tdSignal.aborted) return;
-        tdStop = { reason, message, ...(scope ? { scope } : {}) };
-        ctrl.abort(new TestAbortedError(tdTestId, reason, message, scope ? { scope } : {}));
-      };
-      /** Why teardown's signal fired: its timer or a cost limit (recorded), else the run's cancel. */
-      const tdStopped = (): TeardownStop => tdStop ?? { reason: 'cancelled', message: `teardown of ${test.id} cancelled` };
-      budget.meter.setTestLimits(tdTestId, { usd: capUsd });
-      const offRecord = budget.meter.onRecord((r) => {
-        if (r.testId !== tdTestId || tdSignal.aborted) return;
-        const spent = budget.meter.total(tdTestId).costUsd;
-        const runUsd = budget.meter.getRunLimits().usd ?? Infinity;
-        if (usdReached(spent, capUsd)) {
-          stopTeardown(costCtrl, 'budget', `teardown of ${test.id} reached its cost limit: $${spent.toFixed(4)} of $${capUsd.toFixed(4)}`, 'test');
-        } else if (usdReached(budget.meter.total().costUsd, runUsd)) {
-          stopTeardown(costCtrl, 'budget', `teardown of ${test.id} stopped: run reached its cost limit of $${runUsd.toFixed(4)}`, 'run');
-        }
+    // ---- Teardown ----
+    // The test's own spend, before teardown. Teardown is charged to `<testId>#teardown`, never to the test's id.
+    meteredCostUsd = budget.spentUsd();
+    for (const [role, u] of Object.entries(budget.meter.summary(budget.testId).byRole) as [Role, { costUsd: number }][]) costByRole[role] = u.costUsd;
+    if (test.teardown.length && !blocked) {
+      const runSignal = budget.runSignal;
+      const skipped = (message: string, reason?: AbortReason): TeardownResult => ({
+        status: 'error', skipped: true, message, ...(reason ? { reason } : {}), steps: [], costUsd: 0, usage: zero(), durationMs: 0,
       });
-      const timer = budget.clock.setTimeout(
-        () => stopTeardown(timerCtrl, 'timeout', `teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`),
-        teardownTimeoutMs,
-      );
-      const tdSpent = (): number => budget.meter.total(tdTestId).costUsd;
-      const spentBefore = tdSpent();
-      const tdUsage = zero();
-      const withStop = (t: TeardownResult): TeardownResult => {
-        if (!tdSignal.aborted) return t;
-        const stop = tdStopped();
-        return { ...t, reason: stop.reason, ...(stop.scope ? { budgetScope: stop.scope } : {}) };
-      };
-      try {
-        llm ??= typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
-        for (const [i, step] of test.teardown.entries()) {
-          const index = plan.length + i;
-          if (tdSignal.aborted) {
-            teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${tdStopped().message}`) });
-            break;
+      if (budget.reason === 'cancelled' || runSignal?.aborted) {
+        teardown = skipped('skipped: run cancelled', 'cancelled');
+      } else if (!deviceSettled) {
+        teardown = skipped('skipped: a step was still running on the device');
+      } else {
+        const tdStartedAt = budget.elapsedMs();
+        teardown = { status: 'passed', skipped: false, message: 'teardown passed', steps: [], costUsd: 0, usage: zero(), durationMs: 0 };
+        // Teardown always runs under its own budget: its own id, dollar cap and timer, plus the run's
+        // cancel signal. Whichever fires first is teardown's stop reason.
+        const tdTestId = `${budget.testId}#teardown`;
+        const capUsd = input.teardownMaxCostUsd ?? budget.limits.maxCostUsd;
+        const timerCtrl = new AbortController();
+        const costCtrl = new AbortController();
+        const tdSignal = AbortSignal.any([...(runSignal ? [runSignal] : []), timerCtrl.signal, costCtrl.signal]);
+        type TeardownStop = { reason: AbortReason; scope?: BudgetAbortScope; message: string };
+        let tdStop: TeardownStop | undefined;
+        const stopTeardown = (ctrl: AbortController, reason: AbortReason, message: string, scope?: BudgetAbortScope): void => {
+          if (tdSignal.aborted) return;
+          tdStop = { reason, message, ...(scope ? { scope } : {}) };
+          ctrl.abort(new TestAbortedError(tdTestId, reason, message, scope ? { scope } : {}));
+        };
+        /** Why teardown's signal fired: its timer or a cost limit (recorded), else the run's cancel. */
+        const tdStopped = (): TeardownStop => tdStop ?? { reason: 'cancelled', message: `teardown of ${test.id} cancelled` };
+        budget.meter.setTestLimits(tdTestId, { usd: capUsd });
+        const offRecord = budget.meter.onRecord((r) => {
+          if (r.testId !== tdTestId || tdSignal.aborted) return;
+          const spent = budget.meter.total(tdTestId).costUsd;
+          const runUsd = budget.meter.getRunLimits().usd ?? Infinity;
+          if (usdReached(spent, capUsd)) {
+            stopTeardown(costCtrl, 'budget', `teardown of ${test.id} reached its cost limit: $${spent.toFixed(4)} of $${capUsd.toFixed(4)}`, 'test');
+          } else if (usdReached(budget.meter.total().costUsd, runUsd)) {
+            stopTeardown(costCtrl, 'budget', `teardown of ${test.id} stopped: run reached its cost limit of $${runUsd.toFixed(4)}`, 'run');
           }
-          const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
-            signal: tdSignal,
-            testId: tdTestId,
-            maxActions: perStep,
-            testCapBinding: false,
-            spent: tdSpent,
-          });
-          if (!settled) deviceSettled = false;
-          teardown.steps.push(record);
-          addUsage(tdUsage, record.usage);
-          emit({ type: 'step-end', step: record });
-          noteAssertion(record, 'teardown');
-          if (record.status !== 'passed') {
-            const why = tdSignal.aborted ? `${tdStopped().message}; ` : '';
-            teardown = withStop({
-              ...teardown,
-              status: record.status === 'failed' ? 'failed' : 'error',
-              message: scrub(`${why}teardown step ${i + 1} (${record.text}): ${record.message}`),
+        });
+        const timer = budget.clock.setTimeout(
+          () => stopTeardown(timerCtrl, 'timeout', `teardown of ${test.id} timed out after ${teardownTimeoutMs} ms`),
+          teardownTimeoutMs,
+        );
+        const tdSpent = (): number => budget.meter.total(tdTestId).costUsd;
+        const spentBefore = tdSpent();
+        const tdUsage = zero();
+        const withStop = (t: TeardownResult): TeardownResult => {
+          if (!tdSignal.aborted) return t;
+          const stop = tdStopped();
+          return { ...t, reason: stop.reason, ...(stop.scope ? { budgetScope: stop.scope } : {}) };
+        };
+        try {
+          llm ??= typeof input.llm === 'function' ? input.llm(budget.meter) : input.llm;
+          for (const [i, step] of test.teardown.entries()) {
+            const index = plan.length + i;
+            if (tdSignal.aborted) {
+              teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown aborted before step ${i + 1}: ${tdStopped().message}`) });
+              break;
+            }
+            const { record, settled } = await runStep({ step, phase: 'teardown' }, index, {
+              signal: tdSignal,
+              testId: tdTestId,
+              maxActions: perStep,
+              testCapBinding: false,
+              spent: tdSpent,
             });
-            break;
+            if (!settled) deviceSettled = false;
+            teardown.steps.push(record);
+            addUsage(tdUsage, record.usage);
+            emit({ type: 'step-end', step: record });
+            noteAssertion(record, 'teardown');
+            if (record.status !== 'passed') {
+              const why = tdSignal.aborted ? `${tdStopped().message}; ` : '';
+              teardown = withStop({
+                ...teardown,
+                status: record.status === 'failed' ? 'failed' : 'error',
+                message: scrub(`${why}teardown step ${i + 1} (${record.text}): ${record.message}`),
+              });
+              break;
+            }
           }
+        } catch (err) {
+          teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) });
+        } finally {
+          budget.clock.clearTimeout(timer);
+          offRecord();
         }
-      } catch (err) {
-        teardown = withStop({ ...teardown, status: 'error', message: scrub(`teardown unexpected error: ${messageOf(err)}`) });
-      } finally {
-        budget.clock.clearTimeout(timer);
-        offRecord();
+        teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage, durationMs: budget.elapsedMs() - tdStartedAt };
       }
-      teardown = { ...teardown, costUsd: tdSpent() - spentBefore, usage: tdUsage, durationMs: budget.elapsedMs() - tdStartedAt };
     }
+  } finally {
+    // Also after a failure, timeout or cancel; each stop is bounded and at worst a warning.
+    await recordings?.stop();
   }
 
   // ---- Network capture: stopped after teardown, the HAR redacted with this test's scrub ----

@@ -47,7 +47,7 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 - **THEN** the message keeps its text up to the quoted step and shows a fixed text with no reason after it, never what the step read
 
 ### Requirement: Local report server
-`serveReport` SHALL bind 127.0.0.1 by default and refuse non-loopback addresses, require the session token, answer only GET and HEAD, and serve only regular files inside the artifacts dir with an allowlisted type (never HTML, SVG or scripts). It SHALL send a Content-Security-Policy that allows only same-origin scripts and no inline script.
+`serveReport` SHALL bind 127.0.0.1 by default and refuse non-loopback addresses, require the session token, answer only GET and HEAD, and serve only regular files inside the artifacts dir with an allowlisted type (never HTML, SVG or scripts), whole or one byte range of them. It SHALL send a Content-Security-Policy that allows only same-origin scripts and no inline script.
 
 #### Scenario: Path traversal
 - **WHEN** a request names `../`, `%2e%2e/`, an absolute path or a symlink that leads out of the artifacts dir
@@ -57,16 +57,55 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 - **WHEN** a request names a directory inside the artifacts dir
 - **THEN** the server answers 404 without a listing
 
+#### Scenario: Seek in a recording
+- **WHEN** a GET for a file inside the dir asks for `Range: bytes=1000-1999`
+- **THEN** the server answers 206 with exactly those bytes and `Content-Range: bytes 1000-1999/<size>`, and answers 416 for a range that starts past the end
+
 #### Scenario: No token
 - **WHEN** a request carries neither the token nor the session cookie
 - **THEN** the server answers 401
 
 ### Requirement: Step and video sync
-Selecting a step SHALL seek the video to that step's time and show its screenshot, actions, verdict and cost.
+Selecting a step SHALL show its screenshot, actions, verdict and cost and, when the attempt was recorded (`--record-video`), seek the video to just after that step's start. The step's screenshot SHALL cover the video until the video has a decoded frame there, and while the video plays the step being played SHALL be marked. A recording that failed or could not start SHALL NOT change the test's result.
 
 #### Scenario: Click step 4
-- **WHEN** the user clicks step 4
-- **THEN** the video jumps to step 4
+- **WHEN** the user clicks step 4 of a recorded test
+- **THEN** the video jumps to just after step 4's start
+
+#### Scenario: Seek without a black frame
+- **WHEN** the video has not decoded the frame at step 4's start yet
+- **THEN** step 4's screenshot is shown over the video until it has
+
+#### Scenario: Playing
+- **WHEN** the video plays past the start of step 5
+- **THEN** step 5 is marked as the step being played
+
+#### Scenario: Device that cannot record
+- **WHEN** a test runs with `--record-video` on a device that cannot record
+- **THEN** the test's result is the one it gets without recording, and the report says why there is no video
+
+#### Scenario: Step times from the video's end
+- **WHEN** a recording's first frame came 800 ms after its start answered
+- **THEN** the steps are placed from the stop request less the video's duration, which lies between the start request and 2 s after the start answered
+
+#### Scenario: Video cut short
+- **WHEN** the stop request less the video's duration falls outside that window
+- **THEN** the steps are placed from when the start answered
+
+### Requirement: Recordings keep no secret
+A video that may show a secret SHALL NOT be kept under a name the report serves. A test that uses secrets SHALL NOT be recorded, and a recording SHALL be kept only after it stopped cleanly and no event of its attempt held a secret.
+
+#### Scenario: Test that uses a secret
+- **WHEN** a test that types `${secrets.password}` runs with `--record-video`
+- **THEN** no recording is made, and the report says the test was not recorded because it uses secrets
+
+#### Scenario: Exit before the video is kept
+- **WHEN** a second Ctrl-C exits the process while a recording is being finalised
+- **THEN** the file keeps a dot-name the report server does not serve, and the next run in that dir deletes it
+
+#### Scenario: Secret seen while recording
+- **WHEN** an event of a recorded attempt holds a secret, and the first Ctrl-C then cancels the run
+- **THEN** the recording is deleted when that event is written, and the run stops without leaving it behind
 
 ### Requirement: Live progress
 While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress, or as unfinished once none of its events has changed for 10 minutes.

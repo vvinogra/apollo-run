@@ -18,7 +18,7 @@ import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
 } from '@appolo/security';
-import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
+import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { validateAndroidApp } from './app-metadata.js';
 import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
@@ -26,7 +26,7 @@ import { ImageStage } from '../core/image.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, toProtoPermissions, type BaseDriverOptions } from '../core/base-driver.js';
 import { GrpcDriverClient } from '../grpc/client.js';
-import { CaptureProcess } from '../core/capture.js';
+import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
 import { awaitDriverReady, readinessTimeoutFromEnv } from '../core/readiness.js';
 import { PortAllocator, sharedPortAllocator } from '../core/ports.js';
 import { defaultSpawner, LineRing, attachRing, stopChild, type ChildHandle, type Spawner } from '../core/process.js';
@@ -95,7 +95,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private port = 0;
   /** The local port whose forward this driver created (or may have, if aborted mid-command). */
   private forwardedPort: number | null = null;
-  private recorder: CaptureProcess | null = null;
+  private readonly recording = new RecordingSlot();
   private logs: CaptureProcess | null = null;
   /** The capture proxy cleared by `set_network offline`, restored by `online`. */
   private parkedProxy: string | null = null;
@@ -783,18 +783,22 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.baseAdb.shellChecked(this.serial, ['input', 'keyevent', 'KEYCODE_HOME'], { timeoutMs: 15_000, signal });
   }
 
+  /**
+   * The recorder is known before its start settles: a stopRecording while it starts waits for the
+   * start, then stops it. A startRecording while a stop is still finishing waits for that stop
+   * before it launches a new recorder (RecordingSlot), and launches none when another stop, dispose
+   * or a signal came meanwhile. stopRecording throws when the recorder did not stop cleanly (see
+   * ScreenRecording): the file may be cut short or unplayable.
+   */
   async startRecording(path: string): Promise<void> {
-    if (this.recorder?.running) throw new DriverActionError('startRecording', 'a recording is already running');
-    const rec = new CaptureProcess(this.spawn, 'scrcpy recording');
-    this.cleanup.add('recording', () => rec.stop().then(() => undefined));
-    await rec.start('scrcpy', ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4']);
-    this.recorder = rec;
+    await this.recording.start(() => {
+      this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
+      return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] });
+    });
   }
 
-  async stopRecording(): Promise<void> {
-    if (!this.recorder) return;
-    this.recorder = null;
-    await this.cleanup.runOne('recording');
+  stopRecording(): Promise<RecordingStop> {
+    return this.recording.stop();
   }
 
   async startLogCapture(path: string): Promise<void> {

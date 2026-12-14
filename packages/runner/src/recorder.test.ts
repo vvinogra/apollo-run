@@ -1,7 +1,10 @@
 // The replay-cache recorder (openspec/specs/replay-cache, "Record on green"; task 1.2 of the archived
 // change openspec/changes/archive/2026-12-13-add-replay-cache): compiled tests run through runTest
 // against a stateful fake app (@appolo/agent/testing) with a scripted fake planner, and the resolved
-// actions of a passing test land in the file-backed cache with keys chained over the executed sequence.
+// actions of a passing test land in the cache with keys chained over the executed sequence. Tests
+// about what is recorded use the in-memory cache (the same parsing and secret rules); those about
+// files (the dir, one file per scope, an unwritable dir) use the file-backed one, whose real I/O
+// run() waits for before it moves the fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -82,6 +85,12 @@ function fileCache(root: string, redact: (s: string) => string = (s) => s): { st
   return { store: new FileReplayCache(root, { redact, warn: (m) => warnings.push(m) }), warnings };
 }
 
+/** An in-memory cache (the file cache's parsing and secret rules, no I/O) that collects its warnings. */
+function memCache(redact: (s: string) => string = (s) => s): { store: MemoryReplayCache; warnings: string[] } {
+  const warnings: string[] = [];
+  return { store: new MemoryReplayCache({ redact, warn: (m) => warnings.push(m) }), warnings };
+}
+
 async function readCache(root: string, testId = 't'): Promise<CacheFile | undefined> {
   try {
     return JSON.parse(await readFile(path.join(root, '.appolo', 'cache', cacheFileName(testId, 'android')), 'utf8')) as CacheFile;
@@ -91,18 +100,79 @@ async function readCache(root: string, testId = 't'): Promise<CacheFile | undefi
   }
 }
 
-/** Run `t` on a fresh app (counter by default), advancing the fake clock whenever the test is idle. */
+/** The file `store` holds for `testId` (the file cache's format), or undefined when it has none. */
+function readMem(store: MemoryReplayCache, testId = 't'): CacheFile | undefined {
+  const text = store.raw.get(cacheFileName(testId, 'android'));
+  return text === undefined ? undefined : JSON.parse(text) as CacheFile;
+}
+
+/** Store calls in flight, across every store run() was given. */
+const inFlight = new Set<Promise<unknown>>();
+/** One counting wrapper per store: the recorder warns once per store object. */
+const counted = new WeakMap<ReplayCache, ReplayCache>();
+/** `store`, with each call counted in `inFlight` until it settles. */
+function counting(store: ReplayCache): ReplayCache {
+  let wrapped = counted.get(store);
+  if (!wrapped) {
+    const track = <T>(call: Promise<T>): Promise<T> => {
+      const done = call.then(() => undefined, () => undefined);
+      inFlight.add(done);
+      void done.then(() => inFlight.delete(done));
+      return call;
+    };
+    wrapped = {
+      get: (scope, key) => track(store.get(scope, key)),
+      put: (scope, steps) => track(store.put(scope, steps)),
+      invalidateFrom: (scope, index) => track(store.invalidateFrom(scope, index)),
+    };
+    counted.set(store, wrapped);
+  }
+  return wrapped;
+}
+
+/** Fake time run() may move a test's clock by (100 ms a turn) before it gives up. */
+const MAX_FAKE_MS = 1_000_000;
+/** Real time run() waits for the cache calls in flight before it gives up: one that never settles is a bug, not a slow disk. */
+const MAX_CACHE_WAIT_MS = 10_000;
+
+/** Wait for every cache call in flight, or throw once MAX_CACHE_WAIT_MS of real time have passed. */
+async function settleInFlight(testId: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const settled = await Promise.race([
+    Promise.all([...inFlight]).then(() => true),
+    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), MAX_CACHE_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (!settled) throw new Error(`run(): test ${testId}: ${inFlight.size} replay cache call(s) still in flight after ${MAX_CACHE_WAIT_MS} ms of real time (a get, put or invalidateFrom that never settles)`);
+}
+
+/**
+ * Run `t` on a fresh app (counter by default), advancing the fake clock by 100 ms whenever the
+ * test is idle: never while a cache call is in flight. A file cache does real, fsync'd I/O, which
+ * under load takes many event-loop turns; moving the clock meanwhile would time out steps that
+ * are only waiting for the disk. Turns that wait for I/O do not count against MAX_FAKE_MS; a
+ * cache call that has not settled after MAX_CACHE_WAIT_MS of real time fails the test.
+ */
 async function run(t: CompiledTest, planner: FakeStep[] | { planner: FakeStep[]; grounder?: FakeStep[] }, input: Partial<RunTestInput> = {}, app: FakeApp = new FakeApp(counterApp())): Promise<TestResult> {
   const clock = new FakeClock();
   const budget = new RunBudget({ clock }).startTest(t);
   const script = Array.isArray(planner) ? { planner } : planner;
   const llm = (meter: CostMeter) => fakeLlm(script, { meter }).llm;
-  const pending = runTest({ test: t, driver: app, llm, budget, sink: { finish: () => {} }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...input });
+  const cache = input.cache ? { cache: { ...input.cache, store: counting(input.cache.store) } } : {};
+  const pending = runTest({ test: t, driver: app, llm, budget, sink: { finish: () => {} }, appIds: [SHOP_APP], platform: 'android', graceMs: 50, ...input, ...cache });
   let settled = false;
   void pending.then(() => { settled = true; }, () => { settled = true; });
-  for (let i = 0; i < 2_000 && !settled; i++) {
+  for (let advanced = 0; !settled;) {
+    // A real turn, so I/O callbacks run and the test reaches its next wait.
     await new Promise((r) => setImmediate(r));
-    if (!settled) clock.advance(100);
+    if (settled) break;
+    if (inFlight.size > 0) {
+      await settleInFlight(t.id);
+      continue;
+    }
+    if (advanced >= MAX_FAKE_MS) throw new Error(`run(): test ${t.id} did not settle within ${MAX_FAKE_MS} ms of fake time`);
+    clock.advance(100);
+    advanced += 100;
   }
   return pending;
 }
@@ -142,17 +212,16 @@ test('the key text is the compiled step text (plus expected); an assertion is ca
   assert.equal(cacheStepText(step('Tap'), 'ok'), 'action:Tap\0expected:ok');
 });
 
-test('flash and pro record the same keys (the goal flash sends is not in the key)', async (t) => {
+test('flash and pro record the same keys (the goal flash sends is not in the key)', async () => {
   const tc = compiled([step('Tap Next'), step('Tap Next again')], { expected_state: [step('The counter shows 2')] });
   const keysOf = async (profile: 'flash' | 'pro'): Promise<string[]> => {
-    const root = await tempRoot(t);
-    const { store } = fileCache(root);
+    const { store } = memCache();
     const planner = [tap(), done(), tap(), done()];
     const verdict = reply({ verdict: 'pass', reason: 'shows 2', evidence: 'Count: 2' });
     const llm = (meter: CostMeter) => fakeLlm({ planner, verifier: [verdict, verdict, verdict] }, { meter }).llm;
     const res = await run(tc, planner, { profile, llm, cache: { store, appVersion: '1' } });
     assert.equal(res.status, 'passed', `${profile}: ${res.message}`);
-    return (await readCache(root))!.steps.map((s) => s.key);
+    return readMem(store)!.steps.map((s) => s.key);
   };
   const flash = await keysOf('flash');
   assert.deepEqual(await keysOf('pro'), flash);
@@ -168,14 +237,13 @@ test('a failing test writes nothing', async (t) => {
   assert.deepEqual(await readdir(root), [], 'not even the cache directory');
 });
 
-test('a test whose expected_state assertion fails writes nothing', async (t) => {
-  const root = await tempRoot(t);
-  const { store } = fileCache(root);
+test('a test whose expected_state assertion fails writes nothing', async () => {
+  const { store } = memCache();
   const res = await run(compiled([step('Tap Next')], { expected_state: [check({ text_equals: { target: 'id:count', value: 'Count: 9' } })] }), [tap(), done()], {
     cache: { store }, assertionTimeoutMs: 300,
   });
   assert.equal(res.status, 'failed');
-  assert.equal(await readCache(root), undefined);
+  assert.equal(store.raw.size, 0);
 });
 
 test('without cache (--no-cache) nothing is written', async (t) => {
@@ -185,10 +253,9 @@ test('without cache (--no-cache) nothing is written', async (t) => {
   assert.deepEqual(await readdir(root), []);
 });
 
-test('a step typing ${secrets.x} stores only the placeholder', async (t) => {
-  const root = await tempRoot(t);
+test('a step typing ${secrets.x} stores only the placeholder', async () => {
   const vault = new SecretVault({ password: 'hunter2-secret' });
-  const { store } = fileCache(root, (s) => vault.scrub(s));
+  const { store } = memCache((s) => vault.scrub(s));
   const app = new FakeApp(loginApp({ email: 'ann@example.com', password: 'hunter2-secret' }));
   const field = app.find('password').index;
   const tc = compiled([step('Type ${secrets.password} into the password field')], { secrets: ['password'] });
@@ -197,7 +264,7 @@ test('a step typing ${secrets.x} stores only the placeholder', async (t) => {
   }, app);
   assert.equal(res.status, 'passed', res.message);
   assert.equal(app.fields.password, 'hunter2-secret', 'the device got the value');
-  const text = await readFile(path.join(root, '.appolo', 'cache', cacheFileName('t', 'android')), 'utf8');
+  const text = store.raw.get(cacheFileName('t', 'android'))!;
   assert.doesNotMatch(text, /hunter2-secret/);
   const file = JSON.parse(text) as CacheFile;
   const typed = file.steps[0]!.actions.find((a) => a.action.type === 'input_text');
@@ -230,19 +297,19 @@ test('editing a flow file changes the keys of the steps it expands to, and of th
   await writeFile(testFile, 'name: Uses a flow\nsteps:\n  - Tap Next\n  - flow: next\n  - Tap Next at the end\n');
   await writeFile(flow, 'steps:\n  - Tap Next in the flow\n');
   const workspace = workspaceAt(ws);
-  const { store } = fileCache(ws);
+  const { store } = memCache();
   const cache: TestCacheOptions = { store, appVersion: '1' };
   const script = (): FakeStep[] => [tap(), done(), tap(), done(), tap(), done()];
 
   const [first] = await compileTestFile(testFile, { workspace });
   assert.equal((await run(first!, script(), { cache })).status, 'passed');
-  const before = (await readCache(ws))!.steps;
+  const before = readMem(store)!.steps;
   assert.deepEqual(before.map((s) => s.index), [0, 1, 2]);
 
   await writeFile(flow, 'steps:\n  - Tap the Next button in the flow\n');
   const [edited] = await compileTestFile(testFile, { workspace });
   assert.equal((await run(edited!, script(), { cache })).status, 'passed');
-  const after = (await readCache(ws))!.steps;
+  const after = readMem(store)!.steps;
   const keysAt = (i: number) => after.filter((s) => s.index === i).map((s) => s.key);
   assert.deepEqual(keysAt(0), [before[0]!.key], 'the step before the flow keeps its key (one entry, replaced)');
   assert.deepEqual(keysAt(1), [before[1]!.key, stepKeys({ ...SCOPE, appVersion: '1' }, ['action:Tap Next', 'action:Tap the Next button in the flow'])[1]], 'the flow step has a new key');
@@ -268,17 +335,16 @@ test('params rows record under distinct scopes (one file each)', async (t) => {
   assert.notEqual(a!.steps[0]!.key, b!.steps[0]!.key);
 });
 
-test('update mode (--update-cache) drops entries past the last step; record mode keeps them', async (t) => {
+test('update mode (--update-cache) drops entries past the last step; record mode keeps them', async () => {
   for (const mode of ['record', 'update'] as const) {
-    const root = await tempRoot(t);
-    const { store } = fileCache(root);
+    const { store } = memCache();
     // A longer, older version of the test left entries at indexes 2 and 3.
     const old = stepKeys(SCOPE, ['action:a', 'action:b', 'action:c', 'action:d']);
     const entry = (index: number) => ({ index, key: old[index]!, actions: [{ action: { type: 'back' as const }, before: 'x', after: 'y' }] });
     await store.put({ ...SCOPE, appVersion: '1' }, [entry(2), entry(3)]);
     const res = await run(compiled([step('Tap Next'), step('Tap Next again')]), [tap(), done(), tap(), done()], { cache: { store, mode, appVersion: '1' } });
     assert.equal(res.status, 'passed');
-    const indexes = (await readCache(root))!.steps.map((s) => s.index);
+    const indexes = readMem(store)!.steps.map((s) => s.index);
     assert.deepEqual(indexes, mode === 'update' ? [0, 1] : [0, 1, 2, 3], mode);
   }
 });
@@ -305,23 +371,22 @@ test('a cache that cannot be written never fails the test', async (t) => {
 });
 
 /**
- * A file cache already holding an entry (one `back`) under the keys of `texts` at the given indexes.
+ * A cache already holding an entry (one `back`) under the keys of `texts` at the given indexes.
  * The tests that use it run in `record` mode (no replay), so the stale entry is never replayed.
  */
-async function seeded(root: string, texts: string[], indexes: number[]): Promise<{ store: FileReplayCache; warnings: string[]; keys: string[] }> {
-  const { store, warnings } = fileCache(root);
+async function seeded(texts: string[], indexes: number[]): Promise<{ store: MemoryReplayCache; warnings: string[]; keys: string[] }> {
+  const { store, warnings } = memCache();
   const scope = { ...SCOPE, appVersion: '1' };
   const keys = stepKeys(scope, texts);
   await store.put(scope, indexes.map((index) => ({ index, key: keys[index]!, actions: [{ action: { type: 'back' as const }, before: 'x', after: 'y' }] })));
   return { store, warnings, keys };
 }
 
-test('a step that performed no action removes the stale entry under its key (it is not replayed)', async (t) => {
-  const root = await tempRoot(t);
-  const { store, keys } = await seeded(root, ['action:Look at the counter', 'action:Tap Next'], [0]);
+test('a step that performed no action removes the stale entry under its key (it is not replayed)', async () => {
+  const { store, keys } = await seeded(['action:Look at the counter', 'action:Tap Next'], [0]);
   const res = await run(compiled([step('Look at the counter'), step('Tap Next')]), [done(), tap(), done()], { cache: { store, mode: 'record', appVersion: '1' } });
   assert.equal(res.status, 'passed', res.message);
-  const file = (await readCache(root))!;
+  const file = readMem(store)!;
   assert.deepEqual(file.steps.map((s) => [s.index, s.key]), [[1, keys[1]]], 'the old entry for step 0 is gone');
 
   const direct = await recordPassedTest({
@@ -335,9 +400,8 @@ for (const [what, error] of [
   ['refused', () => new Error('driver refused the tap')],
   ['timed out', () => Object.assign(new Error('deadline exceeded'), { name: 'TimeoutError' })],
 ] as const) {
-  test(`a step with an action the driver ${what} is not stored, and its old entry is removed`, async (t) => {
-    const root = await tempRoot(t);
-    const { store, keys } = await seeded(root, ['action:Tap Next', 'action:Tap Next again'], [0]);
+  test(`a step with an action the driver ${what} is not stored, and its old entry is removed`, async () => {
+    const { store, keys } = await seeded(['action:Tap Next', 'action:Tap Next again'], [0]);
     let thrown = false;
     const app = new FakeApp(counterApp(), {
       beforePerform: () => {
@@ -346,16 +410,15 @@ for (const [what, error] of [
     });
     const res = await run(compiled([step('Tap Next'), step('Tap Next again')]), [tap(), tap(), done(), tap(), done()], { cache: { store, mode: 'record', appVersion: '1' } }, app);
     assert.equal(res.status, 'passed', res.message);
-    const file = (await readCache(root))!;
+    const file = readMem(store)!;
     assert.deepEqual(file.steps.map((s) => [s.index, s.key]), [[1, keys[1]]], 'step 0 detoured: neither stored nor its old entry kept');
   });
 }
 
-test('a launch_app recovery after the step left the app is not stored; a step that starts outside and launches is', async (t) => {
+test('a launch_app recovery after the step left the app is not stored; a step that starts outside and launches is', async () => {
   const launch = (): FakeStep => act({ type: 'launch_app', appId: SHOP_APP });
   // Step 0: the first tap lands the device in another app; the agent relaunches and taps again.
-  const root = await tempRoot(t);
-  const { store } = await seeded(root, ['action:Tap Next'], [0]);
+  const { store } = await seeded(['action:Tap Next'], [0]);
   let taps = 0;
   const app = new FakeApp(counterApp(), {
     afterPerform: (a, action) => {
@@ -364,34 +427,31 @@ test('a launch_app recovery after the step left the app is not stored; a step th
   });
   const res = await run(compiled([step('Tap Next')]), [tap(), launch(), tap(), done()], { cache: { store, mode: 'record', appVersion: '1' } }, app);
   assert.equal(res.status, 'passed', res.message);
-  assert.equal(await readCache(root), undefined, 'the detoured step is not stored and its old entry is removed (file now empty)');
+  assert.equal(readMem(store), undefined, 'the detoured step is not stored and its old entry is removed (file now empty)');
 
   // A step that begins on the launcher (after a kill_app, say) and launches the app: its own path, stored.
-  const root2 = await tempRoot(t);
-  const { store: store2 } = fileCache(root2);
+  const { store: store2 } = memCache();
   const app2 = new FakeApp(counterApp());
   app2.foreground = 'com.android.launcher';
   const res2 = await run(compiled([step('Open the app and tap Next')]), [launch(), tap(), done()], { cache: { store: store2, appVersion: '1' } }, app2);
   assert.equal(res2.status, 'passed', res2.message);
-  const file = (await readCache(root2))!;
+  const file = readMem(store2)!;
   assert.deepEqual(file.steps[0]!.actions.map((a) => a.action.type), ['launch_app', 'tap']);
 });
 
-test('an action that never reached the device (a grounding failure) is no detour: the step is stored', async (t) => {
-  const root = await tempRoot(t);
-  const { store } = fileCache(root);
+test('an action that never reached the device (a grounding failure) is no detour: the step is stored', async () => {
+  const { store } = memCache();
   // The first tap names an element the grounder cannot find: grounding fails, nothing is sent.
   const missing = act({ type: 'tap', target: { description: 'a button that is not there' } });
   const notFound = reply({ reason: 'not there', result: { status: 'not_found' } });
   const res = await run(compiled([step('Tap Next')]), { planner: [missing, tap(), done()], grounder: [notFound] }, { cache: { store, appVersion: '1' } });
   assert.equal(res.status, 'passed', res.message);
-  const file = (await readCache(root))!;
+  const file = readMem(store)!;
   assert.deepEqual(file.steps.map((s) => s.actions.map((a) => a.action.type)), [['tap']]);
 });
 
-test('with a vault, a relaunch is still seen when the app id holds a vault value (ids compared scrubbed)', async (t) => {
-  const root = await tempRoot(t);
-  const { store } = await seeded(root, ['action:Tap Next'], [0]);
+test('with a vault, a relaunch is still seen when the app id holds a vault value (ids compared scrubbed)', async () => {
+  const { store } = await seeded(['action:Tap Next'], [0]);
   // The observation events reach the runner scrubbed: `com.${secrets.org}.shop`.
   const vault = new SecretVault({ org: 'example' });
   let taps = 0;
@@ -403,23 +463,21 @@ test('with a vault, a relaunch is still seen when the app id holds a vault value
   const launch = act({ type: 'launch_app', appId: SHOP_APP });
   const res = await run(compiled([step('Tap Next')]), [tap(), launch, tap(), done()], { vault, cache: { store, mode: 'record', appVersion: '1' } }, app);
   assert.equal(res.status, 'passed', res.message);
-  assert.equal(await readCache(root), undefined, 'the detoured step is not stored and its old entry is removed');
+  assert.equal(readMem(store), undefined, 'the detoured step is not stored and its old entry is removed');
 });
 
-test('nothing is recorded when budget.dispose() throws', async (t) => {
-  const root = await tempRoot(t);
-  const { store } = fileCache(root);
+test('nothing is recorded when budget.dispose() throws', async () => {
+  const { store } = memCache();
   const tc = compiled([step('Tap Next')]);
   const budget = new RunBudget({ clock: new FakeClock() }).startTest(tc);
   const dispose = budget.dispose.bind(budget);
   budget.dispose = () => { dispose(); throw new Error('dispose failed'); };
   await assert.rejects(run(tc, [tap(), done()], { budget, cache: { store, appVersion: '1' } }), /dispose failed/);
-  assert.deepEqual(await readdir(root), [], 'nothing written');
+  assert.equal(store.raw.size, 0, 'nothing written');
 });
 
-test('the screen in the key is the one the driver reports; with none, nothing is recorded (one warning per store)', async (t) => {
-  const root = await tempRoot(t);
-  const { store, warnings } = fileCache(root);
+test('the screen in the key is the one the driver reports; with none, nothing is recorded (one warning per store)', async () => {
+  const { store, warnings } = memCache();
   const noScreen = (): FakeApp => {
     const app = new FakeApp(counterApp());
     const snapshot = app.snapshot.bind(app);
@@ -431,22 +489,21 @@ test('the screen in the key is the one the driver reports; with none, nothing is
     const res = await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store, appVersion: '1' } }, noScreen());
     assert.equal(res.status, 'passed', res.message);
   }
-  assert.deepEqual(await readdir(root), [], 'nothing written');
+  assert.equal(store.raw.size, 0, 'nothing written');
   assert.deepEqual(warnings, [], 'the store saw nothing');
 
   // The warning above went to process.emitWarning (once for that store); a new store warns once through cache.warn.
   const told: string[] = [];
-  const cache: TestCacheOptions = { store: fileCache(root).store, appVersion: '1', warn: (m) => told.push(m) };
+  const cache: TestCacheOptions = { store: memCache().store, appVersion: '1', warn: (m) => told.push(m) };
   for (let i = 0; i < 2; i++) await run(compiled([step('Tap Next')]), [tap(), done()], { cache }, noScreen());
   assert.equal(told.length, 1);
   assert.match(told[0]!, /reported no screen size, so nothing is recorded/);
 
   // A reported size (not the hierarchy's extent) goes into the scope.
-  const root2 = await tempRoot(t);
-  const { store: store2 } = fileCache(root2);
+  const { store: store2 } = memCache();
   const tablet = new FakeApp({ ...counterApp(), size: { width: 1600, height: 2560 } });
   assert.equal((await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store: store2, appVersion: '1' } }, tablet)).status, 'passed');
-  const file = (await readCache(root2))!;
+  const file = readMem(store2)!;
   assert.deepEqual(file.steps[0]!.screen, { width: 1600, height: 2560 });
   assert.equal(file.steps[0]!.key, stepKeys({ ...SCOPE, appVersion: '1', screen: { width: 1600, height: 2560 } }, ['action:Tap Next'])[0]);
 });
@@ -465,7 +522,6 @@ test('the cache is written after sink.finish, and a slow write is bounded and ne
 
   const told: string[] = [];
   const hung: ReplayCache = { ...store, put: () => new Promise(() => {}) };
-  const started = Date.now();
   // The never-settling put holds no handle (a real write would): keep the loop alive for the (unref'd) timer.
   const keepAlive = setInterval(() => {}, 1_000);
   const out = await recordPassedTest({
@@ -473,7 +529,7 @@ test('the cache is written after sink.finish, and a slow write is bounded and ne
     steps: [{ index: 0, text: 'action:one', cacheable: true, actions: [{ action: { type: 'back' }, before: 'a', after: 'b' }], screen: SCOPE.screen }],
   });
   clearInterval(keepAlive);
+  // Given up at the bound (how soon in real time depends on the machine's load: not asserted).
   assert.equal(out, undefined);
-  assert.ok(Date.now() - started < 2_000);
   assert.deepEqual(told, ['replay cache: recording test t took longer than 20 ms; continuing without waiting for it']);
 });

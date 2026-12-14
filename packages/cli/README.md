@@ -11,6 +11,19 @@ Runs the selected tests (all tests when no paths are given) and writes `junit.xm
 (default `./artifacts`). Run `appolo --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
 
+Ctrl-C (or SIGTERM):
+
+- The first cancels the run (`appolo: cancelling the run (stopping the devices, writing
+  reports)`). The device drivers stop at once on that signal (their on-device driver processes,
+  port forwards and recorders), so the step in progress is cut short instead of finishing. No
+  more tests start, each started test's artifacts and the reports are written, and the run exits
+  2 (a cancelled run). Changed with `--record-video`: before, the drivers exited the process on
+  the first signal, so a run on real devices exited 130 on the first Ctrl-C, with no reports; it
+  now exits 2.
+- A second one exits 130 without waiting for the run, once the device pool has released its
+  devices (at most 2 s). So does one that comes while the devices are released at the end of the
+  run.
+
 Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 
 1. `--models <file>`: trusted, unless the file (its path or its realpath) is inside the workspace.
@@ -64,6 +77,42 @@ Screenshots cannot be scrubbed. Once a test's events reference a secret (a step 
 `${secrets.x}`, a typed secret, or a masked secret value), its later screenshots are not written:
 the event records `{ omitted: 'secret' }`. A secret the app shows on its own, without the test
 referencing it, is not detected, so treat kept screenshots as sensitive.
+
+Video (`--record-video`, off by default): each test attempt's screen is recorded from before its
+first step (setup included) to after its teardown, as `video.mp4` next to the attempt's
+`events.jsonl` (`video-<role>.mp4` per role of a multi-device test), and listed in the test's
+artifacts. The `video` event gives its start and stop-request times and every `step-start` its
+own (`at`), so the report viewer can play the video in step with the steps. Android records with
+scrcpy (it must be installed), iOS simulators with `simctl io recordVideo`; real iOS devices
+cannot record. A device that cannot record, or a recorder that fails, does not answer within
+10 s or does not stop cleanly, is a `recording` event and a `warning:` line on stderr: the test
+runs and is judged as it would be without recording. The test's timeout is paused while
+recordings start and stop (its duration still counts that time), and a run cancel stops waiting
+for a start.
+
+A video holds every frame of the attempt and cannot be scrubbed:
+
+- A test that uses secrets (`${secrets.x}` in any step, TOTP seeds or inbox credentials a device
+  step reads, or a one-time code it saves with `save_as`) is not recorded at all: one `recording`
+  warning, `not recorded: the test uses secrets`.
+- A recording is written as a dot-file, `.video.mp4.part`, which the report server never serves.
+  The sink renames it to `video.mp4` only at the end of the attempt, after a clean `video` event,
+  and only when no line of the attempt (the result included) held a secret placeholder (a secret
+  value the app showed and the scrubber masked): the first such line deletes the attempt's
+  recordings at once, while they are still recorded, and the `video` event then records
+  `{ omitted: 'secret' }`, as for screenshots.
+- A recording that did not stop cleanly, or whose start failed or timed out, is deleted. The
+  first Ctrl-C (or SIGTERM) stops the recorders and cancels the run, and each attempt's sink still
+  finishes: a recording is kept or deleted as above. When the process exits first (a second
+  Ctrl-C, or CI's cancel sending SIGINT then SIGTERM, while the driver finalises its recording),
+  the file stays a dot-file and is deleted when the attempt's dir is next used, as is a video an
+  earlier run kept there. A rename or delete that fails is a `warning:` line, and the event's line
+  is still written (`{ omitted: 'error' }`).
+- Windows: the dot-name does not hide the file (only the report server refuses it), and a file
+  the recorder still has open cannot be deleted (EBUSY): a `warning:` line, and the sink deletes
+  it when the attempt finishes.
+- Remembered values (`${memory.x}`) do not stop a recording, as they do not stop screenshots:
+  they are not secrets.
 
 ## Installing the `appolo` command
 

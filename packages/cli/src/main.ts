@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import type { StructuredLlm } from '@appolo/agent';
-import { createDevicePool, type DevicePool } from '@appolo/devices';
+import { SignalCleanup, createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import { MAX_SHARDS, runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
 import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
@@ -19,8 +19,8 @@ export interface Output {
 
 /** Where SIGINT/SIGTERM come from (process by default). */
 export interface SignalSource {
-  on(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
-  off(signal: 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+  on(signal: 'SIGINT' | 'SIGTERM', listener: (signal: NodeJS.Signals) => void): unknown;
+  off(signal: 'SIGINT' | 'SIGTERM', listener: (signal: NodeJS.Signals) => void): unknown;
 }
 
 /** A device pool; `releaseAll` (LocalDevicePool) is called when the run ends. */
@@ -38,8 +38,13 @@ export interface CliDeps {
   signals: SignalSource;
   /** Called on the second Ctrl-C only, and at most once. */
   exit(code: number): void;
-  /** Called once, when the first test needs a device. */
-  createPool(): CliPool;
+  /**
+   * Called once, when the first test needs a device. `signals`: where the pool's drivers register
+   * their cleanup (createDevicePool `signals`). It runs their cleanup on SIGINT/SIGTERM and never
+   * exits: the CLI's own handling cancels the run, so each test's sink still finishes (a video that
+   * may show a secret is deleted, not left behind) and the reports are written.
+   */
+  createPool(opts: { signals: SignalCleanup }): CliPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over `config`. */
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
@@ -57,7 +62,7 @@ function defaultDeps(): CliDeps {
     stderr: process.stderr,
     signals: process,
     exit: (code) => process.exit(code),
-    createPool: () => createDevicePool(),
+    createPool: ({ signals }) => createDevicePool({ signals }),
   };
 }
 
@@ -92,6 +97,7 @@ Run options:
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
   --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
                            ${ALLOW_FLAG_NAMES}
+  --record-video           Record each device's screen per test attempt, for the report viewer
   -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
@@ -129,7 +135,21 @@ stop) is quarantined: one warning names it, also in summary.json and junit.xml, 
 not lease it again; a test left with no device to run on is "not run: no device" (exit 2), naming
 why the reset failed. A cleanup error alone is a warning; the device stays in use.
 
-Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
+Video (--record-video): each attempt's screen is recorded from before its first step to after
+its teardown, as video.mp4 (video-<role>.mp4 per role of a multi-device test) next to its
+events.jsonl, and the report viewer plays it in step with the steps. Android records with scrcpy
+(install it), iOS simulators with simctl; real iOS devices cannot record. A device that cannot
+record, or a recorder that fails, is a warning: the test runs and is judged the same. A test
+that uses secrets is not recorded (a warning), and like screenshots a video is left out once any
+line of the attempt shows a secret; remembered values do not stop it. A recording is written as
+a dot-file and renamed to video.mp4 only once kept.
+
+Ctrl-C (or SIGTERM): the first cancels the run. The devices stop at once (their drivers and
+recorders), so the step in progress is cut short; the reports are still written and the run
+exits 2. A second Ctrl-C, or one while the devices are released at the end, exits 130.
+
+Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error (also a cancelled run),
+130 interrupted (a second Ctrl-C).
 `;
 
 /** `appolo run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
@@ -206,6 +226,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'no-install': { type: 'boolean' },
         'capture-network': { type: 'boolean' },
         allow: { type: 'string', multiple: true },
+        'record-video': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -225,6 +246,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
     install: !values['no-install'],
     ...(values['capture-network'] ? { captureNetwork: true } : {}),
+    recordVideo: values['record-video'] ?? false,
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);
@@ -309,7 +331,9 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   const onSignal = (): void => {
     interrupts++;
     if (interrupts === 1) {
-      stderr.write('\nappolo: cancelling the run (finishing the current step, writing reports); press Ctrl-C again to exit now\n');
+      // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
+      // does not finish, it is cut short as its device stops answering.
+      stderr.write('\nappolo: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
       controller.abort(new Error('cancelled by signal'));
     } else if (interrupts === 2) {
       stderr.write('\nappolo: exiting now\n');
@@ -328,6 +352,10 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   };
   deps.signals.on('SIGINT', onSignal);
   deps.signals.on('SIGTERM', onSignal);
+  // The pool's drivers stop their recorders, port forwards and driver processes on the first signal
+  // too, but never exit the process (the default SignalCleanup does, before any sink finished):
+  // the cancel above drives the stop, and a second signal still exits at once.
+  const driverSignals = new SignalCleanup(deps.signals, () => {});
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
 
@@ -339,7 +367,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
       stdout,
       stderr,
-      pool: () => (pool ??= deps.createPool()),
+      pool: () => (pool ??= deps.createPool({ signals: driverSignals })),
       ...(deps.llm ? { llm: deps.llm } : {}),
       ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
       ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),
@@ -348,8 +376,12 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     return result.exitCode;
   } finally {
     clearInterval(keepAlive);
+    // The run is over: a signal while the devices are released exits (as a second one does) instead
+    // of cancelling. onSignal stays installed until the release is done: the drivers' SignalCleanup
+    // is still listening then, and it never exits the process.
+    interrupts = Math.max(interrupts, 1);
+    await releaseOnce();
     deps.signals.off('SIGINT', onSignal);
     deps.signals.off('SIGTERM', onSignal);
-    await releaseOnce();
   }
 }

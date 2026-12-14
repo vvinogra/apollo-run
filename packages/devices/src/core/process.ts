@@ -84,13 +84,24 @@ export function attachRing(child: ChildHandle, ring: LineRing): void {
   child.stderr?.on('data', (d: Buffer) => ring.push(d));
 }
 
-/** Kill a child and wait (bounded) for it to exit. SIGTERM first, SIGKILL after `graceMs`. */
+/** Kill a child and wait (bounded) for it to exit. SIGTERM first, SIGKILL after `graceMs`. True once it exited. */
 export async function stopChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<boolean> {
-  if (child.hasExited()) return true;
+  return (await endChild(child, opts)) !== 'stuck';
+}
+
+/**
+ * How `endChild` ended a child: it had exited already, it exited on the signal within `graceMs`,
+ * it exited only after SIGKILL, or it was still running 2 s after SIGKILL.
+ */
+export type ChildEnd = 'already-exited' | 'exited' | 'killed' | 'stuck';
+
+/** stopChild, saying how the child ended: a recorder that needed SIGKILL never finalised its file. */
+export async function endChild(child: ChildHandle, opts: { signal?: NodeJS.Signals; graceMs?: number } = {}): Promise<ChildEnd> {
+  if (child.hasExited()) return 'already-exited';
   child.kill(opts.signal ?? 'SIGTERM');
-  if (await raceTimeout(child.exited, opts.graceMs ?? 3000)) return true;
+  if (await raceTimeout(child.exited, opts.graceMs ?? 3000)) return 'exited';
   child.kill('SIGKILL');
-  return raceTimeout(child.exited, 2000);
+  return (await raceTimeout(child.exited, 2000)) ? 'killed' : 'stuck';
 }
 
 async function raceTimeout(p: Promise<unknown>, ms: number): Promise<boolean> {

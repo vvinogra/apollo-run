@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { DeviceResetError, type DeviceFilter, type DeviceInfo, type Driver, type InstallAppOptions, type InstalledApp } from '@appolo/devices';
+import { DeviceResetError, SignalCleanup, type DeviceFilter, type DeviceInfo, type Driver, type InstallAppOptions, type InstalledApp } from '@appolo/devices';
 import { promptText } from '@appolo/providers/testing';
 import { main, type CliDeps, type CliPool } from './main.js';
 
@@ -147,23 +147,27 @@ test('appolo run: --platform skips a test with a role pinned to the other platfo
 
 test('appolo run: a pool without acquireMany cannot run a multi-device test (exit 2); a failed release names the role', async (t) => {
   const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
-  const pool = w.deps.createPool!();
+  /** The fake pool ignores where drivers would register for signals. */
+  const signals = new SignalCleanup(new EventEmitter(), () => {});
+  const pool = w.deps.createPool!({ signals });
   w.deps.createPool = () => ({ list: pool.list, acquire: pool.acquire, release: pool.release });
   assert.equal(await main(['run'], w.deps), 2);
   assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /cannot lease several devices for one test/);
 
   const w2 = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
-  const p2 = w2.deps.createPool!();
+  const p2 = w2.deps.createPool!({ signals });
   w2.deps.createPool = () => ({ ...p2, acquireMany: p2.acquireMany!, release: async (d) => { if (d === w2.bob) throw new Error('dispose failed'); } });
   assert.equal(await main(['run'], w2.deps), 2);
   assert.match(w2.stderr.text, /problem \(device\): .*bob \(fake-1\): dispose failed/);
 });
 
 test('appolo run: a multi-device test that stopped part-way resets every role\'s device; a failed reset is a warning naming the role', async (t) => {
+  /** The fake pool ignores where drivers would register for signals. */
+  const signals = new SignalCleanup(new EventEmitter(), () => {});
   // A pass gives both devices back as they are.
   const ok = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
   const okLog: string[] = [];
-  const okPool = ok.deps.createPool!();
+  const okPool = ok.deps.createPool!({ signals });
   ok.deps.createPool = () => ({ ...okPool, acquireMany: okPool.acquireMany!, release: async (d, o) => { okLog.push(`${d === ok.alice ? 'alice' : 'bob'}${o?.reset ? ' reset' : ''}`); } });
   assert.equal(await main(['run'], ok.deps), 0, ok.stderr.text + ok.stdout.text);
   assert.deepEqual(okLog.sort(), ['alice', 'bob']);
@@ -174,7 +178,7 @@ test('appolo run: a multi-device test that stopped part-way resets every role\'s
   w.deps.llm = (_config, meter) => fakeLlm({ planner: [] }, { meter }).llm;
   (w.bob as { device: DeviceInfo }).device = { ...w.bob.device, id: 'emu-bob' };
   const log: string[] = [];
-  const pool = w.deps.createPool!();
+  const pool = w.deps.createPool!({ signals });
   w.deps.createPool = () => ({
     ...pool,
     acquireMany: pool.acquireMany!,

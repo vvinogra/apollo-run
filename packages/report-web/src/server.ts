@@ -8,8 +8,8 @@
 // allowlisted artifact types are served, never HTML, SVG or scripts; error pages carry no paths;
 // every response has a Content-Security-Policy (Trusted Types required); files are opened
 // non-blocking (a FIFO is refused, not waited on) and exactly the stat'ed size is sent, the
-// connection closed when the file shrank; hash routes instead of an SPA fallback; no byte ranges yet;
-// live progress of a run still being written as server-sent events, one look at a run's dir at a
+// connection closed when the file shrank; one byte range per request (206, 416), so a browser can
+// seek in a recording; hash routes instead of an SPA fallback; live progress of a run still being written as server-sent events, one look at a run's dir at a
 // time and a few at once over all runs (live.ts); the run list reuses what it found for runs that
 // did not change (runs.ts RunListCache).
 import { readFile, stat, type FileHandle } from 'node:fs/promises';
@@ -45,8 +45,8 @@ export interface ReportServer {
 }
 
 /**
- * Same-origin scripts, styles, images, fetches and event streams (`connect-src` covers EventSource)
- * only; no inline script or style, no framing, and
+ * Same-origin scripts, styles, images, media (the recordings) and fetches and event streams
+ * (`connect-src` covers EventSource) only; no inline script or style, no framing, and
  * Trusted Types required for DOM sinks that take script or HTML (the app uses none of them).
  */
 export const CONTENT_SECURITY_POLICY = [
@@ -122,8 +122,46 @@ async function sendStatic(res: ServerResponse, head: boolean, file: string, type
   send(res, head, 200, type, body);
 }
 
-/** `rest` is the raw (still percent-encoded) path after `/files/`. */
-async function sendArtifact(res: ServerResponse, head: boolean, dir: string, rest: string): Promise<void> {
+/** One byte range of a file, both ends included. */
+export interface ByteRange {
+  start: number;
+  end: number;
+}
+
+/** `bytes=a-b`, `bytes=a-` or `bytes=-n`: one range, at most 15 digits per bound (a safe integer). */
+const BYTE_RANGE = /^bytes=(\d{0,15})-(\d{0,15})$/i;
+
+/**
+ * The one byte range a `Range` header asks of a file of `size` bytes (RFC 9110 section 14): `a-b`
+ * (`b` past the end is cut to it), `a-` (to the end) or the last `n` bytes (`-n`). `unsatisfiable`
+ * when it starts at or past the end, or asks for the last 0 bytes: the answer is 416. Undefined, so
+ * the whole file is sent (200), for no header, several ranges, another unit, a malformed or invalid
+ * one (`b` < `a`), and a suffix range of an empty file.
+ */
+export function parseByteRange(header: string | undefined, size: number): ByteRange | 'unsatisfiable' | undefined {
+  if (header === undefined) return undefined;
+  const m = BYTE_RANGE.exec(header.trim());
+  if (!m) return undefined;
+  const first = m[1]!;
+  const last = m[2]!;
+  if (first === '') {
+    if (last === '') return undefined;
+    const n = Number(last);
+    if (n === 0) return 'unsatisfiable';
+    return size === 0 ? undefined : { start: Math.max(0, size - n), end: size - 1 };
+  }
+  const start = Number(first);
+  if (last !== '' && Number(last) < start) return undefined;
+  if (start >= size) return 'unsatisfiable';
+  return { start, end: last === '' ? size - 1 : Math.min(Number(last), size - 1) };
+}
+
+/**
+ * `rest` is the raw (still percent-encoded) path after `/files/`. `range` is the request's `Range`
+ * header, left out for HEAD and when it comes with `If-Range` (there is no validator to compare
+ * it with: the whole file is sent).
+ */
+async function sendArtifact(res: ServerResponse, head: boolean, dir: string, rest: string, range?: string): Promise<void> {
   let parts: string[];
   try {
     parts = rest.split('/').map((s) => decodeURIComponent(s));
@@ -153,23 +191,38 @@ async function sendArtifact(res: ServerResponse, head: boolean, dir: string, res
       notFound(res, head);
       return;
     }
-    // TODO(appolo-gqi.4): byte ranges (206) so the browser can seek in recordings.
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': String(st.size) });
-    if (head || st.size === 0) {
+    // The range is checked against the size the opened file has now; a file that grows later
+    // sends no more than that (below).
+    const wanted = parseByteRange(range, st.size);
+    if (wanted === 'unsatisfiable') {
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Range', `bytes */${st.size}`);
+      send(res, head, 416, TEXT, 'range not satisfiable\n');
+      return;
+    }
+    const start = wanted?.start ?? 0;
+    const length = wanted ? wanted.end - start + 1 : st.size;
+    res.writeHead(wanted ? 206 : 200, {
+      'Content-Type': type,
+      'Content-Length': String(length),
+      'Accept-Ranges': 'bytes',
+      ...(wanted ? { 'Content-Range': `bytes ${start}-${wanted.end}/${st.size}` } : {}),
+    });
+    if (head || length === 0) {
       res.end();
       return;
     }
     // Exactly the declared bytes: a file that grows meanwhile (a run still writing events.jsonl)
     // must not push extra bytes into the keep-alive connection, and one that shrank must not leave
     // the client waiting for bytes that never come.
-    const body = fh.createReadStream({ start: 0, end: st.size - 1, autoClose: false });
+    const body = fh.createReadStream({ start, end: start + length - 1, autoClose: false });
     try {
       await pipeline(body, res, { end: false });
     } catch {
       res.destroy();
       return;
     }
-    if (body.bytesRead === st.size) res.end();
+    if (body.bytesRead === length) res.end();
     else res.destroy();
   } finally {
     await fh.close();
@@ -181,8 +234,9 @@ async function sendArtifact(res: ServerResponse, head: boolean, dir: string, res
  * app), `/static/report.css`, `/app/<module>.js`, `/api/runs` (the runs found in `dir`, those in
  * progress included), `/api/progress?run=<id>` (a run's tests and each attempt's step count so far),
  * `/api/events?run=<id>` (that progress as server-sent events) and `/files/<path>` (a file below
- * `dir` with an allowlisted type). Every request needs the session token (see `url`), or the session
- * cookie it is exchanged for, and Host and Origin must name this server.
+ * `dir` with an allowlisted type, whole or one byte range of it: parseByteRange). Every request
+ * needs the session token (see `url`), or the session cookie it is exchanged for, and Host and
+ * Origin must name this server.
  */
 export async function serveReport(opts: ServeReportOptions): Promise<ReportServer> {
   const dir = path.resolve(opts.dir);
@@ -246,7 +300,11 @@ export async function serveReport(opts: ServeReportOptions): Promise<ReportServe
       live.open(req, res, run.id, run.parts);
       return;
     }
-    if (raw.startsWith('/files/')) return sendArtifact(res, head, dir, raw.slice('/files/'.length));
+    if (raw.startsWith('/files/')) {
+      // Ranges are defined for GET only; with If-Range the whole file is sent (no ETag to match).
+      const range = head || req.headers['if-range'] !== undefined ? undefined : req.headers.range;
+      return sendArtifact(res, head, dir, raw.slice('/files/'.length), range);
+    }
     notFound(res, head);
   };
 

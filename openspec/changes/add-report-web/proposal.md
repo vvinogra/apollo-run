@@ -8,6 +8,7 @@ A run must be easy to review: finalrun's React report syncs video and steps; art
 - Serve it read-only on loopback with `serveReport` (session token, CSP, no path traversal or HTML injection: finalrun #129)
 - Add verdict source (assertion, verifier, model), cost per step, cache hit or live
 - Live progress via server-sent events (finalrun #106)
+- Opt-in screen recording per test attempt (`appolo run --record-video`), played in step with the steps
 - Fix black frame on seek (#107)
 
 ## Out of scope

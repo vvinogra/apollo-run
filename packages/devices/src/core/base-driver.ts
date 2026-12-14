@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
-  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PermissionState, StableObservation, WaitForStableOptions,
+  DeviceInfo, DisposeOptions, Driver, DriverAction, Observation, PermissionState, RecordingStop, StableObservation, WaitForStableOptions,
 } from '../types.js';
 import { DeviceResetError, DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import type { Ack, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
@@ -112,7 +112,7 @@ export abstract class GrpcDriverBase implements Driver {
   /** Restart the on-device driver after it died. Must leave it ready or throw. */
   protected abstract restartDriver(signal: AbortSignal): Promise<void>;
   abstract startRecording(path: string): Promise<void>;
-  abstract stopRecording(): Promise<void>;
+  abstract stopRecording(): Promise<RecordingStop | void>;
 
   /**
    * Bring the driver up. On any failure, abort or SIGINT, every resource

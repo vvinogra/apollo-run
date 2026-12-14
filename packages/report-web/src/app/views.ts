@@ -5,8 +5,10 @@
 // innerHTML or dangerouslySetInnerHTML, finalrun #129); step selection is a hash route instead of a
 // DOM controller; a retried test has one tab per attempt; verdict source, cost and replay-cache
 // badges per test, attempt and step; a multi-device step's role; `remember` steps by key, never
-// their value; a run still in progress gets a live run view and a live indicator; no video, device
-// log, YAML snapshot or run context panels yet.
+// their value; a run still in progress gets a live run view and a live indicator; the video panel
+// plays the attempt's recording from the selected step (video-sync.ts does the seeking, with the
+// step's screenshot over the video until the frame is there, and the highlight of the step being
+// played); no device log, YAML snapshot or run context panels yet.
 import {
   cacheBadge,
   defaultStep,
@@ -28,6 +30,7 @@ import {
   testVerdict,
   truncate,
   verdictLabel,
+  videoForStep,
   type Attempt,
   type NetworkInfo,
   type RunBudget,
@@ -40,6 +43,7 @@ import {
   type TestTimeline,
   type TimelineResult,
   type TimelineStep,
+  type TimelineVideo,
 } from './model.js';
 
 /** The two factory methods the views use, so tests can pass a fake document. */
@@ -255,41 +259,90 @@ function attemptTabs(doc: Doc, v: TestViewInput): HTMLElement | null {
   }));
 }
 
-function shotPanel(doc: Doc, runId: string, dir: string, step: TimelineStep | undefined, shotIndex: number | undefined, route: (shot: number) => string): HTMLElement {
+/** The URL of a screenshot of the attempt in `dir`; undefined for one left out (a secret may be on screen). */
+function shotUrl(runId: string, dir: string, s: Shot): string | undefined {
+  if (!('file' in s)) return undefined;
+  try {
+    return fileUrl(runId, `${dir}/${s.file}`);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the media panel shows for the selected step: its screenshots, and the attempt's video when there is one. */
+interface MediaInput {
+  runId: string;
+  dir: string;
+  step: TimelineStep | undefined;
+  /** The screenshot chosen in the route: shown instead of the video. */
+  shotIndex: number | undefined;
+  /** The route of the step's screenshot `i`, or of the step itself (its video). */
+  route: (shot?: number) => string;
+  /** The video for the step (videoForStep), when the attempt was recorded. */
+  video: TimelineVideo | undefined;
+  /** Its URL, when it can be played. */
+  videoUrl: string | undefined;
+  /** Shown over the video until it has the step's frame: the step's first screenshot, else the last one before it. */
+  overlayUrl: string | undefined;
+  /** Why the step's device has no video (`recording` events). */
+  warnings: readonly string[];
+}
+
+function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
+  const { step, runId, dir } = m;
   const shots = step?.shots ?? [];
-  const selected = shotIndex !== undefined && shotIndex < shots.length ? shotIndex : shots.length - 1;
+  const showVideo = m.videoUrl !== undefined && m.shotIndex === undefined;
+  const selected = showVideo ? -1 : m.shotIndex !== undefined && m.shotIndex < shots.length ? m.shotIndex : shots.length - 1;
   const shot = shots[selected];
-  const src = (s: Shot): string | undefined => {
-    if (!('file' in s)) return undefined;
-    try {
-      return fileUrl(runId, `${dir}/${s.file}`);
-    } catch {
-      return undefined;
-    }
-  };
   const main = (s: Shot | undefined): HTMLElement => {
     if (!s) return h(doc, 'div', { class: 'empty-shot' }, step ? 'No screenshot was recorded for this step.' : 'Select a step.');
-    const url = src(s);
+    const url = shotUrl(runId, dir, s);
     if (!url) return h(doc, 'div', { class: 'empty-shot' }, 'Screenshot left out: a secret may be on screen.');
     return h(doc, 'img', { class: 'shot', src: url, alt: `Screenshot ${selected + 1} of step ${(step?.index ?? 0) + 1}` });
   };
-  // TODO(appolo-gqi.4): video recording synced to steps (and its seek fix) once runs record video.
+  let media: HTMLElement;
+  if (showVideo && m.video && 'file' in m.video) {
+    const label = step ? `Recording, from step ${step.index + 1}` : 'Recording';
+    // The times the player needs to place the steps once it knows the video's duration (VideoSync).
+    const attrs: Record<string, string> = {
+      class: 'step-video', src: m.videoUrl!, preload: 'metadata', controls: '', 'aria-label': label, 'data-started-at': String(m.video.startedAt),
+    };
+    if (m.video.startRequestedAt !== undefined) attrs['data-start-requested-at'] = String(m.video.startRequestedAt);
+    if (m.video.stopRequestedAt !== undefined) attrs['data-stop-requested-at'] = String(m.video.stopRequestedAt);
+    if (step?.startedAt !== undefined) attrs['data-step-at'] = String(step.startedAt);
+    media = h(doc, 'div', { class: 'media-shell has-video' },
+      h(doc, 'video', attrs),
+      m.overlayUrl
+        ? h(doc, 'img', { class: 'video-overlay', src: m.overlayUrl, alt: '' })
+        : h(doc, 'div', { class: 'video-overlay empty-shot' }, 'Loading the video…'));
+  } else {
+    media = h(doc, 'div', { class: 'media-shell' }, main(shot));
+  }
+  const notes = [
+    m.videoUrl !== undefined && !showVideo ? h(doc, 'a', { class: 'media-note', href: m.route() }, 'Play the recording from this step') : null,
+    m.video && !('file' in m.video) ? h(doc, 'div', { class: 'media-note' }, 'Recording left out: a secret may have been on screen.') : null,
+    ...(m.video ? [] : m.warnings.map((w) => h(doc, 'div', { class: 'media-note' }, `No recording: ${w}`))),
+  ].filter((n): n is HTMLElement => n !== null);
   return h(doc, 'div', { class: 'video-panel' },
-    h(doc, 'div', { class: 'media-shell' }, main(shot)),
-    shots.length > 1
+    media,
+    shots.length > 1 || (showVideo && shots.length > 0)
       ? h(doc, 'div', { class: 'shot-strip' }, ...shots.map((s, i) =>
-        h(doc, 'a', { class: `shot-thumb${i === selected ? ' is-selected' : ''}`, href: route(i), 'aria-label': `Screenshot ${i + 1}` },
-          src(s) ? h(doc, 'img', { src: src(s)!, alt: '' }) : h(doc, 'span', {}, '•'))))
-      : null);
+        h(doc, 'a', { class: `shot-thumb${i === selected ? ' is-selected' : ''}`, href: m.route(i), 'aria-label': `Screenshot ${i + 1}` },
+          shotUrl(runId, dir, s) ? h(doc, 'img', { src: shotUrl(runId, dir, s)!, alt: '' }) : h(doc, 'span', {}, '•'))))
+      : null,
+    ...notes);
 }
 
-function stepButton(doc: Doc, href: string, step: TimelineStep, selected: boolean): HTMLElement {
+/** `timed`: the step's start is given (ms, `data-step-at`), for the player's highlight of the step being played. */
+function stepButton(doc: Doc, href: string, step: TimelineStep, selected: boolean, timed = false): HTMLElement {
   const glyph = step.status === 'passed' ? '✓' : step.status === 'unfinished' ? '…' : '!';
   const badges = [
     step.cache ? cacheBadgeEl(doc, step.cache) : null,
     step.cost.usd !== null ? h(doc, 'span', { class: 'cost-chip' }, formatUsd(step.cost.usd)) : null,
   ].filter((b): b is HTMLElement => b !== null);
-  return h(doc, 'a', { class: `step-button${selected ? ' is-selected' : ''}`, href, 'data-step-index': String(step.index) },
+  const attrs: Record<string, string> = { class: `step-button${selected ? ' is-selected' : ''}`, href, 'data-step-index': String(step.index) };
+  if (timed && step.startedAt !== undefined) attrs['data-step-at'] = String(step.startedAt);
+  return h(doc, 'a', attrs,
     h(doc, 'div', { class: 'step-row' },
       h(doc, 'span', { class: `step-icon ${statusTone(step.status)}`, title: statusLabel(step.status) }, glyph),
       h(doc, 'div', { class: 'step-copy' },
@@ -378,6 +431,36 @@ function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTM
       : null);
 }
 
+/** What the media panel needs of the attempt's recording for the selected step, and the steps' start in it. */
+function videoFor(v: TestViewInput, selected: TimelineStep | undefined): Pick<MediaInput, 'video' | 'videoUrl' | 'overlayUrl' | 'warnings'> & { timed?: boolean } {
+  const events = v.events;
+  if (!events) return { video: undefined, videoUrl: undefined, overlayUrl: undefined, warnings: [] };
+  const t = events.timeline;
+  const video = videoForStep(t, selected);
+  const warnings = (t.recordingWarnings ?? []).filter((w) => w.device === undefined || w.device === selected?.device).map((w) => w.message);
+  let videoUrl: string | undefined;
+  if (video && 'file' in video) {
+    try {
+      videoUrl = fileUrl(v.runId, `${events.dir}/${video.file}`);
+    } catch {
+      videoUrl = undefined;
+    }
+  }
+  if (!video || videoUrl === undefined || v.shot !== undefined) return { video, videoUrl, overlayUrl: undefined, warnings };
+  // The screen as the step started: its first screenshot, else the last one of an earlier step.
+  const before = t.steps.filter((s) => selected && s.index <= selected.index).reverse();
+  let overlayUrl: string | undefined;
+  for (const s of before) {
+    const shots = s === selected ? s.shots : [...s.shots].reverse();
+    const found = shots.map((x) => shotUrl(v.runId, events.dir, x)).find((u) => u !== undefined);
+    if (found) {
+      overlayUrl = found;
+      break;
+    }
+  }
+  return { video, videoUrl, overlayUrl, warnings, timed: true };
+}
+
 export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   const { runId, test, events } = v;
   const steps = events?.timeline.steps ?? [];
@@ -385,6 +468,7 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   const selected = steps.find((s) => s.index === selectedIndex);
   // Links within a retried test name the attempt, so they stay on it.
   const attempt = (v.attempts?.length ?? 0) > 1 ? v.attempt : undefined;
+  const { timed, ...recording } = videoFor(v, selected);
   const messages = v.live ? [] : [test.message, ...test.flakyFailures.map((m, i) => `Attempt ${i + 1}: ${m}`)].filter((m) => m !== '');
   const liveStatus = v.unfinished ? 'unfinished' : 'running';
   const meta = v.live
@@ -411,9 +495,12 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
         ? `The events of this test could not be loaded: ${v.eventsError}`
         : v.live ? 'No events were recorded for this attempt yet.' : 'No events were recorded for this test.')
       : h(doc, 'section', { class: 'workspace' },
-        shotPanel(doc, runId, events.dir, selected, v.shot, (i) => testRoute(runId, test.id, { attempt, step: selected?.index ?? 0, shot: i })),
+        mediaPanel(doc, {
+          runId, dir: events.dir, step: selected, shotIndex: v.shot, ...recording,
+          route: (i) => testRoute(runId, test.id, { attempt, step: selected?.index ?? 0, ...(i !== undefined ? { shot: i } : {}) }),
+        }),
         h(doc, 'div', { class: 'tabs-panel' },
           h(doc, 'div', { class: 'timeline-scroll' },
             steps.length === 0 ? h(doc, 'div', { class: 'empty-panel' }, v.live ? 'No steps were recorded yet.' : 'No steps were recorded for this test.') : null,
-            ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, { attempt, step: s.index }), s, s.index === selectedIndex))))));
+            ...steps.map((s) => stepButton(doc, testRoute(runId, test.id, { attempt, step: s.index }), s, s.index === selectedIndex, timed))))));
 }

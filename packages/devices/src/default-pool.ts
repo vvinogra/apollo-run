@@ -7,6 +7,7 @@ import { IosDeviceDriver, resolveIosDeviceArtifacts } from './ios/IosDeviceDrive
 import { discoverDevices } from './discovery.js';
 import { LocalDevicePool, type DeviceLease } from './pool.js';
 import type { HelperInstallOptions } from './core/integrity.js';
+import type { SignalCleanup } from './core/cleanup.js';
 
 export interface CreateDevicePoolOptions {
   adb?: Adb;
@@ -23,6 +24,12 @@ export interface CreateDevicePoolOptions {
   notReadyTimeoutMs?: number;
   /** How long `releaseAll` waits for drivers still being created (LocalDevicePoolOptions.closeTimeoutMs). Default 5 s. */
   closeTimeoutMs?: number;
+  /**
+   * Where the drivers register their cleanup for SIGINT/SIGTERM. Default: sharedSignalCleanup(),
+   * which exits the process once it cleaned up. A caller with its own orderly stop on a signal
+   * (the CLI: cancel, finish each test's artifacts, write reports) passes one that does not exit.
+   */
+  signals?: SignalCleanup;
 }
 
 /** A pool over locally connected devices with the real adapters. */
@@ -36,7 +43,7 @@ export function createDevicePool(opts: CreateDevicePoolOptions = {}): LocalDevic
     // then they could never be used, and listing them would only slow acquires.
     discover: (signal) => discoverDevices({ adb, signal, iosDevices: opts.iosDevices ?? existsSync(resolveIosDeviceArtifacts().xctestrun) }),
     createDriver: (device: DeviceInfo, signal: AbortSignal | undefined, lease: DeviceLease): Promise<Driver> => {
-      const common = { device, helperInstall: opts.helperInstall, leaseSignal: lease.signal };
+      const common = { device, helperInstall: opts.helperInstall, leaseSignal: lease.signal, ...(opts.signals ? { signals: opts.signals } : {}) };
       if (device.platform === 'android') return new AndroidDriver({ ...common, adb }).start(signal);
       if (device.kind === 'physical') return new IosDeviceDriver(common).start(signal);
       return new IosSimulatorDriver(common).start(signal);

@@ -94,8 +94,11 @@ is visible (and at once when the tab is shown again), and follows the run again 
 - A page the server cannot answer for now (503, or not reachable) is loaded again after 2 s, then
   4, 8, up to 30 s: a first load says so meanwhile, a page already shown keeps what it shows.
 - A run written into a dir that still holds an older summary.json shows that summary until the new
-  one replaces it. The live test view fetches the attempt's whole events.jsonl on each change, as
-  `/files/` has no byte ranges yet (appolo-gqi.4).
+  one replaces it.
+- The live test view reads an attempt's events.jsonl whole once, then only what was appended
+  (`src/app/events-tail.ts`): `Range: bytes=<offset - 1>-` from the newline that ended the last
+  line it read. A 416, or a range whose first byte is not that newline (the file was replaced, or
+  cut and written again), makes it read the file whole again, as does a server that answers 200.
 
 ## Verdict, cost and cache
 
@@ -164,7 +167,15 @@ are served from `dir` only, through `openInside` (no `..`, encoded or not, no sy
 dir, no directory listings), and only with an allowlisted type: never HTML, SVG or scripts. Files
 are opened non-blocking, so a FIFO is refused instead of hanging the request, and exactly the size
 they had when the response started is sent: a file that grows meanwhile sends no extra bytes, and
-one that shrinks closes the connection. Every response carries a Content-Security-Policy that
+one that shrinks closes the connection.
+
+`/files/` answers one byte range per GET, so a browser can seek in a recording: `Range:
+bytes=a-b`, `bytes=a-` or `bytes=-n` gets 206 with `Content-Range` and the range's exact
+`Content-Length` (`b` past the end is cut to it), checked against the size of the file as opened
+and sent with the same guarantees as a whole file. A range that starts at or past the end, or
+`bytes=-0`, gets 416 with `Content-Range: bytes */<size>`. Several ranges, another unit, a malformed
+or invalid range (`b` < `a`), a request with `If-Range` (there is no ETag to match) and HEAD get
+the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`. Every response carries a Content-Security-Policy that
 allows same-origin scripts, styles and images only and requires Trusted Types for script and HTML
 sinks; the page has no inline script or style.
 

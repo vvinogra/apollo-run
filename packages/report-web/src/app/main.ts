@@ -3,10 +3,12 @@
 // <script type="module" src="/app/main.js">; no inline script, so the CSP can forbid them.
 // A run with no summary.json yet is in progress: its views come from `/api/progress` and follow
 // its event stream (`/api/events`, server-sent events, through LiveFeed), re-rendering in place as
-// steps finish. One that stopped writing (unfinished) is shown the same way, without following it,
+// steps finish, each attempt's events.jsonl fetched a byte range at a time (EventsTail). One that
+// stopped writing (unfinished) is shown the same way, without following it,
 // and asked about again every minute while the tab is visible (RefreshController): written to
 // again, it is followed again. A load the server cannot answer for now is tried again, later each
 // time.
+import { EventsTail, type RangeGet } from './events-tail.js';
 import { LiveFeed, type FeedState } from './live-feed.js';
 import {
   SUMMARY_FILE,
@@ -75,17 +77,55 @@ interface LoadedEvents {
   badLines: number;
 }
 const events = new Map<string, Promise<LoadedEvents>>();
+
+/** `fetch` for EventsTail: 200, 206 and 416 come back, other statuses throw as `get` does. */
+const rangeGet: RangeGet = async (url, headers) => {
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { Accept: 'application/x-ndjson', ...headers }, credentials: 'same-origin' });
+  } catch (err) {
+    throw new Unreachable(`${url}: ${errorText(err)}`);
+  }
+  if (!res.ok && res.status !== 416) {
+    void res.body?.cancel();
+    throw new HttpError(res.status, `${url}: ${res.status} ${res.statusText}`);
+  }
+  return {
+    status: res.status,
+    header: (name) => res.headers.get(name),
+    bytes: async () => new Uint8Array(await res.arrayBuffer()),
+    discard: () => void res.body?.cancel(),
+  };
+};
+
+/** The events.jsonl of attempts of runs in progress, read so far; the oldest is dropped past MAX_TAILS. */
+const tails = new Map<string, EventsTail>();
+const MAX_TAILS = 32;
+
 /**
  * An attempt's events.jsonl, parsed once (picking the reported attempt reads it too). `partial`:
- * the run is in progress, so a last line without its newline is still being written and is left out.
+ * the run is in progress, so the file is followed with an EventsTail: a later load (after its
+ * cache entry was dropped by an event) fetches only what was appended, and a last line without
+ * its newline is still being written and is left out.
  */
 function getEvents(runId: string, a: Attempt, partial = false): Promise<LoadedEvents> {
   const url = fileUrl(runId, a.events);
-  // TODO(appolo-gqi.4): `/files/` has no byte ranges yet, so a live attempt's events.jsonl is
-  // fetched whole on every change; once it answers `Range: bytes=<offset>-`, fetch only what was
-  // appended since the last fetch (and parse it onto the timeline kept here).
   return cached(events, url, async () => {
-    const { records, badLines } = parseJsonl(await (await get(url)).text(), { partial });
+    if (!partial) {
+      tails.delete(url);
+      const { records, badLines } = parseJsonl(await (await get(url)).text());
+      return { timeline: buildTimeline(records), badLines };
+    }
+    let tail = tails.get(url);
+    if (!tail) {
+      tail = new EventsTail(url, rangeGet);
+      tails.set(url, tail);
+      for (const old of tails.keys()) {
+        if (tails.size <= MAX_TAILS) break;
+        tails.delete(old);
+      }
+    }
+    const { records, badLines } = await tail.update();
     return { timeline: buildTimeline(records), badLines };
   });
 }
@@ -168,6 +208,7 @@ function onLiveEvent(runId: string, type: string, data: string): void {
       // Done: every file is final now. Load them again once, and stop following.
       texts.clear();
       events.clear();
+      tails.clear();
       feed.follow(undefined);
     } else if (e.data.unfinished) {
       // Stopped writing: nothing more will come.

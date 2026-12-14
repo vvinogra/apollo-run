@@ -1,4 +1,4 @@
-export { serveReport, CONTENT_SECURITY_POLICY, ARTIFACT_CONTENT_TYPES, type ServeReportOptions, type ReportServer } from './server.js';
+export { serveReport, parseByteRange, CONTENT_SECURITY_POLICY, ARTIFACT_CONTENT_TYPES, type ByteRange, type ServeReportOptions, type ReportServer } from './server.js';
 export { listRuns, readFileInside, scanAttempts, scanRun, MAX_SUMMARY_BYTES, UNFINISHED_AFTER_MS, type FoundAttempt, type RunScan, type ListRunsOptions } from './runs.js';
 export { LIVE_DEFAULTS, type LiveOptions } from './live.js';
 export {

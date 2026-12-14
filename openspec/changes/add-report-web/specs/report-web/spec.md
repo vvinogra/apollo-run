@@ -47,7 +47,7 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 - **THEN** the message keeps its text up to the quoted step and shows a fixed text with no reason after it, never what the step read
 
 ### Requirement: Local report server
-`serveReport` SHALL bind 127.0.0.1 by default and refuse non-loopback addresses, require the session token, answer only GET and HEAD, and serve only regular files inside the artifacts dir with an allowlisted type (never HTML, SVG or scripts). It SHALL send a Content-Security-Policy that allows only same-origin scripts and no inline script.
+`serveReport` SHALL bind 127.0.0.1 by default and refuse non-loopback addresses, require the session token, answer only GET and HEAD, and serve only regular files inside the artifacts dir with an allowlisted type (never HTML, SVG or scripts), whole or one byte range of them. It SHALL send a Content-Security-Policy that allows only same-origin scripts and no inline script.
 
 #### Scenario: Path traversal
 - **WHEN** a request names `../`, `%2e%2e/`, an absolute path or a symlink that leads out of the artifacts dir
@@ -56,6 +56,10 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 #### Scenario: Directory
 - **WHEN** a request names a directory inside the artifacts dir
 - **THEN** the server answers 404 without a listing
+
+#### Scenario: Seek in a recording
+- **WHEN** a GET for a file inside the dir asks for `Range: bytes=1000-1999`
+- **THEN** the server answers 206 with exactly those bytes and `Content-Range: bytes 1000-1999/<size>`, and answers 416 for a range that starts past the end
 
 #### Scenario: No token
 - **WHEN** a request carries neither the token nor the session cookie

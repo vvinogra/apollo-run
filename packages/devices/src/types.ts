@@ -94,8 +94,9 @@ export type DriverAction =
   /**
    * A push notification for `appId` (test-author only, never chosen by the model). iOS simulator:
    * delivered to the app with `simctl push`. Android: with `androidAction`, a broadcast with
-   * `title`, `body` and `data` extras to the app's own (debug) receiver; without it, a notification
-   * posted by the shell (notification UI only; `data` is refused).
+   * `title`, `body` and `data` extras to the app's own exported (debug) receiver, which must exist;
+   * without it, a notification posted by the shell (API 29+): it is attributed to Shell, tapping it
+   * does not open the app, and `data` is refused.
    */
   | { type: 'send_push'; appId: string; title: string; body: string; data?: Record<string, string>; androidAction?: string };
 

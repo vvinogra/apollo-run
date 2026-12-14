@@ -291,6 +291,9 @@ function match(a: readonly string[]): Match | null {
     case 'cmd':
       if (sub === 'uimode' && n === 4 && a[2] === 'night' && oneOf('yes', 'no')(a[3]!)) return { pkgs: [] };
       if (sub === 'connectivity' && n === 4 && a[2] === 'airplane-mode' && oneOf('enable', 'disable')(a[3]!)) return { pkgs: [] };
+      // The receivers an app-targeted push broadcast would reach (checked before sending it).
+      if (sub === 'package' && n === 8 && a[2] === 'query-receivers' && a[3] === '--brief' && a[4] === '-a' && INTENT_NAME_RE.test(a[5]!)
+        && a[6] === '-p' && isPackageName(a[7]!)) return { pkgs: [a[7]!] };
       // A notification posted by the shell: `cmd notification post -t <title> appolo <text>`.
       if (sub === 'notification' && n === 7 && a[2] === 'post' && a[3] === '-t' && isNotificationText(a[4]!)
         && a[5] === APPOLO_NOTIFICATION_TAG && isNotificationText(a[6]!)) return { pkgs: [] };

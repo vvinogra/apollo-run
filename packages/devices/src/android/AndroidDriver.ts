@@ -374,16 +374,26 @@ export class AndroidDriver extends GrpcDriverBase {
     assertPushContent(p);
     let r;
     if (p.androidAction) {
+      // `am broadcast` reports result=0 whether or not anything received it: check for a receiver first.
+      const q = await this.adb.shell(this.serial, ['cmd', 'package', 'query-receivers', '--brief', '-a', p.androidAction, '-p', p.appId], { signal });
+      if (q.code !== 0 || !q.stdout.includes(`${p.appId}/`)) {
+        throw new DriverActionError('send_push', `${p.appId} has no exported receiver for ${p.androidAction}: add a debug receiver for that action (exported, so the shell can reach it)`);
+      }
       const extras = Object.entries({ title: p.title, body: p.body, ...(p.data ?? {}) }).flatMap(([k, v]) => ['--es', k, v]);
       r = await this.adb.shell(this.serial, ['am', 'broadcast', '-p', p.appId, '-a', p.androidAction, ...extras], { signal });
     } else {
       if (p.data && Object.keys(p.data).length) {
         throw new DriverActionError('send_push', 'data needs android_action: a notification posted by the shell cannot carry data to the app');
       }
+      if (p.title.startsWith('-') || p.body.startsWith('-')) {
+        throw new DriverActionError('send_push', 'a shell-posted notification cannot start its title or body with "-" (cmd would read it as an option); use android_action');
+      }
       r = await this.adb.shell(this.serial, ['cmd', 'notification', 'post', '-t', p.title, 'appolo', p.body], { signal });
     }
-    const out = (r.stdout + r.stderr).trim();
-    if (r.code !== 0 || /Exception|Error:|Security/i.test(out)) throw new DriverActionError('send_push', out.slice(0, 500) || `exit ${r.code}`);
+    // The `Broadcasting: Intent { act=... }` echo names the action, which may itself contain "Error".
+    const out = (r.stdout + r.stderr).split('\n').filter((l) => !l.startsWith('Broadcasting:')).join('\n').trim();
+    // `cmd notification post` needs API 29+; older releases print "Unknown command" and exit 0.
+    if (r.code !== 0 || /\bException\b|^Error|Unknown command|^usage:/im.test(out)) throw new DriverActionError('send_push', out.slice(0, 500) || `exit ${r.code}`);
   }
 
   private async applyPermissions(appId: string, perms: Record<string, 'grant' | 'deny'>, signal?: AbortSignal): Promise<void> {

@@ -152,7 +152,8 @@ test('android biometric: an abort during the hold still lifts the finger', async
 
 test('android push: a shell notification, or a broadcast with extras to the app receiver', async () => {
   const host = new FakeHost();
-  host.hooks.push((c) => (c.args.includes('broadcast') ? { code: 0, stdout: 'Broadcasting: Intent { act=com.example.app.DEBUG_PUSH pkg=com.example.app }\nBroadcast completed: result=0\n', stderr: '' } : undefined));
+  host.hooks.push((c) => (c.args.includes('broadcast') ? { code: 0, stdout: `Broadcasting: Intent { act=${c.args[c.args.indexOf('-a') + 1]} pkg=com.example.app }\nBroadcast completed: result=0\n`, stderr: '' } : undefined));
+  host.hooks.push((c) => (c.args.includes('query-receivers') ? { code: 0, stdout: c.args.includes('com.example.app.NOBODY') ? 'No receivers found\n' : 'com.example.app/.debug.PushReceiver\n', stderr: '' } : undefined));
   const { driver } = makeAndroid({ host });
   await driver.start();
   try {
@@ -160,7 +161,12 @@ test('android push: a shell notification, or a broadcast with extras to the app 
     await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Order', body: 'Shipped', data: { order_id: '42' }, androidAction: 'com.example.app.DEBUG_PUSH' });
     const cmds = host.adbCommands();
     assert.ok(cmds.includes("shell cmd notification post -t Sale appolo '50% off; $(reboot)'"), cmds.join('\n'));
+    assert.ok(cmds.includes('shell cmd package query-receivers --brief -a com.example.app.DEBUG_PUSH -p com.example.app'));
     assert.ok(cmds.includes('shell am broadcast -p com.example.app -a com.example.app.DEBUG_PUSH --es title Order --es body Shipped --es order_id 42'));
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.SecurityErrorPush' });
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.NOBODY' }), /no exported receiver for com\.example\.app\.NOBODY/);
+    assert.ok(!host.adbCommands().some((c) => c.includes('NOBODY') && c.includes('broadcast')), 'nothing broadcast without a receiver');
+    await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`k${i}`, ''])), androidAction: 'com.example.app.DEBUG_PUSH' });
     const n = host.calls.length;
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: { k: 'v' } }), /data needs android_action/);
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: '', body: 'B' }), /title must be one line/);
@@ -168,7 +174,11 @@ test('android push: a shell notification, or a broadcast with extras to the app 
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: { aps: 'x' }, androidAction: 'com.example.app.P' }), /invalid data key/);
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'bad action' }), /invalid Android broadcast action/);
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'x;rm', title: 'T', body: 'B' }), /invalid package name/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: '-50% off' }), /cannot start its title or body with "-"/);
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', data: Object.fromEntries(Array.from({ length: 31 }, (_, i) => [`k${i}`, 'v'])), androidAction: 'com.example.app.DEBUG_PUSH' }), /at most 30 data entries/);
     assert.equal(host.calls.length, n, 'nothing ran for refused pushes');
+    host.hooks.unshift((c) => (c.args.includes('notification') ? { code: 0, stdout: 'Unknown command: post\n', stderr: '' } : undefined));
+    await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B' }), /Unknown command/, 'API < 29 says so with exit 0');
     host.hooks.unshift((c) => (c.args.includes('notification') ? { code: 255, stdout: '', stderr: 'java.lang.SecurityException: denied' } : undefined));
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B' }), /SecurityException/);
   } finally {

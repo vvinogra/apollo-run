@@ -11,7 +11,7 @@ export type { AdbOptions, AdbDevice } from './android/adb.js';
 export { IosSimulatorDriver, IOS_DRIVER_RUNNER_BUNDLE_ID, resolveIosArtifacts } from './ios/IosSimulatorDriver.js';
 export type { IosSimulatorDriverOptions, IosDriverArtifacts } from './ios/IosSimulatorDriver.js';
 export { Simctl, parseSimctlList } from './ios/simctl.js';
-export { IosDeviceDriver, resolveIosDeviceArtifacts, xcodebuildHint, DEFAULT_DEVICE_READINESS_TIMEOUT_MS, DEVICE_PORT_RANGE } from './ios/IosDeviceDriver.js';
+export { IosDeviceDriver, isRunnerBundleId, runnerBundleIdFromXctestrun, resolveIosDeviceArtifacts, xcodebuildHint, DEFAULT_DEVICE_READINESS_TIMEOUT_MS, DEVICE_PORT_RANGE } from './ios/IosDeviceDriver.js';
 export type { IosDeviceDriverOptions, IosDeviceArtifacts } from './ios/IosDeviceDriver.js';
 export { readIosAppMetadata, validateIosApp, iosAppProblems, compareVersions, AppMetadataError } from './ios/app-metadata.js';
 export type { IosAppMetadata, ValidateIosAppOptions } from './ios/app-metadata.js';

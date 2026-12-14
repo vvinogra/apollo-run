@@ -11,7 +11,7 @@
  *    a host loopback port to the runner's device port with `iproxy`.
  * 4. Wait for a real hierarchy read, check token and device id, send app ids.
  */
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,8 @@ import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInsta
 import { GrpcDriverClient } from '../grpc/client.js';
 import { Devicectl, assertUdid } from './devicectl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
-import { writeSessionXctestrun, XctestrunError } from './xctestrun.js';
+import { testTargets, writeSessionXctestrun, XctestrunError } from './xctestrun.js';
+import { parsePlist, type PlistValue } from '../core/plist.js';
 import { IOS_DRIVER_RUNNER_BUNDLE_ID } from './IosSimulatorDriver.js';
 
 export const DEFAULT_DEVICE_READINESS_TIMEOUT_MS = 120_000;
@@ -48,6 +49,28 @@ export interface IosDeviceArtifacts {
   runnerApp: string;
   /** SHA-256 of the runner bundle tree. Default: APPOLO_IOS_DEVICE_RUNNER_SHA256 or the sidecar manifest. */
   runnerSha256?: string;
+  /**
+   * Bundle id of the runner app. Default: `TestHostBundleIdentifier` from the
+   * `.xctestrun` (it differs from the simulator's when the build used
+   * APPOLO_IOS_BUNDLE_ID_PREFIX), else `app.appolo.iosUITests.xctrunner`.
+   */
+  runnerBundleId?: string;
+}
+
+/** An XCUITest runner's bundle id (`<prefix>.xctrunner`). Anything else is never installed, whitelisted or terminated as ours. */
+export function isRunnerBundleId(id: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.xctrunner$/.test(id);
+}
+
+/** The runner's bundle id as the build recorded it in the `.xctestrun`; undefined when it cannot be read. */
+export function runnerBundleIdFromXctestrun(file: string): string | undefined {
+  try {
+    const doc = parsePlist(readFileSync(file)) as Record<string, PlistValue>;
+    const id = testTargets(doc).map((t) => t['TestHostBundleIdentifier']).find((v): v is string => typeof v === 'string' && v.length > 0);
+    return id && isRunnerBundleId(id) ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface IosDeviceDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
@@ -120,6 +143,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private readonly helperInstall: Required<HelperInstallOptions>;
   private readonly tools: { xcodebuild: string; iproxy: string; idevicesyslog: string };
   private readonly pickDevicePort: () => number;
+  private runnerBundleId = IOS_DRIVER_RUNNER_BUNDLE_ID;
   private xcodebuild: ChildHandle | null = null;
   private iproxy: ChildHandle | null = null;
   private xcodebuildLog = new LineRing(40);
@@ -139,6 +163,10 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.spawn = opts.spawn ?? defaultSpawner;
     this.ports = opts.ports ?? sharedPortAllocator();
     this.artifacts = opts.artifacts ?? resolveIosDeviceArtifacts();
+    const ownId = this.artifacts.runnerBundleId;
+    if (ownId !== undefined && !isRunnerBundleId(ownId)) {
+      throw new TypeError(`artifacts.runnerBundleId must be an XCUITest runner id ending in .xctrunner, got: ${ownId}`);
+    }
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_DEVICE_READINESS_TIMEOUT_MS;
     this.readinessPollMs = opts.readinessPollMs ?? 1_000;
     const env = helperInstallFromEnv();
@@ -154,11 +182,12 @@ export class IosDeviceDriver extends GrpcDriverBase {
     if (!existsSync(xctestrun) || !existsSync(runnerApp)) {
       throw new DriverNotReadyError('install_failed', `iOS device runner not found (${xctestrun}): build it with scripts/build-drivers-ios.sh --device or set APPOLO_IOS_DEVICE_XCTESTRUN`);
     }
+    this.runnerBundleId = this.artifacts.runnerBundleId ?? runnerBundleIdFromXctestrun(xctestrun) ?? IOS_DRIVER_RUNNER_BUNDLE_ID;
     try {
       // xcodebuild installs the runner from the build products; this checks
       // consent and the runner's checksum before anything reaches the device.
-      const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID], cliFlag: this.helperInstall.consent });
-      await installHelper(installs, { packageId: IOS_DRIVER_RUNNER_BUNDLE_ID, file: runnerApp, sha256: this.artifacts.runnerSha256 },
+      const installs = new InstallPolicy({ ownPackages: [this.runnerBundleId], cliFlag: this.helperInstall.consent });
+      await installHelper(installs, { packageId: this.runnerBundleId, file: runnerApp, sha256: this.artifacts.runnerSha256 },
         this.helperInstall.allowUnverified, async () => undefined, signal);
     } catch (e) {
       if (signal.aborted) throw e;
@@ -293,7 +322,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
       if (signal?.aborted) throw e;
       throw new DriverNotReadyError('grpc_unreachable', `cannot list apps on ${this.udid}: ${(e as Error).message}`, { cause: e });
     }
-    const url = apps.find((a) => a.bundleId === IOS_DRIVER_RUNNER_BUNDLE_ID)?.url;
+    const url = apps.find((a) => a.bundleId === this.runnerBundleId)?.url;
     // Use the url as a prefix only if it really names an installed app bundle.
     if (!url || !/^file:\/\/\/.+\/Bundle\/Application\/[^/]+\/[^/]+\.app\/?$/.test(url)) return;
     const prefix = url.endsWith('/') ? url : `${url}/`;

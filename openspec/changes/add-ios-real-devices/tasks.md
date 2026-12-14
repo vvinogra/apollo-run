@@ -28,6 +28,6 @@
 
 ## 5. Signing, provisioning and checklist (appolo-a2g.2)
 
-- [ ] 5.1 `scripts/build-drivers-ios.sh --device` with `APPOLO_IOS_TEAM_ID`, writing the `.xctestrun` and checksums
+- [x] 5.1 `scripts/build-drivers-ios.sh --device` with `APPOLO_IOS_TEAM_ID`, writing the `.xctestrun` and checksums
 - [ ] 5.2 `docs/ios-real-devices.md`: versions, signing, provisioning, Developer Mode, tools, troubleshooting, manual checklist (including a check that the runner gets port, token and device id)
 - [ ] 5.3 Tests: build script refuses a device build without a team id; a repo check fails on committed signing material; macOS CI compiles the device build unsigned

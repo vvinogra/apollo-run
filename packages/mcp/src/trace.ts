@@ -16,7 +16,10 @@
  * cannot see), nor of any later step on the same device (as the runner's sink omits every
  * screenshot after a secret), nor of an attempt with a remembered value that was not found. A
  * runner that rewrote the attempt's events.jsonl with every remembered value masked (its result
- * line has `memoryMasked: true`) left none to find: its remember steps never count as not found.
+ * line has `memoryMasked: true`; a runner masks each attempt with the values all attempts of the
+ * test remembered) left none to find: its remember steps never count as not found. An attempt
+ * without it is not trusted as clean when another attempt of the test remembered a value its
+ * trace cannot show: those keys count as not found in it (listed, and no screenshot sent).
  *
  * Files are read only below the run's directory: `artifacts/mcp/<run id>` (runs this or an earlier
  * server started) or, for the run id `cli`, `artifacts` (the last `appolo run` started from the
@@ -487,6 +490,8 @@ interface MemoryValue {
 interface Unfound {
   step: number;
   key: string;
+  /** Set when the step is another attempt's (see readTraceNow): its value may be on this attempt's screens too. */
+  attempt?: number;
 }
 
 /** Each value's forms (plain, URL, JSON, HTML, base64; `@appolo/security` secretForms) replaced by `${memory.<key>}`. */
@@ -939,13 +944,13 @@ function parseEvents(data: Buffer, truncated: boolean): { records: unknown[]; ba
   return parsed;
 }
 
-/** The attempt's last result line: its status (as buildTimeline reads it) and message as written; undefined when it has none. */
 /** The result line says the runner masked every remembered value in the file (jsonlSink, appolo-gqi.6). */
 function runnerMasked(records: readonly unknown[]): boolean {
   const last = records.findLast((r) => isRec(r) && r.type === 'result');
   return isRec(last) && last.memoryMasked === true;
 }
 
+/** The attempt's last result line: its status (as buildTimeline reads it) and message as written; undefined when it has none. */
 function resultLineOf(records: readonly unknown[]): { status: string; message: string | undefined } | undefined {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
@@ -965,8 +970,13 @@ interface LoadedAttempt {
   records: unknown[];
   /** Steps whose records hold a secret or remembered value (see maskTree); the memory pass adds to it. */
   touched: Set<number>;
-  /** Passed remember steps whose value was not found or confirmed, or did not fit MAX_MEMORY_VALUES. */
+  /**
+   * Passed remember steps whose value was not found or confirmed, or did not fit MAX_MEMORY_VALUES;
+   * none when the runner masked the attempt (`masked`). readTraceNow adds other attempts' to it.
+   */
   unfound: Unfound[];
+  /** The result line has `memoryMasked: true`: the runner masked every value the test's attempts remembered. */
+  masked: boolean;
   badLines: number;
   truncated: boolean;
   mtimeMs: number;
@@ -1263,9 +1273,10 @@ function screenshotWithheld(selected: TimelineStep, steps: readonly TimelineStep
     return `not sent inline: step ${earlier.index} on this device ${earlier.kind === 'remember' ? 'read a value to remember' : 'held a secret or remembered value'}, and it may still be on screen`;
   }
   const first = loaded.unfound[0];
-  return first === undefined
-    ? undefined
-    : `not sent inline: the value remembered at step ${first.step} could not be found in this attempt's trace to mask it, and it may be on screen`;
+  if (first === undefined) return undefined;
+  return first.attempt === undefined
+    ? `not sent inline: the value remembered at step ${first.step} could not be found in this attempt's trace to mask it, and it may be on screen`
+    : `not sent inline: attempt ${first.attempt} remembered a value at step ${first.step} that this attempt's trace, which the runner did not mask, cannot show to mask it, and it may be on screen`;
 }
 
 function nextHint(
@@ -1320,6 +1331,11 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
   const remembered: MemoryValue[] = [];
   /** Each attempt loaded: the remember steps whose value was not found. */
   const unfoundOf = new Map<number, Unfound[]>();
+  /**
+   * Each attempt loaded: the remember steps whose value is not in its text, whether or not the
+   * runner masked it there (a runner-masked attempt's are all of them).
+   */
+  const hiddenOf = new Map<number, Unfound[]>();
   /** Only the last attempt loaded is kept: an events.jsonl can be MAX_EVENTS_BYTES. */
   let kept: LoadedAttempt | undefined;
   const load = async (a: Attempt): Promise<LoadedAttempt> => {
@@ -1334,17 +1350,21 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     const found = rememberedValues(records);
     // A runner that rewrote the attempt's events with every remembered value masked (appolo-gqi.6)
     // says so on the result line: no value is left in its text to find, so none counts as not found.
-    const unfound = runnerMasked(records) ? [] : [...found.unfound];
+    const masked = runnerMasked(records);
+    const unfound = masked ? [] : [...found.unfound];
     const listed = new Set(unfound.map((u) => u.step));
     // A value that does not fit MAX_MEMORY_VALUES is not masked: its step counts as not found.
+    const overflow: Unfound[] = [];
     for (const v of addValues(remembered, found.values)) {
-      if (!listed.has(v.step)) unfound.push({ step: v.step, key: v.key });
+      if (!listed.has(v.step)) overflow.push({ step: v.step, key: v.key });
       listed.add(v.step);
     }
+    unfound.push(...overflow);
     unfound.sort((x, y) => x.step - y.step);
     unfoundOf.set(a.n, unfound);
+    hiddenOf.set(a.n, [...found.unfound, ...overflow].sort((x, y) => x.step - y.step));
     kept = {
-      n: a.n, records, touched, unfound, badLines: parsed.badLines, truncated: file.truncated, mtimeMs: file.mtimeMs,
+      n: a.n, records, touched, unfound, masked, badLines: parsed.badLines, truncated: file.truncated, mtimeMs: file.mtimeMs,
       result: resultLineOf(records),
     };
     return kept;
@@ -1420,6 +1440,27 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
   };
 
   const { test, runState, attempts, attempt, reported, loaded } = await pick(stale);
+
+  // An attempt the runner did not mask (an older runner, a rewrite that failed, a process that
+  // exited first) is not trusted as clean when another attempt of the test remembered a value this
+  // one's trace cannot show: the value can be on its screens too (an attempt that failed before
+  // its remember step while the code was shown). Those keys count as not found here, so they are
+  // listed and no screenshot of the attempt is sent. Every other attempt is read for it.
+  if (attempt && loaded && !loaded.masked) {
+    for (const other of attempts) {
+      if (other.n === attempt.n) continue;
+      if (!hiddenOf.has(other.n)) {
+        try {
+          await load(other);
+        } catch {
+          // One that cannot be read now is left out, as when it is shown it is an error of its own.
+          ctx.signal?.throwIfAborted();
+          continue;
+        }
+      }
+      for (const u of hiddenOf.get(other.n) ?? []) loaded.unfound.push({ ...u, attempt: other.n });
+    }
+  }
 
   // Remembered values next, in the shown attempt's records and the summary's texts.
   const memory = memoryMask(remembered);

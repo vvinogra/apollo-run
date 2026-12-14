@@ -101,7 +101,11 @@ enforced by lint and tests:
   server takes no opt-in from tool input: its runs and its host mode
   (`acquire_device`, `act`, including `other-apps`, a session for another
   app) get only the user-level config's `allow:`, the same list with the
-  same names and trust rule. There is no separate `mcp.allow`.
+  same names and trust rule. There is no separate `mcp.allow` (a leftover one
+  is an error that says where the list moved). When no workspace loads (its
+  config is invalid, or there is none), "inside" is judged against the
+  directory it would be loaded from and the git checkout of the cwd, so a
+  broken workspace config never makes a config in the checkout trusted.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`

@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, createReadStream, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { redactDeep } from './memory.js';
@@ -24,6 +24,11 @@ const EVENTS_REWRITE_FILE = `.${EVENTS_FILE}.part`;
 /** A screenshot the sink wrote (`screenshot-0001.png`, ...). */
 const SHOT_FILE = /^screenshot-\d{4,}\.png$/;
 
+/** The network capture's HAR next to events.jsonl, as `TestResult.network.har` names it (`network.har`). */
+const HAR_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.har$/;
+/** The name @appolo/network writes it under (NETWORK_HAR_FILE). */
+const DEFAULT_HAR = 'network.har';
+
 /** The videos runTest records next to events.jsonl (`recordVideo`): `video.mp4`, `video-<role>.mp4`. */
 const VIDEO_FILE = /^video(-[a-z][a-z0-9_-]*)?\.mp4$/;
 
@@ -33,6 +38,24 @@ const SECRET_PLACEHOLDER = /\$\{secrets\.[A-Za-z0-9_-]+\}/;
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Write all of `text` at `fd`'s position: writeSync may write fewer bytes than asked. */
+function writeAll(fd: number, text: string): void {
+  const data = Buffer.from(text, 'utf8');
+  for (let at = 0; at < data.length;) {
+    const n = writeSync(fd, data, at, data.length - at);
+    if (!(n > 0)) throw new Error(`a write of ${data.length - at} bytes wrote nothing`);
+    at += n;
+  }
+}
+
+/** `value` with `f` applied to every string in it, through arrays and plain objects (a parsed HAR). */
+function mapAllStrings(value: unknown, f: (s: string) => string): unknown {
+  if (typeof value === 'string') return f(value);
+  if (Array.isArray(value)) return value.map((v) => mapAllStrings(v, f));
+  if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapAllStrings(v, f)]));
+  return value;
+}
 
 /** Whether `redact` (applied as redactDeep applies it) changes any string of `value`. */
 function holdsValue(value: unknown, redact: (text: string) => string): boolean {
@@ -63,23 +86,37 @@ function withholdShots(value: unknown, redact: (text: string) => string, withhel
   for (const [key, v] of Object.entries(value)) if (key !== 'screenshot') withholdShots(v, redact, withheld);
 }
 
+/** What a rewrite of events.jsonl leaves out: screenshot and video files to delete once it is in place. */
+interface Withheld {
+  shots: string[];
+  videos: string[];
+}
+
 /**
  * One events.jsonl line with every string `redact` masks replaced (redactDeep: fixed codes, file
  * names and hashes are kept, so the line still parses as it did), and the screenshots of
- * observations whose hierarchy held a value left out (withholdShots). The result line gets
+ * observations whose hierarchy held a value left out (withholdShots). Once a screenshot of the
+ * file was left out, a kept video's line (held until `finish`, so after every observation) becomes
+ * `{ omitted: 'memory' }`: the video has the same pixels. The result line gets
  * `memoryMasked: true`. A line that changes in nothing is returned as it was; one that is not JSON
  * (never written by the sink) is masked as text.
  */
-function maskLine(line: string, redact: (text: string) => string, withheld: string[]): string {
+function maskLine(line: string, redact: (text: string) => string, withheld: Withheld): string {
   let record: unknown;
   try {
     record = JSON.parse(line);
   } catch {
     return redact(line);
   }
-  const before = withheld.length;
-  withholdShots(record, redact, withheld);
-  let changed = withheld.length > before;
+  const before = withheld.shots.length;
+  withholdShots(record, redact, withheld.shots);
+  let changed = withheld.shots.length > before;
+  if (withheld.shots.length > 0 && isRecord(record) && record.type === 'video' && typeof record.file === 'string' && VIDEO_FILE.test(record.file)) {
+    const { file, ...rest } = record;
+    withheld.videos.push(file);
+    record = { ...rest, omitted: 'memory' };
+    changed = true;
+  }
   const masked = redactDeep(record, (text) => {
     const out = redact(text);
     if (out !== text) changed = true;
@@ -130,22 +167,34 @@ function maskLine(line: string, redact: (text: string) => string, withheld: stri
  * step's read on, but the events before it went out holding what was on screen (a step whose
  * screen showed the one-time code it later remembers, the model's reasoning about it). After the
  * result line, `finish` rewrites events.jsonl through `redactMemory`: line by line (one line in
- * memory at a time), into `.events.jsonl.part`, synced, then renamed over events.jsonl, so a reader
- * sees the old file or the new one, never a mix (report-web's live tail sees a new file and reads
- * it again). Strings are masked as runTest masks events (`redactDeep`: fixed codes, hashes, model
- * ids and file names are kept, so a value that is such a word never breaks the parse); the result
- * line gets `memoryMasked: true`, which says no stored value is left in the file's text. A
- * screenshot is pixels: one whose observation's recorded hierarchy held a stored value (in a
- * step's text, label, hint or id) is withheld: its file is deleted, it is left out of `artifacts()`,
- * and the event keeps `{ omitted: 'memory', bytes }`. One whose hierarchy did not hold it is kept,
- * even though the value may be in its pixels (an image, a web view the hierarchy cannot read).
- * Screenshots taken after the read keep the rule of runTest: their hierarchy is masked and they
- * are kept, as a remembered value is not a secret (secrets omit them, above). Residuals: a process
- * that exits before `finish` (a crash, a second Ctrl-C) or during the rewrite leaves events.jsonl
- * as it was written, with the values in the events before the read (a leftover `.part` file is
- * deleted when a sink is next created for the dir); a rewrite that fails (disk full, a reader
- * holding the file open on Windows) is a warning and leaves it too; a screenshot that cannot be
- * deleted is a warning (its event says omitted).
+ * memory at a time, each written in full), into `.events.jsonl.part`, synced, then renamed over
+ * events.jsonl, so a reader sees the old file or the new one, never a mix (report-web's live tail
+ * sees a new file and reads it again). Strings are masked as runTest masks events (`redactDeep`:
+ * fixed codes, hashes, model ids and file names are kept, so a value that is such a word never
+ * breaks the parse); the result line gets `memoryMasked: true`, which says no stored value is left
+ * in the file's text. A screenshot is pixels: one whose observation's recorded hierarchy held a
+ * stored value (in a step's text, label, hint or id) is withheld: its file is deleted, it is left
+ * out of `artifacts()`, and the event keeps `{ omitted: 'memory', bytes }`. One whose hierarchy did
+ * not hold it is kept, even though the value may be in its pixels (an image, a web view the
+ * hierarchy cannot read). Once one screenshot of the attempt is withheld, its kept videos are
+ * deleted too (they hold the same frames): the `video` event keeps `{ omitted: 'memory' }` instead
+ * of `file`. Screenshots taken after the read keep the rule of runTest: their hierarchy is masked
+ * and they are kept, as a remembered value is not a secret (secrets omit them, above). The HAR the
+ * result names (`network.har`, written by the network capture with the test's scrub) is read, its
+ * strings masked, and written back the same way (`.network.har.part`, mode 0600) when that changed
+ * any.
+ *
+ * `remask` (runSuite, once every attempt of the test has ended) does the same again with the values
+ * every attempt of the test remembered, so an attempt that failed before its `remember` step, whose
+ * screen showed the value another attempt read, holds it nowhere either, and its result line gets
+ * `memoryMasked: true`.
+ *
+ * Residuals: a process that exits before `finish` (a crash, a second Ctrl-C) or during the rewrite
+ * leaves events.jsonl as it was written, with the values in the events before the read (a leftover
+ * `.part` file is deleted when a sink is next created for the dir); a rewrite that fails (disk
+ * full, a reader holding the file open on Windows) is a warning and leaves it too, without
+ * `memoryMasked`; a screenshot or video that cannot be deleted is a warning (its event says
+ * omitted). A value in another form than its plain text (URL-encoded in a request) is not masked.
  */
 export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSink {
   const scrub = opts.scrub ?? ((s: string) => s);
@@ -183,6 +232,7 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   sweep(true);
   // A masked copy an earlier run left half-written (its process exited while rewriting).
   remove(EVENTS_REWRITE_FILE);
+  remove(`.${DEFAULT_HAR}.part`);
   const events = path.join(dir, EVENTS_FILE);
   writeFileSync(events, '');
   const files = [events];
@@ -244,13 +294,13 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
   /** events.jsonl again, with every stored remembered value masked (see the top of this function). */
   const rewrite = async (redact: (text: string) => string): Promise<void> => {
     const part = path.join(dir, EVENTS_REWRITE_FILE);
-    const withheld: string[] = [];
+    const withheld: Withheld = { shots: [], videos: [] };
     const input = createReadStream(events, { encoding: 'utf8' });
     let fd: number | undefined;
     try {
       fd = openSync(part, 'w');
       for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-        if (line !== '') writeSync(fd, `${maskLine(line, redact, withheld)}\n`);
+        if (line !== '') writeAll(fd, `${maskLine(line, redact, withheld)}\n`);
       }
       fsyncSync(fd);
       closeSync(fd);
@@ -270,11 +320,54 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     } finally {
       input.destroy();
     }
-    for (const name of withheld) {
+    for (const name of [...withheld.shots, ...withheld.videos]) {
       const at = files.indexOf(path.join(dir, name));
       if (at >= 0) files.splice(at, 1);
       remove(name);
     }
+  };
+  /** The HAR `finish`'s result names (`network.har`), if any. */
+  let har: string | undefined;
+  /** The HAR again, with every stored remembered value masked, when it holds one (see the top of this function). */
+  const rewriteHar = (redact: (text: string) => string): void => {
+    if (har === undefined) return;
+    const file = path.join(dir, har);
+    const part = path.join(dir, `.${har}.part`);
+    try {
+      let text: string;
+      try {
+        text = readFileSync(file, 'utf8');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw err;
+      }
+      const parsed: unknown = JSON.parse(text);
+      let changed = false;
+      const masked = mapAllStrings(parsed, (t) => {
+        const out = redact(t);
+        if (out !== t) changed = true;
+        return out;
+      });
+      if (!changed) return;
+      const fd = openSync(part, 'w', 0o600);
+      try {
+        writeAll(fd, `${JSON.stringify(masked, null, 2)}\n`);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(part, file);
+    } catch (err) {
+      remove(`.${har}.part`);
+      // Never the parser's message: it can quote the file.
+      const why = err instanceof SyntaxError ? 'it is not JSON' : messageOf(err);
+      warn(`${file} could not be rewritten with the remembered values masked, so it may still hold them: ${why}`);
+    }
+  };
+  /** Everything stored for the attempt, masked again with `redact`. */
+  const mask = async (redact: (text: string) => string): Promise<void> => {
+    await rewrite(redact);
+    rewriteHar(redact);
   };
   const shown = (file: string): string => {
     if (!opts.relativeTo) return file;
@@ -290,6 +383,8 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
     finish: (result, saved) => {
       extra = opts.resultArtifacts?.(result) ?? [];
       const last = { type: 'result', result };
+      const harName = result.network?.har;
+      if (typeof harName === 'string' && HAR_FILE.test(harName)) har = harName;
       // The result can reveal a secret too: known before any video is kept.
       noteSecret(last);
       for (const v of held.splice(0)) {
@@ -300,8 +395,10 @@ export function jsonlSink(dir: string, opts: JsonlSinkOptions = {}): ArtifactSin
       // Whatever recording of the attempt is still here was not kept; after a secret, none is.
       sweep(secretSeen);
       // Only an attempt whose memory holds values: the events before its remember steps may hold them.
-      if (saved?.redactMemory) return rewrite(saved.redactMemory);
+      if (saved?.redactMemory) return mask(saved.redactMemory);
     },
+    // The values other attempts of the test remembered (runSuite, after the last attempt).
+    remask: (redact) => mask(redact),
     artifacts: () => [...files, ...extra].map(shown),
   };
 }

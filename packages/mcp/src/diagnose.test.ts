@@ -46,13 +46,16 @@ function fakeHost(table: Record<string, string>): { run: Runner; calls: string[]
 
 async function connect(
   t: { after(fn: () => Promise<void>): void },
-  opts: { table?: Record<string, string>; userConfig?: string; env?: Record<string, string> } = {},
+  opts: { table?: Record<string, string>; userConfig?: string; env?: Record<string, string>; workspaceConfig?: string; checkout?: boolean } = {},
 ): Promise<{ client: Client; calls: string[]; stderr: string[] }> {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-diagnose-')));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
   await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
+  // `checkout`: the project and the home directory in one git checkout (HOME in the checkout).
+  if (opts.checkout) await mkdir(path.join(dir, '.git'));
+  if (opts.workspaceConfig !== undefined) await writeFile(path.join(root, 'appolo.config.yaml'), opts.workspaceConfig);
   const apk = path.join(dir, 'driver.apk');
   await writeFile(apk, 'apk');
   if (opts.userConfig !== undefined) await writeFile(path.join(home, 'config.yaml'), opts.userConfig);
@@ -165,6 +168,25 @@ test('diagnose: provider keys by name only; an invalid mcp: section or allow: fa
   assert.equal(u.byId['mcp-config']!.status, 'fail');
   assert.match(u.byId['mcp-config']!.summary, /allow: unknown name "clear_state"; valid names: clear-state, /);
   assert.match(u.byId['mcp-config']!.fix ?? '', /allow: names: clear-state, .*other-apps/);
+});
+
+test('diagnose: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
+  const userConfig = 'models:\n  default: anthropic/claude-test\nallow: [other-apps, clear-state]\nmcp:\n  max_run_cost_usd: 50\n';
+  const env = { ANTHROPIC_API_KEY: KEY };
+  // HOME in the checkout, and appolo.config.yaml does not load: both the models config and the
+  // opt-ins are judged against the checkout the workspace would be loaded from.
+  const inside = await connect(t, { userConfig, env, checkout: true, workspaceConfig: 'paths: 5\n' });
+  const i = await diagnose(inside.client);
+  assert.match(i.byId.models!.summary, /config\.yaml \(untrusted\)/);
+  assert.equal(i.byId['mcp-config']!.status, 'warn');
+  assert.match(i.byId['mcp-config']!.summary, /limits from defaults: .*the default policy, inside the app \(no allow: grants\)/);
+  assert.match(i.byId['mcp-config']!.summary, /allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of /);
+  // Outside the checkout, the same broken workspace changes nothing: trusted, as before.
+  const outside = await connect(t, { userConfig, env, workspaceConfig: 'paths: 5\n' });
+  const o = await diagnose(outside.client);
+  assert.match(o.byId.models!.summary, /config\.yaml \(trusted\)/);
+  assert.equal(o.byId['mcp-config']!.status, 'ok');
+  assert.match(o.byId['mcp-config']!.summary, /limits from .*config\.yaml: \$50 per run.*also allowed \(allow:\): clear-state, other-apps/);
 });
 
 test('diagnose: unknown arguments and platforms are refused', async (t) => {

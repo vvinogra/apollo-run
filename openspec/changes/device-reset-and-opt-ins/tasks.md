@@ -14,3 +14,4 @@
 - [x] 2.3 MCP: no opt-in from tool input; runs get the user-level config's `allow:`
 - [x] 2.4 Tests: CLI (flag, user config, workspace config, `--models` file, HOME and XDG_CONFIG_HOME in the checkout, directory symlink), MCP (an `allow` argument is refused)
 - [x] 2.5 One list for runs and host mode (appolo-n72.8): `other-apps` joins `ALLOW_NAMES`; the MCP host mode reads the same `allow:` (no `mcp.allow`); tests: one config grants both, the workspace config neither, names validated once
+- [x] 2.6 Review fixes: without a loadable workspace the user config is judged from where it would be loaded (run, host mode, diagnose, doctor); host log names where `allow:` came from; a legacy `mcp.allow` says where the list moved

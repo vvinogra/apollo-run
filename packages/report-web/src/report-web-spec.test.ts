@@ -89,6 +89,10 @@
 //   packages/cli/src/cli.test.ts > jsonlSink: the first line that holds a secret deletes the attempt\'s part files at once, while they are recorded
 //   packages/cli/src/cli.test.ts > --record-video: a secret value seen on screen (the test references none): the video is recorded but deleted at finish
 //   packages/cli/src/cli.test.ts > --record-video, then a second Ctrl-C${secret ? ' after a secret was on screen' : ''}: the process exits before the sink finishes; no video is left under a served name${secret ? ', nor any part file' : ', and the next run deletes the dot-file'}
+// Scenario: Remembered value on a recorded screen
+//   packages/runner/src/saved-memory.test.ts > video: an attempt one of whose screenshots was withheld for a remembered value keeps no video; the event says omitted memory
+//   packages/report-web/src/video-sync.test.ts > buildTimeline: only video files runTest names, each with its own role; omitted ones kept as omitted
+//   packages/report-web/src/views.test.ts > test view: a recording left out, or one that failed, is said so; without a recording nothing changes
 // Requirement: Live progress
 // Scenario: Running test
 //   packages/report-web/src/live.test.ts > a step that finishes reaches the stream within 2 seconds; the stream starts with the whole state

@@ -50,23 +50,35 @@ export function workspaceAt(root: string, paths: WorkspacePaths = {}, configPath
  * `opts.home` overrides the home directory (tests, the CLI's injected deps).
  */
 export async function findWorkspace(start: string = process.cwd(), opts: { home?: string } = {}): Promise<Workspace> {
+  const found = await findWorkspaceRoot(start, opts);
+  if (!found) {
+    throw new Error(
+      `No appolo workspace found from ${path.resolve(start)}: create ${APPOLO_DIR}/ or ${CONFIG_FILE} in the project root.`,
+    );
+  }
+  return found.configPath !== undefined
+    ? workspaceAt(found.root, await readWorkspacePaths(found.configPath), found.configPath)
+    : workspaceAt(found.root);
+}
+
+/**
+ * The directory findWorkspace loads the workspace from (the first at or above `start` holding
+ * `appolo.config.yaml` or `.appolo/`, not `.appolo/` alone in the home directory), without reading
+ * its config: also known when that config does not load. Undefined when there is none.
+ */
+export async function findWorkspaceRoot(start: string = process.cwd(), opts: { home?: string } = {}): Promise<{ root: string; configPath?: string } | undefined> {
   // `opts.home` defaults to os.homedir(); an empty or relative home names no directory.
   const homeRaw = opts.home ?? homedir();
   const home = homeRaw && path.isAbsolute(homeRaw) ? path.resolve(homeRaw) : undefined;
   let dir = path.resolve(start);
   for (;;) {
     const configPath = path.join(dir, CONFIG_FILE);
-    const hasConfig = await isFile(configPath);
-    const hasAppoloDir = dir !== home && (await isDirectory(path.join(dir, APPOLO_DIR)));
-    if (hasConfig) return workspaceAt(dir, await readWorkspacePaths(configPath), configPath);
-    if (hasAppoloDir) return workspaceAt(dir);
+    if (await isFile(configPath)) return { root: dir, configPath };
+    if (dir !== home && (await isDirectory(path.join(dir, APPOLO_DIR)))) return { root: dir };
     const parent = path.dirname(dir);
-    if (parent === dir) break;
+    if (parent === dir) return undefined;
     dir = parent;
   }
-  throw new Error(
-    `No appolo workspace found from ${path.resolve(start)}: create ${APPOLO_DIR}/ or ${CONFIG_FILE} in the project root.`,
-  );
 }
 
 /** Read the `paths:` section of appolo.config.yaml; other sections belong to other packages. */

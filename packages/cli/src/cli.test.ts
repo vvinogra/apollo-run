@@ -643,6 +643,21 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   await symlink(inside, link);
   const viaLink = await loadAllowConfig({ userConfigPath: link, workspace });
   assert.deepEqual([viaLink.names, viaLink.ignored.length], [[], 1]);
+
+  // No workspace (its config does not load): judged from where it would be loaded from, never trusted by default.
+  await writeFile(wsConfig, 'paths: 5\n');
+  const from = { cwd: w.root, home: w.home };
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: inside }), {
+    names: [], ignored: [`${inside}: allow: is ignored: no workspace was loaded and where to look for one is unknown, so whether this user-level config is inside a checkout cannot be checked`],
+  });
+  const fromRoot = await loadAllowConfig({ userConfigPath: inside, from });
+  assert.deepEqual(fromRoot.names, []);
+  assert.match(fromRoot.ignored[0] ?? '', /allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from/);
+  const insideModels = await loadModelsConfig({ userConfigPath: inside, env: {}, cwd: w.root, home: w.home });
+  assert.deepEqual([insideModels.source.kind, insideModels.source.trusted], ['user', false]);
+  await writeFile(userConfigPath, 'allow: [clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, from }), { names: ['clear-state'], ignored: [] }, 'outside the checkout: the user\'s');
+  assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: w.root, home: w.home })).source.trusted, true);
 });
 
 /** An Android workspace whose one test relaunches the app with clearState. */

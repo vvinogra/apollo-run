@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { ActionPolicy } from '@appolo/agent';
 import { YamlSource, type Workspace } from '@appolo/spec';
-import { insideWorkspace, isFile } from './models-config.js';
+import { insideWorkspace, isFile, type WorkspaceFrom } from './models-config.js';
 
 /**
  * The opt-ins (appolo-va1.10, appolo-n72.8): one list for everything the user can let the agent do
@@ -107,6 +107,13 @@ export interface LoadAllowConfigOptions {
   /** The `--models` file, absolute (resolved against the cwd). */
   flagPath?: string;
   workspace?: Workspace;
+  /**
+   * Where the workspace was looked for (its `cwd` and `home`): without a workspace (none found, or
+   * its config does not load), the user-level config is checked against the directory it would
+   * have been loaded from and the cwd's git checkout (insideWorkspace). Without a workspace and
+   * without this, whether the config is in a checkout is unknown: its `allow:` grants nothing.
+   */
+  from?: WorkspaceFrom;
 }
 
 /**
@@ -119,7 +126,9 @@ export interface LoadAllowConfigOptions {
  * into it, or a symlink into it), arrive through pull requests, so an `allow:` in them is ignored,
  * with a warning (it grants nothing). An `allow:` in a `--models` file is ignored too, with a
  * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source (appolo run
- * only); the caller merges the two. An invalid `allow:` in the user-level config throws.
+ * only); the caller merges the two. An invalid `allow:` in the user-level config throws. Without a
+ * workspace (none found, or its config does not load), the check is made from where it was looked
+ * for (`from`), and without that the `allow:` grants nothing, with a warning saying why.
  */
 export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<AllowConfig> {
   const out: AllowConfig = { names: [], ignored: [] };
@@ -127,8 +136,14 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
   if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {
     const raw = await readAllowKey(user);
     if (raw !== undefined) {
-      if (await insideWorkspace(opts.workspace, user)) {
-        out.ignored.push(`${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`);
+      if (!opts.workspace && !opts.from) {
+        out.ignored.push(`${user}: allow: is ignored: no workspace was loaded and where to look for one is unknown, so whether this user-level config is inside a checkout cannot be checked`);
+      } else if (await insideWorkspace(opts.workspace, user, opts.from)) {
+        out.ignored.push(
+          opts.workspace
+            ? `${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`
+            : `${user}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${opts.from!.cwd}, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`,
+        );
       } else {
         out.names = allowValue(raw, `${user}: allow`);
       }

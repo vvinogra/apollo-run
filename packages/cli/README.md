@@ -33,7 +33,9 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 
 "Inside the workspace" includes the whole git checkout that holds it (the nearest ancestor of the
 workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
-make a config file trusted.
+make a config file trusted. When no workspace loads (its `appolo.config.yaml` is invalid, or there
+is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
+the models config and `allow:` alike (`appolo doctor` and the MCP server's `diagnose` too).
 
 A config file without a `models:` section is the models config itself, minus its `mcp:` section
 (the MCP server's run limits, see packages/mcp/README.md) and its `allow:` key (below). An
@@ -117,9 +119,17 @@ A video holds every frame of the attempt and cannot be scrubbed:
 - Remembered values (`${memory.x}`) do not stop a recording, nor the screenshots taken from
   their `remember` step on: they are not secrets. When the attempt finishes, its `events.jsonl` is
   rewritten with every remembered value masked, also in the events written before the value was
-  read, and a screenshot from before the read whose screen showed the value as text is deleted
-  (its event keeps `{ omitted: 'memory' }`). A process that exits before the attempt finishes
-  leaves the file as it was written.
+  read (each line written in full, then renamed over the old file), and a screenshot from before
+  the read whose screen showed the value as text is deleted (its event keeps
+  `{ omitted: 'memory' }`). Its video then shows the same frames, so it is deleted too, and the
+  `video` event records `{ omitted: 'memory' }`. The HAR of `--capture-network` and the test's
+  network summary are masked the same way. A value one attempt read can be on screen in another
+  (one that failed before its `remember` step): once a test's attempts end, every attempt is masked
+  again with the values all of them remembered, and the rerun failures in the reports too. Each
+  masked attempt's result line says `memoryMasked: true`. A runner error after a `remember` step
+  still masks. A process that exits before the attempt finishes, or a rewrite that fails (a
+  warning), leaves the file as it was written, without `memoryMasked`; a value the app sent
+  URL-encoded is not masked in the HAR.
 
 ## `appolo mcp serve | install | uninstall`
 

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Remembered values are masked in reports
-The runner SHALL replace every value a `remember` step stored in the test attempt (3 or more characters, including a value later replaced under the same name) with its `${memory.<name>}` placeholder in everything it reports: step, test and teardown messages, assertion diffs, the agent's step results, agent events and, once the attempt ends, its saved events, with or without a vault. `remember` messages SHALL NOT quote screen text. The model SHALL still get the values in its goals.
+The runner SHALL replace every value a `remember` step stored in any attempt of the test (3 or more characters, a replaced one too) with its `${memory.<name>}` placeholder in everything it reports: messages, assertion diffs, step results, the network summary, agent events and, once the attempts end, every attempt's saved events and HAR, with or without a vault. `remember` messages SHALL NOT quote screen text. The model SHALL still get the values in its goals.
 
 #### Scenario: Value typed on bob and checked by a failing assertion
 - **WHEN** alice remembers `code`, bob types it, and a `text_equals` on bob with `${memory.code}` fails
@@ -19,9 +19,25 @@ The runner SHALL replace every value a `remember` step stored in the test attemp
 - **WHEN** a screen observed before the `remember` step held the value as text in its recorded hierarchy
 - **THEN** its screenshot is deleted when the attempt finishes and its event records `omitted: memory`; a screenshot whose hierarchy did not hold the value is kept
 
+#### Scenario: Recording of the value
+- **WHEN** the attempt was recorded with `--record-video` and one of its screenshots is deleted for showing a remembered value
+- **THEN** its video is deleted too (it holds the same frames) and its `video` event records `omitted: memory`, which the report shows as a recording left out
+
+#### Scenario: Value shown in an attempt that never read it
+- **WHEN** attempt 1 fails before its `remember` step with the code on screen, and attempt 2 remembers it and passes
+- **THEN** once the attempts end, attempt 1's saved events, screenshots and HAR are masked with attempt 2's values as attempt 2's are, both result lines say `memoryMasked`, and the rerun failure in summary.json and JUnit shows `${memory.code}`
+
+#### Scenario: Value in a request
+- **WHEN** a test with `--capture-network` sends a remembered value in a request URL
+- **THEN** the test's network summary and its `network.har` show `${memory.<name>}` in its place; a value the app sent URL-encoded (a value with spaces) is not masked there
+
+#### Scenario: Runner error after a remember step
+- **WHEN** a runner error ends the attempt after a `remember` step stored a value
+- **THEN** the sink is still finished with the attempt's values, so its saved events are masked and marked `memoryMasked`; before any value is stored nothing is marked
+
 #### Scenario: Process exits before the attempt finishes
-- **WHEN** the process exits before the attempt finishes, or while its events are rewritten
-- **THEN** events.jsonl stays as it was written and may hold the value (a documented residual); a half-written copy is deleted when that attempt's directory is next used
+- **WHEN** the process exits before the attempt finishes, or while its events are rewritten, or the rewrite fails
+- **THEN** events.jsonl stays as it was written, without `memoryMasked`, and may hold the value (a documented residual); a half-written copy is deleted when that attempt's directory is next used
 
 #### Scenario: Short value
 - **WHEN** the remembered value has fewer than 3 characters

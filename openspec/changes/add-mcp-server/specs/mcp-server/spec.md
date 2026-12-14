@@ -76,7 +76,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** it is sent as an image; a larger one is given by path only
 
 ### Requirement: Trace masking
-`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut; shorter values are not masked. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list.
+`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list; in an attempt the runner did not mask, other attempts' values count as not confirmed.
 
 #### Scenario: Secret on the screen
 - **WHEN** the selected step's element list holds a secret value and the agent asks for its screenshot
@@ -93,6 +93,10 @@ When the user-level config sets a cost total for the server, the runs of one ser
 #### Scenario: Value not confirmed
 - **WHEN** a remember step's selector reads a text of the value's length on one recorded screen only and no later step uses the value
 - **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
+
+#### Scenario: Attempt the runner did not mask
+- **WHEN** attempt 1's events have no `memoryMasked` and attempt 2, which the runner masked, remembered `code`
+- **THEN** inspecting attempt 1 lists `code` in `unmaskedMemory` and sends no screenshot of it; once the runner masked attempt 1 too, nothing is listed
 
 ### Requirement: Installer
 `appolo mcp install` SHALL add the server to a coding agent's MCP config (Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI), the user's unless the project scope is asked for, keeping every other byte, backing the file up to the user's state directory, writing atomically and changing nothing when run again. It SHALL write nothing when the file does not parse or a symlink leads outside home and the project. `uninstall` SHALL remove only its entry.

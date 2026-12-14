@@ -67,6 +67,26 @@ export class TestMemory {
   }
 
   /**
+   * A memory that masks every value any of `memories` masks, each under its own name: the values
+   * every attempt of a test remembered, so that runSuite can mask each attempt's saved files with
+   * them all (a value one attempt read can be on screen in another that never read it).
+   */
+  static union(memories: readonly TestMemory[]): TestMemory {
+    const out = new TestMemory();
+    for (const m of memories) {
+      for (const [name, value] of m.#values) out.#values.set(name, value);
+      for (const [form, name] of m.#masked) if (!out.#masked.has(form)) out.#masked.set(form, name);
+    }
+    return out;
+  }
+
+  /** Whether `redact` already masks every value `other` masks (so masking again with `other` changes nothing). */
+  masksAll(other: TestMemory): boolean {
+    for (const form of other.#masked.keys()) if (!this.#masked.has(form)) return false;
+    return true;
+  }
+
+  /**
    * `text` with every `${memory.x}` replaced by its value, inserted as is (never scanned again).
    * Throws MemoryError for a name not set yet (its `remember` step did not run) and when a value
    * joins the text next to it into a `${...}` reference that was not in the text (a value `$`
@@ -105,8 +125,9 @@ export class TestMemory {
 const KEEP_FIELDS = new Set([
   'type', 'kind', 'status', 'cause', 'verdict', 'outcome', 'hash', 'before', 'after',
   'modelId', 'role', 'foregroundApp', 'appId', 'secret', 'source', 'device', 'testId', 'phase', 'budgetScope',
-  // What an artifact sink writes in place of binary data: a file name, why it was left out.
-  'file', 'omitted',
+  // What an artifact sink writes in place of binary data: a file name, why it was left out; the
+  // network capture's HAR file name.
+  'file', 'omitted', 'har',
 ]);
 
 /**

@@ -175,9 +175,11 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * screen, and the earlier steps' `step-start`, `step-end` and `assertion` events) were sent with
  * it, since an event cannot be recalled once the sink has it; so `finish` gives the sink the
  * memory's redact (`SinkFinish.redactMemory`, only when memory holds values) to mask what it
- * stored: jsonlSink rewrites the attempt's events.jsonl through it (see sink.ts). An `onEvent`
- * observer that saw those events live (a progress feed) keeps them. Events from the read on are
- * masked as they are sent.
+ * stored: jsonlSink rewrites the attempt's events.jsonl and network.har through it (see sink.ts).
+ * An `onEvent` observer that saw those events live (a progress feed) keeps them. Events from the
+ * read on are masked as they are sent. A value one attempt read can be on screen in another (an
+ * attempt that failed before its `remember` step): runSuite masks every attempt's saved files
+ * with the values of all attempts of the test (`ArtifactSink.remask`, `RunTestInput.memory`).
  *
  * Video (`recordVideo`): each device's screen is recorded into `artifactsDir` (`video.mp4`, or
  * `video-<role>.mp4` per role of a multi-device test), started once the test will run, before its
@@ -196,7 +198,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * clock, so a viewer can find a step's time in the video. The test's timeout clock is paused while
  * recordings start and stop (TestBudget.pauseTimeout), so a slow recorder never times a test out;
  * that time still counts in `durationMs`. Remembered values (`${memory.x}`) do not stop a recording,
- * as they do not stop screenshots: they are not secrets.
+ * as they do not stop screenshots: they are not secrets. But an attempt one of whose screenshots
+ * the sink withholds for showing a remembered value (see sink.ts) keeps no video either: the same
+ * pixels are in it.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -486,6 +490,16 @@ export interface ArtifactSink {
    * no one would ever rename or delete the files.
    */
   readonly handlesVideo?: true;
+  /**
+   * Called by runSuite once every attempt of the test has ended, after `finish`, when another
+   * attempt remembered a value this attempt's memory does not hold (a value one attempt read can be
+   * on screen in another, such as one that failed before its `remember` step): `redact` masks every
+   * value any attempt of the test remembered. The sink masks what it stored again, as `finish` does
+   * with `SinkFinish.redactMemory` (jsonlSink rewrites events.jsonl and the HAR, withholds
+   * screenshots and the video). runSuite reads `artifacts()` again after it. A throw is a sink
+   * problem; the test keeps its result.
+   */
+  remask?(redact: (text: string) => string): void | Promise<void>;
 }
 
 /** What runTest asks of a sink at `finish`, about the events it already got. */
@@ -582,6 +596,13 @@ export interface RunTestInput {
   artifactsDir?: string;
   /** How long one startRecording or stopRecording call may take. Default 10000 ms. */
   recordingTimeoutMs?: number;
+  /**
+   * The attempt's shared memory: empty, one per attempt. Default a new one. runSuite passes its
+   * own, so that it still holds the values after runTest returns or throws: it masks the other
+   * attempts' saved files with them (ArtifactSink.remask), and a sink it has to finish itself after
+   * a runner error gets them as `SinkFinish.redactMemory`.
+   */
+  memory?: TestMemory;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -771,7 +792,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     return d;
   };
   /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
-  const memory = new TestMemory();
+  const memory = input.memory ?? new TestMemory();
   const textReader = input.textReader
     ?? createTextReader(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
   /** No replay cache for a multi-device test or one with memory (see the top of this file). */
@@ -1489,12 +1510,15 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   // A value can show on screen (and so in a step's records) before the `remember` step reads it:
   // the result is redacted again with every value stored, so no report written from it holds one.
   // Events already sent are the sink's to mask, at `finish` (see "Shared memory" at the top).
+  // The network summary too: the capture writes its HAR with `scrub` (which masks remembered
+  // values), but a request URL it quotes must not depend on that.
   if (memory.size) {
     const redact = (t: string): string => memory.redact(t);
     outcome = redactDeep(outcome, redact);
     steps.splice(0, steps.length, ...redactDeep(steps, redact));
     assertions.splice(0, assertions.length, ...redactDeep(assertions, redact));
     if (teardown) teardown = redactDeep(teardown, redact);
+    if (network) network = redactDeep(network, redact);
   }
   const result: TestResult = {
     testId: test.id,

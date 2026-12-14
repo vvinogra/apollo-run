@@ -73,6 +73,9 @@
 //   packages/mcp/src/trace.test.ts > screenshots: withheld from the first step that holds a remembered value on, on that device, whatever form the screen shows
 // Scenario: Value not confirmed
 //   packages/mcp/src/trace.test.ts > remembered values: a text of the length on one screen only is masked but not taken as found
+// Scenario: Attempt the runner did not mask
+//   packages/mcp/src/trace.test.ts > an attempt the runner did not mask, next to one it masked that has a remember step, is not trusted: the key is listed and no screenshot is sent
+//   packages/mcp/src/trace.test.ts > a real run with a retry: the attempt that failed while the code was on screen, before its remember step, is masked by the runner too
 // Requirement: Installer
 // Scenario: Merge into an existing config
 //   packages/mcp/src/install/install.test.ts > ${client} (${scope}): create, idempotent re-run, merge, backup, uninstall

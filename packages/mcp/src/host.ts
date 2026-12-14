@@ -443,7 +443,9 @@ export class HostSessions {
       if (req.env !== undefined) throw new Error(`env ${req.env}: no workspace: ${messageOf(err)}`);
     }
     const env = await this.#loadEnv(workspace, req.env);
-    const { allow, allowOtherApps, source } = await this.#deps.limits(workspace);
+    const { allow, allowOtherApps, names, allowSource, ignored } = await this.#deps.limits(workspace);
+    // Why a user config's allow: (or mcp:) grants nothing here: an untrusted file, or no workspace to judge it by.
+    for (const why of ignored) this.#deps.log(`host: ${why}`);
     // Every env file of the workspace: their apps are what a session may be for, and their secret
     // values (all of them, not only the session env's) are masked in every result of the session.
     const envs = await this.#workspaceEnvs(workspace);
@@ -503,7 +505,7 @@ export class HostSessions {
       }
       this.#session = session;
       this.#arm(session);
-      this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins from ${source})`);
+      this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins: ${names.length ? `${names.join(', ')} (allow: in ${allowSource})` : 'none'})`);
       return session;
     } catch (err) {
       await pool.release(driver).catch((releaseErr: unknown) => this.#deps.log(`host: giving back ${driver.device.id} failed: ${messageOf(releaseErr)}`));

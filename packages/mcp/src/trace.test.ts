@@ -1326,3 +1326,130 @@ test('a real run with a remember step: the runner\'s messages as they are today,
     if (step === 4) assert.match(out.step?.message ?? '', /^"text:\$\{memory\.code\}" is visible/);
   }
 });
+
+test('a real run with a retry: the attempt that failed while the code was on screen, before its remember step, is masked by the runner too', async (t) => {
+  const pairing = new FakeApp(pairingApp());
+  const home = pairing.find('next').index;
+  const act = (think: string, action: Record<string, unknown>): FakeStep => reply({ plan: '[→ step]', think, decision: { status: 'act', action } });
+  const w = await world(t, {
+    '.appolo/tests/pair.yaml': [
+      'name: Pair',
+      'retries: 1',
+      'steps:',
+      '  - Open the pairing screen',
+      '  - remember: {as: code, text_of: "id:pair_code"}',
+      '  - assert: {visible: "text:${memory.code}"}',
+      '',
+    ].join('\n'),
+  }, {
+    app: pairingApp,
+    script: (_id, attempt) => attempt === 1
+      // Attempt 1 fails at step 0 with the code on screen: its own memory stays empty.
+      ? [act('Tap Next', { type: 'tap', target: { description: 'the Next button', index: home } }),
+        reply({ plan: '[→ step]', think: `The code ${REMEMBERED} is shown`, decision: { status: 'failed', reason: `the code ${REMEMBERED} is shown but no Pair button` } })]
+      : [act('Tap Next', { type: 'tap', target: { description: 'the Next button', index: home } }), done()],
+  });
+  const status = await run(w, { tests: ['pair'], waitS: 30 });
+  assert.equal(status.outcome, 'passed', JSON.stringify(status));
+  const dir = path.join(w.root, 'artifacts', 'mcp', status.runId);
+  for (const rel of ['tests/pair/events.jsonl', 'attempts/2/pair/events.jsonl']) {
+    const raw = await readFile(path.join(dir, rel), 'utf8');
+    assert.ok(!raw.includes(REMEMBERED), `${rel}: ${raw.match(/.{60}493817.{20}/)?.[0]}`);
+    const last = JSON.parse(raw.trim().split('\n').at(-1)!) as { type: string; memoryMasked?: boolean };
+    assert.deepEqual([last.type, last.memoryMasked], ['result', true], rel);
+  }
+  assert.ok(!(await readFile(path.join(dir, 'summary.json'), 'utf8')).includes(REMEMBERED), 'the rerun failure is masked in summary.json');
+
+  const first = await inspect(w, { runId: status.runId, testId: 'pair', attempt: 1, step: 0, includeScreenshot: true });
+  assert.equal(first.out.attempt?.n, 1);
+  assert.ok(!JSON.stringify(first.result).includes(REMEMBERED), JSON.stringify(first.result));
+  assert.deepEqual(first.out.unmaskedMemory, [], 'masked by the runner: nothing left to find');
+  assert.match(first.out.attempt?.message ?? '', /the code \$\{memory\.code\} is shown/);
+  assert.equal(first.out.step?.screenshot?.inline, false);
+  assert.equal(first.out.step?.screenshot?.omitted, true, 'the runner left out the screen that showed the code');
+});
+
+test('an attempt the runner did not mask, next to one it masked that has a remember step, is not trusted: the key is listed and no screenshot is sent', async (t) => {
+  const w = await world(t);
+  const runner = (records: unknown[]): unknown[] => [...records.slice(0, -1), { ...(records.at(-1) as object), memoryMasked: true }];
+  // Attempt 1 (an older runner, or a rewrite that failed): failed at step 0 with the code on screen, in clear.
+  const failure = 'the screen shows a code but no Pair button';
+  const attempt1 = [
+    start(0, 'Open the pairing screen'),
+    observe(0, shot(1), PAIRING),
+    plan(0, 'A pairing screen'),
+    end(0, 'Open the pairing screen', 'failed', { message: failure }),
+    resultLine('login', 'failed', `step 1 (Open the pairing screen): ${failure}`),
+  ];
+  // Attempt 2: the runner masked the code everywhere and says so.
+  const masked = PAIRING.map((n) => ((n as { text?: string }).text === REMEMBERED ? { ...n, text: '${memory.code}' } : n));
+  const attempt2 = runner([
+    start(0, 'Open the pairing screen'),
+    observe(0, { omitted: 'memory', bytes: 15 }, masked),
+    end(0, 'Open the pairing screen', 'passed'),
+    rememberStart(1, 'code', 'id:pair_code'),
+    rememberEnd(1, 'code', 'id:pair_code'),
+    start(2, 'Check the code'),
+    observe(2, shot(1), SCREEN),
+    end(2, 'Check the code', 'passed'),
+    resultLine('login', 'passed', 'passed'),
+  ]);
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(attempt1),
+    'tests/login/screenshot-0001.png': PNG,
+    'attempts/2/login/events.jsonl': jsonl(attempt2),
+    'attempts/2/login/screenshot-0001.png': PNG,
+  }, { status: 'passed', flaky: true, message: 'passed', attempts: 2, flakyFailures: [`step 1 (Open the pairing screen): ${failure}`] });
+
+  const first = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0, includeScreenshot: true });
+  assert.equal(first.out.attempt?.n, 1);
+  assert.deepEqual(first.out.unmaskedMemory, ['code']);
+  assert.equal(first.out.step?.screenshot?.inline, false);
+  assert.match(first.out.step?.screenshot?.note ?? '', /attempt 2 remembered a value at step 1 that this attempt's trace, which the runner did not mask, cannot show/);
+  assert.deepEqual(first.result.content.map((c) => c.type), ['text']);
+  assert.match(first.out.next, /The value of \$\{memory\.code\} could not be found in the trace to mask it/);
+
+  // The masked attempt itself is trusted: nothing listed, and its step before any value was on
+  // screen (the runner kept its screenshot) is sent.
+  const second = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 2, step: 2, includeScreenshot: true });
+  assert.deepEqual(second.out.unmaskedMemory, []);
+  assert.doesNotMatch(second.out.step?.screenshot?.note ?? '', /could not be found|cannot show/);
+
+  // Once the runner masked attempt 1 too, it is trusted.
+  await writeFile(path.join(w.root, 'artifacts', 'mcp', RUN_A, 'tests', 'login', 'events.jsonl'), jsonl(runner(attempt1.map((r) => JSON.parse(JSON.stringify(r).replaceAll(REMEMBERED, '${memory.code}')) as unknown))));
+  const after = await inspect(w, { runId: RUN_A, testId: 'login', attempt: 1, step: 0 });
+  assert.deepEqual(after.out.unmaskedMemory, []);
+});
+
+test('memoryMasked and the trace tool\'s own withholding: a step whose hierarchy did not hold the value but whose reasoning quoted it is not sent inline', async (t) => {
+  const w = await world(t);
+  // As the runner leaves a masked attempt: step 0's screen did not hold the value as text (an image),
+  // so its screenshot was kept, but the model read it off the pixels and its reasoning, masked now,
+  // quotes it as a placeholder.
+  const events = [
+    start(0, 'Open the pairing screen'),
+    observe(0, shot(1), SCREEN),
+    plan(0, 'The QR code reads ${memory.code}'),
+    end(0, 'Open the pairing screen', 'passed'),
+    rememberStart(1, 'code', 'id:pair_code'),
+    rememberEnd(1, 'code', 'id:pair_code'),
+    start(2, 'Go back'),
+    observe(2, shot(2), SCREEN),
+    end(2, 'Go back', 'passed'),
+    { ...(resultLine('login', 'passed', 'passed') as object), memoryMasked: true },
+  ];
+  await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
+    'tests/login/events.jsonl': jsonl(events),
+    'tests/login/screenshot-0001.png': PNG,
+    'tests/login/screenshot-0002.png': PNG,
+  }, { status: 'passed', message: 'passed' });
+  const step0 = await inspect(w, { runId: RUN_A, testId: 'login', step: 0, includeScreenshot: true });
+  assert.deepEqual(step0.out.unmaskedMemory, [], 'the runner masked it: nothing counts as not found');
+  assert.equal(step0.out.step?.screenshot?.omitted, false, 'the runner kept the file');
+  assert.equal(step0.out.step?.screenshot?.inline, false);
+  assert.match(step0.out.step?.screenshot?.note ?? '', /^not sent inline: this step's records hold a secret or remembered value/);
+  // After the remember step on the same device: withheld too (the value it read was on screen).
+  const step2 = await inspect(w, { runId: RUN_A, testId: 'login', step: 2, includeScreenshot: true });
+  assert.equal(step2.out.step?.screenshot?.inline, false);
+  assert.match(step2.out.step?.screenshot?.note ?? '', /step \d on this device (read a value to remember|held a secret or remembered value)/);
+});

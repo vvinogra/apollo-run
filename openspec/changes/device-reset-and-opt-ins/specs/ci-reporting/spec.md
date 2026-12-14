@@ -64,6 +64,14 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **WHEN** HOME or XDG_CONFIG_HOME points into the git checkout that holds the workspace, or the config is a symlink into it
 - **THEN** its `allow:` is ignored with a warning and its models config is untrusted
 
+#### Scenario: Workspace config that does not load
+- **WHEN** HOME is in the git checkout and the checkout's `appolo.config.yaml` does not load (`paths: 5`)
+- **THEN** the user config is judged against the directory the workspace would be loaded from and the cwd's checkout: its `allow:` grants nothing in a run, host mode or diagnose, with a warning saying why, and its models config is untrusted; outside any checkout it is trusted as before
+
+#### Scenario: Legacy mcp.allow
+- **WHEN** the user-level config still has an `allow:` map under `mcp:`
+- **THEN** it is an error saying the opt-ins moved to the top-level `allow:` list with kebab-case names (`clear_state` is `clear-state`)
+
 #### Scenario: allow in a --models file
 - **WHEN** the `--models` file has an `allow:` key
 - **THEN** the file still loads as models config, and the `allow:` is ignored with a warning

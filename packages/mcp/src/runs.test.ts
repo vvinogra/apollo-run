@@ -366,26 +366,37 @@ test('run limits: the user config mcp: section is validated; one inside the work
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-limits-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'config.yaml');
-  assert.deepEqual((await loadRunLimits(file, undefined)).limits, DEFAULT_RUN_LIMITS, 'no file: defaults');
+  // No workspace: judged from where it is looked for (no workspace and no checkout above `dir`).
+  const from = { cwd: dir, home: dir };
+  assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, DEFAULT_RUN_LIMITS, 'no file: defaults');
   await writeFile(file, 'models:\n  default: openai/gpt-x\n');
-  assert.deepEqual((await loadRunLimits(file, undefined)).limits, DEFAULT_RUN_LIMITS, 'no mcp: section');
+  assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, DEFAULT_RUN_LIMITS, 'no mcp: section');
   await writeFile(file, 'mcp:\n  max_run_cost_usd: 5000\n');
-  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_runs: 2\n');
-  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_server_cost_usd: 20000\n');
-  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_server_cost_usd: 0\n');
-  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_server_cost_usd: "50"\n');
-  await assert.rejects(loadRunLimits(file, undefined), /invalid mcp: section/);
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
   await writeFile(file, 'mcp:\n  max_run_cost_usd: 40\n  max_concurrent_runs: 3\n');
-  assert.deepEqual((await loadRunLimits(file, undefined)).limits, { maxRunCostUsd: 40, maxConcurrentRuns: 3 });
+  assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, { maxRunCostUsd: 40, maxConcurrentRuns: 3 });
   await writeFile(file, 'mcp:\n  max_server_cost_usd: 100\n');
-  assert.deepEqual((await loadRunLimits(file, undefined)).limits, { ...DEFAULT_RUN_LIMITS, maxServerCostUsd: 100 });
+  assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, { ...DEFAULT_RUN_LIMITS, maxServerCostUsd: 100 });
   const inside = await loadRunLimits(file, workspaceAt(dir));
   assert.deepEqual(inside.limits, DEFAULT_RUN_LIMITS);
   assert.match(inside.ignored.join('\n'), /inside the workspace/);
+  // No workspace and nowhere known to look for one: whether it is in a checkout is unknown, so not trusted.
+  const unknown = await loadRunLimits(file, undefined);
+  assert.deepEqual(unknown.limits, DEFAULT_RUN_LIMITS);
+  assert.match(unknown.ignored.join('\n'), /no workspace was loaded and where to look for one is unknown, so its mcp: section is not trusted/);
+  // A workspace that does not load, around the config: the directory it would be loaded from counts.
+  await writeFile(path.join(dir, 'appolo.config.yaml'), 'paths: 5\n');
+  const broken = await loadRunLimits(file, undefined, { cwd: path.join(dir, 'sub'), home: dir });
+  assert.deepEqual(broken.limits, DEFAULT_RUN_LIMITS);
+  assert.match(broken.ignored.join('\n'), /inside the workspace \(the directory it would be loaded from\) or its git checkout/);
 });
 
 test('server shutdown aborts the run, waits for it, then releases the device pool; new calls are refused', async (t) => {

@@ -505,7 +505,8 @@ export class RunService {
   }
 
   async limits(workspace: Workspace | undefined): Promise<LoadedRunLimits> {
-    const loaded = await loadRunLimits(this.userConfigPath, workspace);
+    // Without a workspace (none, or its config does not load) trust is judged from where it is looked for.
+    const loaded = await loadRunLimits(this.userConfigPath, workspace, { cwd: this.#deps.cwd, home: this.#deps.home });
     const override = this.#deps.options?.limits;
     return override ? { ...loaded, limits: { ...loaded.limits, ...override } } : loaded;
   }

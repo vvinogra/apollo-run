@@ -211,8 +211,10 @@ tests by paths that stay inside the tests directory.
   allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `appolo run` reads)
   ```
 
-  The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
-  in the checkout) is not trusted and its section is ignored; the workspace's
+  The section is validated strictly (a typo is an error); a leftover `mcp.allow` from before the
+  one list is an error that says the opt-ins moved to the top-level `allow:` with kebab-case names.
+  A user config inside the workspace (HOME in the checkout) is not trusted and its section is
+  ignored, also when the workspace config does not load (see Opt-ins); the workspace's
   `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
   apply without a restart.
 - **Opt-ins.** One list, the top-level `allow:` of the same user-level config, grants what the
@@ -224,7 +226,13 @@ tests by paths that stay inside the tests directory.
   outside the app, a session with no app) and `other-apps` (host mode only: a session for an app no
   workspace env names, a system app or browser, or with no app). An unknown name is an error for
   runs and sessions alike. An `allow:` in the workspace config or in a user config inside the
-  workspace or its git checkout grants nothing (`diagnose` warns). No tool argument grants any.
+  workspace or its git checkout grants nothing (`diagnose` warns). When no workspace loads (its
+  `appolo.config.yaml` is invalid, or there is none), the user config is judged against the
+  directory the workspace would be loaded from and the git checkout of the server's cwd instead,
+  so a broken workspace config never makes a config in the checkout trusted; `diagnose` and the
+  server's log say why an `allow:` grants nothing. Each host session's log line names the opt-ins
+  it got and the file their `allow:` came from (`opt-ins: clear-state (allow: in ...)`), apart from
+  where the `mcp:` limits came from. No tool argument grants any.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
   releases its device when it ends, so an idle server holds none. A run whose every matching device
@@ -334,7 +342,12 @@ same way.
   later step that uses the value. A text read but not confirmed (a `------` placeholder) is masked
   all the same, and the value counts as not found. Values shorter than 3 characters are not masked.
   A value not found (or past the 128 masked per call) may stay in the text: its key is listed in
-  `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent.
+  `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent. A runner that
+  masked an attempt's events itself (its result line has `memoryMasked: true`: every value any
+  attempt of the test remembered, see packages/cli/README.md) left nothing to find, so its remember
+  steps never count as not found; an attempt without it, in a test where another attempt remembered
+  a value its trace cannot show (an attempt that failed before its remember step while the code was
+  on screen, from an older runner or a rewrite that failed), counts those keys as not found too.
 
 ### Host-agent mode
 

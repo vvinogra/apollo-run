@@ -320,7 +320,9 @@ function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
   }
   const notes = [
     m.videoUrl !== undefined && !showVideo ? h(doc, 'a', { class: 'media-note', href: m.route() }, 'Play the recording from this step') : null,
-    m.video && !('file' in m.video) ? h(doc, 'div', { class: 'media-note' }, 'Recording left out: a secret may have been on screen.') : null,
+    m.video && !('file' in m.video)
+      ? h(doc, 'div', { class: 'media-note' }, 'memory' in m.video ? 'Recording left out: a remembered value was on screen.' : 'Recording left out: a secret may have been on screen.')
+      : null,
     ...(m.video ? [] : m.warnings.map((w) => h(doc, 'div', { class: 'media-note' }, `No recording: ${w}`))),
   ].filter((n): n is HTMLElement => n !== null);
   return h(doc, 'div', { class: 'video-panel' },

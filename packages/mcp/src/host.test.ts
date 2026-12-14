@@ -65,6 +65,8 @@ interface WorldOptions {
   noEnv?: boolean;
   /** Write the user config inside the workspace (a checkout's HOME): its mcp: section is not trusted. */
   userConfigInWorkspace?: boolean;
+  /** Make the directory holding the workspace and the home directory one git checkout (HOME in the checkout). */
+  checkout?: boolean;
   /** Awaited by the pool's acquire before it leases (a slow device). */
   beforeLease?: () => Promise<void>;
   /** Awaited by the pool's release before it records the release (a slow reset). */
@@ -83,6 +85,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   const home = path.join(dir, 'home');
   await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
+  if (opts.checkout) await mkdir(path.join(dir, '.git'));
   for (const [rel, body] of Object.entries({ ...(opts.noEnv ? {} : { '.appolo/env/dev.yaml': APP_ENV }), ...files })) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
     await writeFile(path.join(root, rel), body);
@@ -556,6 +559,55 @@ test('host-agent: a session is for a workspace env\'s app only; another app need
   assert.ok(Object.values(plain.out.allowed).every((v) => v === false), JSON.stringify(plain.out.allowed));
 });
 
+test('host-agent: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
+  // HOME in the git checkout, and the checkout's appolo.config.yaml does not load: no workspace,
+  // but the user config is still judged against the checkout it would be loaded from.
+  const broken = { 'appolo.config.yaml': 'paths: 5\n' };
+  const allow = 'allow: [other-apps, leave-app, clear-state]\n';
+  const inCheckout = await world(t, broken, { userConfig: allow, checkout: true });
+  await refused(inCheckout, 'acquire_device', { app: 'com.android.chrome' }, /allow: other-apps/);
+  await refused(inCheckout, 'acquire_device', {}, /allow: other-apps or/);
+  assert.equal(inCheckout.drivers.length, 0, 'no device leased');
+  assert.ok(
+    inCheckout.stderr.some((l) => /allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of /.test(l)),
+    inCheckout.stderr.join(''),
+  );
+  // In the workspace directory itself, without any git checkout: the same.
+  const inRoot = await world(t, broken, { userConfig: allow, userConfigInWorkspace: true });
+  await refused(inRoot, 'acquire_device', { app: 'com.android.chrome' }, /allow: other-apps/);
+  // Outside any checkout the user config is the user's: its opt-ins hold without a workspace.
+  const outside = await world(t, broken, { userConfig: 'allow: [other-apps]\n' });
+  const { out } = await call<{ appIds: string[]; allowed: Record<string, boolean> }>(outside, 'acquire_device', { app: 'com.android.chrome' });
+  assert.deepEqual(out.appIds, ['com.android.chrome']);
+  assert.equal(out.allowed.otherApps, true);
+  // With a workspace that loads, HOME in the checkout was untrusted already.
+  const loaded = await world(t, {}, { userConfig: allow, checkout: true });
+  await refused(loaded, 'acquire_device', { app: 'com.android.chrome' }, /allow: other-apps/);
+});
+
+test('host-agent: the log says which opt-ins a session has and where allow: came from, apart from the mcp: limits', async (t) => {
+  const w = await world(t, {}, { userConfig: 'allow: [clear-state]\n' });
+  await acquire(w);
+  const leased = w.stderr.find((l) => /host session hs-[0-9a-f]+ leased/.test(l)) ?? '';
+  assert.match(leased, new RegExp(`opt-ins: clear-state \\(allow: in ${path.join(w.home, 'config.yaml').replaceAll('.', '\\.')}\\)`));
+  assert.doesNotMatch(leased, /opt-ins from defaults/);
+  const none = await world(t);
+  await acquire(none);
+  assert.match(none.stderr.find((l) => /leased/.test(l)) ?? '', /opt-ins: none\)/);
+});
+
+test('host-agent: a legacy mcp.allow is an error that says where the opt-ins went and how they are named now', async (t) => {
+  const legacy = await world(t, {}, { userConfig: 'mcp:\n  max_run_cost_usd: 2\n  allow:\n    leave_app: true\n    clear_state: true\n    biometrics: false\n' });
+  await refused(
+    legacy, 'acquire_device', { app: SHOP_APP },
+    /invalid mcp: section: mcp\.allow is no longer read: opt-ins moved to the top-level allow: list of the user-level config, and their names are kebab-case now \(clear_state is clear-state\); write allow: \[leave-app, clear-state\] at the top level instead/,
+  );
+  assert.equal(legacy.drivers.length, 0, 'still an error: no device leased');
+  // A list or a value that names nothing gets the example.
+  const list = await world(t, {}, { userConfig: 'mcp:\n  allow: [leave_app]\n' });
+  await refused(list, 'acquire_device', { app: SHOP_APP }, /mcp\.allow is no longer read: .*write allow: \[clear-state, leave-app\] at the top level instead/);
+});
+
 test('host-agent: a named env that does not exist is refused before any device is leased', async (t) => {
   const w = await world(t);
   await refused(w, 'acquire_device', { env: 'staging' }, /env "staging" not found in .*; available: dev/);
@@ -708,7 +760,7 @@ test('host-agent: the env\'s secret values go to the redactor at acquire; a fail
   };
   const host = new HostSessions({
     pool: () => pool,
-    limits: async () => ({ limits: { ...DEFAULT_RUN_LIMITS }, names: [], allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults', ignored: [] }),
+    limits: async () => ({ limits: { ...DEFAULT_RUN_LIMITS }, names: [], allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults', allowSource: 'none', ignored: [] }),
     env: { APP_PASSWORD: PASSWORD },
     inflight: new InflightCalls(),
     log: () => {},

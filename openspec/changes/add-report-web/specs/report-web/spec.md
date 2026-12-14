@@ -93,7 +93,7 @@ Selecting a step SHALL show its screenshot, actions, verdict and cost and, when 
 - **THEN** the steps are placed from when the start answered
 
 ### Requirement: Recordings keep no secret
-A video that may show a secret SHALL NOT be kept under a name the report serves. A test that uses secrets SHALL NOT be recorded, and a recording SHALL be kept only after it stopped cleanly and no event of its attempt held a secret.
+A video that may show a secret SHALL NOT be kept under a name the report serves. A test that uses secrets SHALL NOT be recorded, and a recording SHALL be kept only after it stopped cleanly and no event of its attempt held a secret, nor once a screenshot of its attempt was left out for showing a remembered value.
 
 #### Scenario: Test that uses a secret
 - **WHEN** a test that types `${secrets.password}` runs with `--record-video`
@@ -106,6 +106,10 @@ A video that may show a secret SHALL NOT be kept under a name the report serves.
 #### Scenario: Secret seen while recording
 - **WHEN** an event of a recorded attempt holds a secret, and the first Ctrl-C then cancels the run
 - **THEN** the recording is deleted when that event is written, and the run stops without leaving it behind
+
+#### Scenario: Remembered value on a recorded screen
+- **WHEN** a screenshot of a recorded attempt is left out because its screen showed a remembered value
+- **THEN** the attempt's video is not kept, and the test view says the recording was left out because a remembered value was on screen
 
 ### Requirement: Live progress
 While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress, or as unfinished once none of its events has changed for 10 minutes.

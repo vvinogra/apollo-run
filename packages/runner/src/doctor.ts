@@ -346,7 +346,14 @@ class Doctor {
     const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
     let loaded: Awaited<ReturnType<typeof loadModelsConfig>>;
     try {
-      loaded = await loadModelsConfig({ ...(userConfigPath !== undefined ? { userConfigPath } : {}), ...(workspace ? { workspace } : {}), env: this.env, cwd: this.opts.cwd });
+      // Without a workspace (none, or its config does not load), trust is judged from the cwd, as `appolo run` judges it.
+      loaded = await loadModelsConfig({
+        ...(userConfigPath !== undefined ? { userConfigPath } : {}),
+        ...(workspace ? { workspace } : {}),
+        env: this.env,
+        cwd: this.opts.cwd,
+        ...(this.opts.home !== undefined ? { home: this.opts.home } : {}),
+      });
     } catch (err) {
       return { ...base, status: 'fail', summary: `the models config does not load: ${messageOf(err)}`, fix: 'Fix the models config as the message says.' };
     }

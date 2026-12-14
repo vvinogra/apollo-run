@@ -152,8 +152,9 @@ then shows the video instead of the screenshot:
   download the whole file; CSP `media-src 'self'`). A refresh after live events that shows the same
   video from the same step keeps the player, so a playing video is not cut off.
 - Choosing a screenshot (its thumbnail) shows that screenshot, with a link back to the video.
-- A recording the CLI left out because a secret may have been on screen (`{ omitted: 'secret' }`),
-  one it could not keep (`{ omitted: 'error' }`), one not made because the test uses secrets, or
+- A recording the CLI left out because a secret may have been on screen (`{ omitted: 'secret' }`)
+  or because a screenshot of the attempt showed a remembered value (`{ omitted: 'memory' }`), one
+  it could not keep (`{ omitted: 'error' }`), one not made because the test uses secrets, or
   one that did not start or stop cleanly (a `recording` event: a real iOS device, scrcpy missing),
   is said so under the screenshots. Runs recorded by an older runner have no step times: the video
   then plays from its start.
@@ -186,8 +187,11 @@ then shows the video instead of the screenshot:
   finishes it rewrites its `events.jsonl` with every value masked, also in the events written
   before the value was read, leaving out each screenshot whose screen showed it as text
   (`appolo-gqi.6`; the event's screenshot is `{ omitted: 'memory' }`, shown like one left out for a
-  secret). An attempt whose process exited before it finished, or an older runner's files, can
-  still hold the value, and the viewer serves the files as they are under `/files/`.
+  secret), and its video (`{ omitted: 'memory' }`). Once a test's attempts end, an earlier
+  attempt is masked again with the values the later ones remembered (an attempt that failed
+  before its `remember` step while the code was on screen), so the attempt tabs read clean files
+  too. An attempt whose process exited before it finished, or an older runner's files, can still
+  hold the value, and the viewer serves the files as they are under `/files/`.
 
 ## Layout
 

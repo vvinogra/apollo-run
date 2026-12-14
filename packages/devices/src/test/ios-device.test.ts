@@ -483,6 +483,18 @@ test('the pool fails at once for a Wi-Fi-only phone instead of waiting', async (
   assert.ok(Date.now() - started < 5_000);
 });
 
+test('an unpaired phone fails at once with the iOS reason, not the Android prompt', async () => {
+  const { LocalDevicePool } = await import('../pool.js');
+  const unpaired: DeviceInfo = { ...phone, state: 'unauthorized', stateReason: 'not paired: unlock the device and tap Trust' };
+  const pool = new LocalDevicePool({
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10, notReadyTimeoutMs: 60_000,
+    discover: async () => [unpaired, { ...unpaired, id: '00008110-000000000000000B', stateReason: undefined }],
+    createDriver: async () => { throw new Error('must not be created'); },
+  });
+  await assert.rejects(pool.acquire({ platform: 'ios' }), (e: Error) =>
+    /unauthorized \(not paired: unlock the device and tap Trust\)/.test(e.message) && !/USB debugging/.test(e.message));
+});
+
 test('session copies from earlier attempts are removed once the runner is up', async () => {
   const { driver, host, rpc, tempRoot } = makeDevice({ readinessTimeoutMs: 300 });
   rpc.on('getHierarchy', () => {

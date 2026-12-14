@@ -33,18 +33,29 @@ ids per week, and the bundle ids must be unique to you, so set `APPOLO_IOS_BUNDL
 1. Connect it with a cable, unlock it and tap **Trust** on "Trust This Computer?".
 2. Turn on Developer Mode: **Settings > Privacy & Security > Developer Mode**, then restart and confirm. The option
    appears only after the device has been connected to Xcode once.
-3. Open **Xcode > Window > Devices and Simulators** with the device connected and wait until Xcode has finished
+3. Open **Xcode > Window > Devices and Simulators** (Device Hub in newer Xcode) with the device connected and wait until Xcode has finished
    preparing it (it copies debug symbols and mounts the Developer Disk Image).
 4. Register the device in your team. With automatic signing, Xcode does this when you run any app on it from Xcode
-   once, or add the UDID at developer.apple.com > Certificates, Identifiers & Profiles > Devices. A build for a team
+   once (the only way for a free team); a paid team can also add the UDID at developer.apple.com > Certificates,
+   Identifiers & Profiles > Devices. A build for a team
    with no registered devices fails with "no devices from which to generate a provisioning profile".
-5. Find its UDID (the id appolo-run uses): `xcrun devicectl list devices` shows the CoreDevice identifier; the
-   `hardwareProperties.udid` in `xcrun devicectl list devices --json-output -` is the one to pass to `--device`.
+5. Find its UDID, the id to pass to `--device`. `xcrun devicectl list devices` shows the CoreDevice identifier,
+   which is a different id. Use one of:
+   - `xcrun devicectl list devices --json-output /tmp/devices.json`, then `result.devices[].hardwareProperties.udid`;
+   - Finder: select the device and click the line under its name until the UDID shows;
+   - the Identifier field in Xcode's device window.
 
 ## Build and sign the runner
 
-Find your 10-character team id in **Xcode > Settings > Accounts** (select the team) or at
-developer.apple.com/account > Membership details. Sign in to that account in Xcode, then:
+Find your 10-character team id at developer.apple.com/account > Membership details (paid teams). For any team,
+including a free personal one, it is the OU of your Apple Development certificate (Xcode creates the certificate
+when you sign in under Xcode > Settings > Accounts and run an app once):
+
+```bash
+security find-certificate -c 'Apple Development' -p | openssl x509 -noout -subject   # OU = <team id>
+```
+
+Sign in to that account in Xcode, then:
 
 ```bash
 APPOLO_IOS_TEAM_ID=ABCDE12345 scripts/build-drivers-ios.sh --device
@@ -54,7 +65,7 @@ APPOLO_IOS_TEAM_ID=ABCDE12345 APPOLO_IOS_BUNDLE_ID_PREFIX=com.yourname.appolo sc
 
 The build uses automatic signing with `-allowProvisioningUpdates`, so Xcode creates the certificate and development
 profile it needs. On a machine without an Xcode account (CI, a build host), pass an App Store Connect API key
-instead, all three or none:
+instead, all three or none (API keys need a paid membership):
 
 ```bash
 APPOLO_IOS_ASC_KEY_PATH=~/keys/AuthKey_KEY1234567.p8 \
@@ -66,13 +77,13 @@ APPOLO_IOS_TEAM_ID=ABCDE12345 scripts/build-drivers-ios.sh --device
 Keep the key outside the repository. The build writes to `drivers/ios/.derived-data-device/` (gitignored):
 
 - `Build/Products/*.xctestrun`, which appolo-run finds there by default. Set `APPOLO_IOS_DEVICE_XCTESTRUN` to use
-  a build elsewhere.
+  a build elsewhere; the runner bundle and `appolo-checksums.json` must sit in `Debug-iphoneos/` beside it.
 - `Build/Products/Debug-iphoneos/appolo-ios-test-Runner.app` and `appolo-checksums.json`, the runner's SHA-256.
   The host refuses a runner that changed since the build. `APPOLO_IOS_DEVICE_RUNNER_SHA256` overrides the hash.
 
 The runner's bundle id is read from the `.xctestrun`, so a custom prefix needs no other setting.
 `scripts/build-drivers-ios.sh --device --unsigned` only compiles (CI uses it); its output goes to
-`.derived-data-device-unsigned/` and cannot run on a device.
+`drivers/ios/.derived-data-device-unsigned/` and cannot run on a device.
 
 ## Run tests
 
@@ -83,7 +94,8 @@ APPOLO_ALLOW_HELPER_INSTALL=1 appolo run --platform ios --device <udid>
 `APPOLO_ALLOW_HELPER_INSTALL=1` is your consent for appolo-run to install its runner on the device (xcodebuild
 installs it on start). Without it the run stops with `install_failed`. Physical devices are listed only once the
 device build exists. Install the app under test first, for example
-`xcrun devicectl device install app --device <udid> MyApp.ipa`.
+`xcrun devicectl device install app --device <udid> MyApp.ipa`. An app installed by hand cannot be reset with
+`clearState`: that needs appolo-run to have installed it from the file itself.
 
 What works differently from the simulator:
 
@@ -106,9 +118,10 @@ Unsupported actions fail the step with "not supported on real iOS devices".
 | unauthorized | not paired | unlock the device and tap Trust |
 | needs_action | on Wi-Fi only, or Developer Mode off | connect a cable / turn on Developer Mode |
 | unsupported | iOS older than 18 | update iOS |
+| offline | devicectl did not report the iOS version | waited for; reconnect the device if it persists |
 
-A device that was paired once but is not connected now is not listed. Devices in `needs_action` or `unsupported`
-are not waited for: the run fails at once with the reason.
+A device that was paired once but is not connected now is not listed. Only `offline` devices are waited for; for
+the other states the run fails at once with the reason.
 
 ## Troubleshooting
 
@@ -131,7 +144,7 @@ Other problems:
 - **iproxy or idevicesyslog not found** (start or log capture fails naming the tool): `brew install libimobiledevice`.
 - **`identity_mismatch`**: something else answered on the forwarded port, or a runner from another session is
   still running. Unplug and reconnect the device, or stop the runner app from Xcode, then retry.
-- **The run hangs at start for about two minutes and then fails with `not_ready`**: the runner started but its port
+- **The run hangs at start for about two minutes and then fails with `driver not ready (timeout)`**: the runner started but its port
   never answered through `iproxy`. Check `iproxy --version` (2.0.2+), that nothing else holds the usbmux
   connection, and that the device stays unlocked.
 - **Profiles expired (free team)**: rebuild the runner; profiles of a personal team last 7 days.
@@ -151,13 +164,16 @@ version and Xcode version in the PR.
    `UNAUTHENTICATED`) and the **device id** (the host compares the id the runner reports with the UDID and fails
    with `identity_mismatch` otherwise).
 4. Negative check for the token: while a run is going, find the forwarded host port
-   (`lsof -nP -iTCP -sTCP:LISTEN -c iproxy`) and call the runner without the token, for example
-   `grpcurl -plaintext 127.0.0.1:<host port> list`: it is refused.
+   (`lsof -nP -iTCP -sTCP:LISTEN -c iproxy`) and call the runner without the token (the runner has no reflection,
+   so pass the proto):
+   `grpcurl -plaintext -import-path proto -proto appolo/driver.proto 127.0.0.1:<host port> appolo.driver.DriverService/GetDriverInfo`
+   fails with `Unauthenticated`.
 5. After the run, no `appolo-ios-*` directory (it holds the `.xctestrun` copy with the token) is left in the system
    temp dir, no `iproxy` or
    `xcodebuild` process is left (`pgrep -fl 'iproxy|xcodebuild'`), and `xcrun devicectl device info processes
    --device <udid>` shows no runner.
-6. Press Ctrl+C during a run: the run exits with code 130 and step 5 still holds.
+6. Press Ctrl+C once during a run: it finishes the current step, writes reports and exits with code 2. Start again
+   and press Ctrl+C twice: it exits at once with code 130. In both cases step 5 still holds.
 7. Lock the device and start a run: it fails at once with the "unlock the device" hint.
 8. Start a run with Wi-Fi only (cable unplugged): the device is reported as needs_action, without waiting.
 9. A test with `clearState` on an app installed from a file reinstalls it; `set_location` fails with "not supported

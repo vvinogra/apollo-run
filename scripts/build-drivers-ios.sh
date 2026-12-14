@@ -43,7 +43,7 @@ if [[ "$MODE" == device && "$SIGN" == yes ]]; then
   TEAM="${APPOLO_IOS_TEAM_ID:-}"
   if [[ -z "$TEAM" ]]; then
     printf 'APPOLO_IOS_TEAM_ID is not set: a device build must be signed with your Apple development team.\n' >&2
-    printf 'Find the 10-character team id in Xcode > Settings > Accounts, or at developer.apple.com/account; see docs/ios-real-devices.md.\n' >&2
+    printf 'Find the 10-character team id at developer.apple.com/account (Membership details), or as the OU of your Apple Development certificate; see docs/ios-real-devices.md.\n' >&2
     exit 2
   fi
   if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then

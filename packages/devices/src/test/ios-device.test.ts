@@ -573,3 +573,20 @@ test('a custom runner bundle id from the build is used to find leftover runners'
 test('a runner bundle id option that is not an XCUITest runner id is refused', () => {
   assert.throws(() => makeDevice({ artifacts: { ...deviceArtifacts(), runnerBundleId: 'com.apple.Preferences' } }), /must be an XCUITest runner id/);
 });
+
+test('reset on a real device ends the processes of the apps the session launched (appolo-gmd.2)', async () => {
+  const APP_URL = 'file:///private/var/containers/Bundle/Application/A1/Example.app/';
+  const { driver, state } = makeDevice({
+    state: {
+      apps: [{ bundleIdentifier: IOS_DRIVER_RUNNER_BUNDLE_ID, url: RUNNER_URL }, { bundleIdentifier: 'com.example.app', url: APP_URL }],
+    },
+  });
+  await driver.start();
+  await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
+  state.processes = [
+    { processIdentifier: 41, executable: `${APP_URL}Example` },
+    { processIdentifier: 42, executable: 'file:///private/var/containers/Bundle/Application/B2/Other.app/Other' },
+  ];
+  await driver.dispose({ reset: true });
+  assert.deepEqual(state.processes.map((p) => p.processIdentifier), [42], 'only the launched app was ended');
+});

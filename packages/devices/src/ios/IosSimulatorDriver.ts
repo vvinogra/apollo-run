@@ -358,6 +358,22 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     if (errors.length) throw new DriverActionError('set_permissions', errors.join('; '));
   }
 
+  protected assertLaunchable(appId: string): void {
+    assertAppId(appId);
+  }
+
+  /**
+   * Reset after the runner stopped (appolo-gmd.2): terminate every app this session launched.
+   * Terminating the app in front returns the simulator to the home screen; simctl has no Home key.
+   */
+  protected async resetDevice(apps: readonly string[], signal: AbortSignal): Promise<void> {
+    for (const app of apps) {
+      signal.throwIfAborted();
+      assertAppId(app);
+      await this.simctl.terminate(this.udid, app);
+    }
+  }
+
   async startRecording(path: string): Promise<void> {
     if (this.recorder?.running) throw new DriverActionError('startRecording', 'a recording is already running');
     const rec = new CaptureProcess(this.spawn, 'simctl recordVideo');

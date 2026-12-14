@@ -27,6 +27,7 @@ import {
   truncate,
   verdictLabel,
   type Attempt,
+  type NetworkInfo,
   type RunBudget,
   type RunListEntry,
   type RunSummary,
@@ -291,6 +292,44 @@ function attemptSummary(doc: Doc, v: TestViewInput, r: TimelineResult): HTMLElem
     r.cache ? fact(doc, 'Cache', formatCache(r.cache), 'attempt-fact') : null);
 }
 
+/** The shown attempt's network capture: counts, the slowest requests, requests per host and the HAR link. */
+function networkPanel(doc: Doc, runId: string, dir: string, n: NetworkInfo): HTMLElement {
+  let harUrl: string | undefined;
+  if (n.har !== null) {
+    try {
+      harUrl = fileUrl(runId, `${dir}/${n.har}`);
+    } catch {
+      harUrl = undefined;
+    }
+  }
+  const ms = (t: number): string => `${Math.round(t)} ms`;
+  return h(doc, 'section', { class: 'network-panel', 'aria-label': 'Network' },
+    h(doc, 'div', { class: 'network-head' },
+      h(doc, 'strong', { class: 'network-title' }, 'Network'),
+      fact(doc, 'Requests', String(n.total), 'attempt-fact'),
+      fact(doc, 'Failed', String(n.failed), `attempt-fact${n.failed > 0 ? ' network-failed' : ''}`),
+      harUrl ? h(doc, 'a', { class: 'network-har', href: harUrl, download: n.har! }, 'Download HAR') : null),
+    n.problem !== null ? h(doc, 'p', { class: 'network-problem' }, `Capture incomplete: ${n.problem}`) : null,
+    n.total === 0 && n.problem === null ? h(doc, 'p', { class: 'network-empty' }, 'No requests went through the capture proxy.') : null,
+    n.slowest.length
+      ? h(doc, 'table', { class: 'network-table' },
+        h(doc, 'caption', {}, 'Slowest requests'),
+        h(doc, 'thead', {}, h(doc, 'tr', {}, h(doc, 'th', {}, 'Method'), h(doc, 'th', {}, 'URL'), h(doc, 'th', {}, 'Status'), h(doc, 'th', {}, 'Time'))),
+        h(doc, 'tbody', {}, ...n.slowest.map((r) => h(doc, 'tr', {},
+          h(doc, 'td', {}, r.method),
+          h(doc, 'td', { class: 'network-url' }, r.url),
+          h(doc, 'td', { class: r.status >= 400 || r.status === 0 ? 'network-failed' : '' }, r.status === 0 ? 'no response' : String(r.status)),
+          h(doc, 'td', { class: 'network-time' }, ms(r.timeMs))))))
+      : null,
+    n.byHost.length
+      ? h(doc, 'table', { class: 'network-table' },
+        h(doc, 'caption', {}, 'Requests by host'),
+        h(doc, 'thead', {}, h(doc, 'tr', {}, h(doc, 'th', {}, 'Host'), h(doc, 'th', {}, 'Requests'))),
+        h(doc, 'tbody', {}, ...n.byHost.map((x) => h(doc, 'tr', {}, h(doc, 'td', { class: 'network-url' }, x.host), h(doc, 'td', {}, String(x.count)))),
+          n.moreHosts > 0 ? h(doc, 'tr', {}, h(doc, 'td', { colspan: '2', class: 'network-more' }, `and ${n.moreHosts} more host(s)`)) : null))
+      : null);
+}
+
 export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   const { runId, test, events } = v;
   const steps = events?.timeline.steps ?? [];
@@ -312,6 +351,7 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
     messages.length ? h(doc, 'section', { class: `analysis-card ${statusTone(test.status)}` }, ...messages.map((m) => h(doc, 'p', { class: 'analysis-copy' }, m))) : null,
     attemptTabs(doc, v),
     events?.timeline.result ? attemptSummary(doc, v, events.timeline.result) : null,
+    events?.timeline.result?.network ? networkPanel(doc, runId, events.dir, events.timeline.result.network) : null,
     events?.badLines ? h(doc, 'div', { class: 'empty-panel' }, `${events.badLines} line(s) of events.jsonl could not be read.`) : null,
     // TODO(appolo-gqi.3): live progress (server-sent events) while the test runs; today a reload shows new steps.
     !events

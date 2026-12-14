@@ -51,7 +51,8 @@ function assertInert(el: unknown, { shown = true } = {}): void {
     }
   }
   for (const img of elements(el, 'img')) assert.match(img.attrs.get('src')!, /^\/files\//);
-  for (const a of elements(el, 'a')) assert.match(a.attrs.get('href')!, /^#\//);
+  // Routes, and the capture's HAR download (a served artifact).
+  for (const a of elements(el, 'a')) assert.match(a.attrs.get('href')!, a.attrs.has('download') ? /^\/files\/[^?#]*\.har$/ : /^#\//);
 }
 
 const summary = parseSummary(runSummaryJson(RUN))!;
@@ -134,7 +135,8 @@ test('test view of a retried test: one tab per attempt, links stay on the shown 
   const attempts = testAttempts(flaky);
   const timeline = buildTimeline(LOGIN_EVENTS);
   const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: flaky, attempts, attempt: 1, reportedAttempt: 2, events: { timeline, dir: 'tests/auth/signup[0]', badLines: 0 }, step: 0 });
-  for (const a of elements(el, 'a')) assert.match(a.attrs.get('href')!, /^#\//);
+  // Routes, and the capture's HAR download (a served artifact).
+  for (const a of elements(el, 'a')) assert.match(a.attrs.get('href')!, a.attrs.has('download') ? /^\/files\/[^?#]*\.har$/ : /^#\//);
   const tabs = attemptTabs(el);
   assert.deepEqual(tabs.map((t) => [t.attrs.get('href'), t.attrs.get('class'), t.attrs.get('aria-current'), t.textContent]), [
     ['#/run/./test/auth%2Fsignup%5B0%5D/attempt/1', 'attempt-tab is-selected', 'page', 'Attempt 1'],
@@ -338,4 +340,71 @@ test('a remember step quoted with a secret scrubbed out of its key: the run and 
   const el = renderTest(doc, { runId: '.', suiteName: 'pairing', test: s.tests[0]! });
   assertNowhere(el, v);
   assert.deepEqual(byClass(el, 'analysis-copy').map((p) => p.textContent), [shown, `Attempt 1: ${shown}`]);
+});
+
+/** LOGIN_EVENTS with `network` on the result line (TestResult.network). */
+function withNetwork(network: unknown): unknown[] {
+  return LOGIN_EVENTS.map((e) => {
+    const r = e as { type?: string; result?: Record<string, unknown> };
+    return r.type === 'result' ? { ...r, result: { ...r.result, network } } : e;
+  });
+}
+
+test('network panel: counts, slowest requests, hosts and the HAR download; hostile URLs stay text', () => {
+  const network = {
+    har: 'network.har', total: 3, failed: 2,
+    slowest: [
+      { method: 'POST', url: `http://api.test/login?q=${HOSTILE}`, status: 500, timeMs: 812.4 },
+      { method: 'GET', url: 'http://cdn.test/a.png', status: 0, timeMs: 30 },
+      { method: 'GET', url: 'http://api.test/me', status: 200, timeMs: 12 },
+    ],
+    byHost: { 'cdn.test': 1, 'api.test': 2 },
+  };
+  const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(withNetwork(network)), dir: 'tests/login', badLines: 0 } });
+  const panel = byClass(el, 'network-panel');
+  assert.equal(panel.length, 1);
+  assert.equal(panel[0]!.attrs.get('aria-label'), 'Network');
+  assert.deepEqual(byClass(el, 'attempt-fact').filter((f) => /Requests|Failed/.test(f.textContent)).map((f) => f.textContent), ['Requests 3', 'Failed 2']);
+  const har = byClass(el, 'network-har');
+  assert.equal(har.length, 1);
+  assert.equal(har[0]!.attrs.get('href'), '/files/tests/login/network.har');
+  assert.equal(har[0]!.attrs.get('download'), 'network.har');
+  const rows = elements(panel[0], 'tr').map((r) => r.children.map((c) => c.textContent));
+  assert.deepEqual(rows, [
+    ['Method', 'URL', 'Status', 'Time'],
+    ['POST', `http://api.test/login?q=${HOSTILE}`, '500', '812 ms'],
+    ['GET', 'http://cdn.test/a.png', 'no response', '30 ms'],
+    ['GET', 'http://api.test/me', '200', '12 ms'],
+    ['Host', 'Requests'],
+    ['api.test', '2'],
+    ['cdn.test', '1'],
+  ]);
+  assertInert(el);
+});
+
+test('network panel: a problem is shown, an unknown HAR name is not linked, no capture shows no panel', () => {
+  const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: {
+    timeline: buildTimeline(withNetwork({ har: '../summary.json', total: 0, failed: 0, slowest: [], byHost: {}, problem: 'mitmdump exited during the test (code 5)' })), dir: 'tests/login', badLines: 0,
+  } });
+  assert.equal(byClass(el, 'network-har').length, 0);
+  assert.deepEqual(byClass(el, 'network-problem').map((p) => p.textContent), ['Capture incomplete: mitmdump exited during the test (code 5)']);
+  const empty = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: {
+    timeline: buildTimeline(withNetwork({ har: 'network.har', total: 0, failed: 0, slowest: [], byHost: {} })), dir: 'tests/login', badLines: 0,
+  } });
+  assert.deepEqual(byClass(empty, 'network-empty').map((p) => p.textContent), ['No requests went through the capture proxy.']);
+  const none = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(LOGIN_EVENTS), dir: 'tests/login', badLines: 0 } });
+  assert.equal(byClass(none, 'network-panel').length, 0);
+});
+
+test('network summary parsing caps hosts and slow requests and drops malformed rows', () => {
+  const byHost = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`h${String(i).padStart(2, '0')}.test`, i + 1]));
+  const slowest = [...Array.from({ length: 7 }, (_, i) => ({ method: 'GET', url: `http://x.test/${i}`, status: 200, timeMs: 100 - i })), { method: 1, url: 'bad' }, 'junk'];
+  const r = buildTimeline(withNetwork({ har: 'network.har', total: -1, failed: 'x', slowest, byHost: { ...byHost, 'bad.test': 'many' } })).result!;
+  assert.equal(r.network!.total, 0);
+  assert.equal(r.network!.failed, 0);
+  assert.equal(r.network!.slowest.length, 5);
+  assert.equal(r.network!.byHost.length, 20);
+  assert.equal(r.network!.byHost[0]!.host, 'h24.test', 'most requests first');
+  assert.equal(r.network!.moreHosts, 5);
+  assert.equal(buildTimeline(LOGIN_EVENTS).result!.network, null);
 });

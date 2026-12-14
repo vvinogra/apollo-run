@@ -210,6 +210,7 @@ export async function writeRun(dir: string, run: ReportRun & { budget?: RunBudge
   await writeFile(path.join(dir, 'tests', 'login', 'events.jsonl'), `${jsonl(LOGIN_EVENTS)}{broken\n`);
   await writeFile(path.join(dir, 'tests', 'login', 'screenshot-0001.png'), PNG);
   await writeFile(path.join(dir, 'tests', 'login', 'screenshot-0002.png'), PNG);
+  await writeFile(path.join(dir, 'tests', 'login', 'network.har'), '{"log":{"version":"1.2","creator":{"name":"t","version":"0"},"entries":[]}}\n');
   await writeFile(path.join(signup1, 'events.jsonl'), jsonl(SIGNUP_ATTEMPT_1_EVENTS));
   await writeFile(path.join(signup2, 'events.jsonl'), jsonl(SIGNUP_ATTEMPT_2_EVENTS));
   await writeFile(path.join(signup2, 'screenshot-0001.png'), PNG);

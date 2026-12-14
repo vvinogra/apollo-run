@@ -73,6 +73,8 @@ export type RunProblemKind =
   | 'sink'
   /** The JUnit or summary files could not be written. */
   | 'reports'
+  /** A test's network capture is incomplete or missing (`TestResult.network.problem`). */
+  | 'network'
   /** A retry of a failed test ended in an error that is not a test failure (exit 2 class); the failed result stands. */
   | 'retry';
 

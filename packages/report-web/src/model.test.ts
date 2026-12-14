@@ -243,6 +243,7 @@ test('buildTimeline groups events by step, keeps text as data', () => {
     status: 'failed', message: `Screen says ${HOSTILE}`, durationMs: 42000, type: 'step', reason: null, budgetScope: null,
     costUsd: 0.03, teardownCostUsd: 0.004, costByRole: [{ role: 'planner', usd: 0.025 }, { role: 'grounder', usd: 0.005 }],
     cache: { hits: 0, misses: 2, healQueued: 0, healed: null },
+    network: null,
   });
   assert.equal(defaultStep(t), 1);
   // Live steps: their cost from step-end, the planner's model.
@@ -429,6 +430,7 @@ test('buildTimeline: replayed, live and healed steps, their cost, models and ver
     status: 'passed', message: 'ok', durationMs: 6000, type: null, reason: null, budgetScope: null,
     costUsd: 0.012, teardownCostUsd: 0.002, costByRole: [{ role: 'planner', usd: 0.008 }, { role: 'verifier', usd: 0.004 }],
     cache: { hits: 1, misses: 1, healQueued: 1, healed: null },
+    network: null,
   });
   assert.deepEqual(testVerdict(t.result!), { source: 'step', cause: null });
 

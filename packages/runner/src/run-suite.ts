@@ -17,7 +17,7 @@ import {
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
 import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { writeReports, type ReportNotStarted, type ReportOptions, type ReportTest } from './reports.js';
-import { SinkError, runTest, type ArtifactSink, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
+import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
  * Runs a compiled suite and turns it into CI output: results, `junit.xml` / `summary.md` /
@@ -139,6 +139,12 @@ export interface RunSuiteInput {
    * A throw makes the test an `infra` error.
    */
   sink?(test: CompiledTest, dir: string): ArtifactSink;
+  /**
+   * `--capture-network`: the capture for one attempt of `test` (`RunTestInput.networkCapture`),
+   * called right after `sink` with the same `dir`. A throw makes the attempt an `infra` error, like
+   * a capture that fails to start. A result whose `network.problem` is set adds a `network` problem.
+   */
+  networkCapture?(test: CompiledTest, dir: string): NetworkCaptureHook;
   /** `--strict`: flaky counts as failed. */
   strict?: boolean;
   /** Overrides every test's own `retries` (`--retries`). */
@@ -399,10 +405,19 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             return sink?.finish(r);
           },
         };
+        let networkCapture: NetworkCaptureHook | undefined;
+        if (input.networkCapture) {
+          try {
+            networkCapture = input.networkCapture(test, dir());
+          } catch (err) {
+            networkCapture = { start: () => Promise.reject(err instanceof Error ? err : new Error(String(err))) };
+          }
+        }
         let result: TestResult;
         try {
           result = await runTest({
             ...testOptions,
+            ...(networkCapture ? { networkCapture } : {}),
             test,
             driver: lease.driver,
             llm: (meter) => input.llm(meter, test),
@@ -445,6 +460,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           artifacts = sink?.artifacts?.();
         } catch (err) {
           sinkProblem(i, test, err);
+        }
+        if (result.network?.problem !== undefined) {
+          slots[i]!.problems.push({ kind: 'network', testId: test.id, message: scrub(`network capture of test ${test.id}: ${result.network.problem}`) });
         }
         reset = !result.deviceSettled;
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };

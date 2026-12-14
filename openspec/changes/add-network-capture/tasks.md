@@ -17,5 +17,5 @@
 
 ## 4. CLI and report (with the main thread)
 
-- [ ] 4.1 `--capture-network` flag and the report's Network tab
-- [ ] 4.2 Tests: artifact written per test, tab renders the summary
+- [x] 4.1 `--capture-network` flag and the report's Network tab (a Network panel on the test page)
+- [x] 4.2 Tests: artifact written per test, tab renders the summary

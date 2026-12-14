@@ -17,6 +17,7 @@ import { MAX_RETRIES, findWorkspace, planRun, toPosix, type CompiledTest, type R
 import { hashAppBuild } from './app-hash.js';
 import { appInstaller } from './app-install.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
+import { RunNetworkCapture, type RunNetworkCaptureOptions } from './network.js';
 import { jsonlSink } from './sink.js';
 
 export const EXIT_USAGE = 2;
@@ -54,6 +55,8 @@ export interface CliDeps {
   createPool(): CliPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over `config`. */
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
+  /** `--capture-network`: mitmdump command and test hooks (default: `mitmdump` on PATH). */
+  networkCapture?: Omit<RunNetworkCaptureOptions, 'signal'>;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
 }
@@ -98,6 +101,8 @@ Run options:
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
   --no-install             Do not install app_file on the leased devices (the app is already installed)
+  --capture-network        Record each test's HTTP(S) traffic through mitmdump (mitmproxy 10.1+) into a
+                           redacted network.har next to its events (Android devices)
   -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
@@ -115,6 +120,12 @@ breaks it, and appolo does not check again. A failed install makes the tests lea
 infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
 go on. Drivers that cannot install (Android) expect the app installed already (adb install).
+
+Network capture: with --capture-network each test's device traffic goes through its own mitmdump
+on 127.0.0.1 (adb reverse), and the HAR is redacted (auth headers, cookies, tokens, the env's
+secret values) before it is written. HTTPS needs the app to trust user CAs (a debug build's
+network_security_config) and the device to trust the run's mitmproxy CA. A missing or old
+mitmdump fails the run before its first test; an incomplete capture is a run problem (exit 2).
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;
@@ -146,6 +157,8 @@ export interface RunOptions {
   cache: 'replay' | 'update' | 'off';
   /** Install the env's `app_file` on each leased device whose driver can (default); `--no-install` turns it off. */
   install: boolean;
+  /** `--capture-network`: a redacted HAR per test. */
+  captureNetwork: boolean;
   help: boolean;
 }
 
@@ -215,6 +228,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'no-cache': { type: 'boolean' },
         'update-cache': { type: 'boolean' },
         'no-install': { type: 'boolean' },
+        'capture-network': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -233,6 +247,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
     cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
     install: !values['no-install'],
+    captureNetwork: values['capture-network'] ?? false,
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);
@@ -296,6 +311,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   const controller = new AbortController();
 
   let pool: CliPool | undefined;
+  let network: RunNetworkCapture | undefined;
   // One releaseAll per run: started by a second signal or by the finally block, reused by the other.
   let releasing: Promise<void> | undefined;
   const releaseOnce = (): Promise<void> => {
@@ -514,6 +530,16 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       }
     };
 
+    // Network capture: mitmdump is checked (and its CA made) once, before any test or device work.
+    if (opts.captureNetwork && !problems.length && plan && config && plan.selected.length) {
+      try {
+        network = await RunNetworkCapture.open({ ...deps.networkCapture, signal: controller.signal });
+      } catch (err) {
+        problems.push({ kind: 'config', message: scrub(messageOf(err)) });
+      }
+    }
+    const captureNetwork = network;
+
     // With a spec or config problem nothing runs; runSuite still writes the reports.
     const tests = problems.length || !plan || !config ? [] : plan.selected;
     const result = await runSuite({
@@ -552,6 +578,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       signal: controller.signal,
       artifactsDir,
       sink: (_test, dir) => jsonlSink(dir, { scrub, relativeTo: cwd }),
+      ...(captureNetwork ? { networkCapture: (_test: CompiledTest, dir: string) => captureNetwork.hook(dir) } : {}),
       strict: opts.strict,
       ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
       ...(opts.shards !== undefined ? { shards: opts.shards } : {}),
@@ -580,5 +607,6 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     deps.signals.off('SIGINT', onSignal);
     deps.signals.off('SIGTERM', onSignal);
     await releaseOnce();
+    await network?.dispose().catch(() => undefined);
   }
 }

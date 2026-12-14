@@ -11,6 +11,14 @@ With network capture on, each test SHALL produce a `network.har` artifact holdin
 - **WHEN** capture is on and `mitmdump` is not installed
 - **THEN** the run fails before the first test with a message saying how to install it
 
+#### Scenario: Capture cannot start
+- **WHEN** capture is on and the test's device cannot route its traffic through the proxy (an iOS simulator) or the proxy cannot start
+- **THEN** the test is an infrastructure error and none of its steps run
+
+#### Scenario: Capture incomplete
+- **WHEN** mitmdump exits during a test
+- **THEN** the test keeps its status, its result says the capture is incomplete, and the run reports a `network` problem (exit code 2)
+
 ### Requirement: Redacted capture
 The HAR SHALL NOT contain credentials or vault secret values: auth and cookie headers SHALL be masked and secret values replaced with their placeholders before the file is written.
 
@@ -32,3 +40,14 @@ The device proxy setting and port reverse SHALL be removed when the test ends, f
 #### Scenario: Test aborted
 - **WHEN** a test is cancelled mid-run
 - **THEN** `http_proxy` is reset to `:0` and the reverse is removed
+
+### Requirement: Network panel in the report
+The web report SHALL show, for an attempt that ran with capture, the number of requests and failed requests, the slowest requests, the requests per host and a link to download the redacted HAR, with every value rendered as text.
+
+#### Scenario: Summary shown
+- **WHEN** a test's result has a capture of 3 requests, 2 of them failed
+- **THEN** its page shows a Network panel with "Requests 3", "Failed 2", the slowest requests and a link to `network.har`
+
+#### Scenario: HAR served as JSON
+- **WHEN** the report server is asked for a test's `network.har`
+- **THEN** it serves the file as `application/json`

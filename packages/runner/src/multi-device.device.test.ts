@@ -16,7 +16,7 @@ import { runTest, type ArtifactSink, type RoleDevice, type TestEvent } from './r
  * device with the real Android driver. The planner is scripted (no model in CI), so the test
  * checks the runner and drivers, not a model: a launch on one role must not reach the other, text
  * read on alice's screen is asserted on bob's through `${memory.entry}`, and teardown checks both.
- * Both emulators show the same Settings title, so this proves the read, the substitution and the
+ * Both emulators show the same Settings entry, so this proves the read, the substitution and the
  * cross-device assertion, not that the value differs per device (unit tests cover that with fakes).
  * A step cannot pass outside the app under test, so closing Settings is the test's own cleanup.
  */

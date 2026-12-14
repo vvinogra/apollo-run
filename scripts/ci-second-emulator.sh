@@ -33,7 +33,7 @@ until [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d
 done
 # boot_completed comes before the launcher is up; wait for it to have focus, so the
 # first device actions do not race the launcher's start.
-until adb -s "$serial" shell dumpsys window 2>/dev/null | grep -q 'mCurrentFocus=.*[Ll]auncher'; do
+until adb -s "$serial" shell dumpsys window 2>/dev/null | grep 'mCurrentFocus=.*[Ll]auncher' >/dev/null; do
   if [ "$SECONDS" -ge "$deadline" ]; then
     echo "$serial booted but its launcher never took focus" >&2
     adb -s "$serial" shell dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' >&2 || true

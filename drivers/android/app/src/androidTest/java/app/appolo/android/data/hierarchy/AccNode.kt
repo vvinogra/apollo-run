@@ -36,6 +36,8 @@ data class AccNode(
     var isContextClickable: Boolean = false,
     var isAccessibilityFocused: Boolean = false,
     var isVisibleToUser: Boolean = true,
+    /** The field's hint (placeholder), API 26+; null when the node has none. */
+    var hintText: String? = null,
     var error: String? = null,
     var nodeIndex: Int = 0,
     var inputType: Int = 0,
@@ -58,7 +60,12 @@ data class AccNode(
         layoutJSON.putOpt(IS_FOCUSED, isFocused)
         layoutJSON.putOpt(IS_FOCUSABLE, isFocusable)
         layoutJSON.putOpt(IS_ENABLED, isEnabled)
-        layoutJSON.putOpt(IS_CHECKED, isChecked)
+        // Only checkable nodes have a checked state; sending false for every node made the
+        // host list each named node as "unchecked" (appolo-gmd.1).
+        if (isCheckable) layoutJSON.putOpt(IS_CHECKED, isChecked)
+        layoutJSON.putOpt(IS_CHECKABLE, isCheckable)
+        layoutJSON.putOpt(IS_EDITABLE, isEditable)
+        layoutJSON.putOpt(HINT_TEXT, hintText)
         layoutJSON.putOpt(IS_CLICKABLE, isClickable)
         layoutJSON.putOpt(IS_LONG_CLICKABLE, isLongClickable)
         layoutJSON.putOpt(IS_VISIBLE_TO_USER, isVisibleToUser)
@@ -101,6 +108,9 @@ data class AccNode(
         const val IS_SELECTED = "is_selected"
         const val IS_ENABLED = "is_enabled"
         const val IS_CHECKED = "is_checked"
+        const val IS_CHECKABLE = "is_checkable"
+        const val IS_EDITABLE = "is_editable"
+        const val HINT_TEXT = "hint_text"
         const val IS_CLICKABLE = "is_clickable"
         const val IS_LONG_CLICKABLE = "is_long_clickable"
         const val IS_VISIBLE_TO_USER = "is_visible_to_user"
@@ -154,6 +164,7 @@ data class AccNode(
                 isContextClickable == other.isContextClickable &&
                 isAccessibilityFocused == other.isAccessibilityFocused &&
                 error == other.error &&
+                hintText == other.hintText &&
                 inputType == other.inputType
     }
 
@@ -163,7 +174,7 @@ data class AccNode(
             isFocusable, isFocused, isSelected, isEnabled, isChecked, isClickable,
             isLongClickable, isCheckable, isDismissible, isEditable, isPassword,
             isScrollable, isMultiLine, isContextClickable, isAccessibilityFocused,
-            error, inputType
+            error, hintText, inputType
         ).fold(0) { acc, prop -> 31 * acc + (prop?.hashCode() ?: 0) }
     }
 }

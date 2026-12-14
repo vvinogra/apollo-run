@@ -355,8 +355,7 @@ object AccessibilityStreamer {
 //                accNode.collectionRowSpan = collectionItemInfo.rowSpan
 //            }
 
-            val text: CharSequence? = nodeInfo.text
-            accNode.text = text?.toString()
+            readTextAndHint(nodeInfo, accNode)
             val packageName: CharSequence? = nodeInfo.packageName
             accNode.packaze = packageName?.toString()
         }
@@ -514,7 +513,7 @@ object AccessibilityStreamer {
         accNode.inputType = nodeInfo.inputType
         accNode.maxTextLength = nodeInfo.maxTextLength
         
-        accNode.text = safeCharSeqToString(nodeInfo.text)
+        readTextAndHint(nodeInfo, accNode)
         accNode.packaze = safeCharSeqToString(nodeInfo.packageName)
         
         return accNode
@@ -578,6 +577,21 @@ object AccessibilityStreamer {
      */
     private fun safeCharSeqToString(cs: CharSequence?): String {
         return cs?.let { stripInvalidXMLChars(it) } ?: ""
+    }
+
+    /**
+     * Text and hint of a node (appolo-gmd.1). From API 26 the hint is its own field, and an empty
+     * field that shows its hint reports the hint as its text: that text is dropped so the host
+     * never mistakes a placeholder for typed text. Before API 26 the hint is unknown.
+     */
+    private fun readTextAndHint(nodeInfo: AccessibilityNodeInfo, accNode: AccNode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val hint = nodeInfo.hintText?.let { stripInvalidXMLChars(it) }
+            accNode.hintText = hint?.takeIf { it.isNotEmpty() }
+            accNode.text = if (nodeInfo.isShowingHintText) null else nodeInfo.text?.let { stripInvalidXMLChars(it) }
+        } else {
+            accNode.text = nodeInfo.text?.let { stripInvalidXMLChars(it) }
+        }
     }
 
     /**

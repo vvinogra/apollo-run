@@ -176,3 +176,49 @@ test('a mitmdump that crashes mid-test: the test keeps its status, the capture p
   const lines = (await readFile(path.join(w.root, 'out', 'tests', 'a', 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as { result?: { status?: string } });
   assert.equal(lines.at(-1)!.result!.status, 'passed');
 });
+
+test('an attach that fails stops mitmdump and leaves no temp files; the test is an infra error', async (t) => {
+  const w = await workspace(t, FILES);
+  const pool: CliPool = { list: async () => [], acquire: async () => {
+    const d = new FakeApp(app) as FakeApp & Pick<Driver, 'attachProxy' | 'detachProxy'>;
+    d.attachProxy = async () => { throw new Error('adb reverse refused'); };
+    d.detachProxy = async () => {};
+    return d;
+  }, release: async () => {} };
+  const code = await main(['run', '--capture-network', '--artifacts', 'out'], deps(w, pool));
+  assert.equal(code, 2);
+  const lines = (await readFile(path.join(w.root, 'out', 'tests', 'a', 'events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l) as { result?: { reason?: string; message?: string } });
+  assert.equal(lines.at(-1)!.result!.reason, 'infra');
+  assert.match(lines.at(-1)!.result!.message ?? '', /network capture could not start: adb reverse refused/);
+  assert.deepEqual((await readdir(w.dir)).filter((f) => f.startsWith('appolo-')), [], 'no raw HAR dir or CA left');
+});
+
+test('dispose kills a capture whose finish was abandoned, and the session writes nothing afterwards', async (t) => {
+  const w = await workspace(t, {});
+  const run = await RunNetworkCapture.open({ ...fakeCommand, tmpRoot: w.dir });
+  const d = new FakeApp(app) as FakeApp & Pick<Driver, 'attachProxy' | 'detachProxy'>;
+  d.attachProxy = async () => {};
+  d.detachProxy = async () => {};
+  const testDir = path.join(w.dir, 'tests', 'a');
+  const session = await run.hook(testDir).start(d, new AbortController().signal);
+  assert.ok((await readdir(w.dir)).some((f) => f.startsWith('appolo-network-')), 'the raw HAR dir exists while it runs');
+  await session.abort!();
+  const late = await session.finish((s) => s);
+  assert.equal(late.har, undefined, 'no HAR after an abort');
+  assert.equal(existsSync(path.join(testDir, NETWORK_HAR_FILE)), false);
+  await run.dispose();
+  assert.deepEqual((await readdir(w.dir)).filter((f) => f.startsWith('appolo-')), []);
+});
+
+test('dispose kills mitmdumps whose test never finished its capture', async (t) => {
+  const w = await workspace(t, {});
+  const run = await RunNetworkCapture.open({ ...fakeCommand, tmpRoot: w.dir });
+  const d = new FakeApp(app) as FakeApp & Pick<Driver, 'attachProxy' | 'detachProxy'>;
+  let port = 0;
+  d.attachProxy = async (o) => { port = o.port; };
+  d.detachProxy = async () => {};
+  await run.hook(path.join(w.dir, 'tests', 'a')).start(d, new AbortController().signal);
+  await run.dispose();
+  await assert.rejects(viaProxy(port, 'http://127.0.0.1:1/x'), 'mitmdump no longer listens');
+  assert.deepEqual((await readdir(w.dir)).filter((f) => f.startsWith('appolo-')), []);
+});

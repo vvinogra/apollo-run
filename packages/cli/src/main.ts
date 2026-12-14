@@ -337,9 +337,11 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
       // A further signal exits at once; exitOnce keeps deps.exit to a single call.
       // releaseOnce runs releaseAll on a later tick, so a synchronous throw becomes a rejection.
-      if (!pool?.releaseAll) return exitOnce();
+      // The capture's mitmdumps and CA key go too (bounded by the same wait).
+      const closeNetwork = network ? network.dispose().catch(() => undefined) : Promise.resolve();
+      if (!pool?.releaseAll && !network) return exitOnce();
       const timer = setTimeout(exitOnce, RELEASE_ON_EXIT_MS);
-      void releaseOnce().then(() => {
+      void Promise.all([releaseOnce(), closeNetwork]).then(() => {
         clearTimeout(timer);
         exitOnce();
       });
@@ -533,9 +535,11 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     // Network capture: mitmdump is checked (and its CA made) once, before any test or device work.
     if (opts.captureNetwork && !problems.length && plan && config && plan.selected.length) {
       try {
-        network = await RunNetworkCapture.open({ ...deps.networkCapture, signal: controller.signal });
+        // No process-wide signal handler: the first Ctrl-C cancels gracefully (each test still finishes
+        // its capture), the second disposes the capture below before exiting.
+        network = await RunNetworkCapture.open({ signalCleanup: null, ...deps.networkCapture, signal: controller.signal });
       } catch (err) {
-        problems.push({ kind: 'config', message: scrub(messageOf(err)) });
+        if (!controller.signal.aborted) problems.push({ kind: 'config', message: scrub(messageOf(err)) });
       }
     }
     const captureNetwork = network;

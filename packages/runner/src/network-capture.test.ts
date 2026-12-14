@@ -224,11 +224,44 @@ test('a finish that throws or hangs becomes network.problem and never changes th
 
   const clock = new FakeClock();
   const hung = fakeCapture([], { onFinish: () => new Promise<never>(() => {}) });
+  let aborts = 0;
+  const hook: NetworkCaptureHook = { start: async (d, sig) => ({ ...(await hung.hook.start(d, sig)), abort: async () => { aborts++; } }) };
   const h2 = harness([], compiled({ steps: STEPS.steps }), { clock });
-  const pending = runTest(h2.input({ networkCapture: hung.hook }));
+  const pending = runTest(h2.input({ networkCapture: hook }));
   const res2 = await driveClock(clock, pending, NETWORK_FINISH_TIMEOUT_MS / 4);
   assert.equal(res2.status, 'passed');
   assert.match(res2.network?.problem ?? '', /did not finish within 60 s/);
+  assert.equal(aborts, 1, 'the abandoned capture is aborted');
+  assert.equal(res2.deviceSettled, false, 'its proxy reset may still be running');
+});
+
+test('a proxy that was not reset leaves the device unsettled', async () => {
+  const cap = fakeCapture([], { onFinish: async () => ({ ...SUMMARY, problem: 'resetting the device proxy failed: adb gone', proxyReset: false }) });
+  const h = harness([], compiled({ steps: STEPS.steps }));
+  const res = await runTest(h.input({ networkCapture: cap.hook }));
+  assert.equal(res.status, 'passed');
+  assert.equal(res.deviceSettled, false);
+});
+
+test('a test stopped by its time limit mid-step still finishes its capture after teardown', async () => {
+  const clock = new FakeClock();
+  const log: string[] = [];
+  const cap = fakeCapture(log);
+  const t = compiled({ steps: [dev({ type: 'network', mode: 'online' })], teardown: STEPS.teardown, timeout_s: 1 });
+  const h = harness([], t, { clock });
+  logActions(h.driver, log);
+  let first = true;
+  const perform = h.driver.perform.bind(h.driver);
+  h.driver.perform = async (a) => {
+    if (first) { first = false; log.push('hang'); return new Promise<never>(() => {}); }
+    await perform(a);
+  };
+  const res = await driveClock(clock, runTest(h.input({ networkCapture: cap.hook, graceMs: 10 })), 100);
+  assert.equal(res.status, 'error');
+  assert.equal(res.reason, 'timeout');
+  assert.equal(log[0], 'capture-start');
+  assert.equal(log.at(-1), 'capture-finish', 'finished after the abort');
+  assert.deepEqual(res.network, SUMMARY);
 });
 
 test('runSuite: the capture gets the sink dir; a problem is a network run problem (exit 2); a hook factory that throws is an infra error', async (t) => {
@@ -256,4 +289,27 @@ test('runSuite: the capture gets the sink dir; a problem is a network run proble
   assert.match(out.results[2]!.message, /network capture could not start: no free port/);
   assert.deepEqual(out.problems, [{ kind: 'network', testId: 'b', message: 'network capture of test b: mitmdump exited during the test' }]);
   assert.equal(out.exitCode, 2);
+});
+
+test('runSuite: a retry captures into its attempt dir and its problem names the attempt', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-net-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const test1 = compiled({ steps: [act('Tap Next')], retries: 1 });
+  const captureDirs: string[] = [];
+  let attempt = 0;
+  const failed = reply({ ...base, decision: { status: 'failed', reason: 'nope' } });
+  const out = await runSuite({
+    suiteName: 's',
+    tests: [test1],
+    artifactsDir: path.join(dir, 'artifacts'),
+    acquireDriver: async () => ({ driver: new FakeDriver('emulator-5554'), platform: 'android', release: () => {} }),
+    llm: (meter) => llmFactory(attempt++ === 0 ? [failed] : [done()]).factory(meter),
+    networkCapture: (_t, d) => {
+      captureDirs.push(path.relative(dir, d));
+      return fakeCapture([], { onFinish: async () => ({ ...SUMMARY, problem: 'mitmdump wrote no HAR' }) }).hook;
+    },
+    testOptions: { appIds: ['com.example.app'] },
+  });
+  assert.deepEqual(captureDirs, [path.join('artifacts', 'tests', 't'), path.join('artifacts', 'attempts', '2', 't')]);
+  assert.deepEqual(out.problems.map((p) => p.message), ['network capture of test t: mitmdump wrote no HAR', 'network capture of test t (attempt 2): mitmdump wrote no HAR']);
 });

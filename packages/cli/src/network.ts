@@ -22,7 +22,11 @@ export interface RunNetworkCaptureOptions extends MitmdumpCommand {
   tmpRoot?: string;
   /** Cancels the preflight and the warm-up. */
   signal?: AbortSignal;
-  /** Removes the run's CA on SIGINT/SIGTERM (default: the process-wide one; null to opt out). */
+  /**
+   * Removes the run's CA and kills every mitmdump on SIGINT/SIGTERM (default: the process-wide
+   * one, which exits the process afterwards; null to opt out, as `appolo run` does: it cancels
+   * gracefully on the first signal and disposes the capture itself).
+   */
   signalCleanup?: SignalCleanup | null;
   /** Extra NetworkCapture options (tests: spawner, clock, timeouts). */
   capture?: Omit<NetworkCaptureOptions, 'confdir' | 'command' | 'commandArgs' | 'env' | 'tmpRoot'>;
@@ -47,6 +51,8 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
  */
 export class RunNetworkCapture {
   private disposed = false;
+  /** Every mitmdump of the run not yet disposed: `dispose` kills them (a test that never finished its capture, a timed-out finish). */
+  private readonly live = new Set<NetworkCapture>();
 
   private constructor(
     private readonly confdir: string,
@@ -92,14 +98,25 @@ export class RunNetworkCapture {
   }
 
   private newCapture(): NetworkCapture {
-    return new NetworkCapture({
+    const capture = new NetworkCapture({
       ...this.opts.capture,
+      ...(this.opts.signalCleanup !== undefined ? { signalCleanup: this.opts.signalCleanup } : {}),
       confdir: this.confdir,
       ...(this.opts.command !== undefined ? { command: this.opts.command } : {}),
       ...(this.opts.commandArgs ? { commandArgs: this.opts.commandArgs } : {}),
       ...(this.opts.env ? { env: this.opts.env } : {}),
       ...(this.opts.tmpRoot !== undefined ? { tmpRoot: this.opts.tmpRoot } : {}),
     });
+    this.live.add(capture);
+    return capture;
+  }
+
+  private async release(capture: NetworkCapture): Promise<void> {
+    try {
+      await capture.dispose();
+    } finally {
+      this.live.delete(capture);
+    }
   }
 
   private async warmUp(): Promise<void> {
@@ -109,7 +126,7 @@ export class RunNetworkCapture {
       const raw = await capture.stop();
       if (raw) rmSync(raw, { force: true });
     } finally {
-      await capture.dispose();
+      await this.release(capture);
     }
     if (!existsSync(this.caCertPath)) throw new Error(`mitmdump did not write its CA certificate to ${this.caCertPath}`);
   }
@@ -119,16 +136,17 @@ export class RunNetworkCapture {
     return {
       start: async (driver, signal) => {
         if (this.disposed) throw new Error('network capture is closed');
-        return startSession(this.newCapture(), driver, dir, this.caCertPath, signal);
+        return startSession(this.newCapture(), (c) => this.release(c), driver, dir, this.caCertPath, signal);
       },
     };
   }
 
-  /** Removes the run's mitmproxy directory (its CA key). Idempotent. */
+  /** Kills every mitmdump still running, removes their temp files and the run's mitmproxy directory (its CA key). Idempotent. */
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     try {
+      await Promise.allSettled([...this.live].map((c) => this.release(c)));
       await this.cleanup.runAll();
     } finally {
       this.unregisterSignal();
@@ -136,10 +154,23 @@ export class RunNetworkCapture {
   }
 }
 
-async function startSession(capture: NetworkCapture, driver: Driver, dir: string, caCertPath: string, signal: AbortSignal): Promise<NetworkCaptureSession> {
+/** How long `finish` waits for the device proxy reset before it stops mitmdump anyway. */
+export const DETACH_TIMEOUT_MS = 15_000;
+
+/** The first line of an error: mitmdump's start errors carry its stderr after it, which can quote request URLs. */
+const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
+
+async function startSession(
+  capture: NetworkCapture,
+  release: (c: NetworkCapture) => Promise<void>,
+  driver: Driver,
+  dir: string,
+  caCertPath: string,
+  signal: AbortSignal,
+): Promise<NetworkCaptureSession> {
   const platform = driver.device.platform;
   if (platform !== 'android' || typeof driver.attachProxy !== 'function' || typeof driver.detachProxy !== 'function') {
-    await capture.dispose();
+    await release(capture);
     throw new Error(platform === 'ios'
       ? 'network capture routes device traffic on Android only: an iOS simulator shares the host\'s network, so its requests would not reach the proxy'
       : `the driver for ${driver.device.id} cannot set a capture proxy`);
@@ -149,34 +180,56 @@ async function startSession(capture: NetworkCapture, driver: Driver, dir: string
     // AndroidDriver rolls a failed attach back itself.
     await driver.attachProxy({ port, caCertPath }, signal);
   } catch (err) {
-    await capture.dispose().catch(() => undefined);
-    throw err;
+    await release(capture).catch(() => undefined);
+    if (signal.aborted) throw err;
+    throw new Error(firstLine(err), { cause: err });
   }
   let finished = false;
+  let aborted = false;
   return {
+    abort: async () => {
+      aborted = true;
+      await release(capture).catch(() => undefined);
+    },
     finish: async (scrub): Promise<NetworkSummary> => {
       if (finished) throw new Error('network capture already finished');
       finished = true;
       const problems: string[] = [];
+      let proxyReset = true;
       let summary: NetworkSummary = { total: 0, failed: 0, slowest: [], byHost: {} };
       try {
+        let timer: NodeJS.Timeout | undefined;
         try {
-          await driver.detachProxy!();
+          const detached = await Promise.race([
+            driver.detachProxy!().then(() => true),
+            new Promise<false>((r) => { timer = setTimeout(() => r(false), DETACH_TIMEOUT_MS); }),
+          ]);
+          if (!detached) {
+            proxyReset = false;
+            problems.push(`resetting the device proxy did not finish within ${DETACH_TIMEOUT_MS / 1000} s`);
+          }
         } catch (err) {
+          proxyReset = false;
           problems.push(`resetting the device proxy failed: ${messageOf(err)}`);
+        } finally {
+          clearTimeout(timer);
         }
         let raw: string | null = null;
         try {
           raw = await capture.stop();
         } catch (err) {
-          problems.push(`stopping mitmdump failed: ${messageOf(err)}`);
+          problems.push(`stopping mitmdump failed: ${firstLine(err)}`);
         }
         const crash = capture.crash;
         if (crash) {
+          // Not its stderr: a traceback can print a request with its URL, unmasked.
           const how = crash.signal ? `signal ${crash.signal}` : `code ${String(crash.exitCode)}`;
-          problems.push(`mitmdump exited during the test (${how}); requests after that were not captured${crash.stderrTail ? `: ${crash.stderrTail.slice(-500)}` : ''}`);
+          problems.push(`mitmdump exited during the test (${how}); requests after that were not captured`);
         }
-        if (raw) {
+        if (aborted) {
+          // runTest gave up on this finish: no artifact appears after the result said there is none.
+          if (raw) rmSync(raw, { force: true });
+        } else if (raw) {
           try {
             mkdirSync(dir, { recursive: true });
             const har = writeRedactedHar(raw, path.join(dir, NETWORK_HAR_FILE), { scrub });
@@ -190,9 +243,13 @@ async function startSession(capture: NetworkCapture, driver: Driver, dir: string
           problems.push('mitmdump wrote no HAR');
         }
       } finally {
-        await capture.dispose().catch((err: unknown) => { problems.push(`mitmdump cleanup failed: ${messageOf(err)}`); });
+        await release(capture).catch((err: unknown) => { problems.push(`mitmdump cleanup failed: ${firstLine(err)}`); });
       }
-      return problems.length ? { ...summary, problem: scrub(problems.join('; ')) } : summary;
+      return {
+        ...summary,
+        ...(problems.length ? { problem: scrub(problems.join('; ')) } : {}),
+        ...(proxyReset ? {} : { proxyReset: false as const }),
+      };
     },
   };
 }

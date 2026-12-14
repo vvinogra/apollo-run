@@ -462,7 +462,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           sinkProblem(i, test, err);
         }
         if (result.network?.problem !== undefined) {
-          slots[i]!.problems.push({ kind: 'network', testId: test.id, message: scrub(`network capture of test ${test.id}: ${result.network.problem}`) });
+          slots[i]!.problems.push({ kind: 'network', testId: test.id, message: scrub(`network capture of test ${test.id}${budgetId === test.id ? '' : ` (attempt ${budgetId.slice(test.id.length + 1)})`}: ${result.network.problem}`) });
         }
         reset = !result.deviceSettled;
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };

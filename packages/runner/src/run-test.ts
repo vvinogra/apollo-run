@@ -184,8 +184,10 @@ import type { InboxConfig, InboxProvider } from '@appolo/otp';
  * (nor teardown). After teardown, and also after an abort or an unexpected error, the session's
  * `finish` stops the capture and writes the HAR redacted with the test's own scrub (the vault, its
  * runtime codes and remembered values); its summary is `TestResult.network`. A `finish` that
- * throws, or that has not returned within `NETWORK_FINISH_TIMEOUT_MS`, becomes `network.problem`:
- * capture never changes the test's status (runSuite reports the problem as a `network` run problem).
+ * throws, or that has not returned within `NETWORK_FINISH_TIMEOUT_MS` (then its `abort` is called),
+ * becomes `network.problem`: capture never changes the test's status (runSuite reports the problem
+ * as a `network` run problem). A proxy that may not have been reset (`proxyReset: false`, also on a
+ * timeout) makes `deviceSettled` false.
  */
 
 export type Usage = StepResult['usage'];
@@ -207,6 +209,11 @@ export interface NetworkSummary {
   byHost: Record<string, number>;
   /** Why the capture is incomplete or missing (scrubbed). */
   problem?: string;
+  /**
+   * False when the device's proxy may still point at the capture (its reset failed or did not
+   * finish): runTest then reports the device as not settled, so a pool resets it before reuse.
+   */
+  proxyReset?: false;
 }
 
 /** A started capture (see "Network capture" at the top of this file). */
@@ -216,6 +223,11 @@ export interface NetworkCaptureSession {
    * exactly once. It gets no signal: it must bound its own waits.
    */
   finish(scrub: (text: string) => string): Promise<NetworkSummary>;
+  /**
+   * Called when `finish` has not returned within NETWORK_FINISH_TIMEOUT_MS: kill the capture and
+   * remove its files, and write no artifact afterwards. Must not throw.
+   */
+  abort?(): Promise<void>;
 }
 
 /** Per-test network capture (`RunTestInput.networkCapture`). */
@@ -609,7 +621,11 @@ async function finishCapture(session: NetworkCaptureSession, scrub: (text: strin
   const timedOut = new Promise<'timeout'>((resolve) => { timer = clock.setTimeout(() => resolve('timeout'), NETWORK_FINISH_TIMEOUT_MS); });
   try {
     const out = await Promise.race([session.finish(scrub), timedOut]);
-    if (out === 'timeout') return { ...EMPTY_NETWORK(), problem: `network capture did not finish within ${NETWORK_FINISH_TIMEOUT_MS / 1000} s` };
+    if (out === 'timeout') {
+      // The session may still be resetting the device or writing: stop it, and keep the device for a reset.
+      void session.abort?.().catch(() => undefined);
+      return { ...EMPTY_NETWORK(), problem: `network capture did not finish within ${NETWORK_FINISH_TIMEOUT_MS / 1000} s`, proxyReset: false };
+    }
     return out.problem !== undefined ? { ...out, problem: scrub(out.problem) } : out;
   } catch (err) {
     return { ...EMPTY_NETWORK(), problem: scrub(`network capture failed: ${messageOf(err)}`) };
@@ -1399,7 +1415,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // ---- Network capture: stopped after teardown, the HAR redacted with this test's scrub ----
   let network: NetworkSummary | undefined;
-  if (capture) network = await finishCapture(capture, scrub, budget.clock);
+  if (capture) {
+    network = await finishCapture(capture, scrub, budget.clock);
+    if (network.proxyReset === false) deviceSettled = false;
+  }
 
   // A value can show on screen (and so in a step's records) before the `remember` step reads it:
   // the result is redacted again with every value stored, so no report written from it holds one.

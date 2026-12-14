@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CostMeter } from '@appolo/providers';
 import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { MemoryReplayCache, refind, stepKeys, type CacheScope, type CachedStep, type PutResult, type ReplayCache } from '@appolo/replay';
+import { CACHE_SCHEMA_VERSION, MemoryReplayCache, parseCacheFile, refind, stepKeys, type CacheScope, type CachedStep, type PutResult, type ReplayCache } from '@appolo/replay';
 import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import type { StepAction } from '@appolo/agent';
 import type { Driver, DriverAction, StableObservation, UiNode } from '@appolo/devices';
@@ -435,6 +435,104 @@ test('refind: a selector with no text and no label needs the recorded point insi
   // A text is context enough: a single match elsewhere is the same element moved.
   const named = refind({ id: 'delete', text: 'Delete' }, [{ ...row(7, 1200), text: 'Delete' }], { screen, point: { x: 900, y: 350 } });
   assert.equal(named.ok, true);
+});
+
+test('refind: an empty field with no id is found by its exact hint among fields with other hints', () => {
+  const screen = { width: 1080, height: 2400 };
+  const field = (index: number, y: number, extra: Partial<UiNode> = {}): UiNode => ({ index, role: 'text_field', bounds: { x: 60, y, width: 960, height: 140 }, enabled: true, editable: true, children: [], ...extra });
+  const form = [field(4, 300, { hint: 'First name' }), field(5, 500, { hint: 'Last name' }), field(6, 700, { hint: 'Email' }), field(7, 900)];
+  // Recorded at another index and point (a banner above the form since): the hint names the field.
+  const last = refind({ hint: 'Last name', role: 'text_field', index: 2 }, form, { screen, point: { x: 540, y: 370 } });
+  assert.equal(last.ok && last.node.index, 5);
+  assert.deepEqual(last.ok && last.point, { x: 540, y: 570 });
+  // Without the hint the same field is found only by index and point on the same screen, as before.
+  assert.equal(refind({ role: 'text_field', index: 2 }, form, { screen, point: { x: 540, y: 370 }, sameScreen: true }).ok, false);
+  // A filled field keeps its hint: the selector recorded while it was empty still finds it.
+  const filled = refind({ hint: 'Email', role: 'text_field', index: 6 }, [form[0]!, { ...form[2]!, text: 'ana@example.com' }], { screen });
+  assert.equal(filled.ok && filled.node.index, 6);
+  // id and hint: named, so a single match elsewhere is the field moved (an id alone needs the point).
+  const withId = refind({ id: 'email', hint: 'Email', role: 'text_field', index: 6 }, [{ ...form[2]!, id: 'email' }], { screen, point: { x: 540, y: 1500 } });
+  assert.equal(withId.ok && withId.node.index, 6);
+});
+
+test('refind: a hint must equal the node\'s; two fields with one hint and nothing else to tell them apart are a miss', () => {
+  const screen = { width: 1080, height: 2400 };
+  const field = (index: number, y: number, extra: Partial<UiNode> = {}): UiNode => ({ index, role: 'text_field', bounds: { x: 60, y, width: 960, height: 140 }, enabled: true, editable: true, children: [], ...extra });
+  const form = [field(4, 300, { hint: 'First name' }), field(5, 500, { hint: 'Last name' }), field(7, 900)];
+  // Exact, like text: another hint, another case or a trailing space is not the field, nor is one without a hint.
+  for (const hint of ['Phone', 'last name', 'Last name ']) {
+    const r = refind({ hint, role: 'text_field', index: 5 }, form, { screen, point: { x: 540, y: 570 }, sameScreen: true });
+    assert.match((r as { reason: string }).reason, new RegExp(`no visible element matches hint ${JSON.stringify(hint)}, role text_field, index 5`));
+  }
+  assert.equal(refind({ hint: 'Last name', role: 'button', index: 5 }, form, { screen }).ok, false, 'the stored role must match too');
+  // Two fields share the hint; no id, text or label, the stored index is neither and the point in neither: ambiguous.
+  const twins = [field(4, 300, { hint: 'Name' }), field(5, 500, { hint: 'Name' })];
+  assert.match((refind({ hint: 'Name', role: 'text_field', index: 2 }, twins, { screen }) as { reason: string }).reason, /2 visible elements match hint "Name"/);
+  assert.equal(refind({ hint: 'Name', role: 'text_field', index: 2 }, twins, { screen, point: { x: 540, y: 1500 } }).ok, false);
+  // As with text, the stored index, else the recorded point, still breaks the tie.
+  const byIndex = refind({ hint: 'Name', role: 'text_field', index: 5 }, twins, { screen });
+  assert.equal(byIndex.ok && byIndex.node.index, 5);
+  const byPoint = refind({ hint: 'Name', role: 'text_field', index: 2 }, twins, { screen, point: { x: 540, y: 370 } });
+  assert.equal(byPoint.ok && byPoint.node.index, 4);
+  // A hidden field or a sliver of one with the hint is never a candidate.
+  for (const dup of [field(5, 500, { hint: 'Last name', visibleToUser: false }), field(5, 2398, { hint: 'Last name' })]) {
+    assert.equal(refind({ hint: 'Last name', role: 'text_field', index: 5 }, [dup], { screen, point: { x: 540, y: dup.bounds.y + 1 }, sameScreen: true }).ok, false);
+  }
+});
+
+test('an entry recorded without a hint still parses and replays as before', async () => {
+  const entry = entryOf([nextTapAction()]);
+  const parsed = parseCacheFile(JSON.stringify({ schema: CACHE_SCHEMA_VERSION, testId: 't', platform: 'android', appVersion: '1', steps: [entry] }));
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.file.steps[0], entry);
+  // A hintless selector does not constrain the live node's hint.
+  const { driver, performed } = stubDriver([button(NEXT, { hint: 'Press to continue' })]);
+  const r = await replayOn(driver, [nextTapAction()]);
+  assert.equal(r.kind, 'hit');
+  assert.deepEqual(performed, [{ type: 'tap', target: { x: 540, y: 670 } }]);
+  // A field recorded before hints (role and index only) still replays on the same screen at the same index, and only there.
+  const field: UiNode = { index: 3, role: 'text_field', hint: 'Email', editable: true, bounds: { x: 60, y: 300, width: 960, height: 140 }, enabled: true, children: [] };
+  const old = { action: { type: 'tap' as const, target: { x: 540, y: 370 } }, selector: { role: 'text_field', index: 3 }, before: 'a', after: 'b' };
+  assert.equal((await replayOn(stubDriver([field]).driver, [old])).kind, 'hit');
+  assert.equal((await replayOn(stubDriver([{ ...field, index: 4 }]).driver, [old])).kind, 'miss');
+});
+
+/** A sign-up form of two empty fields with no resource id, told apart only by their hints; optionally a banner above them. */
+function signUpApp(opts: { banner?: boolean } = {}): FakeAppSpec {
+  const top = opts.banner ? 300 : 0;
+  return {
+    appId: SHOP_APP,
+    start: 'main',
+    screens: {
+      main: {
+        render: () => [
+          ...(opts.banner ? [{ key: 'banner', className: 'android.widget.TextView', text: 'Welcome back', bounds: { x: 0, y: 200, width: 1080, height: 200 } }] : []),
+          { key: 'first', className: 'android.widget.EditText', hint: 'First name', field: 'first', bounds: { x: 60, y: 500 + top, width: 960, height: 140 } },
+          { key: 'last', className: 'android.widget.EditText', hint: 'Last name', field: 'last', bounds: { x: 60, y: 700 + top, width: 960, height: 140 } },
+        ],
+      },
+    },
+  };
+}
+
+test('an empty field with no id replays by its hint after the layout moved it', async () => {
+  const store = newStore();
+  const cache = { store, appVersion: '1' };
+  const tc = compiled([step('Type Lovelace as the last name')]);
+  const probeSignUp = new FakeApp(signUpApp());
+  const typeLast = act({ type: 'input_text', text: 'Lovelace', target: { description: 'the Last name field', index: probeSignUp.find('last').index } });
+  const first = await run(tc, [typeLast, done()], { cache }, probeSignUp);
+  assert.equal(first.res.status, 'passed', first.res.message);
+  assert.deepEqual(cachedSteps(store)[0]!.actions[0]!.selector, { hint: 'Last name', role: 'text_field', index: probeSignUp.find('last').index });
+
+  // A banner now sits above the form: the field has another index and position on the same screen.
+  const moved = new FakeApp(signUpApp({ banner: true }));
+  assert.notEqual(moved.find('last').index, probeSignUp.find('last').index);
+  const second = await run(tc, [], { cache }, moved);
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.equal(second.calls, 0, 'no model call');
+  assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit']);
+  assert.deepEqual(moved.fields, { last: 'Lovelace' });
 });
 
 // ---- Review fixes: candidates, context, strict cached actions, settled screens, events, secrets ----

@@ -82,11 +82,12 @@ for (const profile of ['flash', 'pro'] as const) {
     ]);
     // Actions are recorded with placeholders and with the selectors replay needs: the resource id
     // without its package, the parsed role, the text unless it holds a secret (the pre-filled Email
-    // field). The empty Password field has no text: the driver reports its placeholder as a hint.
+    // field), and a field's hint. The empty Password field has no text: the driver reports its
+    // placeholder as a hint.
     assert.deepEqual(res.actions.map((a) => [a.action.type, a.action.type === 'input_text' ? a.action.text : undefined, a.selector]), [
-      ['tap', undefined, { id: 'email', role: 'text_field', index: ids.email }],
+      ['tap', undefined, { id: 'email', hint: 'Email', role: 'text_field', index: ids.email }],
       ['input_text', '${secrets.email}', undefined],
-      ['tap', undefined, { id: 'password', role: 'text_field', index: ids.password }],
+      ['tap', undefined, { id: 'password', hint: 'Password', role: 'text_field', index: ids.password }],
       ['input_text', '${secrets.password}', undefined],
       ['tap', undefined, { id: 'login', text: 'Log in', role: 'button', index: ids.login }],
     ]);

@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { ResolvedAction } from '@appolo/agent';
 import { CACHE_SCHEMA_VERSION, baseKey, cacheFileName, stepKeys, type CacheScope } from './key.js';
 import { CacheDirRefused, FileReplayCache, MAX_VARIANTS_PER_INDEX, MemoryReplayCache, STALE_TEMP_MS, openPinnedDir, type RawFile, type ReplayCache } from './store.js';
-import type { StepEntryInput } from './schema.js';
+import { parseCacheFile, type StepEntryInput } from './schema.js';
 
 const scope: CacheScope = { testId: 'auth/login', platform: 'android', appVersion: '1.2.3' };
 
@@ -220,6 +220,25 @@ for (const [kind, make] of [
     if (cache instanceof MemoryReplayCache) assert.ok(![...cache.raw.values()].some((v) => v.includes('poisoned')));
   });
 }
+
+test('a selector\'s hint is stored, a hint holding a secret is refused like text, and version 1 files read as a miss', async () => {
+  const cache = new MemoryReplayCache({ warn: () => undefined, redact: (s) => s.replaceAll('hunter2!', '***') });
+  const keys = stepKeys(scope, ['a', 'b']);
+  const field = (hint: string): ResolvedAction => ({ ...tap('x'), selector: { hint, role: 'text_field', index: 4 } });
+  const res = await cache.put(scope, [{ index: 0, key: keys[0]!, actions: [field('Email')] }, { index: 1, key: keys[1]!, actions: [field('hint hunter2! here')] }]);
+  assert.deepEqual(res.skipped, [{ index: 1, reason: 'secret' }]);
+  assert.deepEqual((await cache.get(scope, keys[0]!))?.actions[0]?.selector, { hint: 'Email', role: 'text_field', index: 4 });
+  assert.ok(![...cache.raw.values()].join('').includes('hunter2!'));
+  // A selector without a hint still parses; a file of the version before hints is a miss.
+  const text = [...cache.raw.values()][0]!;
+  const file = JSON.parse(text) as { schema: number; steps: { actions: { selector?: Record<string, unknown> }[] }[] };
+  assert.equal(file.schema, CACHE_SCHEMA_VERSION);
+  delete file.steps[0]!.actions[0]!.selector!.hint;
+  const parsed = parseCacheFile(JSON.stringify(file));
+  assert.deepEqual(parsed.ok && parsed.file.steps[0]!.actions[0]!.selector, { role: 'text_field', index: 4 });
+  assert.equal(CACHE_SCHEMA_VERSION, 2);
+  assert.deepEqual(parseCacheFile(JSON.stringify({ ...file, schema: 1 })), { ok: false, reason: 'unknown schema version 1' });
+});
 
 test('programmer errors propagate; filesystem errors are absorbed', async () => {
   class Broken extends MemoryReplayCache {

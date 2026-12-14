@@ -33,8 +33,8 @@ import { containsSecretPlaceholder } from '@appolo/spec';
  *     no selector has nothing to check, so the second observation must have settled;
  *   - an action with a selector (tap, long press, the tap that focuses a field, drag source, pinch
  *     centre, swipe container) re-finds its target among the live nodes the live agent could act on
- *     (`refind`: visible, at least 4x4 of it on the screen as the live grounder requires; id, text
- *     and label must all match; index, then the recorded point, break a tie; an id-only selector
+ *     (`refind`: visible, at least 4x4 of it on the screen as the live grounder requires; id, text,
+ *     label and hint must all match; index, then the recorded point, break a tie; an id-only selector
  *     must contain the recorded point). A tap, long press, drag source or pinch acts on the centre of the node's bounds clipped
  *     to the screen (`visibleCentre`, as the live grounder taps); a swipe in a container (which may
  *     run past the screen edge) keeps its scaled points and must start inside it;

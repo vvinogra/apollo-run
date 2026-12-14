@@ -150,19 +150,22 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
 }
 
 /**
- * Selector that lets replay find the grounded element again. An id, text, label or role that `scrub`
- * changes holds a secret: it is left out (a scrubbed value would not match the screen on replay anyway).
+ * Selector that lets replay find the grounded element again. An id, text, label, hint or role that
+ * `scrub` changes holds a secret: it is left out (a scrubbed value would not match the screen on
+ * replay anyway). The hint names an empty field that has no id (its text is empty then).
  */
 export function selectorOf(node: UiNode, scrub: Scrub = (t) => t): Selector {
   const keep = (t: string | undefined) => (t && scrub(t) === t ? t : undefined);
   const id = keep(node.id);
   const text = keep(node.text);
   const label = keep(node.label);
+  const hint = keep(node.hint);
   const role = keep(node.role);
   return {
     ...(id ? { id } : {}),
     ...(text ? { text } : {}),
     ...(label ? { label } : {}),
+    ...(hint ? { hint } : {}),
     ...(role ? { role } : {}),
     index: node.index,
   };

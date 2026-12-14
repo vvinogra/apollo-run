@@ -60,7 +60,7 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
 make a config file trusted. When no workspace loads (its `appolo.config.yaml` is invalid, or there
 is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
-the models config and `allow:` alike (`appolo doctor` and the MCP server's `diagnose` too). A home
+the models config and `allow:` alike (the MCP server's `diagnose` too). A home
 directory that is part of a workspace (a copy of a checkout without `.git`, such as a container
 whose HOME is, or is inside, the repository: `appolo.config.yaml` in it, its `.appolo/` holding
 `tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever

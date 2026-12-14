@@ -59,6 +59,15 @@ jobs:
       - name: Build the appolo CLI
         working-directory: appolo
         run: npm ci && npm run build
+      # The on-device driver (an instrumentation APK) that appolo installs on the emulator. The
+      # build writes a checksum manifest next to the APKs, which appolo checks before installing.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build the appolo Android driver
+        working-directory: appolo
+        run: scripts/build-drivers-android.sh
       # Build or download the APK under test here (adjust).
       # - run: ./gradlew assembleDebug
       # Hardware acceleration for the emulator on Linux runners.
@@ -73,6 +82,8 @@ jobs:
         env:
           # Only this step sees the key. appolo never prints it; do not echo it yourself.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Consent to install appolo's driver on the emulator; without it the run fails with install_failed.
+          APPOLO_ALLOW_HELPER_INSTALL: '1'
         with:
           api-level: 34
           target: google_apis

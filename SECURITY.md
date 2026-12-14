@@ -40,8 +40,9 @@ sequences into the terminal, unauthenticated use of local HTTP surfaces
 leaking into logs and reports.
 
 Out of scope: sandboxing the app under test, a compromised host or device, and
-a malicious LLM provider. Screenshots sent to the provider are not redacted by
-the baseline (see the roadmap).
+a malicious LLM provider. Screenshots sent to the provider are not redacted:
+a secret the app shows on screen reaches the model and, until the test's events
+reference a secret, the saved screenshots.
 
 ## Secure defaults
 
@@ -73,7 +74,7 @@ enforced by lint and tests:
   localhost ports (`Sec-Fetch-Site`), and require a matching Origin for
   cookie-authenticated writes.
 - **Helper installs.** Driver helpers are installed only with consent
-  (`allowHelperInstall: true` or `--allow-helper-install`) and only after their
+  (`APPOLO_ALLOW_HELPER_INSTALL=1` in the environment) and only after their
   SHA-256 matches the pinned value (artemis #119). Hashes compiled into the
   package (or given in the environment) take precedence over the
   `appolo-checksums.json` next to the artifact, which only detects

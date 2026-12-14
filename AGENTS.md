@@ -1,6 +1,6 @@
 # Agent Instructions
 
-appolo-run: AI agentic QA testing for Android and iOS apps. See README.md and docs/plan.md.
+appolo-run: AI agentic QA testing for Android and iOS apps. See README.md and docs/how-it-works.md.
 
 ## How work flows in this repo
 
@@ -31,6 +31,7 @@ npm run spec:validate
 - `packages/assertions`: selector engine and deterministic `assert:` evaluators (no model calls)
 - `packages/otp`: TOTP and email inbox (Mailpit, Mailosaur) one-time codes
 - `packages/network`: mitmdump capture per test, HAR redaction and the Network summary
+- `packages/security`: process spawning without a shell, path containment, escaping, local HTTP auth, helper integrity
 - `packages/replay`: action and selector cache
 - `packages/runner`: budgets, retries, sharding, JUnit, exit codes
 - `packages/cli`, `packages/mcp`, `packages/report-web`: user and agent surfaces

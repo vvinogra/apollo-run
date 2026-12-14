@@ -114,6 +114,7 @@ const AFTER_SELECTOR: readonly (readonly [string, string])[] = [
 const AMBIGUOUS = ': ambiguous selector (';
 const MATCH_COUNT = /^([0-9]{1,9}) matches\)/;
 const HAS_TEXT = ' has text ';
+const TEXT_LENGTH = /^\(\d{1,9} characters?\)/;
 const NOT_CONFIRMED = [' once, not yet confirmed', ' once on a frame that was not stable, not yet confirmed'] as const;
 
 /**
@@ -139,7 +140,10 @@ function rememberReason(rest: string): string | undefined {
     return m ? `${m[1]} elements matched, not one` : undefined;
   }
   if (rest.startsWith(HAS_TEXT, end)) {
-    const read = jsonStringEnd(rest, end + HAS_TEXT.length);
+    // The text read: quoted by older runners, only its length since appolo-ins.5 (`(8 characters)`).
+    const from = end + HAS_TEXT.length;
+    const length = TEXT_LENGTH.exec(rest.slice(from, from + 24));
+    const read = length ? from + length[0].length : jsonStringEnd(rest, from);
     return read !== -1 && NOT_CONFIRMED.some((w) => rest.startsWith(w, read))
       ? 'the text read was not confirmed by a second reading in time'
       : undefined;

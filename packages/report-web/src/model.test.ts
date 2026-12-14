@@ -893,8 +893,7 @@ test('the runner\'s own events for a multi-device test with memory: roles and ke
   ]);
   const summary = parseSummary(JSON.parse(JSON.stringify(runSummaryJson({ suiteName: 'pairing', startedAt: 0, durationMs: 1, tests: [{ ...r, artifacts: [] }] }))))!;
   assert.equal(summary.tests[0]!.message, 'step 3 (remember again: text of id:code): could not remember again: 2 elements matched, not one');
-  // The runner writes the value (the filled selector, the matches' text); the report never shows it.
-  assert.ok(JSON.stringify(records).includes(REMEMBERED));
+  // The runner masks remembered values in what it writes (appolo-ins.5); the report never shows them either.
   assert.ok(!JSON.stringify(timeline).includes(REMEMBERED));
   assert.ok(!JSON.stringify(summary).includes(REMEMBERED));
 });
@@ -941,22 +940,23 @@ test('runTest\'s own messages for a remember step that finds no element, an elem
   const rowText = 'remember row: text of id:row-${memory.code}';
   let reading = 0;
   for (const { name, steps, frame, runner, shown } of [
-    { name: 'not visible', steps: two, frame: () => ({ hierarchy: [textView('pair_code', v)] }), runner: `"id:row-${v}" is not visible after`, shown: 'no element matched' },
-    { name: 'no text', steps: two, frame: () => ({ hierarchy: [textView('pair_code', v), textView(`row-${v}`, '')] }), runner: `"id:row-${v}" has no text after`, shown: 'the element has no text' },
+    // The runner masks the remembered value in the filled selector it quotes (appolo-ins.5).
+    { name: 'not visible', steps: two, frame: () => ({ hierarchy: [textView('pair_code', v)] }), runner: '"id:row-${memory.code}" is not visible after', shown: 'no element matched' },
+    { name: 'no text', steps: two, frame: () => ({ hierarchy: [textView('pair_code', v), textView(`row-${v}`, '')] }), runner: '"id:row-${memory.code}" has no text after', shown: 'the element has no text' },
     // Text that changes on every frame that is not stable is never confirmed; the runner quotes the text read.
     {
       name: 'not confirmed', steps: [remember('row', 'id:row')], frame: () => ({ hierarchy: [textView('row', `${v}-${++reading}`)], stable: false }),
-      runner: `"id:row" has text "${v}-`, shown: 'the text read was not confirmed by a second reading in time',
+      // The runner gives only the length of the text read (appolo-ins.5); older runners quoted it (tested above).
+      runner: '"id:row" has text (8 characters) once', shown: 'the text read was not confirmed by a second reading in time',
     },
   ]) {
-    const { r, records, timeline, summary } = await runRemembers(steps, frame);
+    const { r, timeline, summary } = await runRemembers(steps, frame);
     const n = steps.length;
     const text = steps.length === 2 ? rowText : 'remember row: text of id:row';
     assert.equal(r.status, 'failed', name);
     assert.ok(r.message.startsWith(`step ${n} (${text}): remember row: ${runner}`), `${name}: ${r.message}`);
     if (name === 'not confirmed') assert.match(r.message, /once on a frame that was not stable, not yet confirmed after/);
-    // The runner writes the value; the viewer shows the key and a fixed reason.
-    assert.ok(JSON.stringify(records).includes(v), name);
+    // The viewer shows the key and a fixed reason.
     const step = timeline.steps[n - 1]!;
     assert.deepEqual([step.memoryKey, step.text, step.message], ['row', text, `could not remember row: ${shown}`], name);
     const message = `step ${n} (${text}): could not remember row: ${shown}`;
@@ -970,16 +970,15 @@ test('runTest with a secret inside a memory key: the vault scrubs the key, the v
   const v = REMEMBERED;
   const source = { file: 'tests/codes.yaml', flows: [] };
   const remember = (as: string, selector: string): ResolvedStep => ({ kind: 'remember', as, selector, source });
-  const { r, records, timeline, summary } = await runRemembers(
+  const { r, timeline, summary } = await runRemembers(
     [remember('code', 'id:pair_code'), remember('admin_pin', 'id:row-${memory.code}')],
     () => ({ hierarchy: [textView('pair_code', v)] }),
     new SecretVault({ USER: 'admin' }),
   );
   const header = 'step 2 (remember ${secrets.USER}_pin: text of id:row-${memory.code}): ';
-  // What the runner writes: the key scrubbed, the value read in the filled selector.
+  // What the runner writes: the key scrubbed, the filled selector masked (appolo-ins.5).
   assert.equal(r.status, 'failed');
-  assert.ok(r.message.startsWith(`${header}remember \${secrets.USER}_pin: "id:row-${v}" is not visible after`), r.message);
-  assert.ok(JSON.stringify(records).includes(v));
+  assert.ok(r.message.startsWith(`${header}remember \${secrets.USER}_pin: "id:row-\${memory.code}" is not visible after`), r.message);
   const hidden = `${header}could not remember a value (the reason is not shown: it can hold screen text)`;
   assert.equal(timeline.result!.message, hidden);
   assert.deepEqual([summary.tests[0]!.message, ...summary.tests[0]!.flakyFailures], [hidden, hidden]);

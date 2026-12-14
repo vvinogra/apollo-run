@@ -114,3 +114,13 @@ test('unicode: composed and decomposed text compare equal (NFC on both sides)', 
   for (const sel of [nfc, `text:${nfc}`, 'contains:caf\u00e9', nfd]) assert.equal(findNodes(h, sel, screen).length, 1, sel);
   assert.equal(findNodes(h, { text: nfc }, screen).length, 1);
 });
+
+test('an empty field is found by its hint; a filled one only by its text', () => {
+  const fields = [
+    node({ id: 'email', role: 'text_field', hint: 'Email', editable: true }),
+    node({ id: 'name', role: 'text_field', hint: 'Name', text: 'Ada', editable: true }),
+  ];
+  assert.deepEqual(findNodes(fields, 'Email', screen).map((n) => n.id), ['email']);
+  assert.deepEqual(findNodes(fields, 'Ada', screen).map((n) => n.id), ['name']);
+  assert.deepEqual(findNodes(fields, 'Name', screen).map((n) => n.id), []);
+});

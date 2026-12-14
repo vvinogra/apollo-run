@@ -98,6 +98,7 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
       ? (iosToggle ? first(json, ['title', 'text'], str) : first(json, ['value', 'title', 'text'], str))
       : first(json, ['text'], str);
     // An empty iOS field reports its placeholder as its value: that is a hint, not typed text.
+    // (Typed text equal to the placeholder looks the same through XCUITest and is dropped too.)
     if (platform === 'ios' && text !== undefined && text === hint && str(json['value']) === hint) text = undefined;
     const label = first(json, ['content_desc', 'contentDesc', 'label', 'accessibilityText'], str);
     const childRefs = Array.isArray(json['children']) ? (json['children'] as unknown[]) : [];

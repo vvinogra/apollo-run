@@ -281,13 +281,17 @@ test('checked and text_equals fail on an ambiguous selector, listing up to 3 mat
 });
 
 test('text_equals passes when text or label equals the value', () => {
-  // iOS switch: label "Wi-Fi", value "1".
-  const sw = obs(parseHierarchy(JSON.stringify([{ uuid: 'a', elementType: 40, label: 'Wi-Fi', value: '1', bounds: [0, 0, 100, 40] }]), 'ios'));
-  assert.equal(evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: 'Wi-Fi' } }, sw).passed, true);
-  assert.equal(evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: '1' } }, sw).passed, true);
-  const r = evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: '0' } }, sw);
+  // iOS text field: label "Name", value "Ada".
+  const f = obs(parseHierarchy(JSON.stringify([{ uuid: 'a', elementType: 49, label: 'Name', value: 'Ada', bounds: [0, 0, 100, 40] }]), 'ios'));
+  assert.equal(evaluateAssertion({ text_equals: { target: 'Name', value: 'Name' } }, f).passed, true);
+  assert.equal(evaluateAssertion({ text_equals: { target: 'Name', value: 'Ada' } }, f).passed, true);
+  const r = evaluateAssertion({ text_equals: { target: 'Name', value: 'Bob' } }, f);
   assert.equal(r.passed, false);
-  assert.match(r.reason, /has text "1" \/ "Wi-Fi", expected "0"/);
+  assert.match(r.reason, /has text "Ada" \/ "Name", expected "Bob"/);
+  // iOS switch: its value "1" is its on/off state, not text.
+  const sw = obs(parseHierarchy(JSON.stringify([{ uuid: 'b', elementType: 40, label: 'Wi-Fi', value: '1', bounds: [0, 0, 100, 40] }]), 'ios'));
+  assert.equal(evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: 'Wi-Fi' } }, sw).passed, true);
+  assert.equal(evaluateAssertion({ text_equals: { target: 'Wi-Fi', value: '1' } }, sw).passed, false);
 });
 
 test('text_equals compares NFC-normalized text', () => {

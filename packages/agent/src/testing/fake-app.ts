@@ -28,7 +28,7 @@ export interface NodeSpec {
   text?: string;
   /** content-description. */
   label?: string;
-  /** An empty field reports its hint as its text (TextView.getTextForAccessibility). */
+  /** An empty field reports its hint as its text (as Android before API 26 and older drivers do). */
   hint?: string;
   /** Unclipped bounds in screen pixels. */
   bounds: Bounds;
@@ -287,7 +287,9 @@ export class FakeApp implements Driver {
         is_focused: spec.field !== undefined && this.focused === spec.field,
         is_focusable: spec.field !== undefined,
         is_enabled: spec.enabled ?? true,
-        is_checked: false,
+        // Like the driver: no checked state on nodes that are not checkable.
+        is_checkable: false,
+        is_editable: spec.field !== undefined,
         is_clickable: Boolean(spec.onTap || spec.field),
         is_long_clickable: false,
         is_visible_to_user: true,

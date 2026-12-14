@@ -1,5 +1,6 @@
+import path from 'node:path';
 import { DriverActionError, type Driver, type DriverAction, type NetworkDelayPreset, type NetworkSpeedPreset } from '@appolo/devices';
-import { createInbox, freshTotp, OtpTimeoutError, type InboxConfig, type Sleep } from '@appolo/otp';
+import { createInbox, freshTotp, OtpTimeoutError, type InboxConfig, type InboxProvider, type Sleep } from '@appolo/otp';
 import { secretPlaceholder, type DeviceStepAction, type Platform, type SecretVault } from '@appolo/spec';
 import type { Clock } from './budget.js';
 
@@ -9,10 +10,16 @@ export interface DeviceStepContext {
   platform?: Platform;
   /** App ids of the step's device; `push` goes to the first. */
   appIds?: readonly string[];
-  /** The test's scoped vault (`forTest(test.secrets, { runtime })`); `save_as` codes are stored in it. */
-  vault?: SecretVault;
+  /** The test's runtime-scoped vault (`forTest(test.secrets, { runtime })`); `save_as` codes are stored in it. */
+  runtimeVault?: SecretVault;
+  /** The vault push text is typed with (the test's scope); undefined without an environment. */
+  typingVault?: () => SecretVault | undefined;
+  /** Resolves a TOTP seed or inbox credential (`test.deviceSecrets`), outside the typing scope. */
+  deviceSecret?: (name: string) => string;
   /** `inboxes:` of the env file, by name. */
   inboxes?: Readonly<Record<string, InboxConfig>>;
+  /** Inbox clients of this attempt, by name; reused so a returned code is never returned again. */
+  inboxClients?: Map<string, InboxProvider>;
   /** For inbox HTTP calls (tests pass a fake). */
   fetch?: typeof fetch;
   clock: Clock;
@@ -27,9 +34,10 @@ export interface DeviceStepOutcome {
   message: string;
 }
 
-/** Fill `${secrets.x}` in text bound for the device; without a vault, placeholders are an error. */
-function resolveText(text: string, vault: SecretVault | undefined): string {
+/** Fill `${secrets.x}` in text bound for the device, with the test's scope; without a vault, placeholders are an error. */
+function resolveText(text: string, ctx: DeviceStepContext): string {
   if (!text.includes('${secrets.')) return text;
+  const vault = ctx.typingVault?.();
   if (!vault) throw new Error('this step uses a secret but the run has no environment');
   return vault.resolve(text);
 }
@@ -59,14 +67,14 @@ export async function runDeviceStep(action: DeviceStepAction, ctx: DeviceStepCon
       case 'push': {
         const appId = ctx.appIds?.[0];
         if (!appId) return { status: 'error', message: `push needs the app id: set app.${ctx.platform ?? '<platform>'} in the env file` };
-        const data = action.data && Object.fromEntries(Object.entries(action.data).map(([k, v]) => [k, resolveText(v, ctx.vault)]));
+        const data = action.data && Object.fromEntries(Object.entries(action.data).map(([k, v]) => [k, resolveText(v, ctx)]));
         await perform(ctx, {
           type: 'send_push',
           appId,
-          title: resolveText(action.title, ctx.vault),
-          body: resolveText(action.body, ctx.vault),
+          title: resolveText(action.title, ctx),
+          body: resolveText(action.body, ctx),
           ...(data ? { data } : {}),
-          ...(action.androidAction ? { androidAction: action.androidAction } : {}),
+          ...(action.androidAction ? { androidAction: resolveText(action.androidAction, ctx) } : {}),
         });
         return { status: 'passed', message: `push notification sent to ${appId}` };
       }
@@ -75,8 +83,11 @@ export async function runDeviceStep(action: DeviceStepAction, ctx: DeviceStepCon
         return { status: 'passed', message: `image injected into the ${action.to}` };
       case 'totp': {
         const vault = needVault(ctx, action.saveAs);
-        const seed = vault.resolve(secretPlaceholder(action.secret));
+        const seed = needSecret(ctx)(action.secret);
+        const periodMs = (action.period ?? 30) * 1000;
         const code = await freshTotp(seed, {
+          // A code with at least 5 s left (half the period for very short ones).
+          minRemainingMs: Math.min(5000, Math.floor(periodMs / 2)),
           ...(action.digits ? { digits: action.digits } : {}),
           ...(action.period ? { period: action.period } : {}),
           ...(action.algorithm ? { algorithm: action.algorithm } : {}),
@@ -90,15 +101,19 @@ export async function runDeviceStep(action: DeviceStepAction, ctx: DeviceStepCon
         const vault = needVault(ctx, action.saveAs);
         const config = ctx.inboxes?.[action.inbox];
         if (!config) return { status: 'error', message: `unknown inbox "${action.inbox}": declare it under inboxes: in the env file` };
-        const inbox = createInbox(config, (name) => vault.resolve(secretPlaceholder(name)), {
-          name: action.inbox,
-          ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
-          ...clockHooks(ctx.clock),
-        });
+        let inbox = ctx.inboxClients?.get(action.inbox);
+        if (!inbox) {
+          inbox = createInbox(config, needSecret(ctx), {
+            name: action.inbox,
+            ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
+            ...clockHooks(ctx.clock),
+          });
+          ctx.inboxClients?.set(action.inbox, inbox);
+        }
         const timeoutS = action.timeoutS ?? 60;
         const { code } = await inbox.waitForCode({
-          ...(action.to ? { to: resolveText(action.to, vault) } : {}),
-          ...(action.subject ? { subject: action.subject } : {}),
+          ...(action.to ? { to: resolveText(action.to, ctx) } : {}),
+          ...(action.subject ? { subject: resolveText(action.subject, ctx) } : {}),
           ...(action.pattern ? { pattern: new RegExp(action.pattern) } : {}),
           since: ctx.since,
           timeoutMs: timeoutS * 1000,
@@ -121,8 +136,13 @@ async function perform(ctx: DeviceStepContext, action: DriverAction): Promise<vo
 }
 
 function needVault(ctx: DeviceStepContext, saveAs: string): SecretVault {
-  if (!ctx.vault) throw new Error(`saving ${secretPlaceholder(saveAs)} needs an environment`);
-  return ctx.vault;
+  if (!ctx.runtimeVault) throw new Error(`saving ${secretPlaceholder(saveAs)} needs an environment`);
+  return ctx.runtimeVault;
+}
+
+function needSecret(ctx: DeviceStepContext): (name: string) => string {
+  if (!ctx.deviceSecret) throw new Error('this step needs an environment for its secrets');
+  return ctx.deviceSecret;
 }
 
 /** A fake clock drives the waits in tests; a real one leaves the otp package on wall time. */
@@ -135,4 +155,10 @@ function clockHooks(clock: Clock): { now?: () => number; sleep?: Sleep } {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
   return { now: () => clock.now(), sleep };
+}
+
+/** The text a `device:` step shows in events and reports: no absolute paths, no secret values. */
+export function describeDeviceStep(action: DeviceStepAction): string {
+  if (action.type === 'image') return `device ${JSON.stringify({ type: 'image', file: path.basename(action.file), to: action.to })}`;
+  return `device ${JSON.stringify(action)}`;
 }

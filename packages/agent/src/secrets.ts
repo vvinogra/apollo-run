@@ -20,6 +20,11 @@ export interface StepSecrets {
 export interface StepSecretsSource {
   vault: SecretVault;
   testSecrets: Iterable<string>;
+  /**
+   * The test's own scoped vault, when it has one (a test that saves one-time codes:
+   * `vault.forTest(testSecrets, { runtime })`). It types and scrubs; `vault` stays the env vault.
+   */
+  scoped?: SecretVault;
 }
 
 /** A `${secrets.x}` token in scrubbed text, capturing the name. */
@@ -55,11 +60,12 @@ const wholeToken = (value: string): RegExp => new RegExp(`(?<!\\w)${value.replac
  * MIN_SCRUBBABLE_SECRET_LENGTH (only possible with `allowShortSecrets`) are masked neither by the
  * vault nor by the step's SecretRedactor. Placeholder tokens are kept as they are.
  */
-export function secretsForStep(vault: SecretVault, testSecrets: Iterable<string>): StepSecrets {
+export function secretsForStep(vault: SecretVault, testSecrets: Iterable<string>, scopedVault?: SecretVault): StepSecrets {
   const declared = new Set(testSecrets);
-  // Runtime secrets (one-time codes) of a test's scoped vault keep their runtime status here.
-  const runtime = vault.runtimeNames.filter((n) => declared.has(n));
-  const scoped = vault.forTest(declared, runtime.length ? { runtime } : {});
+  // With the test's own scoped vault (runtime one-time codes), it types and scrubs; the env vault
+  // still lists every secret, so an undeclared one typed literally is refused as before.
+  const scoped = scopedVault ?? vault.forTest(declared);
+  const scrubber = scopedVault ?? vault;
   /** Raw values by name. A scoped vault passed in resolves only its own scope: the rest are skipped. */
   const values = new Map<string, string>();
   for (const name of vault.names) {
@@ -87,13 +93,13 @@ export function secretsForStep(vault: SecretVault, testSecrets: Iterable<string>
     },
     literals: (text) => {
       const names = new Set<string>();
-      for (const [, name] of vault.scrub(text).matchAll(SECRET_TOKEN)) {
+      for (const [, name] of scrubber.scrub(text).matchAll(SECRET_TOKEN)) {
         const value = values.get(name!);
         if (!declared.has(name!) && value !== undefined && !declaredValues.has(value)) names.add(name!);
       }
       return [...names].sort();
     },
-    scrub: (text) => vault.scrub(text),
+    scrub: (text) => scrubber.scrub(text),
   };
 }
 

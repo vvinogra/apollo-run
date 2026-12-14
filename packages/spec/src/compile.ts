@@ -90,6 +90,12 @@ export interface CompiledTest {
    */
   runtimeSecrets?: string[];
   /**
+   * Env secrets only `device:` steps read (TOTP seeds, inbox credentials), sorted; undefined when
+   * none. They are outside `secrets`, the typing scope, so no agent step can type them; the runner
+   * resolves them through `vault.forTest(test.deviceSecrets)`. They must still be set to run.
+   */
+  deviceSecrets?: string[];
+  /**
    * Names stored by this case's `remember` steps (sorted); undefined when it has none. Every
    * `${memory.x}` in the case names one of these (checked at compile time).
    */
@@ -197,6 +203,7 @@ export async function compileTestSource(source: YamlSource, options: CompileOpti
     };
     compiled.secrets = [...ctx.secrets].sort();
     if (ctx.runtime.size) compiled.runtimeSecrets = [...ctx.runtime].sort();
+    if (ctx.deviceSecrets.size) compiled.deviceSecrets = [...ctx.deviceSecrets].sort();
     const memory = checkMemory(compiled, report);
     if (memory.length) compiled.memory = memory;
     out.push(compiled);
@@ -346,6 +353,8 @@ class Expander {
   readonly secrets = new Set<string>();
   /** `save_as:` names, in the order their steps compiled. */
   readonly runtime = new Set<string>();
+  /** Env secrets only device steps read (seeds, inbox credentials). */
+  readonly deviceSecrets = new Set<string>();
   #count = 0;
 
   constructor(
@@ -475,7 +484,7 @@ class Expander {
       if ('totp' in d.otp) {
         if (!known.has(d.otp.totp)) return issue(['otp', 'totp'], `unknown secret "${d.otp.totp}" for the TOTP seed; declare it under secrets: in the env file`);
         if (this.runtime.has(d.otp.totp)) return issue(['otp', 'totp'], `the TOTP seed must be an env secret, not a saved code ("${d.otp.totp}")`);
-        this.secrets.add(d.otp.totp);
+        this.deviceSecrets.add(d.otp.totp);
         out = { type: 'totp', secret: d.otp.totp, ...(d.otp.digits ? { digits: d.otp.digits } : {}), ...(d.otp.period ? { period: d.otp.period } : {}), ...(d.otp.algorithm ? { algorithm: d.otp.algorithm } : {}), saveAs };
       } else {
         const e = d.otp.email;
@@ -484,9 +493,9 @@ class Expander {
           const names = Object.keys(this.deviceContext.env?.inboxes ?? {});
           return issue(['otp', 'email', 'inbox'], `unknown inbox "${e.inbox}"; ${names.length ? `the env file declares ${names.join(', ')}` : 'declare it under inboxes: in the env file'}`);
         }
-        for (const ref of [inbox.api_key, inbox.password]) {
+        for (const ref of [inbox.api_key, inbox.password, inbox.username]) {
           const name = ref && /^\$\{secrets\.([A-Za-z0-9_-]+)\}$/.exec(ref)?.[1];
-          if (name) this.secrets.add(name);
+          if (name) this.deviceSecrets.add(name);
         }
         let pattern: string | undefined;
         if (e.pattern !== undefined) {

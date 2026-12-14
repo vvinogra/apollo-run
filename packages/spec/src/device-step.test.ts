@@ -67,7 +67,8 @@ test('device steps compile to device actions; save_as names become runtime secre
   assert.deepEqual(actions[5], { type: 'totp', secret: 'login_seed', digits: 8, saveAs: 'code' });
   assert.deepEqual(actions[6], { type: 'email_otp', inbox: 'qa', to: 'user@example.test', subject: 'Your code', saveAs: 'mail_code' });
   assert.deepEqual(tc!.runtimeSecrets, ['code', 'mail_code']);
-  assert.deepEqual(tc!.secrets, ['code', 'login_seed', 'mail_code', 'mail_key']);
+  assert.deepEqual(tc!.secrets, ['code', 'mail_code'], 'seeds and inbox keys are not in the typing scope');
+  assert.deepEqual(tc!.deviceSecrets, ['login_seed', 'mail_key']);
   assert.equal(tc!.steps.at(-1)!.kind === 'action' && tc!.steps.at(-1)!.kind, 'action');
 });
 
@@ -119,4 +120,35 @@ test('env inboxes must reference declared secrets', async () => {
   const err = await loadEnvFile(path.join(root, 'dev.yaml'), { processEnv: {} }).catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);
   assert.match(err.message, /unknown secret \$\{secrets\.missing\}/);
+});
+
+test('device steps in flows, on roles, with memory and params', async () => {
+  const [a, b] = await compile(yaml(
+    'name: Flows',
+    'devices: { alice: {}, bob: {} }',
+    'params: [{ who: a }, { who: b }]',
+    'steps:',
+    '  - remember: { as: title, text_of: the title }',
+    '  - flow: otp',
+    '  - on: bob',
+    '    device: { push: { title: "${memory.title} ${params.who}", body: hi } }',
+    '  - type ${secrets.c1}',
+  ), { '.appolo/flows/otp.yaml': yaml('steps:', '  - device: { otp: { totp: login_seed, save_as: c1 } }', '  - device: { image: { file: qr.png, to: gallery } }'), '.appolo/flows/qr.png': PNG });
+  for (const tc of [a!, b!]) assert.deepEqual(tc.runtimeSecrets, ['c1']);
+  const push = b!.steps.find((s) => s.kind === 'device' && s.action.type === 'push');
+  assert.ok(push && push.kind === 'device');
+  assert.equal(push.device, 'bob');
+  assert.deepEqual(push.action, { type: 'push', title: '${memory.title} b', body: 'hi' });
+  const image = a!.steps.find((s) => s.kind === 'device' && s.action.type === 'image');
+  assert.ok(image && image.kind === 'device' && image.action.type === 'image' && image.action.file.endsWith(`flows${path.sep}qr.png`), 'relative to the flow file');
+});
+
+test('a symlinked image pointing outside the project is refused', async () => {
+  const { symlinkSync } = await import('node:fs');
+  const outside = await makeTree({ 'x.png': PNG });
+  const root = await makeTree({ '.appolo/env/dev.yaml': ENV, '.appolo/tests/t.yaml': yaml('name: T', 'steps:', '  - device: { image: { file: link.png, to: gallery } }') });
+  symlinkSync(path.join(outside, 'x.png'), path.join(root, '.appolo/tests/link.png'));
+  const err = await compileTestFile(path.join(root, '.appolo/tests/t.yaml'), { workspace: workspaceAt(root) }).catch((e: unknown) => e);
+  assert.ok(err instanceof SpecError);
+  assert.match(err.message, /must be inside the project/);
 });

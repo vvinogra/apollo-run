@@ -48,7 +48,10 @@ optional properties per schema.
 `inboxes:` entry of the env file, which holds the provider and its `${secrets.x}` credentials).
 Compiled to `ResolvedStep { kind: 'device' }`. The runner performs it without the model and keeps
 it out of the replay cache key chain (it is never cached, and its absolute image paths and device
-settings would make keys machine-dependent); a failure
+settings would make keys machine-dependent; so a cached action replays whatever the device
+settings are, e.g. after `network: offline` changes to `online`). Device steps use no actions
+from the test's action budget. TOTP seeds and inbox credentials are `CompiledTest.deviceSecrets`,
+outside the typing scope `secrets`, so no agent step can type them. A failure
 fails the step like a failed assertion. `save_as` names a runtime secret; the compiler adds it to
 the test's secret names so later steps may write `${secrets.<name>}`.
 

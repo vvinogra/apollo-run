@@ -108,7 +108,7 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
     }
   }
   for (const [inbox, config] of Object.entries(env.inboxes)) {
-    for (const field of ['api_key', 'password'] as const) {
+    for (const field of ['api_key', 'password', 'username'] as const) {
       const ref = config[field] && /^\$\{secrets\.([A-Za-z0-9_-]+)\}$/.exec(config[field])?.[1];
       if (ref && !(ref in env.secrets)) {
         issues.push(source.issue(['inboxes', inbox, field], `unknown secret \${secrets.${ref}}; declare it under secrets:`));

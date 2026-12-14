@@ -8,8 +8,8 @@ import { MemoryError, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
-import { runDeviceStep } from './device-step.js';
-import type { InboxConfig } from '@appolo/otp';
+import { describeDeviceStep, runDeviceStep } from './device-step.js';
+import type { InboxConfig, InboxProvider } from '@appolo/otp';
 
 /**
  * A minimal test executor: runs a compiled test's setup and steps through the Flash loop under its
@@ -678,6 +678,18 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   const scrub = (text: string): string => memory.redact(vault ? vault.scrub(text) : text);
   /** Email codes count only if they arrived after the attempt started, or after the previous email code. */
   let otpSince = new Date(budget.clock.now());
+  /** One client per inbox for the attempt, so a code it already returned is never returned again. */
+  const inboxClients = new Map<string, InboxProvider>();
+  /**
+   * The vault push text is typed with: the test's scope (with its runtime codes). TOTP seeds and
+   * inbox credentials (`test.deviceSecrets`) are resolved through their own scope, never this one,
+   * so no agent step can type them.
+   */
+  const typingVault = (): SecretVault | undefined => runtimeVault ?? input.vault?.forTest(test.secrets);
+  const deviceSecret = (name: string): string => {
+    if (!input.vault) throw new Error('this step needs an environment for its secrets');
+    return input.vault.forTest(test.deviceSecrets ?? []).resolve(`\${secrets.${name}}`);
+  };
   /**
    * The assertion with its `${secrets.x}` placeholders typed in, for the runner only (never shown).
    * One without placeholders is used as is: the vault is not scoped, so a declared secret it lacks
@@ -870,7 +882,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     let resolve: ((text: string) => string) | undefined;
     if (input.vault) {
       try {
-        resolve = secretsForStep(vault!, test.secrets).resolve;
+        resolve = secretsForStep(input.vault, test.secrets, runtimeVault).resolve;
       } catch (err) {
         resolve = () => { throw err; };
       }
@@ -936,7 +948,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     const text = scrub(step.kind === 'action'
       ? (planned.phase === 'check' ? planned.goal! : step.text)
       : step.kind === 'assert' ? JSON.stringify(step.assert)
-        : step.kind === 'device' ? `device ${JSON.stringify(step.action)}`
+        : step.kind === 'device' ? describeDeviceStep(step.action)
           : `remember ${step.as}: text of ${step.selector}`);
     const dev = deviceOf(step);
     const device = multi ? (step.device ?? test.devices![0]!.role) : undefined;
@@ -1006,7 +1018,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
           driver: dev.driver,
           ...(dev.platform ? { platform: dev.platform } : {}),
           ...(dev.appIds ? { appIds: dev.appIds } : {}),
-          ...(vault ? { vault } : {}),
+          ...(runtimeVault ? { runtimeVault } : {}),
+          typingVault,
+          deviceSecret,
+          inboxClients,
           ...(input.inboxes ? { inboxes: input.inboxes } : {}),
           ...(input.inboxFetch ? { fetch: input.inboxFetch } : {}),
           clock: budget.clock,
@@ -1053,7 +1068,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
         ...(dev.platform ? { platform: dev.platform } : {}),
         ...(input.stable ? { stable: input.stable } : {}),
         ...(input.allow ? { allow: input.allow } : {}),
-        ...(vault ? { secrets: { vault, testSecrets: test.secrets } } : {}),
+        ...(input.vault ? { secrets: { vault: input.vault, testSecrets: test.secrets, ...(runtimeVault ? { scoped: runtimeVault } : {}) } } : {}),
         onEvent: (event) => {
           noteForCache(index, event);
           emitAgent(index, event);

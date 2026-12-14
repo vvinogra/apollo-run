@@ -159,8 +159,9 @@ test('totp: the code is saved as a runtime secret, typed by a later step and scr
   const vault = new SecretVault({ login_seed: SEED });
   const t = compiled({
     steps: [dev({ type: 'totp', secret: 'login_seed', saveAs: 'code' }), act('Type the code')],
-    secrets: ['code', 'login_seed'],
+    secrets: ['code'],
     runtimeSecrets: ['code'],
+    deviceSecrets: ['login_seed'],
   });
   const clock = new FakeClock();
   const h = harness([typeSecret('code'), done()], t, { vault, clock });
@@ -217,4 +218,53 @@ test('device steps stay out of the replay key chain', () => {
   const plain = chainKeys(scope, [cacheStepText(a)]);
   const withDevice = chainKeys(scope, [cacheStepText(dev({ type: 'image', file: '/home/me/qr.png', to: 'camera' })), cacheStepText(a)]);
   assert.equal(withDevice[1], plain[0], 'a device step does not change the keys after it');
+});
+
+test('an otp test still refuses the seed and undeclared secrets in agent steps', async () => {
+  const vault = new SecretVault({ login_seed: SEED, other_pw: 'hunter2-long-password' });
+  const t = compiled({
+    steps: [dev({ type: 'totp', secret: 'login_seed', saveAs: 'code' }), act('Type the seed'), act('Type the other password')],
+    secrets: ['code'],
+    runtimeSecrets: ['code'],
+    deviceSecrets: ['login_seed'],
+  });
+  const typeLiteral = (text: string) => reply({ ...base, decision: { status: 'act', action: { type: 'input_text', text, target: null } } });
+  const clock = new FakeClock();
+  const h = harness([typeSecret('login_seed'), done(), typeLiteral('hunter2-long-password'), done()], t, { vault, clock });
+  await driveClock(clock, runTest(h.input()), 10);
+  const typed = h.driver.performed.filter((a) => a.type === 'input_text').map((a) => (a as { text: string }).text);
+  assert.ok(!typed.includes(SEED), 'the seed is not typeable');
+  assert.ok(!typed.includes('hunter2-long-password'), 'an undeclared secret typed literally is refused');
+});
+
+test('two email codes in one test: the second step waits for a new message', async () => {
+  const t0 = Date.now();
+  let polls = 0;
+  const msgs = [
+    { ID: 'm1', Created: new Date(t0 + 100).toISOString(), Text: 'Login code 111111' },
+    { ID: 'm2', Created: new Date(t0 + 200).toISOString(), Text: 'Confirm code 222222', visibleFrom: 3 },
+  ];
+  const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { 'content-type': 'application/json' } });
+  const fakeFetch = (async (url: string | URL) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/api/v1/messages' || u.pathname === '/api/v1/search') {
+      polls++;
+      const visible = msgs.filter((m) => (m.visibleFrom ?? 1) <= polls).reverse();
+      return json({ total: visible.length, messages: visible.map((m) => ({ ID: m.ID, MessageID: `${m.ID}@x`, Created: m.Created, Subject: 's', To: [], Snippet: '' })) });
+    }
+    const m = msgs.find((x) => u.pathname === `/api/v1/message/${x.ID}`);
+    return m ? json({ ID: m.ID, Subject: 's', Text: m.Text, HTML: '' }) : new Response('{}', { status: 404 });
+  }) as typeof fetch;
+  const t = compiled({
+    steps: [
+      dev({ type: 'email_otp', inbox: 'local', saveAs: 'a' }), act('Type a'),
+      dev({ type: 'email_otp', inbox: 'local', saveAs: 'b' }), act('Type b'),
+    ],
+    secrets: ['a', 'b'],
+    runtimeSecrets: ['a', 'b'],
+  });
+  const h = harness([typeSecret('a'), done(), typeSecret('b'), done()], t, { vault: new SecretVault({}) });
+  const res = await runTest(h.input({ inboxes: { local: { provider: 'mailpit', url: 'http://mail.test' } }, inboxFetch: fakeFetch }));
+  assert.equal(res.status, 'passed', JSON.stringify(res.steps.map((s) => s.message)));
+  assert.deepEqual(h.driver.performed.filter((a) => a.type === 'input_text').map((a) => (a as { text: string }).text), ['111111', '222222']);
 });

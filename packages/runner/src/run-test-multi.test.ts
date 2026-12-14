@@ -246,15 +246,21 @@ test('the replay cache is neither read nor written for a multi-device test or a 
   for (const t of [
     compiled({ devices: TWO, steps: [act('Tap', 'alice'), act('Tap', 'bob')] }),
     compiled({ steps: [remember('n', 'text:Next'), act('Tap ${memory.n}')], memory: ['n'] }),
+    compiled({ steps: [remember('n', 'text:Next'), act('Type ${memory.n}')], memory: ['n'] }),
   ]) {
     const store = new MemoryReplayCache({ warn: () => {} });
     let reads = 0;
     const get = store.get.bind(store);
     store.get = (...a: Parameters<typeof store.get>) => { reads++; return get(...a); };
-    const h = harness([tap(), done(), tap(), done()], t);
+    // The third case types the remembered value: nothing of it may reach the cache.
+    const typeNext = reply({ ...base, decision: { status: 'act', action: { type: 'input_text', text: 'Next' } } });
+    const h = harness(t.steps[1]?.kind === 'action' && t.steps[1].text.startsWith('Type') ? [typeNext, done()] : [tap(), done(), tap(), done()], t);
     const r = await runTest(h.input({ cache: { store, appVersion: '1' }, ...(t.devices ? {} : { devices: undefined }) }));
     assert.equal(r.status, 'passed', r.message);
     assert.equal(r.cache, undefined);
+    if (t.steps[1]?.kind === 'action' && t.steps[1].text.startsWith('Type')) {
+      assert.deepEqual(r.steps[1]!.result?.actions.map((a) => a.action), [{ type: 'input_text', text: '${memory.n}' }], 'the record keeps the placeholder');
+    }
     assert.equal(reads, 0);
     assert.equal(store.raw.size, 0, 'nothing recorded');
   }
@@ -310,4 +316,101 @@ test('TestMemory: fills values once, reports unset names, catches joins', () => 
   assert.throws(() => m.fill('${memory.b}{params.p}'), /joins the text next to it/);
   m.set('c', 'v');
   assert.equal(m.fill('${memory.c}-${memory.c} ${secrets.k}'), 'v-v ${secrets.k}');
+});
+
+test('TestMemory.redact masks every stored value, longest first, and keeps placeholder tokens whole', () => {
+  const m = new TestMemory();
+  assert.equal(m.redact('nothing stored 4821'), 'nothing stored 4821');
+  m.set('code', '4821');
+  m.set('long', '4821-77');
+  m.set('tiny', 'ab');
+  assert.equal(m.redact('typed 4821-77, then 4821; ab stays'), 'typed ${memory.long}, then ${memory.code}; ab stays');
+  m.set('word', 'code');
+  assert.equal(m.redact('${memory.code} and code'), '${memory.code} and ${memory.word}');
+  m.set('code', '9930');
+  assert.equal(m.redact('old 4821 new 9930'), 'old ${memory.code} new ${memory.code}', 'a replaced value stays masked');
+  m.set('accent', 'Café');
+  assert.equal(m.redact('Café and Café'), '${memory.accent} and ${memory.accent}', 'NFC and NFD forms');
+  m.set('dollar', 'US$');
+  assert.equal(m.redact('US${memory.code} and US$ 5'), 'US${memory.code} and ${memory.dollar} 5', 'a value ending in $ leaves a token after it whole');
+  m.set('re', 'a.b*');
+  assert.equal(m.redact('a.b* axb'), '${memory.re} axb', 'regex characters are literal');
+});
+
+test('remembered values never reach the result, the records or any event, with or without a vault', async () => {
+  const CODE = '4821-77';
+  for (const withVault of [false, true]) {
+    const vault = new SecretVault({ api_key: 'k-123456' });
+    const t = compiled({
+      devices: TWO,
+      steps: [
+        remember('code', 'id:pair_code', 'alice'),
+        act('Type ${memory.code} into the pairing field', 'bob'),
+        check({ text_equals: { target: 'id:entered', value: '${memory.code}' } }, 'bob'),
+      ],
+      teardown: [act('Log out', 'alice')],
+      memory: ['code'],
+    });
+    const typeIt = reply({ ...base, decision: { status: 'act', action: { type: 'input_text', text: CODE } } });
+    const doneSaying = (why: string) => reply({ ...base, decision: { status: 'done', reason: why } });
+    const h = harness([typeIt, doneSaying(`typed ${CODE}`), doneSaying(`logged out, ${CODE} was shown`)], t);
+    h.alice.screen = [node({ id: 'pair_code', text: ` ${CODE} ` })];
+    // bob shows the code in a hint and a wrong value in the field: the assertion fails with a diff.
+    h.bob.screen = [node({ id: 'hint', text: `Enter ${CODE}` }), node({ id: 'entered', text: '5555-00' })];
+    const r = await runTest(h.input(withVault ? { vault } : {}));
+    assert.equal(r.status, 'failed', r.message);
+    assert.match(r.message, /step 3/);
+    assert.equal(r.steps[2]!.assertion?.diff?.expected, 'text "${memory.code}"');
+    assert.equal(r.teardown?.status, 'passed');
+    assert.ok(promptText(h.calls[0]!).includes(`Type ${CODE} into the pairing field`), 'the model still sees the value');
+    const reported = JSON.stringify({ r, events: h.events, finished: h.finished });
+    assert.ok(!reported.includes(CODE), `withVault=${withVault}: ${reported.match(/.{60}4821-77.{20}/)?.[0]}`);
+    assert.ok(reported.includes('5555-00'), 'other screen text is still shown');
+    assert.ok(reported.includes('typed ${memory.code}'), 'reasons keep a placeholder');
+    assert.ok(h.events.some((e) => e.type === 'agent' && e.event.type === 'observe'), 'observe events were checked');
+  }
+});
+
+test('a value on screen before its remember step reads it is masked in the final result; ids, hashes and models are not garbled', async () => {
+  const CODE = 'XK-123$';
+  const t = compiled({
+    steps: [act('Open the pairing screen'), remember('code', 'id:pair_code'), check({ visible: 'text:${memory.code} again' })],
+    memory: ['code'],
+  });
+  const h = harness([tap(), reply({ ...base, decision: { status: 'done', reason: `pairing code ${CODE} is shown` } })], t);
+  h.alice.screen = [node({ id: 'pair_code', text: CODE })];
+  const r = await runTest(h.input({ devices: undefined }));
+  assert.equal(r.status, 'failed', r.message);
+  const reported = JSON.stringify({ r, finished: h.finished });
+  assert.ok(!reported.includes(CODE), reported.match(/.{40}XK-123.{20}/)?.[0]);
+  assert.equal(r.steps[0]!.result?.reason, 'pairing code ${memory.code} is shown', 'masked after the fact');
+  assert.match(r.steps[2]!.message, /\$\{memory\.code\} again/);
+  // Events sent before the read keep what was on screen then (documented); from the read on they are masked.
+  const readAt = h.events.findIndex((e) => e.type === 'step-start' && e.kind === 'remember');
+  assert.ok(readAt > 0);
+  assert.ok(JSON.stringify(h.events.slice(0, readAt)).includes(CODE), 'the earlier step\'s events were sent before the value was known');
+  assert.ok(!JSON.stringify(h.events.slice(readAt)).includes(CODE), 'later events are masked');
+
+  // A short value that is part of the model id ('ake' in 'fake-planner') leaves model ids (and hashes) alone.
+  const t2 = compiled({ steps: [remember('n', 'id:n'), act('Tap ${memory.n}')], memory: ['n'] });
+  const h2 = harness([tap(), done()], t2);
+  h2.alice.screen = [node({ id: 'n', text: 'ake' })];
+  const r2 = await runTest(h2.input({ devices: undefined }));
+  assert.equal(r2.status, 'passed', r2.message);
+  const plan = h2.events.find((e) => e.type === 'agent' && e.event.type === 'plan');
+  assert.ok(plan && plan.type === 'agent' && plan.event.type === 'plan' && plan.event.modelId.includes('fake-planner'), 'modelId kept');
+  const reported2 = JSON.stringify({ r2, events: h2.events });
+  assert.ok(reported2.includes('${memory.n}'), 'the value is masked where it is text');
+  assert.ok(!/"(hash|before|after|modelId)":"[^"]*\$\{memory/.test(reported2), 'hashes and model ids kept');
+});
+
+test('a remember whose selector is the value it reads: step-end and the record mask it', async () => {
+  const t = compiled({ steps: [remember('v', 'text:Pair 4821')], memory: ['v'] });
+  const h = harness([], t);
+  h.alice.screen = [node({ text: 'Pair 4821' })];
+  const r = await runTest(h.input({ devices: undefined }));
+  assert.equal(r.status, 'passed', r.message);
+  assert.equal(r.steps[0]!.text, 'remember v: text of text:${memory.v}');
+  const end = h.events.find((e) => e.type === 'step-end');
+  assert.ok(end && !JSON.stringify(end).includes('Pair 4821'));
 });

@@ -3,15 +3,16 @@
 # (emulator-5554), for the on-device multi-device test. CI only: it creates an AVD
 # from the system image the action already installed and waits for the boot.
 #
-#   scripts/ci-second-emulator.sh <api-level> [port]
+#   scripts/ci-second-emulator.sh <api-level> [port] [target]
 #
 # The emulator keeps running in the background; the runner VM is thrown away.
 set -euo pipefail
 
 api="${1:?api level}"
 port="${2:-5556}"
+target="${3:-default}"
 serial="emulator-${port}"
-image="system-images;android-${api};google_apis;x86_64"
+image="system-images;android-${api};${target};x86_64"
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
 avdmanager="$(command -v avdmanager || echo "${sdk}/cmdline-tools/latest/bin/avdmanager")"
 logs="${APPOLO_DEVICE_ARTIFACTS:-device-artifacts}"
@@ -19,7 +20,7 @@ mkdir -p "$logs"
 
 echo no | "$avdmanager" create avd --force -n appolo-second -k "$image" >/dev/null
 nohup "${sdk}/emulator/emulator" -avd appolo-second -port "$port" \
-  -no-window -memory 2048 -cores 2 -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
+  -no-window -memory 3072 -cores 2 -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
   >"${logs}/second-emulator.log" 2>&1 &
 
 deadline=$((SECONDS + 600))

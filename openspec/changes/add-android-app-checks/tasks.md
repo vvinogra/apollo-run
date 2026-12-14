@@ -8,5 +8,5 @@
 
 ## 2. Install on Android
 
-- [ ] 2.1 `AndroidDriver.installApp`: device API level and ABIs from getprop, validate, `adb install -r` (`-t` for testOnly)
-- [ ] 2.2 Tests with the fake host; the emulator smoke test reads the real sample APK's metadata
+- [x] 2.1 `AndroidDriver.installApp`: device API level and ABIs from getprop, validate, `adb install -r` (`-t` for testOnly)
+- [x] 2.2 Tests with the fake host; the emulator smoke test reads the real sample APK's metadata

@@ -159,7 +159,9 @@ export function androidAppProblems(meta: AndroidAppMetadata, device: AndroidTarg
   if (meta.requiresSplits) problems.push('it is the base APK of a split set and needs its split APKs; build a universal APK (bundletool --mode=universal) instead');
   if (meta.minSdkCodename) {
     if (device.codename !== meta.minSdkCodename) {
-      problems.push(`it is built against the preview SDK ${meta.minSdkCodename} and installs only on that preview${device.codename && device.codename !== 'REL' ? ` (the device runs ${device.codename})` : ''}`);
+      const runs = device.codename === undefined ? ' (the device did not report its codename)'
+        : device.codename !== 'REL' ? ` (the device runs ${device.codename})` : '';
+      problems.push(`it is built against the preview SDK ${meta.minSdkCodename} and installs only on that preview${runs}`);
     }
   } else if (device.apiLevel !== undefined && meta.minSdk !== undefined && meta.minSdk > device.apiLevel) {
     problems.push(`it needs Android API level ${meta.minSdk} or newer, but the device has API level ${device.apiLevel}`);

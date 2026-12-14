@@ -47,6 +47,9 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     helperInstall: { consent: true },
   }).start();
   try {
+    // The real APK (built by Gradle/aapt2) passes the metadata checks and installs through the driver.
+    const installed = await driver.installApp!(sampleApk!, { expectedAppId: SAMPLE });
+    assert.equal(installed.appId, SAMPLE);
     await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
     let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'sign_in'));
     assert.equal(obs.foregroundApp, SAMPLE);

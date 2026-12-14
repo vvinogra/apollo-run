@@ -33,7 +33,10 @@ test('smoke: Android emulator', { skip: !android && 'set APPOLO_SMOKE_ANDROID=<s
 });
 
 const ios = process.env['APPOLO_SMOKE_IOS'];
-test('smoke: iOS simulator', { skip: !ios && 'set APPOLO_SMOKE_IOS=<udid>' }, async () => {
+test('smoke: iOS simulator', { skip: !ios && 'set APPOLO_SMOKE_IOS=<udid>' }, async (t) => {
+  const started = Date.now();
   const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: { consent: true } }).start();
+  // CI gives the runner a long readiness budget; print the real start time so a slowdown shows.
+  t.diagnostic(`iOS driver started in ${Math.round((Date.now() - started) / 1000)}s`);
   try { await smoke(driver); } finally { await driver.dispose(); }
 });

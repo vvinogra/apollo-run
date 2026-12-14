@@ -167,7 +167,9 @@ object AppoloActions {
 
     /**
      * Empties the text field that has input focus with one ACTION_SET_TEXT. The field is looked up
-     * fresh on each try (it may re-render right after the tap that focused it), for up to 2s.
+     * fresh on each try (it may re-render right after the tap that focused it), for up to 2s. Each
+     * lookup or action can block on the accessibility timeout, so a missing field may take longer
+     * than 2s to report; the host's write timeout allows for that.
      */
     fun clearFocusedField() {
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "") }
@@ -187,34 +189,41 @@ object AppoloActions {
     }
 
     /**
-     * The editable node that has input focus, or null. Asks the system first: its input-focus lookup
-     * answers from the window that has input focus, which is never the keyboard's own window. Falls
-     * back to scanning the interactive windows, skipping input-method windows. A focused node that is
-     * not editable (a key of the on-screen keyboard, which can hold focus inside the keyboard's window
-     * and sits above the app in window order) is not a text field and cannot take ACTION_SET_TEXT.
+     * The text field that has input focus, or null. Asks the system first: it resolves input focus to
+     * the window that has it, which is not the on-screen keyboard's (an answer from the client-side
+     * cache that lies in a keyboard window is ignored). Falls back to scanning the interactive
+     * windows, the focused window first, skipping input-method windows. The keyboard's window sits
+     * above the app's and can hold a focused node of its own (a key), which cannot take
+     * ACTION_SET_TEXT: the first focused node in window order is not the field.
      */
     private fun focusedTextField(): AccessibilityNodeInfo? {
         val automation = DeviceCache.uiAutomation
         try {
             ensureInteractiveWindows()
-            automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { if (it.isEditable) return it }
+            automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                if (isTextField(it) && it.window?.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return it
+            }
         } catch (_: Exception) {
             // Fall through to the window scan.
         }
         val windows = try { automation.windows } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
-        for (window in windows) {
+        for (window in windows.sortedByDescending { it.isFocused }) {
             if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
-            focusedEditable(window.root)?.let { return it }
+            focusedTextField(window.root)?.let { return it }
         }
-        return if (windows.isEmpty()) focusedEditable(automation.rootInActiveWindow) else null
+        return if (windows.isEmpty()) focusedTextField(automation.rootInActiveWindow) else null
     }
 
-    private fun focusedEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    private fun focusedTextField(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.isFocused && node.isEditable) return node
-        for (i in 0 until node.childCount) focusedEditable(node.getChild(i))?.let { return it }
+        if (node.isFocused && isTextField(node)) return node
+        for (i in 0 until node.childCount) focusedTextField(node.getChild(i))?.let { return it }
         return null
     }
+
+    /** Editable, or a custom view that offers ACTION_SET_TEXT without reporting itself editable. */
+    private fun isTextField(node: AccessibilityNodeInfo): Boolean =
+        node.isEditable || node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
 
     fun openDeepLink(url: String, packageName: String?) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

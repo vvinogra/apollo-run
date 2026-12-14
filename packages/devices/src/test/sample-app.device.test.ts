@@ -97,8 +97,10 @@ test('sample app on Android: input_text with clear replaces the text while the k
   try {
     await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
     let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    // What the agent does on a fresh screen: one tap, then input with clear at once, while the
+    // keyboard is coming up (the CI end-to-end run failed here with "ACTION_SET_TEXT was refused").
     await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
-    await driver.perform({ type: 'input_text', text: 'first@example.com' });
+    await driver.perform({ type: 'input_text', text: 'first@example.com', clear: true });
     obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === 'first@example.com'));
     assert.equal(byId(obs, 'email').text, 'first@example.com');
     // The keyboard's window sits above the app's and can hold a focused node of its own: clearing

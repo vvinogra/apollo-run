@@ -12,7 +12,7 @@ import { resolveAdbPath } from '../android/adb.js';
 import { DriverActionError } from '../types.js';
 
 /**
- * On-device checks of the environment actions (openspec/changes/add-environment-actions) and the
+ * On-device checks of the environment actions (openspec/specs/environment-actions) and the
  * capture proxy (add-network-capture) on a real Android emulator: what each action changes on the
  * device is read back with adb, not taken from the driver's word. Skipped unless a device is named:
  *   APPOLO_SMOKE_ANDROID=emulator-5554 npm test -w @appolo/devices

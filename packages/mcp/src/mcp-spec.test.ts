@@ -1,5 +1,5 @@
-// Scenario coverage for the mcp-server spec (openspec/changes/add-mcp-server/specs/mcp-server/spec.md,
-// openspec/specs/mcp-server/spec.md once the change is archived). Every scenario of the spec maps
+// Scenario coverage for the mcp-server spec (openspec/specs/mcp-server/spec.md; the change
+// add-mcp-server is archived). Every scenario of the spec maps
 // to the tests that prove it, as `<path from the repo root> > <test name>`, the name being the
 // test's first argument as written (a template literal's `${...}` included). Scenarios are listed
 // under their requirement, since two requirements have a scenario of the same name. The test at the
@@ -197,8 +197,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..', '..');
 /** This file, as the map names it. */
 const SELF = 'packages/mcp/src/mcp-spec.test.ts';
-/** The spec: the change's while it is proposed, the merged one once it is archived. */
-const SPECS = ['openspec/changes/add-mcp-server/specs/mcp-server/spec.md', 'openspec/specs/mcp-server/spec.md'];
+/** The spec (the add-mcp-server change is archived into it). */
+const SPECS = ['openspec/specs/mcp-server/spec.md'];
 
 /** `s` as regular expression source that matches it literally. */
 const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

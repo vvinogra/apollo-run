@@ -2,7 +2,7 @@
 
 The appolo-run MCP server. A coding agent (Claude Code, Codex, Cursor, ...) starts it over stdio
 and calls its tools to run, inspect and fix mobile tests. Requirements:
-`openspec/changes/add-mcp-server/specs/mcp-server/spec.md`.
+`openspec/specs/mcp-server/spec.md`.
 
 ## Run
 

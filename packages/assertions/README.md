@@ -3,7 +3,7 @@
 Deterministic `assert:` steps. A selector engine finds nodes in the live UI hierarchy and
 evaluators decide pass or fail from an `Observation` alone. Nothing here takes a model client,
 so an assertion never makes a model call. Requirements:
-`openspec/changes/add-deterministic-assertions/`.
+`openspec/specs/assertions/`.
 
 ```ts
 import { waitForAssertion } from '@appolo/assertions';

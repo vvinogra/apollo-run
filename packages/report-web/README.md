@@ -2,7 +2,7 @@
 
 Local report viewer for an `appolo run` artifacts dir: the runs it holds, each run's tests, and a
 test's step timeline with screenshots and, when the run was recorded (`appolo run --record-video`),
-its video in step with the steps. Requirements: `openspec/changes/add-report-web`.
+its video in step with the steps. Requirements: `openspec/specs/report-web/spec.md`.
 
 ```ts
 import { serveReport } from '@appolo/report-web';

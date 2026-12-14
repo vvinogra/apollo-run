@@ -2,7 +2,8 @@
  * @appolo/mcp: the appolo-run MCP server (stdio). `createServer` builds a server with every tool
  * in the registry; `runStdio` serves it on stdin/stdout; the `appolo-mcp` bin wires both to the
  * process. Tools so far: `version`, `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`,
- * `inspect_trace`. Planned: diagnose, generate_test, and host-agent observe/act (no API key needed).
+ * `inspect_trace`, and host-agent `list_devices`, `acquire_device`, `observe`, `act`, `release_device`
+ * (no API key needed). Planned: diagnose, generate_test.
  */
 export { createServer, MAX_TOOL_INPUT_ELEMENTS, type CreateServerOptions, type Output, type ServerBaseDeps, type ServerDeps } from './server.js';
 export {
@@ -20,7 +21,42 @@ export {
   type ToolHost,
   type ToolImage,
 } from './registry.js';
-export { BUILTIN_TOOLS, getRunTool, inspectTraceTool, listTestsTool, runSuiteTool, runTestTool, stopRunTool, versionTool } from './tools/index.js';
+export {
+  acquireDeviceTool,
+  actTool,
+  BUILTIN_TOOLS,
+  getRunTool,
+  inspectTraceTool,
+  listDevicesTool,
+  listTestsTool,
+  observeTool,
+  releaseDeviceTool,
+  runSuiteTool,
+  runTestTool,
+  stopRunTool,
+  versionTool,
+} from './tools/index.js';
+export {
+  APP_ID,
+  describeAction,
+  HOST_ACQUIRE_TIMEOUT_MS,
+  HOST_IDLE_TIMEOUT_MS,
+  HOST_SESSION_ID,
+  MAX_HOST_SCREENSHOT_BYTES,
+  HostAction,
+  HostObservation,
+  hostPolicy,
+  HostRefusal,
+  HostScreenshot,
+  HostSession,
+  HostSessions,
+  HostTarget,
+  MAX_ENDED_SESSIONS,
+  toIntent,
+  type AcquireRequest,
+  type HostCallContext,
+  type HostSessionsDeps,
+} from './host.js';
 export {
   CLI_ARTIFACTS_DIR,
   CLI_RUN_ID,
@@ -55,11 +91,14 @@ export {
   type RunServiceOptions,
 } from './runs.js';
 export {
+  DEFAULT_HOST_ALLOW,
   DEFAULT_RUN_LIMITS,
+  HOST_ALLOW_KEYS,
   loadRunLimits,
   MAX_CONCURRENT_RUNS,
   MAX_CONFIG_RUN_COST_USD,
   MAX_CONFIG_SERVER_COST_USD,
+  type HostAllow,
   type LoadedRunLimits,
   type RunLimits,
 } from './run-config.js';

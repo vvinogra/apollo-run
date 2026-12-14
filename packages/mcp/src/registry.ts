@@ -84,7 +84,7 @@ export interface ToolContext {
    * Updates after the call has returned are dropped.
    */
   readonly progress: ((update: ProgressUpdate) => void) | undefined;
-  /** The server's test runs and device pool (run tools). */
+  /** The server's test runs, device pool and host-agent sessions (`runs.host`). */
   readonly runs: RunService;
   /**
    * Send `image` as an image content block after the result's JSON text, e.g. a screenshot. It is

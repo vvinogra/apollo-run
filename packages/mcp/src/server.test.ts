@@ -88,7 +88,7 @@ test('version reports the workspace found from cwd, like the CLI', async (t) => 
     name: PACKAGE_INFO.name,
     version: PACKAGE_INFO.version,
     node: process.versions.node,
-    tools: ['version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run', 'inspect_trace'],
+    tools: ['version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run', 'inspect_trace', 'list_devices', 'acquire_device', 'observe', 'act', 'release_device'],
     workspace: { root, testsDir: path.join(root, '.appolo', 'tests') },
   });
   assert.deepEqual(JSON.parse(text(result)), result.structuredContent);

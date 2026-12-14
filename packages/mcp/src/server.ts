@@ -75,7 +75,9 @@ const INSTRUCTIONS =
   'Call `version` to check the server and see which appolo workspace it will use, `list_tests` to see the tests. ' +
   '`run_test` and `run_suite` start a run on a real device and spend model budget (capped per run); they return a run id at once. ' +
   'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
-  '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw).';
+  '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). ' +
+  'To drive a device yourself (no appolo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
+  '(element list and screenshot) and `act` (one action, an element by its [index] or a point), and `release_device` when done.';
 
 /** One MCP server with every tool registered. Cheap: `serveStdio` builds one per connection. */
 export function createServer(deps: ServerDeps, options: CreateServerOptions = {}): McpServer {

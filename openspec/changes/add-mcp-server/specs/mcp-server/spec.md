@@ -95,11 +95,27 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
 
 ### Requirement: Host-agent mode
-`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured.
+`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set
 - **THEN** observe and act still work
+
+#### Scenario: Stale index
+- **WHEN** act names an element index and the screen no longer shows that element as the last observation did
+- **THEN** the call is a tool error and nothing is performed
+
+#### Scenario: Outside the app
+- **WHEN** act launches an app other than the session's, or asks for clearState without the user's opt-in
+- **THEN** the call is refused and nothing reaches the device
+
+#### Scenario: Device used by a run
+- **WHEN** a run of the server holds the only matching device and the agent calls acquire_device
+- **THEN** the call is refused, saying a run uses the device
+
+#### Scenario: Idle session
+- **WHEN** a host session has no observe or act call for 10 minutes
+- **THEN** its device is released and later calls on it say the session ended
 
 ### Requirement: Diagnose
 `diagnose` SHALL check host tools, devices and drivers and return each problem with a fix.

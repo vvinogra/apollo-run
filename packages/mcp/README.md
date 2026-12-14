@@ -34,9 +34,13 @@ their abort listeners run, but does not wait for their cleanup.
 | `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `stop_run` | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
+| `list_devices` | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
+| `acquire_device` | Host-agent mode: lease a device for `observe` / `act` (from the runs' pool); returns a session id | not destructive, closed-world |
+| `observe` | The session's screen: the agent's compact element list and the screenshot as an image | read-only, idempotent, closed-world |
+| `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
+| `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
 
-Planned (later beads): `diagnose`, `generate_test`, and host-agent `observe` / `act` (no API key
-needed).
+Planned (later beads): `diagnose`, `generate_test`.
 
 ### Runs
 
@@ -91,17 +95,23 @@ tests by paths that stay inside the tests directory.
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
+    allow:                   # host-agent act only (see Host-agent mode); every key defaults to false
+      clear_state: true      # launch_app with clearState
+      # deep_links, set_permissions, leave_app (home), device_settings, biometrics
   ```
 
   The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
   in the checkout) is not trusted and its section is ignored; the workspace's
   `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
   apply without a restart.
-- **Devices.** One device pool per server, created when the first test needs a device and shared
-  by every run; each test releases its device when it ends, so an idle server holds none.
+- **Devices.** One device pool per server, created when the first test (or `list_devices`,
+  `acquire_device`) needs a device and shared by every run and the host session; each test
+  releases its device when it ends, so an idle server holds none. A run that needs the device the
+  host session holds waits for it (`release_device`, the idle timeout).
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
   test starts, the reports are written, the outcome is `cancelled`. Server shutdown does the same
-  to every run, waits for them to end, then releases the device pool. The runs and the pool
+  to every run and ends the host session (its device is released first), waits for them to end,
+  then releases the device pool. The runs and the pool
   release are tracked like tool calls, so this happens within the shutdown's 5 s bound (after it
   the process exits anyway). If runs are still ending 1.5 s before that bound (3.5 s; half the
   bound when it is under 3 s), the pool's release starts anyway, so the release starts before the
@@ -203,6 +213,56 @@ same way.
   A value not found (or past the 128 masked per call) may stay in the text: its key is listed in
   `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent.
 
+### Host-agent mode
+
+The host's own model drives a device: no appolo model, provider key or budget is involved, so it
+works with no models config at all (artemis's host-agent idea, written from scratch here).
+`acquire_device { platform?, deviceId?, app?, env? }` leases a device and starts its driver;
+`observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
+it; `release_device { session }` gives it back.
+
+- **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
+  that holds a device). The device comes from the pool the runs use, so a run and the host session
+  never hold one device at once: a device a run of this server leases is refused (`list_devices`
+  marks it `inUse: run`), and acquire picks another matching device when one is free. A device
+  locked by another process is waited for, at most 180 s. A session ends on `release_device`,
+  after 10 minutes without an `observe` or `act` call, or at shutdown (before the pool's release);
+  a call on an ended session says why it ended. One `observe` or `act` runs at a time per session.
+  `release_device` cancels one still running; the device is then reset when it is given back.
+- **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
+  and the agent's own element list (`formatObservation`, grounder mode: every visible element with
+  text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
+  `(n more elements not listed)`), as `[12] Button "Sign in" id="login" @(40,900,1000,120)`. The
+  screenshot follows as an image block (PNG or JPEG, at most 1.5 MiB; otherwise `screenshot.note`
+  says why). Every observation has a `seq`; indices refer to the latest one.
+- **Act.** `action` is the planner's action schema (`ACTION_VARIANTS` in `@appolo/agent`: tap,
+  long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
+  home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
+  set_appearance, set_locale, set_permissions, set_network, biometric, wait), strict, with each
+  `target` / `to` an element `{ index }` or a point `{ x, y }` in screen units. It becomes device
+  actions as the live loop does (`intentToAction`: input_text with a target taps the field first, a
+  swipe without one scrolls the whole screen). An index must be listed in the latest observation,
+  and is checked against a fresh one first (`validateTarget`, as pro does): found in place or moved,
+  the action uses where it is now; gone or ambiguous, the call is refused and nothing is done. A
+  point outside the screen is refused. A device error stops the action's remaining device actions
+  and is returned in `error`; a fresh observation always follows (its screenshot only with
+  `includeScreenshot`).
+- **Policy.** The planner's ActionPolicy (`policyViolation`), with its defaults: `launch_app`,
+  `kill_app` and `set_permissions` only for the session's app (`app`, else the env's app for the
+  device's platform; none: nothing may be launched), and deep links, `set_permissions`,
+  `clearState`, leaving the app (`home`, keys such as `app_switch`), device settings and biometrics
+  refused unless the user's `mcp.allow` grants them (see the `mcp:` section above; read at acquire).
+  No tool argument can widen it. A refused action is a tool error; nothing reaches the device. The
+  foreground app is reported, not enforced (the live loop's outside-the-app rule is not applied).
+- **Secrets.** The session's env is `env`, else the workspace's default (dev, or the only one);
+  its secret values are added to the server's redactor at acquire, and `acquire_device` lists the
+  names that are set. `input_text` text and `deep_link` urls may use `${secrets.name}`: resolved
+  from the vault as the runner does (`secretsForStep`), the device gets the value, the result
+  keeps the placeholder. A secret that is not set, or any placeholder in a session without an env,
+  is refused before anything is typed. Element lists and errors are scrubbed with the vault, then
+  redacted. Pixels cannot be: an observation whose text had anything masked sends no screenshot,
+  and once a secret was typed the session sends none for the rest of its life.
+
 ### Adding a tool
 
 Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOOLS`
@@ -257,8 +317,12 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, no
   agent opt-ins (`appolo run --allow`: a run gets only the user-level config's `allow:`, under the
   CLI's trust rule), and env, suite and test arguments that cannot name a file outside the
-  workspace. `stop_run` is not marked destructive (stopping is the safe direction) and `get_run`,
-  `list_tests` and `inspect_trace` are read-only.
+  workspace. `act` taps and types in the app, so it is destructive and open-world too (the app may
+  reach the network); it spends nothing, and the planner's policy, widened only by the user's
+  `mcp.allow`, keeps it inside the session's app. `acquire_device` and `release_device` are not
+  destructive (a lease, the driver's helper apps). `stop_run` is not marked destructive (stopping is
+  the safe direction) and `get_run`, `list_tests`, `inspect_trace`, `list_devices` and `observe` are
+  read-only.
   Hints are not a security boundary.
 - **Secrets.** Tools never return env or secret values, and results are filtered to their declared
   schema. Every string of a tool result, tool error text and stderr logs (crashes included) pass

@@ -24,11 +24,15 @@ import {
 } from '@appolo/runner';
 import { findWorkspace, isWithin, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
+import { HostSessions, type HostSessionsDeps } from './host.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
 
-/** A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down. */
-export type McpPool = DevicePool & { releaseAll?(): Promise<void> };
+/**
+ * A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down, `leased`
+ * (LocalDevicePool) tells host sessions which devices this process's runs hold.
+ */
+export type McpPool = DevicePool & { releaseAll?(): Promise<void>; leased?(): string[] };
 
 /** How runs are made; tests inject fakes. */
 export interface RunServiceOptions {
@@ -49,6 +53,8 @@ export interface RunServiceOptions {
   runId?(): string;
   /** Makes a run. Default: `runFromOptions` (tests replace it to reach what a real run cannot, such as a throw). */
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
+  /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
+  host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable'>;
 }
 
 export interface RunServiceDeps {
@@ -458,9 +464,11 @@ export class Run {
   }
 }
 
-/** Starts, tracks and stops runs; owns the device pool. See the top of this file. */
+/** Starts, tracks and stops runs; owns the device pool and the host-agent sessions. See the top of this file. */
 export class RunService {
   readonly #deps: RunServiceDeps;
+  /** Host-agent sessions (observe / act): they lease from this service's pool, so a run and a session never share a device. */
+  readonly host: HostSessions;
   readonly #runs = new Map<string, Run>();
   #pool: McpPool | undefined;
   /** Set when the pool's release starts at shutdown: no pool is created after it. */
@@ -470,6 +478,14 @@ export class RunService {
 
   constructor(deps: RunServiceDeps) {
     this.#deps = deps;
+    this.host = new HostSessions({
+      pool: () => this.#pooled(),
+      limits: (workspace) => this.limits(workspace),
+      env: deps.env,
+      inflight: deps.inflight,
+      log: deps.log,
+      ...deps.options?.host,
+    });
     if (deps.shutdown.aborted) this.#close();
     else deps.shutdown.addEventListener('abort', () => this.#close(), { once: true });
   }
@@ -541,6 +557,14 @@ export class RunService {
     run.done = this.#deps.inflight.track(this.#execute(run, addSecret));
     this.#deps.log(`run ${run.id} started (${request.tool}, cost limit ${usd(limitUsd)} USD)`);
     return run;
+  }
+
+  /**
+   * The device pool runs and host sessions share, created on first need (`createPool`). Throws once
+   * it was released at shutdown.
+   */
+  pool(): McpPool {
+    return this.#pooled();
   }
 
   /** A run by id, or the latest one started when `id` is undefined. */
@@ -710,21 +734,23 @@ export class RunService {
   }
 
   /**
-   * Shutdown: cancel every run, wait for them to end, then release the pool. If runs are still
-   * ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release starts anyway, so
-   * it starts before shutdown's bound ends the process; from then on no pool is created.
+   * Shutdown: cancel every run and end the host session, wait for them, then release the pool. If
+   * runs are still ending `poolReleaseDelayMs(closeTimeoutMs)` after shutdown began, the release
+   * starts anyway, so it starts before shutdown's bound ends the process; from then on no pool is
+   * created.
    */
   #close(): void {
     const reason = this.#deps.shutdown.reason instanceof Error ? this.#deps.shutdown.reason.message : 'the server is shutting down';
     const running = [...this.#runs.values()].filter((r) => !r.ended);
     for (const run of running) this.stop(run, reason);
+    const hostReleased = this.host.close(reason);
     if (!running.length && !this.#pool) return;
     const delayMs = poolReleaseDelayMs(this.#closeTimeoutMs);
     this.#deps.inflight.track(
       (async () => {
         let timer: NodeJS.Timeout | undefined;
         const late = await Promise.race([
-          Promise.allSettled(running.map((r) => r.done)).then(() => false),
+          Promise.allSettled([...running.map((r) => r.done), hostReleased]).then(() => false),
           new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(true), delayMs))),
         ]);
         clearTimeout(timer);

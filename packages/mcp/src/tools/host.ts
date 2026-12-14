@@ -1,0 +1,228 @@
+/**
+ * Host-agent tools: the host's own model drives a device, with no model or API key on this side.
+ * `list_devices` shows the devices, `acquire_device` leases one (from the pool the runs use),
+ * `observe` returns its screen as the agent's compact element list plus the screenshot, `act`
+ * performs one action of the planner's schema under the planner's ActionPolicy, and
+ * `release_device` gives the device back. See `../host.ts`.
+ */
+import { z } from 'zod';
+import { HOST_SESSION_ID, HostAction, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
+import { defineTool, type ToolContext } from '../registry.js';
+import { EnvName, PlatformArg } from './args.js';
+
+const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
+const DeviceIdArg = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, 'a device serial or simulator UDID')
+  .describe('The device id (adb serial or simulator UDID) from list_devices');
+
+const hostContext = (ctx: ToolContext): HostCallContext => ({
+  signal: ctx.signal,
+  redact: ctx.redact,
+  addSecret: ctx.addSecret,
+  attachImage: (image) => ctx.attachImage(image),
+  workspace: ctx.workspace,
+});
+
+const Device = z.object({
+  id: z.string(),
+  platform: z.string(),
+  kind: z.string(),
+  name: z.string(),
+  osVersion: z.string(),
+});
+
+export const listDevicesTool = defineTool({
+  name: 'list_devices',
+  title: 'List devices',
+  description:
+    'List the Android devices and emulators (adb) and iOS simulators and devices this machine can test on, with their state ' +
+    '(ready, offline, unauthorized, booting, shutdown, ...) and whether a run or the host session of this server is using them. ' +
+    'Read-only. Pass a ready device\'s id to acquire_device, or to run_test as device.',
+  input: z.object({ platform: PlatformArg.optional().describe('Only devices of this platform') }),
+  output: z.object({
+    devices: z.array(
+      Device.extend({
+        state: z.string(),
+        /** Why it is not ready, in words a user can act on. */
+        stateReason: z.string().nullable(),
+        /** `run`: a run of this server leases it; `host`: the host session does. Other processes' leases are not seen. */
+        inUse: z.enum(['run', 'host']).nullable(),
+      }),
+    ),
+    hostSession: z.object({ session: z.string(), deviceId: z.string() }).nullable(),
+  }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async run(input, ctx) {
+    const pool = ctx.runs.pool();
+    const devices = await pool.list();
+    const leased = new Set(pool.leased?.() ?? []);
+    const host = ctx.runs.host.active;
+    return {
+      devices: devices
+        .filter((d) => !input.platform || d.platform === input.platform)
+        .map((d) => ({
+          id: d.id,
+          platform: d.platform,
+          kind: d.kind,
+          name: d.name,
+          osVersion: d.osVersion,
+          state: d.state ?? 'ready',
+          stateReason: d.stateReason ?? null,
+          inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
+        })),
+      hostSession: host ? { session: host.id, deviceId: host.device.id } : null,
+    };
+  },
+});
+
+export const acquireDeviceTool = defineTool({
+  name: 'acquire_device',
+  title: 'Acquire a device for observe and act',
+  description:
+    'Lease a device and start its driver, for driving it yourself with observe and act (host-agent mode: no model or API key ' +
+    'is needed on the appolo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
+    '`app` is the app id (package name or bundle id) the session may launch, stop and grant permissions to (default: the env\'s ' +
+    'app for the device\'s platform); `env` names the workspace env whose secrets act may type as ${secrets.name} (default: dev, or ' +
+    'the only env). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
+  input: z.object({
+    platform: PlatformArg.optional().describe('Lease a device of this platform'),
+    deviceId: DeviceIdArg.optional(),
+    app: z
+      .string()
+      .min(3)
+      .max(200)
+      .optional()
+      .describe('The app under test: launch_app, kill_app and set_permissions may name only it'),
+    env: EnvName.optional().describe('Env whose secrets ${secrets.name} placeholders in act are typed from (default: dev, or the only env)'),
+  }),
+  output: z.object({
+    session: z.string(),
+    device: Device,
+    /** The apps launch_app, kill_app and set_permissions may name. */
+    appIds: z.array(z.string()),
+    /** The env whose secrets act may type, or null. */
+    env: z.string().nullable(),
+    /** Secret names usable as ${secrets.name} in act's text (names only). */
+    secrets: z.array(z.string()),
+    /** What act may do beyond the app (the user's mcp.allow opt-ins). */
+    allowed: z.object({
+      deepLinks: z.boolean(),
+      setPermissions: z.boolean(),
+      clearState: z.boolean(),
+      leaveApp: z.boolean(),
+      deviceSettings: z.boolean(),
+      biometrics: z.boolean(),
+    }),
+    idleTimeoutS: z.number(),
+    next: z.string(),
+  }),
+  hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const s = await ctx.runs.host.acquire(
+      {
+        ...(input.platform ? { platform: input.platform } : {}),
+        ...(input.deviceId ? { deviceId: input.deviceId } : {}),
+        ...(input.app ? { app: input.app } : {}),
+        ...(input.env ? { env: input.env } : {}),
+      },
+      hostContext(ctx),
+    );
+    const p = s.policy;
+    return {
+      session: s.id,
+      device: { id: s.device.id, platform: s.device.platform, kind: s.device.kind, name: s.device.name, osVersion: s.device.osVersion },
+      appIds: [...s.appIds],
+      env: s.env?.name ?? null,
+      secrets: [...s.secretNames],
+      allowed: {
+        deepLinks: p.allowDeepLinks ?? false,
+        setPermissions: p.allowSetPermissions ?? false,
+        clearState: p.allowClearState ?? false,
+        leaveApp: p.allowLeaveApp ?? false,
+        deviceSettings: p.allowDeviceSettings ?? false,
+        biometrics: p.allowBiometrics ?? false,
+      },
+      idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
+      next: s.appIds.length
+        ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
+        : `Call observe with session "${s.id}". No app id: launch_app is refused; pass app to acquire_device to allow it.`,
+    };
+  },
+});
+
+export const releaseDeviceTool = defineTool({
+  name: 'release_device',
+  title: 'Release the host session\'s device',
+  description: 'End a host session and give its device back (an observe or act call still running is cancelled). Idempotent.',
+  input: z.object({ session: SessionArg }),
+  output: z.object({
+    session: z.string(),
+    /** The device given back now; null when the session had already ended. */
+    deviceId: z.string().nullable(),
+    /** Why the session had already ended (idle, server shutdown, an earlier release), else null. */
+    alreadyEnded: z.string().nullable(),
+  }),
+  hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async run(input, ctx) {
+    const { deviceId, alreadyEnded } = await ctx.runs.host.release(input.session);
+    return { session: input.session, deviceId, alreadyEnded };
+  },
+});
+
+export const observeTool = defineTool({
+  name: 'observe',
+  title: 'Observe the device screen',
+  description:
+    'The session device\'s screen once it is stable: the foreground app, the screen size and the element list (one line per ' +
+    'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
+    'is false. Name an element in act by its [index] in the latest observation. Secret values are masked; a screenshot that may ' +
+    'show one is not sent (screenshot.note says why). Needs no model or API key.',
+  input: z.object({
+    session: SessionArg,
+    includeScreenshot: z.boolean().optional().describe('Send the screenshot as an image (default true)'),
+  }),
+  output: z.object({ session: z.string(), observation: HostObservation, screenshot: HostScreenshot }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.observe(session, input.includeScreenshot ?? true, hostContext(ctx));
+    return { session: session.id, ...result };
+  },
+});
+
+export const actTool = defineTool({
+  name: 'act',
+  title: 'Perform one action on the device',
+  description:
+    'Perform one action on the session\'s device: the appolo planner\'s actions (tap, long_press, input_text, erase_text, swipe to ' +
+    'scroll, drag, pinch, back, home, hide_keyboard, press_key, launch_app, kill_app, deep_link, set_permissions, wait, ...), with ' +
+    'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
+    'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +
+    'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
+    'them. input_text may use ${secrets.name} placeholders of the session\'s env. Returns what was performed, any device error and a ' +
+    'fresh observation (its screenshot only with includeScreenshot). Needs no model or API key.',
+  input: z.object({
+    session: SessionArg,
+    action: HostAction,
+    includeScreenshot: z.boolean().optional().describe('Also send the screenshot after the action (default false)'),
+  }),
+  output: z.object({
+    session: z.string(),
+    action: z.string(),
+    /** The device actions performed, in order (typed text as given, placeholders kept). */
+    performed: z.array(z.string()),
+    /** The device's error, when an action failed; the rest of the action was not performed. */
+    error: z.string().nullable(),
+    observation: HostObservation,
+    screenshot: HostScreenshot,
+  }),
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.act(session, input.action as Parameters<typeof host.act>[1], input.includeScreenshot ?? false, hostContext(ctx));
+    return { session: session.id, ...result };
+  },
+});

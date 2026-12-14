@@ -32,6 +32,9 @@ export interface FormattedObservation {
 
 const INTERACTIVE_ROLE = /button|image|icon|edit|text_?field|search|switch|check|radio|toggle|tab|link|menu|cell|slider|spinner|picker|seek/i;
 
+/** Roles that name a control, so `clickable` adds nothing (unlike `image` or a `TableRow`). */
+const CONTROL_ROLE = /button|edit|switch|check|radio|toggle|slider|seek|spinner|link/i;
+
 function area(n: UiNode): number {
   return Math.max(0, n.bounds.width) * Math.max(0, n.bounds.height);
 }
@@ -129,7 +132,8 @@ export function formatNode(n: UiNode, mode: ObservationMode, scrub: Scrub, maxFi
   if (!n.enabled) parts.push('disabled');
   if (n.editable) parts.push('editable');
   if (n.scrollable) parts.push('scrollable');
-  if (n.clickable && !INTERACTIVE_ROLE.test(n.role) && !n.editable) parts.push('clickable');
+  // Controls are clickable by nature; say so only for other views (a clickable icon or text).
+  if (n.clickable && !CONTROL_ROLE.test(shortRole(n.role)) && !n.editable) parts.push('clickable');
   if (n.checked !== undefined) parts.push(n.checked ? 'checked' : 'unchecked');
   if (n.selected) parts.push('selected');
   if (n.focused) parts.push('focused');

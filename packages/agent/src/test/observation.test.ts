@@ -248,4 +248,10 @@ test('a label inside a clickable tab keeps the edge-band priority, and plain cli
   assert.match(out.text, /^\[1\] TextView "Profile" @\(0,2300,270,100\)$/m);
   const link = node({ index: 2, role: 'android.widget.TextView', text: 'Need help?', clickable: true });
   assert.match(formatObservation(observation([link]), { mode: 'planner' }).text, /^\[2\] TextView "Need help\?" @\(0,0,100,50\) clickable$/m);
+  // A clickable icon says so; a clickable Button does not repeat it.
+  const icon = node({ index: 3, role: 'android.widget.ImageView', label: 'Settings', clickable: true });
+  const btn = node({ index: 4, role: 'android.widget.Button', text: 'OK', clickable: true });
+  const text = formatObservation(observation([icon, btn]), { mode: 'planner' }).text;
+  assert.match(text, /^\[3\] ImageView label="Settings" @\(0,0,100,50\) clickable$/m);
+  assert.match(text, /^\[4\] Button "OK" @\(0,0,100,50\)$/m);
 });

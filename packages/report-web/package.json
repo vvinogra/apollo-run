@@ -3,13 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Local report web app: steps synced with video, device logs, LLM cost.",
+  "description": "Local report viewer: runs, tests, step timeline and screenshots from appolo's artifacts, served read-only on loopback.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test --experimental-strip-types 'src/**/*.test.ts'",
+    "pretest": "tsc -b tsconfig.json",
+    "test": "node --test 'dist/**/*.test.js'",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
-  "dependencies": {}
+  "dependencies": {
+    "@appolo/security": "0.0.0"
+  },
+  "devDependencies": {
+    "@appolo/runner": "0.0.0",
+    "@appolo/spec": "0.0.0"
+  }
 }

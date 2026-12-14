@@ -4,7 +4,8 @@ A run must be easy to review: finalrun's React report syncs video and steps; art
 
 ## What Changes
 
-- Port finalrun's report app (React + Vite)
+- Port finalrun's report app (its view model, layout and styles) as static HTML and TypeScript built by `tsc`, without React or Vite: runs, tests, step timeline and screenshots read from `summary.json` and `events.jsonl`
+- Serve it read-only on loopback with `serveReport` (session token, CSP, no path traversal or HTML injection: finalrun #129)
 - Add verdict source (assertion, verifier, model), cost per step, cache hit or live
 - Live progress via server-sent events (finalrun #106)
 - Fix black frame on seek (#107)

@@ -2,7 +2,7 @@
 
 ## 1. report-web
 
-- [ ] 1.1 Port report app
+- [x] 1.1 Port report app
 - [ ] 1.2 Verdict, cost and cache fields
 - [ ] 1.3 SSE progress
 - [ ] 1.4 Seek fix

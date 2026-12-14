@@ -25,6 +25,7 @@ import { assertAppId, assertFinite, assertLocale } from '../core/quote.js';
 import { expectedChecksum, helperInstallFromEnv, installHelper, type HelperInstallOptions } from '../core/integrity.js';
 import { GrpcDriverClient } from '../grpc/client.js';
 import { apnsPayload, assertPushContent } from '../core/push.js';
+import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 
@@ -64,6 +65,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   private readonly simctl: Simctl;
   private readonly spawn: Spawner;
   private readonly ports: PortAllocator;
+  private images: ImageStage | null = null;
   private readonly artifacts: IosDriverArtifacts;
   private readonly readinessTimeoutMs: number;
   private readonly readinessPollMs: number;
@@ -264,6 +266,19 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       case 'biometric':
         await this.biometric(action.result, signal);
         return true;
+      case 'inject_image': {
+        if (action.to === 'camera') throw new DriverActionError('inject_image', 'the iOS simulator has no camera: use to: gallery and pick the image in the app');
+        if (action.to !== 'gallery') throw new DriverActionError('inject_image', `unknown target ${JSON.stringify(action.to)}: camera or gallery`);
+        this.assertAlive();
+        if (!this.images) {
+          const images = new ImageStage();
+          this.images = images;
+          this.cleanup.add('images', () => { images.dispose(); this.images = null; });
+        }
+        const image = this.images.stage('inject_image', action.path);
+        await this.hostAction('inject_image', ['addmedia', u, image.path], signal);
+        return true;
+      }
       case 'send_push': {
         assertAppId(action.appId);
         assertPushContent(action);

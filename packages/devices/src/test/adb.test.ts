@@ -97,4 +97,7 @@ test('media push and reverse forwards use fixed argument shapes', async () => {
   await assert.rejects(adb.emu('emulator-5554', ['network', 'status']), /no emulator/);
   assert.equal(adb.remoteServer, false);
   assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '10.0.0.2' } }).remoteServer, true);
+  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_HOST: '127.0.0.1' } }).remoteServer, false);
+  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_SOCKET: 'tcp:10.0.0.2:5037' } }).remoteServer, true);
+  assert.equal(new Adb({ adbPath: 'adb', run: host.run, env: { ADB_SERVER_SOCKET: 'tcp:localhost:5037' } }).remoteServer, false);
 });

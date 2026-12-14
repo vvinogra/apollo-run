@@ -11,6 +11,19 @@ Runs the selected tests (all tests when no paths are given) and writes `junit.xm
 (default `./artifacts`). Run `appolo --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
 
+Ctrl-C (or SIGTERM):
+
+- The first cancels the run (`appolo: cancelling the run (stopping the devices, writing
+  reports)`). The device drivers stop at once on that signal (their on-device driver processes,
+  port forwards and recorders), so the step in progress is cut short instead of finishing. No
+  more tests start, each started test's artifacts and the reports are written, and the run exits
+  2 (a cancelled run). Changed with `--record-video`: before, the drivers exited the process on
+  the first signal, so a run on real devices exited 130 on the first Ctrl-C, with no reports; it
+  now exits 2.
+- A second one exits 130 without waiting for the run, once the device pool has released its
+  devices (at most 2 s). So does one that comes while the devices are released at the end of the
+  run.
+
 Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 
 1. `--models <file>`: trusted, unless the file (its path or its realpath) is inside the workspace.

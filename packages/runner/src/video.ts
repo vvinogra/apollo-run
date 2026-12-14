@@ -15,6 +15,11 @@
 //
 // Windows: a dot-name does not hide a file there (only the report server refuses it), and a file
 // the recorder still has open cannot be deleted (EBUSY): the sink warns and deletes it at `finish`.
+//
+// iOS simulators: a recording counts as stopped cleanly when `xcrun simctl io recordVideo` exits 0
+// on SIGINT (IosSimulatorDriver, ScreenRecording). That it does is assumed, not verified on macOS
+// here: if it exits with another code, every simulator video is dropped with a `recording` warning
+// (never kept broken). TODO(appolo-9al.8): confirm it in the iOS simulator CI job (on device).
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Driver } from '@appolo/devices';
@@ -60,10 +65,13 @@ export const usesSecrets = (test: Pick<CompiledTest, 'secrets' | 'deviceSecrets'
  *   - `startedAt`: when `startRecording` resolved. That is no bound of the first frame: a
  *     recorder's start answers once it survived a short startup check (300 ms), and scrcpy's first
  *     frame can come up to about a second after it launched, so after `startedAt`.
- *   - `stopRequestedAt`: just before `stopRecording` was called. The last frame is at or just
- *     after it, so `stopRequestedAt - duration` is the video's start, within the stop's own delay.
- *     A viewer uses it when it lies between `startRequestedAt` and `startedAt` + 2 s, and
- *     `startedAt` otherwise (a video cut short, or an older runner that wrote neither field).
+ *   - `stopRequestedAt`: just before `stopRecording` was called, or when the driver says its
+ *     recorder was told to stop (`RecordingStop.stopSentAt`) if that is earlier: dispose or a
+ *     signal's cleanup may have stopped it first (one Ctrl-C does, long before the runner's stop).
+ *     The last frame is at or just after it, so `stopRequestedAt - duration` is the video's start,
+ *     within the stop's own delay. A viewer uses it when it lies between `startRequestedAt` and
+ *     `startedAt` + 2 s, and `startedAt` otherwise (a video cut short, or an older runner that
+ *     wrote neither field).
  *   - `stoppedAt`: when `stopRecording` resolved.
  */
 export interface VideoEvent {
@@ -112,21 +120,21 @@ export interface Recordings {
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-type Bounded = { ok: true } | { ok: false; why: string; timedOut: boolean };
+type Bounded<T> = { ok: true; value: T } | { ok: false; why: string; timedOut: boolean };
 
-/** `call()`, or a failure once `ms` have passed on `clock` or `signal` fired. Never rejects. */
-async function bounded(call: () => Promise<unknown>, clock: Clock, ms: number, signal?: AbortSignal): Promise<Bounded> {
+/** `call()`'s value, or a failure once `ms` have passed on `clock` or `signal` fired. Never rejects. */
+async function bounded<T>(call: () => Promise<T>, clock: Clock, ms: number, signal?: AbortSignal): Promise<Bounded<T>> {
   let timer: unknown;
   let onAbort: (() => void) | undefined;
   // The real clock's timers are unref'd: hold the process while waiting on one.
   const keepAlive = clock.real ? setInterval(() => {}, 2 ** 31 - 1) : undefined;
   try {
     return await Promise.race([
-      Promise.resolve().then(call).then((): Bounded => ({ ok: true }), (err: unknown): Bounded => ({ ok: false, why: messageOf(err), timedOut: false })),
-      new Promise<Bounded>((resolve) => {
+      Promise.resolve().then(call).then((value): Bounded<T> => ({ ok: true, value }), (err: unknown): Bounded<T> => ({ ok: false, why: messageOf(err), timedOut: false })),
+      new Promise<Bounded<T>>((resolve) => {
         timer = clock.setTimeout(() => resolve({ ok: false, why: `no answer after ${ms} ms`, timedOut: true }), ms);
       }),
-      new Promise<Bounded>((resolve) => {
+      new Promise<Bounded<T>>((resolve) => {
         if (!signal) return;
         // Given up, not failed: the call may still succeed, so it is treated as timed out.
         onAbort = () => resolve({ ok: false, why: `the test stopped first: ${messageOf(signal.reason)}`, timedOut: true });
@@ -140,6 +148,12 @@ async function bounded(call: () => Promise<unknown>, clock: Clock, ms: number, s
     if (keepAlive) clearInterval(keepAlive);
   }
 }
+
+/**
+ * `epochMs` (a driver's `Date.now()` time) on `clock`: itself on the real clock; on another, as
+ * long before `clock.now()` as it is before `Date.now()`.
+ */
+const onClock = (clock: Clock, epochMs: number): number => (clock.real ? epochMs : clock.now() - Math.max(0, Date.now() - epochMs));
 
 const describe = (t: RecordingTarget): string => {
   const id = t.driver.device?.id ?? 'the device';
@@ -205,7 +219,7 @@ export async function startRecordings(opts: RecordingOptions): Promise<Recording
   return {
     stop: () => paused(async () => {
       await Promise.all(started.filter((s) => s.stop).map(async (s) => {
-        const stopRequestedAt = clock.now();
+        const calledAt = clock.now();
         const out = await bounded(() => s.target.driver.stopRecording(), clock, timeoutMs);
         if (s.startedAt === undefined || !out.ok) {
           if (s.startedAt !== undefined && !out.ok) {
@@ -214,6 +228,9 @@ export async function startRecordings(opts: RecordingOptions): Promise<Recording
           await discard(s.file, s.target.role);
           return;
         }
+        // A signal's cleanup or dispose may have stopped the recorder before this call: its last frame is from then.
+        const sentAt = out.value?.stopSentAt;
+        const stopRequestedAt = typeof sentAt === 'number' && Number.isFinite(sentAt) ? Math.min(calledAt, onClock(clock, sentAt)) : calledAt;
         emit({
           type: 'video', file: s.file, ...(s.target.role ? { device: s.target.role } : {}),
           startRequestedAt: s.startRequestedAt, startedAt: s.startedAt, stopRequestedAt, stoppedAt: clock.now(),

@@ -150,6 +150,16 @@ export interface InstalledApp {
   build?: string;
 }
 
+/** What `stopRecording` may report about the recording it stopped. */
+export interface RecordingStop {
+  /**
+   * When the recorder was first told to stop (sent SIGINT), epoch ms (`Date.now()`). Earlier than
+   * the stopRecording call when dispose or a signal's cleanup stopped the recorder first (one
+   * Ctrl-C does): the video's last frame is at or just after it.
+   */
+  stopSentAt?: number;
+}
+
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
@@ -169,7 +179,8 @@ export interface Driver {
   /** Undo `attachProxy`; does nothing when no proxy is attached. */
   detachProxy?(): Promise<void>;
   startRecording(path: string): Promise<void>;
-  stopRecording(): Promise<void>;
+  /** Stop the recording. Resolves once its file is final; a driver may say when its recorder was told to stop. */
+  stopRecording(): Promise<RecordingStop | void>;
   /** Stream device logs (logcat / simulator log) to a file. Optional for fakes. */
   startLogCapture?(path: string): Promise<void>;
   stopLogCapture?(): Promise<void>;

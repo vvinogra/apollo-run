@@ -144,7 +144,12 @@ that uses secrets is not recorded (a warning), and like screenshots a video is l
 line of the attempt shows a secret; remembered values do not stop it. A recording is written as
 a dot-file and renamed to video.mp4 only once kept.
 
-Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
+Ctrl-C (or SIGTERM): the first cancels the run. The devices stop at once (their drivers and
+recorders), so the step in progress is cut short; the reports are still written and the run
+exits 2. A second Ctrl-C, or one while the devices are released at the end, exits 130.
+
+Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error (also a cancelled run),
+130 interrupted (a second Ctrl-C).
 `;
 
 /** `appolo run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
@@ -326,7 +331,9 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
   const onSignal = (): void => {
     interrupts++;
     if (interrupts === 1) {
-      stderr.write('\nappolo: cancelling the run (finishing the current step, writing reports); press Ctrl-C again to exit now\n');
+      // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
+      // does not finish, it is cut short as its device stops answering.
+      stderr.write('\nappolo: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
       controller.abort(new Error('cancelled by signal'));
     } else if (interrupts === 2) {
       stderr.write('\nappolo: exiting now\n');
@@ -369,8 +376,12 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     return result.exitCode;
   } finally {
     clearInterval(keepAlive);
+    // The run is over: a signal while the devices are released exits (as a second one does) instead
+    // of cancelling. onSignal stays installed until the release is done: the drivers' SignalCleanup
+    // is still listening then, and it never exits the process.
+    interrupts = Math.max(interrupts, 1);
+    await releaseOnce();
     deps.signals.off('SIGINT', onSignal);
     deps.signals.off('SIGTERM', onSignal);
-    await releaseOnce();
   }
 }

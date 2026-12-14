@@ -15,7 +15,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
-import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
+import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
 import { CaptureProcess, RecordingSlot, ScreenRecording } from '../core/capture.js';
@@ -420,15 +420,26 @@ export class IosSimulatorDriver extends GrpcDriverBase {
   /**
    * The recorder is known before its start settles: a stopRecording while it starts waits for the
    * start, then stops it. A startRecording while a stop is still finishing waits for that stop
-   * before it launches a new recorder (RecordingSlot). stopRecording throws when the recorder did
-   * not stop cleanly (see ScreenRecording): the file may be cut short or unplayable.
+   * before it launches a new recorder (RecordingSlot), and launches none when another stop, dispose
+   * or a signal came meanwhile. stopRecording throws when the recorder did not stop cleanly (see
+   * ScreenRecording): the file may be cut short or unplayable.
+   *
+   * A clean stop is exit code 0 on SIGINT. That `xcrun simctl io recordVideo` finalises its file
+   * and exits 0 on SIGINT is assumed, not verified: nothing in this repo documents its exit code,
+   * and no macOS host has run it here. If it exits with another code, every iOS simulator video is
+   * dropped as not stopped cleanly (a `recording` warning), never kept broken.
+   * TODO(appolo-9al.8): check the exit code in the iOS simulator job of .github/workflows/devices.yml
+   * (an on-device recording, stopped with SIGINT) and accept simctl's documented code if it is not 0.
    */
   async startRecording(path: string): Promise<void> {
-    await this.recording.start(() => new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path] }));
+    await this.recording.start(() => {
+      this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
+      return new ScreenRecording({ spawn: this.spawn, label: 'simctl recordVideo', cleanup: this.cleanup, file: 'xcrun', args: ['simctl', 'io', this.udid, 'recordVideo', '--codec=h264', '--force', path] });
+    });
   }
 
-  async stopRecording(): Promise<void> {
-    await this.recording.stop();
+  stopRecording(): Promise<RecordingStop> {
+    return this.recording.stop();
   }
 
   async startLogCapture(path: string): Promise<void> {

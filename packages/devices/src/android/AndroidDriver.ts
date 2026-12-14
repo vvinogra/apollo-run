@@ -18,7 +18,7 @@ import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
 } from '@appolo/security';
-import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState } from '../types.js';
+import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { validateAndroidApp } from './app-metadata.js';
 import { AppMetadataError } from '../ios/app-metadata.js';
 import { assertPushContent } from '../core/push.js';
@@ -786,15 +786,19 @@ export class AndroidDriver extends GrpcDriverBase {
   /**
    * The recorder is known before its start settles: a stopRecording while it starts waits for the
    * start, then stops it. A startRecording while a stop is still finishing waits for that stop
-   * before it launches a new recorder (RecordingSlot). stopRecording throws when the recorder did
-   * not stop cleanly (see ScreenRecording): the file may be cut short or unplayable.
+   * before it launches a new recorder (RecordingSlot), and launches none when another stop, dispose
+   * or a signal came meanwhile. stopRecording throws when the recorder did not stop cleanly (see
+   * ScreenRecording): the file may be cut short or unplayable.
    */
   async startRecording(path: string): Promise<void> {
-    await this.recording.start(() => new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] }));
+    await this.recording.start(() => {
+      this.assertAlive(); // never launch a recorder once dispose or a signal's cleanup began
+      return new ScreenRecording({ spawn: this.spawn, label: 'scrcpy recording', cleanup: this.cleanup, file: 'scrcpy', args: ['--serial', this.serial, '--no-window', '--no-playback', '--no-control', '--no-audio', '--record', path, '--record-format', 'mp4'] });
+    });
   }
 
-  async stopRecording(): Promise<void> {
-    await this.recording.stop();
+  stopRecording(): Promise<RecordingStop> {
+    return this.recording.stop();
   }
 
   async startLogCapture(path: string): Promise<void> {

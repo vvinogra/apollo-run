@@ -1839,6 +1839,46 @@ test('second signal releases the pool (best effort) before exiting', async (t) =
   assert.deepEqual(events.filter((e) => e.startsWith('exit')), ['exit 130']);
 });
 
+test('a signal while the devices are released at the end of the run exits 130, after the release; the handlers stay until then', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const events: string[] = [];
+  w.deps.exit = (code) => { events.push(`exit ${code}`); };
+  /** The drivers' SignalCleanup ran on the signal (it never exits the process). */
+  let driverCleanup = false;
+  w.deps.createPool = ({ signals }) => ({
+    list: async () => [],
+    acquire: async () => {
+      const stack = new CleanupStack();
+      stack.add('driver', () => { driverCleanup = true; });
+      signals.register(stack);
+      return new FakeApp(counterApp());
+    },
+    release: async () => undefined,
+    releaseAll: async () => {
+      events.push('releaseAll');
+      assert.equal(w.signals.listenerCount('SIGINT') >= 2, true, 'the run\'s handler is still installed during the release, next to the drivers\'');
+      w.signals.emit('SIGINT');
+      await new Promise((resolve) => setImmediate(resolve));
+      events.push('released');
+    },
+  });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text);
+  assert.deepEqual(events, ['releaseAll', 'released', 'exit 130'], 'the release finishes (bounded), then the process exits');
+  assert.ok(driverCleanup, 'the drivers\' cleanup ran too');
+  assert.match(w.stderr.text, /appolo: exiting now/);
+  assert.doesNotMatch(w.stderr.text, /cancelling the run/, 'the run is over: nothing to cancel');
+  assert.equal(w.signals.listenerCount('SIGINT'), 0, 'handlers are removed after the release');
+  assert.equal(w.signals.listenerCount('SIGTERM'), 0);
+});
+
+test('the first signal says the devices stop, not that the current step finishes', async (t) => {
+  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  w.deps.createPool = () => hangingPool(() => setImmediate(() => w.signals.emit('SIGINT')));
+  assert.equal(await main(['run'], w.deps), 2);
+  assert.match(w.stderr.text, /appolo: cancelling the run \(stopping the devices, writing reports\); press Ctrl-C again to exit now/);
+  assert.doesNotMatch(w.stderr.text, /finishing the current step/);
+});
+
 test('models config: no user-level config when HOME is empty or relative', async (t) => {
   const w = await world(t, {});
   assert.equal(defaultUserConfigPath({}, ''), undefined);

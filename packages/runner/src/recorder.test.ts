@@ -132,12 +132,26 @@ function counting(store: ReplayCache): ReplayCache {
 
 /** Fake time run() may move a test's clock by (100 ms a turn) before it gives up. */
 const MAX_FAKE_MS = 1_000_000;
+/** Real time run() waits for the cache calls in flight before it gives up: one that never settles is a bug, not a slow disk. */
+const MAX_CACHE_WAIT_MS = 10_000;
+
+/** Wait for every cache call in flight, or throw once MAX_CACHE_WAIT_MS of real time have passed. */
+async function settleInFlight(testId: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const settled = await Promise.race([
+    Promise.all([...inFlight]).then(() => true),
+    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), MAX_CACHE_WAIT_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (!settled) throw new Error(`run(): test ${testId}: ${inFlight.size} replay cache call(s) still in flight after ${MAX_CACHE_WAIT_MS} ms of real time (a get, put or invalidateFrom that never settles)`);
+}
 
 /**
  * Run `t` on a fresh app (counter by default), advancing the fake clock by 100 ms whenever the
  * test is idle: never while a cache call is in flight. A file cache does real, fsync'd I/O, which
  * under load takes many event-loop turns; moving the clock meanwhile would time out steps that
- * are only waiting for the disk. Turns that wait for I/O do not count against MAX_FAKE_MS.
+ * are only waiting for the disk. Turns that wait for I/O do not count against MAX_FAKE_MS; a
+ * cache call that has not settled after MAX_CACHE_WAIT_MS of real time fails the test.
  */
 async function run(t: CompiledTest, planner: FakeStep[] | { planner: FakeStep[]; grounder?: FakeStep[] }, input: Partial<RunTestInput> = {}, app: FakeApp = new FakeApp(counterApp())): Promise<TestResult> {
   const clock = new FakeClock();
@@ -153,7 +167,7 @@ async function run(t: CompiledTest, planner: FakeStep[] | { planner: FakeStep[];
     await new Promise((r) => setImmediate(r));
     if (settled) break;
     if (inFlight.size > 0) {
-      await Promise.all([...inFlight]);
+      await settleInFlight(t.id);
       continue;
     }
     if (advanced >= MAX_FAKE_MS) throw new Error(`run(): test ${t.id} did not settle within ${MAX_FAKE_MS} ms of fake time`);

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { CaptureProcess, ScreenRecording } from '../core/capture.js';
 import { CleanupStack } from '../core/cleanup.js';
 import { LineRing } from '../core/process.js';
-import { DriverActionError } from '../types.js';
+import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { FakeHost, type FakeChild } from '../testing/fakes.js';
 import { makeAndroid, makeIos, testTempDir } from './helpers.js';
 
@@ -252,4 +252,88 @@ test('ScreenRecording: a recorder that needs SIGKILL fails the stop with a Drive
   assert.deepEqual(cleanup.names(), ['recording']);
   assert.deepEqual(await cleanup.runAll(), [], 'dispose: no error, the recorder killed');
   assert.ok(host.spawned[1]!.hasExited());
+});
+
+for (const platform of ['android', 'ios'] as const) {
+  test(`${platform}: a start waiting for a stop to finish launches nothing when another stop or dispose came meanwhile`, async () => {
+    const make = platform === 'android' ? makeAndroid : makeIos;
+    // Another stop: the runner gave up waiting for the start and stops it.
+    {
+      const { driver, host } = make();
+      await driver.start();
+      const dir = testTempDir('appolo-rec-');
+      const before = host.spawned.length;
+      await driver.startRecording(join(dir, 'a.mp4'));
+      slowToStop(host.spawned[before]!, 30);
+      const stopping = driver.stopRecording();
+      const starting = driver.startRecording(join(dir, 'b.mp4'));
+      const again = driver.stopRecording();
+      await assert.rejects(starting, (e: Error) => e instanceof DriverActionError && /stopRecording was called while this start waited/.test(e.message));
+      await Promise.all([stopping, again]);
+      assert.equal(host.spawned.length, before + 1, 'no recorder launched after the stop');
+      // The slot is free: the next start launches a recorder.
+      await driver.startRecording(join(dir, 'c.mp4'));
+      assert.equal(host.spawned.length, before + 2);
+      await driver.stopRecording();
+      await driver.dispose();
+    }
+    // Dispose.
+    {
+      const { driver, host } = make();
+      await driver.start();
+      const dir = testTempDir('appolo-rec-');
+      const before = host.spawned.length;
+      await driver.startRecording(join(dir, 'a.mp4'));
+      slowToStop(host.spawned[before]!, 30);
+      const stopping = driver.stopRecording();
+      const starting = driver.startRecording(join(dir, 'b.mp4'));
+      const disposing = driver.dispose();
+      await assert.rejects(starting, (e: Error) => e instanceof DriverNotReadyError && /disposed/.test(e.message));
+      await stopping;
+      await disposing;
+      assert.equal(host.spawned.length, before + 1, 'no recorder launched after dispose');
+      assert.ok(host.spawned.every((c) => c.hasExited()), 'nothing left running');
+    }
+  });
+
+  test(`${platform}: a recorder a signal's cleanup stopped first: stopRecording reports when SIGINT was sent, and no recorder starts after the signal`, async () => {
+    const { driver, host, sig } = platform === 'android' ? makeAndroid() : makeIos();
+    await driver.start();
+    const dir = testTempDir('appolo-rec-');
+    const before = host.spawned.length;
+    await driver.startRecording(join(dir, '.video.mp4.part'));
+    const rec = host.spawned[before]!;
+    const signalFrom = Date.now();
+    await sig.signals.handle('SIGINT'); // one Ctrl-C: the driver's cleanup stops the recorder
+    const signalTo = Date.now();
+    assert.deepEqual(rec.signals, ['SIGINT']);
+    await new Promise((r) => setTimeout(r, 30)); // the runner stops the recording later
+    const calledAt = Date.now();
+    const { stopSentAt } = await driver.stopRecording();
+    assert.ok(stopSentAt !== undefined && stopSentAt >= signalFrom && stopSentAt <= signalTo && stopSentAt < calledAt, `${String(stopSentAt)} not in [${signalFrom}, ${signalTo}]`);
+    assert.deepEqual(rec.signals, ['SIGINT'], 'one SIGINT');
+    await assert.rejects(driver.startRecording(join(dir, 'b.mp4')), DriverNotReadyError);
+    assert.equal(host.spawned.length, before + 1, 'no recorder launched after the signal');
+    await driver.dispose();
+  });
+}
+
+test('ScreenRecording.stop reports when SIGINT was first sent: by itself, or earlier by dispose', async () => {
+  const host = new FakeHost();
+  const cleanup = new CleanupStack();
+  const rec = new ScreenRecording({ spawn: host.spawn, label: 'scrcpy recording', cleanup, file: 'scrcpy', args: ['--record', 'x.mp4'], stopGraceMs: 20 });
+  await rec.started;
+  const from = Date.now();
+  const { stopSentAt } = await rec.stop();
+  assert.ok(stopSentAt !== undefined && stopSentAt >= from && stopSentAt <= Date.now());
+
+  const disposed = new ScreenRecording({ spawn: host.spawn, label: 'scrcpy recording', cleanup, file: 'scrcpy', args: ['--record', 'y.mp4'], stopGraceMs: 20 });
+  await disposed.started;
+  const disposeFrom = Date.now();
+  assert.deepEqual(await cleanup.runAll(), []);
+  const disposeTo = Date.now();
+  await new Promise((r) => setTimeout(r, 30));
+  const later = await disposed.stop();
+  assert.ok(later.stopSentAt !== undefined && later.stopSentAt >= disposeFrom && later.stopSentAt <= disposeTo);
+  assert.deepEqual(host.spawned[1]!.signals, ['SIGINT']);
 });

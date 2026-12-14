@@ -8,7 +8,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
+import type { DeviceInfo, Driver, DriverAction, Observation, RecordingStop, StableObservation, UiNode } from '@appolo/devices';
 import { DriverActionError } from '@appolo/devices';
 import { CostMeter, LlmClient } from '@appolo/providers';
 import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
@@ -69,6 +69,8 @@ class FakeDriver implements Driver {
   readonly performed: DriverAction[] = [];
   hang = false;
   record: RecordMode = 'ok';
+  /** Set: stopRecording says its recorder was told to stop this long before the call (negative: after it), as a driver whose recorder a signal's cleanup stopped first does. */
+  stopSentAgoMs: number | undefined;
   private i = 0;
   private starting: Promise<void> | undefined;
   private file: string | undefined;
@@ -100,7 +102,8 @@ class FakeDriver implements Driver {
     })();
     await this.starting;
   }
-  async stopRecording(): Promise<void> {
+  async stopRecording(): Promise<RecordingStop | void> {
+    const calledAt = Date.now();
     const starting = this.starting;
     if (!starting) return;
     this.starting = undefined;
@@ -109,6 +112,7 @@ class FakeDriver implements Driver {
     if (this.record === 'fail-stop') throw new DriverActionError('stopRecording', 'scrcpy recording: writing output failed: ENOSPC');
     if (this.record === 'hang-stop') return new Promise<never>(() => {});
     appendFileSync(this.file!, '-finalised');
+    if (this.stopSentAgoMs !== undefined) return { stopSentAt: calledAt - this.stopSentAgoMs };
   }
   async dispose(): Promise<void> {}
 }
@@ -241,6 +245,30 @@ test('a failed test, a timed-out test and a cancelled run stop the recording too
   assert.equal(cancelled.reason, 'cancelled');
   assert.equal(cancelled.teardown?.skipped, true);
   assert.deepEqual(c.log.slice(-3), ['stop emulator-5554', 'event video', 'finish']);
+});
+
+test('a recorder a signal\'s cleanup stopped before the runner\'s stop: stopRequestedAt is when the driver sent SIGINT; a later SIGINT changes nothing', async (t) => {
+  for (const agoMs of [4_000, -4_000]) {
+    const h = await harness([tap(), done()]);
+    t.after(() => cleanup(h));
+    h.driver.stopSentAgoMs = agoMs;
+    const input = h.input();
+    const onEvent = input.sink.onEvent!;
+    // The step takes 10 s, so the start and the stop are far apart.
+    input.sink = { ...input.sink, onEvent: (e) => { onEvent(e); if (e.type === 'step-end') h.clock.t += 10_000; } };
+    const r = await runTest(input);
+    assert.equal(r.status, 'passed', r.message);
+    const [video] = ofType(h.events, 'video');
+    assert.ok(video, 'kept: the recorder stopped cleanly');
+    // The fake clock stands still during the stop: the call was made at stoppedAt.
+    if (agoMs > 0) {
+      const early = video.stoppedAt - video.stopRequestedAt!;
+      assert.ok(early >= agoMs && early < agoMs + 1_000, `the SIGINT time, on the test's clock: ${early} ms before the call`);
+      assert.ok(video.stopRequestedAt! > video.startedAt);
+    } else {
+      assert.equal(video.stopRequestedAt, video.stoppedAt, 'the call came first: its time is kept');
+    }
+  }
 });
 
 /** The result without what differs from run to run. */

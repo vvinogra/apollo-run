@@ -1,6 +1,6 @@
 import { closeSync, createWriteStream, openSync, type WriteStream } from 'node:fs';
 import { finished } from 'node:stream/promises';
-import { DriverActionError } from '../types.js';
+import { DriverActionError, type RecordingStop } from '../types.js';
 import type { CleanupStack } from './cleanup.js';
 import type { ChildHandle, Spawner } from './process.js';
 import { LineRing, attachRing, endChild } from './process.js';
@@ -125,20 +125,23 @@ export class CaptureProcess {
  * `stop` throws a DriverActionError when the recorder did not end cleanly (see CaptureProcess.stop):
  * a recorder that needed SIGKILL, exited with an error code, or had already ended on its own leaves
  * a file that may be cut short or unplayable, and a caller must not keep it. Dispose stops it
- * without throwing.
+ * without throwing. A clean stop reports `stopSentAt`, when the recorder was first told to stop:
+ * dispose or a signal's cleanup may have stopped it long before `stop` was called.
  */
 export class ScreenRecording {
   private readonly rec: CaptureProcess;
   private readonly unregister: () => void;
   private readonly stopGraceMs: number | undefined;
   private pending = true;
+  /** When the recorder was first told to stop (stop, dispose or a signal's cleanup), epoch ms. */
+  private stopSentAt: number | undefined;
   /** Settles as the start does: rejects with its error. */
   readonly started: Promise<void>;
 
   constructor(opts: { spawn: Spawner; label: string; cleanup: CleanupStack; file: string; args: readonly string[]; stopGraceMs?: number }) {
     this.rec = new CaptureProcess(opts.spawn, opts.label);
     this.stopGraceMs = opts.stopGraceMs;
-    this.unregister = opts.cleanup.add('recording', () => this.rec.stop(this.stopGraceMs).then(() => undefined));
+    this.unregister = opts.cleanup.add('recording', () => this.stopRecorder().then(() => undefined));
     this.started = this.rec.start(opts.file, opts.args);
     this.started.then(
       () => { this.pending = false; },
@@ -158,17 +161,27 @@ export class ScreenRecording {
     return this.pending || this.rec.running;
   }
 
-  /** Wait for a pending start, then stop the recorder. A start that failed has nothing to stop (its caller got the error). */
-  async stop(): Promise<void> {
+  /**
+   * Wait for a pending start, then stop the recorder; resolves with when it was first told to stop.
+   * A start that failed has nothing to stop (its caller got the error).
+   */
+  async stop(): Promise<RecordingStop> {
     try {
       await this.started;
     } catch {
-      return;
+      return {};
     }
     this.unregister();
-    if (!(await this.rec.stop(this.stopGraceMs))) {
+    if (!(await this.stopRecorder())) {
       throw new DriverActionError('stopRecording', `${this.rec.label} did not stop cleanly (it had to be killed, or had already ended with an error): the video may be cut short or unplayable`);
     }
+    return this.stopSentAt === undefined ? {} : { stopSentAt: this.stopSentAt };
+  }
+
+  /** Send SIGINT (once; a later call shares that stop) and remember when it was first sent. */
+  private stopRecorder(): Promise<boolean> {
+    this.stopSentAt ??= Date.now();
+    return this.rec.stop(this.stopGraceMs);
   }
 }
 
@@ -176,19 +189,26 @@ export class ScreenRecording {
  * A driver's one screen recording at a time (startRecording / stopRecording). A stop forgets the
  * recording at once, but a start waits until that stop has finished before it launches the next
  * recorder: the last one may still be finalising its file, and two recorders must never run at
- * once on one device.
+ * once on one device. A start that waited gives up (throws) when another stop came meanwhile:
+ * whoever called that stop expects no recording to be running. The driver's `make` checks that
+ * the driver is still alive (dispose or a signal may also have come meanwhile).
  */
 export class RecordingSlot {
   private current: ScreenRecording | null = null;
   /** The stop in progress, until it settles. */
-  private stopping: Promise<void> | null = null;
+  private stopping: Promise<RecordingStop> | null = null;
+  /** Stops asked for so far: a start that waited compares it to the count it saw. */
+  private stops = 0;
 
-  /** Start the recording `make` creates (once the last stop finished). Throws when one is running or starting. */
+  /** Start the recording `make` creates (once the last stop finished). Throws when one is running or starting, or a stop came while it waited. */
   async start(make: () => ScreenRecording): Promise<void> {
     if (this.current?.active) throw new DriverActionError('startRecording', 'a recording is already running');
-    // A loop: another start may have taken the slot, and been stopped, while this one waited.
+    const stops = this.stops;
+    // Only a new stop sets `stopping` again, and this start then gives up; another start that
+    // waited for the same stop may have taken the slot first.
     while (this.stopping) {
       await this.stopping.catch(() => undefined);
+      if (this.stops !== stops) throw new DriverActionError('startRecording', 'stopRecording was called while this start waited for the last recording to stop: nothing was started');
       if (this.current?.active) throw new DriverActionError('startRecording', 'a recording is already running');
     }
     const recording = make();
@@ -201,18 +221,23 @@ export class RecordingSlot {
     }
   }
 
-  /** Stop the recording, if there is one (see ScreenRecording.stop); with none, wait for a stop still in progress. */
-  async stop(): Promise<void> {
+  /**
+   * Stop the recording, if there is one (see ScreenRecording.stop), and say when its recorder was
+   * first told to stop; with none, wait for a stop still in progress. Either way a start still
+   * waiting for the last stop gives up.
+   */
+  async stop(): Promise<RecordingStop> {
+    this.stops++;
     const recording = this.current;
     if (!recording) {
       await this.stopping?.catch(() => undefined);
-      return;
+      return {};
     }
     this.current = null;
     const stop = recording.stop();
     this.stopping = stop;
     try {
-      await stop;
+      return await stop;
     } finally {
       if (this.stopping === stop) this.stopping = null;
     }

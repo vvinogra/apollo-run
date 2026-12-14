@@ -109,6 +109,9 @@ Android:
   delivered (`UiDevice.pressHome`/`pressBack` returned false when no window event
   followed, e.g. Home on the home screen); Home then waits up to 3 s for the
   launcher to be in front when the launcher is known.
+- Hierarchy nodes carry `is_checked` only when the node is checkable (finalrun
+  sent `false` on every node), plus `is_checkable`, `is_editable` and
+  `hint_text` (API 26+); an empty field that shows its hint reports no text.
 - `HideKeyboard` sets `FLAG_RETRIEVE_INTERACTIVE_WINDOWS` before reading the
   window list (it was always empty, so the keyboard looked hidden) and falls back
   to `dumpsys input_method`.

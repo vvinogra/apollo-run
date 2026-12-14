@@ -52,6 +52,15 @@ function androidRole(clazz: string | undefined, json: Json): string {
   return short.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
 }
 
+/** iOS element types whose value is an on/off state. */
+const IOS_TOGGLE_ROLES = new Set(['switch', 'toggle', 'checkbox', 'radio']);
+
+function iosToggleValue(v: unknown): boolean | undefined {
+  if (v === '1' || v === 1 || v === true) return true;
+  if (v === '0' || v === 0 || v === false) return false;
+  return undefined;
+}
+
 function iosRole(json: Json): string {
   const t = json['elementType'];
   return typeof t === 'number' ? (IOS_ELEMENT_TYPES[t] ?? `element_${t}`) : 'other';
@@ -81,9 +90,16 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
     const clazz = first(json, ['class', 'clazz', 'className'], str);
     let id = first(json, ['id', 'identifier', 'resource_id'], str);
     if (id?.includes(':id/')) id = id.split(':id/').at(-1);
-    const text = platform === 'ios'
-      ? first(json, ['value', 'title', 'text'], str)
+    const role = platform === 'ios' ? iosRole(json) : androidRole(clazz, json);
+    const hint = first(json, ['hint_text', 'hintText', 'placeholderValue', 'hint'], str);
+    // iOS reports a switch's state as its value ("1"/"0"), not as text.
+    const iosToggle = platform === 'ios' && IOS_TOGGLE_ROLES.has(role);
+    let text = platform === 'ios'
+      ? (iosToggle ? first(json, ['title', 'text'], str) : first(json, ['value', 'title', 'text'], str))
       : first(json, ['text'], str);
+    // An empty iOS field reports its placeholder as its value: that is a hint, not typed text.
+    // (Typed text equal to the placeholder looks the same through XCUITest and is dropped too.)
+    if (platform === 'ios' && text !== undefined && text === hint && str(json['value']) === hint) text = undefined;
     const label = first(json, ['content_desc', 'contentDesc', 'label', 'accessibilityText'], str);
     const childRefs = Array.isArray(json['children']) ? (json['children'] as unknown[]) : [];
     const children = childRefs
@@ -91,7 +107,7 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
       .filter((c): c is number => typeof c === 'number' && c >= 0 && c < flat.length);
     const node: UiNode = {
       index,
-      role: platform === 'ios' ? iosRole(json) : androidRole(clazz, json),
+      role,
       bounds: parseBounds(json['bounds']),
       enabled: firstBool(json, ['is_enabled', 'isEnabled', 'enabled']) ?? true,
       children,
@@ -99,7 +115,11 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
     if (id) node.id = id;
     if (text) node.text = text;
     if (label) node.label = label;
-    const checked = firstBool(json, ['is_checked', 'isChecked']);
+    // Android sends is_checked only for checkable nodes; a driver that sends is_checkable: false
+    // with a checked state is ignored, so a plain view is never listed as "unchecked".
+    const checkable = firstBool(json, ['is_checkable', 'isCheckable']);
+    const checked = checkable === false ? undefined
+      : firstBool(json, ['is_checked', 'isChecked']) ?? (iosToggle ? iosToggleValue(json['value']) : undefined);
     if (checked !== undefined) node.checked = checked;
     const focused = firstBool(json, ['is_focused', 'isFocused']);
     if (focused !== undefined) node.focused = focused;
@@ -108,7 +128,6 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
     if (firstBool(json, ['is_selected', 'isSelected'])) node.selected = true;
     const visibleToUser = firstBool(json, ['is_visible_to_user', 'isVisibleToUser']);
     if (visibleToUser !== undefined) node.visibleToUser = visibleToUser;
-    const hint = first(json, ['hintText', 'placeholderValue', 'hint'], str);
     if (hint) node.hint = hint;
     return node;
   });

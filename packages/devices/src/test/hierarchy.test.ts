@@ -29,3 +29,42 @@ test('nested tree payload is flattened; wrong field types are ignored, malformed
   assert.equal(nodes[2]!.text, 'leaf');
   assert.throws(() => parseHierarchy('{', 'android'));
 });
+
+test('Android: checked state only on checkable nodes; is_editable and hint_text are kept (appolo-gmd.1)', () => {
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'a', class: 'android.widget.TextView', text: 'Title', is_checkable: false, is_editable: false },
+    { uuid: 'b', class: 'android.widget.CheckBox', text: 'Remember me', is_checkable: true, is_checked: false },
+    { uuid: 'c', class: 'android.widget.Switch', text: 'Notifications', is_checkable: true, is_checked: true },
+    { uuid: 'd', class: 'android.widget.EditText', is_checkable: false, is_editable: true, hint_text: 'Email' },
+    // An older driver that sent is_checked on every node, but says the node is not checkable.
+    { uuid: 'e', class: 'android.widget.TextView', text: 'Old', is_checkable: false, is_checked: false },
+    // An older driver without is_checkable: its is_checked is still trusted.
+    { uuid: 'f', class: 'android.widget.CheckBox', text: 'Legacy', is_checked: true },
+  ]), 'android');
+  assert.equal(nodes[0]!.checked, undefined);
+  assert.equal(nodes[0]!.editable, undefined);
+  assert.equal(nodes[1]!.checked, false);
+  assert.equal(nodes[2]!.checked, true);
+  assert.equal(nodes[3]!.editable, true);
+  assert.equal(nodes[3]!.role, 'text_field');
+  assert.equal(nodes[3]!.hint, 'Email');
+  assert.equal(nodes[3]!.text, undefined);
+  assert.equal(nodes[4]!.checked, undefined);
+  assert.equal(nodes[5]!.checked, true);
+});
+
+test('iOS: switch value is its checked state, and an empty field\'s placeholder is not text', () => {
+  const nodes = parseHierarchy(JSON.stringify([
+    { elementType: 40, label: 'Notifications', value: '1' },
+    { elementType: 40, label: 'Dark mode', value: '0' },
+    { elementType: 49, value: 'Email', placeholderValue: 'Email' },
+    { elementType: 48, value: '1', label: 'Count' },
+  ]), 'ios');
+  assert.equal(nodes[0]!.checked, true);
+  assert.equal(nodes[0]!.text, undefined);
+  assert.equal(nodes[1]!.checked, false);
+  assert.equal(nodes[2]!.text, undefined);
+  assert.equal(nodes[2]!.hint, 'Email');
+  assert.equal(nodes[3]!.checked, undefined);
+  assert.equal(nodes[3]!.text, '1');
+});

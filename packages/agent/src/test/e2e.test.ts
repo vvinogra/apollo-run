@@ -82,11 +82,11 @@ for (const profile of ['flash', 'pro'] as const) {
     ]);
     // Actions are recorded with placeholders and with the selectors replay needs: the resource id
     // without its package, the parsed role, the text unless it holds a secret (the pre-filled Email
-    // field), the empty Password field's hint as its text, as the driver reports it.
+    // field). The empty Password field has no text: the driver reports its placeholder as a hint.
     assert.deepEqual(res.actions.map((a) => [a.action.type, a.action.type === 'input_text' ? a.action.text : undefined, a.selector]), [
-      ['tap', undefined, { id: 'email', role: 'edit_text', index: ids.email }],
+      ['tap', undefined, { id: 'email', role: 'text_field', index: ids.email }],
       ['input_text', '${secrets.email}', undefined],
-      ['tap', undefined, { id: 'password', text: 'Password', role: 'edit_text', index: ids.password }],
+      ['tap', undefined, { id: 'password', role: 'text_field', index: ids.password }],
       ['input_text', '${secrets.password}', undefined],
       ['tap', undefined, { id: 'login', text: 'Log in', role: 'button', index: ids.login }],
     ]);
@@ -100,11 +100,11 @@ for (const profile of ['flash', 'pro'] as const) {
     const screens = observed(events);
     // Before anything was typed: the pre-filled field, masked on the first screen and in the first prompt.
     assert.equal(screens[0]!.find((n) => n.id === 'email')?.text, '${secrets.email}');
-    assert.match(textOf(planner[0]!), /edit_text "\$\{secrets\.email\}" @\(60,500,/);
-    // Home: the account and the unused vault secret, both masked, and the planner saw them so.
+    assert.match(textOf(planner[0]!), /text_field "\$\{secrets\.email\}" hint="Email" @\(60,500,/);
+    // Home: the account and the unused vault secret, both masked. They are plain text, so the
+    // planner sees them only in the screenshot; the verifier's element list (below) shows them.
     assert.ok(screens.some((h) => h.some((n) => n.text === 'Welcome, ${secrets.email}')));
     assert.ok(screens.some((h) => h.some((n) => n.text === 'API token: ${secrets.apiToken}')));
-    assert.match(promptOf(planner[3]!), /API token: \$\{secrets\.apiToken\}/);
 
     assert.equal(planner.length, 4);
     assert.equal(grounder.length, 1);
@@ -151,7 +151,8 @@ test('pro: the planner says done but the screen shows an error: the verifier fai
   assert.doesNotMatch(res.reason, /VERDICT-MARK/);
   // The planner's last screen had no banner yet.
   assert.equal(planner.length, 4);
-  assert.match(promptOf(planner[3]!), /Signing in…/);
+  // Its last screen was "Signing in…" (plain text, so in the screenshot only, not in the element list).
+  assert.ok(app.data.pending);
   for (const call of planner) assert.ok(!promptOf(call).includes(BANNER));
   assert.equal(verifier.length, 1);
   // The verifier judged the real final screen, error banner included, and none of the planner's reasoning.
@@ -255,12 +256,14 @@ test('no progress: 4 different actions that change nothing end the step failed w
   const app = new FakeApp(loginApp({ email: EMAIL, password: PASSWORD }));
   const { res, planner, events } = await runOn(app, {
     planner: [
-      act({ type: 'tap', target: { description: 'the Sign in to Shop title', index: app.find('title').index } }),
+      // Plain text is not in the planner's list (not interactive), so the grounder finds it.
+      act({ type: 'tap', target: { description: 'the Sign in to Shop title', index: null } }),
       act({ type: 'swipe', direction: 'up', target: null }),
       act({ type: 'hide_keyboard' }),
       act({ type: 'press_key', key: 'enter' }),
       act({ type: 'back' }),
     ],
+    grounder: [groundIndex(app.find('title').index)],
   });
   assert.equal(res.status, 'failed');
   assert.equal(res.cause, 'stuck');
@@ -363,7 +366,7 @@ test('abort mid-step while the planner call is in flight ends the step as aborte
   assert.equal(calls.length, 2);
   const second = promptOf(calls[1]!);
   assert.ok(!second.includes(EMAIL), 'the typed value reached the planner');
-  assert.match(textOf(calls[1]!), /edit_text "\$\{secrets\.email\}" @\(60,500,/);
+  assert.match(textOf(calls[1]!), /text_field "\$\{secrets\.email\}" hint="Email" @\(60,500,/);
 });
 
 test('abort mid-step from the device side (between two actions) stops before the next action', async () => {

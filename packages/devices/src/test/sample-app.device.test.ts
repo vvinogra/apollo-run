@@ -81,3 +81,34 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
     await driver.dispose();
   }
 });
+
+test('sample app on Android: checked state only on checkable nodes, editable and hint (appolo-gmd.1)', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    const obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'remember'));
+    const email = byId(obs, 'email');
+    assert.equal(email.editable, true);
+    assert.equal(email.role, 'text_field');
+    assert.equal(email.hint, 'Email');
+    assert.equal(email.text, undefined, 'the hint is not reported as typed text');
+    assert.equal(email.checked, undefined);
+    assert.equal(byId(obs, 'remember').checked, false);
+    assert.equal(byId(obs, 'notifications').checked, true);
+    for (const id of ['status', 'help', 'sign_in']) {
+      assert.equal(byId(obs, id).checked, undefined, `${id} is not checkable`);
+      assert.notEqual(byId(obs, id).editable, true, `${id} is not editable`);
+    }
+    // Ticking the checkbox is seen on the next read.
+    const remember = byId(obs, 'remember');
+    await driver.perform({ type: 'tap', target: centre(remember) });
+    const after = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'remember' && n.checked === true));
+    assert.equal(byId(after, 'remember').checked, true);
+  } finally {
+    await driver.dispose();
+  }
+});

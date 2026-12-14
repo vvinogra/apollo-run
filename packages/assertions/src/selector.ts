@@ -82,8 +82,14 @@ function idMatches(nodeId: string | undefined, want: string): boolean {
   return nodeId === want || nodeId.endsWith(`:id/${want}`);
 }
 
+/**
+ * What a node is called: its text and label, and for an empty field its hint (the placeholder it
+ * shows). Drivers report an empty field's hint separately from its text, so `"Email"` still finds
+ * the empty Email field, as it does on screen.
+ */
 function textValues(node: UiNode): string[] {
-  return [norm(node.text), norm(node.label)].filter((v): v is string => !!v);
+  const hint = node.text ? undefined : norm(node.hint);
+  return [norm(node.text), norm(node.label), hint].filter((v): v is string => !!v);
 }
 
 function matchesExceptPlain(node: UiNode, sel: Selector): boolean {

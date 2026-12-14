@@ -28,7 +28,7 @@ export interface NodeSpec {
   text?: string;
   /** content-description. */
   label?: string;
-  /** An empty field reports its hint as its text (TextView.getTextForAccessibility). */
+  /** A field's placeholder, reported as `hint_text`; an empty field has no text (as on API 26+). */
   hint?: string;
   /** Unclipped bounds in screen pixels. */
   bounds: Bounds;
@@ -272,7 +272,7 @@ export class FakeApp implements Driver {
       // The driver leaves out views with no visible area (scrolled off, clipped away).
       if (box.r <= box.l || box.b <= box.t) return;
       const value = spec.field !== undefined ? this.fields[spec.field] ?? '' : undefined;
-      const text = value === undefined ? spec.text : value === '' ? spec.hint : spec.secure ? '\u2022'.repeat(value.length) : value;
+      const text = value === undefined ? spec.text : value === '' ? undefined : spec.secure ? '\u2022'.repeat(value.length) : value;
       const uuid = `n${flat.length}`;
       const resource = spec.id && (spec.id.includes(':id/') ? spec.id : `${pkg}:id/${spec.id}`);
       const json: Record<string, unknown> = {
@@ -281,13 +281,16 @@ export class FakeApp implements Driver {
         uuid,
         ...(spec.label ? { content_desc: spec.label } : {}),
         ...(text ? { text } : {}),
+        ...(spec.hint ? { hint_text: spec.hint } : {}),
         package: pkg,
         class: spec.className,
         is_selected: false,
         is_focused: spec.field !== undefined && this.focused === spec.field,
         is_focusable: spec.field !== undefined,
         is_enabled: spec.enabled ?? true,
-        is_checked: false,
+        // Like the driver: no checked state on nodes that are not checkable.
+        is_checkable: false,
+        is_editable: spec.field !== undefined,
         is_clickable: Boolean(spec.onTap || spec.field),
         is_long_clickable: false,
         is_visible_to_user: true,

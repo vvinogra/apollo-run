@@ -71,10 +71,10 @@ test('readiness: paired, wired, Developer Mode on, iOS 18+', () => {
   const state = (o: Parameters<typeof device>[0]): string => deviceStateOf(parseDevicectlDevices({ devices: [device(o)] })[0]!);
   assert.equal(state({}), 'ready');
   assert.equal(state({ tunnel: 'disconnected' }), 'ready', 'tunnel comes up on demand');
-  assert.equal(state({ transport: 'localNetwork' }), 'offline', 'Wi-Fi only');
-  assert.equal(state({ transport: null }), 'offline', 'not connected');
+  assert.equal(state({ transport: 'localNetwork' }), 'needs_action', 'Wi-Fi only');
+  assert.equal(state({ transport: null }), 'needs_action', 'not connected (left out by discovery)');
   assert.equal(state({ pairing: 'unpaired' }), 'unauthorized');
-  assert.equal(state({ devMode: 'disabled' }), 'offline');
+  assert.equal(state({ devMode: 'disabled' }), 'needs_action');
   assert.equal(state({ devMode: null, tunnel: 'disconnected' }), 'ready', 'Developer Mode not reported while the tunnel is down');
   assert.equal(state({ os: '17.5' }), 'unsupported', 'older than the runner: waiting cannot help');
   assert.equal(state({ os: '17.5', transport: 'localNetwork' }), 'unsupported');
@@ -102,7 +102,7 @@ test('discovery lists only physical iOS devices with their state', async () => {
   ] } } }));
   assert.deepEqual(await discoverIosDevices(devicectl), [
     { id: 'U-READY', platform: 'ios', kind: 'physical', name: 'Ready Phone', osVersion: '18.2', state: 'ready' },
-    { id: 'U-WIFI', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '18.2', state: 'offline', stateReason: 'connected over localNetwork; connect it with a cable' },
+    { id: 'U-WIFI', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '18.2', state: 'needs_action', stateReason: 'connected over localNetwork; connect it with a cable' },
     { id: 'U-OLD', platform: 'ios', kind: 'physical', name: 'Test iPhone', osVersion: '16.7', state: 'unsupported', stateReason: "iOS 16.7 is older than the runner's minimum, iOS 18" },
   ]);
 });

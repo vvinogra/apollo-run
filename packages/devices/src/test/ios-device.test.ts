@@ -469,3 +469,28 @@ test('the pool fails at once for a phone that is too old, naming the reason', as
   await assert.rejects(pool.acquire({ platform: 'ios' }), /not supported \(iOS 17\.5 is older/);
   assert.ok(Date.now() - started < 5_000);
 });
+
+test('the pool fails at once for a Wi-Fi-only phone instead of waiting', async () => {
+  const { LocalDevicePool } = await import('../pool.js');
+  const wifi: DeviceInfo = { ...phone, state: 'needs_action', stateReason: 'connected over localNetwork; connect it with a cable' };
+  const pool = new LocalDevicePool({
+    lockDir: testTempDir('appolo-locks-'), pollMs: 10, notReadyTimeoutMs: 60_000,
+    discover: async () => [wifi],
+    createDriver: async () => { throw new Error('must not be created'); },
+  });
+  const started = Date.now();
+  await assert.rejects(pool.acquire({ platform: 'ios' }), /needs action: connected over localNetwork; connect it with a cable/);
+  assert.ok(Date.now() - started < 5_000);
+});
+
+test('session copies from earlier attempts are removed once the runner is up', async () => {
+  const { driver, host, rpc, tempRoot } = makeDevice({ readinessTimeoutMs: 300 });
+  rpc.on('getHierarchy', () => {
+    if (spawned(host, 'xcodebuild').length < 2) throw Object.assign(new Error('reset'), { code: 14 });
+    return { success: true, hierarchy: IOS_HIERARCHY, screenWidth: 390, screenHeight: 844 };
+  });
+  await driver.start();
+  const dir = readdirSync(tempRoot).map((d) => join(tempRoot, d))[0]!;
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.xctestrun')), []);
+  await driver.dispose();
+});

@@ -14,9 +14,11 @@ export interface DeviceInfo {
   /**
    * Discovery state; only `ready` devices are handed out by the pool.
    * `unsupported`: the device can never run tests as it is (e.g. its OS is
-   * older than the driver needs); `stateReason` says why.
+   * older than the driver needs). `needs_action`: a person must do something
+   * first (plug in a cable, turn on Developer Mode). Neither is waited for;
+   * `stateReason` says why.
    */
-  state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown' | 'unsupported';
+  state?: 'ready' | 'offline' | 'unauthorized' | 'booting' | 'shutdown' | 'unsupported' | 'needs_action';
   /** Why the device is not ready, in words a user can act on. */
   stateReason?: string;
 }

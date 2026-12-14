@@ -210,8 +210,9 @@ export function deviceStateOf(d: CoreDevice): NonNullable<DeviceInfo['state']> {
   const major = Number.parseInt(d.osVersion.split('.')[0] ?? '', 10);
   // Waiting cannot fix an old OS: not a transient state, so the pool fails fast.
   if (Number.isFinite(major) && major < MIN_IOS_DEVICE_MAJOR) return 'unsupported';
-  if (d.transportType !== 'wired') return 'offline';
-  if (d.developerModeStatus === 'disabled') return 'offline';
+  // Neither fixes itself while we wait: a person has to plug in a cable or turn Developer Mode on.
+  if (d.transportType !== 'wired') return 'needs_action';
+  if (d.developerModeStatus === 'disabled') return 'needs_action';
   if (!Number.isFinite(major)) return 'offline';
   return 'ready';
 }

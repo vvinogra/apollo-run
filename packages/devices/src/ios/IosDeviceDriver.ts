@@ -127,7 +127,6 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private hostPort = 0;
   private devicePort = 0;
   private starts = 0;
-  private sessionFile = '';
   private logs: CaptureProcess | null = null;
   /** Apps this driver installed in this lease: bundle id -> file. */
   private readonly installed = new Map<string, string>();
@@ -190,11 +189,13 @@ export class IosDeviceDriver extends GrpcDriverBase {
     }
   }
 
-  private removeSessionFiles(): void {
+  /** Remove session copies (and, unless xcodebuild may still write them, result bundles). */
+  private removeSessionFiles(opts: { results?: boolean } = {}): void {
     const dir = this.tempDir;
     if (!dir || !existsSync(dir)) return;
+    const pattern = opts.results === false ? /^session-\d+\.xctestrun$/ : /^session-\d+\.xctestrun$|^result-\d+\.xcresult$/;
     for (const f of readdirSync(dir)) {
-      if (/^session-\d+\.xctestrun$|^result-\d+\.xcresult$/.test(f)) rmSync(join(dir, f), { recursive: true, force: true });
+      if (pattern.test(f)) rmSync(join(dir, f), { recursive: true, force: true });
     }
   }
 
@@ -217,8 +218,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
       this.startProcesses();
       await this.awaitReady(signal, remaining);
     }
-    // xcodebuild has read the session copy by now; do not keep the token on disk longer than needed.
-    rmSync(this.sessionFile, { force: true });
+    // xcodebuild has read the session copies by now (this one and any from an
+    // earlier attempt); do not keep the token on disk longer than needed.
+    this.removeSessionFiles({ results: false });
     await this.verifyDriverIdentity(signal);
     await this.syncAppIds(signal);
   }
@@ -229,7 +231,6 @@ export class IosDeviceDriver extends GrpcDriverBase {
     const n = ++this.starts;
     const dir = this.tempDir!;
     const session = join(dir, `session-${n}.xctestrun`);
-    this.sessionFile = session;
     try {
       writeSessionXctestrun(this.artifacts.xctestrun, session, {
         port: String(this.devicePort), appoloToken: this.sessionToken, appoloDeviceId: this.udid,

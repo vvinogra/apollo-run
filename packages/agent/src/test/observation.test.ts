@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { actionable, formatObservation, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
+import { actionable, formatObservation, insideClickable, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
 import { node, observation } from '../testing/support.js';
 
 const button = node({ index: 7, role: 'android.widget.Button', text: 'Sign in', id: 'com.example:id/login' });
@@ -191,4 +191,67 @@ test('actionable: a tap target needs at least MIN_TARGET_SIZE x MIN_TARGET_SIZE 
   assert.equal(actionable(row({ x: 0, y: 9000, width: 2, height: 100 }), undefined), false);
   assert.equal(actionable(row({ x: 0, y: 9000, width: 4, height: 4 }), undefined), true);
   assert.equal(actionable(row({ x: 0, y: 1000, width: 1080, height: 200 }, { visibleToUser: false }), screen), false, 'hidden');
+});
+
+test('planner lists clickable plain views and the labels inside a clickable container (appolo-xcf.9)', () => {
+  // A plain TextView with a click handler, and a Compose-style button: an unnamed clickable
+  // container whose label is a plain text child, plus a grandchild one level further down.
+  const link = node({ index: 20, role: 'android.widget.TextView', text: 'Need help?', clickable: true });
+  const container = node({ index: 21, role: 'android.view.View', clickable: true, children: [22] });
+  const inner = node({ index: 22, role: 'android.view.View', children: [23] });
+  const composeLabel = node({ index: 23, role: 'android.widget.TextView', text: 'Continue' });
+  const plain = node({ index: 24, role: 'android.widget.TextView', text: 'Just text' });
+  const out = formatObservation(observation([link, container, inner, composeLabel, plain]), { mode: 'planner' });
+  assert.deepEqual([...out.listed.keys()], [20, 23]);
+});
+
+test('insideClickable survives a cycle and children that point nowhere', () => {
+  const a = node({ index: 0, role: 'View', clickable: true, children: [1, 99] });
+  const b = node({ index: 1, role: 'View', children: [2, 0] });
+  const c = node({ index: 2, role: 'TextView', text: 'Go', children: [1] });
+  assert.deepEqual([...insideClickable([a, b, c])], [2]);
+});
+
+test('insideClickable: only small unnamed clickable ancestors, stopping at nested clickables and named nodes', () => {
+  const screen = { width: 1080, height: 2400 };
+  // A clickable fragment root (taps must not fall through) covers the whole screen: no promotion.
+  const root = node({ index: 0, role: 'FrameLayout', clickable: true, children: [1], bounds: { x: 0, y: 0, width: 1080, height: 2400 } });
+  const para = node({ index: 1, role: 'TextView', text: 'Terms and conditions' });
+  // A named clickable row is listed itself; its text children are not promoted.
+  const row = node({ index: 2, role: 'View', label: 'Order 42', clickable: true, children: [3] });
+  const rowText = node({ index: 3, role: 'TextView', text: 'Shipped' });
+  // An unnamed clickable card: its title is promoted, but not what sits under it or under a nested clickable.
+  const card = node({ index: 4, role: 'View', clickable: true, children: [5, 7] });
+  const title = node({ index: 5, role: 'TextView', text: 'Pizza', children: [6] });
+  const subtitle = node({ index: 6, role: 'TextView', text: 'Margherita' });
+  const fav = node({ index: 7, role: 'View', label: 'Add to favourites', clickable: true, children: [8] });
+  const favIcon = node({ index: 8, role: 'TextView', text: 'Favourite' });
+  const tree = [root, para, row, rowText, card, title, subtitle, fav, favIcon];
+  assert.deepEqual([...insideClickable(tree, screen)].sort((x, y) => x - y), [5]);
+});
+
+test('a long text screen under a clickable root does not push the buttons out of the planner list', () => {
+  const root = node({ index: 0, role: 'FrameLayout', clickable: true, children: Array.from({ length: 100 }, (_, i) => i + 1), bounds: { x: 0, y: 0, width: 1080, height: 2400 } });
+  const texts = Array.from({ length: 100 }, (_, i) => node({ index: i + 1, role: 'TextView', text: `Line ${i}` }));
+  const ok = node({ index: 200, role: 'android.widget.Button', text: 'OK', bounds: { x: 0, y: 1200, width: 300, height: 100 } });
+  const out = formatObservation(observation([root, ...texts, ok]), { mode: 'planner', limits: { maxElements: 5 } });
+  assert.deepEqual([...out.listed.keys()], [200]);
+});
+
+test('a label inside a clickable tab keeps the edge-band priority, and plain clickables are marked', () => {
+  // Bottom navigation: unnamed clickable tab, text child, in the bottom band; a long list above it.
+  const tab = node({ index: 0, role: 'View', clickable: true, children: [1], bounds: { x: 0, y: 2300, width: 270, height: 100 } });
+  const tabLabel = node({ index: 1, role: 'TextView', text: 'Profile', bounds: { x: 0, y: 2300, width: 270, height: 100 } });
+  const list = Array.from({ length: 20 }, (_, i) => node({ index: 10 + i, role: 'android.widget.Button', text: `Item ${i}`, bounds: { x: 0, y: 400 + i * 80, width: 1080, height: 80 } }));
+  const out = formatObservation(observation([...list, tab, tabLabel]), { mode: 'planner', limits: { maxElements: 3 } });
+  assert.ok(out.listed.has(1), 'the tab label was pushed out');
+  assert.match(out.text, /^\[1\] TextView "Profile" @\(0,2300,270,100\)$/m);
+  const link = node({ index: 2, role: 'android.widget.TextView', text: 'Need help?', clickable: true });
+  assert.match(formatObservation(observation([link]), { mode: 'planner' }).text, /^\[2\] TextView "Need help\?" @\(0,0,100,50\) clickable$/m);
+  // A clickable icon says so; a clickable Button does not repeat it.
+  const icon = node({ index: 3, role: 'android.widget.ImageView', label: 'Settings', clickable: true });
+  const btn = node({ index: 4, role: 'android.widget.Button', text: 'OK', clickable: true });
+  const text = formatObservation(observation([icon, btn]), { mode: 'planner' }).text;
+  assert.match(text, /^\[3\] ImageView label="Settings" @\(0,0,100,50\) clickable$/m);
+  assert.match(text, /^\[4\] Button "OK" @\(0,0,100,50\)$/m);
 });

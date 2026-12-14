@@ -68,3 +68,17 @@ test('iOS: switch value is its checked state, and an empty field\'s placeholder 
   assert.equal(nodes[3]!.checked, undefined);
   assert.equal(nodes[3]!.text, '1');
 });
+
+test('Android is_clickable / is_long_clickable become clickable; iOS reports none (appolo-xcf.9)', () => {
+  const nodes = parseHierarchy(JSON.stringify([
+    { uuid: 'a', class: 'android.widget.TextView', text: 'Need help?', is_clickable: true },
+    { uuid: 'b', class: 'android.view.View', is_clickable: false, is_long_clickable: true },
+    { uuid: 'c', class: 'android.widget.TextView', text: 'Title', is_clickable: false, is_long_clickable: false },
+  ]), 'android');
+  assert.equal(nodes[0]!.clickable, true);
+  assert.equal(nodes[1]!.clickable, true);
+  assert.equal(nodes[2]!.clickable, undefined);
+  assert.equal(parseHierarchy(JSON.stringify([{ elementType: 9, label: 'OK' }]), 'ios')[0]!.clickable, undefined);
+  // camelCase keys, as some driver builds send them.
+  assert.equal(parseHierarchy(JSON.stringify([{ uuid: 'd', class: 'android.view.View', isClickable: true }]), 'android')[0]!.clickable, true);
+});

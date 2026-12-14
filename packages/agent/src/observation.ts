@@ -32,6 +32,9 @@ export interface FormattedObservation {
 
 const INTERACTIVE_ROLE = /button|image|icon|edit|text_?field|search|switch|check|radio|toggle|tab|link|menu|cell|slider|spinner|picker|seek/i;
 
+/** Roles that name a control, so `clickable` adds nothing (unlike `image` or a `TableRow`). */
+const CONTROL_ROLE = /button|edit|switch|check|radio|toggle|slider|seek|spinner|link/i;
+
 function area(n: UiNode): number {
   return Math.max(0, n.bounds.width) * Math.max(0, n.bounds.height);
 }
@@ -40,23 +43,64 @@ function named(n: UiNode): boolean {
   return Boolean(n.text || n.label || n.hint);
 }
 
-function interactive(n: UiNode): boolean {
-  return INTERACTIVE_ROLE.test(n.role) || Boolean(n.editable || n.scrollable) || n.checked !== undefined;
+/**
+ * Whether a node looks like something the user can act on: the driver says it is clickable, or its
+ * role, editable/scrollable flags or checked state say so. `insideClickable` marks a node within a
+ * clickable ancestor, such as the label of a Compose button whose click handler sits on the
+ * unnamed parent: tapping the label taps the button.
+ */
+function interactive(n: UiNode, insideClickable = false): boolean {
+  return n.clickable === true || insideClickable || INTERACTIVE_ROLE.test(n.role)
+    || Boolean(n.editable || n.scrollable) || n.checked !== undefined;
+}
+
+/** A clickable ancestor covering at least this share of the screen is a tap catcher, not a control. */
+const MAX_CLICKABLE_AREA_SHARE = 0.5;
+
+/**
+ * Indices of nodes that stand in for an unnamed clickable ancestor: the label of a Compose button
+ * or a list row whose click handler sits on the unnamed parent, so tapping the label taps it.
+ * Only unnamed clickable ancestors count (a named one is listed itself), and not ones covering half
+ * the screen or more (a fragment root made clickable so taps do not fall through). The walk stops
+ * at nested clickable nodes and at the first named node on each branch. Cycle-safe.
+ */
+export function insideClickable(
+  hierarchy: readonly UiNode[],
+  screen?: { width: number; height: number },
+): Set<number> {
+  const byIndex = new Map(hierarchy.map((n) => [n.index, n]));
+  const out = new Set<number>();
+  const seen = new Set<number>();
+  const screenArea = screen ? screen.width * screen.height : 0;
+  const roots = hierarchy.filter((n) => n.clickable === true && !named(n)
+    && !(screenArea > 0 && area(n) >= screenArea * MAX_CLICKABLE_AREA_SHARE));
+  const stack = roots.flatMap((n) => n.children);
+  while (stack.length > 0) {
+    const i = stack.pop()!;
+    const node = byIndex.get(i);
+    if (seen.has(i) || !node) continue;
+    seen.add(i);
+    if (node.clickable === true) continue;
+    if (named(node)) {
+      out.add(i);
+      continue;
+    }
+    stack.push(...node.children);
+  }
+  return out;
 }
 
 /**
  * Hidden (`visibleToUser: false`) and zero-size nodes are never listed.
  * Planner: named elements that look interactive (finalrun kept only accessible images and buttons;
- * we also keep fields, toggles and scroll containers). Grounder: every visible element with
- * something to match on, so the index answer is reliable.
- * Known gap: `UiNode` has no `clickable` flag, so interactivity is guessed from the role and the
- * editable/scrollable/checked flags. A clickable Compose `view` or iOS `static_text` is therefore
- * listed to the grounder but not the planner, which still sees it in the screenshot.
+ * we also keep fields, toggles, scroll containers, clickable elements and the labels inside them).
+ * Grounder: every visible element with something to match on, so the index answer is reliable.
+ * iOS reports no clickable flag, so there interactivity is still guessed from the role.
  */
-export function keepNode(n: UiNode, mode: ObservationMode): boolean {
+export function keepNode(n: UiNode, mode: ObservationMode, ctx: { insideClickable?: boolean } = {}): boolean {
   if (area(n) === 0 || n.visibleToUser === false) return false;
-  if (mode === 'planner') return named(n) && interactive(n);
-  return named(n) || Boolean(n.id) || interactive(n);
+  if (mode === 'planner') return named(n) && interactive(n, ctx.insideClickable);
+  return named(n) || Boolean(n.id) || interactive(n, ctx.insideClickable);
 }
 
 /** Android roles come fully qualified (`android.widget.Button`); keep the last segment. */
@@ -88,6 +132,8 @@ export function formatNode(n: UiNode, mode: ObservationMode, scrub: Scrub, maxFi
   if (!n.enabled) parts.push('disabled');
   if (n.editable) parts.push('editable');
   if (n.scrollable) parts.push('scrollable');
+  // Controls are clickable by nature; say so only for other views (a clickable icon or text).
+  if (n.clickable && !CONTROL_ROLE.test(shortRole(n.role)) && !n.editable) parts.push('clickable');
   if (n.checked !== undefined) parts.push(n.checked ? 'checked' : 'unchecked');
   if (n.selected) parts.push('selected');
   if (n.focused) parts.push('focused');
@@ -195,8 +241,8 @@ const EDGE_BAND = 0.12;
  * or bottom band of the screen (toolbars, bottom navigation, tab bars), 1 for everything else. A long
  * list in the middle then cannot push the tab bar out. Ties keep reading (hierarchy) order.
  */
-export function listPriority(n: UiNode, screen: { width: number; height: number } | undefined): number {
-  if (!screen || !interactive(n)) return 1;
+export function listPriority(n: UiNode, screen: { width: number; height: number } | undefined, nested = false): number {
+  if (!screen || !interactive(n, nested)) return 1;
   const band = screen.height * EDGE_BAND;
   const top = n.bounds.y + n.bounds.height <= band;
   const bottom = n.bounds.y >= screen.height - band;
@@ -225,12 +271,13 @@ export function formatObservation(
   const maxField = opts.limits?.maxFieldChars ?? 80;
   const size = screenSize(obs);
   // Hidden (visibleToUser false) and zero-size nodes go in keepNode; off-screen ones here, when the size is known.
-  const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode) && (!size || onScreen(n, size)));
+  const nested = insideClickable(obs.hierarchy, size);
+  const kept = obs.hierarchy.filter((n) => keepNode(n, opts.mode, { insideClickable: nested.has(n.index) }) && (!size || onScreen(n, size)));
   // Pick what fits by priority (stable sort keeps reading order within a priority), then list in reading order.
   // Pinned nodes come first and are listed even past the limits.
   const pin = new Set(opts.pin ?? []);
   const order = kept
-    .map((n, i) => ({ n, i, p: pin.has(n.index) ? -1 : listPriority(n, size) }))
+    .map((n, i) => ({ n, i, p: pin.has(n.index) ? -1 : listPriority(n, size, nested.has(n.index)) }))
     .sort((a, b) => a.p - b.p || a.i - b.i);
   const picked: { n: UiNode; i: number; line: string }[] = [];
   let chars = 0;

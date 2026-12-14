@@ -191,7 +191,7 @@ export async function planRun(options: PlanOptions): Promise<RunPlan> {
 
   assertUniqueIds([...result.selected, ...result.skipped.map((s) => s.test)]);
   const neededBy = new Map<string, string[]>();
-  for (const test of result.selected) for (const name of test.secrets) neededBy.set(name, [...(neededBy.get(name) ?? []), test.id]);
+  for (const test of result.selected) for (const name of [...test.secrets, ...(test.deviceSecrets ?? [])]) neededBy.set(name, [...(neededBy.get(name) ?? []), test.id]);
   requireSecrets(env, neededBy.keys(), neededBy);
   return { ...result, env, suite, files };
 }

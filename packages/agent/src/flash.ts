@@ -700,7 +700,7 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let literals: ((text: string) => string[]) | undefined;
   if (input.secrets) {
     if (input.resolve) throw new RangeError('give either secrets or resolve, not both: with secrets the vault resolves placeholders');
-    const fromVault = secretsForStep(input.secrets.vault, input.secrets.testSecrets);
+    const fromVault = secretsForStep(input.secrets.vault, input.secrets.testSecrets, input.secrets.scoped);
     vaultScrub = fromVault.scrub;
     literals = fromVault.literals;
     // The caller's scrub runs after the vault's, on text where the vault values are already placeholders.

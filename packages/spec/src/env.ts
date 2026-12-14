@@ -33,8 +33,16 @@ export interface LoadedEnv {
    * They are an error only for tests that reference them (see requireSecrets / planRun).
    */
   missingSecrets: Record<string, SpecIssue>;
+  /**
+   * Email inboxes for one-time codes, by name, as written (`api_key`/`password` are still
+   * `${secrets.x}` references; `@appolo/otp`'s createInbox resolves them through the test's vault).
+   */
+  inboxes?: Record<string, EnvInbox>;
   warnings: string[];
 }
+
+/** One `inboxes:` entry of an env file. */
+export type EnvInbox = EnvFile['inboxes'][string];
 
 export interface EnvLoadOptions {
   /** Where `${ENV_VAR}` references are read from. Defaults to `process.env`. */
@@ -52,7 +60,7 @@ const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /** An env with no variables, secrets or app ids. */
 export function emptyEnv(): LoadedEnv {
-  return { name: 'none', app: {}, appFile: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, warnings: [] };
+  return { name: 'none', app: {}, appFile: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, inboxes: {}, warnings: [] };
 }
 
 /**
@@ -99,6 +107,14 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
       );
     }
   }
+  for (const [inbox, config] of Object.entries(env.inboxes)) {
+    for (const field of ['api_key', 'password', 'username'] as const) {
+      const ref = config[field] && /^\$\{secrets\.([A-Za-z0-9_-]+)\}$/.exec(config[field])?.[1];
+      if (ref && !(ref in env.secrets)) {
+        issues.push(source.issue(['inboxes', inbox, field], `unknown secret \${secrets.${ref}}; declare it under secrets:`));
+      }
+    }
+  }
   if (issues.length) throw new SpecError(issues);
 
   let vault: SecretVault;
@@ -117,7 +133,7 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
   const name = options.name ?? path.basename(file).replace(/\.ya?ml$/i, '');
   const dir = path.dirname(path.resolve(file));
   const appFile = Object.fromEntries(Object.entries(env.app_file).map(([p, f]) => [p, path.resolve(dir, f)])) as LoadedEnv['appFile'];
-  return { name, file: path.resolve(file), app: { ...env.app }, appFile, variables, secretRefs, vault, missingSecrets, warnings };
+  return { name, file: path.resolve(file), app: { ...env.app }, appFile, variables, secretRefs, vault, missingSecrets, inboxes: { ...env.inboxes }, warnings };
 }
 
 /**

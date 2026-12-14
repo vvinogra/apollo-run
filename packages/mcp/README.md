@@ -322,8 +322,9 @@ it; `release_device { session }` gives it back.
   heads-up notification, a bubble or an overlay, is refused: the driver's hierarchy holds every
   window with its package (`UiNode.package`) but in no z-order, so every shown node under the
   point counts; nodes of the session's apps, of the foreground (a system dialog has its own rules)
-  and of a keyboard (`IME_PACKAGE`: input methods, Gboard, Samsung, SwiftKey, any package naming
-  itself a keyboard) are fine. These rules but the permission prompt's (and the iOS alert's
+  and of a keyboard (`IME_PACKAGE`: input methods, Gboard, Samsung, SwiftKey, Baidu
+  `com.baidu.input*`, OpenWnn, any package naming itself a keyboard; the driver does not report the
+  device's default input method, so another keyboard counts as another app) are fine. These rules but the permission prompt's (and the iOS alert's
   without `set_permissions`) are lifted by `leave_app`. A refused action is a tool error; nothing
   reaches the device.
 - **No secrets.** Host mode types no secrets: the host agent types only values it already knows,
@@ -336,15 +337,32 @@ it; `release_device { session }` gives it back.
   not exist is refused, else the workspace's default, dev or the only one), read from the server's
   environment at acquire, are masked in every result: the server's redactor takes those of 8
   characters or more (as a run's), and the session's own mask (`HostSession.mask`) every one of 3
-  or more, the env loader's minimum (a 6-digit PIN), in their encoded forms too. Every observation
-  string (the element list, foreground, `leftApp`, `systemDialog`) and every act error and
-  refusal (they may quote the screen) goes through both. An observation in which the text, label,
-  hint or id of any node was masked, listed or not (one past the list's limits, hidden or off
-  screen), sends no screenshot. Residual: a secret the app itself shows only in part (a prefix
-  left after `erase_text` with a count, a field that shows its last digits) does not match the
-  value and is not masked; host mode never types a secret, so this is only about what the app
+  or more, the env loader's minimum (a 6-digit PIN), in their NFC and NFD forms and encoded forms
+  too. A value under 8 characters is masked only as a whole word, where it is not next to a letter
+  or digit: a PIN `1234` in `PIN: 1234`, not in `id:row-12345`; `shop` alone, not in `shopping`.
+  Every node's text, label, hint and id and every act error and refusal (they may quote the
+  screen) goes through both, before any of it is cut: a refusal quotes an element as the list
+  does, each field masked and then cut to 80 characters, so a secret across the cut leaves no
+  prefix. Package names are not scanned: the observation's `foregroundApp`, `leftApp` and
+  `systemDialog`, and the package names a message quotes (the session's apps, system dialogs, and
+  every app and window package an observation of the session showed) are kept as they are, so the
+  agent is always told which app to go back to. An observation in which the text, label, hint or id
+  of any node was masked, listed or not (one past the list's limits, hidden or off screen), sends
+  no screenshot. That is decided in one pass over all of a screen's strings, joined by a NUL (no
+  secret holds one; a text that changed is checked on its own), not one pass per string: a
+  5,000-node screen with 40 secrets takes a few milliseconds. Residual: a secret the app itself
+  shows only in part (a prefix left after `erase_text` with a count, a field that shows its last
+  digits) does not match the value and is not masked; a value under 8 characters inside a longer
+  word is not masked either. Host mode never types a secret, so this is only about what the app
   shows on its own. `launch_app` with clearState needs the user's `clear_state` opt-in like any
   other.
+- **Known limitations.** On Android a heads-up notification (or a bubble, or another app's
+  overlay) over the app makes a touch under it a refusal until it goes away
+  (`foreignTouchRefusal`): the agent can `wait` and observe again, or act elsewhere on the screen.
+  A tablet's taskbar (Android 12L and later on large screens) is the launcher's window along the
+  bottom edge: a touch on it is refused the same way, so an element of the app under it is out of
+  reach until the app scrolls it above the taskbar. Both are lifted by the user's `leave_app`
+  opt-in.
 
 ### Diagnose
 

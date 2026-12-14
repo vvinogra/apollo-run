@@ -32,9 +32,13 @@
  * is refused before anything is performed (`placeholderRefusal`). The host agent types only what
  * it already knows; secrets are for tests (`run_test`). The secret values of every env of the
  * workspace are still masked, as defence in depth: added to the server's redactor (8 characters or
- * more) and to the session's own mask (`HostSession.mask`, 3 or more, the env loader's minimum),
- * which every observation string and every act error and refusal goes through. An observation in
- * which any node's text was masked, listed or not, sends no screenshot.
+ * more) and to the session's own mask (`HostSession.mask`, 3 or more, the env loader's minimum; one
+ * under 8 characters only as a whole word, not next to a letter or digit: `secretMask`), which
+ * every node's text and every act error and refusal goes through, before any of it is cut (a
+ * refusal quotes an element as the list does: `formatNode` with the call's scrub). Package names
+ * are not scanned: the foreground app, `leftApp`, `systemDialog`, and the names a message quotes
+ * (`scrubMessage`). An observation in which any node's text was masked, listed or not, sends no
+ * screenshot; whether one was is decided in one pass over all of them (`masksAny`).
  */
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -51,14 +55,16 @@ import {
   untilAborted,
   validateTarget,
   type ActionPolicy,
+  type FormattedObservation,
   type StepAction,
   type TargetGrounding,
 } from '@appolo/agent';
 import type { DeviceFilter, DeviceInfo, Driver, Observation, Platform, Point, UiNode } from '@appolo/devices';
 import type { Env } from '@appolo/providers';
-import { createRedactor } from '@appolo/security';
+import { createRedactor, REDACTED, secretForms } from '@appolo/security';
 import { assertRealWithin, listEnvNames, loadEnvFile, resolveEnv, secretPlaceholder, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
+import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
 import { HOST_ALLOW_KEYS, OTHER_APPS_KEY, type HostAllow, type LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
@@ -133,10 +139,12 @@ export const SPRINGBOARD = 'com.apple.springboard';
 export const IOS_SYSTEM_ALERT_ROLE = /^(alert|sheet|popover|element_5|element_18)$/;
 /**
  * Android: packages of keyboards (input methods), whose window may lie over the app's: a touch on
- * one is not a touch on another app (foreignTouchRefusal). Gboard, AOSP, Samsung, SwiftKey, and
- * any package naming itself an input method or a keyboard.
+ * one is not a touch on another app (foreignTouchRefusal). Gboard, AOSP, Samsung, SwiftKey, Baidu
+ * (`com.baidu.input` and its OEM builds, `com.baidu.input_huawei`, ...: a prefix), OpenWnn
+ * (`jp.co.omronsoft.openwnn`), and any package naming itself an input method or a keyboard. The
+ * device's default input method is not read: the driver does not report it.
  */
-export const IME_PACKAGE = /inputmethod|honeyboard|swiftkey|keyboard|(^|\.)ime($|\.)/i;
+export const IME_PACKAGE = /inputmethod|honeyboard|swiftkey|keyboard|(^|\.)ime($|\.)|^com\.baidu\.input|^jp\.co\.omronsoft\.openwnn($|\.)/i;
 /**
  * The `android` package shows the app-not-responding and crash dialogs, but also, up to API 33,
  * the share chooser and the app picker (ResolverActivity, ChooserActivity), which send the app's
@@ -333,10 +341,16 @@ export class HostSession {
   calling: string | undefined;
   /**
    * Masks the secret values of every env of the workspace, from 3 characters (the server's redactor
-   * masks from 8): every observation string and every act error and refusal goes through it, after
-   * the redactor.
+   * masks from 8; under 8 only as a whole word: secretMask): every node's text and every act error
+   * and refusal goes through it, after the redactor.
    */
   mask: (text: string) => string = (text) => text;
+  /**
+   * Package names a message may quote, left as they are by scrubMessage: the session's apps, the
+   * system dialogs' packages, and the foreground app and window packages of every observation the
+   * session took (`saw`). A short secret must not hide the app the agent is told to go back to.
+   */
+  readonly packages = new Set<string>([...HOST_SYSTEM_PACKAGES, SPRINGBOARD]);
   /**
    * The latest driver call, until it settles: a call cut short stops waiting for its driver call,
    * which may still run. The next call waits for it (HOST_PENDING_WAIT_MS) or is refused.
@@ -354,7 +368,16 @@ export class HostSession {
     readonly policy: ActionPolicy,
     /** The env the session's default app came from; its secret values are in the server's redactor. */
     readonly env: LoadedEnv | undefined,
-  ) {}
+  ) {
+    for (const id of appIds) this.packages.add(id);
+  }
+
+  /** Remember the package names `obs` shows (`packages`); returns it. */
+  saw<T extends Observation>(obs: T): T {
+    if (obs.foregroundApp) this.packages.add(obs.foregroundApp);
+    for (const n of obs.hierarchy) if (n.package) this.packages.add(n.package);
+    return obs;
+  }
 }
 
 /** Why `act` did nothing: the call is a tool error. */
@@ -606,7 +629,7 @@ export class HostSessions {
   observe(session: HostSession, includeScreenshot: boolean, ctx: HostCallContext): Promise<{ observation: HostObservation; screenshot: HostScreenshot }> {
     return this.#call(session, ctx, 'observe', async (signal, scrub) => {
       const obs = await this.#stable(session, signal);
-      const { observation, masked } = this.#record(session, obs, scrub);
+      const { observation, masked } = this.#record(session, obs, scrub.text);
       return { observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
     });
   }
@@ -623,7 +646,8 @@ export class HostSessions {
    * touch lands on another app's window. Before each device action after the first the screen is
    * observed and judged again: refused there, the rest is not performed and `error` says why, as
    * for a device error. Either way a fresh observation follows. Errors and refusals go through the
-   * session's mask (they may quote the screen).
+   * session's mask (they may quote the screen; the package names they quote are kept: scrubMessage),
+   * and an element a refusal quotes is masked before it is cut, as in the element list.
    */
   act(
     session: HostSession,
@@ -646,12 +670,12 @@ export class HostSessions {
       const last = listedIn(session, targets);
       // Everything from here is judged on the screen as it is now, before anything is performed:
       // the last observation may be stale, or there may be none yet.
-      const actOn = await this.#device(session, (s) => session.driver.observe(s), signal);
+      const actOn = await this.#observeNow(session, signal);
       session.leftApp = outsideApp(session, actOn);
       const front = foregroundRefusal(session, intent, actOn);
       if (front !== undefined) throw new HostRefusal(front);
       const bars = session.policy.allowLeaveApp ? undefined : systemBars(actOn, platform);
-      const groundings = groundTargets(targets, last, actOn, bars);
+      const groundings = groundTargets(targets, last, actOn, bars, scrub.text);
       let steps: StepAction[];
       try {
         steps = intentToAction(intent, groundings, actOn);
@@ -660,7 +684,7 @@ export class HostSessions {
       }
       checkSystemBars(steps, actOn, session.policy, platform);
       for (const step of steps) {
-        const touch = touchRefusal(session, step, actOn);
+        const touch = touchRefusal(session, step, actOn, scrub.text);
         if (touch !== undefined) throw new HostRefusal(touch);
       }
       const performed: string[] = [];
@@ -673,10 +697,10 @@ export class HostSessions {
             if (i > 0) {
               // A device action before it (the tap that focuses a field) may have brought another
               // app or a system dialog to the front: judged again on the screen as it is now.
-              const now = await this.#device(session, (s) => session.driver.observe(s), signal);
-              const refusal = foregroundRefusal(session, step, now) ?? touchRefusal(session, step, now);
+              const now = await this.#observeNow(session, signal);
+              const refusal = foregroundRefusal(session, step, now) ?? touchRefusal(session, step, now, scrub.text);
               if (refusal !== undefined) {
-                error = scrub(`after ${performed.at(-1) ?? 'the observation'} the screen was observed again: ${refusal}`);
+                error = scrub.message(`after ${performed.at(-1) ?? 'the observation'} the screen was observed again: ${refusal}`);
                 break;
               }
             }
@@ -687,12 +711,12 @@ export class HostSessions {
         } catch (err) {
           if (signal.aborted) throw err;
           // A driver error may echo what it was sent or what the screen shows: masked.
-          error = scrub(messageOf(err));
+          error = scrub.message(messageOf(err));
           break;
         }
       }
       const obs = await this.#stable(session, signal);
-      const { observation, masked } = this.#record(session, obs, scrub);
+      const { observation, masked } = this.#record(session, obs, scrub.text);
       return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
     });
   }
@@ -702,14 +726,14 @@ export class HostSessions {
    * short after `callTimeoutMs` (HOST_CALL_TIMEOUT_MS) so a device that stops answering frees the
    * session. A call cut short marks the session interrupted: its device is reset when given back.
    * The driver call it was waiting for may still run: the next call waits for it first (#settle).
-   * `fn` gets the call's scrub (the server's redactor, then the session's mask); an error or refusal
-   * it throws goes through it too.
+   * `fn` gets the call's scrub (CallScrub: the server's redactor, then the session's mask); an
+   * error or refusal it throws goes through its `message` too.
    */
   async #call<T>(
     session: HostSession,
     ctx: HostCallContext,
     what: string,
-    fn: (signal: AbortSignal, scrub: (text: string) => string) => Promise<T>,
+    fn: (signal: AbortSignal, scrub: CallScrub) => Promise<T>,
   ): Promise<T> {
     if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another observe or act call; wait for it`);
     const limitMs = this.#deps.callTimeoutMs ?? HOST_CALL_TIMEOUT_MS;
@@ -717,7 +741,8 @@ export class HostSessions {
     const signal = AbortSignal.any([ctx.signal, session.controller.signal, timeout]);
     clearTimeout(session.timer);
     session.calling = what;
-    const scrub = (text: string): string => session.mask(ctx.redact(text));
+    const text = (value: string): string => session.mask(ctx.redact(value));
+    const scrub: CallScrub = { text, message: (value) => scrubMessage(value, session.packages, text) };
     const call = this.#settle(session, signal).then(() => fn(signal, scrub));
     session.busy = call;
     try {
@@ -731,7 +756,7 @@ export class HostSessions {
             `the session can be used again (observe) once the device answers, or release_device gives the device back and resets it`,
         );
       }
-      throw scrubError(err, scrub);
+      throw scrubError(err, scrub.message);
     } finally {
       session.busy = undefined;
       session.calling = undefined;
@@ -823,25 +848,22 @@ export class HostSessions {
   }
 
   #stable(session: HostSession, signal: AbortSignal): Promise<Observation> {
-    return this.#device(session, (s) => session.driver.waitForStable({ ...this.#deps.stable, signal: s }), signal);
+    return this.#device(session, (s) => session.driver.waitForStable({ ...this.#deps.stable, signal: s }), signal).then((obs) => session.saw(obs));
+  }
+
+  /** An observation now, without waiting for the screen to settle (act judges the screen on it). */
+  #observeNow(session: HostSession, signal: AbortSignal): Promise<Observation> {
+    return this.#device(session, (s) => session.driver.observe(s), signal).then((obs) => session.saw(obs));
   }
 
   /**
-   * Format `obs` as the agent's element list and make it the session's last observation (`masked`:
-   * `scrub` masked some text of it: of any node, listed or not). Also judges whether the session
-   * has left its app, and the system dialog in front.
+   * Format `obs` as the agent's element list (hostElements) and make it the session's last
+   * observation (`masked`: `scrub` masked the text of some node, listed or not). Also judges
+   * whether the session has left its app, and the system dialog in front. The foreground app,
+   * `leftApp` and `systemDialog` are package names (and fixed words): not scanned.
    */
-  #record(session: HostSession, obs: Observation, scrubText: (text: string) => string): { observation: HostObservation; masked: boolean } {
-    let masked = false;
-    const scrub = (text: string): string => {
-      const out = scrubText(text);
-      if (out !== text) masked = true;
-      return out;
-    };
-    // Every node, not only those the list shows: one its limits (200 elements, 12k characters)
-    // leave out, or a hidden or off-screen one, may still be in the screenshot.
-    for (const n of obs.hierarchy) for (const text of [n.text, n.label, n.hint, n.id]) if (text) scrub(text);
-    const formatted = formatObservation(obs, { mode: 'grounder', scrub, platform: session.device.platform });
+  #record(session: HostSession, obs: Observation, scrub: (text: string) => string): { observation: HostObservation; masked: boolean } {
+    const { formatted, masked } = hostElements(obs, scrub, session.device.platform);
     const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
     const listed = new Map([...formatted.listed.keys()].flatMap((i) => (byIndex.has(i) ? [[i, byIndex.get(i)!] as const] : [])));
     const seq = ++session.seq;
@@ -852,13 +874,13 @@ export class HostSessions {
     return {
       observation: {
         seq,
-        foregroundApp: scrub(obs.foregroundApp),
+        foregroundApp: obs.foregroundApp,
         screen: screen ? { width: screen.width, height: screen.height } : null,
         elements: formatted.text,
         listed: listed.size,
         omitted: formatted.omitted,
-        leftApp: session.leftApp === undefined ? null : scrub(session.leftApp),
-        systemDialog: dialog === undefined ? null : scrub(dialog),
+        leftApp: session.leftApp ?? null,
+        systemDialog: dialog ?? null,
       },
       masked,
     };
@@ -898,13 +920,15 @@ function listedIn(session: HostSession, targets: readonly HostTarget[]): LastObs
  * index (listed in `last`) is checked on it (validateTarget): found in place or moved, the action
  * uses where it is now; gone or ambiguous, it is refused. With `bars`, an element whose tap point
  * is in a system bar but that reaches out of it is acted on in its part outside the bars
- * (intoSafeArea), unless another element covers it there.
+ * (intoSafeArea), unless another element covers it there. A refusal quotes the element as the list
+ * does, its text masked by `scrub` before it is cut.
  */
 function groundTargets(
   targets: readonly HostTarget[],
   last: LastObservation | undefined,
   actOn: Observation,
   bars: SystemBars | undefined,
+  scrub: (text: string) => string,
 ): TargetGrounding[] {
   const screen = screenSize(actOn);
   return targets.map((t): TargetGrounding => {
@@ -913,7 +937,7 @@ function groundTargets(
       const v = validateTarget(node, last!.obs, actOn);
       if (v.status === 'missing') {
         throw new HostRefusal(
-          `element ${formatNode(node, 'grounder', (s) => s)} is no longer on the screen as observation #${last!.seq} showed it ` +
+          `element ${formatNode(node, 'grounder', scrub)} is no longer on the screen as observation #${last!.seq} showed it ` +
             `(${v.reason}); nothing was done: observe again`,
         );
       }
@@ -924,7 +948,7 @@ function groundTargets(
         throw new HostRefusal(messageOf(err));
       }
       if (g.kind !== 'element') throw new HostRefusal(`element [${t.index}] could not be resolved`);
-      return { kind: 'planner-index', point: bars ? intoSafeArea(g.point, g.node, bars, actOn) : g.point, index: g.index, node: g.node };
+      return { kind: 'planner-index', point: bars ? intoSafeArea(g.point, g.node, bars, actOn, scrub) : g.point, index: g.index, node: g.node };
     }
     if (screen && (t.x >= screen.width || t.y >= screen.height)) {
       throw new HostRefusal(`point (${t.x}, ${t.y}) is outside the ${screen.width}x${screen.height} screen`);
@@ -1026,9 +1050,13 @@ function systemDialogRefusal(session: HostSession, type: string, obs: Observatio
   return undefined;
 }
 
-/** Why a touch of `step` is not performed where it lands on `obs`, or undefined: dialogTapRefusal, iosAlertTapRefusal, foreignTouchRefusal. */
-function touchRefusal(session: HostSession, step: StepAction, obs: Observation): string | undefined {
-  return dialogTapRefusal(session, step, obs) ?? iosAlertTapRefusal(session, step, obs) ?? foreignTouchRefusal(session, step, obs);
+/**
+ * Why a touch of `step` is not performed where it lands on `obs`, or undefined: dialogTapRefusal,
+ * iosAlertTapRefusal, foreignTouchRefusal. The element a refusal quotes has its text masked by
+ * `scrub` before it is cut (formatNode), as in the element list.
+ */
+function touchRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
+  return dialogTapRefusal(session, step, obs, scrub) ?? iosAlertTapRefusal(session, step, obs, scrub) ?? foreignTouchRefusal(session, step, obs, scrub);
 }
 
 /**
@@ -1036,13 +1064,13 @@ function touchRefusal(session: HostSession, step: StepAction, obs: Observation):
  * lets only a tap through, with set_permissions), or undefined: it must land on one of the alerts.
  * Lifted by the user's leave_app.
  */
-function iosAlertTapRefusal(session: HostSession, step: StepAction, obs: Observation): string | undefined {
+function iosAlertTapRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
   if (session.device.platform !== 'ios' || step.type !== 'tap' || session.policy.allowLeaveApp || systemDialogIn(session, obs) === undefined) return undefined;
   if (iosSystemAlerts(obs).some((a) => inside(step.target, a.bounds))) return undefined;
   const hit = elementAt(step.target, obs);
   return (
     `a system alert (${SPRINGBOARD}) is shown over the app: only a tap on it is performed, and a tap at ` +
-    `(${Math.round(step.target.x)}, ${Math.round(step.target.y)}) lands outside it, on ${hit ? formatNode(hit, 'grounder', (t) => t) : 'no element'}; ` +
+    `(${Math.round(step.target.x)}, ${Math.round(step.target.y)}) lands outside it, on ${hit ? formatNode(hit, 'grounder', scrub) : 'no element'}; ` +
     'tap was not performed'
   );
 }
@@ -1056,7 +1084,7 @@ function iosAlertTapRefusal(session: HostSession, step: StepAction, obs: Observa
  * keyboard's (IME_PACKAGE) makes it a refusal. Nodes without a package (iOS) are not judged.
  * Lifted by the user's leave_app.
  */
-function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observation): string | undefined {
+function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
   if (session.policy.allowLeaveApp || session.device.platform !== 'android') return undefined;
   const own = (pkg: string): boolean => pkg === obs.foregroundApp || session.appIds.includes(pkg) || IME_PACKAGE.test(pkg);
   for (const { what, point } of touchPoints(step, screenSize(obs) ?? { width: 0, height: 0 })) {
@@ -1067,7 +1095,7 @@ function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observ
     if (!node) continue;
     return (
       `${what} at (${Math.round(point.x)}, ${Math.round(point.y)}) lands on a window of ${JSON.stringify(node.package)} over the app ` +
-      `(${formatNode(node, 'grounder', (t) => t)}: a notification, a bubble or another app's overlay), not on ` +
+      `(${formatNode(node, 'grounder', scrub)}: a notification, a bubble or another app's overlay), not on ` +
       `${session.appIds.join(' or ') || JSON.stringify(obs.foregroundApp)}; nothing was done: observe again once it is gone, or act ` +
       "elsewhere (leaving the app needs the user's opt-in, mcp.allow.leave_app)"
     );
@@ -1080,7 +1108,7 @@ function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observ
  * a share chooser or app picker up to API 33, or an app-not-responding or crash dialog), or
  * undefined: it must land on an `aerr_*` button or inside one. Lifted by the user's leave_app.
  */
-function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observation): string | undefined {
+function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
   if (step.type !== 'tap' || obs.foregroundApp !== ANDROID_PACKAGE || session.appIds.includes(ANDROID_PACKAGE) || session.policy.allowLeaveApp) return undefined;
   const hit = elementAt(step.target, obs);
   if (hit && lineage(hit, obs).some((n) => AERR_BUTTON_ID.test(n.id ?? ''))) return undefined;
@@ -1088,7 +1116,7 @@ function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observati
   return (
     `the android system package is in the foreground (a share chooser or app picker, or an app-not-responding or crash dialog): only back, ` +
     `and a tap on an app-not-responding or crash dialog's button (android:id/aerr_*), are performed on it, and a tap at ${at} lands on ` +
-    `${hit ? formatNode(hit, 'grounder', (s) => s) : 'no element'}; tap was not performed (back dismisses it; leaving the app needs the ` +
+    `${hit ? formatNode(hit, 'grounder', scrub) : 'no element'}; tap was not performed (back dismisses it; leaving the app needs the ` +
     "user's opt-in, mcp.allow.leave_app)"
   );
 }
@@ -1158,11 +1186,116 @@ function secretValues(envs: readonly (LoadedEnv | undefined)[]): Set<string> {
 /**
  * HostSession.mask for `secrets`: each value of 3 characters or more (`@appolo/security`'s
  * minimum, the env loader's too), in its NFC and NFD forms and the encodings the redactor knows
- * (URL, JSON, HTML, base64), replaced by `***`.
+ * (URL, JSON, HTML, base64), replaced by `***`. A value under 8 characters (MIN_SECRET_VALUE_LENGTH,
+ * below which the server's redactor masks nothing) is masked only as a whole word, where none of
+ * those forms is next to a letter or digit (`maskWords`): a 4-digit PIN `1234` in `PIN: 1234`, not in
+ * `id:row-12345`; `shop` alone, not in `shopping`. Longer values are masked wherever they are.
  */
-function secretMask(secrets: ReadonlySet<string>): (text: string) => string {
-  if (secrets.size === 0) return (text) => text;
-  return createRedactor([...secrets].flatMap((v) => [v, v.normalize('NFC'), v.normalize('NFD')]));
+export function secretMask(secrets: Iterable<string>): (text: string) => string {
+  const long: string[] = [];
+  const short: string[] = [];
+  for (const value of secrets) (value.length < MIN_SECRET_VALUE_LENGTH ? short : long).push(value, value.normalize('NFC'), value.normalize('NFD'));
+  const masks: ((text: string) => string)[] = [];
+  // Longest first, as the redactor does: a short value inside a long one does not leave the rest of it.
+  if (long.length > 0) masks.push(createRedactor(long));
+  const words = secretForms(short);
+  if (words.length > 0) masks.push((text) => maskWords(text, words));
+  if (masks.length === 0) return (text) => text;
+  return (text) => masks.reduce((out, mask) => mask(out), text);
+}
+
+/** A letter or digit: what a short secret value may not be next to to be masked (maskWords). */
+const WORD_CHAR = /[A-Za-z0-9]/;
+
+/** `text` with each of `forms` (longest first) replaced by `***` where it is not next to a letter or digit. */
+function maskWords(text: string, forms: readonly string[]): string {
+  let out = text;
+  for (const form of forms) {
+    let at = out.indexOf(form);
+    if (at < 0) continue;
+    const parts: string[] = [];
+    let from = 0;
+    while (at >= 0) {
+      const end = at + form.length;
+      if (WORD_CHAR.test(out.charAt(at - 1)) || WORD_CHAR.test(out.charAt(end))) {
+        at = out.indexOf(form, at + 1);
+        continue;
+      }
+      parts.push(out.slice(from, at), REDACTED);
+      from = end;
+      at = out.indexOf(form, end);
+    }
+    if (parts.length > 0) out = parts.join('') + out.slice(from);
+  }
+  return out;
+}
+
+/** What one observe or act call masks with. */
+interface CallScrub {
+  /** What a screen shows (a node's text, label, hint or id): the server's redactor, then the session's mask. */
+  text: (text: string) => string;
+  /** A whole message (an error, a refusal): `text`, but the package names it quotes are kept (scrubMessage). */
+  message: (text: string) => string;
+}
+
+/**
+ * `text` through `scrub`, but for the whole package names of `packages` in it (not inside a longer
+ * dotted name), which are kept as they are: a refusal that says to go back to `com.example.shop`
+ * must say so even when `shop` is a secret value. Secrets cannot be in them in any meaningful way
+ * (the app's own build names them); the text around them is scrubbed piece by piece.
+ */
+export function scrubMessage(text: string, packages: ReadonlySet<string>, scrub: (text: string) => string): string {
+  const names = [...packages].filter((name) => name.length > 0 && text.includes(name));
+  if (names.length === 0) return scrub(text);
+  names.sort((a, b) => b.length - a.length);
+  const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&'));
+  const re = new RegExp(`(?<![\\w.-])(${escaped.join('|')})(?![\\w-]|\\.\\w)`);
+  // With the name captured, split puts each name at an odd index, the text around it at even ones.
+  return text.split(re).map((piece, i) => (i % 2 === 1 ? piece : scrub(piece))).join('');
+}
+
+/** The free text of every node of `obs` (text, label, hint, id): what an observation masks, listed or not. */
+function nodeTexts(obs: Observation): string[] {
+  const texts: string[] = [];
+  for (const n of obs.hierarchy) for (const text of [n.text, n.label, n.hint, n.id]) if (text) texts.push(text);
+  return texts;
+}
+
+/**
+ * Whether `scrub` masks any of `texts`, each taken on its own, in one pass over all of them joined
+ * by NUL: masking costs per pass and per secret form, and a screen holds thousands of strings (each
+ * on its own: 65-500 ms for 5,000 nodes and 40 secrets). No secret value holds a NUL, and a short
+ * one's word boundary (maskWords) is the same at a NUL as at the end of a text: what the joined pass
+ * masks is what each text's own pass does. A text that changed is checked on its own (a match across
+ * a NUL is not one); when a match joined two texts (fewer parts) or a text holds a NUL, every text is
+ * checked on its own.
+ */
+export function masksAny(texts: readonly string[], scrub: (text: string) => string): boolean {
+  const each = (): boolean => texts.some((t) => scrub(t) !== t);
+  if (texts.some((t) => t.includes('\0'))) return each();
+  const joined = texts.join('\0');
+  const out = scrub(joined);
+  if (out === joined) return false;
+  const parts = out.split('\0');
+  if (parts.length !== texts.length) return each();
+  return parts.some((part, i) => part !== texts[i] && scrub(texts[i]!) !== texts[i]);
+}
+
+/**
+ * The element list of `obs`, the agent's grounder format, each node's text masked by `scrub` before
+ * it is cut (formatNode), and `masked`: whether `scrub` masks the text, label, hint or id of any node
+ * of the hierarchy, listed or not (one past the list's limits, hidden or off screen may still be in
+ * the screenshot). Decided first, in one pass (masksAny): when nothing is masked the list is
+ * formatted without scanning again. The foreground app (a package name) is not scanned.
+ */
+export function hostElements(obs: Observation, scrub: (text: string) => string, platform: Platform): { formatted: FormattedObservation; masked: boolean } {
+  const masked = masksAny(nodeTexts(obs), scrub);
+  const nodeScrub = masked ? scrub : (text: string): string => text;
+  // formatObservation scrubs the foreground app for its header: a node whose text is that same
+  // package name is left too, showing nothing the observation's foregroundApp does not.
+  const app = obs.foregroundApp;
+  const formatted = formatObservation(obs, { mode: 'grounder', scrub: (text) => (text === app ? text : nodeScrub(text)), platform });
+  return { formatted, masked };
 }
 
 /** `err` with its message through `scrub` (a refusal or a device error may quote the screen); itself when nothing was masked. */
@@ -1307,9 +1440,10 @@ function barAt(p: Point, bars: SystemBars): Edge | undefined {
  * it is in a bar and that part is at least 4 units each way (the middle of the part, on each axis
  * `p` is outside it); else `p` (checkSystemBars refuses it). Refused (HostRefusal) when what a touch
  * at the moved point lands on in `obs` (elementAt) is neither the target nor inside it: another
- * element covers that part of it.
+ * element covers that part of it. The refusal quotes that element with its text masked by `scrub`
+ * before it is cut (formatNode).
  */
-export function intoSafeArea(p: Point, target: UiNode, bars: SystemBars, obs: Observation): Point {
+export function intoSafeArea(p: Point, target: UiNode, bars: SystemBars, obs: Observation, scrub: (text: string) => string): Point {
   if (barAt(p, bars) === undefined) return p;
   const { bounds } = target;
   const x0 = Math.max(bounds.x, bars.left);
@@ -1322,7 +1456,7 @@ export function intoSafeArea(p: Point, target: UiNode, bars: SystemBars, obs: Ob
   if (!hit || !lineage(hit, obs).some((n) => n.index === target.index)) {
     throw new HostRefusal(
       `element [${target.index}]'s tap point (${Math.round(p.x)}, ${Math.round(p.y)}) is in a system bar, and where it reaches out of the bars, ` +
-        `at (${moved.x}, ${moved.y}), a touch lands on ${hit ? formatNode(hit, 'grounder', (s) => s) : 'no element'}, not on it; nothing was done: ` +
+        `at (${moved.x}, ${moved.y}), a touch lands on ${hit ? formatNode(hit, 'grounder', scrub) : 'no element'}, not on it; nothing was done: ` +
         'act inside the app\'s content',
     );
   }

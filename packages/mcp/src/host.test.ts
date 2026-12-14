@@ -11,7 +11,22 @@ import { parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type O
 import { findWorkspace } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { checkSystemBars, HostRefusal, HostSessions, intoSafeArea, isSystemApp, placeholderRefusal, systemBars, type HostCallContext } from './host.js';
+import {
+  checkSystemBars,
+  hostElements,
+  HostRefusal,
+  HostSessions,
+  IME_PACKAGE,
+  intoSafeArea,
+  isSystemApp,
+  masksAny,
+  placeholderRefusal,
+  scrubMessage,
+  secretMask,
+  systemBars,
+  type HostCallContext,
+} from './host.js';
+import { secretRedactor } from './redaction.js';
 import { InflightCalls } from './registry.js';
 import { DEFAULT_HOST_ALLOW, DEFAULT_RUN_LIMITS } from './run-config.js';
 import type { McpPool, RunServiceOptions } from './runs.js';
@@ -878,18 +893,19 @@ test('host-agent: the system bars come from the observation when it shows them, 
   // An element whose centre is in a bar is acted on in its part outside it (an iOS tab bar item over the home indicator),
   // when a touch there lands on it or inside it; another element over that part makes it a refusal.
   const bars = systemBars(iphone, 'ios')!;
+  const keep = (text: string): string => text;
   const item = { ...node(1, 'tab_home', 0, 770, 100, 48, 'button'), children: [2] };
   const label = node(2, undefined, 10, 772, 80, 10, 'static_text');
   const tabBar = { ...node(0, 'tab_bar', 0, 770, 393, 82, 'tab_bar'), children: [1] };
-  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, label])), { x: 50, y: 777 });
-  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, { ...label, bounds: { x: 0, y: 772, width: 100, height: 20 } }])), { x: 50, y: 777 }, 'a label inside it');
+  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, label]), keep), { x: 50, y: 777 });
+  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, { ...label, bounds: { x: 0, y: 772, width: 100, height: 20 } }]), keep), { x: 50, y: 777 }, 'a label inside it');
   const banner = node(3, 'toast', 0, 700, 393, 82, 'other');
   assert.throws(
-    () => intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, label, banner])),
+    () => intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, label, banner]), keep),
     (err) => err instanceof HostRefusal && /element \[1\]'s tap point \(50, 794\) is in a system bar.*at \(50, 777\), a touch lands on .*id="toast".*not on it; nothing was done/.test(err.message),
   );
   const low = node(1, 'tab_low', 0, 818, 100, 34, 'button');
-  assert.deepEqual(intoSafeArea({ x: 50, y: 835 }, low, bars, obs(393, 852, [low])), { x: 50, y: 835 }, 'all in the bar: unchanged, and refused');
+  assert.deepEqual(intoSafeArea({ x: 50, y: 835 }, low, bars, obs(393, 852, [low]), keep), { x: 50, y: 835 }, 'all in the bar: unchanged, and refused');
 });
 
 test('host-agent: a run without a platform is refused when the host session holds every device of the platforms its env names an app for', async (t) => {
@@ -1149,4 +1165,184 @@ test('host-agent: Android: a touch on another app\'s window over the app (a head
   overlay(free.drivers[0]!);
   await call(free, 'act', { session: s2, action: { type: 'tap', target: { x: 540, y: 570 } } });
   assert.deepEqual(free.drivers[0]!.performed.map((a) => a.type), ['tap']);
+});
+
+/** Every part of `secret` of 3 characters or more. */
+function fragments(secret: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < secret.length; i++) for (let j = i + 3; j <= secret.length; j++) out.push(secret.slice(i, j));
+  return out;
+}
+
+test('host-agent: a refusal that quotes an element masks a secret before the 80-character cut, in every refusal path: no part of it is left', async (t) => {
+  const SHORT = 'Zq7xWv';
+  const LONG = 'Kp4mRt9wLx2nQ';
+  const files = { '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\nsecrets:\n  short: ${SHORT_SECRET}\n  long: ${LONG_SECRET}\n' };
+  const env = { SHORT_SECRET: SHORT, LONG_SECRET: LONG };
+  // The secret starts at character 75 of the element's text: the list cuts a field to 79 characters and `…`.
+  const crossing = (secret: string): string => `${'Verify this phone'.padEnd(74, '.')} ${secret} now`;
+  assert.equal(crossing(SHORT).indexOf(SHORT), 75);
+  const node = (index: number, text: string | undefined, [x, y, width, height]: number[], extra: Partial<UiNode> = {}): UiNode => ({
+    index, role: 'android.widget.TextView', ...(text !== undefined ? { text } : {}), bounds: { x: x!, y: y!, width: width!, height: height! },
+    enabled: true, visibleToUser: true, children: [], ...extra,
+  });
+  const screen = (foregroundApp: string, hierarchy: UiNode[], size = { width: 1080, height: 2400 }): Observation =>
+    ({ screenshot: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), hierarchy, foregroundApp, takenAt: 0, screen: size });
+  const refusedWithout = async (w: World, args: Record<string, unknown>, pattern: RegExp): Promise<void> => {
+    const result = await w.client.callTool({ name: 'act', arguments: args });
+    assert.equal(result.isError, true, `act should be refused: ${text(result)}`);
+    assert.match(text(result), pattern);
+    const all = JSON.stringify(result);
+    assert.deepEqual([SHORT, LONG].flatMap(fragments).filter((f) => all.includes(f)), [], `no part of a secret in: ${text(result)}`);
+  };
+
+  const w = await world(t, files, { env });
+  const session = await acquire(w);
+  const app = w.drivers[0]!;
+  for (const secret of [SHORT, LONG]) {
+    // Gone from the screen (groundTargets).
+    app.snapshot = () => screen(SHOP_APP, [node(0, undefined, [0, 0, 1080, 2400], { children: [1] }), node(1, crossing(secret), [0, 800, 1080, 200])]);
+    const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+    assert.match(observed.out.observation.elements, /^\[1\] TextView "Verify this phone\.+ \*\*\* …"/m);
+    app.snapshot = () => screen(SHOP_APP, [node(0, undefined, [0, 0, 1080, 2400])]);
+    await refusedWithout(w, { session, action: { type: 'tap', target: { index: 1 } } }, /element \[1\] TextView "Verify this phone\.+ \*\*\* …" @\(0,800,1080,200\) is no longer on the screen/);
+
+    // Another app's window over the app (foreignTouchRefusal).
+    const banner = node(1, crossing(secret), [0, 300, 1080, 300], { package: 'com.android.systemui' });
+    app.snapshot = () => screen(SHOP_APP, [node(0, undefined, [0, 0, 1080, 2400]), banner]);
+    await refusedWithout(w, { session, action: { type: 'tap', target: { x: 540, y: 400 } } }, /lands on a window of "com\.android\.systemui" over the app \(\[1\] TextView "Verify this phone\.+ \*\*\* …"/);
+
+    // The android package's share chooser (dialogTapRefusal).
+    app.snapshot = () => screen('android', [node(0, undefined, [0, 0, 1080, 2400]), node(1, crossing(secret), [0, 800, 1080, 200])]);
+    await refusedWithout(w, { session, action: { type: 'tap', target: { x: 540, y: 900 } } }, /a tap at \(540, 900\) lands on \[1\] TextView "Verify this phone\.+ \*\*\* …"/);
+
+    // An element in the navigation bar whose part outside it another element covers (intoSafeArea).
+    app.snapshot = () => screen(SHOP_APP, [
+      node(0, undefined, [0, 0, 1080, 2400], { children: [1] }),
+      node(1, 'Checkout', [0, 2150, 1080, 250], { role: 'android.widget.Button', clickable: true }),
+      node(2, crossing(secret), [0, 2100, 1080, 100]),
+    ]);
+    await call(w, 'observe', { session, includeScreenshot: false });
+    await refusedWithout(w, { session, action: { type: 'tap', target: { index: 1 } } }, /a touch lands on \[2\] TextView "Verify this phone\.+ \*\*\* …" @\(0,2100,1080,100\), not on it/);
+  }
+  assert.equal(app.performed.length, 0, 'nothing reached the device');
+
+  // iOS: a tap beside a SpringBoard alert, with the user's set_permissions (iosAlertTapRefusal).
+  const devices: DeviceInfo[] = [{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' }];
+  const ios = await world(t, files, { env, devices, userConfig: 'mcp:\n  allow:\n    set_permissions: true\n' });
+  const s2 = await acquire(ios);
+  const sim = ios.drivers[0]!;
+  for (const secret of [SHORT, LONG]) {
+    sim.snapshot = () => screen(SHOP_APP, [
+      node(0, undefined, [0, 0, 393, 852], { role: 'application', children: [1] }),
+      node(1, undefined, [20, 600, 353, 50], { role: 'button', label: crossing(secret) }),
+      node(2, 'Allow the camera?', [60, 300, 273, 220], { role: 'alert' }),
+    ], { width: 393, height: 852 });
+    await refusedWithout(ios, { session: s2, action: { type: 'tap', target: { x: 196, y: 625 } } }, /lands outside it, on \[1\] button label="Verify this phone\.+ \*\*\* …" @\(20,600,353,50\); tap was not performed/);
+  }
+  assert.equal(sim.performed.length, 0);
+});
+
+test('host-agent: a secret value under 8 characters is masked only as a whole word; package names are never masked', async (t) => {
+  const mask = secretMask(['1234', 'shop', 'a&b c', 'café', 'LongSecretValue']);
+  assert.equal(mask('id:row-12345'), 'id:row-12345');
+  assert.equal(mask('Start shopping'), 'Start shopping');
+  assert.equal(mask('start_shopping a1234 1234b'), 'start_shopping a1234 1234b', 'an underscore is no letter or digit, but "shopping" is one word');
+  assert.equal(mask('1234'), '***');
+  assert.equal(mask('PIN: 1234. Your shop'), 'PIN: ***. Your ***');
+  assert.equal(mask('next=a%26b%20c&x=1'), 'next=***&x=1', 'its URL encoding');
+  assert.equal(mask('le café noir'), 'le *** noir', 'its NFD form');
+  assert.equal(mask('xxLongSecretValueyy'), 'xx***yy', '8 characters or more: anywhere');
+
+  const files = { '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${PIN}\n  word: ${WORD}\n' };
+  const w = await world(t, files, { env: { PIN: '1234', WORD: 'shop' } });
+  const session = await acquire(w);
+  const app = w.drivers[0]!;
+  app.fields.email = 'order row-12345, Start shopping';
+  const clean = await call<Observed & { observation: { systemDialog: string | null } }>(w, 'observe', { session });
+  assert.match(clean.out.observation.elements, /"order row-12345, Start shopping" id="email"/);
+  assert.equal(clean.out.observation.foregroundApp, SHOP_APP, 'the foreground app is not scanned');
+  assert.match(clean.out.observation.elements, /App in foreground: "com\.example\.shop"/);
+  assert.equal(clean.out.screenshot?.sent, true, 'nothing on the screen is the secret');
+  app.goTo('home');
+  const home = await call<Observed>(w, 'observe', { session });
+  assert.match(home.out.observation.elements, /"Start shopping" id="start_shopping"/);
+  assert.equal(home.out.screenshot?.sent, true);
+
+  app.goTo('login');
+  app.fields.email = 'PIN 1234';
+  const shown = await call<Observed>(w, 'observe', { session });
+  assert.match(shown.out.observation.elements, /"PIN \*\*\*" id="email"/);
+  assert.equal(shown.out.screenshot?.sent, false, 'a real match withholds the screenshot');
+
+  // Outside the app: the observation and the refusal name the app to go back to as it is.
+  app.foreground = OTHER_APP;
+  const left = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.match(left.out.observation.leftApp ?? '', /launch_app of com\.example\.shop, may follow/);
+  await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1000 } } }, /not com\.example\.shop; only back, or launch_app of com\.example\.shop, may follow/);
+  await refused(w, 'act', { session, action: { type: 'launch_app', appId: OTHER_APP } }, /this session's apps: com\.example\.shop;/);
+
+  // In a message the package names are kept, and the text around them is masked.
+  const packages = new Set([SHOP_APP, 'com.android.systemui']);
+  assert.equal(scrubMessage('tap on "com.example.shop" (shop 1234), not com.example.shopping', packages, mask), 'tap on "com.example.shop" (*** ***), not com.example.shopping');
+});
+
+test('host-agent: masksAny decides in one pass what masking each text on its own decides', () => {
+  const mask = secretMask(['1234', 'LongSecretValue']);
+  assert.equal(masksAny(['row-12345', 'Row 1', 'abc'], mask), false);
+  assert.equal(masksAny(['row-12345', 'code 1234'], mask), true);
+  assert.equal(masksAny(['xLongSecretValuex'], mask), true);
+  assert.equal(masksAny(['1234\u0000x', 'y'], mask), true, 'a text holding a NUL is masked on its own');
+  // A URL password the server's redactor masks only across two texts: neither one holds it.
+  const redact = secretRedactor();
+  assert.equal(masksAny(['https://user', ':pw@host'], redact), false);
+  assert.equal(masksAny(['https://user:pw@host'], redact), true);
+  assert.equal(masksAny([], mask), false);
+});
+
+test('host-agent: an observation of 5,000 nodes with 40 secret values is built in under 150 ms', () => {
+  const secrets = Array.from({ length: 40 }, (_, i) => (i % 4 === 0 ? `Pq${i}z` : `secret-${i}-value-${'k'.repeat(i % 5)}`));
+  const redact = secretRedactor(secrets);
+  const mask = secretMask(secrets);
+  const scrub = (text: string): string => mask(redact(text));
+  const hierarchy = (last: string): UiNode[] => [
+    { index: 0, role: 'android.widget.FrameLayout', bounds: { x: 0, y: 0, width: 1080, height: 2400 }, enabled: true, children: Array.from({ length: 4999 }, (_, i) => i + 1) },
+    ...Array.from({ length: 4999 }, (_, i): UiNode => ({
+      index: i + 1,
+      role: i % 3 === 0 ? 'android.widget.Button' : 'android.widget.TextView',
+      text: i === 4998 ? last : `Row ${i}: item number ${i} in the list`,
+      id: `row_${i}`,
+      ...(i % 2 === 0 ? { label: `Item ${i}` } : {}),
+      ...(i % 5 === 0 ? { hint: `Hint ${i}` } : {}),
+      bounds: { x: 0, y: 200 + (i % 50) * 40, width: 1080, height: 40 },
+      enabled: true,
+      clickable: i % 3 === 0,
+      children: [],
+    })),
+  ];
+  const obs = (last: string): Observation => ({ screenshot: new Uint8Array(), hierarchy: hierarchy(last), foregroundApp: SHOP_APP, takenAt: 0, screen: { width: 1080, height: 2400 } });
+  const timed = (o: Observation): { ms: number; masked: boolean; text: string } => {
+    let best = Infinity;
+    let out!: ReturnType<typeof hostElements>;
+    for (let run = 0; run < 3; run++) {
+      const started = performance.now();
+      out = hostElements(o, scrub, 'android');
+      best = Math.min(best, performance.now() - started);
+    }
+    return { ms: best, masked: out.masked, text: out.formatted.text };
+  };
+  const clean = timed(obs('Row 4998: the last one'));
+  assert.equal(clean.masked, false);
+  assert.ok(clean.ms < 150, `nothing masked: ${clean.ms.toFixed(1)} ms`);
+  const shown = timed(obs(`Recovery code ${secrets[1]!} and PIN Pq0z`));
+  assert.equal(shown.masked, true);
+  assert.ok(!secrets.some((secret) => shown.text.includes(secret)));
+  assert.ok(shown.ms < 150, `a secret on the last node: ${shown.ms.toFixed(1)} ms`);
+});
+
+test('host-agent: Baidu and OpenWnn are keyboards, as Gboard and SwiftKey are', () => {
+  for (const pkg of ['com.google.android.inputmethod.latin', 'com.touchtype.swiftkey', 'com.baidu.input', 'com.baidu.input_huawei', 'com.baidu.input_mi', 'jp.co.omronsoft.openwnn']) {
+    assert.ok(IME_PACKAGE.test(pkg), pkg);
+  }
+  for (const pkg of ['com.baidu.searchbox', 'com.example.shop', 'jp.co.omronsoft.openwnnx', 'com.android.systemui']) assert.ok(!IME_PACKAGE.test(pkg), pkg);
 });

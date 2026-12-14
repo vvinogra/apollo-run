@@ -164,15 +164,23 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **THEN** the text is not typed and the result's error says why
 
 ### Requirement: Host mode types no secrets
-Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed, saying to use a test with secrets and run_test. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal, and an observation in which any node's text was masked SHALL send no screenshot.
+Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal before any text is cut, and an observation in which any node's text was masked SHALL send no screenshot.
 
 #### Scenario: Secret on the screen
 - **WHEN** the screen shows the value of any env's secret, even a 6-digit one or on an element the element list leaves out
 - **THEN** the value is masked and no screenshot is sent
 
+#### Scenario: Secret across a refusal's cut
+- **WHEN** a refusal quotes an element whose text holds a secret value across the point where the text is cut
+- **THEN** no part of the value is in the refusal
+
+#### Scenario: Short secret inside a word
+- **WHEN** a secret value under 8 characters appears only next to a letter or digit (inside a longer word or id), or in a package name (the foreground app, an app a message names)
+- **THEN** it is not masked there, and the screenshot is sent unless something else on the screen is masked
+
 #### Scenario: Placeholder refused
 - **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
-- **THEN** the call is refused and nothing is typed or performed
+- **THEN** the call is refused, saying to use a test with secrets and run_test, and nothing is typed or performed
 
 ### Requirement: Diagnose
 `diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.

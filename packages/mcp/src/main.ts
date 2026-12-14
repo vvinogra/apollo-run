@@ -15,7 +15,13 @@ export const FLUSH_TIMEOUT_MS = 1_000;
 
 export const EXIT_CRASH = 1;
 
-export function main(options: StdioOptions = {}): void {
+/** `main`'s options: the server's, plus where workspace discovery starts. */
+export interface MainOptions extends StdioOptions {
+  /** Where the server looks for the appolo workspace (upward). Default: the process's working directory. */
+  cwd?: string;
+}
+
+export function main({ cwd = process.cwd(), ...options }: MainOptions = {}): void {
   routeConsoleToStderr();
   const redact = envSecretRedactor(process.env);
   // When the host dies, writes to stdout and stderr fail (EPIPE) and each failure is an 'error'
@@ -54,7 +60,7 @@ export function main(options: StdioOptions = {}): void {
   process.on('unhandledRejection', (reason) => crash('unhandled rejection', reason));
   runStdio(
     {
-      cwd: process.cwd(),
+      cwd,
       home: homedir(),
       stdin: process.stdin,
       stdout: process.stdout,

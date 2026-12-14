@@ -36,6 +36,12 @@ expected_state:
 
 `appolo run` writes `junit.xml`, `summary.md` and `summary.json` and exits 0 (passed), 1 (a test failed) or 2 (config or infrastructure error). [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator and explains artifacts, retries, `--strict` and sharding. With `--record-video` each test attempt's screen is recorded next to its events, and the report viewer (`@appolo/report-web`) plays it in step with the steps. A test that uses secrets is not recorded, and a video is left out once the attempt's events show a secret; remembered values (`${memory.x}`) do not stop a recording, as they do not stop screenshots ([packages/cli](packages/cli/README.md)).
 
+## Coding agents
+
+`appolo mcp install --client claude-code` (or `codex`, `cursor`, `vscode`, `windsurf`, `gemini`) adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. Run it from a checkout of this repository after `npm run build`: the entry points at this machine's node and the checkout, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md#install).
+
+**Not on npm.** The appolo packages are not published, and the `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
+
 ## Developer setup
 
 Requirements: Node 22.12+, Android SDK (adb), Xcode for iOS.

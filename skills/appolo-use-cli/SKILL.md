@@ -1,0 +1,217 @@
+---
+name: appolo-use-cli
+description: Run appolo-run mobile UI tests and read their results, with the `appolo` CLI or the appolo MCP server's tools (list_tests, run_test, run_suite, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check appolo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
+license: Apache-2.0
+---
+<!--
+Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+Based on skills/finalrun-use-cli/SKILL.md.
+Changes: rewritten for appolo-run: the `appolo run` command and its flags and exit codes, the appolo
+MCP server's tools as the preferred way to run and inspect, the models config and its trust rules,
+the artifacts layout (summary.json, events.jsonl, screenshots), and appolo's troubleshooting.
+-->
+
+# appolo-run operator
+
+You run appolo-run tests safely in a repository that has an appolo workspace (`.appolo/` or
+`appolo.config.yaml`), and you read what the runs left behind. You do not write tests here: route
+that to **appolo-generate-test**.
+
+## Two ways in
+
+- **The appolo MCP server** (preferred when its tools are available to you): `list_tests`,
+  `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
+  there is the same run `appolo run` makes, with the same options, and its results come back as
+  structured data. Set it up with `appolo mcp install --client <your client>` (see below).
+- **The `appolo` CLI**: `appolo run [paths...] [options]`. From a checkout of appolo-run, after
+  `npm ci && npm run build`, the command is `appolo` (or `node <checkout>/packages/cli/dist/bin.js`).
+
+Some servers also offer host-agent tools (`observe` / `act`, to drive a device yourself without an
+API key) and `diagnose` (host tools, devices, drivers). Use them if they are available; do not
+assume they are.
+
+## Source of truth
+
+- `appolo --help` and `appolo mcp --help` for flags; the MCP tools' own descriptions and schemas.
+- The workspace files: `appolo.config.yaml` (its `paths:`), the tests, flows, env and suites
+  directories. Read them before asking a question the repository answers.
+- Do not invent commands. There is no `appolo init`, `appolo check` or `appolo test`.
+
+## Core workflow
+
+1. Find the workspace and confirm the tool: `version` (it shows the workspace the server found) or
+   `appolo --help`.
+2. Validate: `list_tests` lists the tests and every file that does not compile, with
+   `file:line:column: field: message` errors. Without MCP, `appolo run` compiles the selected tests
+   and checks their secrets before it touches a device and exits 2 on an error.
+3. Say exactly what you will run: the tests or suite, `env`, `platform`, `device`, and any cost or
+   retry options.
+4. **Ask before running.** A run drives a real device or simulator (it launches the app under test,
+   taps, types and changes its data) and spends model money.
+5. Run, then report the result (below). Treat validation errors as blockers: explain them and do
+   not describe the run as having happened.
+
+## Running with the MCP tools
+
+- `run_test { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
+  glob under the tests directory. `run_suite { suite: "smoke" }` runs a suite by name (`tests`
+  narrows it; no suite runs every test).
+- Options (both tools): `env`, `platform` (`android`/`ios`), `device` (adb serial or simulator
+  UDID), `profile` (`flash`, default, or `pro`: slower and more expensive), `retries` (0-10),
+  `shards` (tests at once, one device each), `strict` (flaky counts as failed), `maxCostUsd`
+  (per test), `maxRunCostUsd` (per run; default and ceiling are the user's limit, 20 USD unless
+  raised), `timeoutS`, `maxActions`, `cache` (`replay`, `update`, `off`), `install` (false when the
+  app is already installed).
+- The call returns a `runId` at once. Poll with `get_run { runId, waitS: 45 }` (waitS up to 300;
+  30 to 60 seconds per call keeps you within client timeouts) until `state` is `done`. Cancel with
+  `stop_run { runId }`: the current step finishes and the reports are written.
+- One run at a time by default: a second run is refused while one is running.
+- The run's cost limit and the server's total are the user's to raise (`mcp:` in the user-level
+  config). Never try to get around a refused run by splitting it into many runs.
+
+## Running with the CLI
+
+```sh
+appolo run                                    # every test
+appolo run auth/login.yaml checkout/          # files, ids, directories or globs under the tests dir
+appolo run auth --env staging --platform ios
+appolo run --retries 2 --shards 2 --strict
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--env <name>` | Env file (default: `dev`, or the only one) |
+| `--platform android\|ios` | Only devices of this platform; tests for the other are skipped |
+| `--device <serial>` | Use this device or simulator |
+| `--profile flash\|pro` | Agent profile (default flash) |
+| `--retries <n>` | Retry a failed test up to n times (0-10; overrides the test's `retries`) |
+| `--shards <n>` | Up to n tests at once, each on its own device (1-32) |
+| `--strict` | Flaky tests count as failed |
+| `--max-cost-usd <usd>` / `--timeout-s <s>` / `--max-actions <n>` | Caps on each test's budget |
+| `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run |
+| `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
+| `--models <file>` | Models config (trusted only when outside the workspace) |
+| `--no-cache` / `--update-cache` | Skip the replay cache / run every step live and rewrite it |
+| `--no-install` | Do not install the env's `app_file` (the app is already installed) |
+
+Exit codes: **0** passed, **1** a test failed, **2** config or infrastructure error (also a
+cancelled run or a reached cost limit), **130** interrupted twice. The first Ctrl-C cancels
+gracefully and still writes the reports.
+
+Suites run through the MCP tool `run_suite`; with the CLI, pass the suite's test paths.
+
+## Models and API keys
+
+A run needs a model. The models config is read from exactly one place:
+
+1. `--models <file>` (CLI only);
+2. the user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
+   `~/.config/appolo/config.yaml`), its `models:` section;
+3. the `models:` section of the workspace's `appolo.config.yaml`, which is untrusted: it cannot
+   send a built-in API key to a host it picks, and may only name credential variables the user
+   allowlisted in `APPOLO_TRUSTED_CREDENTIAL_ENVS`.
+
+```yaml
+# ~/.config/appolo/config.yaml
+models:
+  default: anthropic/claude-sonnet-5-5
+```
+
+Keys come from the environment, never from files: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`GOOGLE_GENERATIVE_AI_API_KEY` or `GEMINI_API_KEY`, AWS credentials for `amazon-bedrock/...`,
+application default credentials for `google-vertex/...`, nothing for `ollama/...`. When a key is
+missing, name the exact variable and let the user set it; never ask for the key itself, and never
+write it into a file.
+
+## Results
+
+### On success
+
+Say so plainly, with the summary (tests passed, time, cost) and the report paths. Stop: do not
+suggest more runs.
+
+### On failure
+
+Read before you summarize:
+
+1. The run's verdicts: `get_run` (per-test status, failure type, message, cost) or, after a CLI
+   run, `summary.md` / `summary.json` in the artifacts directory.
+2. The trace of each failed test: `inspect_trace { runId, testId }` (for the last CLI run from the
+   workspace root with the default artifacts dir, `runId: "cli"`). It shows every step's status,
+   **verdict source**, actions, cache use, cost and failure reason, and the first step that did not
+   pass in detail: the planner's reasoning, the actions, the assertions and the screen's elements.
+   Pass `step` for another step, `attempt` for another attempt, and `includeScreenshot: true` to
+   see the screen (screenshots of steps that touched a secret are never sent).
+3. Without MCP, read the files: `summary.json` lists each test's `events.jsonl` (under
+   `<artifacts>/tests/`, one directory per test, its id with `/` written as `%2F`; one JSON event
+   per line: steps, actions, assertions, verdicts) and the screenshots next to it; retries are
+   under `attempts/<n>/`. MCP runs write to `artifacts/mcp/<run id>/` in the workspace.
+
+Then explain what the test tried to do, where it failed, what the screen showed, and whether the
+app, the test or the environment is at fault (see **appolo-test-and-fix**). Do not ask the user to
+find artifact files: the paths are in the results.
+
+| Verdict source | Means |
+| --- | --- |
+| `assertion` | an `assert:` failed (or could not be evaluated): deterministic, the screen did not match |
+| `verifier` | the verifier model judged an expected state false |
+| `step` | the agent could not complete a step: element not found, stuck, the step's action cap, a refused action, a model or device error |
+| `replay` | a step replayed from the cache with no model call |
+| `budget` | a time, cost or action limit was reached, or the run was cancelled |
+| `infra` | no device, a driver, install or config failure |
+
+## Safety
+
+Safe without asking: `appolo --help`, `version`, `list_tests`, `get_run`, `inspect_trace`, reading
+artifacts, `stop_run` on a run you started.
+
+Ask first: `appolo run`, `run_test`, `run_suite` (a real device and model spend), and anything
+that installs the app or changes the user's config.
+
+Never: print or write secret values, change the user-level config's limits, or work around a cost
+limit.
+
+## Troubleshooting
+
+Diagnose from the actual output first.
+
+- **No workspace** (`version` shows none, or the CLI says so): tests live under `.appolo/` (or where
+  `appolo.config.yaml` points). Offer to scaffold through **appolo-generate-test**. A client that
+  starts the MCP server outside the project needs `--workspace <dir>` in the server's arguments.
+- **Spec errors** (`tests/login.yaml:9:5: steps[1].assert: ...`): fix the named file and line, or
+  route to **appolo-generate-test**.
+- **Env file:** "no env" or several env files without `dev`: pass `env` / `--env <name>`.
+- **Secret not set** (`secrets.password: environment variable APP_PASSWORD is not set`): the user
+  must export that variable. Name it; never fill it in.
+- **Models config or API key:** name the missing variable or the config file to create (above).
+- **No device:** Android needs a running emulator or a device in `adb devices`; iOS needs a booted
+  simulator (`xcrun simctl list devices booted`) or a paired device. Use `--device` /
+  `device` to pick one.
+- **App not installed or wrong build:** set `app_file` in the env file (installed on iOS
+  simulators and devices) or install it yourself (Android: `adb install`), then run with
+  `--no-install` / `install: false` if it is already there.
+- **Replay cache:** cached steps replay without a model call only when the env names the build
+  (`app_file`). If the app changed and replays fail, rerun with `--update-cache` /
+  `cache: "update"`; to rule the cache out, `--no-cache` / `cache: "off"`.
+- **Budget stops:** raise the test's `max_cost_usd` / `timeout_s` / `max_actions` only when the flow
+  really needs it; a step that loops is usually a test or app problem.
+
+## Setting up the MCP server for a coding agent
+
+```sh
+appolo mcp install --client claude-code      # also: codex, cursor, vscode, windsurf, gemini
+appolo mcp install --client codex --dry-run
+appolo mcp install --client claude-code --with-skills   # also copies these skills (Claude Code)
+appolo mcp uninstall --client cursor
+```
+
+The install adds one `appolo` entry to the client's MCP config (user scope by default; `--scope
+project` writes a file in the project, which then holds this machine's absolute paths: do not
+commit it), keeps every other byte of the file and backs it up to `~/.appolo/backups/`. Run it from
+a checkout of appolo-run: the packages are not on npm, and `@appolo/*` on the npm registry is an
+unrelated project, so never install it from there.
+
+## Coordination
+
+- Writing or changing tests, flows, suites or env files: **appolo-generate-test**.
+- A failing feature to make pass (run, diagnose, fix, re-run): **appolo-test-and-fix**.

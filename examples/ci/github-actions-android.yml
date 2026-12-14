@@ -4,9 +4,10 @@
 # It is not run in the appolo-run repository itself. See examples/ci/README.md for exit codes,
 # artifacts, flaky tests and sharding.
 #
-# The appolo CLI is not published to npm yet, so the job checks out appolo-run at a pinned commit
-# into ./appolo, builds it, and runs `node appolo/packages/cli/dist/bin.js` from your repository's
-# root. Once a package is published, a devDependency and `npx appolo run ...` will do instead.
+# The appolo packages are not published to npm (the `@appolo` scope there belongs to an unrelated
+# project: never install `@appolo/*` from the registry). So the job checks out appolo-run at a
+# pinned commit into ./appolo, builds it, and runs `node appolo/packages/cli/dist/bin.js` from your
+# repository's root.
 #
 # Assumes your repository:
 #   - has an appolo workspace (appolo.config.yaml or .appolo/) whose `models:` section names a

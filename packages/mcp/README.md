@@ -13,6 +13,10 @@ workspace upward from there, as `appolo run` does (the nearest `.appolo/` or `ap
 { "mcpServers": { "appolo": { "command": "appolo-mcp" } } }
 ```
 
+`appolo mcp serve` (the CLI, the workspace package `@appolo/cli`) runs the same server; `--workspace <dir>` makes it look
+for the workspace from `<dir>` instead of its working directory (a `${...}` the host did not expand
+is ignored with a warning).
+
 It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools. It exits 0 when the
 host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connection closes itself (a
 line over the 10 MiB limit). It exits 129 on SIGHUP (the terminal or session went away), 130 on
@@ -22,6 +26,114 @@ second signal exits at once. A write to a closed stdout or stderr is never a cra
 the shutdown above runs. An uncaught exception or unhandled rejection is logged to stderr
 (redacted) and always exits 1, within a second: it aborts every running tool's signal first, so
 their abort listeners run, but does not wait for their cleanup.
+
+## Install
+
+`appolo mcp install --client <client>` adds the server to a coding agent's MCP config;
+`appolo mcp uninstall --client <client>` takes it out again. Run it from a checkout of this
+repository after `npm run build`.
+
+> **Not on npm.** The appolo packages are not published, and the `@appolo` scope on the npm
+> registry belongs to an unrelated project. Never install `@appolo/*` (or run `npx @appolo/...`)
+> from the registry: you would get someone else's code, run with your environment and keys. Every
+> workspace package is `"private": true`, and `npm run check:actions` fails CI if one is not.
+
+```sh
+appolo mcp install --client claude-code                     # ~/.claude.json (user scope, the default)
+appolo mcp install --client codex --dry-run                 # show the change to ~/.codex/config.toml
+appolo mcp install --client claude-code --with-skills       # also copy skills/appolo-* to ~/.claude/skills
+appolo mcp install --client cursor --scope project          # .cursor/mcp.json in the current directory
+appolo mcp uninstall --client cursor --scope project
+```
+
+| `--client` | `--scope user` (default) | `--scope project` | Entry |
+| --- | --- | --- | --- |
+| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) | `.mcp.json` | `mcpServers.appolo`: `type: stdio`, `command`, `args` |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME`) | `.codex/config.toml` (trusted projects) | `[mcp_servers.appolo]`: `command`, `args` |
+| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers.appolo`: `command`, `args` + `--workspace ${workspaceFolder}` |
+| `vscode` | the default profile's `mcp.json` (`~/.config/Code/User`, `$XDG_CONFIG_HOME`; macOS `~/Library/Application Support/Code/User`; Windows `%APPDATA%\Code\User`) | `.vscode/mcp.json` | `servers.appolo`: `type: stdio`, `command`, `args` (project: + `--workspace ${workspaceFolder}`) |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` (the default) | none | `mcpServers.appolo`: `command`, `args` |
+| `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers.appolo`: `command`, `args` |
+
+The paths and formats match what `claude mcp add` writes and what the clients document (checked
+against the CodeGraph installer's targets). Cursor may start a stdio server outside the project, so
+its entry passes `--workspace ${workspaceFolder}`, which it expands. VS Code's project entry
+(`.vscode/mcp.json`) passes it too. Its user-profile entry does not. A user-level
+`${workspaceFolder}` needs exactly one open folder: VS Code cannot resolve it, and so does not
+start the server, in a window with no folder open or with several. Without it the server looks
+for the workspace from the directory VS Code starts it in, the window's workspace folder. That is
+the more robust choice for an entry every window shares. In a window with no folder the server
+finds no workspace, and `version` says so. If `version` finds none with a folder open, install
+with `--scope project` instead. Windsurf has no project config and no such variable here: if
+`version` finds no workspace, add `"--workspace", "<project dir>"` to the entry's `args`.
+
+**User scope is the default.** The entry runs this checkout: the absolute path of the node binary
+that ran `appolo` (`process.execPath`) and of `packages/cli/dist/bin.js`, with `mcp serve`. Those
+paths exist only on this machine, so they belong in your user config. `--scope project` writes them
+into a file in the project, which is often committed (`.mcp.json`, `.vscode/mcp.json`, ...). The
+install then prints a note: do not commit that change; everyone runs the install on their own
+machine. The entry does not depend on `PATH`, a shell or a package registry. Run the install
+again after moving the checkout or switching node. On Windows the entry is the same: `command` is
+the absolute `node.exe` path (`C:\Program Files\nodejs\node.exe`) and `args` start with the
+absolute path of `bin.js`. The client starts the program directly with that argument array, so
+spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is involved.
+
+**How files are edited.**
+- Only our entry changes, in place: the installer edits the file's text, not a parsed copy. Other
+  servers and settings stay byte for byte, including numbers JSON.parse would round (big integers,
+  `1e400`), duplicate keys, comments, trailing commas and the layout of arrays. An existing
+  `appolo` entry keeps the keys you added (`env`, `disabled`, `alwaysAllow`, ...); only its
+  transport keys (`type`, `command`, `args`, `url`, headers) are set, or dropped when not ours.
+  New text follows the file's indentation and line breaks (CRLF stays CRLF; a one-line file stays
+  on one line). Uninstall after install gives back the file byte for byte when it had no `appolo`
+  entry (a JSON file: and already had the servers key, which uninstall leaves). What an empty
+  `{ }` held stays inside it while installed; a TOML file keeps its blank lines at the end and a
+  missing final line break.
+- JSON files may be JSONC: `//` and `/* */` comments and trailing commas are accepted (VS Code,
+  Cursor and Gemini CLI read them). A UTF-8 byte order mark is set aside and written back; a file
+  that is not UTF-8 is refused.
+- In TOML, the `command` and `args` lines of `[mcp_servers.appolo]` are replaced (and `url` and
+  its header keys dropped) or the table is appended. Every other byte stays, comments included. A
+  comment at the end of a replaced `command` or `args` line moves to the new line. Comments inside
+  a replaced multi-line `args` array, and on a dropped `url` or header line, are lost (the backup
+  has them). The TOML editor is a small dedicated scanner, not a TOML library. It follows keys,
+  strings, multi-line strings, arrays and inline tables and refuses a file it cannot follow. It
+  also refuses a server defined as an inline table, with dotted keys or in an array of tables.
+- A file that does not parse is an error, with its line and column, and nothing is written. So is
+  a JSON file whose servers key is not an object, or that defines the servers key or our entry
+  twice.
+- Running it again changes nothing when the entry is already there (no write, no backup).
+- Before a file is rewritten it is copied, byte for byte, to a new file in `~/.appolo/backups/`
+  (`<time>-<dir>-<file>.bak`, private: `~/.appolo` and `backups` are `0700`, an existing one that
+  others could read is narrowed to `0700`, and the copy is created `0600`). A symlinked
+  `~/.appolo` or `backups`, or one another user owns, is refused before anything is written. A
+  backup never replaces a file, and none is left next to the config. A `<file>.bak` of your own stays as it is,
+  and the project gets no stray files. Writes are atomic (a temp file in the same directory, then a
+  rename) and keep the file's mode; when root rewrites another user's file, its owner is kept too
+  (best effort). A new user-scope file is created `0600`. If the file changed between reading and
+  writing (the client wrote it meanwhile), nothing is written and you are asked to run again. If
+  the write fails after the backup was made, the error says where the backup is.
+- Files up to 64 MiB are edited (`~/.claude.json` keeps per-project history and can grow large);
+  a larger file is refused.
+- A path that goes through a symlink (the file or a directory above it) must lead inside your home
+  directory or the project; otherwise the command refuses. A dangling link, a directory or another
+  non-regular file in place of the config file is refused too.
+- Everything is planned before anything is written: a malformed file or a refused path stops the
+  command with nothing changed. `--dry-run` stops there and prints what would change: our entry
+  before and after, with the values of keys you added shown as `(kept)`, never their content.
+- `--with-skills` copies `skills/appolo-generate-test`, `appolo-test-and-fix` and `appolo-use-cli`
+  (ported from finalrun's skills) to Claude Code's skills folder: `~/.claude/skills/`
+  (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up
+  before it is replaced. Nothing is written into the appolo-run checkout the skills come from,
+  whether the path leads there through a symlink or the project is the checkout; those skills are
+  skipped with a note. Other clients are skipped with a note: copy the folders yourself.
+  `uninstall --with-skills` removes copies identical to the bundled ones and leaves edited copies.
+  Symlinks are treated alike both ways: a link that leads inside your home directory or the project
+  (`~/.claude` linked to a dotfiles folder) is followed by install and uninstall, one that leads
+  elsewhere is refused by both, and a copy in the appolo-run checkout is never written or removed,
+  so the bundled skill is never deleted through a linked folder. A file symlink whose target
+  uninstall removes goes too; a linked folder stays.
+- Exit codes: 0 done (or nothing to do), 1 refused or failed, 2 usage error.
 
 ## Tools
 

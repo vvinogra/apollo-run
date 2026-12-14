@@ -7,5 +7,5 @@
 - [x] 1.3 Trace tools
 - [x] 1.4 Host-agent tools
 - [x] 1.5 Diagnose
-- [ ] 1.6 Installer and skills
+- [x] 1.6 Installer and skills
 - [ ] 1.7 Tests

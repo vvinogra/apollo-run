@@ -1,3 +1,4 @@
+export { CLI_BIN, EXIT_MCP_FAILED, MCP_USAGE, mcpCommand, serverCommand, type McpCommandDeps } from './mcp-command.js';
 export { main, parseRunArgs, UsageError, USAGE, EXIT_USAGE, EXIT_INTERRUPTED, MAX_SHARDS, type CliDeps, type CliPool, type Output, type RunOptions, type SignalSource } from './main.js';
 /** Moved to @appolo/runner (the MCP server runs tests the same way); re-exported for existing callers. */
 export {

@@ -31,7 +31,8 @@ export type WaitAction = { type: 'wait'; ms: number };
 /** What a step performs: a device action or a wait. */
 export type StepAction = DriverAction | WaitAction;
 
-export interface Selector { id?: string; text?: string; label?: string; role?: string; index?: number }
+/** `hint`: the placeholder a field shows (`UiNode.hint`), stored with or without an id; it only narrows replay's matches, never names an element (`selectorOf`). */
+export interface Selector { id?: string; text?: string; label?: string; hint?: string; role?: string; index?: number }
 
 /** An action plus the selector that found its target, so replay can re-find it. */
 export interface ResolvedAction {

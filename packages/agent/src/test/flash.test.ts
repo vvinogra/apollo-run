@@ -68,7 +68,7 @@ test('completes a goal in two actions, with selectors, hashes, history and summe
     { type: 'tap', target: { x: 300, y: 250 } },
   ]);
   assert.deepEqual(res.actions.map((a) => a.selector), [
-    { role: 'android.widget.EditText', index: 7 },
+    { hint: 'Email', role: 'android.widget.EditText', index: 7 },
     undefined,
     { id: 'com.example:id/sign_in', text: 'Sign in', role: 'android.widget.Button', index: 4 },
   ]);
@@ -565,6 +565,20 @@ test('a selector leaves out a text or label that scrub changes', async () => {
   assert.equal(res.status, 'passed', res.reason);
   assert.deepEqual(res.actions[0]!.selector, { role: 'android.widget.Button', index: 3 });
   assert.deepEqual(selectorOf({ ...code, label: 'Copy code' }, (t) => t.replaceAll('482913', '***')), { label: 'Copy code', role: 'android.widget.Button', index: 3 });
+});
+
+test('a selector records the hint of the field it targets; a hint that scrub changes is left out', async () => {
+  const email = node({ index: 4, role: 'text_field', hint: 'Email', editable: true, bounds: { x: 0, y: 0, width: 600, height: 100 } });
+  const { llm } = fakeLlm({ planner: [act({ type: 'input_text', text: 'ana@example.com', target: { description: 'the Email field', index: 4 } }), done('ok')] });
+  const driver = new FakeDriver([{ ...observation([email]), screenshot: shot(6) }, { ...observation([email]), screenshot: shot(7) }, home()]);
+  const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 3 });
+  assert.equal(res.status, 'passed', res.reason);
+  // The tap that focuses the empty field carries its hint; the typing carries no selector.
+  assert.deepEqual(res.actions.map((a) => a.selector), [{ hint: 'Email', role: 'text_field', index: 4 }, undefined]);
+  // Kept with the text of a filled field; left out like any other string the scrub changes.
+  assert.deepEqual(selectorOf({ ...email, text: 'ana@example.com' }), { text: 'ana@example.com', hint: 'Email', role: 'text_field', index: 4 });
+  assert.deepEqual(selectorOf({ ...email, hint: 'PIN 482913' }, (t) => t.replaceAll('482913', '***')), { role: 'text_field', index: 4 });
+  assert.equal(Object.hasOwn(selectorOf({ ...email, hint: '' }), 'hint'), false, 'an empty hint is not stored');
 });
 
 test('a planner index for an element partly off screen taps the centre of its visible part', async () => {

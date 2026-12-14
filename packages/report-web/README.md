@@ -31,7 +31,8 @@ await report.close();
   cause: stuck, the step's action cap, a setup step, a model or device error), a budget stop
   (timeout, cost or action limit, run cancel) or infrastructure. The shown attempt gets the same
   from its `result` line, and each step from its events: its assert, a `verify` event, a replay
-  with no model call, or the budget stop that ended the attempt.
+  with no model call, or the budget stop that ended the attempt (on the main sequence's step it
+  cut short, never on a teardown step, which runs under its own budget).
 - **Cost**: per run against the run's limit (`budget`), per test over every attempt with the other
   attempts' share (`retriedCostUsd`), per shown attempt with teardown and model roles apart, and
   per step (step-end `meteredCostUsd`, tokens, planner and verifier calls and their model ids).
@@ -55,6 +56,12 @@ never guessed.
   confirmed), so the report shows fixed text instead (`remembered code`, `could not remember code:
   no element matched`), and does the same for the part of a test or attempt message that quotes a
   failed remember step. A remember step whose text is not in that form shows as `remember`.
+- The hiding fails closed. The runner scrubs secret values out of its messages, a value inside a
+  memory key too (secret `admin`, key `admin_pin`: `(remember ${secrets.USER}_pin: text of ...)`);
+  a test or attempt message that quotes a remember step in a form the viewer cannot read (any of
+  `(remember `, `: text of `, `): remember `) keeps only its text up to the quoted step and then
+  says `could not remember a value`, with no reason. A runner message longer than 64 KiB, or one
+  that cannot be read, gets no reason either.
 - A value a later step uses (`${memory.x}` in its goal or assertion) is not hidden: the text the
   agent typed, its reasoning and an assertion's message can hold it, as they can any other text.
 - The hiding happens in the viewer only. The runner's own files (`summary.json`, `events.jsonl`)

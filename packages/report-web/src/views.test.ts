@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runSummaryJson } from '@appolo/runner';
+import { SecretVault } from '@appolo/spec';
 import { buildTimeline, formatUsd, parseSummary, testAttempts, toRunListEntry, type RunListEntry } from './app/model.js';
 import { renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
 import { HOSTILE, LOGIN_EVENTS, PAIRING_EVENTS, PAIRING_RUN, REMEMBERED, RUN, SIGNUP_ATTEMPT_2_EVENTS } from './test-helpers.js';
@@ -319,4 +320,22 @@ test('test view of a one-device test: no device role', () => {
   const el = renderTest(doc, { runId: '.', suiteName: 'smoke', test: summary.tests[0]!, events: { timeline: buildTimeline(LOGIN_EVENTS), dir: 'tests/login', badLines: 0 } });
   assert.equal(byClass(el, 'device-chip').length, 0);
   assert.deepEqual(byClass(el, 'step-kind').map((k) => k.textContent), ['1 · action', '2 · action']);
+});
+
+test('a remember step quoted with a secret scrubbed out of its key: the run and test views show only fixed text after it', () => {
+  const v = REMEMBERED;
+  // runTest's message for the step, scrubbed by the env vault (secret `admin` inside the key `admin_pin`).
+  const message = new SecretVault({ USER: 'admin' }).scrub(
+    `step 2 (remember admin_pin: text of id:row-\${memory.code}): remember admin_pin: "id:row-${v}" is not visible after 5000 ms (9 attempts)`,
+  );
+  const raw = JSON.parse(JSON.stringify(runSummaryJson(PAIRING_RUN))) as { tests: Record<string, unknown>[] };
+  raw.tests[0] = { ...raw.tests[0], message, flakyFailures: [message] };
+  const s = parseSummary(raw)!;
+  const shown = 'step 2 (remember ${secrets.USER}_pin: text of id:row-${memory.code}): could not remember a value (the reason is not shown: it can hold screen text)';
+  const run = renderRun(doc, '.', s);
+  assertNowhere(run, v);
+  assert.equal(byClass(run, 'message-cell')[0]!.textContent, shown);
+  const el = renderTest(doc, { runId: '.', suiteName: 'pairing', test: s.tests[0]! });
+  assertNowhere(el, v);
+  assert.deepEqual(byClass(el, 'analysis-copy').map((p) => p.textContent), [shown, `Attempt 1: ${shown}`]);
 });

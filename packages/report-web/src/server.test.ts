@@ -124,6 +124,17 @@ test('/api/runs lists the runs in the dir, newest first', async () => {
   assert.deepEqual((await listRuns(dir)).map((x) => x.id), ['nightly-2', '.']);
 });
 
+test('listRuns keeps a run whose test message is ten million characters', async () => {
+  const runDir = await mkdtemp(path.join(tmpdir(), 'report-web-long-'));
+  try {
+    const message = `step 1 (remember code: text of id:a): remember code: "${'a'.repeat(10_000_000)}" is not visible`;
+    await writeFile(path.join(runDir, 'summary.json'), JSON.stringify({ schemaVersion: 1, suiteName: 'long', tests: [{ id: 't', status: 'failed', message }] }));
+    assert.deepEqual((await listRuns(runDir)).map((x) => [x.id, x.suiteName]), [['.', 'long']]);
+  } finally {
+    await rm(runDir, { recursive: true, force: true });
+  }
+});
+
 test('serves artifacts with their content type', async () => {
   const summary = await get('/files/summary.json');
   assert.equal(summary.status, 200);

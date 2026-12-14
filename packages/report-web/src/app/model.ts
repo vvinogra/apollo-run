@@ -54,66 +54,155 @@ const MEMORY_KEY = '[A-Za-z0-9_-]+';
  * written in the test (its `${memory.x}` still placeholders), so it holds no remembered value.
  */
 const REMEMBER_TEXT = new RegExp(`^remember (${MEMORY_KEY}): text of [\\s\\S]+$`);
-/** Where a test or attempt message quotes a failed remember step: `step N (<its text>): <its message>`. */
-const QUOTED_REMEMBER = new RegExp(`\\(remember (${MEMORY_KEY}): text of `);
+/**
+ * Where a test or attempt message quotes a failed remember step: `step N (<its text>): <its
+ * message>`. Sticky: read only where the first of REMEMBER_MARKERS is.
+ */
+const QUOTED_REMEMBER = new RegExp(`\\(remember (${MEMORY_KEY}): text of `, 'y');
 const REMEMBER_PREFIX = new RegExp(`^remember ${MEMORY_KEY}: `);
 /**
- * A JSON string, as the reader quotes the selector and the text it read (JSON.stringify). Its two
- * branches start with different characters, so it matches one way only: linear time.
+ * Words runTest writes around a quoted remember step (`(remember <as>: text of <selector>): remember
+ * <as>: ...`). The first of them in a message must start a quote QUOTED_REMEMBER reads, or the rest
+ * is hidden with no reason (hideRememberReason). The vault scrubs every secret value out of a
+ * message, a value inside the key too (secret `admin`, key `admin_pin`: `(remember
+ * ${secrets.USER}_pin: text of ...`), so the key may not be one QUOTED_REMEMBER reads, while the
+ * step's message after it still holds what the step read.
  */
-const JSON_STRING = String.raw`"(?:[^"\\]|\\[\s\S])*"`;
+const REMEMBER_MARKERS = ['(remember ', ': text of ', '): remember '] as const;
+/**
+ * The longest runner message (after `remember <key>: `) read for a reason; a longer one gets no
+ * reason. The reader's messages are far shorter; this only bounds the work a hostile file causes.
+ */
+export const MAX_REMEMBER_MESSAGE = 64 * 1024;
 
 /**
- * Why a remember step did not pass, in fixed words chosen by the runner's message. That message is
- * never shown: it can hold the text read (a reading not yet confirmed, the matches of an ambiguous
- * selector) and earlier remembered values (the selector with `${memory.x}` filled in).
- *
- * Each pattern matches at the start of the message (after `remember <key>: `), and the reader's
- * own words only after the quoted selector, so screen text that happens to hold a reason's words
- * (in the selector, the text read or the matches listed) never picks a reason.
+ * The end (the index just past its closing quote) of the JSON string (JSON.stringify, as the reader
+ * quotes the selector and the text it read) that starts at `from`, or -1 when none starts there.
+ * A loop, never a regex: a backtracking regex over a long string overflows the stack, and the
+ * RangeError would drop the whole run.
+ */
+function jsonStringEnd(s: string, from: number): number {
+  if (s.charCodeAt(from) !== 0x22) return -1;
+  for (let i = from + 1; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0x5c) i++;
+    else if (c === 0x22) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * Why a remember step did not pass, from the message's start, when that start is runTest's or
+ * MemoryError's own words (packages/runner/src/run-test.ts, memory.ts).
  */
 const REMEMBER_REASONS: readonly (readonly [RegExp, (m: RegExpExecArray) => string])[] = [
-  // MemoryError (packages/runner/src/memory.ts), the step's whole message: filling in the selector failed.
+  // MemoryError, the step's whole message: filling in the selector failed.
   [new RegExp(`^memory "(${MEMORY_KEY})" was not set`), (m) => `memory "${m[1]}" was not set (the step that remembers it did not run)`],
   [/^a remembered value joins the text next to it into \$\{/, () => 'a remembered value would join its selector into a ${...} reference'],
   // runTest's own words: the step was aborted, or the text read cannot be kept.
   [/^aborted/, () => 'aborted'],
   [/^the text read contains "\$\{", which is not allowed/, () => 'the text read contains "${", which is not allowed'],
-  // The reader's (packages/runner createTextReader, packages/assertions readText).
+  // The reader's (packages/runner createTextReader, packages/assertions readText) when it read nothing.
   [/^could not read the screen: /, () => 'the screen could not be read'],
   [/^invalid selector: /, () => 'invalid selector'],
-  [new RegExp(`^${JSON_STRING}: ambiguous selector \\(([0-9]{1,9}) matches\\)`), (m) => `${m[1]} elements matched, not one`],
-  [new RegExp(`^${JSON_STRING} has text ${JSON_STRING} once(?: on a frame that was not stable)?, not yet confirmed`), () => 'the text read was not confirmed by a second reading in time'],
-  [new RegExp(`^${JSON_STRING} is not visible`), () => 'no element matched'],
-  [new RegExp(`^${JSON_STRING} has no text`), () => 'the element has no text'],
 ];
+/** The reader's words right after the quoted selector. */
+const AFTER_SELECTOR: readonly (readonly [string, string])[] = [
+  [' is not visible', 'no element matched'],
+  [' has no text', 'the element has no text'],
+];
+const AMBIGUOUS = ': ambiguous selector (';
+const MATCH_COUNT = /^([0-9]{1,9}) matches\)/;
+const HAS_TEXT = ' has text ';
+const NOT_CONFIRMED = [' once, not yet confirmed', ' once on a frame that was not stable, not yet confirmed'] as const;
 
-/** A remember step's message as the report shows it: its key and a fixed reason, never a value. */
+/**
+ * Why a remember step did not pass, in fixed words chosen by the runner's message (after `remember
+ * <key>: `). That message is never shown: it can hold the text read (a reading not yet confirmed,
+ * the matches of an ambiguous selector) and earlier remembered values (the selector with
+ * `${memory.x}` filled in).
+ *
+ * Each reason is read at the start of the message, and the reader's own words only right after the
+ * quoted selector (and the quoted text read), so screen text that happens to hold a reason's words
+ * (in the selector, the text read or the matches listed) never picks a reason.
+ */
+function rememberReason(rest: string): string | undefined {
+  for (const [re, reason] of REMEMBER_REASONS) {
+    const m = re.exec(rest);
+    if (m) return reason(m);
+  }
+  const end = jsonStringEnd(rest, 0);
+  if (end === -1) return undefined;
+  if (rest.startsWith(AMBIGUOUS, end)) {
+    const from = end + AMBIGUOUS.length;
+    const m = MATCH_COUNT.exec(rest.slice(from, from + 20));
+    return m ? `${m[1]} elements matched, not one` : undefined;
+  }
+  if (rest.startsWith(HAS_TEXT, end)) {
+    const read = jsonStringEnd(rest, end + HAS_TEXT.length);
+    return read !== -1 && NOT_CONFIRMED.some((w) => rest.startsWith(w, read))
+      ? 'the text read was not confirmed by a second reading in time'
+      : undefined;
+  }
+  for (const [words, reason] of AFTER_SELECTOR) if (rest.startsWith(words, end)) return reason;
+  return undefined;
+}
+
+/** The text shown for a failed remember step whose message gives no reason it can show. */
+const hiddenReason = (what: string): string => `could not remember ${what} (the reason is not shown: it can hold screen text)`;
+
+/**
+ * A remember step's message as the report shows it: its key and a fixed reason, never a value. A
+ * message longer than MAX_REMEMBER_MESSAGE, or one that cannot be read, gets no reason.
+ */
 export function rememberMessage(key: string | undefined, status: StepStatus, runnerMessage: string): string {
   const what = key ?? 'a value';
   if (status === 'unfinished') return '';
   if (status === 'passed') return `remembered ${what} (the value is not shown: it may be a secret)`;
-  const rest = runnerMessage.replace(REMEMBER_PREFIX, '');
-  for (const [re, reason] of REMEMBER_REASONS) {
-    const m = re.exec(rest);
-    if (m) return `could not remember ${what}: ${reason(m)}`;
+  try {
+    const rest = runnerMessage.replace(REMEMBER_PREFIX, '');
+    const reason = rest.length > MAX_REMEMBER_MESSAGE ? undefined : rememberReason(rest);
+    return reason === undefined ? hiddenReason(what) : `could not remember ${what}: ${reason}`;
+  } catch {
+    return hiddenReason(what);
   }
-  return `could not remember ${what} (the reason is not shown: it can hold screen text)`;
+}
+
+/** Where the first of REMEMBER_MARKERS is in `message`, or -1. */
+function firstRememberMarker(message: string): number {
+  let at = -1;
+  for (const marker of REMEMBER_MARKERS) {
+    const i = message.indexOf(marker);
+    if (i !== -1 && (at === -1 || i < at)) at = i;
+  }
+  return at;
 }
 
 /**
  * A test or attempt message with the part a failed remember step wrote (after `(remember k: text
- * of ...): `) replaced by rememberMessage. Other messages are returned as they are. The quoted text
- * ends at the first `): ` (a selector holding one ends it early: more is hidden, never less);
- * found with indexOf, so a long message costs linear time.
+ * of ...): `) replaced by rememberMessage. The quoted text ends at the first `): ` (a selector
+ * holding one ends it early: more is hidden, never less); found with indexOf, so a long message
+ * costs linear time.
+ *
+ * Fails closed: a message whose first of REMEMBER_MARKERS does not start a quoted remember step
+ * QUOTED_REMEMBER reads (a key the vault scrubbed a secret out of) keeps only its text up to the
+ * first `): ` after that marker and gets no reason; one with no `): ` after it keeps only its text
+ * before the marker. Messages with none of the markers are returned as they are.
  */
 export function hideRememberReason(message: string): string {
-  const m = QUOTED_REMEMBER.exec(message);
-  if (!m) return message;
-  const close = message.indexOf('): ', m.index + m[0].length);
-  if (close === -1) return message;
-  const end = close + 3;
-  return message.slice(0, end) + rememberMessage(m[1], 'failed', message.slice(end));
+  try {
+    const at = firstRememberMarker(message);
+    if (at === -1) return message;
+    // Only a quote at the first marker: no text after a marker is ever kept before a reason.
+    QUOTED_REMEMBER.lastIndex = at;
+    const m = QUOTED_REMEMBER.exec(message) ?? undefined;
+    const close = message.indexOf('): ', m ? at + m[0].length : at);
+    if (close === -1) return message.slice(0, at) + hiddenReason(m?.[1] ?? 'a value');
+    const end = close + 3;
+    return message.slice(0, end) + (m ? rememberMessage(m[1], 'failed', message.slice(end)) : hiddenReason('a value'));
+  } catch {
+    return hiddenReason('a value');
+  }
 }
 
 // ---- summary.json (packages/runner/src/reports.ts runSummaryJson) ----
@@ -784,6 +873,21 @@ function stepVerdict(s: TimelineStep, budgetStop: string | undefined): Verdict |
   return { source: 'step', cause: s.cause ? causeText(s.cause) : null };
 }
 
+/**
+ * How many steps the attempt's main sequence (setup, steps, expected_state) ran: the length of the
+ * result's `steps`, which holds those steps' records (indexes 0 to n - 1) and never teardown's
+ * (indexes from the plan's length on). Without `steps`, the lowest teardown step index; undefined
+ * when the result has neither.
+ */
+function mainStepCount(r: Rec): number | undefined {
+  if (Array.isArray(r.steps)) return r.steps.length;
+  const teardown = isRec(r.teardown) && Array.isArray(r.teardown.steps) ? r.teardown.steps : [];
+  return teardown.reduce<number | undefined>((min, t) => {
+    const i = isRec(t) ? index(t.index) : undefined;
+    return i !== undefined && (min === undefined || i < min) ? i : min;
+  }, undefined);
+}
+
 /** The test's steps, in order, from its events.jsonl records. Records it does not know are skipped. */
 export function buildTimeline(records: readonly unknown[]): TestTimeline {
   const steps = new Map<number, TimelineStep>();
@@ -799,6 +903,8 @@ export function buildTimeline(records: readonly unknown[]): TestTimeline {
     return s;
   };
   let result: TimelineResult | undefined;
+  /** Steps below this index are the main sequence's; teardown's come after. Undefined: not known. */
+  let mainSteps: number | undefined;
   for (const r of records) {
     if (!isRec(r)) continue;
     if (r.type === 'step-start') {
@@ -884,13 +990,15 @@ export function buildTimeline(records: readonly unknown[]): TestTimeline {
       });
     } else if (r.type === 'result' && isRec(r.result)) {
       result = parseResult(r.result);
+      mainSteps = mainStepCount(r.result);
     }
   }
   const sorted = [...steps.values()].sort((a, b) => a.index - b.index);
   // The sequence stops at its first step that did not pass: when the budget stopped the attempt,
-  // that is the step it stopped.
+  // that is the step it stopped. Never a teardown step: teardown runs under its own budget after
+  // the stop, and a stop between two steps leaves no main step in error.
   const stopped = result?.status === 'error' && result.reason !== null && BUDGET_STOPS.includes(result.reason)
-    ? sorted.find((s) => s.status === 'error')
+    ? sorted.find((s) => s.status === 'error' && (mainSteps === undefined || s.index < mainSteps))
     : undefined;
   for (const s of sorted) {
     if (s.kind === 'remember') hideRemembered(s);

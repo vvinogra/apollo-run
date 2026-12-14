@@ -12,10 +12,11 @@ import {
   type TestEvent,
   type TestResult,
 } from '@appolo/runner';
-import { MAX_RETRIES, MemoryName, RoleName, type CompiledTest, type ResolvedStep } from '@appolo/spec';
+import { MAX_RETRIES, MemoryName, RoleName, SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
 import {
   MAX_ATTEMPTS,
   MAX_MODELS,
+  MAX_REMEMBER_MESSAGE,
   MAX_ROLE_NAME,
   buildTimeline,
   cacheBadge,
@@ -446,7 +447,8 @@ test('buildTimeline: the budget stop is the verdict of the step it stopped; step
     end(0, 'passed'),
     end(1, 'error'),
     end(5, 'error'),
-    { type: 'result', result: { status: 'error', reason: 'budget', budgetScope: 'run', steps: [] } },
+    // The result's `steps` holds the main sequence's records (steps 0 and 1); 5 is teardown's.
+    { type: 'result', result: { status: 'error', reason: 'budget', budgetScope: 'run', steps: [{ index: 0 }, { index: 1 }] } },
   ]);
   assert.deepEqual(t.steps.map((s) => s.verdict), [
     { source: 'step', cause: null },
@@ -651,10 +653,117 @@ test('hideRememberReason: only the part a remember step wrote is replaced', () =
   // A selector holding "): " ends the quoted text early: more is hidden, never less.
   assert.ok(!hideRememberReason(`step 1 (remember k: text of id:a): b): remember k: "id:a): b" is not visible ${v}`).includes(v));
   for (const other of ['all steps passed', `step 1 (Type ${v}): stuck`, 'step 1 (remember: x): y']) assert.equal(hideRememberReason(other), other);
-  // Many openings and no close: returned as it is, in linear time (a lazy regex would take minutes).
+  // Many openings and no close: fails closed (only the text before the first is kept), in linear
+  // time (a lazy regex would take minutes).
   const long = '(remember a: text of '.repeat(100_000);
-  assert.equal(hideRememberReason(long), long);
+  assert.equal(hideRememberReason(long), 'could not remember a (the reason is not shown: it can hold screen text)');
+  assert.equal(hideRememberReason(`step 1 ${long}`), 'step 1 could not remember a (the reason is not shown: it can hold screen text)');
   assert.equal(hideRememberReason(`${long}x): ${v}`), `${long}x): could not remember a (the reason is not shown: it can hold screen text)`);
+});
+
+test('a secret inside the quoted remember step (scrubbed by the vault) hides the rest of the message, never shows it', () => {
+  const v = REMEMBERED;
+  const hidden = 'could not remember a value (the reason is not shown: it can hold screen text)';
+  const runner = (key: string) => `step 2 (remember ${key}: text of id:row-\${memory.code}): remember ${key}: "id:row-${v}" is not visible after 5000 ms (9 attempts)`;
+  // Secret values (3 or more characters) in the key, or in the runner's own words around it.
+  for (const [values, key] of [
+    [{ USER: 'admin' }, 'admin_pin'],
+    [{ USER: 'pin' }, 'admin_pin'],
+    [{ USER: 'remember' }, 'code'],
+    [{ USER: 'ber' }, 'code'],
+    [{ USER: 'text' }, 'code'],
+    [{ USER: 'ext of' }, 'code'],
+    // Both the opening and `: text of` are gone; the step's own message still starts `): remember `.
+    [{ USER: 'ember code: te' }, 'code'],
+  ] as const) {
+    const message = new SecretVault(values).scrub(runner(key));
+    assert.ok(message.includes('${secrets.USER}') && message.includes(v), message);
+    const header = message.slice(0, message.indexOf('): ', message.indexOf('${secrets.USER}')) + 3);
+    assert.equal(hideRememberReason(message), `${header}${hidden}`, message);
+    // In summary.json's message and flakyFailures, and an attempt's result line.
+    const s = parseSummary({ schemaVersion: 1, tests: [{ id: 'codes', status: 'flaky', message, flakyFailures: [message, `run cancelled; ${message}`] }] })!;
+    assert.deepEqual([s.tests[0]!.message, ...s.tests[0]!.flakyFailures], [`${header}${hidden}`, `${header}${hidden}`, `run cancelled; ${header}${hidden}`]);
+    const t = buildTimeline([
+      { type: 'step-start', index: 1, kind: 'remember', text: message.slice(8, header.length - 3) },
+      { type: 'step-end', step: { index: 1, kind: 'remember', status: 'failed', message: message.slice(header.length) } },
+      { type: 'result', result: { status: 'failed', message } },
+    ]);
+    assert.equal(t.result!.message, `${header}${hidden}`);
+    assert.ok(!JSON.stringify(s).includes(v) && !JSON.stringify(t).includes(v), message);
+  }
+  // The runner's form with a key the vault left alone still keeps its reason.
+  assert.equal(
+    hideRememberReason(new SecretVault({ USER: 'admin' }).scrub(runner('code'))),
+    'step 2 (remember code: text of id:row-${memory.code}): could not remember code: no element matched',
+  );
+  // A quote QUOTED_REMEMBER reads, after an earlier marker it does not: nothing after that marker is kept.
+  const late = `step 2 (remember \${secrets.USER}_pin: text of id:a): remember \${secrets.USER}_pin: "id:a" has text "${v} (remember k: text of z): x" once, not yet confirmed`;
+  assert.equal(hideRememberReason(late), `step 2 (remember \${secrets.USER}_pin: text of id:a): ${hidden}`);
+  // Something that cannot be read at all fails closed too.
+  assert.equal(hideRememberReason(null as unknown as string), hidden);
+  assert.equal(rememberMessage('code', 'failed', null as unknown as string), 'could not remember code (the reason is not shown: it can hold screen text)');
+});
+
+test('a message of ten million characters is read without a RangeError; its remember reason is hidden', () => {
+  const v = REMEMBERED;
+  const big = `${v}${'a'.repeat(10_000_000)}`;
+  const text = 'remember code: text of id:row-${memory.code}';
+  const hidden = 'could not remember code (the reason is not shown: it can hold screen text)';
+  for (const message of [
+    `remember code: "id:row-${big}" is not visible after 5000 ms (9 attempts)`,
+    `remember code: "id:row-${v}${'\\"'.repeat(5_000_000)}" has no text after 5000 ms (9 attempts)`,
+    `remember code: "id:row" has text "${big}" once, not yet confirmed after 9 ms (1 attempt)`,
+    `remember code: "id:row": ambiguous selector (2 matches): TextView "${big}"`,
+    `remember code: "${big}`,
+  ]) {
+    const quoted = `step 1 (${text}): ${message}`;
+    const s = parseSummary({ schemaVersion: 1, tests: [{ id: 't', status: 'failed', message: quoted, flakyFailures: [quoted] }] })!;
+    assert.deepEqual([s.tests[0]!.message, ...s.tests[0]!.flakyFailures], [`step 1 (${text}): ${hidden}`, `step 1 (${text}): ${hidden}`]);
+    const t = buildTimeline([
+      { type: 'step-start', index: 0, kind: 'remember', text },
+      { type: 'step-end', step: { index: 0, kind: 'remember', status: 'failed', message } },
+      { type: 'result', result: { status: 'failed', message: quoted } },
+    ]);
+    assert.deepEqual([t.steps[0]!.message, t.result!.message], [hidden, `step 1 (${text}): ${hidden}`]);
+    assert.ok(!JSON.stringify(s).includes(v) && !JSON.stringify(t).includes(v));
+  }
+  // Up to MAX_REMEMBER_MESSAGE characters a reason is read; past it, none.
+  const sized = (n: number) => {
+    const m = `remember code: "id:" is not visible`;
+    return `remember code: "id:${'a'.repeat(n - m.length + 15)}" is not visible`;
+  };
+  assert.equal(sized(MAX_REMEMBER_MESSAGE).length - 'remember code: '.length, MAX_REMEMBER_MESSAGE);
+  assert.equal(rememberMessage('code', 'failed', sized(MAX_REMEMBER_MESSAGE)), 'could not remember code: no element matched');
+  assert.equal(rememberMessage('code', 'failed', sized(MAX_REMEMBER_MESSAGE + 1)), hidden);
+});
+
+test('buildTimeline: a budget stop never lands on a teardown step', () => {
+  const end = (index: number, status: string, kind = 'action') => ({ type: 'step-end', step: { index, kind, text: `s${index}`, status } });
+  const stop = { status: 'error', reason: 'timeout' };
+  const verdicts = (records: unknown[]) => buildTimeline(records).steps.map((s) => [s.index, s.verdict]);
+  const own = { source: 'step', cause: 'no verdict: model or device error' };
+  // Stopped between steps 2 and 3 (of 3, indexes 0-2): no main step in error; teardown (index 3)
+  // then errored under its own budget. It keeps its own verdict.
+  const between = [end(0, 'passed'), end(1, 'passed'), end(3, 'error')];
+  const main = [{ index: 0, status: 'passed' }, { index: 1, status: 'passed' }];
+  const teardown = { status: 'error', steps: [{ index: 3, status: 'error' }] };
+  assert.deepEqual(verdicts([...between, { type: 'result', result: { ...stop, steps: main, teardown } }]), [
+    [0, { source: 'step', cause: null }], [1, { source: 'step', cause: null }], [3, own],
+  ]);
+  // A teardown assertion in error is its own too.
+  assert.deepEqual(
+    verdicts([end(0, 'passed'), end(2, 'error', 'assert'), { type: 'result', result: { status: 'error', reason: 'budget', budgetScope: 'run', steps: [main[0]] } }])[1],
+    [2, { source: 'assertion', cause: 'could not be evaluated' }],
+  );
+  // Without `steps`, teardown's own records say where it starts.
+  assert.deepEqual(verdicts([...between, { type: 'result', result: { ...stop, teardown } }])[2], [3, own]);
+  // The main step in error is the one stopped, whatever teardown did after it.
+  assert.deepEqual(
+    verdicts([end(0, 'passed'), end(1, 'error'), end(3, 'error'), { type: 'result', result: { ...stop, steps: main, teardown } }]).map(([, v]) => (v as { source: string }).source),
+    ['step', 'budget', 'step'],
+  );
+  // A result that says neither: the first step in error, as before.
+  assert.deepEqual(verdicts([...between, { type: 'result', result: stop }])[2], [3, { source: 'budget', cause: 'timeout' }]);
 });
 
 test('a memory key of any length (packages/spec MemoryName) keeps its reason, never its value', () => {
@@ -788,4 +897,98 @@ test('the runner\'s own events for a multi-device test with memory: roles and ke
   assert.ok(JSON.stringify(records).includes(REMEMBERED));
   assert.ok(!JSON.stringify(timeline).includes(REMEMBERED));
   assert.ok(!JSON.stringify(summary).includes(REMEMBERED));
+});
+
+/** A device that only shows a screen: remember steps read it (no action, no model call). `frame` gives each reading. */
+function screenDevice(frame: () => { hierarchy: unknown[]; stable?: boolean }): RunTestInput['driver'] {
+  return {
+    device: { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'emulator-5554', osVersion: '1' },
+    waitForStable: async () => {
+      const f = frame();
+      return { screenshot: new Uint8Array(), hierarchy: f.hierarchy, foregroundApp: 'com.example', takenAt: 0, screen: { width: 1080, height: 2400 }, stable: f.stable ?? true, waitedMs: 0, polls: 1 };
+    },
+  } as unknown as RunTestInput['driver'];
+}
+const textView = (id: string, text: string) => ({ index: 0, role: 'android.widget.TextView', id, text, bounds: { x: 0, y: 0, width: 100, height: 40 }, enabled: true, children: [] });
+
+/**
+ * runTest's real messages for a test of remember steps, as the viewer reads them: events.jsonl as
+ * the CLI sink writes it, and summary.json (runSummaryJson) with the message in flakyFailures too.
+ */
+async function runRemembers(steps: ResolvedStep[], frame: () => { hierarchy: unknown[]; stable?: boolean }, vault?: SecretVault) {
+  const t: CompiledTest = {
+    id: 'codes', name: 'codes', file: 'tests/codes.yaml', relativePath: 'codes.yaml', tags: [], retries: 0,
+    setup: [], expected_state: [], teardown: [], secrets: [], memory: steps.map((s) => (s.kind === 'remember' ? s.as : '')), steps,
+  };
+  const driver = screenDevice(frame);
+  const events: TestEvent[] = [];
+  let finished: TestResult | undefined;
+  const r = await runTest({
+    test: t, driver, llm: (() => ({})) as unknown as RunTestInput['llm'], budget: new RunBudget().startTest(t), assertionTimeoutMs: 300,
+    sink: { onEvent: (e) => events.push(e), finish: (x) => { finished = x; } }, ...(vault ? { vault } : {}),
+  });
+  const records = JSON.parse(JSON.stringify([...events, { type: 'result', result: finished }])) as unknown[];
+  const raw = JSON.parse(JSON.stringify(runSummaryJson({ suiteName: 'codes', startedAt: 0, durationMs: 1, tests: [{ ...r, artifacts: [], flakyFailures: [r.message] }] })));
+  return { r, records, timeline: buildTimeline(records), summary: parseSummary(raw)! };
+}
+
+test('runTest\'s own messages for a remember step that finds no element, an element with no text, or text not confirmed', async () => {
+  const v = REMEMBERED;
+  const source = { file: 'tests/codes.yaml', flows: [] };
+  const remember = (as: string, selector: string): ResolvedStep => ({ kind: 'remember', as, selector, source });
+  // The second step's selector holds the first one's value once filled in; the runner quotes it.
+  const two = [remember('code', 'id:pair_code'), remember('row', 'id:row-${memory.code}')];
+  const rowText = 'remember row: text of id:row-${memory.code}';
+  let reading = 0;
+  for (const { name, steps, frame, runner, shown } of [
+    { name: 'not visible', steps: two, frame: () => ({ hierarchy: [textView('pair_code', v)] }), runner: `"id:row-${v}" is not visible after`, shown: 'no element matched' },
+    { name: 'no text', steps: two, frame: () => ({ hierarchy: [textView('pair_code', v), textView(`row-${v}`, '')] }), runner: `"id:row-${v}" has no text after`, shown: 'the element has no text' },
+    // Text that changes on every frame that is not stable is never confirmed; the runner quotes the text read.
+    {
+      name: 'not confirmed', steps: [remember('row', 'id:row')], frame: () => ({ hierarchy: [textView('row', `${v}-${++reading}`)], stable: false }),
+      runner: `"id:row" has text "${v}-`, shown: 'the text read was not confirmed by a second reading in time',
+    },
+  ]) {
+    const { r, records, timeline, summary } = await runRemembers(steps, frame);
+    const n = steps.length;
+    const text = steps.length === 2 ? rowText : 'remember row: text of id:row';
+    assert.equal(r.status, 'failed', name);
+    assert.ok(r.message.startsWith(`step ${n} (${text}): remember row: ${runner}`), `${name}: ${r.message}`);
+    if (name === 'not confirmed') assert.match(r.message, /once on a frame that was not stable, not yet confirmed after/);
+    // The runner writes the value; the viewer shows the key and a fixed reason.
+    assert.ok(JSON.stringify(records).includes(v), name);
+    const step = timeline.steps[n - 1]!;
+    assert.deepEqual([step.memoryKey, step.text, step.message], ['row', text, `could not remember row: ${shown}`], name);
+    const message = `step ${n} (${text}): could not remember row: ${shown}`;
+    assert.equal(timeline.result!.message, message, name);
+    assert.deepEqual([summary.tests[0]!.message, ...summary.tests[0]!.flakyFailures], [message, message], name);
+    assert.ok(!JSON.stringify(timeline).includes(v) && !JSON.stringify(summary).includes(v), name);
+  }
+});
+
+test('runTest with a secret inside a memory key: the vault scrubs the key, the viewer hides what the step read', async () => {
+  const v = REMEMBERED;
+  const source = { file: 'tests/codes.yaml', flows: [] };
+  const remember = (as: string, selector: string): ResolvedStep => ({ kind: 'remember', as, selector, source });
+  const { r, records, timeline, summary } = await runRemembers(
+    [remember('code', 'id:pair_code'), remember('admin_pin', 'id:row-${memory.code}')],
+    () => ({ hierarchy: [textView('pair_code', v)] }),
+    new SecretVault({ USER: 'admin' }),
+  );
+  const header = 'step 2 (remember ${secrets.USER}_pin: text of id:row-${memory.code}): ';
+  // What the runner writes: the key scrubbed, the value read in the filled selector.
+  assert.equal(r.status, 'failed');
+  assert.ok(r.message.startsWith(`${header}remember \${secrets.USER}_pin: "id:row-${v}" is not visible after`), r.message);
+  assert.ok(JSON.stringify(records).includes(v));
+  const hidden = `${header}could not remember a value (the reason is not shown: it can hold screen text)`;
+  assert.equal(timeline.result!.message, hidden);
+  assert.deepEqual([summary.tests[0]!.message, ...summary.tests[0]!.flakyFailures], [hidden, hidden]);
+  // The step itself: no key it can read, so no text, and no reason.
+  assert.deepEqual([timeline.steps[1]!.text, timeline.steps[1]!.memoryKey, timeline.steps[1]!.message], [
+    'remember', undefined, 'could not remember a value (the reason is not shown: it can hold screen text)',
+  ]);
+  for (const shown of [JSON.stringify(timeline), JSON.stringify(summary)]) {
+    assert.ok(!shown.includes(v));
+    assert.ok(!shown.includes('admin'));
+  }
 });

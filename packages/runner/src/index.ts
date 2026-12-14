@@ -53,6 +53,7 @@ export {
   type ReportRun,
   type ReportTest,
   type RunSummaryJson,
+  type RunSummaryJsonCache,
   type RunSummaryJsonTest,
 } from './reports.js';
 export {

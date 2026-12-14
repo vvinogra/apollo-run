@@ -15,6 +15,37 @@ The report SHALL list the runs in an artifacts dir (its `summary.json` and those
 - **WHEN** a step message contains `<img src=x onerror=alert(1)>`
 - **THEN** the report shows those characters and creates no element from them
 
+### Requirement: Verdict, cost and cache
+The report SHALL show what decided each test's status (assertion, verifier, step verdict, budget stop or infrastructure) and why; each test's cost over every attempt; the run's cost against its budget; replay-cache counts per test and run; and per step its cost and whether it was replayed, run live or healed. A field an older summary lacks SHALL be shown as unknown or left out, never guessed.
+
+#### Scenario: Assertion failure
+- **WHEN** a test failed because an `assert:` failed
+- **THEN** the report says an assertion decided it
+
+#### Scenario: Replayed step
+- **WHEN** a step's actions were replayed from the cache
+- **THEN** its row shows a replayed badge and its cost
+
+#### Scenario: Older summary
+- **WHEN** summary.json has no cost or cache fields
+- **THEN** the report shows the rest, cost as NA and no cache counts
+
+### Requirement: Device roles and remembered values
+For a multi-device test the report SHALL show the device role each step ran on. A `remember` step SHALL be shown by its kind and memory key, and the report SHALL NOT show a remembered value: the runner's message of a remember step, and the part of a test or attempt message that quotes one, SHALL be replaced by fixed text. A role or key that is not well-formed SHALL be left out.
+
+#### Scenario: Step on another device
+- **WHEN** a step of a multi-device test ran on role `bob`
+- **THEN** its row names `bob`
+
+#### Scenario: Remembered value
+- **WHEN** a `remember` step read `493817` and the runner's messages quote it
+- **THEN** the viewer's pages show the step's key and status and show `493817` nowhere in the messages, step texts and timeline they build from `summary.json` and `events.jsonl`
+- **AND** the raw files served under `/files/` still hold the value as the runner wrote it, and so may the text of a later step that uses it as `${memory.x}` (its goal, reasoning or assertion message): hiding happens in the viewer only, and keeping the value out of the runner's files is tracked as `appolo-ins.5`
+
+#### Scenario: Secret inside a memory key
+- **WHEN** the runner scrubbed a secret value out of a remember step's key (secret `admin`, key `admin_pin`) and a test message quotes that step
+- **THEN** the message keeps its text up to the quoted step and shows a fixed text with no reason after it, never what the step read
+
 ### Requirement: Local report server
 `serveReport` SHALL bind 127.0.0.1 by default and refuse non-loopback addresses, require the session token, answer only GET and HEAD, and serve only regular files inside the artifacts dir with an allowlisted type (never HTML, SVG or scripts). It SHALL send a Content-Security-Policy that allows only same-origin scripts and no inline script.
 

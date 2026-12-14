@@ -13,15 +13,200 @@ type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+/** A dollar amount: finite and not negative. */
+const usd = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
 const index = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : undefined);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[]): T | undefined =>
   (allowed as readonly unknown[]).includes(v) ? (v as T) : undefined;
+/** A fixed code the runner writes (`step`, `budget`, `max-actions`, ...): lowercase, short. Anything else is dropped. */
+const code = (v: unknown): string | undefined => (typeof v === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(v) ? v : undefined);
 
 /** At most `max` code points; a cut string ends in `…`. */
 export function truncate(s: string, max: number): string {
   const cps = Array.from(s);
   return cps.length > max ? `${cps.slice(0, max - 1).join('')}…` : s;
+}
+
+// ---- Multi-device tests and shared memory ----
+
+/**
+ * The longest device role shown. packages/spec RoleName has no length cap; this bound is only
+ * there so a hostile file cannot fill a step row with one name. A longer role is left out.
+ */
+export const MAX_ROLE_NAME = 256;
+/** RoleName's pattern (packages/spec/src/schema.ts), bounded by MAX_ROLE_NAME. */
+const ROLE_NAME = new RegExp(`^[a-z][a-z0-9_-]{0,${MAX_ROLE_NAME - 1}}$`);
+
+/** A device role of a multi-device test (a valid RoleName of at most MAX_ROLE_NAME characters). Anything else is dropped. */
+export function deviceRole(v: unknown): string | undefined {
+  return typeof v === 'string' && ROLE_NAME.test(v) ? v : undefined;
+}
+
+/**
+ * A memory key: packages/spec MemoryName, any length. Every pattern that holds it is anchored (`^`)
+ * or starts with the literal `(remember `, and the key's characters exclude the `:` and space that
+ * follow it, so a match costs time linear in the message.
+ */
+const MEMORY_KEY = '[A-Za-z0-9_-]+';
+/**
+ * The text runTest gives a `remember` step: `remember <as>: text of <selector>`, the selector as
+ * written in the test (its `${memory.x}` still placeholders), so it holds no remembered value.
+ */
+const REMEMBER_TEXT = new RegExp(`^remember (${MEMORY_KEY}): text of [\\s\\S]+$`);
+/**
+ * Where a test or attempt message quotes a failed remember step: `step N (<its text>): <its
+ * message>`. Sticky: read only where the first of REMEMBER_MARKERS is.
+ */
+const QUOTED_REMEMBER = new RegExp(`\\(remember (${MEMORY_KEY}): text of `, 'y');
+const REMEMBER_PREFIX = new RegExp(`^remember ${MEMORY_KEY}: `);
+/**
+ * Words runTest writes around a quoted remember step (`(remember <as>: text of <selector>): remember
+ * <as>: ...`). The first of them in a message must start a quote QUOTED_REMEMBER reads, or the rest
+ * is hidden with no reason (hideRememberReason). The vault scrubs every secret value out of a
+ * message, a value inside the key too (secret `admin`, key `admin_pin`: `(remember
+ * ${secrets.USER}_pin: text of ...`), so the key may not be one QUOTED_REMEMBER reads, while the
+ * step's message after it still holds what the step read.
+ */
+const REMEMBER_MARKERS = ['(remember ', ': text of ', '): remember '] as const;
+/**
+ * The longest runner message (after `remember <key>: `) read for a reason; a longer one gets no
+ * reason. The reader's messages are far shorter; this only bounds the work a hostile file causes.
+ */
+export const MAX_REMEMBER_MESSAGE = 64 * 1024;
+
+/**
+ * The end (the index just past its closing quote) of the JSON string (JSON.stringify, as the reader
+ * quotes the selector and the text it read) that starts at `from`, or -1 when none starts there.
+ * A loop, never a regex: a backtracking regex over a long string overflows the stack, and the
+ * RangeError would drop the whole run.
+ */
+function jsonStringEnd(s: string, from: number): number {
+  if (s.charCodeAt(from) !== 0x22) return -1;
+  for (let i = from + 1; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0x5c) i++;
+    else if (c === 0x22) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * Why a remember step did not pass, from the message's start, when that start is runTest's or
+ * MemoryError's own words (packages/runner/src/run-test.ts, memory.ts).
+ */
+const REMEMBER_REASONS: readonly (readonly [RegExp, (m: RegExpExecArray) => string])[] = [
+  // MemoryError, the step's whole message: filling in the selector failed.
+  [new RegExp(`^memory "(${MEMORY_KEY})" was not set`), (m) => `memory "${m[1]}" was not set (the step that remembers it did not run)`],
+  [/^a remembered value joins the text next to it into \$\{/, () => 'a remembered value would join its selector into a ${...} reference'],
+  // runTest's own words: the step was aborted, or the text read cannot be kept.
+  [/^aborted/, () => 'aborted'],
+  [/^the text read contains "\$\{", which is not allowed/, () => 'the text read contains "${", which is not allowed'],
+  // The reader's (packages/runner createTextReader, packages/assertions readText) when it read nothing.
+  [/^could not read the screen: /, () => 'the screen could not be read'],
+  [/^invalid selector: /, () => 'invalid selector'],
+];
+/** The reader's words right after the quoted selector. */
+const AFTER_SELECTOR: readonly (readonly [string, string])[] = [
+  [' is not visible', 'no element matched'],
+  [' has no text', 'the element has no text'],
+];
+const AMBIGUOUS = ': ambiguous selector (';
+const MATCH_COUNT = /^([0-9]{1,9}) matches\)/;
+const HAS_TEXT = ' has text ';
+const TEXT_LENGTH = /^\(\d{1,9} characters?\)/;
+const NOT_CONFIRMED = [' once, not yet confirmed', ' once on a frame that was not stable, not yet confirmed'] as const;
+
+/**
+ * Why a remember step did not pass, in fixed words chosen by the runner's message (after `remember
+ * <key>: `). That message is never shown: it can hold the text read (a reading not yet confirmed,
+ * the matches of an ambiguous selector) and earlier remembered values (the selector with
+ * `${memory.x}` filled in).
+ *
+ * Each reason is read at the start of the message, and the reader's own words only right after the
+ * quoted selector (and the quoted text read), so screen text that happens to hold a reason's words
+ * (in the selector, the text read or the matches listed) never picks a reason.
+ */
+function rememberReason(rest: string): string | undefined {
+  for (const [re, reason] of REMEMBER_REASONS) {
+    const m = re.exec(rest);
+    if (m) return reason(m);
+  }
+  const end = jsonStringEnd(rest, 0);
+  if (end === -1) return undefined;
+  if (rest.startsWith(AMBIGUOUS, end)) {
+    const from = end + AMBIGUOUS.length;
+    const m = MATCH_COUNT.exec(rest.slice(from, from + 20));
+    return m ? `${m[1]} elements matched, not one` : undefined;
+  }
+  if (rest.startsWith(HAS_TEXT, end)) {
+    // The text read: quoted by older runners, only its length since appolo-ins.5 (`(8 characters)`).
+    const from = end + HAS_TEXT.length;
+    const length = TEXT_LENGTH.exec(rest.slice(from, from + 24));
+    const read = length ? from + length[0].length : jsonStringEnd(rest, from);
+    return read !== -1 && NOT_CONFIRMED.some((w) => rest.startsWith(w, read))
+      ? 'the text read was not confirmed by a second reading in time'
+      : undefined;
+  }
+  for (const [words, reason] of AFTER_SELECTOR) if (rest.startsWith(words, end)) return reason;
+  return undefined;
+}
+
+/** The text shown for a failed remember step whose message gives no reason it can show. */
+const hiddenReason = (what: string): string => `could not remember ${what} (the reason is not shown: it can hold screen text)`;
+
+/**
+ * A remember step's message as the report shows it: its key and a fixed reason, never a value. A
+ * message longer than MAX_REMEMBER_MESSAGE, or one that cannot be read, gets no reason.
+ */
+export function rememberMessage(key: string | undefined, status: StepStatus, runnerMessage: string): string {
+  const what = key ?? 'a value';
+  if (status === 'unfinished') return '';
+  if (status === 'passed') return `remembered ${what} (the value is not shown: it may be a secret)`;
+  try {
+    const rest = runnerMessage.replace(REMEMBER_PREFIX, '');
+    const reason = rest.length > MAX_REMEMBER_MESSAGE ? undefined : rememberReason(rest);
+    return reason === undefined ? hiddenReason(what) : `could not remember ${what}: ${reason}`;
+  } catch {
+    return hiddenReason(what);
+  }
+}
+
+/** Where the first of REMEMBER_MARKERS is in `message`, or -1. */
+function firstRememberMarker(message: string): number {
+  let at = -1;
+  for (const marker of REMEMBER_MARKERS) {
+    const i = message.indexOf(marker);
+    if (i !== -1 && (at === -1 || i < at)) at = i;
+  }
+  return at;
+}
+
+/**
+ * A test or attempt message with the part a failed remember step wrote (after `(remember k: text
+ * of ...): `) replaced by rememberMessage. The quoted text ends at the first `): ` (a selector
+ * holding one ends it early: more is hidden, never less); found with indexOf, so a long message
+ * costs linear time.
+ *
+ * Fails closed: a message whose first of REMEMBER_MARKERS does not start a quoted remember step
+ * QUOTED_REMEMBER reads (a key the vault scrubbed a secret out of) keeps only its text up to the
+ * first `): ` after that marker and gets no reason; one with no `): ` after it keeps only its text
+ * before the marker. Messages with none of the markers are returned as they are.
+ */
+export function hideRememberReason(message: string): string {
+  try {
+    const at = firstRememberMarker(message);
+    if (at === -1) return message;
+    // Only a quote at the first marker: no text after a marker is ever kept before a reason.
+    QUOTED_REMEMBER.lastIndex = at;
+    const m = QUOTED_REMEMBER.exec(message) ?? undefined;
+    const close = message.indexOf('): ', m ? at + m[0].length : at);
+    if (close === -1) return message.slice(0, at) + hiddenReason(m?.[1] ?? 'a value');
+    const end = close + 3;
+    return message.slice(0, end) + (m ? rememberMessage(m[1], 'failed', message.slice(end)) : hiddenReason('a value'));
+  } catch {
+    return hiddenReason('a value');
+  }
 }
 
 // ---- summary.json (packages/runner/src/reports.ts runSummaryJson) ----
@@ -43,20 +228,52 @@ export interface RunTotals {
   skipped: number;
 }
 
+/**
+ * Replay-cache counts: action steps replayed (`hits`), run live (`misses`), queued to self-heal
+ * (`healQueued`) and of those stored by the write after the test (`healed`; null where the file
+ * cannot know it: an attempt's own events.jsonl is written before that write).
+ */
+export interface CacheCounts {
+  hits: number;
+  misses: number;
+  healQueued: number;
+  healed: number | null;
+}
+
+/** The run's spend against its cost limit (summary.json `budget`). */
+export interface RunBudget {
+  costUsd: number;
+  /**
+   * null: no limit (the runner writes null for one). undefined: unknown, when the file's value is
+   * not a dollar amount or null (or is missing); shown as NA, never as no limit.
+   */
+  limitUsd: number | null | undefined;
+  exceeded: boolean;
+  actionsUsed: number | null;
+}
+
 /** One test of summary.json, as the viewer reads it. */
 export interface SummaryTest {
   id: string;
   name: string;
   file: string | null;
   status: TestStatus;
-  /** failureType, errorType or the not-started reason. */
+  /** failureType, errorType or the not-started reason (a code; see testVerdict). */
   type: string | null;
   reason: string | null;
+  budgetScope: string | null;
   message: string;
   durationMs: number | null;
+  /** Every attempt's spend, teardown included. null when not started, or not in the file. */
+  costUsd: number | null;
+  /** The part of `costUsd` spent by the other attempts of a retried test. null when not in the file. */
+  retriedCostUsd: number | null;
+  /** How many attempts ran. null when not started, or not in the file. */
+  attempts: number | null;
+  /** Over every attempt; null when the test did not read the replay cache, or not in the file. */
+  cache: CacheCounts | null;
   artifacts: string[];
   flakyFailures: string[];
-  // TODO(appolo-gqi.2): costUsd and budgetScope per test.
 }
 
 export interface RunSummary {
@@ -65,8 +282,13 @@ export interface RunSummary {
   startedAt: string | null;
   durationMs: number | null;
   totals: RunTotals;
+  /** The run's spend, teardown and every attempt included. null when not in the file. */
+  costUsd: number | null;
+  /** null when the file has none. */
+  budget: RunBudget | null;
+  /** The tests' cache counts summed; null when no test read the cache, or not in the file. */
+  cache: CacheCounts | null;
   tests: SummaryTest[];
-  // TODO(appolo-gqi.2): run cost and budget.
 }
 
 /** An entry of `/api/runs`. */
@@ -77,6 +299,34 @@ export interface RunListEntry {
   startedAt: string | null;
   durationMs: number | null;
   totals: RunTotals;
+  costUsd: number | null;
+  budget: RunBudget | null;
+}
+
+function parseCache(v: unknown): CacheCounts | null {
+  if (!isRec(v)) return null;
+  return { hits: index(v.hits) ?? 0, misses: index(v.misses) ?? 0, healQueued: index(v.healQueued) ?? 0, healed: index(v.healed) ?? null };
+}
+
+function parseBudget(v: unknown): RunBudget | null {
+  if (!isRec(v)) return null;
+  const costUsd = usd(v.costUsd);
+  if (costUsd === undefined) return null;
+  const limitUsd = v.limitUsd === null ? null : usd(v.limitUsd);
+  return { costUsd, limitUsd, exceeded: v.exceeded === true, actionsUsed: index(v.actionsUsed) ?? null };
+}
+
+function parseTotals(v: unknown): RunTotals {
+  const t = isRec(v) ? v : {};
+  const count = (n: unknown): number => index(n) ?? 0;
+  return {
+    tests: count(t.tests),
+    passed: count(t.passed),
+    flaky: count(t.flaky),
+    failed: count(t.failed),
+    errors: count(t.errors),
+    skipped: count(t.skipped),
+  };
 }
 
 function parseSummaryTest(t: unknown): SummaryTest | undefined {
@@ -88,38 +338,146 @@ function parseSummaryTest(t: unknown): SummaryTest | undefined {
     name: str(t.name) ?? id,
     file: str(t.file) ?? null,
     status: oneOf(t.status, TEST_STATUSES) ?? 'error',
-    type: str(t.type) ?? null,
-    reason: str(t.reason) ?? null,
-    message: str(t.message) ?? '',
+    type: code(t.type) ?? null,
+    reason: code(t.reason) ?? null,
+    budgetScope: code(t.budgetScope) ?? null,
+    message: hideRememberReason(str(t.message) ?? ''),
     durationMs: num(t.durationMs) ?? null,
+    costUsd: usd(t.costUsd) ?? null,
+    retriedCostUsd: usd(t.retriedCostUsd) ?? null,
+    attempts: (index(t.attempts) ?? 0) >= 1 ? (t.attempts as number) : null,
+    cache: parseCache(t.cache),
     artifacts: strings(t.artifacts),
-    flakyFailures: strings(t.flakyFailures),
+    flakyFailures: strings(t.flakyFailures).map(hideRememberReason),
   };
 }
 
-/** summary.json (schemaVersion 1) as the viewer uses it, or undefined when it is not one. */
+/**
+ * summary.json (schemaVersion 1) as the viewer uses it, or undefined when it is not one. Fields an
+ * older runner did not write (cost, budget, cache, attempts) are null.
+ */
 export function parseSummary(value: unknown): RunSummary | undefined {
   if (!isRec(value) || value.schemaVersion !== 1 || !Array.isArray(value.tests)) return undefined;
-  const t = isRec(value.totals) ? value.totals : {};
-  const count = (v: unknown): number => index(v) ?? 0;
   return {
     suiteName: str(value.suiteName) ?? '',
     startedAt: str(value.startedAt) ?? null,
     durationMs: num(value.durationMs) ?? null,
-    totals: {
-      tests: count(t.tests),
-      passed: count(t.passed),
-      flaky: count(t.flaky),
-      failed: count(t.failed),
-      errors: count(t.errors),
-      skipped: count(t.skipped),
-    },
+    totals: parseTotals(value.totals),
+    costUsd: usd(value.costUsd) ?? null,
+    budget: parseBudget(value.budget),
+    cache: parseCache(value.cache),
     tests: value.tests.map(parseSummaryTest).filter((x): x is SummaryTest => x !== undefined),
   };
 }
 
 export function toRunListEntry(id: string, s: RunSummary): RunListEntry {
-  return { id, suiteName: s.suiteName, startedAt: s.startedAt, durationMs: s.durationMs, totals: s.totals };
+  return { id, suiteName: s.suiteName, startedAt: s.startedAt, durationMs: s.durationMs, totals: s.totals, costUsd: s.costUsd, budget: s.budget };
+}
+
+/** The body of `/api/runs`, checked like a file: entries that are not runs are left out. */
+export function parseRunList(value: unknown): RunListEntry[] {
+  if (!isRec(value) || !Array.isArray(value.runs)) return [];
+  return value.runs.flatMap((r): RunListEntry[] => {
+    if (!isRec(r)) return [];
+    const id = str(r.id);
+    if (id === undefined || (id !== ROOT_RUN_ID && !isSafeSegment(id))) return [];
+    return [{
+      id,
+      suiteName: str(r.suiteName) ?? '',
+      startedAt: str(r.startedAt) ?? null,
+      durationMs: num(r.durationMs) ?? null,
+      totals: parseTotals(r.totals),
+      costUsd: usd(r.costUsd) ?? null,
+      budget: parseBudget(r.budget),
+    }];
+  });
+}
+
+// ---- Verdict source ----
+
+/**
+ * What decided a status: an `assert:` (assertion), the pro verifier, the step's own verdict (the
+ * planner, or a guard: stuck, the step's action cap, a setup step, a model or device error), a
+ * replay from the cache with no model call (steps only), a budget stop (timeout, cost or action
+ * limit, run cancel), or the runner's infrastructure (no device, sink or config failure).
+ */
+export const VERDICT_SOURCES = ['assertion', 'verifier', 'step', 'replay', 'budget', 'infra'] as const;
+export type VerdictSource = (typeof VERDICT_SOURCES)[number];
+
+export interface Verdict {
+  source: VerdictSource;
+  /** Why, in a few words, when the source alone does not say: `stuck`, `run cost limit`, `not started: run cancelled`. */
+  cause: string | null;
+}
+
+/** Abort reasons: the test's budget signal fired. */
+const BUDGET_STOPS: readonly string[] = ['timeout', 'budget', 'cancelled'];
+const STOP_TEXT: Readonly<Record<string, string>> = { timeout: 'timeout', budget: 'cost limit', cancelled: 'run cancelled' };
+const SCOPE_TEXT: Readonly<Record<string, string>> = { test: 'test cost limit', run: 'run cost limit', actions: 'test action total' };
+const CAUSE_TEXT: Readonly<Record<string, string>> = {
+  'stuck': 'stuck: the screen stopped changing',
+  'max-actions': "the step's action cap",
+  'setup': 'a setup step did not pass',
+  'error': 'no verdict: model or device error',
+};
+const NOT_STARTED_TEXT: Readonly<Record<string, string>> = { budget: 'run cost limit', cancelled: 'run cancelled', aborted: 'runner error' };
+
+const own = (t: Readonly<Record<string, string>>, k: string): string | undefined => (Object.hasOwn(t, k) ? t[k] : undefined);
+function stopText(reason: string, scope: string | null): string {
+  if (reason === 'budget' && scope) return own(SCOPE_TEXT, scope) ?? `budget: ${scope}`;
+  return own(STOP_TEXT, reason) ?? reason;
+}
+const causeText = (c: string): string => own(CAUSE_TEXT, c) ?? c;
+
+/** The codes testVerdict reads: summary.json's for a test, or an attempt's result line (TimelineResult). */
+export interface VerdictCodes {
+  status: string;
+  type: string | null;
+  reason: string | null;
+  budgetScope: string | null;
+}
+
+/**
+ * What decided a test's status, from the codes runSummaryJson writes (`type` is failureType for
+ * `failed`, errorType for `error`, the not-started reason for `skipped`). A failed verdict stands
+ * when the budget also tripped; the stop is then part of the cause.
+ */
+export function testVerdict(t: VerdictCodes): Verdict {
+  const stop = t.reason ? stopText(t.reason, t.budgetScope) : null;
+  switch (t.status) {
+    case 'passed':
+    case 'flaky':
+      return { source: 'step', cause: null };
+    case 'failed': {
+      const source: VerdictSource = t.type === 'assertion' ? 'assertion' : t.type === 'verifier' ? 'verifier' : 'step';
+      const guard = source === 'step' && t.type !== null && t.type !== 'step' ? causeText(t.type) : null;
+      const cause = [guard, stop && `also hit the ${stop}`].filter((x): x is string => !!x).join('; ');
+      return { source, cause: cause || null };
+    }
+    case 'skipped': {
+      const why = t.type ? own(NOT_STARTED_TEXT, t.type) ?? t.type : null;
+      return { source: t.type === 'budget' || t.type === 'cancelled' ? 'budget' : 'infra', cause: why ? `not started: ${why}` : 'not started' };
+    }
+    default:
+      if (t.reason !== null && BUDGET_STOPS.includes(t.reason)) return { source: 'budget', cause: stop };
+      if (t.reason === 'infra') return { source: 'infra', cause: null };
+      if (t.reason === 'setup') return { source: 'step', cause: causeText('setup') };
+      if (t.type === 'assertion') return { source: 'assertion', cause: 'could not be evaluated' };
+      return { source: 'step', cause: causeText(t.reason ?? 'error') };
+  }
+}
+
+const VERDICT_LABELS: Readonly<Record<VerdictSource, string>> = {
+  assertion: 'Assertion',
+  verifier: 'Verifier',
+  step: 'Step verdict',
+  replay: 'Replayed from cache',
+  budget: 'Budget stop',
+  infra: 'Infrastructure',
+};
+
+export function verdictLabel(v: Verdict): string {
+  return v.cause ? `${VERDICT_LABELS[v.source]} (${v.cause})` : VERDICT_LABELS[v.source];
 }
 
 /** Like the exit code: any failure is `failed`; errors, tests not started or no tests at all are `error`. */
@@ -325,27 +683,89 @@ export interface TimelineAssertion {
   message: string;
 }
 
+/** A device action or refusal, as one line, and whether it was replayed from the cache (no model call). */
+export interface TimelineAction {
+  text: string;
+  cached: boolean;
+}
+
+/** The replay cache for one action step, from its `replay` events (or its step-end `replay`). */
+export interface StepCache {
+  /** `hit`: replayed; `miss`: run live (after `actions` replayed ones); `attempt`: a replay began and has no result yet. */
+  status: 'hit' | 'miss' | 'attempt';
+  /** Actions replayed. */
+  actions: number;
+  /** Why it missed. */
+  reason?: string;
+  /** Set when the step was queued to self-heal: the action count of its new entry. */
+  healQueued?: number;
+}
+
+export interface StepCost {
+  /** What the run's meter charged while the step ran (step-end `meteredCostUsd`, else the step's reported usage); null until it ends. */
+  usd: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  /** Planner and verifier calls in the step's events. */
+  modelCalls: number;
+  /** Their model ids, first used first (at most MAX_MODELS). */
+  models: string[];
+}
+
 export interface TimelineStep {
   index: number;
+  /** `action`, `assert`, `remember`, or another short lowercase code a newer runner writes. */
   kind: string;
+  /** The step text; a `remember` step's only when it has the runner's form (else `remember`). */
   text: string;
+  /** The device role the step ran on, in a multi-device test. */
+  device?: string;
+  /** A `remember` step's memory name (`${memory.<key>}`), when its text names one. Its value is never kept. */
+  memoryKey?: string;
   /** `unfinished` until its step-end event. */
   status: StepStatus;
   message: string;
   durationMs: number | null;
   shots: Shot[];
-  /** Device actions and refusals, in order, as one line each. */
-  actions: string[];
+  /** Device actions and refusals, in order. */
+  actions: TimelineAction[];
   /** The planner's latest reasoning, when it says more than the step text. */
   reasoning?: string;
   assertions: TimelineAssertion[];
-  // TODO(appolo-gqi.2): verdict source (assertion, verifier, model), cost per step, replay cache hit or live.
+  cost: StepCost;
+  /** Absent when the cache was not read for the step. */
+  cache?: StepCache;
+  /** The pro verifier's last verdict on the step. */
+  verify?: { verdict: 'pass' | 'fail'; reason: string };
+  /** The agent's own cause for a failed step (`stuck`, `verifier`, `max-actions`). */
+  cause?: string;
+  /** What decided the step's status; absent while it runs. */
+  verdict?: Verdict;
+}
+
+/** The final `result` line of an attempt (TestResult). */
+export interface TimelineResult {
+  status: string;
+  message: string;
+  durationMs: number | null;
+  /** As in summary.json: failureType for `failed`, errorType for `error` (see testVerdict). */
+  type: string | null;
+  reason: string | null;
+  budgetScope: string | null;
+  /** This attempt's spend before teardown (`meteredCostUsd`). */
+  costUsd: number | null;
+  /** Teardown's spend, when the test has teardown. */
+  teardownCostUsd: number | null;
+  /** `costUsd` per model role, in file order. */
+  costByRole: { role: string; usd: number }[];
+  /** `healed` is null: the cache write runs after this line. */
+  cache: CacheCounts | null;
 }
 
 export interface TestTimeline {
   steps: TimelineStep[];
   /** From the final `result` line; absent while the test runs or when the sink stopped early. */
-  result?: { status: string; message: string; durationMs: number | null };
+  result?: TimelineResult;
 }
 
 /** The sink names screenshots `screenshot-0001.png`, ...; anything else is not shown. */
@@ -367,6 +787,11 @@ function point(v: unknown): string | undefined {
 }
 
 const MAX_ACTION_TEXT = 120;
+const MAX_REASON_TEXT = 300;
+/** Model ids listed per step; more are counted in `modelCalls` only. */
+export const MAX_MODELS = 4;
+const MAX_MODEL_ID = 80;
+const MAX_ROLES = 16;
 
 /** One line for a device action: its type, where, and the text, url or key it carried. */
 export function describeAction(action: unknown): string {
@@ -387,57 +812,178 @@ function normalized(v: unknown): string | undefined {
   return s ? s : undefined;
 }
 
+function noteModel(s: TimelineStep, modelId: unknown): void {
+  s.cost.modelCalls++;
+  const id = str(modelId);
+  if (id && s.cost.models.length < MAX_MODELS) {
+    const shown = truncate(id, MAX_MODEL_ID);
+    if (!s.cost.models.includes(shown)) s.cost.models.push(shown);
+  }
+}
+
+function replayOf(v: unknown): StepCache | undefined {
+  if (!isRec(v)) return undefined;
+  const status = oneOf(v.status, ['hit', 'miss'] as const);
+  if (!status) return undefined;
+  const reason = str(v.reason);
+  return { status, actions: index(v.actions) ?? 0, ...(reason !== undefined ? { reason: truncate(reason, MAX_REASON_TEXT) } : {}) };
+}
+
+/** failureType / errorType of a result line (packages/runner/src/reports.ts), from its own fields. */
+function resultType(r: Rec, status: string): string | null {
+  const cause = code(r.cause);
+  if (status === 'failed') {
+    if (cause === 'assertion') return 'assertion';
+    const steps = Array.isArray(r.steps) ? r.steps : [];
+    const failing = steps.findLast((s) => isRec(s) && s.status === 'failed') as Rec | undefined;
+    return (isRec(failing?.result) ? code(failing.result.cause) : undefined) ?? 'step';
+  }
+  if (status === 'error') return code(r.reason) ?? (cause === 'assertion' ? 'assertion' : 'error');
+  return null;
+}
+
+function parseResult(r: Rec): TimelineResult {
+  const status = code(r.status) ?? 'error';
+  const roles = isRec(r.costByRole) ? Object.entries(r.costByRole) : [];
+  return {
+    status,
+    message: hideRememberReason(str(r.message) ?? ''),
+    durationMs: num(r.durationMs) ?? null,
+    type: resultType(r, status),
+    reason: code(r.reason) ?? null,
+    budgetScope: code(r.budgetScope) ?? null,
+    costUsd: usd(r.meteredCostUsd) ?? null,
+    teardownCostUsd: isRec(r.teardown) ? usd(r.teardown.costUsd) ?? null : null,
+    costByRole: roles.flatMap(([role, v]) => {
+      const n = usd(v);
+      return code(role) !== undefined && n !== undefined ? [{ role, usd: n }] : [];
+    }).slice(0, MAX_ROLES),
+    cache: parseCache(r.cache),
+  };
+}
+
+/**
+ * What decided a finished step: a budget stop (the step in error the attempt's result says the
+ * budget stopped: an assertion cut short too, as it was never evaluated), its assertion, the
+ * verifier, a replay with no model call, or the step's own verdict.
+ */
+function stepVerdict(s: TimelineStep, budgetStop: string | undefined): Verdict | undefined {
+  if (s.status === 'unfinished') return undefined;
+  if (budgetStop !== undefined && s.status === 'error') return { source: 'budget', cause: budgetStop };
+  if (s.kind === 'assert') return { source: 'assertion', cause: s.status === 'error' ? 'could not be evaluated' : null };
+  if (s.cause === 'verifier' || (s.verify && s.status !== 'error')) return { source: 'verifier', cause: null };
+  if (s.cache?.status === 'hit' && s.cost.modelCalls === 0 && s.status === 'passed') return { source: 'replay', cause: null };
+  if (s.status === 'error') return { source: 'step', cause: causeText('error') };
+  return { source: 'step', cause: s.cause ? causeText(s.cause) : null };
+}
+
+/**
+ * How many steps the attempt's main sequence (setup, steps, expected_state) ran: the length of the
+ * result's `steps`, which holds those steps' records (indexes 0 to n - 1) and never teardown's
+ * (indexes from the plan's length on). Without `steps`, the lowest teardown step index; undefined
+ * when the result has neither.
+ */
+function mainStepCount(r: Rec): number | undefined {
+  if (Array.isArray(r.steps)) return r.steps.length;
+  const teardown = isRec(r.teardown) && Array.isArray(r.teardown.steps) ? r.teardown.steps : [];
+  return teardown.reduce<number | undefined>((min, t) => {
+    const i = isRec(t) ? index(t.index) : undefined;
+    return i !== undefined && (min === undefined || i < min) ? i : min;
+  }, undefined);
+}
+
 /** The test's steps, in order, from its events.jsonl records. Records it does not know are skipped. */
 export function buildTimeline(records: readonly unknown[]): TestTimeline {
   const steps = new Map<number, TimelineStep>();
   const step = (i: number): TimelineStep => {
     let s = steps.get(i);
     if (!s) {
-      s = { index: i, kind: 'action', text: '', status: 'unfinished', message: '', durationMs: null, shots: [], actions: [], assertions: [] };
+      s = {
+        index: i, kind: 'action', text: '', status: 'unfinished', message: '', durationMs: null, shots: [], actions: [], assertions: [],
+        cost: { usd: null, inputTokens: null, outputTokens: null, modelCalls: 0, models: [] },
+      };
       steps.set(i, s);
     }
     return s;
   };
-  let result: TestTimeline['result'];
+  let result: TimelineResult | undefined;
+  /** Steps below this index are the main sequence's; teardown's come after. Undefined: not known. */
+  let mainSteps: number | undefined;
   for (const r of records) {
     if (!isRec(r)) continue;
     if (r.type === 'step-start') {
       const i = index(r.index);
       if (i === undefined) continue;
       const s = step(i);
-      s.kind = str(r.kind) ?? s.kind;
+      s.kind = code(r.kind) ?? s.kind;
       s.text = str(r.text) ?? s.text;
+      const device = deviceRole(r.device);
+      if (device) s.device = device;
     } else if (r.type === 'agent') {
       const i = index(r.index);
       const ev = r.event;
       if (i === undefined || !isRec(ev)) continue;
       const s = step(i);
-      // TODO(appolo-gqi.2): mark actions replayed from the cache (`source: 'cache'`) and show `verify` verdicts.
+      // Events of a replayed step carry `source: 'cache'`: no model chose those actions.
+      const cached = r.source === 'cache';
+      const action = (text: string): void => {
+        s.actions.push({ text, cached });
+      };
       if (ev.type === 'observe') {
         const shot = shotOf(isRec(ev.observation) ? ev.observation.screenshot : undefined);
         if (shot) s.shots.push(shot);
       } else if (ev.type === 'plan' && isRec(ev.decision)) {
+        noteModel(s, ev.modelId);
         const reasoning = normalized(ev.decision.think) ?? normalized(ev.decision.plan);
         if (reasoning && reasoning !== s.text.trim()) s.reasoning = reasoning;
+      } else if (ev.type === 'verify') {
+        noteModel(s, ev.modelId);
+        const verdict = oneOf(ev.verdict, ['pass', 'fail'] as const);
+        if (verdict) s.verify = { verdict, reason: truncate(str(ev.reason) ?? '', MAX_REASON_TEXT) };
       } else if (ev.type === 'act') {
-        s.actions.push(describeAction(ev.action));
+        action(describeAction(ev.action));
       } else if (ev.type === 'action-failed') {
         const intent = isRec(ev.intent) ? str(ev.intent.type) : undefined;
-        s.actions.push(`failed ${intent ?? 'action'}: ${str(ev.error) ?? ''}`.trim());
+        action(`failed ${intent ?? 'action'}: ${str(ev.error) ?? ''}`.trim());
       } else if (ev.type === 'policy-violation') {
-        s.actions.push(`refused: ${str(ev.violation) ?? ''}`.trim());
+        action(`refused: ${str(ev.violation) ?? ''}`.trim());
       } else if (ev.type === 'stuck') {
-        s.actions.push(`stuck: ${str(ev.reason) ?? ''}`.trim());
+        action(`stuck: ${str(ev.reason) ?? ''}`.trim());
+      }
+    } else if (r.type === 'replay') {
+      const i = index(r.index);
+      if (i === undefined) continue;
+      const s = step(i);
+      if (r.status === 'attempt') {
+        s.cache ??= { status: 'attempt', actions: 0 };
+      } else if (r.status === 'heal-queued') {
+        s.cache = { ...(s.cache ?? { status: 'miss', actions: 0 }), healQueued: index(r.actions) ?? 0 };
+      } else {
+        const got = replayOf(r);
+        if (got) s.cache = { ...got, ...(s.cache?.healQueued !== undefined ? { healQueued: s.cache.healQueued } : {}) };
       }
     } else if (r.type === 'step-end' && isRec(r.step)) {
       const i = index(r.step.index);
       if (i === undefined) continue;
       const s = step(i);
-      s.kind = str(r.step.kind) ?? s.kind;
+      s.kind = code(r.step.kind) ?? s.kind;
       s.text = s.text || (str(r.step.text) ?? '');
+      const device = deviceRole(r.step.device);
+      if (device) s.device = device;
       s.status = oneOf(r.step.status, STEP_STATUSES) ?? 'error';
       s.message = str(r.step.message) ?? '';
       s.durationMs = num(r.step.durationMs) ?? null;
+      const usage = isRec(r.step.usage) ? r.step.usage : {};
+      s.cost.usd = usd(r.step.meteredCostUsd) ?? usd(usage.costUsd) ?? null;
+      s.cost.inputTokens = index(usage.inputTokens) ?? null;
+      s.cost.outputTokens = index(usage.outputTokens) ?? null;
+      const cause = isRec(r.step.result) ? code(r.step.result.cause) : undefined;
+      if (cause) s.cause = cause;
+      // The step's own record of its lookup, when its `replay` event did not make it into the file.
+      if (!s.cache || s.cache.status === 'attempt') {
+        const got = replayOf(r.step.replay);
+        if (got) s.cache = got;
+      }
     } else if (r.type === 'assertion' && isRec(r.assertion)) {
       const i = index(r.assertion.index);
       if (i === undefined) continue;
@@ -447,14 +993,34 @@ export function buildTimeline(records: readonly unknown[]): TestTimeline {
         message: str(r.assertion.message) ?? '',
       });
     } else if (r.type === 'result' && isRec(r.result)) {
-      result = {
-        status: str(r.result.status) ?? 'error',
-        message: str(r.result.message) ?? '',
-        durationMs: num(r.result.durationMs) ?? null,
-      };
+      result = parseResult(r.result);
+      mainSteps = mainStepCount(r.result);
     }
   }
-  return { steps: [...steps.values()].sort((a, b) => a.index - b.index), ...(result ? { result } : {}) };
+  const sorted = [...steps.values()].sort((a, b) => a.index - b.index);
+  // The sequence stops at its first step that did not pass: when the budget stopped the attempt,
+  // that is the step it stopped. Never a teardown step: teardown runs under its own budget after
+  // the stop, and a stop between two steps leaves no main step in error.
+  const stopped = result?.status === 'error' && result.reason !== null && BUDGET_STOPS.includes(result.reason)
+    ? sorted.find((s) => s.status === 'error' && (mainSteps === undefined || s.index < mainSteps))
+    : undefined;
+  for (const s of sorted) {
+    if (s.kind === 'remember') hideRemembered(s);
+    const v = stepVerdict(s, s === stopped && result?.reason ? stopText(result.reason, result.budgetScope) : undefined);
+    if (v) s.verdict = v;
+  }
+  return { steps: sorted, ...(result ? { result } : {}) };
+}
+
+/**
+ * A `remember` step keeps its key and the text naming it, never its value: the runner's message
+ * is replaced (rememberMessage), and a text not in the runner's form is not shown.
+ */
+function hideRemembered(s: TimelineStep): void {
+  const key = REMEMBER_TEXT.exec(s.text)?.[1];
+  if (key) s.memoryKey = key;
+  else s.text = 'remember';
+  s.message = rememberMessage(key, s.status, s.message);
 }
 
 /** The step to open first: the one that did not pass, else the last. Undefined when there are none. */
@@ -464,6 +1030,81 @@ export function defaultStep(t: TestTimeline): number | undefined {
 }
 
 // ---- Labels and formatting ----
+
+const usdDecimals = (n: number): number => (n === 0 || Math.abs(n) >= 0.01 ? 2 : 4);
+
+/** `$1.23`, or `$0.0042` below a cent (as the runner's formatUsd); `NA` when unknown. */
+export function formatUsd(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return 'NA';
+  return `$${n.toFixed(usdDecimals(n))}`;
+}
+
+/**
+ * `used / limit` with the fewest decimals (from formatUsd's) at which the shown amounts compare
+ * the way the budget check did (a copy of the runner's formatUsdAgainst, which model.test.ts checks
+ * this against): $0.996 of $1 not reached is `$0.996 / $1.000`, never `$1.00 / $1.00`.
+ */
+export function formatUsdAgainst(used: number, limit: number, exceeded: boolean): string {
+  if (!Number.isFinite(limit)) return `${formatUsd(used)} / no limit`;
+  let d = Math.max(usdDecimals(used), usdDecimals(limit));
+  for (; d < 12; d++) {
+    const u = Number(used.toFixed(d));
+    const l = Number(limit.toFixed(d));
+    if (exceeded ? u >= l : u < l) break;
+  }
+  return `$${used.toFixed(d)} / $${limit.toFixed(d)}`;
+}
+
+/**
+ * The run's spend: against its limit with a percent (rounded down, at most 99 until reached),
+ * against `NA` when the limit is unknown, or alone.
+ */
+export function formatRunCost(costUsd: number | null, budget: RunBudget | null): string {
+  if (!budget) return formatUsd(costUsd);
+  if (budget.limitUsd === null) return `${formatUsd(budget.costUsd)} (no limit)`;
+  if (budget.limitUsd === undefined) return `${formatUsd(budget.costUsd)} / ${formatUsd(undefined)}`;
+  const shown = formatUsdAgainst(budget.costUsd, budget.limitUsd, budget.exceeded);
+  if (budget.limitUsd <= 0) return shown;
+  const p = Math.floor((budget.costUsd / budget.limitUsd) * 100 + 1e-9);
+  return `${shown} (${budget.exceeded ? Math.max(100, p) : Math.min(99, p)}%)`;
+}
+
+/** `3 replayed · 1 live · 1 healed`; an attempt's own counts say `heal queued` (the write came later). */
+export function formatCache(c: CacheCounts): string {
+  const heal = c.healed === null
+    ? `${c.healQueued} heal queued`
+    : c.healQueued > c.healed ? `${c.healed} healed (${c.healQueued} queued)` : `${c.healed} healed`;
+  return `${c.hits} replayed · ${c.misses} live · ${heal}`;
+}
+
+/** The badge for a step's cache use: replayed, live or healed (queued). */
+export function cacheBadge(c: StepCache): { tone: 'replayed' | 'live' | 'healed' | 'pending'; label: string } {
+  if (c.healQueued !== undefined) return { tone: 'healed', label: 'Healed' };
+  if (c.status === 'hit') return { tone: 'replayed', label: 'Replayed' };
+  if (c.status === 'attempt') return { tone: 'pending', label: 'Replaying' };
+  return { tone: 'live', label: c.actions > 0 ? 'Partly replayed' : 'Live' };
+}
+
+/** One line on a step's cache use, for its detail. */
+export function describeCache(c: StepCache): string {
+  const n = (k: number): string => `${k} action${k === 1 ? '' : 's'}`;
+  const parts = [
+    c.status === 'hit' ? `replayed ${n(c.actions)} from the cache`
+      : c.status === 'attempt' ? 'replay from the cache started'
+        : c.actions > 0 ? `replayed ${n(c.actions)}, then ran live` : 'ran live',
+  ];
+  if (c.status === 'miss' && c.reason) parts.push(`miss: ${c.reason}`);
+  if (c.healQueued !== undefined) parts.push(`new entry of ${n(c.healQueued)} queued to replace the cached one`);
+  return parts.join('; ');
+}
+
+/** `$0.0123 · 1200 in / 85 out tokens · 2 model calls (m1, m2)`. */
+export function describeStepCost(c: StepCost): string {
+  const parts = [formatUsd(c.usd)];
+  if (c.inputTokens !== null || c.outputTokens !== null) parts.push(`${c.inputTokens ?? 0} in / ${c.outputTokens ?? 0} out tokens`);
+  if (c.modelCalls > 0) parts.push(`${c.modelCalls} model call${c.modelCalls === 1 ? '' : 's'}${c.models.length ? ` (${c.models.join(', ')})` : ''}`);
+  return parts.join(' · ');
+}
 
 export function formatDuration(durationMs: number | null | undefined): string {
   if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs)) return 'NA';

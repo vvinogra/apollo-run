@@ -3,26 +3,38 @@
 // src/ui/components/TestDetailSection.tsx, StepButton.tsx and StatusPill.tsx (layout and class names).
 // Changes: plain DOM instead of React; every value from the artifacts goes into a text node (no
 // innerHTML or dangerouslySetInnerHTML, finalrun #129); step selection is a hash route instead of a
-// DOM controller; a retried test has one tab per attempt; no video, device log, YAML snapshot or run
-// context panels yet.
+// DOM controller; a retried test has one tab per attempt; verdict source, cost and replay-cache
+// badges per test, attempt and step; a multi-device step's role; `remember` steps by key, never
+// their value; no video, device log, YAML snapshot or run context panels yet.
 import {
+  cacheBadge,
   defaultStep,
+  describeCache,
+  describeStepCost,
   fileUrl,
+  formatCache,
   formatDuration,
+  formatRunCost,
   formatStepDuration,
+  formatUsd,
   runOutcome,
   runRoute,
   runsRoute,
   statusLabel,
   statusTone,
   testRoute,
+  testVerdict,
   truncate,
+  verdictLabel,
   type Attempt,
+  type RunBudget,
   type RunListEntry,
   type RunSummary,
   type Shot,
+  type StepCache,
   type SummaryTest,
   type TestTimeline,
+  type TimelineResult,
   type TimelineStep,
 } from './model.js';
 
@@ -56,8 +68,26 @@ function pill(doc: Doc, status: string): HTMLElement {
   return h(doc, 'span', { class: `status-pill ${statusTone(status)}` }, statusLabel(status));
 }
 
-function metaCard(doc: Doc, label: string, value: string): HTMLElement {
-  return h(doc, 'div', { class: 'detail-meta-card' }, h(doc, 'strong', {}, label), h(doc, 'span', {}, value));
+function metaCard(doc: Doc, label: string, value: string, extraClass = ''): HTMLElement {
+  return h(doc, 'div', { class: `detail-meta-card${extraClass ? ` ${extraClass}` : ''}` }, h(doc, 'strong', {}, label), h(doc, 'span', {}, value));
+}
+
+/** The run's spend (against its limit when it has one, or `NA` when that is unknown); flagged once the limit was reached. */
+function runCostCard(doc: Doc, costUsd: number | null, budget: RunBudget | null): HTMLElement {
+  return metaCard(doc, budget && budget.limitUsd !== null ? 'Cost / budget' : 'Cost', formatRunCost(costUsd, budget), budget?.exceeded ? 'over-budget' : '');
+}
+
+/** A test's spend over every attempt, and the other attempts' share when it was retried. */
+function testCostText(t: SummaryTest): string {
+  const total = formatUsd(t.costUsd);
+  if (t.retriedCostUsd === null || t.retriedCostUsd <= 0 || t.costUsd === null) return total;
+  const others = t.attempts !== null && t.attempts > 1 ? `${t.attempts - 1} other attempt${t.attempts === 2 ? '' : 's'}` : 'other attempts';
+  return `${total} (${others} ${formatUsd(t.retriedCostUsd)})`;
+}
+
+function cacheBadgeEl(doc: Doc, c: StepCache): HTMLElement {
+  const b = cacheBadge(c);
+  return h(doc, 'span', { class: `cache-badge ${b.tone}` }, b.label);
 }
 
 function header(doc: Doc, back: { href: string; label: string } | undefined, eyebrow: string, title: string, subtitle: string, status?: string): HTMLElement {
@@ -98,14 +128,14 @@ export function renderRunList(doc: Doc, runs: readonly RunListEntry[]): HTMLElem
       h(doc, 'td', {}, formatDuration(r.durationMs)),
       // `passed` counts flaky tests too (as summary.md does).
       h(doc, 'td', {}, `${r.totals.passed} / ${r.totals.tests}`),
-      // TODO(appolo-gqi.2): run cost.
+      h(doc, 'td', { class: r.budget?.exceeded ? 'cost-cell over-budget' : 'cost-cell' }, formatRunCost(r.costUsd, r.budget)),
       h(doc, 'td', {}, pill(doc, runOutcome(r.totals)))));
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, undefined, 'appolo-run', 'Test runs', 'Runs found in this artifacts directory.'),
     h(doc, 'section', { class: 'runs-shell' },
       runs.length === 0
         ? h(doc, 'div', { class: 'empty-state' }, 'No summary.json found in this directory or its subdirectories.')
-        : table(doc, ['Suite', 'Started', 'Duration', 'Passed', 'Status'], rows)));
+        : table(doc, ['Suite', 'Started', 'Duration', 'Passed', 'Cost', 'Status'], rows)));
 }
 
 // ---- One run ----
@@ -117,6 +147,8 @@ export function renderRun(doc: Doc, runId: string, s: RunSummary): HTMLElement {
       nameCell(doc, testRoute(runId, test.id), test.name, test.file ?? ''),
       h(doc, 'td', {}, formatDuration(test.durationMs)),
       h(doc, 'td', {}, pill(doc, test.status)),
+      h(doc, 'td', { class: 'verdict-cell' }, verdictLabel(testVerdict(test))),
+      h(doc, 'td', { class: 'cost-cell' }, testCostText(test)),
       h(doc, 'td', { class: 'message-cell' }, truncate(test.message, MAX_CELL_MESSAGE))));
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, { href: runsRoute(), label: 'Back to runs' }, 'Run', s.suiteName || 'Run', `Started ${formatStarted(s.startedAt)} · ${formatDuration(s.durationMs)}`, runOutcome(t)),
@@ -126,10 +158,14 @@ export function renderRun(doc: Doc, runId: string, s: RunSummary): HTMLElement {
       metaCard(doc, 'Flaky', String(t.flaky)),
       metaCard(doc, 'Failed', String(t.failed)),
       metaCard(doc, 'Errors', String(t.errors)),
-      metaCard(doc, 'Not executed', String(t.skipped))),
+      metaCard(doc, 'Not executed', String(t.skipped)),
+      runCostCard(doc, s.costUsd, s.budget),
+      s.cache ? metaCard(doc, 'Replay cache', formatCache(s.cache)) : null),
     h(doc, 'section', { class: 'suite-list-shell' },
       h(doc, 'h2', {}, 'Tests'),
-      s.tests.length === 0 ? h(doc, 'div', { class: 'empty-state' }, 'This run has no tests.') : table(doc, ['Test', 'Duration', 'Status', 'Message'], rows)));
+      s.tests.length === 0
+        ? h(doc, 'div', { class: 'empty-state' }, 'This run has no tests.')
+        : table(doc, ['Test', 'Duration', 'Status', 'Decided by', 'Cost', 'Message'], rows)));
 }
 
 // ---- One test ----
@@ -200,26 +236,59 @@ function shotPanel(doc: Doc, runId: string, dir: string, step: TimelineStep | un
 
 function stepButton(doc: Doc, href: string, step: TimelineStep, selected: boolean): HTMLElement {
   const glyph = step.status === 'passed' ? '✓' : step.status === 'unfinished' ? '…' : '!';
+  const badges = [
+    step.cache ? cacheBadgeEl(doc, step.cache) : null,
+    step.cost.usd !== null ? h(doc, 'span', { class: 'cost-chip' }, formatUsd(step.cost.usd)) : null,
+  ].filter((b): b is HTMLElement => b !== null);
   return h(doc, 'a', { class: `step-button${selected ? ' is-selected' : ''}`, href, 'data-step-index': String(step.index) },
     h(doc, 'div', { class: 'step-row' },
       h(doc, 'span', { class: `step-icon ${statusTone(step.status)}`, title: statusLabel(step.status) }, glyph),
       h(doc, 'div', { class: 'step-copy' },
-        h(doc, 'div', { class: 'step-kind' }, `${step.index + 1} · ${step.kind}`),
-        h(doc, 'div', { class: 'step-title' }, step.text || '(no text)')),
+        h(doc, 'div', { class: 'step-kind' }, `${step.index + 1} · ${step.kind}`,
+          step.device ? ' · ' : null, step.device ? h(doc, 'span', { class: 'device-chip', title: 'Device role' }, step.device) : null),
+        h(doc, 'div', { class: 'step-title' }, step.text || '(no text)'),
+        badges.length ? h(doc, 'div', { class: 'step-badges' }, ...badges) : null),
       step.durationMs !== null && step.durationMs > 0 ? h(doc, 'div', { class: 'duration-chip' }, formatStepDuration(step.durationMs)) : null),
     selected ? stepDetail(doc, step) : null);
 }
 
+function fact(doc: Doc, label: string, value: string, cls = 'step-fact'): HTMLElement {
+  return h(doc, 'div', { class: cls }, h(doc, 'span', { class: 'fact-label' }, label), ' ', value);
+}
+
 function stepDetail(doc: Doc, step: TimelineStep): HTMLElement {
-  // TODO(appolo-gqi.2): verdict source, cost and cache hit or live for the step.
+  const showCost = step.cost.usd !== null || step.cost.modelCalls > 0;
   return h(doc, 'div', { class: 'step-expanded' },
     step.message ? h(doc, 'div', { class: 'step-message' }, step.message) : null,
+    step.memoryKey !== undefined ? fact(doc, 'Remembers', `\${memory.${step.memoryKey}}`) : null,
+    step.verdict ? fact(doc, 'Decided by', verdictLabel(step.verdict)) : null,
+    step.verify ? fact(doc, 'Verifier', step.verify.verdict + (step.verify.reason ? `: ${step.verify.reason}` : '')) : null,
+    showCost ? fact(doc, 'Cost', describeStepCost(step.cost)) : null,
+    step.cache ? fact(doc, 'Cache', describeCache(step.cache)) : null,
     step.reasoning ? h(doc, 'div', { class: 'step-reasoning-copy' }, step.reasoning) : null,
-    step.actions.length ? h(doc, 'ol', { class: 'step-actions' }, ...step.actions.map((a) => h(doc, 'li', {}, a))) : null,
+    step.actions.length
+      ? h(doc, 'ol', { class: 'step-actions' }, ...step.actions.map((a) =>
+        h(doc, 'li', {}, a.cached ? h(doc, 'span', { class: 'cache-badge replayed' }, 'cache') : null, a.cached ? ' ' : null, a.text)))
+      : null,
     step.assertions.length
       ? h(doc, 'ul', { class: 'step-assertions' }, ...step.assertions.map((a) =>
         h(doc, 'li', {}, pill(doc, a.status), ' ', a.text, a.message ? ` — ${a.message}` : '')))
       : null);
+}
+
+/** The shown attempt's own result line: what decided it, its spend (teardown and roles apart) and cache use. */
+function attemptSummary(doc: Doc, v: TestViewInput, r: TimelineResult): HTMLElement {
+  const title = (v.attempts?.length ?? 0) > 1 && v.attempt !== undefined ? `Attempt ${v.attempt}` : 'This run';
+  const cost = r.costUsd === null ? null
+    : formatUsd(r.costUsd) + (r.teardownCostUsd !== null ? ` + teardown ${formatUsd(r.teardownCostUsd)}` : '');
+  const roles = r.costByRole.map((x) => `${x.role} ${formatUsd(x.usd)}`).join(' · ');
+  return h(doc, 'section', { class: 'attempt-summary', 'aria-label': `${title} result` },
+    h(doc, 'strong', { class: 'attempt-summary-title' }, title),
+    pill(doc, r.status),
+    fact(doc, 'Decided by', verdictLabel(testVerdict(r)), 'attempt-fact'),
+    cost !== null ? fact(doc, 'Cost', cost, 'attempt-fact') : null,
+    roles ? fact(doc, 'By role', roles, 'attempt-fact') : null,
+    r.cache ? fact(doc, 'Cache', formatCache(r.cache), 'attempt-fact') : null);
 }
 
 export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
@@ -233,12 +302,16 @@ export function renderTest(doc: Doc, v: TestViewInput): HTMLElement {
   return h(doc, 'main', { class: 'page report-page' },
     header(doc, { href: runRoute(runId), label: 'Back to run' }, v.suiteName || 'Run', test.name, test.file ?? '', test.status),
     h(doc, 'section', { class: 'detail-meta' },
-      metaCard(doc, 'Status', statusLabel(test.status) + (test.type ? ` (${test.type})` : '')),
+      metaCard(doc, 'Status', statusLabel(test.status)),
+      metaCard(doc, 'Decided by', verdictLabel(testVerdict(test))),
       metaCard(doc, 'Duration', formatDuration(test.durationMs)),
+      metaCard(doc, 'Cost', testCostText(test)),
+      test.cache ? metaCard(doc, 'Replay cache', formatCache(test.cache)) : null,
       metaCard(doc, 'Steps', `${steps.length} recorded`),
       metaCard(doc, 'File', test.file ?? 'NA')),
     messages.length ? h(doc, 'section', { class: `analysis-card ${statusTone(test.status)}` }, ...messages.map((m) => h(doc, 'p', { class: 'analysis-copy' }, m))) : null,
     attemptTabs(doc, v),
+    events?.timeline.result ? attemptSummary(doc, v, events.timeline.result) : null,
     events?.badLines ? h(doc, 'div', { class: 'empty-panel' }, `${events.badLines} line(s) of events.jsonl could not be read.`) : null,
     // TODO(appolo-gqi.3): live progress (server-sent events) while the test runs; today a reload shows new steps.
     !events

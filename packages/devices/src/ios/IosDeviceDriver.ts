@@ -420,8 +420,9 @@ export class IosDeviceDriver extends GrpcDriverBase {
         this.unsupported('set_permissions', 'XCTest can only reset permissions, not grant them, and there is no simctl privacy on a device');
         break;
       case 'set_location':
-        this.unsupported('set_location', 'location simulation is only available on simulators for now');
-        break;
+        // The runner sets XCUIDevice.location; the base driver checks the numbers are finite.
+        if (Math.abs(action.lat) > 90 || Math.abs(action.lon) > 180) throw new DriverActionError('set_location', `coordinates out of range: ${action.lat},${action.lon}`);
+        return false;
       case 'launch_app': {
         assertAppId(action.appId);
         if (action.permissions && Object.keys(action.permissions).length > 0) {

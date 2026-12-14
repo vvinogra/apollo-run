@@ -238,7 +238,14 @@ test('device behaviour table: runner RPCs, refusals, launch and app ids', async 
   await driver.perform({ type: 'set_locale', locale: 'de_DE' });
   await driver.perform({ type: 'kill_app', appId: 'com.example.app' });
   await driver.perform({ type: 'launch_app', appId: 'com.example.app' });
-  assert.deepEqual(sent().slice(n0), ['openDeepLink', 'setAppearance', 'setLocale', 'killApp', 'launchApp', 'updateAppIds']);
+  await driver.perform({ type: 'set_location', lat: 52.52, lon: 13.405 });
+  assert.deepEqual(sent().slice(n0), ['openDeepLink', 'setAppearance', 'setLocale', 'killApp', 'launchApp', 'updateAppIds', 'setLocation']);
+  assert.deepEqual(rpc.calls.at(-1)!.req, { latitude: 52.52, longitude: 13.405 });
+  for (const bad of [{ lat: 91, lon: 0 }, { lat: 0, lon: -181 }, { lat: Number.NaN, lon: 0 }]) {
+    const before = sent().length;
+    await assert.rejects(driver.perform({ type: 'set_location', ...bad }), (e: Error) => /set_location/.test(e.message));
+    assert.equal(sent().length, before, 'bad coordinates never reach the runner');
+  }
   // Nothing went to simctl on a device.
   assert.equal(host.simctlCommands().length, 0);
   const refused = async (action: Parameters<IosDeviceDriver['perform']>[0], re: RegExp): Promise<void> => {
@@ -247,7 +254,6 @@ test('device behaviour table: runner RPCs, refusals, launch and app ids', async 
     assert.equal(sent().length, before, 'nothing sent to the runner');
   };
   await refused({ type: 'set_permissions', appId: 'com.example.app', permissions: { camera: 'grant' } }, /set_permissions/);
-  await refused({ type: 'set_location', lat: 1, lon: 2 }, /set_location/);
   await refused({ type: 'launch_app', appId: 'com.example.app', permissions: { camera: 'grant' } }, /permissions/);
   await assert.rejects(driver.perform({ type: 'deep_link', url: 'javascript:alert(1)' }));
   await assert.rejects(driver.startRecording(), (e: Error) => e instanceof DriverActionError && /not supported on real iOS devices/.test(e.message));

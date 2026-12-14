@@ -78,7 +78,7 @@ On the simulator these actions run on the host through simctl. On a device:
 | `launch_app` | runner `LaunchApp`; then installed app ids are re-sent from `devicectl device info apps` |
 | `launch_app` with `clearState` | uninstall and reinstall when this driver installed the app from a file; otherwise `DriverActionError`. Keychain items survive a reinstall on iOS, as on the simulator path |
 | `launch_app` with `permissions`, `set_permissions` | `DriverActionError` (no `simctl privacy`; XCTest can only reset, not grant) |
-| `set_location` | `DriverActionError` (follow-up: `XCUIDevice.location` in the runner) |
+| `set_location` | runner `SetLocation` (`XCUIDevice.location`, iOS 16.4+); coordinates checked on the host first |
 | `startRecording` | `DriverActionError` (no supported capture path) |
 | `startLogCapture` | `idevicesyslog` |
 

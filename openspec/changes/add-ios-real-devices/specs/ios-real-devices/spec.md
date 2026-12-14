@@ -76,6 +76,11 @@ and says it is not supported on real iOS devices, and SHALL NOT report success.
 - **WHEN** a test opens a deep link on a real device
 - **THEN** the link goes to the runner's `OpenDeepLink` RPC, not to simctl
 
+#### Scenario: Location on a phone
+- **WHEN** a test sets the location to valid coordinates on a real device
+- **THEN** the runner's `SetLocation` RPC sets it with `XCUIDevice.location`; coordinates out of range fail on the host
+  without reaching the runner
+
 ### Requirement: Clear state on a device
 `launch_app` with `clearState` on a real device SHALL uninstall and reinstall the app when the driver installed it from
 a file in this lease, and SHALL fail with a `DriverActionError` otherwise.

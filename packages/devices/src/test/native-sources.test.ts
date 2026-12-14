@@ -56,6 +56,9 @@ test('iOS: loopback only, session token interceptor, udid reported', () => {
   assert.match(server, /interceptors\.append\(SessionTokenInterceptor\(token: token\)\)/);
   assert.match(server, /code: \.unauthenticated/);
   assert.match(server, /SIMULATOR_UDID/);
+  // Real devices: location through XCUIDevice.location (no simctl on a device).
+  assert.match(server, /AppoloActions\.setLocation\(latitude: latitude, longitude: longitude\)/);
+  assert.match(read(ios, 'AppoloActions.swift'), /XCUIDevice\.shared\.location = XCUILocation\(location: CLLocation\(latitude: latitude, longitude: longitude\)\)/);
   // Real devices: the runner reports the udid the host started it for.
   assert.match(server, /env["appoloDeviceId"]/);
   assert.match(read(ios, 'AppoloDriverTest.swift'), /environment\["appoloToken"\]/);

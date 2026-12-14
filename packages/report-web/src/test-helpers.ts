@@ -1,7 +1,7 @@
 // Test fixture: a run as `appolo run` writes it. summary.json comes from the runner's own
 // runSummaryJson, with the budget report from its testBudgetReport and runBudgetReport over the
 // tests' results (as runSuite does), so a change to its shape shows up here; events.jsonl lines
-// have the shape the CLI sink (packages/cli/src/sink.ts) writes, screenshots replaced by
+// have the shape the CLI sink (packages/runner/src/sink.ts) writes, screenshots replaced by
 // `{ file, bytes }`. Records without a screenshot are checked against the runner's TestEvent and
 // TestResult types (`satisfies`), so a renamed field fails the build. `pairing` is a multi-device
 // test (roles alice and bob) with `remember` steps, its messages written the way runTest writes them.

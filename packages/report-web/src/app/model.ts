@@ -654,7 +654,7 @@ export function parseRoute(hash: string): Route {
   return { view: 'not-found' };
 }
 
-// ---- events.jsonl (packages/cli/src/sink.ts) ----
+// ---- events.jsonl (packages/runner/src/sink.ts) ----
 
 /** One JSON value per line; blank lines skipped, lines that do not parse counted. */
 export function parseJsonl(text: string): { records: unknown[]; badLines: number } {

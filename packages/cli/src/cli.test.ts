@@ -14,7 +14,7 @@ import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, typ
 import { CleanupStack, DeviceResetError, LocalDevicePool, type DeviceInfo, type DisposeOptions, type Driver, type InstallAppOptions, type InstalledApp, type Platform } from '@appolo/devices';
 import { resolveRoleModel } from '@appolo/providers';
 import { workspaceAt } from '@appolo/spec';
-import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, versionLabel, type TestResult } from '@appolo/runner';
+import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, parseAllow, versionLabel, type TestResult } from '@appolo/runner';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 
 function counterApp(): FakeAppSpec {
@@ -576,7 +576,7 @@ test('device reset: after a quarantine, later tests run on the devices that are 
 
 // ---- --allow: the live agent's opt-ins (appolo-va1.10) ----
 
-const VALID_ALLOW = 'clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app';
+const VALID_ALLOW = 'clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps';
 
 test('parseRunArgs: --allow takes comma-separated names; repeats merge; an unknown or empty name is a usage error', () => {
   assert.deepEqual(parseRunArgs(['--allow', 'biometrics,clear-state', '--allow', 'device-settings', '--allow', 'clear-state']).allow, ['clear-state', 'device-settings', 'biometrics']);
@@ -596,6 +596,9 @@ test('allowPolicy: each name sets its ActionPolicy opt-in', () => {
     allowClearState: true, allowDeviceSettings: true, allowBiometrics: true, allowDeepLinks: true, allowSetPermissions: true, allowLeaveApp: true,
   });
   assert.deepEqual(allowPolicy([]), {});
+  // other-apps is host mode's (a session's app); a run's apps are its env's, so it sets no policy field.
+  assert.deepEqual(allowPolicy(['other-apps']), {});
+  assert.deepEqual(parseAllow(['other-apps,leave-app'], 'x'), ['leave-app', 'other-apps']);
 });
 
 test('loadAllowConfig: only the user-level config outside the workspace grants opt-ins; the workspace config never does', async (t) => {
@@ -624,7 +627,7 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   await rm(userConfigPath);
   await writeFile(wsConfig, 'allow: [clear-state, biometrics]\n');
   assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
-    names: [], ignored: [`${wsConfig}: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config`],
+    names: [], ignored: [`${wsConfig}: allow: is ignored: the workspace config is untrusted; use the user-level config (appolo run also takes --allow)`],
   });
 
   // Nor does a user-level config inside the workspace (HOME in the checkout), or one that links into it.
@@ -633,13 +636,113 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   await writeFile(inside, 'allow: [clear-state]\n');
   await rm(wsConfig);
   assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, workspace }), {
-    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`],
+    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`],
   });
   const link = path.join(w.home, 'xdg', 'appolo', 'config.yaml');
   await mkdir(path.dirname(link), { recursive: true });
   await symlink(inside, link);
   const viaLink = await loadAllowConfig({ userConfigPath: link, workspace });
   assert.deepEqual([viaLink.names, viaLink.ignored.length], [[], 1]);
+
+  // No workspace (its config does not load): judged from where it would be loaded from, never trusted by default.
+  await writeFile(wsConfig, 'paths: 5\n');
+  const from = { cwd: w.root, home: w.home };
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: inside }), {
+    names: [], ignored: [`${inside}: allow: is ignored: no workspace was loaded and where to look for one is unknown, so whether this user-level config is inside a checkout cannot be checked`],
+  });
+  const fromRoot = await loadAllowConfig({ userConfigPath: inside, from });
+  assert.deepEqual(fromRoot.names, []);
+  assert.match(fromRoot.ignored[0] ?? '', /allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from/);
+  const insideModels = await loadModelsConfig({ userConfigPath: inside, env: {}, cwd: w.root, home: w.home });
+  assert.deepEqual([insideModels.source.kind, insideModels.source.trusted], ['user', false]);
+  await writeFile(userConfigPath, 'allow: [clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, from }), { names: ['clear-state'], ignored: [] }, 'outside the checkout: the user\'s');
+  assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: w.root, home: w.home })).source.trusted, true);
+});
+
+test('loadAllowConfig without a workspace: a user config in the cwd\'s git checkout (no appolo files) grants nothing; outside it, it does', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-trust-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A git checkout with no .appolo/ and no appolo.config.yaml: no workspace is found from it, so
+  // only its checkout (the cwd's) says the user config is in it. HOME is inside the checkout.
+  const checkout = path.join(dir, 'checkout');
+  await mkdir(path.join(checkout, '.git'), { recursive: true });
+  await mkdir(path.join(checkout, 'src'), { recursive: true });
+  const config = 'allow: [clear-state, other-apps]\nmodels:\n  default: openai/gpt-x\n';
+  const inside = defaultUserConfigPath({}, path.join(checkout, 'home'))!;
+  await mkdir(path.dirname(inside), { recursive: true });
+  await writeFile(inside, config);
+  for (const cwd of [checkout, path.join(checkout, 'src')]) {
+    const from = { cwd, home: path.join(checkout, 'home') };
+    assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, from }), {
+      names: [],
+      ignored: [`${inside}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${cwd}, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`],
+    }, cwd);
+    const models = await loadModelsConfig({ userConfigPath: inside, env: {}, cwd, home: from.home });
+    assert.deepEqual([models.source.kind, models.source.trusted], ['user', false]);
+  }
+  // The same config outside the checkout is the user's: granted, and its models config trusted.
+  const home = path.join(dir, 'home');
+  const outside = defaultUserConfigPath({}, home)!;
+  await mkdir(path.dirname(outside), { recursive: true });
+  await writeFile(outside, config);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: outside, from: { cwd: checkout, home } }), { names: ['clear-state', 'other-apps'], ignored: [] });
+  assert.equal((await loadModelsConfig({ userConfigPath: outside, env: {}, cwd: checkout, home })).source.trusted, true);
+});
+
+test('loadAllowConfig: a home that is part of a workspace (a copy of a checkout without .git: .appolo/ with tests, appolo.config.yaml, or a marker above it) is not trusted, whatever the cwd; ~/.appolo/ with user state alone is', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-trust-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A container image built from the repository without .git, whose HOME is the repository: its
+  // .appolo/ is no workspace there (it is in the home directory), so nothing else marks it.
+  const image = path.join(dir, 'image');
+  await mkdir(path.join(image, '.appolo', 'tests'), { recursive: true });
+  await writeFile(path.join(image, '.appolo', 'tests', 'login.yaml'), 'name: Login\nsteps:\n  - Sign in\n');
+  const userConfigPath = defaultUserConfigPath({}, image)!;
+  await mkdir(path.dirname(userConfigPath), { recursive: true });
+  await writeFile(userConfigPath, 'allow: [clear-state, other-apps]\nmodels:\n  default: openai/gpt-x\n');
+  const whyOf = (file: string) => `${file}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (appolo.config.yaml, or .appolo/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`;
+  const why = whyOf(userConfigPath);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, from: { cwd: image, home: image } }), { names: [], ignored: [why] });
+  assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: image, home: image })).source.trusted, false);
+  // Also when a workspace loads elsewhere (a project below that home).
+  const project = path.join(image, 'app');
+  await mkdir(path.join(project, '.appolo'), { recursive: true });
+  const workspace = workspaceAt(project);
+  assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace, from: { cwd: project, home: image } }), { names: [], ignored: [why] });
+  assert.equal((await loadModelsConfig({ userConfigPath, workspace, env: {}, cwd: project, home: image })).source.trusted, false);
+
+  // A real home: ~/.appolo/ holds the installer's backups, no workspace directory. Trusted.
+  const real = path.join(dir, 'real');
+  await mkdir(path.join(real, '.appolo', 'backups'), { recursive: true });
+  const own = defaultUserConfigPath({}, real)!;
+  await mkdir(path.dirname(own), { recursive: true });
+  await writeFile(own, 'allow: [clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: own, from: { cwd: real, home: real } }), { names: ['clear-state'], ignored: [] });
+  assert.equal((await loadModelsConfig({ userConfigPath: own, env: {}, cwd: real, home: real })).source.trusted, true);
+  // Started from outside the home (an MCP client's cwd is often /), so nothing is found from the cwd.
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: own, from: { cwd: path.parse(dir).root, home: real } }), { names: ['clear-state'], ignored: [] });
+
+  // A copy marked by appolo.config.yaml alone (its tests elsewhere), started from outside the home.
+  const configured = path.join(dir, 'configured');
+  await mkdir(path.join(configured, 'e2e'), { recursive: true });
+  await writeFile(path.join(configured, 'appolo.config.yaml'), 'paths:\n  tests: e2e\n');
+  const configuredUser = defaultUserConfigPath({}, configured)!;
+  await mkdir(path.dirname(configuredUser), { recursive: true });
+  await writeFile(configuredUser, 'allow: [clear-state, other-apps]\n');
+  const outside = path.parse(dir).root;
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: configuredUser, from: { cwd: outside, home: configured } }), { names: [], ignored: [whyOf(configuredUser)] });
+  assert.equal((await loadModelsConfig({ userConfigPath: configuredUser, env: {}, cwd: outside, home: configured })).source.trusted, false);
+
+  // A home inside a copy of a checkout (HOME=/app/home, /app/.appolo/tests, no .git), from outside it.
+  const app = path.join(dir, 'app');
+  await mkdir(path.join(app, '.appolo', 'tests'), { recursive: true });
+  const nestedHome = path.join(app, 'home');
+  const nestedUser = defaultUserConfigPath({}, nestedHome)!;
+  await mkdir(path.dirname(nestedUser), { recursive: true });
+  await writeFile(nestedUser, 'allow: [clear-state]\n');
+  assert.deepEqual(await loadAllowConfig({ userConfigPath: nestedUser, from: { cwd: outside, home: nestedHome } }), { names: [], ignored: [whyOf(nestedUser)] });
+  assert.equal((await loadModelsConfig({ userConfigPath: nestedUser, env: {}, cwd: outside, home: nestedHome })).source.trusted, false);
 });
 
 /** An Android workspace whose one test relaunches the app with clearState. */
@@ -698,7 +801,7 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   assert.equal(ws.code, 2, ws.w.stderr.text + ws.w.stdout.text);
   assert.equal(ws.cleared, 0);
   assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
-  assert.match(ws.w.stderr.text, /^warning: .*appolo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config$/m);
+  assert.match(ws.w.stderr.text, /^warning: .*appolo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use the user-level config \(appolo run also takes --allow\)$/m);
 
   // An invalid allow: in the user-level config is a config problem: nothing runs.
   const bad = await runClearState(t, [], {}, 'allow: [clear-state, everything]\n');
@@ -740,7 +843,7 @@ test('trust: a user-level config anywhere in the git checkout that holds the wor
     await mkdir(path.dirname(userConfigPath), { recursive: true });
     await writeFile(userConfigPath, 'allow: [clear-state]\ndefault: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
     assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
-      names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`],
+      names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`],
     });
     await assert.rejects(loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root }), /untrusted/, 'the models config is untrusted too');
   }

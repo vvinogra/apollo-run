@@ -17,6 +17,7 @@ import {
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
 import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportTest, type RunSummaryJson } from './reports.js';
+import { redactDeep, TestMemory } from './memory.js';
 import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
@@ -82,6 +83,19 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * (`artifactsDir`), creating it, when the attempt's sink declares `handlesVideo` (it renames or
  * deletes them); with another sink, or none, nothing is recorded (a `recording` warning).
  *
+ * Remembered values across attempts: each attempt runs with its own memory (`RunTestInput.memory`),
+ * and its sink masks the attempt's saved files with it at `finish`. A value one attempt read can be
+ * on screen in another that never read it (one that failed before its `remember` step), so once
+ * the test's attempts are over, every attempt whose memory lacks a value another remembered gets
+ * `remask` with the values of all of them and their names (jsonlSink rewrites its events.jsonl and
+ * HAR, withholds the screenshots and video that showed one, and lists the names in `memoryMasked`),
+ * its artifacts are read again, and the reported result (the earlier attempts' messages in
+ * `flakyFailures` included) and the test's problems (a retry's error message, a network or sink
+ * problem: in summary.json, JUnit and stderr) are masked with them too. A retry's sink gets its
+ * result masked with the values earlier attempts remembered already at `finish` (what a live
+ * observer such as an MCP run's progress sees); a value only a later attempt remembers is masked in
+ * an earlier attempt's reported texts once the attempts end, not in what an observer saw live.
+ *
  * Infrastructure failures never throw: `acquireDriver` or the sink factory throwing, an invalid
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
  * that fails because the run was cancelled makes it not started. A SinkError keeps the test's
@@ -93,7 +107,9 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  *
  * Only a programmer error (runTest rejecting with anything but a SinkError, for example a bad
  * `assertionTimeoutMs`) is rethrown, after the test's budget is disposed, its sink (if runTest did
- * not finish it) gets an `infra` result, the device is released with `reset: true`, the tests not
+ * not finish it) gets an `infra` result (with the attempt's `redactMemory` when it remembered a
+ * value, so the events stored before the error are masked as runTest would have had them), the
+ * device is released with `reset: true`, the tests not
  * reached are recorded as not started (`aborted`) and the reports are written. With shards, the
  * error also cancels the tests other workers have in flight (they end `cancelled`, or not started
  * `aborted` if still waiting for a device) and runSuite waits for them, and for their devices to be
@@ -255,15 +271,21 @@ interface Entry {
 
 type Acquired = { lease: DriverLease } | { error: unknown } | { cancelled: true };
 
+/** What an attempt that ran left behind: its sink and the values its `remember` steps read. */
+interface Saved {
+  sink: ArtifactSink | undefined;
+  memory: TestMemory;
+}
+
 /** How one attempt at a test ended. */
 type Attempt =
-  | { kind: 'ran'; result: TestResult; artifacts: readonly string[] }
+  | { kind: 'ran'; result: TestResult; artifacts: readonly string[]; saved: Saved }
   /** The run was cancelled or reached its cost limit before the attempt started. */
   | { kind: 'not-started'; why: 'budget' | 'cancelled' }
   /** Infrastructure: no device, the sink factory or startTest failed. */
   | { kind: 'not-run'; problem: RunProblemKind; message: string }
   /** runTest rejected with a programmer error (recorded in `programmerError`). */
-  | { kind: 'runner-error'; result: TestResult };
+  | { kind: 'runner-error'; result: TestResult; saved: Saved };
 
 /**
  * Whether a finished attempt is retried: exactly the results that count as a test failure (exit 1
@@ -410,7 +432,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
      * sink in `dir`, run it, release the device. Never throws: a programmer error is recorded in
      * `programmerError` and returned as `runner-error`.
      */
-    const runAttempt = async (rb: RunBudget, i: number, test: CompiledTest, budgetId: string, dir: () => string): Promise<Attempt> => {
+    const runAttempt = async (
+      rb: RunBudget,
+      i: number,
+      test: CompiledTest,
+      budgetId: string,
+      dir: () => string,
+      /** Masks the values earlier attempts of the test remembered (undefined when they remembered none). */
+      earlier: ((text: string) => string) | undefined,
+    ): Promise<Attempt> => {
       const acquired = await acquire(test);
       if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
       if ('error' in acquired) {
@@ -441,9 +471,12 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           ...(sink?.onEvent ? { onEvent: (e) => sink.onEvent?.(e) } : {}),
           // Only a sink that keeps or deletes the videos gets them recorded (runTest checks it).
           ...(sink?.handlesVideo === true ? { handlesVideo: true } : {}),
-          finish: (r) => {
+          finish: (r, saved) => {
             finishCalled = true;
-            return sink?.finish(r);
+            // A value an earlier attempt remembered can be in this one's messages too: the sink (and
+            // a live observer behind it) gets the result masked with those values as well. The
+            // files it stored are masked with them once the attempts end (remaskAll).
+            return sink?.finish(earlier ? redactDeep(r, earlier) : r, saved);
           },
         };
         let networkCapture: NetworkCaptureHook | undefined;
@@ -463,12 +496,16 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             artifactsDir = undefined;
           }
         }
+        // The attempt's memory: still here after a runner error, and for the other attempts' sinks (remask).
+        const memory = new TestMemory();
+        const saved: Saved = { sink, memory };
         let result: TestResult;
         try {
           result = await runTest({
             ...testOptions,
             ...(networkCapture ? { networkCapture } : {}),
             ...(artifactsDir !== undefined ? { artifactsDir } : {}),
+            memory,
             test,
             driver: lease.driver,
             llm: (meter) => input.llm(meter, test),
@@ -493,15 +530,17 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
               // The programmer error is what gets rethrown.
             }
             recordProgrammerError(err);
-            const infra = infraResult(test, scrub(`runner error: ${messageOf(err)}`), spent);
+            const infra = infraResult(test, scrub(memory.redact(`runner error: ${messageOf(err)}`)), spent);
             if (sink && !finishCalled) {
               try {
-                await sink.finish(infra);
+                // The events the sink stored before the error can hold what `remember` steps read:
+                // it masks them as runTest's own `finish` would have had it.
+                await sink.finish(earlier ? redactDeep(infra, earlier) : infra, memory.size ? { redactMemory: (t) => memory.redact(t), memoryKeys: memory.names() } : undefined);
               } catch (finishErr) {
                 sinkProblem(i, test, finishErr);
               }
             }
-            return { kind: 'runner-error', result: infra };
+            return { kind: 'runner-error', result: infra, saved };
           }
           result = err.result;
           slots[i]!.problems.push({ kind: 'sink', testId: test.id, message: scrub(err.message) });
@@ -516,7 +555,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           slots[i]!.problems.push({ kind: 'network', testId: test.id, message: scrub(`network capture of test ${test.id}${budgetId === test.id ? '' : ` (attempt ${budgetId.slice(test.id.length + 1)})`}: ${result.network.problem}`) });
         }
         reset = needsDeviceReset(result);
-        return { kind: 'ran', result, artifacts: [...(artifacts ?? [])] };
+        return { kind: 'ran', result, artifacts: [...(artifacts ?? [])], saved };
       } finally {
         try {
           const released = await lease.release({ reset });
@@ -555,8 +594,47 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       const maxAttempts = 1 + (Number.isSafeInteger(retries) && retries > 0 ? Math.min(retries, MAX_RETRIES) : 0);
       /** Every attempt that ran, in order; `kept` indexes the one that is reported. */
       const ran: TestResult[] = [];
-      const artifacts: string[] = [];
+      /** Every attempt that got a sink and a memory (also one that hit a runner error): its artifacts once read. */
+      const done: { saved: Saved; artifacts?: string[] }[] = [];
+      const artifactsOf = (): string[] => done.flatMap((d) => d.artifacts ?? []);
       let kept = -1;
+      /**
+       * Once the test's attempts are over: a value one attempt read can be on screen in another
+       * (one that failed before its `remember` step), so every attempt whose own memory lacks a
+       * value another attempt remembered has its saved files masked again with all of them
+       * (`ArtifactSink.remask`), and its artifacts read again (withheld screenshots are gone).
+       * Returns the redact of every value, or undefined when no attempt lacks one.
+       */
+      const remaskAll = async (): Promise<((text: string) => string) | undefined> => {
+        if (done.length < 2) return undefined;
+        const union = TestMemory.union(done.map((d) => d.saved.memory));
+        if (done.every((d) => d.saved.memory.masksAll(union))) return undefined;
+        const redact = (text: string): string => union.redact(text);
+        const keys = union.names();
+        for (const d of done) {
+          const sink = d.saved.sink;
+          if (!sink?.remask || d.saved.memory.masksAll(union)) continue;
+          try {
+            await sink.remask(redact, keys);
+          } catch (err) {
+            sinkProblem(i, test, err);
+          }
+          if (d.artifacts) {
+            try {
+              d.artifacts = [...(sink.artifacts?.() ?? [])];
+            } catch (err) {
+              sinkProblem(i, test, err);
+            }
+          }
+        }
+        // The test's problems (its slot holds only its own) were formatted from the attempts'
+        // results as they ended (a retry's error message, a network or sink problem): masked with
+        // every value too, before anything reports them (summary.json, JUnit, stderr, an MCP run's log).
+        for (const p of slots[i]!.problems) p.message = redact(p.message);
+        return redact;
+      };
+      /** The reported result, with every attempt's remembered values masked (its earlier attempts' messages too). */
+      const masked = (result: TestResult, redact: ((text: string) => string) | undefined): TestResult => (redact ? redactDeep(result, redact) : result);
       /** Set when a retry ran but ended in an exit-2 result: why its failed predecessor stands. */
       let retryStop: { message: string; runLimit: boolean } | undefined;
       /** Earlier attempts' messages, spend, actions and time, merged into the reported result. */
@@ -581,11 +659,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         const segments = test.id.split('/');
         const dir = (): string =>
           n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
-        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir);
+        const before = TestMemory.union(done.map((d) => d.saved.memory));
+        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir, before.size ? (text) => before.redact(text) : undefined);
         if (attempt.kind === 'runner-error') {
           // Earlier attempts' messages, spend and artifacts stay with the test; the workers stop
           // taking tests and the ones not reached are recorded as `aborted` below.
-          slots[i]!.entries.push({ test, result: merged(attempt.result, n, ran, ran), limits, ...(artifacts.length ? { artifacts } : {}) });
+          done.push({ saved: attempt.saved });
+          const redact = await remaskAll();
+          const artifacts = artifactsOf();
+          slots[i]!.entries.push({ test, result: masked(merged(attempt.result, n, ran, ran), redact), limits, ...(artifacts.length ? { artifacts } : {}) });
           return;
         }
         if (attempt.kind !== 'ran') {
@@ -602,7 +684,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
           break;
         }
         ran.push(attempt.result);
-        artifacts.push(...attempt.artifacts);
+        done.push({ saved: attempt.saved, artifacts: [...attempt.artifacts] });
         if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
           // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
           // result stands, like a retry that could not start, and the run is incomplete. The
@@ -621,8 +703,10 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         // runAttempt has already released (and, if needed, reset) this attempt's device.
         if (!retryable(attempt.result)) break;
       }
+      const redact = await remaskAll();
       if (kept < 0) return;
-      const result = merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept));
+      const result = masked(merged(ran[kept]!, ran.length, ran.filter((_, j) => j !== kept), ran.slice(0, kept)), redact);
+      const artifacts = artifactsOf();
       slots[i]!.entries.push({ test, result, limits, ...(artifacts.length ? { artifacts } : {}) });
     };
 

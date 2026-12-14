@@ -208,18 +208,31 @@ tests by paths that stay inside the tests directory.
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
-    allow:                   # host-agent only (see Host-agent mode); every key defaults to false
-      clear_state: true      # launch_app with clearState
-      # deep_links, set_permissions (also: more than back on a permission prompt), leave_app (home,
-      # touches in the system bars, staying outside the app, a session with no app), device_settings,
-      # biometrics, other_apps (a session for an app no workspace env names, a system app or browser,
-      # or with no app)
+  allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `appolo run` reads)
   ```
 
-  The section is validated strictly (a typo is an error). A user config inside the workspace (HOME
-  in the checkout) is not trusted and its section is ignored; the workspace's
+  The section is validated strictly (a typo is an error); a leftover `mcp.allow` from before the
+  one list is an error that says the opt-ins moved to the top-level `allow:` with kebab-case names.
+  A user config inside the workspace (HOME in the checkout) is not trusted and its section is
+  ignored, also when the workspace config does not load (see Opt-ins); the workspace's
   `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
   apply without a restart.
+- **Opt-ins.** One list, the top-level `allow:` of the same user-level config, grants what the
+  agent may not do by default, for this server's runs and its host mode (`acquire_device`, `act`)
+  alike, with the names, validation and trust rule of `appolo run` (`ALLOW_NAMES`,
+  `loadAllowConfig` in `@appolo/runner`; see packages/cli/README.md): `clear-state`,
+  `device-settings`, `biometrics`, `deep-links`, `set-permissions` (in host mode also more than back
+  on a permission prompt), `leave-app` (in host mode also touches in the system bars, staying
+  outside the app, a session with no app) and `other-apps` (host mode only: a session for an app no
+  workspace env names, a system app or browser, or with no app). An unknown name is an error for
+  runs and sessions alike. An `allow:` in the workspace config or in a user config inside the
+  workspace or its git checkout grants nothing (`diagnose` warns). When no workspace loads (its
+  `appolo.config.yaml` is invalid, or there is none), the user config is judged against the
+  directory the workspace would be loaded from and the git checkout of the server's cwd instead,
+  so a broken workspace config never makes a config in the checkout trusted; `diagnose` and the
+  server's log say why an `allow:` grants nothing. Each host session's log line names the opt-ins
+  it got and the file their `allow:` came from (`opt-ins: clear-state (allow: in ...)`), apart from
+  where the `mcp:` limits came from. No tool argument grants any.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
   releases its device when it ends, so an idle server holds none. A run whose every matching device
@@ -329,7 +342,15 @@ same way.
   later step that uses the value. A text read but not confirmed (a `------` placeholder) is masked
   all the same, and the value counts as not found. Values shorter than 3 characters are not masked.
   A value not found (or past the 128 masked per call) may stay in the text: its key is listed in
-  `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent.
+  `unmaskedMemory`, `next` says so, and the attempt's screenshots are not sent. A runner that
+  masked an attempt's events itself names the keys on its result line (`memoryMasked: ["code"]`:
+  every key any attempt of the test remembered, see packages/cli/README.md; an older runner's
+  `true` counts as the attempt's own keys only): a remember step of a named key left nothing to
+  find and never counts as not found. A key another attempt of the test remembered, whose value
+  its trace cannot show, counts as not found in the attempt shown unless that attempt names it (an
+  attempt that failed before its remember step while the code was on screen, from an older runner
+  or a second rewrite that failed). The other attempts' files are read for that once per change
+  (a cache by path, size, time and inode), and one with no remember step is not parsed.
 
 ### Host-agent mode
 
@@ -386,8 +407,8 @@ it; `release_device { session }` gives it back.
   device's platform (default: the session env's app, and only devices of the platforms it names an
   app for are leased). A session needs an app: with none (no env, or none naming an app for the
   platform) `acquire_device` is refused before any device is leased, unless the user's
-  `mcp.allow.other_apps` or `leave_app` allows a session without one (then nothing may be
-  launched). Any other app is refused unless `other_apps` allows it, and so are system apps and
+  `other-apps` or `leave-app` opt-in allows a session without one (then nothing may be
+  launched). Any other app is refused unless `other-apps` allows it, and so are system apps and
   browsers (`SYSTEM_APP_IDS`: Android's settings, System UI, launchers, Play Store, phone and
   messages (AOSP, Google, Samsung), files, shell, permission and install prompts, Play services,
   Chrome, Firefox and other browsers, Apple's `com.apple.*` apps, and Chrome, Edge, Firefox, Brave
@@ -398,7 +419,7 @@ it; `release_device { session }` gives it back.
 - **Policy.** The planner's ActionPolicy (`policyViolation`), with its defaults: `launch_app`,
   `kill_app` and `set_permissions` only for the session's app, and deep links, `set_permissions`,
   `clearState`, leaving the app (`home`, keys such as `app_switch`), device settings and biometrics
-  refused unless the user's `mcp.allow` grants them (see the `mcp:` section above; read at acquire).
+  refused unless the user-level config's `allow:` grants them (see Opt-ins above; read at acquire).
   No tool argument can widen it. No touch point of an action may lie in the system bars: a tap
   (repeated or not), a long press, input_text's tap on its field, the start of a swipe or drag, a
   pinch's centre and its two fingers (where the Android driver puts them: on a horizontal line
@@ -418,7 +439,7 @@ it; `release_device { session }` gives it back.
   performed until it is back (the observation's `leftApp` says so). Permission and install prompts
   and system dialogs (`android`) are inside (`HOST_SYSTEM_PACKAGES`), but only `tap` and `back` are
   performed on them; on a permission prompt only `back` (which dismisses it, denying the
-  permission) unless the user allows `set_permissions`, since a tap may grant it. The `android`
+  permission) unless the user allows `set-permissions`, since a tap may grant it. The `android`
   package also shows, up to API 33, the share chooser and app picker (ResolverActivity,
   ChooserActivity), which hand the app's content to another app: while it is in front only `back`
   is performed, and a tap only when it lands on an app-not-responding or crash dialog's button or
@@ -427,7 +448,7 @@ it; `release_device { session }` gives it back.
   the driver adds SpringBoard's alerts, sheets and popovers (permission prompts among them) to the
   hierarchy, each as a root of its own after the app's tree, but still reports the app as the
   foreground: while one is shown (`IOS_SYSTEM_ALERT_ROLE` roots; an alert of the app's own is
-  inside its tree) nothing is performed without the user's `set_permissions` (iOS has no back that
+  inside its tree) nothing is performed without the user's `set-permissions` (iOS has no back that
   dismisses it, and any of them may be a permission prompt; observe still works, and the user can
   answer it on the device), and with it only a tap that lands on the alert. On Android, a touch
   point (as for the bars) on another app's window while the app keeps the focus, such as a
@@ -437,7 +458,7 @@ it; `release_device { session }` gives it back.
   and of a keyboard (`IME_PACKAGE`: input methods, Gboard, Samsung, SwiftKey, Baidu
   `com.baidu.input*`, OpenWnn, any package naming itself a keyboard; the driver does not report the
   device's default input method, so another keyboard counts as another app) are fine. These rules but the permission prompt's (and the iOS alert's
-  without `set_permissions`) are lifted by `leave_app`. A refused action is a tool error; nothing
+  without `set-permissions`) are lifted by `leave-app`. A refused action is a tool error; nothing
   reaches the device.
 - **No secrets.** Host mode types no secrets: the host agent types only values it already knows,
   and secrets are for tests (`run_test` with a test that declares `secrets:`). A `${secrets.*}` or
@@ -466,14 +487,14 @@ it; `release_device { session }` gives it back.
   shows only in part (a prefix left after `erase_text` with a count, a field that shows its last
   digits) does not match the value and is not masked; a value under 8 characters inside a longer
   word is not masked either. Host mode never types a secret, so this is only about what the app
-  shows on its own. `launch_app` with clearState needs the user's `clear_state` opt-in like any
+  shows on its own. `launch_app` with clearState needs the user's `clear-state` opt-in like any
   other.
 - **Known limitations.** On Android a heads-up notification (or a bubble, or another app's
   overlay) over the app makes a touch under it a refusal until it goes away
   (`foreignTouchRefusal`): the agent can `wait` and observe again, or act elsewhere on the screen.
   A tablet's taskbar (Android 12L and later on large screens) is the launcher's window along the
   bottom edge: a touch on it is refused the same way, so an element of the app under it is out of
-  reach until the app scrolls it above the taskbar. Both are lifted by the user's `leave_app`
+  reach until the app scrolls it above the taskbar. Both are lifted by the user's `leave-app`
   opt-in.
 
 ### Diagnose
@@ -498,7 +519,7 @@ adds `mcp-config`.
 | `xcode`, `ios-simulators`, `ios-devices` | macOS only (`skip` elsewhere, `fail` for `xcode` when `platform: ios`): Xcode missing, older than 16, pointed at the Command Line Tools or its license not accepted; no simulator installed or booted (`xcrun simctl boot <udid>`); devicectl missing or a real device not ready (warn) |
 | `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APPOLO_IOS_TEAM_ID` is set) |
 | `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
-| `mcp-config` | The user config's `mcp:` section is invalid (fail) or ignored (warn); else the limits and the `allow:` grants in force |
+| `mcp-config` | The user config's `mcp:` section or `allow:` list is invalid (fail), or ignored, or the workspace config has an `allow:` (warn); else the limits and the `allow:` grants in force |
 
 A platform's blocking problems (no adb, no ready device, no driver build, checks that timed out)
 fail when that platform was asked for, or for Android off macOS; otherwise they warn, unless no
@@ -572,8 +593,8 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   agent opt-ins (`appolo run --allow`: a run gets only the user-level config's `allow:`, under the
   CLI's trust rule), and env, suite and test arguments that cannot name a file outside the
   workspace. `act` taps and types in the app, so it is destructive and open-world too (the app may
-  reach the network); it spends nothing, and the planner's policy, widened only by the user's
-  `mcp.allow`, keeps it inside the session's app. `acquire_device` and `release_device` are not
+  reach the network); it spends nothing, and the planner's policy, widened only by the user-level
+  config's `allow:`, keeps it inside the session's app. `acquire_device` and `release_device` are not
   destructive (a lease, the driver's helper apps). `stop_run` is not marked destructive (stopping is
   the safe direction) and `get_run`, `list_tests`, `inspect_trace`, `list_devices` and `observe` are
   read-only.
@@ -590,6 +611,23 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   secrets learned at runtime with `ctx.addSecret(value)` (8 chars or more, like env values).
 - **stdout is the protocol.** Only JSON-RPC goes to stdout. Logs go to stderr, `console.*` is
   rerouted to stderr, and the SDK's own diagnostics are sent to stderr.
+
+## Tests
+
+`npm test` (or `npm test -w @appolo/mcp` after `npm run build`) runs them all; none needs a
+device, a model key or the network.
+
+- Per tool, in process: the official client over an in-memory transport, a temp workspace, a fake
+  device pool (FakeApp) and scripted models (`runs.test.ts`, `trace.test.ts`, `host.test.ts`,
+  `diagnose.test.ts`, `server.test.ts`).
+- Over a real pipe: `stdio.test.ts` spawns `dist/bin.js` (protocol eras, stdout, signals, crashes).
+  `e2e.test.ts` spawns `dist/fixtures/e2e-bin.js`, the same `main()` with a fake pool of
+  emulators, scripted models and a host with no adb passed in as `RunServiceOptions` (no
+  environment hook in the shipped bin), and drives it with the official client: tools/list,
+  runs polled to the end, inspect_trace, stop_run, diagnose, host mode, and shutdown on stdin
+  close and SIGTERM with every device and the pool released (the fake pool logs to a file).
+- `mcp-spec.test.ts` maps every scenario of the spec to the tests that prove it and fails when a
+  scenario or a named test is missing.
 
 ## Design notes
 

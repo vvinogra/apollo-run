@@ -40,7 +40,7 @@ For a multi-device test the report SHALL show the device role each step ran on. 
 #### Scenario: Remembered value
 - **WHEN** a `remember` step read `493817` and the runner's messages quote it
 - **THEN** the viewer's pages show the step's key and status and show `493817` nowhere in the messages, step texts and timeline they build from `summary.json` and `events.jsonl`
-- **AND** the raw files served under `/files/` still hold the value as the runner wrote it, and so may the text of a later step that uses it as `${memory.x}` (its goal, reasoning or assertion message): hiding happens in the viewer only, and keeping the value out of the runner's files is tracked as `appolo-ins.5`
+- **AND** the raw files under `/files/` are served as the runner wrote them: the runner masks the value there once the attempt finishes, but an attempt that never finished, or an older runner's files, may still hold it
 
 #### Scenario: Secret inside a memory key
 - **WHEN** the runner scrubbed a secret value out of a remember step's key (secret `admin`, key `admin_pin`) and a test message quotes that step
@@ -93,7 +93,7 @@ Selecting a step SHALL show its screenshot, actions, verdict and cost and, when 
 - **THEN** the steps are placed from when the start answered
 
 ### Requirement: Recordings keep no secret
-A video that may show a secret SHALL NOT be kept under a name the report serves. A test that uses secrets SHALL NOT be recorded, and a recording SHALL be kept only after it stopped cleanly and no event of its attempt held a secret.
+A video that may show a secret SHALL NOT be kept under a name the report serves. A test that uses secrets SHALL NOT be recorded, and a recording SHALL be kept only after it stopped cleanly and no event of its attempt held a secret, nor once a screenshot of its attempt was left out for showing a remembered value.
 
 #### Scenario: Test that uses a secret
 - **WHEN** a test that types `${secrets.password}` runs with `--record-video`
@@ -106,6 +106,10 @@ A video that may show a secret SHALL NOT be kept under a name the report serves.
 #### Scenario: Secret seen while recording
 - **WHEN** an event of a recorded attempt holds a secret, and the first Ctrl-C then cancels the run
 - **THEN** the recording is deleted when that event is written, and the run stops without leaving it behind
+
+#### Scenario: Remembered value on a recorded screen
+- **WHEN** a screenshot of a recorded attempt is left out because its screen showed a remembered value
+- **THEN** the attempt's video is not kept, and the test view says the recording was left out because a remembered value was on screen
 
 ### Requirement: Live progress
 While a run is in progress the report SHALL update without reload. A run with per-test events and no `summary.json` yet SHALL be listed as in progress, or as unfinished once none of its events has changed for 10 minutes.

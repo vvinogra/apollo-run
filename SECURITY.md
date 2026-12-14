@@ -98,8 +98,20 @@ enforced by lint and tests:
   `allow:` list in the user-level config. An `allow:` in the workspace
   `appolo.config.yaml`, in a user-level config inside the workspace or its
   git checkout, or in a `--models` file is ignored with a warning. The MCP
-  server takes no opt-in from tool input: its runs get only the user-level
-  config's `allow:`.
+  server takes no opt-in from tool input: its runs and its host mode
+  (`acquire_device`, `act`, including `other-apps`, a session for another
+  app) get only the user-level config's `allow:`, the same list with the
+  same names and trust rule. There is no separate `mcp.allow` (a leftover one
+  is an error that says where the list moved). When no workspace loads (its
+  config is invalid, or there is none), "inside" is judged against the
+  directory it would be loaded from and the git checkout of the cwd, so a
+  broken workspace config never makes a config in the checkout trusted.
+  A home directory that is part of a workspace (a copy of a checkout without
+  `.git`, such as a container whose HOME is, or is inside, the repository:
+  `appolo.config.yaml` in it, its `.appolo/` holding `tests/`, `flows/`,
+  `env/` or `suites/`, or either marker in a directory above it) counts as
+  inside too, whatever the cwd, although `~/.appolo/` alone (user-level
+  state) never makes HOME a workspace.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).
 - **Supply chain.** GitHub Actions are pinned to commit SHAs and `docker://`

@@ -66,6 +66,31 @@ export class TestMemory {
     return this.#values.size;
   }
 
+  /** The names of the values stored, sorted: what a sink records as masked (`memoryMasked`), never the values. */
+  names(): string[] {
+    return [...this.#values.keys()].sort();
+  }
+
+  /**
+   * A memory that masks every value any of `memories` masks, each under its own name: the values
+   * every attempt of a test remembered, so that runSuite can mask each attempt's saved files with
+   * them all (a value one attempt read can be on screen in another that never read it).
+   */
+  static union(memories: readonly TestMemory[]): TestMemory {
+    const out = new TestMemory();
+    for (const m of memories) {
+      for (const [name, value] of m.#values) out.#values.set(name, value);
+      for (const [form, name] of m.#masked) if (!out.#masked.has(form)) out.#masked.set(form, name);
+    }
+    return out;
+  }
+
+  /** Whether `redact` already masks every value `other` masks (so masking again with `other` changes nothing). */
+  masksAll(other: TestMemory): boolean {
+    for (const form of other.#masked.keys()) if (!this.#masked.has(form)) return false;
+    return true;
+  }
+
   /**
    * `text` with every `${memory.x}` replaced by its value, inserted as is (never scanned again).
    * Throws MemoryError for a name not set yet (its `remember` step did not run) and when a value
@@ -95,4 +120,32 @@ export class TestMemory {
     }
     return out;
   }
+}
+
+/**
+ * Fields whose values are names, ids, hashes or fixed words rather than text from the screen, the
+ * model or the typed actions: `redactDeep` leaves them alone, so a short remembered value (`123`)
+ * never garbles a screenshot hash, a model id or a discriminant.
+ */
+const KEEP_FIELDS = new Set([
+  'type', 'kind', 'status', 'cause', 'verdict', 'outcome', 'hash', 'before', 'after',
+  'modelId', 'role', 'foregroundApp', 'appId', 'secret', 'source', 'device', 'testId', 'phase', 'budgetScope',
+  // What an artifact sink writes in place of binary data: a file name, why it was left out; the
+  // network capture's HAR file name.
+  'file', 'omitted', 'har',
+]);
+
+/**
+ * `value` with `redact` applied to every string in it, through arrays and plain objects, except the
+ * fields in KEEP_FIELDS. Binary data and other objects pass through unchanged.
+ */
+export function redactDeep<T>(value: T, redact: (text: string) => string): T {
+  if (typeof value === 'string') return redact(value) as T;
+  if (Array.isArray(value)) return value.map((v: unknown) => redactDeep(v, redact)) as T;
+  if (value && typeof value === 'object' && !ArrayBuffer.isView(value)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, KEEP_FIELDS.has(k) ? v : redactDeep(v as unknown, redact)])) as T;
+  }
+  return value;
 }

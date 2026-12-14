@@ -33,7 +33,13 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 
 "Inside the workspace" includes the whole git checkout that holds it (the nearest ancestor of the
 workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
-make a config file trusted.
+make a config file trusted. When no workspace loads (its `appolo.config.yaml` is invalid, or there
+is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
+the models config and `allow:` alike (`appolo doctor` and the MCP server's `diagnose` too). A home
+directory that is part of a workspace (a copy of a checkout without `.git`, such as a container
+whose HOME is, or is inside, the repository: `appolo.config.yaml` in it, its `.appolo/` holding
+`tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever
+the cwd, although `~/.appolo/` alone never makes HOME a workspace.
 
 A config file without a `models:` section is the models config itself, minus its `mcp:` section
 (the MCP server's run limits, see packages/mcp/README.md) and its `allow:` key (below). An
@@ -43,13 +49,16 @@ Agent opt-ins (`--allow <list>`, comma-separated, repeat to add): by default the
 clear the app's data (`launch_app` with `clearState`: `clear-state`), change device-wide settings
 (rotate, location, appearance, locale, network: `device-settings`), answer fingerprint or Face ID
 prompts (`biometrics`), open deep links (`deep-links`), set permissions (`set-permissions`) or
-leave the app (`leave-app`). An unknown name is a usage error that lists the valid ones. The
+leave the app (`leave-app`); `other-apps` is for the MCP server's host mode only (a session for an
+app no env names) and changes nothing for a run. An unknown name is a usage error that lists the
+valid ones. The
 user-level config can grant them too, with a top-level `allow:` list (or comma-separated string);
 it is merged with `--allow`, and the run prints the result (`allow: ...`). The workspace
 `appolo.config.yaml` arrives through pull requests and cannot grant them: an `allow:` there, or in
 a user-level config inside the workspace or its git checkout (or a symlink into it), is ignored
-with a warning. The MCP server's runs get the user-level config's `allow:` but take no opt-in from
-tool input.
+with a warning. The list is defined once (`ALLOW_NAMES` in `@appolo/runner`): the MCP server's
+runs and its host mode read the same user-level `allow:`, under the same trust rule, and take no
+opt-in from tool input.
 Replayed steps keep the default policy: a cached action that needs an opt-in is a miss and runs
 live.
 
@@ -111,8 +120,21 @@ A video holds every frame of the attempt and cannot be scrubbed:
 - Windows: the dot-name does not hide the file (only the report server refuses it), and a file
   the recorder still has open cannot be deleted (EBUSY): a `warning:` line, and the sink deletes
   it when the attempt finishes.
-- Remembered values (`${memory.x}`) do not stop a recording, as they do not stop screenshots:
-  they are not secrets.
+- Remembered values (`${memory.x}`) do not stop a recording, nor the screenshots taken from
+  their `remember` step on: they are not secrets. When the attempt finishes, its `events.jsonl` is
+  rewritten with every remembered value masked, also in the events written before the value was
+  read (each line written in full, then renamed over the old file), and a screenshot from before
+  the read whose screen showed the value as text is deleted (its event keeps
+  `{ omitted: 'memory' }`). Its video then shows the same frames, so it is deleted too, and the
+  `video` event records `{ omitted: 'memory' }`. The HAR of `--capture-network` and the test's
+  network summary are masked the same way. A value one attempt read can be on screen in another
+  (one that failed before its `remember` step): once a test's attempts end, every attempt is masked
+  again with the values all of them remembered, and the rerun failures and the test's problems
+  (a retry's error message) in the reports and on stderr too. Each masked attempt's result line
+  names the keys it was masked for, never the values: `memoryMasked: ["code"]`. A runner error
+  after a `remember` step still masks. A process that exits before the attempt finishes, or a
+  rewrite that fails (a warning), leaves the file as it was written, with the keys of its last
+  rewrite (none before one); a value the app sent URL-encoded is not masked in the HAR.
 
 ## `appolo mcp serve | install | uninstall`
 

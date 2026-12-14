@@ -994,9 +994,10 @@ export interface PlayableVideo {
 
 /**
  * A screen recording of the attempt (`--record-video`), from its `video` event: one that can be
- * played, or one the sink left out because a secret may be on screen.
+ * played, or one the sink left out because a secret may be on screen, or (`memory`) because a
+ * screenshot of the attempt showed a remembered value (`omitted: 'memory'`).
  */
-export type TimelineVideo = PlayableVideo | { omitted: true; device?: string };
+export type TimelineVideo = PlayableVideo | { omitted: true; memory?: true; device?: string };
 
 /** A recording that did not start or stop cleanly (`recording` event): there is no video for it. */
 export interface RecordingWarning {
@@ -1024,7 +1025,7 @@ export const MAX_VIDEOS = 16;
 function videoOf(r: Rec): TimelineVideo | undefined {
   const device = deviceRole(r.device);
   const role = device ? { device } : {};
-  if (r.omitted !== undefined) return { omitted: true, ...role };
+  if (r.omitted !== undefined) return { omitted: true, ...(r.omitted === 'memory' ? { memory: true as const } : {}), ...role };
   const file = str(r.file);
   const m = file !== undefined ? VIDEO_FILE.exec(file) : null;
   const startRequestedAt = num(r.startRequestedAt);
@@ -1195,7 +1196,7 @@ export function buildTimeline(records: readonly unknown[]): TestTimeline {
       if (device) s.device = device;
       const at = num(r.at);
       if (at !== undefined) s.startedAt = at;
-    } else if (r.type === 'video' && r.omitted !== undefined && r.omitted !== 'secret') {
+    } else if (r.type === 'video' && r.omitted !== undefined && r.omitted !== 'secret' && r.omitted !== 'memory') {
       // The sink could not keep the file (`omitted: 'error'`): no video, and why.
       const device = deviceRole(r.device);
       if (recordingWarnings.length < MAX_VIDEOS) {

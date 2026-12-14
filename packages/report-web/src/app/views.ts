@@ -259,7 +259,7 @@ function attemptTabs(doc: Doc, v: TestViewInput): HTMLElement | null {
   }));
 }
 
-/** The URL of a screenshot of the attempt in `dir`; undefined for one left out (a secret may be on screen). */
+/** The URL of a screenshot of the attempt in `dir`; undefined for one left out (a secret or remembered value may be on screen). */
 function shotUrl(runId: string, dir: string, s: Shot): string | undefined {
   if (!('file' in s)) return undefined;
   try {
@@ -297,7 +297,7 @@ function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
   const main = (s: Shot | undefined): HTMLElement => {
     if (!s) return h(doc, 'div', { class: 'empty-shot' }, step ? 'No screenshot was recorded for this step.' : 'Select a step.');
     const url = shotUrl(runId, dir, s);
-    if (!url) return h(doc, 'div', { class: 'empty-shot' }, 'Screenshot left out: a secret may be on screen.');
+    if (!url) return h(doc, 'div', { class: 'empty-shot' }, 'Screenshot left out: a secret or remembered value may be on screen.');
     return h(doc, 'img', { class: 'shot', src: url, alt: `Screenshot ${selected + 1} of step ${(step?.index ?? 0) + 1}` });
   };
   let media: HTMLElement;
@@ -320,7 +320,9 @@ function mediaPanel(doc: Doc, m: MediaInput): HTMLElement {
   }
   const notes = [
     m.videoUrl !== undefined && !showVideo ? h(doc, 'a', { class: 'media-note', href: m.route() }, 'Play the recording from this step') : null,
-    m.video && !('file' in m.video) ? h(doc, 'div', { class: 'media-note' }, 'Recording left out: a secret may have been on screen.') : null,
+    m.video && !('file' in m.video)
+      ? h(doc, 'div', { class: 'media-note' }, 'memory' in m.video ? 'Recording left out: a remembered value was on screen.' : 'Recording left out: a secret may have been on screen.')
+      : null,
     ...(m.video ? [] : m.warnings.map((w) => h(doc, 'div', { class: 'media-note' }, `No recording: ${w}`))),
   ].filter((n): n is HTMLElement => n !== null);
   return h(doc, 'div', { class: 'video-panel' },

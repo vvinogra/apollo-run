@@ -76,7 +76,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** it is sent as an image; a larger one is given by path only
 
 ### Requirement: Trace masking
-`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut; shorter values are not masked. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list.
+`inspect_trace` SHALL mask every secret value the server knows and every remembered value of 3 or more characters it finds in the trace before any text is cut. It SHALL NOT send a screenshot of a step whose records hold a secret or remembered value (masked, or as a placeholder), nor of a later step on that device, nor of an attempt with a remembered value it could not confirm, whose key it SHALL list; any attempt's key the shown attempt's `memoryMasked` does not name counts as not confirmed.
 
 #### Scenario: Secret on the screen
 - **WHEN** the selected step's element list holds a secret value and the agent asks for its screenshot
@@ -93,6 +93,14 @@ When the user-level config sets a cost total for the server, the runs of one ser
 #### Scenario: Value not confirmed
 - **WHEN** a remember step's selector reads a text of the value's length on one recorded screen only and no later step uses the value
 - **THEN** that text is masked, the key is listed in `unmaskedMemory`, and no screenshot of the attempt is sent
+
+#### Scenario: Attempt the runner did not mask
+- **WHEN** attempt 1's events have no `memoryMasked` and attempt 2, which the runner masked, remembered `code`
+- **THEN** inspecting attempt 1 lists `code` in `unmaskedMemory` and sends no screenshot of it; once the runner masked attempt 1 for `code` too, nothing is listed; an older runner's `memoryMasked: true` counts as attempt 1's own keys only
+
+#### Scenario: Remask that failed
+- **WHEN** attempt 1's result line says `memoryMasked: ["code"]` and attempt 2 also remembered `token`
+- **THEN** inspecting attempt 1 lists `token`, not `code`, and sends no screenshot of it; a second call reads attempt 2 again only once its file changed
 
 ### Requirement: Installer
 `appolo mcp install` SHALL add the server to a coding agent's MCP config (Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI), the user's unless the project scope is asked for, keeping every other byte, backing the file up to the user's state directory, writing atomically and changing nothing when run again. It SHALL write nothing when the file does not parse or a symlink leads outside home and the project. `uninstall` SHALL remove only its entry.
@@ -130,7 +138,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
-`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config only, and a session SHALL be released on request, when idle and at shutdown.
+`observe` SHALL return a screenshot and compact hierarchy and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set
@@ -161,7 +169,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** its device is released and later calls on it say the session ended
 
 ### Requirement: Host session app
-A host session SHALL be for one of the workspace envs' apps; a session for another app, or with no app, SHALL need the user-level config's opt-in, and system apps and browsers SHALL NOT be a session's app without it even when an env names them.
+A host session SHALL be for one of the workspace envs' apps; a session for another app SHALL need `other-apps`, one with no app `other-apps` or `leave-app`, in the user-level config's `allow:`, and system apps and browsers SHALL NOT be a session's app without `other-apps` even when an env names them.
 
 #### Scenario: Another app
 - **WHEN** acquire_device names an app that no workspace env has as its app, or a browser or the settings app that an env names, and the user's config does not allow other apps
@@ -170,6 +178,10 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 #### Scenario: No app
 - **WHEN** acquire_device names no app, no env names one for the device's platform, and the user's config allows neither other apps nor leaving the app
 - **THEN** the call is refused and no device is leased
+
+#### Scenario: Opt-in in the workspace config
+- **WHEN** the workspace `appolo.config.yaml` has `allow: [other-apps, clear-state]`
+- **THEN** it grants nothing: acquire_device for another app is refused and act refuses clearState
 
 ### Requirement: Host session boundary
 `act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.

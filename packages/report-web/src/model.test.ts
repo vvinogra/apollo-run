@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
+  EVENTS_FILE,
+  jsonlSink,
   RunBudget,
   formatUsd as runnerFormatUsd,
   formatUsdAgainst as runnerFormatUsdAgainst,
@@ -1146,4 +1151,38 @@ test('compareRuns puts runs in progress first; parseRunList keeps the flag only 
   // Never both.
   assert.equal(parsed[4]!.inProgress, true);
   assert.equal('unfinished' in parsed[4]!, false);
+});
+
+test('the runner\'s rewritten events.jsonl (a value shown before its remember step, masked at finish) still builds the timeline (appolo-gqi.6)', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-report-masked-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = { file: 'tests/pair.yaml', flows: [] };
+  const observe = (index: number, n: number, text: string): TestEvent => ({
+    type: 'agent', index,
+    event: { type: 'observe', hash: `h${n}`, observation: { screenshot: new Uint8Array([0x89, n]), hierarchy: [textView('pair_code', text)], foregroundApp: 'com.example', takenAt: n } },
+  } as TestEvent);
+  const end = (index: number, kind: string, text: string, message: string) => ({ index, kind, text, source, status: 'passed', message, usage: {}, meteredCostUsd: 0, actionsUsed: 0, durationMs: 10 });
+  const steps = [end(0, 'action', 'Open the pairing screen', `the code ${REMEMBERED} is shown`), end(1, 'remember', 'remember code: text of id:pair_code', 'remembered code (6 characters) from "id:pair_code"')];
+  const sink = jsonlSink(dir);
+  for (const e of [
+    { type: 'step-start', index: 0, kind: 'action', text: 'Open the pairing screen', source },
+    observe(0, 1, 'Welcome'),
+    observe(0, 2, REMEMBERED),
+    { type: 'step-end', step: steps[0] },
+    { type: 'step-start', index: 1, kind: 'remember', text: 'remember code: text of id:pair_code', source },
+    { type: 'step-end', step: steps[1] },
+  ]) sink.onEvent!(e as TestEvent);
+  const result = { testId: 'pair', status: 'passed', message: '', steps, assertions: [], durationMs: 20 } as unknown as TestResult;
+  await sink.finish(result, { redactMemory: (text) => text.replaceAll(REMEMBERED, '${memory.code}') });
+
+  const raw = await readFile(path.join(dir, EVENTS_FILE), 'utf8');
+  assert.ok(!raw.includes(REMEMBERED));
+  const { records, badLines } = parseJsonl(raw);
+  assert.equal(badLines, 0);
+  const timeline = buildTimeline(records);
+  assert.deepEqual(timeline.steps.map((s) => [s.kind, s.status]), [['action', 'passed'], ['remember', 'passed']]);
+  assert.deepEqual(timeline.steps[0]!.shots, [{ file: 'screenshot-0001.png' }, { omitted: true }], 'the screen that showed the value is left out');
+  assert.equal(timeline.steps[0]!.message, 'the code ${memory.code} is shown');
+  assert.equal(timeline.result?.status, 'passed');
+  assert.deepEqual((await readdir(dir)).sort(), [EVENTS_FILE, 'screenshot-0001.png']);
 });

@@ -57,9 +57,11 @@ test('buildTimeline: only video files runTest names, each with its own role; omi
     { type: 'video', file: 'video.mp4' },
     { type: 'video', file: 'video.mp4', startedAt: Number.NaN },
     { type: 'video', omitted: 'secret', device: 'bob' },
+    { type: 'video', omitted: 'memory', device: 'carol' },
     { type: 'video', file: `video-${'a'.repeat(300)}.mp4`, device: 'a'.repeat(300), startedAt: 1 },
   ]);
-  assert.deepEqual(t.videos, [{ file: 'video-alice.mp4', device: 'alice', startedAt: 1 }, { omitted: true, device: 'bob' }]);
+  assert.deepEqual(t.videos, [{ file: 'video-alice.mp4', device: 'alice', startedAt: 1 }, { omitted: true, device: 'bob' }, { omitted: true, memory: true, device: 'carol' }]);
+  assert.equal(t.recordingWarnings, undefined, 'a video left out for a remembered value is no recording warning');
   const many = buildTimeline(Array.from({ length: 40 }, () => ({ type: 'video', file: 'video.mp4', startedAt: 1 })));
   assert.equal(many.videos!.length, MAX_VIDEOS);
 });

@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import type { ActionPolicy } from '@appolo/agent';
-import { DEFAULT_BUDGETS, insideWorkspace } from '@appolo/runner';
+import { ALLOW_NAMES, allowPolicy, DEFAULT_BUDGETS, insideWorkspace, loadAllowConfig, type AllowName, type WorkspaceFrom } from '@appolo/runner';
 import { YamlSource, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
 
@@ -31,7 +31,8 @@ export const MAX_CONFIG_SERVER_COST_USD = 10_000;
 
 /**
  * What host-agent `act` may do beyond the session's app, on top of the planner's default policy
- * (`flashPolicy`: everything here denied). Only the user grants these, in `mcp.allow`; a tool
+ * (`flashPolicy`: everything here denied). Only the user grants these, with the top-level `allow:`
+ * of the user-level config (the list `appolo run` reads: ALLOW_NAMES, loadAllowConfig); a tool
  * argument never does.
  */
 export type HostAllow = Required<Omit<ActionPolicy, 'appIds' | 'allowedActions'>>;
@@ -46,80 +47,94 @@ export const DEFAULT_HOST_ALLOW: Readonly<HostAllow> = {
   allowBiometrics: false,
 };
 
-/** `mcp.allow` keys and the ActionPolicy field each one sets. */
-export const HOST_ALLOW_KEYS = {
-  deep_links: 'allowDeepLinks',
-  set_permissions: 'allowSetPermissions',
-  clear_state: 'allowClearState',
-  leave_app: 'allowLeaveApp',
-  device_settings: 'allowDeviceSettings',
-  biometrics: 'allowBiometrics',
-} as const satisfies Record<string, keyof HostAllow>;
-
-/**
- * The `mcp.allow` key that lets `acquire_device` name an app no workspace env has as its `app:`
- * (a browser, the settings app, ...). Not an ActionPolicy field: it widens which app a session is
- * for, not what `act` may do. Without it a session is only ever for an env's app.
- */
-export const OTHER_APPS_KEY = 'other_apps';
-
-/** Every `mcp.allow` key. */
-export const MCP_ALLOW_KEYS: readonly string[] = [...Object.keys(HOST_ALLOW_KEYS), OTHER_APPS_KEY];
-
 /** The `mcp:` section of the user-level config. Unknown keys are an error, so a typo is not ignored. */
 const McpSection = z.strictObject({
   max_run_cost_usd: z.number().positive().max(MAX_CONFIG_RUN_COST_USD).optional(),
   max_concurrent_runs: z.number().int().min(1).max(MAX_CONCURRENT_RUNS).optional(),
   max_server_cost_usd: z.number().positive().max(MAX_CONFIG_SERVER_COST_USD).optional(),
-  allow: z.strictObject(Object.fromEntries(MCP_ALLOW_KEYS.map((key) => [key, z.boolean().optional()]))).optional(),
 });
 
 export interface LoadedRunLimits {
   limits: RunLimits;
-  /** What host-agent `act` may do beyond the session's app (`mcp.allow`); DEFAULT_HOST_ALLOW otherwise. */
+  /** The opt-ins the user-level config's `allow:` grants (loadAllowConfig), in ALLOW_NAMES order. */
+  names: AllowName[];
+  /** What host-agent `act` may do beyond the session's app (from `names`); DEFAULT_HOST_ALLOW otherwise. */
   allow: HostAllow;
-  /** `mcp.allow.other_apps`: acquire_device may name an app that is no workspace env's `app:`. Default false. */
+  /** `other-apps`: acquire_device may name an app that is no workspace env's `app:`. Default false. */
   allowOtherApps: boolean;
-  /** Where they came from, for messages: the file, or `defaults`. */
+  /** Where the limits (the `mcp:` section) came from, for messages: the file, or `defaults`. */
   source: string;
-  /** Set when the file's `mcp:` section was ignored, and why. */
-  ignored?: string;
+  /** Where the opt-ins (`names`) came from, for messages: the user-level config, or `none` when it grants none. */
+  allowSource: string;
+  /** Config that was not honoured, and why, one warning each: an untrusted `mcp:` section or `allow:`. */
+  ignored: string[];
+}
+
+/**
+ * The message for a legacy `mcp.allow` (before appolo-n72.8 host mode read its opt-ins there, as a
+ * map of snake_case names): where they went, with the list its true entries would be.
+ */
+function movedAllow(old: unknown): string {
+  const names = typeof old === 'object' && old !== null && !Array.isArray(old)
+    ? Object.entries(old).filter(([, on]) => on === true).map(([k]) => k.replaceAll('_', '-')).filter((k) => Object.hasOwn(ALLOW_NAMES, k))
+    : [];
+  return 'mcp.allow is no longer read: opt-ins moved to the top-level allow: list of the user-level config, ' +
+    `and their names are kebab-case now (clear_state is clear-state); write allow: [${names.length ? names.join(', ') : 'clear-state, leave-app'}] at the top level instead`;
 }
 
 /**
  * The run limits: the `mcp:` section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`
  * or `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from),
- * over DEFAULT_RUN_LIMITS, and its `allow:` (host-agent opt-ins) over DEFAULT_HOST_ALLOW and no
- * other apps. A user config inside the workspace or its git checkout (HOME in the checkout) arrives
- * through pull requests like the workspace config, so its section is ignored; the workspace config
- * (`appolo.config.yaml`) is never read for limits or opt-ins. An invalid section is an error, not a
- * fallback.
+ * over DEFAULT_RUN_LIMITS; and the host-agent opt-ins: the same file's top-level `allow:`
+ * (loadAllowConfig, the list and trust rule of `appolo run` and this server's runs) over
+ * DEFAULT_HOST_ALLOW and no other apps. A user config inside the workspace or its git checkout
+ * (HOME in the checkout) arrives through pull requests like the workspace config, so its section
+ * and its `allow:` are ignored, with a warning; the workspace config (`appolo.config.yaml`) is never
+ * read for limits, and its `allow:` grants nothing. Without a workspace (none found, or its config
+ * does not load), "inside" is judged from where it was looked for (`from`: the directory it would
+ * be loaded from, the cwd's checkout); without `from` either, neither is trusted. An invalid section
+ * or `allow:` is an error, not a fallback; a legacy `mcp.allow` says where the opt-ins went.
  */
-export async function loadRunLimits(userConfigPath: string | undefined, workspace: Workspace | undefined): Promise<LoadedRunLimits> {
-  const defaults: LoadedRunLimits = { limits: { ...DEFAULT_RUN_LIMITS }, allow: { ...DEFAULT_HOST_ALLOW }, allowOtherApps: false, source: 'defaults' };
-  if (userConfigPath === undefined || !(await stat(userConfigPath).catch(() => undefined))?.isFile()) return defaults;
+export async function loadRunLimits(userConfigPath: string | undefined, workspace: Workspace | undefined, from?: WorkspaceFrom): Promise<LoadedRunLimits> {
+  const granted = await loadAllowConfig({
+    ...(userConfigPath !== undefined ? { userConfigPath } : {}),
+    ...(workspace ? { workspace } : {}),
+    ...(from ? { from } : {}),
+  });
+  const out: LoadedRunLimits = {
+    limits: { ...DEFAULT_RUN_LIMITS },
+    names: granted.names,
+    allow: { ...DEFAULT_HOST_ALLOW, ...allowPolicy(granted.names) },
+    allowOtherApps: granted.names.includes('other-apps'),
+    source: 'defaults',
+    allowSource: granted.names.length && userConfigPath !== undefined ? userConfigPath : 'none',
+    ignored: [...granted.ignored],
+  };
+  if (userConfigPath === undefined || !(await stat(userConfigPath).catch(() => undefined))?.isFile()) return out;
   const { data } = await YamlSource.read(userConfigPath);
-  if (data === null || data === undefined) return defaults;
+  if (data === null || data === undefined) return out;
   if (typeof data !== 'object' || Array.isArray(data)) throw new Error(`${userConfigPath}: must be a mapping`);
   const raw = (data as Record<string, unknown>).mcp;
-  if (raw === undefined || raw === null) return defaults;
-  if (await insideWorkspace(workspace, userConfigPath)) {
-    return { ...defaults, ignored: `${userConfigPath} is inside the workspace or its git checkout, so its mcp: section is not trusted` };
+  if (raw === undefined || raw === null) return out;
+  if (!workspace && !from) {
+    out.ignored.unshift(`${userConfigPath}: no workspace was loaded and where to look for one is unknown, so its mcp: section is not trusted`);
+    return out;
   }
+  const inside = await insideWorkspace(workspace, userConfigPath, from);
+  if (inside) {
+    out.ignored.unshift(inside === 'home'
+      ? `${userConfigPath} is in a home directory that is part of a workspace (appolo.config.yaml, or .appolo/ with tests, flows, env or suites, in it or above it: a copy of a checkout), so its mcp: section is not trusted`
+      : `${userConfigPath} is inside the workspace${workspace ? '' : ' (the directory it would be loaded from)'} or its git checkout, so its mcp: section is not trusted`);
+    return out;
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw) && 'allow' in raw) throw new Error(`${userConfigPath}: invalid mcp: section: ${movedAllow((raw as { allow: unknown }).allow)}`);
   const parsed = McpSection.safeParse(raw);
   if (!parsed.success) throw new Error(`${userConfigPath}: invalid mcp: section: ${z.prettifyError(parsed.error)}`);
-  const allow: HostAllow = { ...DEFAULT_HOST_ALLOW };
-  for (const [key, field] of Object.entries(HOST_ALLOW_KEYS)) {
-    if (parsed.data.allow?.[key] === true) allow[field] = true;
-  }
-  return {
-    allow,
-    allowOtherApps: parsed.data.allow?.[OTHER_APPS_KEY] === true,
-    limits: {
-      maxRunCostUsd: parsed.data.max_run_cost_usd ?? DEFAULT_RUN_LIMITS.maxRunCostUsd,
-      maxConcurrentRuns: parsed.data.max_concurrent_runs ?? DEFAULT_RUN_LIMITS.maxConcurrentRuns,
-      ...(parsed.data.max_server_cost_usd !== undefined ? { maxServerCostUsd: parsed.data.max_server_cost_usd } : {}),
-    },
-    source: userConfigPath,
+  out.limits = {
+    maxRunCostUsd: parsed.data.max_run_cost_usd ?? DEFAULT_RUN_LIMITS.maxRunCostUsd,
+    maxConcurrentRuns: parsed.data.max_concurrent_runs ?? DEFAULT_RUN_LIMITS.maxConcurrentRuns,
+    ...(parsed.data.max_server_cost_usd !== undefined ? { maxServerCostUsd: parsed.data.max_server_cost_usd } : {}),
   };
+  out.source = userConfigPath;
+  return out;
 }

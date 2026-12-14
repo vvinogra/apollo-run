@@ -1,14 +1,16 @@
 import path from 'node:path';
 import type { ActionPolicy } from '@appolo/agent';
-import { YamlSource, type Workspace } from '@appolo/spec';
-import { insideWorkspace, isFile } from './models-config.js';
+import { APPOLO_DIR, CONFIG_FILE, YamlSource, type Workspace } from '@appolo/spec';
+import { insideWorkspace, isFile, type WorkspaceFrom } from './models-config.js';
 
 /**
- * The live agent's opt-ins a run can grant (appolo-va1.10): the names (`appolo run --allow <list>`,
- * the user-level config's `allow:`) and the ActionPolicy fields they set. By default the agent may
- * do none of these. The CLI parses `--allow` with parseAllow and passes the names as
- * `RunFromOptions.allow`; runFromOptions merges them with the user-level config's (loadAllowConfig).
- * The MCP server passes none: a tool call cannot grant an opt-in.
+ * The opt-ins (appolo-va1.10, appolo-n72.8): one list for everything the user can let the agent do
+ * beyond the default policy, for `appolo run --allow <list>`, the user-level config's top-level
+ * `allow:` (loadAllowConfig), the MCP server's runs and its host mode (acquire_device / act). Each
+ * name maps to the ActionPolicy field it sets, or to null for an opt-in that is no policy field. By
+ * default the agent may do none of these. The CLI parses `--allow` with parseAllow and passes the
+ * names as `RunFromOptions.allow`; runFromOptions merges them with the user-level config's. The MCP
+ * server takes none from tool input: its runs and host sessions get only the user-level config's.
  */
 export const ALLOW_NAMES = {
   /** `launch_app` with `clearState` (wipes the app's data). */
@@ -18,14 +20,25 @@ export const ALLOW_NAMES = {
   /** Answering fingerprint / Face ID prompts (`biometric`). */
   'biometrics': 'allowBiometrics',
   'deep-links': 'allowDeepLinks',
+  /** `set_permissions`; in host mode also more than back on a permission prompt. */
   'set-permissions': 'allowSetPermissions',
-  /** `home` and `press_key` with a key that leaves the app. */
+  /**
+   * `home` and `press_key` with a key that leaves the app; in host mode also touches in the system
+   * bars, staying outside the app and a session with no app.
+   */
   'leave-app': 'allowLeaveApp',
-} as const satisfies Record<string, keyof ActionPolicy>;
+  /**
+   * Host mode only: a session for an app no workspace env names, a system app or browser, or with
+   * no app. Not a policy field; a run's apps are always its env's, so it changes nothing for a run.
+   */
+  'other-apps': null,
+} as const satisfies Record<string, keyof ActionPolicy | null>;
 
 export type AllowName = keyof typeof ALLOW_NAMES;
+/** The ActionPolicy fields the names set. */
+export type AllowField = NonNullable<(typeof ALLOW_NAMES)[AllowName]>;
 /** What a run passes as `SuiteTestOptions.allow`. */
-export type AllowPolicy = { -readonly [K in (typeof ALLOW_NAMES)[AllowName]]?: boolean };
+export type AllowPolicy = { -readonly [K in AllowField]?: boolean };
 
 const VALID = Object.keys(ALLOW_NAMES) as AllowName[];
 
@@ -55,10 +68,13 @@ export function mergeAllow(a: readonly AllowName[], b: readonly AllowName[]): Al
   return VALID.filter((n) => all.has(n));
 }
 
-/** The ActionPolicy opt-ins the names grant. */
+/** The ActionPolicy opt-ins the names grant (`other-apps` is none). */
 export function allowPolicy(names: readonly AllowName[]): AllowPolicy {
   const policy: AllowPolicy = {};
-  for (const n of names) policy[ALLOW_NAMES[n]] = true;
+  for (const n of names) {
+    const field = ALLOW_NAMES[n];
+    if (field !== null) policy[field] = true;
+  }
   return policy;
 }
 
@@ -91,18 +107,29 @@ export interface LoadAllowConfigOptions {
   /** The `--models` file, absolute (resolved against the cwd). */
   flagPath?: string;
   workspace?: Workspace;
+  /**
+   * Where the workspace was looked for (its `cwd` and `home`): without a workspace (none found, or
+   * its config does not load), the user-level config is checked against the directory it would
+   * have been loaded from and the cwd's git checkout (insideWorkspace). Without a workspace and
+   * without this, whether the config is in a checkout is unknown: its `allow:` grants nothing.
+   */
+  from?: WorkspaceFrom;
 }
 
 /**
  * The opt-ins granted by config: the top-level `allow:` of the user-level config
  * (`$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`), read whichever
- * models config the run uses. Only that file can grant them, and only when it is outside the
+ * models config the run uses. `appolo run`, the MCP server's runs and its host mode (loadRunLimits)
+ * all read it here, so one list grants both and the names are validated once. Only that file can grant them, and only when it is outside the
  * workspace and its git checkout (insideWorkspace, the `--models` check): the workspace
  * `appolo.config.yaml`, and a user-level config in the checkout (HOME or XDG_CONFIG_HOME pointing
- * into it, or a symlink into it), arrive through pull requests, so an `allow:` in them is ignored,
+ * into it, or a symlink into it, or a home whose `.appolo/` holds a workspace's directories: a
+ * copy of a checkout), arrive through pull requests, so an `allow:` in them is ignored,
  * with a warning (it grants nothing). An `allow:` in a `--models` file is ignored too, with a
- * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source; the caller
- * merges the two. An invalid `allow:` in the user-level config throws.
+ * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source (appolo run
+ * only); the caller merges the two. An invalid `allow:` in the user-level config throws. Without a
+ * workspace (none found, or its config does not load), the check is made from where it was looked
+ * for (`from`), and without that the `allow:` grants nothing, with a warning saying why.
  */
 export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<AllowConfig> {
   const out: AllowConfig = { names: [], ignored: [] };
@@ -110,10 +137,21 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
   if (user !== undefined && path.isAbsolute(user) && (await isFile(user))) {
     const raw = await readAllowKey(user);
     if (raw !== undefined) {
-      if (await insideWorkspace(opts.workspace, user)) {
-        out.ignored.push(`${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; use --allow`);
+      if (!opts.workspace && !opts.from) {
+        out.ignored.push(`${user}: allow: is ignored: no workspace was loaded and where to look for one is unknown, so whether this user-level config is inside a checkout cannot be checked`);
       } else {
-        out.names = allowValue(raw, `${user}: allow`);
+        const inside = await insideWorkspace(opts.workspace, user, opts.from);
+        if (inside === 'home') {
+          out.ignored.push(`${user}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (${CONFIG_FILE}, or ${APPOLO_DIR}/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (appolo run also takes --allow)`);
+        } else if (inside) {
+          out.ignored.push(
+            opts.workspace
+              ? `${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`
+              : `${user}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${opts.from!.cwd}, so it is untrusted; move it outside the checkout (appolo run also takes --allow)`,
+          );
+        } else {
+          out.names = allowValue(raw, `${user}: allow`);
+        }
       }
     }
   }
@@ -125,7 +163,7 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
   const ws = opts.workspace?.configPath;
   // A workspace config that cannot be read is reported by the workspace and models loaders.
   if (ws && ws !== user && ws !== flag && (await isFile(ws)) && (await readAllowKey(ws).catch(() => undefined)) !== undefined) {
-    out.ignored.push(`${ws}: allow: is ignored: the workspace config is untrusted; use --allow or the user-level config`);
+    out.ignored.push(`${ws}: allow: is ignored: the workspace config is untrusted; use the user-level config (appolo run also takes --allow)`);
   }
   return out;
 }

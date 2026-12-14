@@ -152,8 +152,9 @@ then shows the video instead of the screenshot:
   download the whole file; CSP `media-src 'self'`). A refresh after live events that shows the same
   video from the same step keeps the player, so a playing video is not cut off.
 - Choosing a screenshot (its thumbnail) shows that screenshot, with a link back to the video.
-- A recording the CLI left out because a secret may have been on screen (`{ omitted: 'secret' }`),
-  one it could not keep (`{ omitted: 'error' }`), one not made because the test uses secrets, or
+- A recording the CLI left out because a secret may have been on screen (`{ omitted: 'secret' }`)
+  or because a screenshot of the attempt showed a remembered value (`{ omitted: 'memory' }`), one
+  it could not keep (`{ omitted: 'error' }`), one not made because the test uses secrets, or
   one that did not start or stop cleanly (a `recording` event: a real iOS device, scrcpy missing),
   is said so under the screenshots. Runs recorded by an older runner have no step times: the video
   then plays from its start.
@@ -182,9 +183,15 @@ then shows the video instead of the screenshot:
   that cannot be read, gets no reason either.
 - A value a later step uses (`${memory.x}` in its goal or assertion) is not hidden: the text the
   agent typed, its reasoning and an assertion's message can hold it, as they can any other text.
-- The hiding happens in the viewer only. The runner's own files (`summary.json`, `events.jsonl`)
-  still hold the value, and the viewer serves them as they are under `/files/`. Keeping it out of
-  those files is a runner change, tracked as `appolo-ins.5`.
+- The runner masks remembered values in its own files too (`appolo-ins.5`), and when an attempt
+  finishes it rewrites its `events.jsonl` with every value masked, also in the events written
+  before the value was read, leaving out each screenshot whose screen showed it as text
+  (`appolo-gqi.6`; the event's screenshot is `{ omitted: 'memory' }`, shown like one left out for a
+  secret), and its video (`{ omitted: 'memory' }`). Once a test's attempts end, an earlier
+  attempt is masked again with the values the later ones remembered (an attempt that failed
+  before its `remember` step while the code was on screen), so the attempt tabs read clean files
+  too. An attempt whose process exited before it finished, or an older runner's files, can still
+  hold the value, and the viewer serves the files as they are under `/files/`.
 
 ## Layout
 
@@ -222,6 +229,23 @@ and sent with the same guarantees as a whole file. A range that starts at or pas
 `bytes=-0`, gets 416 with `Content-Range: bytes */<size>`. Several ranges, another unit, a malformed
 or invalid range (`b` < `a`), a request with `If-Range` (there is no ETag to match) and HEAD get
 the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
+
+## Tests
+
+- `npm test -w @appolo/report-web`: the model, views, live feed and video sync in Node with fakes
+  (no DOM), and the server over HTTP. `src/report-web-spec.test.ts` maps every scenario of the
+  report-web spec to the tests that cover it and fails when one is missing or renamed.
+- `npm run test:e2e-report` (after `npm run build`; `npm test` runs it too): the viewer in headless
+  Chromium through Playwright (`scripts/e2e/report-web.test.mjs`). It runs `appolo run` on fake
+  devices with scripted models into a temp artifacts dir, serves it with `serveReport` and drives
+  the page: run list to timeline, a step's screenshot, verdict source, cost and cache, a failed
+  test, remembered values and secrets in no page or response, the session token, a recording that
+  seeks per step (byte ranges, the screenshot over it until seeked, the step played marked), and a
+  run in progress that gains a step without a reload. Playwright is not a dependency: it is loaded
+  from `NODE_PATH` or a global install, and without it, or when Chromium does not launch, the
+  tests are skipped with the reason. The video test needs `ffmpeg` with libx264 on PATH (it makes
+  the recording), else it is skipped. `APPOLO_E2E_SHOTS=<dir>` saves a screenshot of each page
+  checked there, for debugging; they are not committed.
 
 ## Not yet
 

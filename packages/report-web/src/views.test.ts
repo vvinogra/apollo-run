@@ -108,7 +108,7 @@ test('test view opens the failing step by default; an omitted screenshot is not 
   assert.equal(selected.attrs.get('href'), '#/run/nightly/test/login/step/1');
   assert.match(selected.textContent, /failed tap: no element/);
   assert.equal(elements(el, 'img').length, 0);
-  assert.match((el as unknown as FakeNode).textContent, /a secret may be on screen/);
+  assert.match((el as unknown as FakeNode).textContent, /a secret or remembered value may be on screen/);
 });
 
 test('test view without events', () => {
@@ -546,6 +546,10 @@ test('test view: a recording left out, or one that failed, is said so; without a
   const omitted = loginView(recorded({ type: 'video', omitted: 'secret' }), { step: 0 });
   assert.equal(elements(omitted, 'video').length, 0);
   assert.deepEqual(byClass(omitted, 'media-note').map((n) => n.textContent), ['Recording left out: a secret may have been on screen.']);
+  // Left out because a screenshot of the attempt showed a remembered value (the runner's sink).
+  const memory = loginView(recorded({ type: 'video', omitted: 'memory' }), { step: 0 });
+  assert.equal(elements(memory, 'video').length, 0);
+  assert.deepEqual(byClass(memory, 'media-note').map((n) => n.textContent), ['Recording left out: a remembered value was on screen.']);
   const failed = loginView(recorded({ type: 'recording', phase: 'start', message: `screen recording did not start on X: ${HOSTILE}` }), { step: 0 });
   assertInert(failed);
   assert.deepEqual(byClass(failed, 'media-note').map((n) => n.textContent), [`No recording: screen recording did not start on X: ${HOSTILE}`]);

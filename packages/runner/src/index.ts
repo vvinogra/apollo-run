@@ -72,6 +72,7 @@ export {
   type NetworkSummary,
   type RoleDevice,
   type RunTestInput,
+  type SinkFinish,
   type StepPhase,
   type StepRecord,
   type TeardownResult,
@@ -166,6 +167,7 @@ export {
   type LoadModelsConfigOptions,
   type ModelsConfigSource,
   type ModelsConfigSourceKind,
+  type WorkspaceFrom,
 } from './models-config.js';
 export { EVENTS_FILE, jsonlSink, type JsonlSinkOptions } from './sink.js';
 export {

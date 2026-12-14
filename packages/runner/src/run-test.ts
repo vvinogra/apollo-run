@@ -4,7 +4,7 @@ import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryIn
 import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
-import { MemoryError, TestMemory } from './memory.js';
+import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
@@ -171,9 +171,15 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * message names the selector and the value's length, never the text, and a failed read lists the
  * matches' roles and ids only. The model still sees the values in the goals it is given. A value
  * can be on screen before its `remember` step reads it: the final result is redacted again with
- * every stored value, but events sent before the read (agent events such as an `observe` of that
- * screen, and the earlier steps' `step-start`, `step-end` and `assertion` events) keep it, since an
- * event cannot be recalled once the sink has it. Events from the read on are masked.
+ * every stored value. Events sent before the read (agent events such as an `observe` of that
+ * screen, and the earlier steps' `step-start`, `step-end` and `assertion` events) were sent with
+ * it, since an event cannot be recalled once the sink has it; so `finish` gives the sink the
+ * memory's redact (`SinkFinish.redactMemory`, only when memory holds values) to mask what it
+ * stored: jsonlSink rewrites the attempt's events.jsonl and network.har through it (see sink.ts).
+ * An `onEvent` observer that saw those events live (a progress feed) keeps them. Events from the
+ * read on are masked as they are sent. A value one attempt read can be on screen in another (an
+ * attempt that failed before its `remember` step): runSuite masks every attempt's saved files
+ * with the values of all attempts of the test (`ArtifactSink.remask`, `RunTestInput.memory`).
  *
  * Video (`recordVideo`): each device's screen is recorded into `artifactsDir` (`video.mp4`, or
  * `video-<role>.mp4` per role of a multi-device test), started once the test will run, before its
@@ -192,7 +198,9 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * clock, so a viewer can find a step's time in the video. The test's timeout clock is paused while
  * recordings start and stop (TestBudget.pauseTimeout), so a slow recorder never times a test out;
  * that time still counts in `durationMs`. Remembered values (`${memory.x}`) do not stop a recording,
- * as they do not stop screenshots: they are not secrets.
+ * as they do not stop screenshots: they are not secrets. But an attempt one of whose screenshots
+ * the sink withholds for showing a remembered value (see sink.ts) keeps no video either: the same
+ * pixels are in it.
  *
  * Sink: an `onEvent` that throws does not affect the test: the error is swallowed and counted in
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
@@ -464,8 +472,11 @@ export interface ArtifactSink {
    * dropped. A throw here is swallowed (counted in `TestResult.eventErrors`): it never fails the test.
    */
   onEvent?(event: TestEvent): void;
-  /** Called exactly once, also after an abort or an unexpected error. A throw becomes a SinkError. */
-  finish(result: TestResult): void | Promise<void>;
+  /**
+   * Called exactly once, also after an abort or an unexpected error. A throw becomes a SinkError.
+   * `saved` is what the sink must still do to what it already stored (see SinkFinish).
+   */
+  finish(result: TestResult, saved?: SinkFinish): void | Promise<void>;
   /**
    * The files this sink wrote for the test (screenshots, logs, video), as CI should resolve them.
    * runSuite reads it once, after `finish`, and puts the paths in the test's report entry (JUnit
@@ -479,6 +490,34 @@ export interface ArtifactSink {
    * no one would ever rename or delete the files.
    */
   readonly handlesVideo?: true;
+  /**
+   * Called by runSuite once every attempt of the test has ended, after `finish`, when another
+   * attempt remembered a value this attempt's memory does not hold (a value one attempt read can be
+   * on screen in another, such as one that failed before its `remember` step): `redact` masks every
+   * value any attempt of the test remembered. The sink masks what it stored again, as `finish` does
+   * with `SinkFinish.redactMemory` (jsonlSink rewrites events.jsonl and the HAR, withholds
+   * screenshots and the video). runSuite reads `artifacts()` again after it. `keys` names the values
+   * `redact` masks, sorted (as `SinkFinish.memoryKeys`). A throw is a sink problem; the test keeps
+   * its result.
+   */
+  remask?(redact: (text: string) => string, keys: readonly string[]): void | Promise<void>;
+}
+
+/** What runTest asks of a sink at `finish`, about the events it already got. */
+export interface SinkFinish {
+  /**
+   * Set when the attempt's memory holds values: TestMemory.redact, which replaces every stored
+   * value with its `${memory.x}` placeholder. Events sent before the `remember` step that read a
+   * value (an observation of the screen that showed it, the model's reasoning about it) still hold
+   * it; a sink that stored them masks them with this (jsonlSink rewrites its events.jsonl).
+   */
+  redactMemory?: (text: string) => string;
+  /**
+   * The names of the values `redactMemory` masks, sorted (TestMemory.names), never the values:
+   * jsonlSink records them on the rewritten result line (`memoryMasked`), so a reader knows which
+   * keys the file was masked for. Without it, a rewrite records an empty list.
+   */
+  memoryKeys?: readonly string[];
 }
 
 /** `sink.finish` threw: the test's result is kept on the error. */
@@ -564,6 +603,13 @@ export interface RunTestInput {
   artifactsDir?: string;
   /** How long one startRecording or stopRecording call may take. Default 10000 ms. */
   recordingTimeoutMs?: number;
+  /**
+   * The attempt's shared memory: empty, one per attempt. Default a new one. runSuite passes its
+   * own, so that it still holds the values after runTest returns or throws: it masks the other
+   * attempts' saved files with them (ArtifactSink.remask), and a sink it has to finish itself after
+   * a runner error gets them as `SinkFinish.redactMemory`.
+   */
+  memory?: TestMemory;
 }
 
 export const DEFAULT_GRACE_MS = 2_000;
@@ -590,31 +636,6 @@ function mapStrings<T>(value: T, f: (s: string) => string): T {
   if (Array.isArray(value)) return value.map((v: unknown) => mapStrings(v, f)) as T;
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapStrings(v as unknown, f)])) as T;
-  }
-  return value;
-}
-
-/**
- * Fields whose values are names, ids, hashes or fixed words rather than text from the screen, the
- * model or the typed actions: `redactDeep` leaves them alone, so a short remembered value (`123`)
- * never garbles a screenshot hash, a model id or a discriminant.
- */
-const KEEP_FIELDS = new Set([
-  'type', 'kind', 'status', 'cause', 'verdict', 'outcome', 'hash', 'before', 'after',
-  'modelId', 'role', 'foregroundApp', 'appId', 'secret', 'source', 'device', 'testId', 'phase', 'budgetScope',
-]);
-
-/**
- * `value` with `redact` applied to every string in it, through arrays and plain objects, except the
- * fields in KEEP_FIELDS. Binary data and other objects pass through unchanged.
- */
-function redactDeep<T>(value: T, redact: (text: string) => string): T {
-  if (typeof value === 'string') return redact(value) as T;
-  if (Array.isArray(value)) return value.map((v: unknown) => redactDeep(v, redact)) as T;
-  if (value && typeof value === 'object' && !ArrayBuffer.isView(value)) {
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return value;
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, KEEP_FIELDS.has(k) ? v : redactDeep(v as unknown, redact)])) as T;
   }
   return value;
 }
@@ -778,7 +799,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     return d;
   };
   /** Shared memory of this attempt: values `remember` steps read, filled into later steps. */
-  const memory = new TestMemory();
+  const memory = input.memory ?? new TestMemory();
   const textReader = input.textReader
     ?? createTextReader(input.assertionTimeoutMs !== undefined ? { timeoutMs: input.assertionTimeoutMs } : {});
   /** No replay cache for a multi-device test or one with memory (see the top of this file). */
@@ -1495,13 +1516,16 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
 
   // A value can show on screen (and so in a step's records) before the `remember` step reads it:
   // the result is redacted again with every value stored, so no report written from it holds one.
-  // Events already sent keep what was known when they were sent (see "Shared memory" at the top).
+  // Events already sent are the sink's to mask, at `finish` (see "Shared memory" at the top).
+  // The network summary too: the capture writes its HAR with `scrub` (which masks remembered
+  // values), but a request URL it quotes must not depend on that.
   if (memory.size) {
     const redact = (t: string): string => memory.redact(t);
     outcome = redactDeep(outcome, redact);
     steps.splice(0, steps.length, ...redactDeep(steps, redact));
     assertions.splice(0, assertions.length, ...redactDeep(assertions, redact));
     if (teardown) teardown = redactDeep(teardown, redact);
+    if (network) network = redactDeep(network, redact);
   }
   const result: TestResult = {
     testId: test.id,
@@ -1527,7 +1551,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   }
   finished = true;
   try {
-    await sink.finish(result);
+    await sink.finish(result, memory.size ? { redactMemory: (t) => memory.redact(t), memoryKeys: memory.names() } : undefined);
   } catch (err) {
     throw new SinkError(result, err);
   }

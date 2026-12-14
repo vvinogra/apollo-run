@@ -84,8 +84,8 @@ export const acquireDeviceTool = defineTool({
     'is needed on the appolo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
     '`app` is the app the session is for (it may launch, stop and grant permissions to it, and must stay in it): one of the workspace ' +
     'envs\' app: ids (default: the env\'s app for the device\'s platform). A session needs an app: with none known it is refused unless ' +
-    'the user allowed other_apps or leave_app; any other app, and system apps and browsers even when an env names them, are refused ' +
-    'unless the user allowed it (mcp.allow.other_apps). `env` names the workspace env whose app: is the default app (default: dev, ' +
+    'the user allowed other-apps or leave-app; any other app, and system apps and browsers even when an env names them, are refused ' +
+    'unless the user allowed it (other-apps, in the allow: list of the user-level config). `env` names the workspace env whose app: is the default app (default: dev, ' +
     'or the only env). Host mode types no secrets: act refuses ${secrets.*} and ${memory.*} placeholders (secrets are for tests: ' +
     'run_test). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
   input: z.object({
@@ -106,7 +106,7 @@ export const acquireDeviceTool = defineTool({
     appIds: z.array(z.string()),
     /** The session's env (its app: is the default app), or null. */
     env: z.string().nullable(),
-    /** What act may do beyond the app (the user's mcp.allow opt-ins), and whether any app may be named (other_apps). */
+    /** What act may do beyond the app (the user's allow: opt-ins), and whether any app may be named (other-apps). */
     allowed: z.object({
       deepLinks: z.boolean(),
       setPermissions: z.boolean(),

@@ -8,17 +8,17 @@
  * What the agent's live loop does with a planner action, `act` does with the host's: the action is
  * the planner's schema (`ACTION_VARIANTS`) with targets named by index or point instead of a
  * description, checked by the planner's ActionPolicy (`policyViolation`; the session's app ids, and
- * the user's `mcp.allow` opt-ins), turned into device actions by `intentToAction`. An index names an
+ * the user's opt-ins, the user-level config's `allow:`), turned into device actions by `intentToAction`. An index names an
  * element of the session's last observation and is checked against a fresh one first
  * (`validateTarget`, as pro does), so an index from a screen that changed is refused, never tapped.
  *
  * The host agent never picks its own boundary. A session is for one of the workspace envs' apps; a
- * session with no app needs the user's `mcp.allow.other_apps` or `leave_app`, one for any other app
- * `other_apps`, and system apps and browsers (SYSTEM_APP_IDS) are never a session's app without
- * `other_apps`, even when an env names them. Before it performs anything, `act` takes a fresh
+ * session with no app needs the user's `other-apps` or `leave-app`, one for any other app
+ * `other-apps`, and system apps and browsers (SYSTEM_APP_IDS) are never a session's app without
+ * `other-apps`, even when an env names them. Before it performs anything, `act` takes a fresh
  * observation and judges it: once the foreground is outside the session's app only `back` or
  * `launch_app` of that app may follow (the live loop's rule); on a system dialog only tap and back
- * (on a permission prompt only back, without the `set_permissions` opt-in; on iOS, while a
+ * (on a permission prompt only back, without the `set-permissions` opt-in; on iOS, while a
  * SpringBoard alert is shown, nothing without that opt-in and only a tap on the alert with it);
  * no point of the action may lie in the status or navigation bar (`checkSystemBars`); and on
  * Android no touch may land on another app's window (a heads-up notification, an overlay) while
@@ -61,13 +61,17 @@ import {
 } from '@appolo/agent';
 import type { DeviceFilter, DeviceInfo, Driver, Observation, Platform, Point, UiNode } from '@appolo/devices';
 import type { Env } from '@appolo/providers';
+import { ALLOW_NAMES } from '@appolo/runner';
 import { createRedactor, REDACTED, secretForms } from '@appolo/security';
 import { assertRealWithin, listEnvNames, loadEnvFile, resolveEnv, secretPlaceholder, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
-import { HOST_ALLOW_KEYS, OTHER_APPS_KEY, type HostAllow, type LoadedRunLimits } from './run-config.js';
+import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
+
+/** The opt-in names that widen what `act` may do (ALLOW_NAMES with an ActionPolicy field), for refusals. */
+const HOST_POLICY_NAMES = Object.entries(ALLOW_NAMES).flatMap(([name, field]) => (field === null ? [] : [name]));
 
 /** A session ends after this long without an observe or act call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -108,7 +112,7 @@ export const SIDE_NAV_BAR_BAND = 0.06;
 /** The least a band is, estimated or shown by the observation, in screen units (pixels on Android, points on iOS); at most a quarter of the screen. */
 export const MIN_BAR_BAND = 60;
 /**
- * Permission prompts. Without the user's `set_permissions` opt-in only `back` (which dismisses the
+ * Permission prompts. Without the user's `set-permissions` opt-in only `back` (which dismisses the
  * prompt, denying the permission) is performed on them: a tap might grant it.
  */
 export const PERMISSION_PACKAGES: readonly string[] = ['com.android.permissioncontroller', 'com.google.android.permissioncontroller'];
@@ -125,7 +129,7 @@ export const HOST_SYSTEM_PACKAGES: readonly string[] = [
   'com.android.packageinstaller',
   'com.google.android.packageinstaller',
 ];
-/** What `act` performs while one of HOST_SYSTEM_PACKAGES is in front (without the user's leave_app opt-in). */
+/** What `act` performs while one of HOST_SYSTEM_PACKAGES is in front (without the user's leave-app opt-in). */
 export const SYSTEM_DIALOG_ACTIONS: readonly string[] = ['tap', 'back'];
 /** The owner of iOS system alerts: what `systemDialog` says while one is shown. */
 export const SPRINGBOARD = 'com.apple.springboard';
@@ -150,13 +154,13 @@ export const IME_PACKAGE = /inputmethod|honeyboard|swiftkey|keyboard|(^|\.)ime($
  * the share chooser and the app picker (ResolverActivity, ChooserActivity), which send the app's
  * content to another app. While it is in front only `back` is performed, and a tap only on an
  * app-not-responding or crash dialog's button (resource ids `android:id/aerr_*`: close, wait,
- * restart, report, app info, mute), without the user's leave_app opt-in.
+ * restart, report, app info, mute), without the user's leave-app opt-in.
  */
 export const ANDROID_PACKAGE = 'android';
 /** The resource ids (package part removed, as the hierarchy has them) of the app-not-responding and crash dialogs' buttons. */
 export const AERR_BUTTON_ID = /^(android:id\/)?aerr_[A-Za-z0-9_]+$/;
 /**
- * App ids that are never a session's app without the user's `mcp.allow.other_apps`, even when a
+ * App ids that are never a session's app without the user's `other-apps` opt-in, even when a
  * workspace env names them (env files come with the workspace, which a pull request can change):
  * Android's system UI, settings, launchers, stores, phone, messages, files and shell, permission
  * and install prompts, Google Play services, browsers, Apple's own apps (`com.apple.*`: Settings,
@@ -290,7 +294,7 @@ export interface HostCallContext {
 export interface HostSessionsDeps {
   /** The RunService's pool, created on first need; throws once it was released at shutdown. */
   pool(): McpPool;
-  /** The user's limits and `mcp.allow` opt-ins (RunService.limits). */
+  /** The user's limits and `allow:` opt-ins (RunService.limits). */
   limits(workspace: Workspace | undefined): Promise<LoadedRunLimits>;
   /** Where the env files' secrets are read from. */
   env: Env;
@@ -331,7 +335,7 @@ export class HostSession {
   leftApp: string | undefined;
   /** A call was cut short (cancelled or over its time limit): the device is reset when it is given back. */
   interrupted = false;
-  /** The user allowed any app for a session (`mcp.allow.other_apps`), not only the envs' apps. */
+  /** The user allowed any app for a session (`other-apps`), not only the envs' apps. */
   otherApps = false;
   /** Android: the app the driver's device commands are locked to, and the deep link schemes the lock admits. */
   locked: { appId: string; schemes: Set<string> } | undefined;
@@ -439,7 +443,9 @@ export class HostSessions {
       if (req.env !== undefined) throw new Error(`env ${req.env}: no workspace: ${messageOf(err)}`);
     }
     const env = await this.#loadEnv(workspace, req.env);
-    const { allow, allowOtherApps, source } = await this.#deps.limits(workspace);
+    const { allow, allowOtherApps, names, allowSource, ignored } = await this.#deps.limits(workspace);
+    // Why a user config's allow: (or mcp:) grants nothing here: an untrusted file, or no workspace to judge it by.
+    for (const why of ignored) this.#deps.log(`host: ${why}`);
     // Every env file of the workspace: their apps are what a session may be for, and their secret
     // values (all of them, not only the session env's) are masked in every result of the session.
     const envs = await this.#workspaceEnvs(workspace);
@@ -499,7 +505,7 @@ export class HostSessions {
       }
       this.#session = session;
       this.#arm(session);
-      this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins from ${source})`);
+      this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins: ${names.length ? `${names.join(', ')} (allow: in ${allowSource})` : 'none'})`);
       return session;
     } catch (err) {
       await pool.release(driver).catch((releaseErr: unknown) => this.#deps.log(`host: giving back ${driver.device.id} failed: ${messageOf(releaseErr)}`));
@@ -641,7 +647,7 @@ export class HostSessions {
    * observation taken first: when the foreground is outside the session's app and the action is
    * not `back` or `launch_app` of the app, a system dialog is in front and the action is not one it
    * allows (on the `android` package a tap only on an app-not-responding or crash dialog's button;
-   * on an iOS SpringBoard alert nothing without set_permissions, a tap on the alert with it), an
+   * on an iOS SpringBoard alert nothing without the set-permissions opt-in, a tap on the alert with it), an
    * index is no longer on the screen, a point of the action lies in the system bars, or (Android) a
    * touch lands on another app's window. Before each device action after the first the screen is
    * observed and judged again: refused there, the rest is not performed and `error` says why, as
@@ -664,7 +670,7 @@ export class HostSessions {
       if (violation !== undefined) {
         throw new HostRefusal(
           `refused by policy: ${violation} (this session's apps: ${session.appIds.join(', ') || 'none'}; ` +
-            `actions beyond them need the user's opt-in under mcp.allow in the user-level config: ${Object.keys(HOST_ALLOW_KEYS).join(', ')})`,
+            `actions beyond them need the user's opt-in, in the allow: list of the user-level config: ${HOST_POLICY_NAMES.join(', ')})`,
         );
       }
       const last = listedIn(session, targets);
@@ -991,7 +997,7 @@ function lineage(node: UiNode, obs: Observation): UiNode[] {
 function foregroundRefusal(session: HostSession, action: { type: string; appId?: string }, obs: Observation): string | undefined {
   const left = outsideApp(session, obs);
   if (left !== undefined && action.type !== 'back' && !(action.type === 'launch_app' && action.appId !== undefined && session.appIds.includes(action.appId))) {
-    return `${left}; ${action.type} was not performed (staying outside the app needs the user's opt-in, mcp.allow.leave_app)`;
+    return `${left}; ${action.type} was not performed (staying outside the app needs the user's opt-in, allow: leave-app)`;
   }
   return systemDialogRefusal(session, action.type, obs);
 }
@@ -1019,8 +1025,8 @@ function systemDialogIn(session: HostSession, obs: Observation): string | undefi
 /**
  * Why `type` is not performed while a system dialog (systemDialogIn) is in front, or undefined. iOS
  * has no back that dismisses an alert, and any SpringBoard alert may be a permission prompt: without
- * the user's set_permissions nothing is performed while one is shown, with it only a tap (on it:
- * touchRefusal), and the leave_app opt-in lifts the latter, as on Android.
+ * the user's set-permissions nothing is performed while one is shown, with it only a tap (on it:
+ * touchRefusal), and the leave-app opt-in lifts the latter, as on Android.
  */
 function systemDialogRefusal(session: HostSession, type: string, obs: Observation): string | undefined {
   const front = systemDialogIn(session, obs);
@@ -1029,7 +1035,7 @@ function systemDialogRefusal(session: HostSession, type: string, obs: Observatio
     if (!session.policy.allowSetPermissions) {
       return (
         `a system alert (${front}) is shown over the app, maybe a permission prompt: without the user's opt-in, ` +
-        'mcp.allow.set_permissions, nothing is performed while it is shown (iOS has no back that dismisses it, and a tap may ' +
+        'allow: set-permissions, nothing is performed while it is shown (iOS has no back that dismisses it, and a tap may ' +
         `grant the permission); ${type} was not performed (observe still works; the user can answer it on the device)`
       );
     }
@@ -1040,7 +1046,7 @@ function systemDialogRefusal(session: HostSession, type: string, obs: Observatio
   }
   if (PERMISSION_PACKAGES.includes(front) && !session.policy.allowSetPermissions && type !== 'back') {
     return (
-      `a permission prompt (${front}) is in the foreground: without the user's opt-in, mcp.allow.set_permissions, only back (which dismisses ` +
+      `a permission prompt (${front}) is in the foreground: without the user's opt-in, allow: set-permissions, only back (which dismisses ` +
       `it, denying the permission) is performed on it; ${type} was not performed`
     );
   }
@@ -1061,8 +1067,8 @@ function touchRefusal(session: HostSession, step: StepAction, obs: Observation, 
 
 /**
  * iOS: why a tap `step` is not performed while a SpringBoard alert is shown (systemDialogRefusal
- * lets only a tap through, with set_permissions), or undefined: it must land on one of the alerts.
- * Lifted by the user's leave_app.
+ * lets only a tap through, with set-permissions), or undefined: it must land on one of the alerts.
+ * Lifted by the user's leave-app.
  */
 function iosAlertTapRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
   if (session.device.platform !== 'ios' || step.type !== 'tap' || session.policy.allowLeaveApp || systemDialogIn(session, obs) === undefined) return undefined;
@@ -1082,7 +1088,7 @@ function iosAlertTapRefusal(session: HostSession, step: StepAction, obs: Observa
  * under a touch point (touchPoints) counts, not only the last: one whose package is not the
  * session's apps', the foreground's (a system dialog's own rules are systemDialogRefusal's) or a
  * keyboard's (IME_PACKAGE) makes it a refusal. Nodes without a package (iOS) are not judged.
- * Lifted by the user's leave_app.
+ * Lifted by the user's leave-app.
  */
 function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
   if (session.policy.allowLeaveApp || session.device.platform !== 'android') return undefined;
@@ -1097,7 +1103,7 @@ function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observ
       `${what} at (${Math.round(point.x)}, ${Math.round(point.y)}) lands on a window of ${JSON.stringify(node.package)} over the app ` +
       `(${formatNode(node, 'grounder', scrub)}: a notification, a bubble or another app's overlay), not on ` +
       `${session.appIds.join(' or ') || JSON.stringify(obs.foregroundApp)}; nothing was done: observe again once it is gone, or act ` +
-      "elsewhere (leaving the app needs the user's opt-in, mcp.allow.leave_app)"
+      "elsewhere (leaving the app needs the user's opt-in, allow: leave-app)"
     );
   }
   return undefined;
@@ -1106,7 +1112,7 @@ function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observ
 /**
  * Why a tap `step` is not performed on the `android` package's screen `obs` shows (ANDROID_PACKAGE:
  * a share chooser or app picker up to API 33, or an app-not-responding or crash dialog), or
- * undefined: it must land on an `aerr_*` button or inside one. Lifted by the user's leave_app.
+ * undefined: it must land on an `aerr_*` button or inside one. Lifted by the user's leave-app.
  */
 function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observation, scrub: (text: string) => string): string | undefined {
   if (step.type !== 'tap' || obs.foregroundApp !== ANDROID_PACKAGE || session.appIds.includes(ANDROID_PACKAGE) || session.policy.allowLeaveApp) return undefined;
@@ -1117,7 +1123,7 @@ function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observati
     `the android system package is in the foreground (a share chooser or app picker, or an app-not-responding or crash dialog): only back, ` +
     `and a tap on an app-not-responding or crash dialog's button (android:id/aerr_*), are performed on it, and a tap at ${at} lands on ` +
     `${hit ? formatNode(hit, 'grounder', scrub) : 'no element'}; tap was not performed (back dismisses it; leaving the app needs the ` +
-    "user's opt-in, mcp.allow.leave_app)"
+    "user's opt-in, allow: leave-app)"
   );
 }
 
@@ -1149,12 +1155,12 @@ function envAppIds(envs: readonly (LoadedEnv | undefined)[]): Record<Platform, S
 
 /**
  * The platforms whose app some env of the workspace (`apps`: envAppIds) names `app` as: what a
- * session for `app` may lease without the user's `mcp.allow.other_apps`. Refused when no env names
+ * session for `app` may lease without the user's `other-apps` opt-in. Refused when no env names
  * it (for `platform`).
  */
 function appPlatformsOf(apps: Record<Platform, Set<string>>, app: string, platform: Platform | undefined): Platform[] {
   const platforms = (['android', 'ios'] as const).filter((p) => apps[p].has(app));
-  const optIn = `a session for any other app needs the user's opt-in, mcp.allow.${OTHER_APPS_KEY} in the user-level config`;
+  const optIn = "a session for any other app needs the user's opt-in, allow: other-apps in the user-level config";
   if (platforms.length === 0) {
     const known = [...new Set([...apps.android, ...apps.ios])];
     throw new HostRefusal(
@@ -1327,15 +1333,15 @@ function noAppRefusal(env: LoadedEnv | undefined, platform: Platform | undefined
     : 'no env of this workspace was loaded, so none names the app';
   return (
     `acquire_device needs the app the session is for, and ${why}; name it with app (one of the workspace envs' app: ids), or set env to an ` +
-    `env that names one; a session with no app has nothing to stay in, so it needs the user's opt-in, mcp.allow.${OTHER_APPS_KEY} or ` +
-    'mcp.allow.leave_app in the user-level config'
+    `env that names one; a session with no app has nothing to stay in, so it needs the user's opt-in, allow: other-apps or ` +
+    'leave-app in the user-level config'
   );
 }
 
 /** Why a system app or browser is not a session's app. */
 function systemAppRefusal(app: string): string {
   return (
-    `app "${app}" is a system app or browser: it is never a session's app without the user's opt-in, mcp.allow.${OTHER_APPS_KEY} ` +
+    `app "${app}" is a system app or browser: it is never a session's app without the user's opt-in, allow: other-apps ` +
     'in the user-level config, even when a workspace env names it (env files come with the workspace)'
   );
 }
@@ -1488,7 +1494,7 @@ function touchPoints(step: StepAction, screen: { width: number; height: number }
  * Refuse an action any of whose touch points (touchPoints: taps, long presses, the start of a
  * swipe or drag, a pinch's centre and fingers; input_text's tap on its field) lies in the system
  * bars (systemBars): from there the system opens the notification shade or quick settings, or goes
- * home or to the app switcher, outside the app. Allowed with the user's leave_app opt-in.
+ * home or to the app switcher, outside the app. Allowed with the user's leave-app opt-in.
  */
 export function checkSystemBars(steps: readonly StepAction[], obs: Observation, policy: ActionPolicy, platform: Platform): void {
   if (policy.allowLeaveApp) return;
@@ -1496,7 +1502,7 @@ export function checkSystemBars(steps: readonly StepAction[], obs: Observation, 
   if (touches.length === 0) return;
   const bars = systemBars(obs, platform);
   if (!bars) throw new HostRefusal(`the screen size is unknown, so ${touches[0]!.what} cannot be checked against the system bars; observe again`);
-  const optIn = 'nothing was done; act inside the app\'s content (leaving the app needs the user\'s opt-in, mcp.allow.leave_app)';
+  const optIn = 'nothing was done; act inside the app\'s content (leaving the app needs the user\'s opt-in, allow: leave-app)';
   for (const { what, point } of touches) {
     const edge = barAt(point, bars);
     if (edge === undefined) continue;

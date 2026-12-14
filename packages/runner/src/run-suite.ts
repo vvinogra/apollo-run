@@ -17,7 +17,7 @@ import {
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
 import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { writeReports, type ReportNotStarted, type ReportOptions, type ReportTest } from './reports.js';
-import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResult } from './run-test.js';
+import { SinkError, runTest, type ArtifactSink, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
  * Runs a compiled suite and turns it into CI output: results, `junit.xml` / `summary.md` /
@@ -96,10 +96,17 @@ import { SinkError, runTest, type ArtifactSink, type RunTestInput, type TestResu
 
 /** A leased device for one test. */
 export interface DriverLease {
+  /** The device of a one-device test; of a multi-device test, the default (first) role's. */
   driver: Driver;
-  /** `reset: true` means a driver call may still be running: reset or discard the device before reuse. */
+  /**
+   * `reset: true` means a driver call may still be running: reset or discard the device before
+   * reuse. A multi-device lease releases every one of its devices (all of them, even if one
+   * release fails) and with `reset: true` resets them all.
+   */
   release(options: { reset: boolean }): void | Promise<void>;
   platform?: Platform;
+  /** A multi-device test's devices, one per role (`RunTestInput.devices`); a role's `appIds` override `testOptions.appIds`. */
+  devices?: Readonly<Record<string, RoleDevice>>;
 }
 
 /** The runTest options that apply to every test of the suite. */
@@ -388,6 +395,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             budget,
             sink: tracked,
             ...(lease.platform ? { platform: lease.platform } : {}),
+            ...(lease.devices ? { devices: lease.devices } : {}),
           });
         } catch (err) {
           if (!(err instanceof SinkError)) {

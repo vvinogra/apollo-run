@@ -67,6 +67,20 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
     // Both start without Settings in the foreground, so each launch is visible on its own device.
     // (No Home press: on a freshly booted emulator UiAutomator's pressHome can report failure.)
     for (const d of drivers) await d.perform({ type: 'kill_app', appId: SETTINGS });
+    // Warm-up: right after boot UiAutomation can return no screenshot for a while. Wait until each
+    // device gives a stable frame, so a cold emulator is not mistaken for a runner failure.
+    for (const d of drivers) {
+      const until = Date.now() + 90_000;
+      for (;;) {
+        try {
+          await d.waitForStable({ capMs: 5_000 });
+          break;
+        } catch (err) {
+          if (Date.now() > until) throw err;
+          await new Promise((r) => setTimeout(r, 2_000));
+        }
+      }
+    }
 
     // Lockstep: steps run in file order, so the scripted replies follow it too.
     const launch = act({ type: 'launch_app', appId: SETTINGS });

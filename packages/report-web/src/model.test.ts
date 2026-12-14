@@ -16,6 +16,18 @@ import { MAX_RETRIES, MemoryName, RoleName, SecretVault, type CompiledTest, type
 import {
   MAX_ATTEMPTS,
   MAX_MODELS,
+  MAX_TEST_ID,
+  addProgress,
+  attemptEventsPath,
+  isTestId,
+  liveAttempts,
+  liveSummaryTest,
+  liveTestStatus,
+  liveUrl,
+  parseLiveEvent,
+  parseProgress,
+  progressUrl,
+  type ProgressCounts,
   MAX_REMEMBER_MESSAGE,
   MAX_ROLE_NAME,
   buildTimeline,
@@ -992,4 +1004,146 @@ test('runTest with a secret inside a memory key: the vault scrubs the key, the v
     assert.ok(!shown.includes(v));
     assert.ok(!shown.includes('admin'));
   }
+});
+
+// ---- Live progress: a run with no summary.json yet ----
+
+const jsonl = (records: readonly unknown[]): string => records.map((r) => `${JSON.stringify(r)}\n`).join('');
+
+test('parseJsonl partial: text after the last newline is a line still being written, left out and not counted bad', () => {
+  const done = jsonl(LOGIN_EVENTS.slice(0, 6));
+  const cut = done + JSON.stringify(LOGIN_EVENTS[6]).slice(0, 25);
+  assert.deepEqual(parseJsonl(cut, { partial: true }), { records: LOGIN_EVENTS.slice(0, 6), badLines: 0 });
+  // A finished file has no such line: there it is a bad one.
+  assert.equal(parseJsonl(cut).badLines, 1);
+  assert.equal(parseJsonl(cut).records.length, 6);
+  // A cut that happens to parse is still left out: `12` of `123`.
+  assert.deepEqual(parseJsonl('{"a":1}\n12', { partial: true }), { records: [{ a: 1 }], badLines: 0 });
+  assert.deepEqual(parseJsonl('{"a":1}', { partial: true }), { records: [], badLines: 0 });
+  assert.deepEqual(parseJsonl('', { partial: true }), { records: [], badLines: 0 });
+  // A complete line that does not parse still counts.
+  assert.deepEqual(parseJsonl('{broken\n{"a":1}\n', { partial: true }), { records: [{ a: 1 }], badLines: 1 });
+});
+
+test('buildTimeline over a growing events.jsonl: the running step is unfinished and selected, then finishes', () => {
+  const file = jsonl(LOGIN_EVENTS.slice(0, 14));
+  // Every byte length of the file as the sink appends it: a timeline that only grows.
+  const read = (bytes: number) => buildTimeline(parseJsonl(file.slice(0, bytes), { partial: true }).records);
+  let last = { steps: 0, finished: 0 };
+  for (let n = 0; n <= file.length; n += 7) {
+    const t = read(n);
+    const finished = t.steps.filter((s) => s.status !== 'unfinished').length;
+    assert.ok(t.steps.length >= last.steps && finished >= last.finished, `byte ${n}: the timeline never shrinks`);
+    last = { steps: t.steps.length, finished };
+  }
+  // Step 0 started: two screenshots so far, no status yet; it is the one shown.
+  const running = read(file.indexOf(JSON.stringify(LOGIN_EVENTS[5])));
+  assert.equal(running.steps.length, 1);
+  assert.equal(running.steps[0]!.status, 'unfinished');
+  assert.equal(running.steps[0]!.verdict, undefined);
+  assert.deepEqual(running.steps[0]!.shots, [{ file: 'screenshot-0001.png' }, { file: 'screenshot-0002.png' }]);
+  assert.equal(defaultStep(running), 0);
+  // Its step-end line half written: still running.
+  const half = file.indexOf(JSON.stringify(LOGIN_EVENTS[5])) + 30;
+  assert.equal(read(half).steps[0]!.status, 'unfinished');
+  // Step 0 passed and step 1 started: the running step 1 is shown.
+  const next = read(file.indexOf(JSON.stringify(LOGIN_EVENTS[7])));
+  assert.deepEqual(next.steps.map((s) => s.status), ['passed', 'unfinished']);
+  assert.equal(defaultStep(next), 1);
+  assert.equal(next.result, undefined);
+  // The whole file: as the finished test reads.
+  assert.deepEqual(read(file.length), buildTimeline(LOGIN_EVENTS.slice(0, 14)));
+});
+
+test('addProgress counts step-end lines, the last one\'s status and the result line', () => {
+  const p: ProgressCounts = { steps: 0, lastStatus: null, result: null };
+  for (const r of LOGIN_EVENTS.slice(0, 6)) addProgress(p, r);
+  assert.deepEqual(p, { steps: 1, lastStatus: 'passed', result: null });
+  for (const r of LOGIN_EVENTS.slice(6)) addProgress(p, r);
+  assert.deepEqual(p, { steps: 2, lastStatus: 'failed', result: 'failed' });
+  // Unknown values are not passed on as they are.
+  const q: ProgressCounts = { steps: 0, lastStatus: null, result: null };
+  for (const r of [{ type: 'step-end', step: { status: HOSTILE } }, { type: 'result', result: { status: HOSTILE } }, { type: 'step-end' }, null, 'x', [1]]) addProgress(q, r);
+  assert.deepEqual(q, { steps: 1, lastStatus: 'error', result: 'error' });
+});
+
+test('attempt paths, URLs and statuses of a running test', () => {
+  assert.equal(attemptEventsPath('auth/signup[0]', 1), 'tests/auth/signup[0]/events.jsonl');
+  assert.equal(attemptEventsPath('auth/signup[0]', 3), 'attempts/3/auth/signup[0]/events.jsonl');
+  const t = { id: 'auth/signup[0]', attempts: [{ n: 1, steps: 1, lastStatus: 'failed' as const, result: 'failed' }, { n: 2, steps: 0, lastStatus: null, result: null }] };
+  const attempts = liveAttempts(t);
+  // The same attempts testAttempts finds once the summary lists the files.
+  assert.deepEqual(attempts, testAttempts({ id: t.id, artifacts: ['artifacts/tests/auth/signup[0]/events.jsonl', 'artifacts/attempts/2/auth/signup[0]/events.jsonl'] }));
+  assert.equal(fileUrl('nightly', attempts[1]!.events), '/files/nightly/attempts/2/auth/signup%5B0%5D/events.jsonl');
+  assert.equal(liveTestStatus(t), 'running');
+  assert.equal(liveTestStatus(t, true), 'unfinished');
+  assert.equal(liveTestStatus({ id: 'x', attempts: [{ n: 1, steps: 2, lastStatus: 'passed', result: 'passed' }] }), 'passed');
+  assert.equal(liveSummaryTest(t).name, 'auth/signup[0]');
+  assert.equal(liveSummaryTest(t).attempts, 2);
+  // The root run goes in the query, where a `.` is not normalised away.
+  assert.equal(progressUrl('.'), '/api/progress?run=.');
+  assert.equal(liveUrl('nightly-2'), '/api/events?run=nightly-2');
+  assert.equal(liveUrl('a&b'), '/api/events?run=a%26b');
+});
+
+test('parseProgress and parseLiveEvent keep only well-formed tests, attempts and events', () => {
+  const good = { n: 1, steps: 2, lastStatus: 'passed', result: null };
+  const p = parseProgress({
+    complete: false,
+    tests: [
+      { id: 'login', attempts: [good, { ...good, n: 1, steps: 9 }, { n: 3, steps: -1, lastStatus: HOSTILE, result: 'Not A Code' }, { n: 0 }, { n: MAX_ATTEMPTS + 1 }, { n: 1.5 }, null] },
+      { id: 'login', attempts: [good] },
+      { id: '../etc', attempts: [good] },
+      { id: 'a//b', attempts: [good] },
+      { id: '.git/x', attempts: [good] },
+      { id: 'a'.repeat(MAX_TEST_ID + 1), attempts: [good] },
+      { id: 'no-attempts', attempts: [] },
+      { id: 'auth/signup[0]', attempts: [{ ...good, n: 2 }, good] },
+      'x',
+    ],
+  });
+  assert.deepEqual(p, {
+    complete: false,
+    unfinished: false,
+    tests: [
+      { id: 'login', attempts: [good, { n: 3, steps: 0, lastStatus: null, result: null }] },
+      { id: 'auth/signup[0]', attempts: [good, { ...good, n: 2 }] },
+    ],
+  });
+  assert.equal(parseProgress({ complete: false, unfinished: true, tests: [] })?.unfinished, true);
+  assert.equal(parseProgress({ complete: false, unfinished: 'yes', tests: [] })?.unfinished, false);
+  assert.equal(parseProgress({ complete: 'yes', tests: [] }), undefined);
+  assert.equal(parseProgress({ complete: true }), undefined);
+  assert.equal(parseProgress(null), undefined);
+
+  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":true}'), { event: 'run-updated', data: { complete: true, unfinished: false } });
+  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":false,"unfinished":true}'), { event: 'run-updated', data: { complete: false, unfinished: true } });
+  assert.deepEqual(parseLiveEvent('run-updated', '{"complete":false,"unfinished":1}'), { event: 'run-updated', data: { complete: false, unfinished: false } });
+  assert.deepEqual(parseLiveEvent('test-progress', '{"testId":"auth/signup[0]","attempt":2,"steps":3,"lastStatus":"failed","result":null}'), {
+    event: 'test-progress', data: { testId: 'auth/signup[0]', attempt: 2, steps: 3, lastStatus: 'failed', result: null },
+  });
+  for (const [type, data] of [
+    ['run-updated', '{"complete":1}'], ['run-updated', 'not json'], ['message', '{"complete":true}'],
+    ['test-progress', '{"testId":"../x","attempt":1}'], ['test-progress', '{"testId":"a","attempt":0}'], ['test-progress', '{"testId":"a","attempt":12}'],
+    ['test-progress', '[]'], ['test-progress', '{"attempt":1}'],
+  ] as const) {
+    assert.equal(parseLiveEvent(type, data), undefined, `${type} ${data}`);
+  }
+  assert.ok(isTestId('auth/signup[0]'));
+  assert.ok(!isTestId('auth/../x') && !isTestId('') && !isTestId(1));
+});
+
+test('compareRuns puts runs in progress first; parseRunList keeps the flag only when it is true', () => {
+  const base: RunListEntry = { id: 'old', suiteName: 's', startedAt: '2026-01-01T00:00:00Z', durationMs: 1, totals: { tests: 1, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null };
+  const runs: RunListEntry[] = [base, { ...base, id: 'stopped', startedAt: null, unfinished: true }, { ...base, id: 'new', startedAt: '2026-06-01T00:00:00Z' }, { ...base, id: 'live', startedAt: null, inProgress: true }];
+  // An unfinished run is not live: it sorts like any run without a start time.
+  assert.deepEqual(runs.sort(compareRuns).map((r) => r.id), ['live', 'new', 'old', 'stopped']);
+  const parsed = parseRunList({ runs: [{ ...base, inProgress: true }, { ...base, id: 'b', inProgress: 'yes' }, { ...base, id: 'c', unfinished: true }, { ...base, id: 'd', unfinished: 1 }, { ...base, id: 'e', inProgress: true, unfinished: true }] });
+  assert.equal(parsed[0]!.inProgress, true);
+  assert.equal('inProgress' in parsed[1]!, false);
+  assert.equal(parsed[2]!.unfinished, true);
+  assert.equal('unfinished' in parsed[3]!, false);
+  // Never both.
+  assert.equal(parsed[4]!.inProgress, true);
+  assert.equal('unfinished' in parsed[4]!, false);
 });

@@ -3,7 +3,8 @@ import type { Platform } from '@appolo/devices';
 
 /**
  * Bumped when the entry format, the key derivation or what drivers report changes; other versions
- * read as a miss. 2: Android fields parse as `text_field` and an empty field reports a hint, not text.
+ * read as a miss. 2: Android fields parse as `text_field` and an empty field reports a hint, not
+ * text; selectors may store a field's `hint`.
  */
 export const CACHE_SCHEMA_VERSION = 2;
 

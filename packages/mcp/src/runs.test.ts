@@ -241,7 +241,7 @@ test('run_test: returns a run id at once; get_run with waitS sends progress noti
   assert.equal(status.state, 'done');
   assert.equal(status.outcome, 'passed');
   assert.equal(status.exitCode, 0);
-  assert.deepEqual(status.totals, { tests: 2, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 0 });
+  assert.deepEqual(status.totals, { tests: 2, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['a', 'passed', '.appolo/tests/a.yaml'], ['b', 'passed', '.appolo/tests/b.yaml']]);
   // Only the events.jsonl is listed; the screenshots next to it are counted.
   assert.deepEqual(status.tests[0]!.artifacts, [`artifacts/mcp/${status.runId}/tests/a/events.jsonl`]);
@@ -754,6 +754,45 @@ test('secrets: env secret values never appear in results; the server redacts the
   assert.doesNotMatch(w.stderr.join(''), new RegExp(SECRET));
   const events = await readFile(path.join(w.root, status.artifactsDir, 'tests', 'a', 'events.jsonl'), 'utf8');
   assert.doesNotMatch(events, new RegExp(SECRET));
+});
+
+test('status: a test skipped for the platform is listed once with its reason (scrubbed) and counted in the totals; it never changes the outcome', async (t) => {
+  const w = await world(
+    t,
+    {
+      '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+      '.appolo/tests/a.yaml': TEST_YAML('A'),
+      '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+      // The skip reason names this role: a value from the test file that is also a secret.
+      '.appolo/tests/pair.yaml': `name: P\ndevices:\n  alice: {}\n  ${SECRET}: { platform: ios }\nsteps:\n  - Tap Next\n`,
+    },
+    { env: { APP_PASSWORD: SECRET } },
+  );
+  const status = await call(w, 'run_suite', { platform: 'android', waitS: 30 });
+  assert.equal(status.state, 'done');
+  assert.equal(status.outcome, 'passed');
+  assert.equal(status.exitCode, 0);
+  assert.equal(w.acquired, 1, 'only the selected test leased a device');
+  assert.deepEqual(status.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
+  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type, x.file]), [
+    ['a', 'passed', null, '.appolo/tests/a.yaml'],
+    ['face-id', 'skipped', 'platform', '.appolo/tests/face-id.yaml'],
+    ['pair', 'skipped', 'platform', '.appolo/tests/pair.yaml'],
+  ]);
+  assert.deepEqual(status.tests.slice(1).map((x) => x.message), [
+    'test runs on ios only; the device is android',
+    'device role "${secrets.password}" runs on ios; the run is limited to android',
+  ]);
+  assert.doesNotMatch(JSON.stringify(status), new RegExp(SECRET));
+  const summary = JSON.parse(await readFile(path.join(w.root, status.reports!.json), 'utf8')) as { tests: { id: string; type: string | null }[] };
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.type]), [['a', null], ['face-id', 'platform'], ['pair', 'platform']]);
+  assert.match(await readFile(path.join(w.root, status.reports!.junit), 'utf8'), /<testsuite name="proj" tests="3" failures="0" errors="0" skipped="2"/);
+
+  // Only a skipped test: nothing ran, exit 2 as `appolo run` (no tests), and the test is still listed.
+  const only = await call(w, 'run_test', { tests: ['face-id'], platform: 'android', waitS: 30 });
+  assert.deepEqual([only.outcome, only.exitCode], ['error', 2]);
+  assert.deepEqual(only.tests.map((x) => [x.id, x.status, x.type, x.message]), [['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android']]);
+  assert.deepEqual(only.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
 });
 
 test('arguments: paths, names and numbers are validated before anything runs', async (t) => {

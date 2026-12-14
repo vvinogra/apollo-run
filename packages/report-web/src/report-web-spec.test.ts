@@ -22,6 +22,9 @@
 // Scenario: Assertion failure
 //   packages/report-web/src/model.test.ts > testVerdict names what decided each status the runner reports
 //   scripts/e2e/report-web.test.mjs > report-web e2e: a failed test opens on the step that failed, said to be decided by an assertion; remembered values and secrets appear in no page and no response
+// Scenario: Skipped for the platform
+//   packages/report-web/src/model.test.ts > a test skipped for the platform: read with its reason, decided by the platform filter, and no error outcome unless nothing else ran
+//   packages/report-web/src/views.test.ts > a test skipped for the platform: listed with its reason, decided by the platform filter; counted apart in the run and the run list
 // Scenario: Replayed step
 //   packages/report-web/src/model.test.ts > buildTimeline: replayed, live and healed steps, their cost, models and verdicts
 //   scripts/e2e/report-web.test.mjs > report-web e2e: run list → run → test → timeline; a step shows its screenshot, verdict source, cost and cache hit

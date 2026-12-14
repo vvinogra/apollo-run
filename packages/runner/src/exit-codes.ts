@@ -28,6 +28,10 @@ import type { TestResult } from './run-test.js';
  * | run cancelled                                                        | 2    |
  * | a run problem: spec, config, device, release, sink, reports, retry  | 2    |
  * | no tests at all (empty suite)                                        | 2    |
+ * | skipped: its `platforms:` exclude the run's platform                 | none |
+ *
+ * A test skipped for the run's platform never ran and is not counted (runSuite does not pass it
+ * here); a run whose every test was skipped so has no tests: 2, as an empty suite.
  *
  * Why:
  * - A timeout or a test-level budget stop is 1: the test did not pass within the limits it

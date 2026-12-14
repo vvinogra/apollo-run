@@ -47,7 +47,7 @@ The runner SHALL select tests by `--tag`, `--exclude-tag` and platform, and skip
 
 #### Scenario: iOS-only test on Android
 - **WHEN** a test lists `platforms: [ios]` and the device is Android
-- **THEN** the test is reported as skipped
+- **THEN** the test is reported as skipped, with its reason, on stdout and in `junit.xml`, `summary.json` and `summary.md`, and it does not change the exit code
 
 #### Scenario: CLI tag with a suite
 - **WHEN** a suite selects tests tagged `smoke` and the run also passes `--tag fast`

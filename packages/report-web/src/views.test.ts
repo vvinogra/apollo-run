@@ -179,6 +179,31 @@ test('run view: verdict source and cost per test, run cost against budget and ca
   assert.equal(byClass(el, 'over-budget').length, 0);
 });
 
+test('a test skipped for the platform: listed with its reason, decided by the platform filter; counted apart in the run and the run list', () => {
+  const reason = `test runs on ios only; the device is android ${HOSTILE}`;
+  const s = parseSummary(runSummaryJson({ ...RUN, skipped: [{ testId: 'face-id', reason, file: 'face-id.yaml' }] }))!;
+  const el = renderRun(doc, '.', s);
+  assertInert(el);
+  assert.deepEqual(elements(el, 'a').map((a) => a.attrs.get('href')).at(-1), '#/run/./test/face-id');
+  const row = elements(el, 'tr').at(-1)!;
+  assert.deepEqual(row.children.map((c) => c.textContent), ['face-ide2e/tests/face-id.yaml', 'NA', 'Not executed', 'Platform filter', 'NA', reason]);
+  const c = cards(el);
+  assert.equal(c['Not executed'], '2');
+  assert.equal(c['Skipped for the platform'], '1');
+  assert.equal(cards(renderRun(doc, '.', summary))['Skipped for the platform'], undefined, 'no card without such a test');
+
+  const list = renderRunList(doc, [toRunListEntry('.', s)]);
+  assert.match((list as unknown as FakeNode).textContent, /1 \/ 3 · 1 skipped for the platform/);
+  // A run whose tests passed but for one skipped for the platform passed.
+  const passed = parseSummary(runSummaryJson({ ...RUN, tests: RUN.tests.slice(1), notStarted: [], skipped: [{ testId: 'face-id', reason, file: 'face-id.yaml' }] }))!;
+  assert.deepEqual(byClass(renderRunList(doc, [toRunListEntry('.', passed)]), 'status-pill').map((p) => p.textContent), ['Passed']);
+
+  const t = renderTest(doc, { runId: '.', suiteName: 'smoke', test: s.tests.at(-1)! });
+  assertInert(t);
+  assert.equal(cards(t)['Decided by'], 'Platform filter');
+  assert.ok(byClass(t, 'analysis-copy').some((p) => p.textContent === reason), 'the reason is the message');
+});
+
 test('run view: a limit the file holds but not as a dollar amount shows as NA, not as no limit', () => {
   const raw = JSON.parse(JSON.stringify(runSummaryJson(RUN))) as Record<string, unknown> & { budget: Record<string, unknown> };
   raw.budget.limitUsd = 'unlimited';
@@ -421,7 +446,7 @@ const PROGRESS: RunProgress = {
 };
 
 test('run list: a run in progress says Running and how many tests started, nothing it cannot know', () => {
-  const live: RunListEntry = { id: 'nightly-3', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null, inProgress: true };
+  const live: RunListEntry = { id: 'nightly-3', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 }, costUsd: null, budget: null, inProgress: true };
   const el = renderRunList(doc, [live, toRunListEntry('.', summary)]);
   const rows = elements(el, 'tr').slice(1).map((r) => r.children.map((c) => c.textContent));
   assert.deepEqual(rows[0], ['Run in progressnightly-3', 'NA', 'NA', '2 started', 'NA', 'Running']);
@@ -473,7 +498,7 @@ test('live test view: running, its steps so far with the running one selected, n
 });
 
 test('an unfinished run (no events for a while, no summary.json): listed, shown and its tests as unfinished, never as live', () => {
-  const stopped: RunListEntry = { id: 'killed', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null, unfinished: true };
+  const stopped: RunListEntry = { id: 'killed', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 }, costUsd: null, budget: null, unfinished: true };
   const list = renderRunList(doc, [stopped]);
   const row = elements(list, 'tr')[1]!.children.map((c) => c.textContent);
   assert.deepEqual(row, ['Unfinished runkilled', 'NA', 'NA', '2 started', 'NA', 'Unfinished']);

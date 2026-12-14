@@ -262,7 +262,7 @@ tests by paths that stay inside the tests directory.
 and answers in compact JSON. It reuses the report viewer's model (`@appolo/report-web`:
 `parseSummary`, `testAttempts`, `findReportedAttempt`, `buildTimeline`, `testVerdict`), so the
 agent sees what the viewer shows: the same verdict sources (`assertion`, `verifier`, `step`,
-`replay`, `budget`, `infra`), replay-cache and cost fields, and remember steps' values hidden the
+`replay`, `budget`, `infra`, `platform`), replay-cache and cost fields, and remember steps' values hidden the
 same way.
 
 - **Which run.** `runId` is an MCP run's id (`artifacts/mcp/<run id>/`, from this server or an

@@ -85,7 +85,7 @@ test('parseSummary reads what runSummaryJson writes', () => {
   assert.equal(s.suiteName, 'smoke');
   assert.equal(s.startedAt, '2026-12-13T10:00:00Z');
   assert.equal(s.durationMs, 65_000);
-  assert.deepEqual(s.totals, { tests: 3, passed: 1, flaky: 1, failed: 1, errors: 0, skipped: 1 });
+  assert.deepEqual(s.totals, { tests: 3, passed: 1, flaky: 1, failed: 1, errors: 0, skipped: 1, platformSkipped: 0 });
   assert.deepEqual(s.tests.map((t) => [t.id, t.status, t.file]), [
     ['login', 'failed', 'e2e/tests/login.yaml'],
     ['auth/signup[0]', 'flaky', 'e2e/tests/auth/signup.yaml'],
@@ -105,7 +105,7 @@ test('parseSummary refuses other JSON and cleans bad fields', () => {
   assert.equal(parseSummary({ schemaVersion: 1 }), undefined);
   const s = parseSummary({ schemaVersion: 1, totals: { tests: -1, passed: 'x' }, tests: [{ id: 'a', status: 'weird', artifacts: ['x', 3], durationMs: 'NaN' }, { name: 'no id' }, 7] });
   assert.ok(s);
-  assert.deepEqual(s.totals, { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 });
+  assert.deepEqual(s.totals, { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.equal(s.tests.length, 1);
   assert.equal(s.tests[0]!.status, 'error');
   assert.deepEqual(s.tests[0]!.artifacts, ['x']);
@@ -113,7 +113,7 @@ test('parseSummary refuses other JSON and cleans bad fields', () => {
 });
 
 test('runOutcome follows the exit code: failures, then errors, not started or empty', () => {
-  const t = { tests: 2, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 0 };
+  const t = { tests: 2, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 };
   assert.equal(runOutcome(t), 'passed');
   assert.equal(runOutcome({ ...t, failed: 1, errors: 1 }), 'failed');
   assert.equal(runOutcome({ ...t, errors: 1 }), 'error');
@@ -121,8 +121,32 @@ test('runOutcome follows the exit code: failures, then errors, not started or em
   assert.equal(runOutcome({ ...t, tests: 0, passed: 0 }), 'error');
 });
 
+test('a test skipped for the platform: read with its reason, decided by the platform filter, and no error outcome unless nothing else ran', () => {
+  const reason = 'test runs on ios only; the device is android';
+  const run: ReportRun = {
+    suiteName: 's', startedAt: 0, durationMs: 0,
+    tests: [{ testId: 'a', status: 'passed', message: 'm', durationMs: 1 }],
+    skipped: [{ testId: 'face-id', reason, file: 'face-id.yaml' }],
+  };
+  const s = parseSummary(JSON.parse(JSON.stringify(runSummaryJson(run))))!;
+  assert.deepEqual(s.totals, { tests: 2, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  const t = s.tests[1]!;
+  assert.deepEqual([t.id, t.status, t.type, t.message, t.file, t.costUsd, t.attempts], ['face-id', 'skipped', 'platform', reason, 'face-id.yaml', null, null]);
+  assert.deepEqual(testVerdict(t), { source: 'platform', cause: null });
+  assert.equal(verdictLabel(testVerdict(t)), 'Platform filter');
+  assert.equal(runOutcome(s.totals), 'passed', 'a skip for the platform is not an error');
+  assert.equal(runOutcome({ ...s.totals, tests: 3, skipped: 2 }), 'error', 'a test that did not start still is');
+  // Every test skipped: no test ran, as `appolo run`'s exit code 2 says.
+  assert.equal(runOutcome(parseSummary(JSON.parse(JSON.stringify(runSummaryJson({ ...run, tests: [] }))))!.totals), 'error');
+  // An older summary has no platformSkipped (its skipped tests did not start); a count over `skipped` is capped.
+  assert.equal(parseSummary({ schemaVersion: 1, tests: [], totals: { tests: 2, passed: 1, skipped: 1 } })!.totals.platformSkipped, 0);
+  const over = parseSummary({ schemaVersion: 1, tests: [], totals: { tests: 3, passed: 1, skipped: 2, platformSkipped: 9 } })!.totals;
+  assert.equal(over.platformSkipped, 2);
+  assert.equal(runOutcome({ ...over, skipped: 3 }), 'error');
+});
+
 test('compareRuns: newest first, runs without a time last', () => {
-  const r = (id: string, startedAt: string | null): RunListEntry => ({ id, startedAt, suiteName: id, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null });
+  const r = (id: string, startedAt: string | null): RunListEntry => ({ id, startedAt, suiteName: id, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 }, costUsd: null, budget: null });
   const runs = [r('old', '2026-01-01T00:00:00Z'), r('none', null), r('new', '2026-12-01T00:00:00Z'), r('bad', 'x')];
   assert.deepEqual(runs.sort(compareRuns).map((x) => x.id), ['new', 'old', 'bad', 'none']);
 });
@@ -381,7 +405,7 @@ test('parseRunList keeps only well-formed run entries', () => {
   const runs = parseRunList(JSON.parse(JSON.stringify({ runs: [good, { ...good, id: '..' }, { ...good, id: 'a/b' }, null, { id: '.', totals: 'x', costUsd: -1, budget: 3 }] })));
   assert.deepEqual(runs.map((r) => r.id), ['nightly-1', '.']);
   assert.deepEqual(runs[0], good);
-  assert.deepEqual(runs[1], { id: '.', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null });
+  assert.deepEqual(runs[1], { id: '.', suiteName: '', startedAt: null, durationMs: null, totals: { tests: 0, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 }, costUsd: null, budget: null });
   assert.deepEqual(parseRunList(null), []);
   assert.deepEqual(parseRunList({ runs: 'x' }), []);
 });
@@ -1139,7 +1163,7 @@ test('parseProgress and parseLiveEvent keep only well-formed tests, attempts and
 });
 
 test('compareRuns puts runs in progress first; parseRunList keeps the flag only when it is true', () => {
-  const base: RunListEntry = { id: 'old', suiteName: 's', startedAt: '2026-01-01T00:00:00Z', durationMs: 1, totals: { tests: 1, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 0 }, costUsd: null, budget: null };
+  const base: RunListEntry = { id: 'old', suiteName: 's', startedAt: '2026-01-01T00:00:00Z', durationMs: 1, totals: { tests: 1, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 }, costUsd: null, budget: null };
   const runs: RunListEntry[] = [base, { ...base, id: 'stopped', startedAt: null, unfinished: true }, { ...base, id: 'new', startedAt: '2026-06-01T00:00:00Z' }, { ...base, id: 'live', startedAt: null, inProgress: true }];
   // An unfinished run is not live: it sorts like any run without a start time.
   assert.deepEqual(runs.sort(compareRuns).map((r) => r.id), ['live', 'new', 'old', 'stopped']);

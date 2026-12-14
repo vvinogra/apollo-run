@@ -258,7 +258,7 @@ test('stdio e2e: run_suite returns a run id at once, get_run polls it to done, i
   assert.equal(status.exitCode, 1);
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['pass', 'passed', '.appolo/tests/pass.yaml'], ['fail', 'failed', '.appolo/tests/fail.yaml']]);
   assert.match(status.tests[1]!.message ?? '', /an error banner is shown/);
-  assert.deepEqual(status.totals, { tests: 2, passed: 1, flaky: 0, failed: 1, errors: 0, skipped: 0 });
+  assert.deepEqual(status.totals, { tests: 2, passed: 1, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.ok(status.cost.limitUsd > 0, 'every run has a cost limit');
   assert.ok(existsSync(path.join(ws.root, status.reports!.json)), 'summary.json is written');
 

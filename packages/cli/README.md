@@ -11,6 +11,12 @@ Runs the selected tests (all tests when no paths are given) and writes `junit.xm
 (default `./artifacts`). Run `appolo --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
 
+With `--platform`, a test whose `platforms:` exclude it is skipped: a `skipped <id>: <reason>` line
+on stdout, a `<skipped message="<reason>"/>` testcase in `junit.xml`, a `skipped` row in
+`summary.md` and an entry with status `skipped` and type `platform` in `summary.json` (counted in
+`totals.skipped` and `totals.platformSkipped`). It never changes the exit code; a run whose every
+test was skipped has no tests and exits 2.
+
 Ctrl-C (or SIGTERM):
 
 - The first cancels the run (`appolo: cancelling the run (stopping the devices, writing

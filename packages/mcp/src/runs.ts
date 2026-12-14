@@ -150,7 +150,11 @@ const TestVerdict = z.object({
   /** Relative to the workspace root. */
   file: z.string().nullable(),
   status: z.enum(['passed', 'flaky', 'failed', 'error', 'skipped']),
-  /** Failure or error type (`assertion`, `budget`, `infra`, ...), or why the test did not start. */
+  /**
+   * Failure or error type (`assertion`, `budget`, `infra`, ...), or why the test did not run:
+   * `budget`, `cancelled`, `aborted` (not started), or `platform` (skipped for the run's platform,
+   * with why in `message`).
+   */
   type: z.string().nullable(),
   message: z.string().nullable(),
   durationMs: z.number().nullable(),
@@ -192,13 +196,27 @@ export const RunStatus = z.object({
     finished: z.number().int(),
     running: z.array(z.object({ id: z.string(), name: z.string(), step: z.number().int().nullable(), text: z.string().nullable() })),
   }),
-  /** Once done (from summary.json). */
+  /**
+   * Once done (from summary.json). `skipped` counts the tests not started and the `platformSkipped`
+   * ones, skipped for the run's platform (those never change the exit code).
+   */
   totals: z
-    .object({ tests: z.number(), passed: z.number(), flaky: z.number(), failed: z.number(), errors: z.number(), skipped: z.number() })
+    .object({
+      tests: z.number(),
+      passed: z.number(),
+      flaky: z.number(),
+      failed: z.number(),
+      errors: z.number(),
+      skipped: z.number(),
+      platformSkipped: z.number(),
+    })
     .nullable(),
   /** Spend so far (once done: the run's total, teardown and retries included) against the run's cost limit. */
   cost: z.object({ usedUsd: z.number(), limitUsd: z.number() }),
-  /** Finished tests (once done: every test, in suite order, then those that did not start). */
+  /**
+   * Finished tests (once done: every test, in suite order, then those that did not start, then
+   * those skipped for the run's platform, each with why in `message`).
+   */
   tests: z.array(TestVerdict),
   omittedTests: z.number().int(),
   /** The run's problems; a `warning` (a device quarantined after its reset failed) did not change the exit code. */
@@ -379,7 +397,9 @@ export class Run {
         costUsd: t.costUsd,
         ...compactArtifacts(t.artifacts.map(rel)),
       }));
-      tests.push(...this.#skipped);
+      // summary.json lists the tests skipped for the platform; a runner that did not is completed from the plan.
+      const listed = new Set(tests.map((t) => t.id));
+      tests.push(...this.#skipped.filter((t) => !listed.has(t.id)));
     } else {
       tests = [...this.#finished.values()].map(({ spent: _spent, ...v }) => v);
     }

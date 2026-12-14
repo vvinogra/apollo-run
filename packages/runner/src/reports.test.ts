@@ -4,7 +4,7 @@ import { lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { junitXml, runSummaryJson, runSummaryMarkdown, writeReports, type ReportRun, type ReportTest } from './reports.js';
+import { PLATFORM_SKIP_TYPE, junitXml, runSummaryJson, runSummaryMarkdown, writeReports, type ReportRun, type ReportTest } from './reports.js';
 import { runBudgetReport, testBudgetReport } from './budget-report.js';
 import type { TestResult } from './run-test.js';
 
@@ -461,6 +461,51 @@ test('not-started tests keep their file and params', () => {
   assert.deepEqual([j.file, j.params, j.status, j.type], ['tests/auth/login.yaml', { user: 'b' }, 'skipped', 'budget']);
 });
 
+test('tests skipped for the platform: a JUnit skipped case with the reason, counted; listed apart in summary.json and summary.md', () => {
+  const reason = 'test runs on ios only; the device is android';
+  const input = run([result()], {
+    notStarted: [{ testId: 'later', notStarted: 'cancelled' }],
+    skipped: [{ testId: 'auth/face-id[0]', reason, file: 'auth/face-id.yaml', params: { user: 'a' } }],
+    filePathPrefix: 'e2e/tests',
+  });
+  const xml = junitXml(input);
+  const suite = parseXml(xml).children[0]!;
+  assert.deepEqual([suite.attrs.tests, suite.attrs.failures, suite.attrs.errors, suite.attrs.skipped], ['3', '0', '0', '2']);
+  const tc = cases(xml)[2]!;
+  assert.deepEqual(tc.attrs, { name: 'auth/face-id[0] [user=a]', classname: 'auth.face-id', file: 'e2e/tests/auth/face-id.yaml', time: '0.000' });
+  assert.deepEqual(tc.children.map((c) => [c.name, c.attrs.message]), [['skipped', reason]]);
+  assert.equal(child(cases(xml)[1]!, 'skipped')!.attrs.message, 'not started: the run was cancelled', 'a test that did not start keeps its own message');
+
+  const json = runSummaryJson(input);
+  assert.deepEqual(json.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 1 });
+  assert.deepEqual(json.tests.map((t) => [t.id, t.status, t.type, t.message]), [
+    ['login', 'passed', null, 'all steps passed'],
+    ['later', 'skipped', 'cancelled', 'not started: the run was cancelled'],
+    ['auth/face-id[0]', 'skipped', PLATFORM_SKIP_TYPE, reason],
+  ]);
+  assert.deepEqual(json.tests[2], {
+    id: 'auth/face-id[0]', name: 'auth/face-id[0] [user=a]', file: 'e2e/tests/auth/face-id.yaml', params: { user: 'a' }, status: 'skipped',
+    type: 'platform', reason: null, budgetScope: null, message: reason, durationMs: null, costUsd: null,
+    retriedCostUsd: null, attempts: null, cache: null, artifacts: [], flakyFailures: [],
+  });
+  assert.deepEqual(Object.keys(json.tests[2]!), Object.keys(json.tests[0]!), 'every test has the same fields');
+
+  const md = runSummaryMarkdown(input);
+  assert.match(md, /\*\*3 tests\*\*: 1 passed, 0 failed, 0 errors, 2 skipped \(1 for another platform\) in 5s/);
+  const rows = md.split('\n').filter((l) => l.startsWith('| ') && !l.startsWith('| Test') && !l.startsWith('| ---'));
+  // Not started first, then passed, then the tests skipped for the platform.
+  assert.deepEqual(rows, [
+    '| later | skipped | not started: the run was cancelled | - | - |',
+    '| login | passed |  | 1s | $0.12 |',
+    '| auth/face-id\\[0\\] \\[user=a\\] | skipped | platform: test runs on ios only; the device is android | - | - |',
+  ]);
+
+  // Only skipped tests: still one case each, counted.
+  const only = parseXml(junitXml(run([], { skipped: [{ testId: 'face-id', reason }] }))).children[0]!;
+  assert.deepEqual([only.attrs.tests, only.attrs.skipped], ['1', '1']);
+  assert.match(runSummaryMarkdown(run([], { skipped: [{ testId: 'face-id', reason: '`a` | <b>@x' }] })), /\| face-id \| skipped \| platform: \\`a\\` \\\| &lt;b&gt;&#64;x \| - \| - \|/);
+});
+
 test('flaky tests get one Surefire flakyFailure per earlier attempt; failed reruns get rerunFailure', () => {
   const xml = junitXml(run([
     result({ testId: 'f', flaky: true, flakyFailures: ['attempt 1: "x" <not> found', 'attempt 2: timeout'] }),
@@ -491,7 +536,7 @@ test('summary.json: deterministic run data from the same input, no step text', (
   assert.ok(!JSON.stringify(json).includes('must not appear'));
   assert.deepEqual({ ...json, tests: undefined }, {
     schemaVersion: 1, suiteName: 'appolo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
-    totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1 },
+    totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1, platformSkipped: 0 },
     costUsd: 0.36, cache: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });
   assert.deepEqual(json.tests[0], {
@@ -567,7 +612,7 @@ test('the XML also parses with a real XML parser (xmllint or python3)', (t) => {
   const xml = junitXml(run([
     result({ testId: `id ${nasty}`, status: 'failed', message: nasty, file: `f]]>"<.yaml`, params: { p: nasty }, artifacts: [`shots/${nasty}.png`], flakyFailures: [nasty] }),
     result({ testId: 'e', status: 'error', reason: 'budget', budgetScope: 'actions', message: nasty }),
-  ], { notStarted: [{ testId: 'n', notStarted: 'budget', params: { p: nasty } }], problems: [{ kind: 'device', testId: 'e', message: nasty, warning: true }, { kind: 'config', message: nasty }] }));
+  ], { notStarted: [{ testId: 'n', notStarted: 'budget', params: { p: nasty } }], skipped: [{ testId: 's', reason: nasty, params: { p: nasty } }], problems: [{ kind: 'device', testId: 'e', message: nasty, warning: true }, { kind: 'config', message: nasty }] }));
   let checked = 0;
   if (tool('xmllint', ['--version'])) {
     execFileSync('xmllint', ['--noout', '-'], { input: xml });

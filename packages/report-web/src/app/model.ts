@@ -225,7 +225,13 @@ export interface RunTotals {
   flaky: number;
   failed: number;
   errors: number;
+  /** Tests that did not run: not started, or skipped for the run's platform (`platformSkipped`). */
   skipped: number;
+  /**
+   * Of `skipped`, the tests whose platforms exclude the run's platform: they never change the
+   * outcome. 0 in a summary older than the field (its skipped tests all did not start).
+   */
+  platformSkipped: number;
 }
 
 /**
@@ -338,6 +344,8 @@ function parseTotals(v: unknown): RunTotals {
     failed: count(t.failed),
     errors: count(t.errors),
     skipped: count(t.skipped),
+    // Never more than `skipped`: a file that says so cannot hide a test that did not start.
+    platformSkipped: Math.min(count(t.platformSkipped), count(t.skipped)),
   };
 }
 
@@ -412,9 +420,10 @@ export function parseRunList(value: unknown): RunListEntry[] {
  * What decided a status: an `assert:` (assertion), the pro verifier, the step's own verdict (the
  * planner, or a guard: stuck, the step's action cap, a setup step, a model or device error), a
  * replay from the cache with no model call (steps only), a budget stop (timeout, cost or action
- * limit, run cancel), or the runner's infrastructure (no device, sink or config failure).
+ * limit, run cancel), the runner's infrastructure (no device, sink or config failure), or the
+ * run's platform (a test whose `platforms:` exclude it is skipped; the message says why).
  */
-export const VERDICT_SOURCES = ['assertion', 'verifier', 'step', 'replay', 'budget', 'infra'] as const;
+export const VERDICT_SOURCES = ['assertion', 'verifier', 'step', 'replay', 'budget', 'infra', 'platform'] as const;
 export type VerdictSource = (typeof VERDICT_SOURCES)[number];
 
 export interface Verdict {
@@ -452,8 +461,8 @@ export interface VerdictCodes {
 
 /**
  * What decided a test's status, from the codes runSummaryJson writes (`type` is failureType for
- * `failed`, errorType for `error`, the not-started reason for `skipped`). A failed verdict stands
- * when the budget also tripped; the stop is then part of the cause.
+ * `failed`, errorType for `error`, the not-started reason or `platform` for `skipped`). A failed
+ * verdict stands when the budget also tripped; the stop is then part of the cause.
  */
 export function testVerdict(t: VerdictCodes): Verdict {
   const stop = t.reason ? stopText(t.reason, t.budgetScope) : null;
@@ -468,6 +477,7 @@ export function testVerdict(t: VerdictCodes): Verdict {
       return { source, cause: cause || null };
     }
     case 'skipped': {
+      if (t.type === 'platform') return { source: 'platform', cause: null };
       const why = t.type ? own(NOT_STARTED_TEXT, t.type) ?? t.type : null;
       return { source: t.type === 'budget' || t.type === 'cancelled' ? 'budget' : 'infra', cause: why ? `not started: ${why}` : 'not started' };
     }
@@ -487,16 +497,21 @@ const VERDICT_LABELS: Readonly<Record<VerdictSource, string>> = {
   replay: 'Replayed from cache',
   budget: 'Budget stop',
   infra: 'Infrastructure',
+  platform: 'Platform filter',
 };
 
 export function verdictLabel(v: Verdict): string {
   return v.cause ? `${VERDICT_LABELS[v.source]} (${v.cause})` : VERDICT_LABELS[v.source];
 }
 
-/** Like the exit code: any failure is `failed`; errors, tests not started or no tests at all are `error`. */
+/**
+ * Like the exit code: any failure is `failed`; errors, tests not started or no tests at all are
+ * `error`. Tests skipped for the run's platform do not count, so a run of nothing else had no tests.
+ */
 export function runOutcome(totals: RunTotals): 'passed' | 'failed' | 'error' {
   if (totals.failed > 0) return 'failed';
-  if (totals.errors > 0 || totals.skipped > 0 || totals.tests === 0) return 'error';
+  const notStarted = totals.skipped - totals.platformSkipped;
+  if (totals.errors > 0 || notStarted > 0 || totals.tests - totals.platformSkipped <= 0) return 'error';
   return 'passed';
 }
 

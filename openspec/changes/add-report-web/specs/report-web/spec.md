@@ -16,11 +16,15 @@ The report SHALL list the runs in an artifacts dir (its `summary.json` and those
 - **THEN** the report shows those characters and creates no element from them
 
 ### Requirement: Verdict, cost and cache
-The report SHALL show what decided each test's status (assertion, verifier, step verdict, budget stop or infrastructure) and why; each test's cost over every attempt; the run's cost against its budget; replay-cache counts per test and run; and per step its cost and whether it was replayed, run live or healed. A field an older summary lacks SHALL be shown as unknown or left out, never guessed.
+The report SHALL show what decided each test's status (assertion, verifier, step verdict, budget stop, infrastructure or platform filter) and why; each test's cost over every attempt; the run's cost against its budget; replay-cache counts per test and run; and per step its cost and whether it was replayed, run live or healed. A field an older summary lacks SHALL be shown as unknown or left out, never guessed.
 
 #### Scenario: Assertion failure
 - **WHEN** a test failed because an `assert:` failed
 - **THEN** the report says an assertion decided it
+
+#### Scenario: Skipped for the platform
+- **WHEN** the run skipped a test because its `platforms` exclude the run's platform
+- **THEN** the run lists it as not executed, decided by the platform filter, with the reason, and the run is not shown as an error for it
 
 #### Scenario: Replayed step
 - **WHEN** a step's actions were replayed from the cache

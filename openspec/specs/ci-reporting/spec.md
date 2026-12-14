@@ -7,7 +7,7 @@ CI reporting makes a run usable as a CI gate: `appolo run` writes JUnit XML and 
 ## Requirements
 
 ### Requirement: Exit codes
-The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on config or infrastructure errors. A test stopped by its own timeout, cost limit or action total counts as failed. Tests not started, a stop by the run's cost limit, a cancelled run, an empty suite, spec load, device and sink errors, and an assertion that cannot be evaluated count as infrastructure errors. When both apply, 2 wins.
+The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on config or infrastructure errors. A test stopped by its own timeout, cost limit or action total counts as failed. Tests not started, a stop by the run's cost limit, a cancelled run, an empty suite, spec load, device and sink errors, and an assertion that cannot be evaluated count as infrastructure errors. When both apply, 2 wins. A test skipped for the run's platform does not count.
 
 #### Scenario: One failure
 - **WHEN** one of ten tests fails
@@ -50,16 +50,30 @@ The CLI SHALL exit 0 when every test passed, 1 if any test failed and 2 on confi
 - **WHEN** the selection holds no tests
 - **THEN** exit code is 2
 
+#### Scenario: Test skipped for the platform
+- **WHEN** `--platform android` skips a test whose `platforms` is `[ios]` and every other test passes
+- **THEN** exit code is 0
+
+#### Scenario: Every test skipped for the platform
+- **WHEN** `--platform android` skips every test the run selects
+- **THEN** no test runs and exit code is 2, as for an empty suite
+
 #### Scenario: Strict flaky
 - **WHEN** a flaky test is the only non-pass and `--strict` is set
 - **THEN** exit code is 1
 
 ### Requirement: JUnit
-Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths.
+Each run SHALL write JUnit XML with one testcase per test (and per params row), including failure reason and artifact paths. A test that did not start or was skipped for the run's platform SHALL be a skipped testcase with its reason, and `summary.json` and `summary.md` SHALL list and count it too.
 
 #### Scenario: CI upload
 - **WHEN** the run ends
 - **THEN** `artifacts/junit.xml` exists and parses
+
+#### Scenario: Platform skip in the reports
+- **WHEN** `--platform android` skips a test whose `platforms` is `[ios]`
+- **THEN** `junit.xml` has a testcase for it with `<skipped message="...">` saying why, counted in the suite's `skipped`
+- **AND** `summary.json` lists it with status `skipped`, type `platform` and that reason, counted in `totals.skipped` and `totals.platformSkipped`, and `summary.md` and the run's totals line count it
+- **AND** the reason is scrubbed of secret values like every other message
 
 ### Requirement: Flaky tagging
 A test that fails then passes on retry SHALL be reported as flaky, and `--strict` SHALL treat flaky as failed. A test is retried up to its `retries` count (at most 10); `--retries N` (0 to 10) overrides that count for every test. Reports SHALL count the cost and time of every attempt.

@@ -413,6 +413,21 @@ test('a test that did not start: its verdict, no attempt and no steps', async (t
   await refused(w, { runId: RUN_A, testId: 'logout', attempt: 1 }, /has no attempt 1; it has no trace/);
 });
 
+test('a test skipped for the platform: decided by the platform filter, its reason as the message, no trace', async (t) => {
+  const w = await world(t);
+  const dir = path.join(w.root, 'artifacts', 'mcp', RUN_A);
+  await mkdir(dir, { recursive: true });
+  const reason = 'test runs on ios only; the device is android';
+  const report: ReportRun = { suiteName: 'smoke', startedAt: 0, durationMs: 0, tests: [], skipped: [{ testId: 'face-id', reason, file: 'face-id.yaml' }] };
+  await writeFile(path.join(dir, 'summary.json'), JSON.stringify(runSummaryJson(report)));
+  const { out } = await inspect(w, { runId: RUN_A, testId: 'face-id' });
+  assert.deepEqual([out.test.status, out.test.type, out.test.message], ['skipped', 'platform', reason]);
+  assert.deepEqual(out.test.verdict, { source: 'platform', cause: null });
+  assert.equal(out.attempt, null);
+  assert.deepEqual(out.steps, []);
+  assert.match(out.next, /skipped: its platforms exclude the run's platform/);
+});
+
 test('runId "cli": the last appolo run under artifacts/ in the workspace', async (t) => {
   const w = await world(t);
   await refused(w, { runId: 'cli', testId: 'login' }, /no artifacts\/ directory in this workspace/);

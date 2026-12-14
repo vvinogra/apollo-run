@@ -3,7 +3,7 @@ import type { Driver, Platform } from '@appolo/devices';
 import type { CostMeter } from '@appolo/providers';
 import path from 'node:path';
 import { safeJoin } from '@appolo/security';
-import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
+import { MAX_RETRIES, type CompiledTest, type SkippedTest } from '@appolo/spec';
 import {
   BudgetConfigError,
   RunBudget,
@@ -16,7 +16,7 @@ import {
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
 import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
-import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportTest, type RunSummaryJson } from './reports.js';
+import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportSkipped, type ReportTest, type RunSummaryJson } from './reports.js';
 import { redactDeep, TestMemory } from './memory.js';
 import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
@@ -73,6 +73,11 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  *      An attempt that left a driver call running (`deviceSettled: false`) is retried like any
  *      other: its device was reset when step 5 released it (appolo-gmd.2). A programmer error on
  *      a retry keeps the earlier attempts' messages, spend and artifacts.
+ *
+ * Tests the plan skipped for the run's platform (`skipped`, planRun's) never run: the reports list
+ * them as skipped, after the tests that did not start, with their reason scrubbed with the vault
+ * (it quotes the test file), and they never change the exit code. A run whose every test was
+ * skipped so has no tests: exit 2, as an empty suite.
  *
  * Per-test artifacts live in `<artifactsDir>/tests/<id>` (the id's `/` are subdirectories), apart
  * from the run's report files; a retry's in `<artifactsDir>/attempts/<n>/<id>` (n = 2, 3, ...), a
@@ -155,6 +160,11 @@ export interface RunSuiteInput {
   suiteName: string;
   tests: readonly CompiledTest[];
   /**
+   * Tests skipped for the run's platform (planRun's `skipped`): never run, listed in the reports as
+   * skipped with their reason (scrubbed with `testOptions.vault`), never in the exit code.
+   */
+  skipped?: readonly SkippedTest[];
+  /**
    * Lease a device for `test`. `signal` is the run's cancel signal. A throw makes the test an `infra`
    * error ("no device"; a DeviceSetupError gives its own message).
    */
@@ -201,6 +211,8 @@ export interface RunSuiteResult {
   /** One per started (or attempted) test, in suite order (also with shards). Ids are unique except for duplicate-id `infra` results. */
   results: TestResult[];
   notStarted: ReportNotStarted[];
+  /** `input.skipped` as the reports list it (reason scrubbed), in input order. */
+  skipped: ReportSkipped[];
   problems: RunProblem[];
   /** The report files; absent when writing them failed (then `problems` has a `reports` entry). */
   reports?: { junit: string; summary: string; json: string };
@@ -739,12 +751,17 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       ...entries.flatMap((e) => (e.limits ? [testBudgetReport(e.result, e.limits)] : [])),
       ...notStarted,
     ];
-    const budget = runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity });
+    const skipped = (input.skipped ?? []).map(({ test, reason }): ReportSkipped => ({ testId: test.id, reason: scrub(reason), ...where(test) }));
+    const budget: RunBudgetReport = {
+      ...runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity }),
+      ...(skipped.length ? { platformSkipped: skipped.length } : {}),
+    };
 
     const reportRun = {
       suiteName: input.suiteName,
       tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
       notStarted,
+      skipped,
       // Every problem known so far (a failed report write is added after): CI sees them in the reports.
       problems: [...problems],
       startedAt,
@@ -761,8 +778,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     }
 
     if (programmerError) throw programmerError.error;
+    // Skipped tests are not passed: they never change the exit code.
     const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
-    return { results, notStarted, problems, ...(reports ? { reports } : {}), summary, budget, cancelled, exitCode };
+    return { results, notStarted, skipped, problems, ...(reports ? { reports } : {}), summary, budget, cancelled, exitCode };
   } finally {
     signal?.removeEventListener('abort', onCallerAbort);
   }

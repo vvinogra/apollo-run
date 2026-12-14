@@ -37,6 +37,7 @@ import {
   type RunListEntry,
   type RunProgress,
   type RunSummary,
+  type RunTotals,
   type Shot,
   type StepCache,
   type SummaryTest,
@@ -138,6 +139,12 @@ export function renderMessage(doc: Doc, text: string, live = false): HTMLElement
 
 // ---- Run list ----
 
+/** `passed / tests`, with the tests skipped for the platform apart: `1 / 1 · 1 skipped for the platform`. */
+function passedText(t: RunTotals): string {
+  const ran = `${t.passed} / ${t.tests - t.platformSkipped}`;
+  return t.platformSkipped > 0 ? `${ran} · ${t.platformSkipped} skipped for the platform` : ran;
+}
+
 export function renderRunList(doc: Doc, runs: readonly RunListEntry[]): HTMLElement {
   const rows = runs.map((r) =>
     h(doc, 'tr', { class: 'history-row' },
@@ -145,7 +152,7 @@ export function renderRunList(doc: Doc, runs: readonly RunListEntry[]): HTMLElem
       h(doc, 'td', {}, formatStarted(r.startedAt)),
       h(doc, 'td', {}, formatDuration(r.durationMs)),
       // `passed` counts flaky tests too (as summary.md does). A run in progress only knows what started.
-      h(doc, 'td', {}, r.inProgress || r.unfinished ? `${r.totals.tests} started` : `${r.totals.passed} / ${r.totals.tests}`),
+      h(doc, 'td', {}, r.inProgress || r.unfinished ? `${r.totals.tests} started` : passedText(r.totals)),
       h(doc, 'td', { class: r.budget?.exceeded ? 'cost-cell over-budget' : 'cost-cell' }, formatRunCost(r.costUsd, r.budget)),
       h(doc, 'td', {}, pill(doc, r.inProgress ? 'running' : r.unfinished ? 'unfinished' : runOutcome(r.totals)))));
   return h(doc, 'main', { class: 'page report-page' },
@@ -177,6 +184,7 @@ export function renderRun(doc: Doc, runId: string, s: RunSummary): HTMLElement {
       metaCard(doc, 'Failed', String(t.failed)),
       metaCard(doc, 'Errors', String(t.errors)),
       metaCard(doc, 'Not executed', String(t.skipped)),
+      t.platformSkipped > 0 ? metaCard(doc, 'Skipped for the platform', String(t.platformSkipped)) : null,
       runCostCard(doc, s.costUsd, s.budget),
       s.cache ? metaCard(doc, 'Replay cache', formatCache(s.cache)) : null),
     h(doc, 'section', { class: 'suite-list-shell' },

@@ -448,6 +448,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'appolo',
     tests,
+    // Tests skipped for --platform: in the reports as skipped, with their reason; never in the exit code.
+    ...(plan?.skipped.length ? { skipped: plan.skipped } : {}),
     acquireDriver: async (test, signal): Promise<DriverLease> => {
       const p = deps.pool();
       if (test.devices) return leaseRoles(p, test, signal);

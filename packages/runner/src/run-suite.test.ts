@@ -7,7 +7,7 @@ import { getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { CompiledTest } from '@appolo/spec';
+import { SecretVault, type CompiledTest } from '@appolo/spec';
 import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import { DeviceSetupError, needsDeviceReset, runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
 import type { ArtifactSink, TeardownResult, TestResult } from './run-test.js';
@@ -104,7 +104,7 @@ test('one of ten tests fails: exit code is 1, every test ran, reports list the f
   assert.deepEqual(h.released, ids.map((testId) => ({ testId, reset: false })));
   assert.equal(h.finished.length, 10);
   const json = await summary(out);
-  assert.deepEqual(json.totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0 });
+  assert.deepEqual(json.totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.equal(json.tests[3]!.file, 't3.yaml');
   const junit = await readFile(out.reports!.junit, 'utf8');
   assert.match(junit, /<testsuites name="smoke" tests="10" failures="1" errors="0" skipped="0"/);
@@ -176,6 +176,51 @@ test('an empty suite: exit 2, reports still written', async (t) => {
   assert.deepEqual((await summary(out)).totals.tests, 0);
 });
 
+test('tests skipped for the platform: listed in every report with their reason scrubbed, never run, never in the exit code', async (t) => {
+  const vault = new SecretVault({ role: 'hunter2-secret-role' });
+  const iosOnly = { ...compiled('face-id'), platforms: ['ios' as const] };
+  const skipped = [
+    { test: iosOnly, reason: 'test runs on ios only; the device is android' },
+    { test: compiled('pair'), reason: 'device role "hunter2-secret-role" runs on ios; the run is limited to android' },
+  ];
+  const h = await harness(['a'], {}, { skipped });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  h.input.testOptions = { ...h.input.testOptions, vault };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0, 'a skipped test does not change the exit code');
+  assert.deepEqual(h.acquired, ['a'], 'a skipped test leases no device');
+  assert.deepEqual(out.notStarted, []);
+  assert.deepEqual(out.skipped, [
+    { testId: 'face-id', reason: 'test runs on ios only; the device is android', file: 'face-id.yaml' },
+    { testId: 'pair', reason: 'device role "${secrets.role}" runs on ios; the run is limited to android', file: 'pair.yaml' },
+  ]);
+  assert.equal(out.budget.platformSkipped, 2);
+  const json = await summary(out);
+  assert.deepEqual(json.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
+  assert.deepEqual(json.tests.map((x) => [x.id, x.status, x.type, x.message]), [
+    ['a', 'passed', null, out.results[0]!.message],
+    ['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android'],
+    ['pair', 'skipped', 'platform', 'device role "${secrets.role}" runs on ios; the run is limited to android'],
+  ]);
+  const junit = await readFile(out.reports!.junit, 'utf8');
+  assert.match(junit, /<testsuites name="smoke" tests="3" failures="0" errors="0" skipped="2"/);
+  assert.match(junit, /<testcase name="face-id" classname="face-id" file="face-id.yaml" time="0.000">\n {6}<skipped message="test runs on ios only; the device is android"\/>/);
+  const md = await readFile(out.reports!.summary, 'utf8');
+  assert.match(md, /2 skipped \(2 for another platform\)/);
+  assert.match(md, /\| face-id \| skipped \| platform: test runs on ios only; the device is android \| - \| - \|/);
+  assert.match(md, /^run .* 1 started {2}2 skipped \(platform\)$/m, 'the budget block counts them');
+  for (const text of [junit, md, JSON.stringify(json)]) assert.doesNotMatch(text, /hunter2-secret-role/);
+
+  // Every test skipped: nothing runs, so the run has no tests (exit 2, as an empty suite); the reports still list them.
+  const none = await harness([], {}, { skipped: skipped.slice(0, 1) });
+  t.after(() => rm(none.dir, { recursive: true, force: true }));
+  const all = await runSuite(none.input);
+  assert.equal(all.exitCode, 2);
+  assert.deepEqual(none.acquired, []);
+  assert.deepEqual((await summary(all)).totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.match(await readFile(all.reports!.junit, 'utf8'), /<testsuites name="smoke" tests="1" failures="0" errors="0" skipped="1"/);
+});
+
 test('a sink that fails: the result is kept, a sink problem makes it exit 2', async (t) => {
   const h = await harness(['a', 'b'], {}, {
     sink: (test) => ({ finish: () => { if (test.id === 'a') throw new Error('disk full'); } }),
@@ -230,7 +275,7 @@ test('a programmer error is rethrown after the device is reset and the reports a
     ['b', 'skipped', 'aborted', 'not started: the runner stopped on an earlier error'],
     ['c', 'skipped', 'aborted', 'not started: the runner stopped on an earlier error'],
   ]);
-  assert.deepEqual(json.totals, { tests: 3, passed: 0, flaky: 0, failed: 0, errors: 1, skipped: 2 });
+  assert.deepEqual(json.totals, { tests: 3, passed: 0, flaky: 0, failed: 0, errors: 1, skipped: 2, platformSkipped: 0 });
   const md = await readFile(path.join(h.input.artifactsDir, 'summary.md'), 'utf8');
   assert.match(md, /2 not started \(runner error\)/);
   assert.doesNotMatch(md, /not started \(cancelled\)/);
@@ -576,7 +621,7 @@ test('fails, then passes on a retry: flaky, exit 0; each attempt has its own dev
   assert.deepEqual(sinks.dirs, [path.join(root, 'tests', 'flows', 'a'), path.join(root, 'attempts', '2', 'flows', 'a'), path.join(root, 'tests', 'b')]);
   assert.deepEqual(sinks.finished, ['flows/a', 'flows/a', 'b'], 'every attempt finishes its own sink');
   const json = await summary(out);
-  assert.deepEqual(json.totals, { tests: 2, passed: 2, flaky: 1, failed: 0, errors: 0, skipped: 0 });
+  assert.deepEqual(json.totals, { tests: 2, passed: 2, flaky: 1, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.equal(json.tests[0]!.status, 'flaky');
   assert.deepEqual(json.tests[0]!.artifacts, ['tests/flows/a/log.txt', 'attempts/2/flows/a/log.txt'], "both attempts' artifacts are listed");
   assert.match(await readFile(out.reports!.junit, 'utf8'), /<flakyFailure message="[^"]*error banner shown[^"]*" type="flaky">/);

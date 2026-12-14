@@ -222,8 +222,8 @@ test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0
 // ---- ci-reporting spec scenarios, end to end through `main` (the runner tests cover them on runSuite) ----
 
 interface SummaryJson {
-  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number };
-  tests: { id: string; status: string; reason: string | null; budgetScope: string | null }[];
+  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number; platformSkipped: number };
+  tests: { id: string; status: string; type: string | null; reason: string | null; budgetScope: string | null; message: string | null }[];
   problems: { kind: string; testId: string | null; message: string; warning: boolean }[];
 }
 const readSummary = async (w: World): Promise<SummaryJson> =>
@@ -278,7 +278,7 @@ test('exit code: one of ten tests fails is 1, every test runs', async (t) => {
   for (let i = 0; i < 10; i++) files[`.appolo/tests/t${i}.yaml`] = TEST_YAML(`T${i}`);
   const w = await world(t, files, { t3: [failed()] });
   assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
-  assert.deepEqual((await readSummary(w)).totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0 });
+  assert.deepEqual((await readSummary(w)).totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.equal(w.released.length, 10);
 });
 
@@ -357,7 +357,7 @@ test('retries exhausted: every attempt fails, the last is reported failed with r
   assert.equal(w.released.length, 3, 'three attempts, three leases');
   const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
   assert.equal([...junit.matchAll(/<rerunFailure/g)].length, 2, junit);
-  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 0, flaky: 0, failed: 1, errors: 0, skipped: 0 });
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 0, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
 });
 
 test('--shards 2 with one free device: every test still runs, one at a time', async (t) => {
@@ -455,7 +455,7 @@ test('device reset: a timed-out attempt is reset before the retry leases a devic
   w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 1) stuck(app); });
   assert.equal(await main(['run', '--retries', '1'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released', 'acquire 2', 'release']);
-  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 1, flaky: 1, failed: 0, errors: 0, skipped: 0 });
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 1, flaky: 1, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
 });
 
 test('device reset: a cleanup error on release (AggregateError) is a warning; the run goes on', async (t) => {
@@ -2124,7 +2124,7 @@ test('test-dsl "iOS-only test on Android": skipped with its reason under --platf
   assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.match(w.stdout.text, /^skipped ios-only: test runs on ios only; the device is android$/m);
   assert.deepEqual(filters, [{ platform: 'android' }], 'the skipped test leased nothing');
-  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'passed']]);
+  assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
 
   // No --platform: the run cannot skip it before it leases a device, but it never runs on Android.
   filters.length = 0;
@@ -2134,4 +2134,54 @@ test('test-dsl "iOS-only test on Android": skipped with its reason under --platf
   assert.deepEqual(filters, [{}, { platform: 'ios' }]);
   const summary = await readSummary(w2);
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['ios-only', 'error', 'infra']]);
+});
+
+test('--platform android with an iOS-only test: junit.xml, summary.json, summary.md and the stdout totals list it as skipped with its reason; exit 0', async (t) => {
+  const reason = 'test runs on ios only; the device is android';
+  const iosOnly = { '.appolo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n' };
+  const w = await world(t, { ...iosOnly, '.appolo/tests/a.yaml': TEST_YAML('A') });
+  assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const art = path.join(w.root, 'artifacts');
+  const junit = await readFile(path.join(art, 'junit.xml'), 'utf8');
+  assert.match(junit, /<testsuite name="proj" tests="2" failures="0" errors="0" skipped="1"/);
+  assert.ok(junit.includes(`<testcase name="ios-only" classname="ios-only" file=".appolo/tests/ios-only.yaml" time="0.000">\n      <skipped message="${reason}"/>`), junit);
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.totals, { tests: 2, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
+  assert.equal(summary.tests[1]!.message, reason);
+  const md = await readFile(path.join(art, 'summary.md'), 'utf8');
+  assert.match(md, /\*\*2 tests\*\*: 1 passed, 0 failed, 0 errors, 1 skipped \(1 for another platform\)/);
+  assert.ok(md.includes(`| ios-only | skipped | platform: ${reason} | - | - |`), md);
+  assert.match(w.stdout.text, new RegExp(`^skipped ios-only: ${reason}$`, 'm'));
+  assert.match(w.stdout.text, /^run .* 1 started {2}1 skipped \(platform\)$/m, 'the totals line counts it');
+  assert.match(w.stdout.text, /^exit code 0$/m);
+
+  // Every selected test skipped: no test ran, so exit 2 as for an empty suite (as before); the reports still list it.
+  const only = await world(t, iosOnly);
+  assert.equal(await main(['run', '--platform', 'android'], only.deps), 2, only.stderr.text + only.stdout.text);
+  const s2 = await readSummary(only);
+  assert.deepEqual([s2.totals.tests, s2.totals.skipped, s2.totals.platformSkipped], [1, 1, 1]);
+  assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type, x.message]), [['ios-only', 'skipped', 'platform', reason]]);
+  assert.match(await readFile(path.join(only.root, 'artifacts', 'junit.xml'), 'utf8'), /<testsuite name="proj" tests="1" failures="0" errors="0" skipped="1"/);
+});
+
+test('the reason of a test skipped for the platform is scrubbed in junit.xml, summary.json and summary.md', async (t) => {
+  const w = await world(t, {
+    '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    // The reason names the role, a value from the test file.
+    '.appolo/tests/pair.yaml': 'name: P\ndevices:\n  alice: {}\n  hunter2-secret: { platform: ios }\nsteps:\n  - Tap Next\n',
+    '.appolo/tests/a.yaml': TEST_YAML('A'),
+  });
+  w.deps.env = { APP_PASSWORD: 'hunter2-secret' };
+  assert.equal(await main(['run', '--platform', 'android'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const art = path.join(w.root, 'artifacts');
+  const summary = await readSummary(w);
+  assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['pair', 'skipped', 'platform']]);
+  assert.equal(summary.tests[1]!.message, 'device role "${secrets.password}" runs on ios; the run is limited to android');
+  for (const f of ['junit.xml', 'summary.json', 'summary.md']) {
+    const text = await readFile(path.join(art, f), 'utf8');
+    assert.ok(text.includes('${secrets.password}'), `${f} has the placeholder`);
+    assert.doesNotMatch(text, /hunter2-secret/, f);
+  }
+  assert.doesNotMatch(w.stdout.text, /hunter2-secret/);
 });

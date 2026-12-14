@@ -30,6 +30,17 @@ jobs:
       - run: npm run lint
       - run: npm run check:attribution
       - run: npm run build
-      - run: npm test
+      # Tests run with a private TMPDIR, and fail CI when they leave appolo-* temp dirs behind (appolo-gmd.5).
+      - name: npm test (and check for leaked temp dirs)
+        run: |
+          export TMPDIR="$RUNNER_TEMP/appolo-tests"
+          mkdir -p "$TMPDIR"
+          npm test
+          leaked=$(find "$TMPDIR" -mindepth 1 -maxdepth 1 -name 'appolo*' | head -20)
+          if [ -n "$leaked" ]; then
+            echo "::error::tests left temp dirs behind (clean them up in after() hooks):"
+            echo "$leaked"
+            exit 1
+          fi
       # openspec is a pinned devDependency (package-lock.json), not fetched with npx.
       - run: npm run spec:validate

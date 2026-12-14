@@ -4,7 +4,8 @@ app:
   android: com.example.app
   ios: com.example.app
 # Optional: the app build under test, relative to this file. Its sha256 pins the replay cache to
-# that build; without it the cache is written but not read.
+# that build; without it the cache is written but not read. Drivers that can install apps (iOS
+# simulators and devices) install it on each leased device once per run, unless `--no-install` is given.
 # app_file:
 #   android: ../../app/build/outputs/apk/debug/app-debug.apk
 variables:

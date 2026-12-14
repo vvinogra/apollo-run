@@ -42,7 +42,7 @@ jobs:
         with:
           persist-credentials: false
       # The appolo CLI, pinned to a commit of appolo-run (adjust: a full commit SHA you have reviewed;
-      # --max-run-cost-usd below needs a commit that includes it).
+      # --max-run-cost-usd and --no-install below need a commit that includes them).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: vvinogra/appolo-run
@@ -86,9 +86,11 @@ jobs:
           #   --strict            (add it) to fail the job on flaky tests too
           #   --shards N          runs N tests at once, one device each. This job starts one
           #                       emulator, so keep the default of 1; use N with N emulators or devices attached.
+          #   --no-install        the job installs the APK itself (adb install, the line before), so
+          #                       appolo does not install app_file on the device
           script: |
             adb install -r app/build/outputs/apk/debug/app-debug.apk
-            node appolo/packages/cli/dist/bin.js run --profile flash --max-cost-usd 0.50 --max-run-cost-usd 5 --retries 1 --artifacts artifacts; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+            node appolo/packages/cli/dist/bin.js run --profile flash --max-cost-usd 0.50 --max-run-cost-usd 5 --retries 1 --no-install --artifacts artifacts; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
       - name: Job summary
         if: ${{ always() && hashFiles('artifacts/summary.md') != '' }}
         run: cat artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"

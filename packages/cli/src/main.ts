@@ -15,6 +15,7 @@ import {
 } from '@appolo/runner';
 import { MAX_RETRIES, findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { hashAppBuild } from './app-hash.js';
+import { appInstaller, versionedStore } from './app-install.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
 
@@ -96,12 +97,21 @@ Run options:
   --no-cache               Do not read or write the replay cache (.appolo/cache)
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
+  --no-install             Do not install app_file on the leased devices (the app is already installed)
+  -h, --help               Show this help
 
 Replay cache: by default steps of passing tests are recorded, and later runs replay them with no
 model call. The cache is read only when the env file names the app build under test
 (app_file.android / app_file.ios), whose sha256 pins every entry to that build; otherwise it is
 only written.
-  -h, --help               Show this help
+
+App install: when the env file names the build for a platform (app_file.<platform>) and the
+device's driver can install apps (iOS simulators and devices), appolo installs it once on each
+device the run leases (every role's device in a multi-device test), before that device's first
+test, refusing a build that does not fit the device or whose app id is not app.<platform>. A failed
+install makes the tests leased on that device infrastructure errors (exit 2); other devices go on.
+The installed version labels the replay cache entries. Drivers that cannot install (Android)
+expect the app installed already (adb install).
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
 `;
@@ -131,6 +141,8 @@ export interface RunOptions {
    * past a test's last step. `off` (`--no-cache`) neither reads nor writes.
    */
   cache: 'replay' | 'update' | 'off';
+  /** Install the env's `app_file` on each leased device whose driver can (default); `--no-install` turns it off. */
+  install: boolean;
   help: boolean;
 }
 
@@ -199,6 +211,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         models: { type: 'string' },
         'no-cache': { type: 'boolean' },
         'update-cache': { type: 'boolean' },
+        'no-install': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -216,6 +229,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     strict: values.strict ?? false,
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
     cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
+    install: !values['no-install'],
     help: values.help ?? false,
   };
   const env = nonEmpty('env', values.env);
@@ -381,10 +395,11 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
     // Both the store's and the recorder's warnings go to stderr, scrubbed.
     const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
-    // The app version is unknown here, so the cache is read only for a platform whose build file
-    // (the env's app_file) was hashed: its sha256 is in every key, so a new build misses. Each
-    // platform's build is hashed on first use (when a test leases a device of that platform, before
-    // its budget starts), once: a platform no test runs on is never hashed nor warned about.
+    // The app version is known only after an install (and not at all without one), so the cache is
+    // read only for a platform whose build file (the env's app_file) was hashed: its sha256 is in
+    // every key, so a new build misses. Each platform's build is hashed on first use (when a test
+    // leases a device of that platform, before its budget starts), once: a platform no test runs on
+    // is never hashed nor warned about.
     const appBinaryHash: Partial<Record<'android' | 'ios', string>> = {};
     const pinned = new Map<'android' | 'ios', Promise<void>>();
     const pinBuild = (p: 'android' | 'ios'): Promise<void> => {
@@ -411,10 +426,22 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       }
       return pending;
     };
+    // The env's build is installed on each leased device whose driver can install (once per device,
+    // before its first test's budget starts); a failure makes the tests on that device infra errors.
+    const installer = opts.install
+      ? appInstaller({
+        appFile: plan?.env.appFile ?? {},
+        appIds: app,
+        scrub,
+        warn: (m) => { stderr.write(`warning: ${m}\n`); },
+        info: (m) => { stdout.write(`${m}\n`); },
+      })
+      : undefined;
     const cache = workspace && opts.cache !== 'off'
       ? {
         // Entries with no build hash are never read (requireAppBinaryHash): no "unversioned" warning.
-        store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn, warnUnversioned: false }),
+        // The version an install reported labels its platform's entries (versionedStore).
+        store: versionedStore(new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn, warnUnversioned: false }), installer?.versions ?? {}),
         mode: opts.cache,
         warn: cacheWarn,
         appBinaryHash,
@@ -426,7 +453,9 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
      * A multi-device test: one device per role, all or none (`acquireMany`). A role's platform is
      * its own, else `--platform`, else the test's single `platforms:` entry, else any. Each role
      * gets the app id of its leased device's platform. No build is hashed: the replay cache is
-     * off for multi-device tests. `--device` picks one device, so it cannot serve several roles.
+     * off for multi-device tests. The build is installed on every role's device, as for one device
+     * (once per device per run, before the test's budget starts); a failed install on any of them
+     * makes the test an infra error. `--device` picks one device, so it cannot serve several roles.
      */
     const leaseRoles = async (p: CliPool, test: CompiledTest, signal?: AbortSignal): Promise<DriverLease> => {
       const roles = test.devices!;
@@ -445,6 +474,18 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
         const failed = out.flatMap((o, i) => (o.status === 'rejected' ? [`${roles[i]!.role} (${drivers[i]!.device.id}): ${messageOf(o.reason)}`] : []));
         if (failed.length) throw new Error(failed.join('; '));
       };
+      if (installer) {
+        // Every device installs at once; each settles before the lease is given back on a failure.
+        const installs = await Promise.allSettled(drivers.map((d) => installer.ensure(d, signal)));
+        const failed = installs.find((o): o is PromiseRejectedResult => o.status === 'rejected');
+        if (failed) {
+          // runSuite releases only the leases it gets: give the devices back here.
+          await releaseAll().catch((releaseErr: unknown) => {
+            stderr.write(`warning: ${scrub(`releasing the devices of ${test.id} after an install failed: ${messageOf(releaseErr)}`)}\n`);
+          });
+          throw failed.reason;
+        }
+      }
       try {
         const devices: Record<string, { driver: Driver; platform: 'android' | 'ios'; appIds?: string[] }> = {};
         for (const [i, r] of roles.entries()) {
@@ -476,8 +517,18 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
         const p = pool;
         if (test.devices) return leaseRoles(p, test, signal);
         const driver = await p.acquire(filter, signal);
-        // Hash this platform's build before the test (and its budget) starts; never rejects.
-        if (cache) await pinBuild(driver.device.platform);
+        // Hash this platform's build and install it before the test (and its budget) starts.
+        // pinBuild never rejects; a failed install makes this test an infra error.
+        try {
+          if (cache) await pinBuild(driver.device.platform);
+          await installer?.ensure(driver, signal);
+        } catch (err) {
+          // runSuite releases only the leases it gets: give the device back here.
+          await p.release(driver).catch((releaseErr: unknown) => {
+            stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
+          });
+          throw err;
+        }
         return {
           driver,
           platform: driver.device.platform,

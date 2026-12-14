@@ -231,8 +231,8 @@ function memoryUses(step: ResolvedStep): string[] {
  * The runner's order is setup, steps (the expected_state text is judged with the last action step
  * of steps, or right after the steps when there is none), expected_state asserts, teardown.
  * `remember` is not allowed in expected_state (the schema) or teardown. Teardown may use any
- * name stored in setup or steps: one whose step did not run fails at run time. Returns the names
- * stored.
+ * name stored in setup or steps: one whose step did not run fails at run time. A name stored
+ * twice holds the last value read. Returns the names stored.
  */
 function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string[] {
   const stored = new Set<string>();
@@ -249,8 +249,9 @@ function checkMemory(test: CompiledTest, report: (i: SpecIssue) => void): string
     for (const s of expectedText) use(s, stored, 'in expected_state text (judged with the last action step) ');
   };
   const main = [...test.setup, ...test.steps];
-  const lastAction = test.setup.length + test.steps.findLastIndex((s) => s.kind === 'action');
-  const hasAction = lastAction >= test.setup.length;
+  const lastInSteps = test.steps.findLastIndex((s) => s.kind === 'action');
+  const hasAction = lastInSteps >= 0;
+  const lastAction = hasAction ? test.setup.length + lastInSteps : -1;
   for (const [i, step] of main.entries()) {
     use(step, stored, '');
     if (i === lastAction) checkExpected();

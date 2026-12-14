@@ -149,3 +149,13 @@ test('a joined value never forms a memory reference; memoryNames lists names onc
   assert.deepEqual(substitute('x ${memory.a}', { memory: true }), { text: 'x ${memory.a}', problems: [], secrets: [], memory: ['a'] });
   assert.match(substitute('${memory.a}', {}).problems[0]!, /cannot be used here/);
 });
+
+test('no action step in steps: expected_state text is checked after all steps, even with setup steps', async () => {
+  await compile(t('name: X', 'setup: [Tap]', 'steps: [{ remember: { as: a, text_of: "id:a" } }]', 'expected_state: ["Shows ${memory.a}"]'));
+  await compile(t('name: X', 'setup: [{ remember: { as: a, text_of: "id:a" } }]', 'steps: [{ assert: { visible: x } }]', 'expected_state: ["Shows ${memory.a}"]'));
+});
+
+test('remembering a name twice is allowed (the last read wins)', async () => {
+  const [tc] = await compile(t('name: X', 'steps:', '  - remember: { as: a, text_of: "id:a" }', '  - remember: { as: a, text_of: "id:b" }', '  - Use ${memory.a}'));
+  assert.deepEqual(tc!.memory, ['a']);
+});

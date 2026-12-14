@@ -99,13 +99,14 @@ test('unset secrets do not fail loading; they fail only when used (scoped vault 
 
 test('env variable values cannot hold placeholders; numbers keep their source text', async () => {
   const root = await makeTree({
-    'bad.yaml': yaml('variables:', '  v: "${secrets.other}"', '  w: "x ${variables.v}"', 'secrets:', '  other: ${OTHER}'),
+    'bad.yaml': yaml('variables:', '  v: "${secrets.other}"', '  w: "x ${variables.v}"', '  m: "${memory.code}"', 'secrets:', '  other: ${OTHER}'),
     'ok.yaml': yaml('variables:', '  zip: 01234', '  big: 1234567890123456789', '  ratio: 1.50', '  flag: true'),
   });
   const err = await loadEnvFile(path.join(root, 'bad.yaml'), { processEnv: { OTHER: 'topsecret' } }).catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);
-  assert.deepEqual(err.issues.map((i) => [i.field, i.line]), [['variables.v', 2], ['variables.w', 3]]);
+  assert.deepEqual(err.issues.map((i) => [i.field, i.line]), [['variables.v', 2], ['variables.w', 3], ['variables.m', 4]]);
   assert.match(err.message, /cannot reference \$\{secrets\.other\}/);
+  assert.match(err.message, /cannot reference \$\{memory\.code\}/);
   const ok = await loadEnvFile(path.join(root, 'ok.yaml'), { processEnv: {} });
   assert.deepEqual(ok.variables, { zip: '01234', big: '1234567890123456789', ratio: '1.50', flag: 'true' });
 });

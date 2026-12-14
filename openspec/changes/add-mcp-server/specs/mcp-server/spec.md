@@ -118,8 +118,24 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** its device is released and later calls on it say the session ended
 
 ### Requirement: Diagnose
-`diagnose` SHALL check host tools, devices and drivers and return each problem with a fix.
+`diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
 
 #### Scenario: No adb
 - **WHEN** adb is missing
 - **THEN** diagnose says so and how to install it
+
+#### Scenario: Unauthorized device
+- **WHEN** the only device is an Android device that is unauthorized
+- **THEN** the device check fails and says to accept the USB debugging prompt
+
+#### Scenario: Optional tool missing
+- **WHEN** mitmdump is missing
+- **THEN** its check is a warning with how to install it, and the result is still ok
+
+#### Scenario: Not a Mac
+- **WHEN** diagnose runs on Linux
+- **THEN** the Xcode, simulator and devicectl checks are skipped, and fail only when iOS was asked for
+
+#### Scenario: Hung tool
+- **WHEN** a host command does not answer within its timeout
+- **THEN** its check says it timed out and diagnose still returns

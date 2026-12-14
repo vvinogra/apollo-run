@@ -1,0 +1,170 @@
+// `diagnose` through an in-process MCP client, with a fake host: every host command is answered
+// from a table (or missing), so the checks are the same on any machine. The checks themselves are
+// runDoctor's (packages/runner/src/doctor.test.ts); this pins the tool: its shape, the platform
+// filter, the server's own mcp: config check, and that key values never reach the result.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { Runner } from '@appolo/devices';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { InflightCalls } from './registry.js';
+import { createServer } from './server.js';
+
+interface Check {
+  id: string;
+  title: string;
+  platform: 'android' | 'ios' | null;
+  status: 'ok' | 'warn' | 'fail' | 'skip';
+  summary: string;
+  fix: string | null;
+}
+interface Diagnosis {
+  ok: boolean;
+  counts: Record<Check['status'], number>;
+  checks: Check[];
+  next: string;
+}
+
+const KEY = 'sk-ant-diagnose-test-0123456789abcdef';
+
+/** A fake host where only the commands in `table` exist (`<program> <args...>` prefixes). */
+function fakeHost(table: Record<string, string>): { run: Runner; calls: string[] } {
+  const calls: string[] = [];
+  const run: Runner = async (file, args, opts) => {
+    assert.ok(opts?.timeoutMs, 'every host command has a timeout');
+    const line = [path.basename(file), ...args].join(' ');
+    calls.push(line);
+    const key = Object.keys(table).find((k) => line.startsWith(k));
+    if (key === undefined) throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: 'ENOENT' });
+    return { code: 0, stdout: table[key]!, stderr: '', timedOut: false };
+  };
+  return { run, calls };
+}
+
+async function connect(
+  t: { after(fn: () => Promise<void>): void },
+  opts: { table?: Record<string, string>; userConfig?: string; env?: Record<string, string> } = {},
+): Promise<{ client: Client; calls: string[]; stderr: string[] }> {
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-diagnose-')));
+  const root = path.join(dir, 'proj');
+  const home = path.join(dir, 'home');
+  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(home, { recursive: true });
+  const apk = path.join(dir, 'driver.apk');
+  await writeFile(apk, 'apk');
+  if (opts.userConfig !== undefined) await writeFile(path.join(home, 'config.yaml'), opts.userConfig);
+  const host = fakeHost(opts.table ?? {});
+  const stderr: string[] = [];
+  const shutdown = new AbortController();
+  const inflight = new InflightCalls();
+  const env = {
+    APPOLO_ALLOW_HELPER_INSTALL: '1',
+    APPOLO_ANDROID_DRIVER_APK: apk,
+    APPOLO_ANDROID_TEST_APK: apk,
+    APPOLO_ANDROID_DRIVER_SHA256: 'a'.repeat(64),
+    APPOLO_ANDROID_TEST_SHA256: 'b'.repeat(64),
+    ...opts.env,
+  };
+  const server = createServer(
+    { cwd: root, home, env, stderr: { write: (s: string) => stderr.push(s) }, shutdown: shutdown.signal, inflight },
+    {
+      runs: {
+        createPool: () => {
+          throw new Error('diagnose must not create the device pool');
+        },
+        userConfigPath: path.join(home, 'config.yaml'),
+        doctor: { run: host.run, hostPlatform: 'linux', nodeVersion: '22.14.0', timeoutMs: 5_000 },
+      },
+    },
+  );
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverSide);
+  const client = new Client({ name: 'appolo-mcp-diagnose-test', version: '0.0.0' });
+  await client.connect(clientSide);
+  t.after(async () => {
+    shutdown.abort(new Error('test over'));
+    await inflight.settled();
+    await client.close();
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  return { client, calls: host.calls, stderr };
+}
+
+async function diagnose(client: Client, args: Record<string, unknown> = {}): Promise<{ out: Diagnosis; text: string; byId: Record<string, Check> }> {
+  const result = await client.callTool({ name: 'diagnose', arguments: args });
+  const first = result.content[0];
+  assert.ok(first && first.type === 'text');
+  assert.equal(result.isError, undefined, first.text);
+  const out = result.structuredContent as unknown as Diagnosis;
+  return { out, text: first.text, byId: Object.fromEntries(out.checks.map((c) => [c.id, c])) };
+}
+
+test('diagnose: adb missing fails and says how to install it (scenario)', async (t) => {
+  const { client, calls } = await connect(t, { table: { 'mitmdump --version': 'Mitmproxy: 11.0.2\n', 'scrcpy --version': 'scrcpy 2.4\n' } });
+  const { out, byId } = await diagnose(client, { platform: 'android' });
+  assert.equal(out.ok, false);
+  assert.equal(byId.adb!.status, 'fail');
+  assert.match(byId.adb!.summary, /adb was not found/);
+  assert.match(byId.adb!.fix ?? '', /Install the Android SDK platform-tools/);
+  assert.match(out.next, /Fix the failed checks \(adb, android-devices\)/);
+  assert.equal(out.checks.filter((c) => c.platform === 'ios').length, 0, 'only the platform asked for');
+  assert.equal(byId['mcp-config']!.status, 'ok');
+  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*only the session's app \(no allow: grants\)/);
+  assert.equal(out.counts.fail, out.checks.filter((c) => c.status === 'fail').length);
+  assert.ok(calls.includes('adb version'));
+  assert.ok(!calls.some((c) => c.startsWith('adb devices')), 'devices are not listed without adb');
+});
+
+test('diagnose: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for', async (t) => {
+  const { client } = await connect(t, {
+    table: {
+      'adb version': 'Android Debug Bridge version 1.0.41\n',
+      'adb devices -l': 'List of devices attached\nemulator-5554\tdevice model:Pixel_8\n\n',
+      'adb -s': '1\n',
+      'mitmdump --version': 'Mitmproxy: 11.0.2\n',
+      'scrcpy --version': 'scrcpy 2.4\n',
+    },
+  });
+  const all = await diagnose(client);
+  assert.equal(all.out.ok, true, all.out.checks.filter((c) => c.status === 'fail').map((c) => `${c.id}: ${c.summary}`).join('\n'));
+  assert.equal(all.byId['android-devices']!.status, 'ok');
+  assert.deepEqual(all.out.checks.filter((c) => c.platform === 'ios').map((c) => c.status), ['skip', 'skip', 'skip', 'skip', 'skip']);
+  assert.match(all.out.next, /^Ready to test/);
+
+  const ios = await diagnose(client, { platform: 'ios' });
+  assert.equal(ios.out.ok, false);
+  assert.equal(ios.byId.xcode!.status, 'fail');
+  assert.match(ios.byId.xcode!.fix ?? '', /Mac with Xcode/);
+  assert.equal(ios.byId.adb, undefined);
+});
+
+test('diagnose: provider keys by name only; an invalid mcp: section fails with the file to fix', async (t) => {
+  const { client, stderr } = await connect(t, {
+    userConfig: 'models:\n  default: anthropic/claude-test\nmcp:\n  max_run_cost_usd: -1\n',
+    env: { ANTHROPIC_API_KEY: KEY },
+  });
+  const { byId, text } = await diagnose(client);
+  assert.equal(byId.models!.status, 'ok');
+  assert.match(byId.models!.summary, /anthropic\/claude-test/);
+  assert.ok(!text.includes(KEY) && !stderr.join('').includes(KEY), 'the key value is never shown');
+  assert.equal(byId['mcp-config']!.status, 'fail');
+  assert.match(byId['mcp-config']!.summary, /invalid mcp: section/);
+  assert.match(byId['mcp-config']!.fix ?? '', /config\.yaml as the message says/);
+
+  const granted = await connect(t, { userConfig: 'mcp:\n  allow:\n    deep_links: true\n    clear_state: true\n' });
+  const g = await diagnose(granted.client);
+  assert.equal(g.byId['mcp-config']!.status, 'ok');
+  assert.match(g.byId['mcp-config']!.summary, /also allowed \(allow:\): deep_links, clear_state/);
+});
+
+test('diagnose: unknown arguments and platforms are refused', async (t) => {
+  const { client } = await connect(t);
+  for (const args of [{ platform: 'windows' }, { fix: true }]) {
+    const result = await client.callTool({ name: 'diagnose', arguments: args });
+    assert.equal(result.isError, true);
+  }
+});

@@ -168,6 +168,16 @@ export {
   type ModelsConfigSourceKind,
 } from './models-config.js';
 export { EVENTS_FILE, jsonlSink, type JsonlSinkOptions } from './sink.js';
+export {
+  DOCTOR_COMMAND_TIMEOUT_MS,
+  MIN_NODE_VERSION,
+  MIN_XCODE_MAJOR,
+  runDoctor,
+  type DoctorCheck,
+  type DoctorOptions,
+  type DoctorReport,
+  type DoctorStatus,
+} from './doctor.js';
 export { hashAppBuild } from './app-hash.js';
 export { AppInstallError, appInstaller, versionLabel, type AppInstaller, type AppInstallerOptions } from './app-install.js';
 export {

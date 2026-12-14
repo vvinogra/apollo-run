@@ -39,8 +39,9 @@ their abort listeners run, but does not wait for their cleanup.
 | `observe` | The session's screen: the agent's compact element list and the screenshot as an image | read-only, idempotent, closed-world |
 | `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
+| `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
-Planned (later beads): `diagnose`, `generate_test`.
+Planned (later beads): `generate_test`.
 
 ### Runs
 
@@ -263,6 +264,39 @@ it; `release_device { session }` gives it back.
   redacted. Pixels cannot be: an observation whose text had anything masked sends no screenshot,
   and once a secret was typed the session sends none for the rest of its life.
 
+### Diagnose
+
+`diagnose { platform? }` checks the machine as this server's runs and host sessions see it (its
+working directory, HOME, environment and user config) and returns `checks` in a fixed order, each
+`{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
+`platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
+`@appolo/runner` (`src/doctor.ts`), so a CLI `appolo doctor` can print the same list; this tool
+adds `mcp-config`.
+
+| Check | Fails or warns when, and the fix names |
+| --- | --- |
+| `node` | Node.js older than 22.12 (fail) |
+| `workspace`, `env-files` | No workspace (warn), `appolo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
+| `models` | No model configured (warn: runs need one, observe and act do not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
+| `helper-consent` | `APPOLO_ALLOW_HELPER_INSTALL` is not set, so no driver can be installed (fail) |
+| `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
+| `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
+| `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
+| `scrcpy` | Missing or failing (warn: no video) |
+| `xcode`, `ios-simulators`, `ios-devices` | macOS only (`skip` elsewhere, `fail` for `xcode` when `platform: ios`): Xcode missing, older than 16, pointed at the Command Line Tools or its license not accepted; no simulator installed or booted (`xcrun simctl boot <udid>`); devicectl missing or a real device not ready (warn) |
+| `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APPOLO_IOS_TEAM_ID` is set) |
+| `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
+| `mcp-config` | The user config's `mcp:` section is invalid (fail) or ignored (warn); else the limits and the `allow:` grants in force |
+
+A platform's blocking problems (no adb, no ready device, no driver build) fail when that platform
+was asked for, or for Android off macOS; otherwise they warn, unless no platform has a ready
+device, when they fail. Every host command is a version or list call through the devices
+package's Runner (`@appolo/security` `run`: argument arrays, no shell), with a timeout (15 s; the
+device listing keeps discovery's own, 10 to 15 s) and the call's signal; adb runs through `Adb` and
+its shell allowlist, and devices are listed the way the pool lists them. Nothing on the machine or a device
+is changed, and the device pool is not created. Environment variables are named, never shown; the
+registry redacts the result like any other.
+
 ### Adding a tool
 
 Write it with `defineTool` (`src/tools/<name>.ts`) and append it to `BUILTIN_TOOLS`
@@ -344,6 +378,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   era per connection and builds the server with `createServer`. `@modelcontextprotocol/client` is a
   dev dependency, for tests only.
 - The tool set follows the ideas of artemis's MCP server (run, manage, device state, inspect trace,
-  diagnose). It is written from scratch in TypeScript; no artemis code is used. Where artemis has
-  one `manage_task` tool with an action argument (status, stop), this server has `get_run`
-  (read-only) and `stop_run`, so hosts can allow polling without allowing anything else.
+  diagnose, host-agent observe and act). It is written from scratch in TypeScript; no artemis code
+  is used. Where artemis has one `manage_task` tool with an action argument (status, stop), this
+  server has `get_run` (read-only) and `stop_run`, so hosts can allow polling without allowing
+  anything else.

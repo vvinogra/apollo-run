@@ -6,6 +6,6 @@
 - [x] 1.2 Run tools
 - [x] 1.3 Trace tools
 - [x] 1.4 Host-agent tools
-- [ ] 1.5 Diagnose
+- [x] 1.5 Diagnose
 - [ ] 1.6 Installer and skills
 - [ ] 1.7 Tests

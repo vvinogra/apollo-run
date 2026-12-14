@@ -13,6 +13,7 @@ import { createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
 import {
   defaultUserConfigPath,
+  type DoctorOptions,
   EVENTS_FILE,
   runFromOptions,
   type RunFromOptions,
@@ -55,6 +56,8 @@ export interface RunServiceOptions {
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
   /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
   host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable'>;
+  /** `diagnose`: how its host commands run and what host it believes it is on. Tests inject fakes. */
+  doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'helperInstall'>;
 }
 
 export interface RunServiceDeps {
@@ -493,6 +496,12 @@ export class RunService {
   /** The user config the run limits (and the models config) come from. */
   get userConfigPath(): string | undefined {
     return this.#deps.options?.userConfigPath ?? defaultUserConfigPath(this.#deps.env, this.#deps.home);
+  }
+
+  /** What `runDoctor` (`diagnose`) needs to check the machine as this server's runs see it. */
+  doctorOptions(): Omit<DoctorOptions, 'platform' | 'signal'> {
+    const { cwd, home, env, options } = this.#deps;
+    return { cwd, home, env, ...(this.userConfigPath !== undefined ? { userConfigPath: this.userConfigPath } : {}), ...options?.doctor };
   }
 
   async limits(workspace: Workspace | undefined): Promise<LoadedRunLimits> {

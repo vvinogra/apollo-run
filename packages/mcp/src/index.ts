@@ -3,7 +3,7 @@
  * in the registry; `runStdio` serves it on stdin/stdout; the `appolo-mcp` bin wires both to the
  * process. Tools so far: `version`, `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`,
  * `inspect_trace`, and host-agent `list_devices`, `acquire_device`, `observe`, `act`, `release_device`
- * (no API key needed). Planned: diagnose, generate_test.
+ * (no API key needed), and `diagnose` (what the machine lacks, with fixes). Planned: generate_test.
  */
 export { createServer, MAX_TOOL_INPUT_ELEMENTS, type CreateServerOptions, type Output, type ServerBaseDeps, type ServerDeps } from './server.js';
 export {
@@ -24,6 +24,7 @@ export {
 export {
   acquireDeviceTool,
   actTool,
+  diagnoseTool,
   BUILTIN_TOOLS,
   getRunTool,
   inspectTraceTool,

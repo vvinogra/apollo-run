@@ -67,8 +67,8 @@ export interface RunFromOptions {
    */
   cache: 'replay' | 'update' | 'off';
   /**
-   * Install the env's `app_file` on each leased device whose driver can (iOS simulators and
-   * devices), once per device per run, before that device's first test; false (`--no-install`)
+   * Install the env's `app_file` on each leased device whose driver can (Android and iOS
+   * drivers), once per device per run, before that device's first test; false (`--no-install`)
    * expects the app installed already.
    */
   install: boolean;

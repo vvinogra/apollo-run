@@ -100,15 +100,15 @@ model call. The cache is read only when the env file names the app build under t
 only written.
 
 App install: when the env file names the build for a platform (app_file.<platform>) and the
-device's driver can install apps (iOS simulators and devices), appolo installs it once on each
-device the run leases (every role's device in a multi-device test), before that device's first
-test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
+device's driver can install apps (Android emulators and devices, iOS simulators and devices),
+appolo installs it once on each device the run leases (every role's device in a multi-device
+test), before that device's first test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
 the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
 device during the run: another appolo run on this host sharing the device, another job or a person
 breaks it, and appolo does not check again. A failed install makes the tests leased on that device
 infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
-go on. Drivers that cannot install (Android) expect the app installed already (adb install).
+go on. A driver that cannot install expects the app installed already.
 
 Opt-ins (--allow): by default the agent may not clear the app's data (launch_app with clearState,
 clear-state), change device-wide settings (rotate, location, appearance, locale, network:

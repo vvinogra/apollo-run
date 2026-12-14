@@ -372,7 +372,7 @@ const TRANSIENT_STATES = new Set<DeviceInfo['state']>(['booting', 'offline']);
 
 function notReadyReason(d: DeviceInfo): string {
   switch (d.state) {
-    case 'unauthorized': return `${d.id} is unauthorized (accept the USB debugging prompt on the device)`;
+    case 'unauthorized': return `${d.id} is unauthorized (${d.stateReason ?? (d.platform === 'ios' ? 'unlock the device and tap Trust' : 'accept the USB debugging prompt on the device')})`;
     case 'shutdown': return `${d.id} is shut down (boot it first, e.g. xcrun simctl boot ${d.id})`;
     case 'booting': return `${d.id} is still booting`;
     case 'offline': return `${d.id} is offline${d.stateReason ? ` (${d.stateReason})` : ''}`;

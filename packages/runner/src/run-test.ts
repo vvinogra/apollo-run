@@ -389,7 +389,7 @@ export interface RoleDevice {
   driver: Driver;
   /** Default: `driver.device.platform`. */
   platform?: Platform;
-  /** App ids of this role's platform; default `RunTestInput.appIds`. */
+  /** App ids of this role's platform; default `RunTestInput.appIds` when the role is on the default device's platform (or either is unknown). */
   appIds?: readonly string[];
 }
 

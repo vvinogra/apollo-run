@@ -174,6 +174,14 @@ export interface Driver {
    * Optional; the iOS adapters implement it.
    */
   installApp?(path: string, opts?: InstallAppOptions): Promise<InstalledApp>;
+  /**
+   * Take over an install that another driver of this device made earlier in the run (pools create
+   * a driver per lease), as if this driver had installed `app` from `path` itself: on a real iOS
+   * device, `launch_app` with `clearState` then reinstalls from `path`. No device command runs; the
+   * caller vouches that the app is still the one installed from `path` (nothing reinstalled it
+   * since). Optional; drivers that keep no record of their installs need not implement it.
+   */
+  adoptInstalledApp?(app: InstalledApp & { path: string }): void;
   dispose(): Promise<void>;
 }
 

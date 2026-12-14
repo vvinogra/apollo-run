@@ -149,6 +149,19 @@ test('bundle id mismatch is refused; all problems are listed together', () => {
   assert.equal(validateIosApp(ipa(DEVICE_INFO), phone, { expectedBundleId: 'com.example.app' }).bundleId, 'com.example.app');
 });
 
+test('a bundle id that is not a valid app id is refused, on simulators and devices alike', () => {
+  for (const id of ['bad id;rm -rf', 'nodots', '-lead.dash', 'com..empty']) {
+    for (const [info, device] of [[DEVICE_INFO, phone], [SIM_INFO, sim]] as const) {
+      assert.throws(() => validateIosApp(ipa({ ...info, CFBundleIdentifier: id }), device), (e: Error) => {
+        assert.ok(e instanceof AppMetadataError);
+        assert.ok(e.problems.includes(`its bundle id ${JSON.stringify(id)} is not a valid app id (like com.example.app)`), e.message);
+        return true;
+      }, id);
+    }
+  }
+  assert.deepEqual(iosAppProblems({ ...readIosAppMetadata(ipa(DEVICE_INFO)), bundleId: 'com.example.my-app' }, phone), []);
+});
+
 test('version comparison is numeric', () => {
   assert.equal(compareVersions('17.10', '17.9'), 1);
   assert.equal(compareVersions('17', '17.0.0'), 0);

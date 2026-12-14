@@ -83,11 +83,17 @@ and says it is not supported on real iOS devices, and SHALL NOT report success.
 
 ### Requirement: Clear state on a device
 `launch_app` with `clearState` on a real device SHALL uninstall and reinstall the app when the driver installed it from
-a file in this lease, and SHALL fail with a `DriverActionError` otherwise.
+a file, or adopted an install that an earlier lease's driver made from a file in the same run, and SHALL fail with a
+`DriverActionError` otherwise. Adopting an install SHALL run no device command.
 
 #### Scenario: App installed by the driver
 - **WHEN** the driver installed `com.example.app` from an `.ipa` and a test launches it with `clearState`
 - **THEN** the app is uninstalled and installed again from that file before launch
+
+#### Scenario: Later lease adopts the run's install
+- **WHEN** an earlier lease's driver installed `com.example.app` from an `.ipa` in this run, a later lease's new driver
+  adopts that install, and a test on the later lease launches the app with `clearState`
+- **THEN** adopting runs no device command, and the app is uninstalled and installed again from that `.ipa` before launch
 
 #### Scenario: App not installed by the driver
 - **WHEN** a test launches a preinstalled app with `clearState` on a real device
@@ -105,7 +111,7 @@ error when `idevicesyslog` is not installed.
 Before installing the app under test on an iOS simulator or device, the host SHALL read the app's `Info.plist` and SHALL refuse
 the install, with a message naming the problem, when the file is not a valid `.ipa` or `.app`, the build targets the
 other kind of device (simulator vs device), the app's minimum OS version is above the device's OS version, or the
-bundle id differs from the expected one (finalrun-agent #103, #112).
+bundle id differs from the expected one or is not a valid app id (finalrun-agent #103, #112).
 
 #### Scenario: Simulator build on a phone
 - **WHEN** a `.app` built for `iphonesimulator` is installed on a physical iPhone
@@ -118,6 +124,10 @@ bundle id differs from the expected one (finalrun-agent #103, #112).
 #### Scenario: Bundle id mismatch
 - **WHEN** the caller expects bundle id `com.example.app` and the file contains `com.example.other`
 - **THEN** the install is refused
+
+#### Scenario: Bundle id that is not an app id
+- **WHEN** the file's bundle id is `com.example.app;rm`
+- **THEN** the install is refused before any device command runs
 
 #### Scenario: Corrupt archive
 - **WHEN** the `.ipa` is truncated or has no `Payload/*.app/Info.plist`

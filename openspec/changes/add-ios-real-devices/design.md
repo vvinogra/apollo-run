@@ -76,7 +76,7 @@ On the simulator these actions run on the host through simctl. On a device:
 | `set_locale` | runner `SetLocale` (applies to apps launched from then on) |
 | `kill_app` | runner `KillApp` (`XCUIApplication.terminate`) |
 | `launch_app` | runner `LaunchApp`; then installed app ids are re-sent from `devicectl device info apps` |
-| `launch_app` with `clearState` | uninstall and reinstall when this driver installed the app from a file; otherwise `DriverActionError`. Keychain items survive a reinstall on iOS, as on the simulator path |
+| `launch_app` with `clearState` | uninstall and reinstall when this driver installed the app from a file, or adopted (`adoptInstalledApp`, no device command) the install an earlier lease's driver made from a file in the same run (the pool creates a driver per lease); otherwise `DriverActionError`. Keychain items survive a reinstall on iOS, as on the simulator path |
 | `launch_app` with `permissions`, `set_permissions` | `DriverActionError` (no `simctl privacy`; XCTest can only reset, not grant) |
 | `set_location` | runner `SetLocation` (`XCUIDevice.location`, iOS 16.4+); coordinates checked on the host first |
 | `startRecording` | `DriverActionError` (no supported capture path) |

@@ -112,14 +112,17 @@ export interface DriverLease {
 /** The runTest options that apply to every test of the suite. */
 export type SuiteTestOptions = Pick<
   RunTestInput,
-  'profile' | 'appIds' | 'vault' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd' | 'cache' | 'stable'
+  'profile' | 'appIds' | 'vault' | 'assertions' | 'assertionTimeoutMs' | 'graceMs' | 'teardownTimeoutMs' | 'teardownMaxCostUsd' | 'cache' | 'stable' | 'allow'
 >;
 
 export interface RunSuiteInput {
   /** The JUnit suite name and summary heading. */
   suiteName: string;
   tests: readonly CompiledTest[];
-  /** Lease a device for `test`. `signal` is the run's cancel signal. A throw makes the test an `infra` error. */
+  /**
+   * Lease a device for `test`. `signal` is the run's cancel signal. A throw makes the test an `infra`
+   * error ("no device"; a DeviceSetupError gives its own message).
+   */
   acquireDriver(test: CompiledTest, signal?: AbortSignal): Promise<DriverLease>;
   /** The model client for one test; its calls must be charged to `meter`. */
   llm(meter: CostMeter, test: CompiledTest): StructuredLlm;
@@ -163,6 +166,16 @@ export interface RunSuiteResult {
   budget: RunBudgetReport;
   cancelled: boolean;
   exitCode: ExitCode;
+}
+
+/**
+ * Thrown by `acquireDriver` when it leased a device but could not prepare it for the test (for
+ * example, the app build could not be installed on it). The test is still an `infra` error, but its
+ * message is this error's own (`not run: <message>`) instead of `not run: no device: <message>`,
+ * and a retry that fails this way adds a `device` problem instead of a `no-device` one.
+ */
+export class DeviceSetupError extends Error {
+  override readonly name: string = 'DeviceSetupError';
 }
 
 /** How long runSuite waits, before writing the reports, for leases that arrived after a cancel to be released. */
@@ -357,6 +370,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
       if ('error' in acquired) {
         if (runSignal.aborted) return { kind: 'not-started', why: 'cancelled' };
+        if (acquired.error instanceof DeviceSetupError) return { kind: 'not-run', problem: 'device', message: `not run: ${acquired.error.message}` };
         return { kind: 'not-run', problem: 'no-device', message: `not run: no device: ${messageOf(acquired.error)}` };
       }
       const { lease } = acquired;

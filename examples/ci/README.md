@@ -16,13 +16,30 @@ repository. The example checks out `vvinogra/appolo-run` at a pinned commit into
 workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Once a package is
 published, add it as a devDependency and replace the checkout and build steps with `npx appolo run ...`.
 
+## Installing the app
+
+The example installs the APK itself (`adb install -r` in the emulator script) and passes
+`--no-install`. Without that flag, when the env file names the build for a platform
+(`app_file.android` / `app_file.ios`, see [Replay cache](#replay-cache)) and the device's driver can
+install apps (iOS simulators and devices today), `appolo run` installs it once on each device it
+leases (every role's device in a multi-device test), before that device's first test and outside
+the test's time and cost limits. "Once" assumes nothing else reinstalls or removes the app on that
+device while the run is going: another `appolo run` on this host sharing the device, another job or
+a person breaks it, and appolo does not check again. The build is refused before any device
+command when it does not fit the device (a device build on a simulator, a minimum OS above the
+device's) or, when the env file sets `app.<platform>`, its app id is not that one. A failed install
+makes the tests leased on that device infrastructure errors (exit 2), with one warning per device.
+The device stays in the pool, so a later test that leases it fails right after the driver starts,
+without a second install; tests on other devices still run. Drivers that cannot install (Android)
+expect the app to be installed already, as the example does.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Every test passed (flaky tests count as passed unless `--strict` is set). |
 | 1 | A test failed: a step verdict, a failed assertion, a stuck agent, or the test's own time, cost or action limit. With `--strict`, a flaky test. |
-| 2 | Config or infrastructure error: spec or config problem, no device, an empty selection, the run's cost limit (`--max-run-cost-usd`, default $20), a cancelled run, a report that could not be written. |
+| 2 | Config or infrastructure error: spec or config problem, no device, a failed app install, an empty selection, the run's cost limit (`--max-run-cost-usd`, default $20), a cancelled run, a report that could not be written. |
 | 130 | Interrupted: a second SIGINT or SIGTERM arrived while appolo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 2. |
 
 When both 1 and 2 apply, the run exits 2. The example records the code and fails the job in its

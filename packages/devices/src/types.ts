@@ -112,6 +112,8 @@ export interface DeviceFilter { platform?: Platform; id?: string }
 export interface DevicePool {
   list(): Promise<DeviceInfo[]>;
   acquire(filter: DeviceFilter, signal?: AbortSignal): Promise<Driver>;
+  /** Lease one device per filter, all or none, in filter order (multi-device tests). */
+  acquireMany?(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]>;
   release(driver: Driver): Promise<void>;
 }
 

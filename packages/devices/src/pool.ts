@@ -538,6 +538,54 @@ export class LocalDevicePool implements DevicePool {
     }
   }
 
+  /**
+   * Lease one device per filter, all or none; drivers come back in filter order (for the roles of
+   * a multi-device test).
+   *
+   * 1. Checks the connected devices once: it fails at once when they cannot cover every filter,
+   *    each device counted once (`needs 2 android devices, 1 connected`). Devices that are booting
+   *    or offline count, since `acquire` waits for them.
+   * 2. Leases the most constrained filters first (with an `id`, then a `platform`, then the rest),
+   *    each through `acquire` and its FIFO queue, so a filter without a platform cannot take the
+   *    only device another filter of the same call can use.
+   * 3. Calls run one at a time in this pool, so two of them never each hold part of what the
+   *    other needs while waiting (no hold-and-wait); single `acquire`s never hold while they wait.
+   * 4. On any failure or abort, the devices already leased are released (every one, even if a
+   *    release throws) before it rejects with the original error.
+   *
+   * The wait is bounded only by `signal`. Across processes the lock files still give one test
+   * per device, but two processes each leasing part of one set can wait for each other until a
+   * signal stops them: run one multi-device process per set of devices.
+   */
+  async acquireMany(filters: readonly DeviceFilter[], signal?: AbortSignal): Promise<Driver[]> {
+    throwIfAborted(signal);
+    this.throwIfClosing();
+    if (filters.length === 0) return [];
+    const previous = this.multiTail;
+    let done!: () => void;
+    const mine = new Promise<void>((r) => { done = r; });
+    this.multiTail = previous.then(() => mine);
+    const leased = new Map<number, Driver>();
+    try {
+      await untilAborted(previous, signal);
+      this.throwIfClosing();
+      const devices = await this.discover(signal);
+      const missing = coverageProblem(devices, filters);
+      if (missing) throw new Error(`cannot lease ${filters.length} devices at once: ${missing}`);
+      const order = filters.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i);
+      for (const { f, i } of order) leased.set(i, await this.acquire(f, signal));
+      return filters.map((_, i) => leased.get(i)!);
+    } catch (err) {
+      await Promise.allSettled([...leased.values()].map((d) => this.release(d)));
+      throw err;
+    } finally {
+      done();
+    }
+  }
+
+  /** The end of the chain of `acquireMany` calls: each waits for the one before it. */
+  private multiTail: Promise<void> = Promise.resolve();
+
   /** Lease a device for the duration of `fn`; released on success, throw or abort. */
   async withDevice<T>(filter: DeviceFilter, fn: (driver: Driver) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const driver = await this.acquire(filter, signal);
@@ -702,6 +750,59 @@ interface Waiter {
   matches: (id: string) => boolean;
   /** The device handed to this acquire, held for it until it tries it. */
   reservation?: string;
+}
+
+/** `promise`, or a rejection with the signal's reason as soon as `signal` aborts. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  throwIfAborted(signal);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => { try { throwIfAborted(signal); } catch (e) { reject(e); } };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e: unknown) => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
+
+/** How constrained a filter is, for leasing order: an id, then a platform, then anything. */
+function rank(f: DeviceFilter): number {
+  return f.id !== undefined ? 0 : f.platform ? 1 : 2;
+}
+
+/**
+ * Why the connected devices cannot give every filter its own device (undefined when they can),
+ * counting unusable states except unauthorized and shut down, which acquire never waits for.
+ */
+function coverageProblem(devices: readonly DeviceInfo[], filters: readonly DeviceFilter[]): string | undefined {
+  const usable = devices.filter((d) => TRANSIENT_STATES.has(d.state) || (d.state ?? 'ready') === 'ready');
+  // Bipartite matching (augmenting paths): filters are few, so this is cheap.
+  const owner = new Map<string, number>();
+  const assign = (fi: number, seen: Set<string>): boolean => {
+    for (const d of usable) {
+      if (!matches(d, filters[fi]!) || seen.has(d.id)) continue;
+      seen.add(d.id);
+      const other = owner.get(d.id);
+      if (other === undefined || assign(other, seen)) {
+        owner.set(d.id, fi);
+        return true;
+      }
+    }
+    return false;
+  };
+  if (filters.every((_, fi) => assign(fi, new Set()))) return undefined;
+  const label = (f: DeviceFilter): string => (f.id !== undefined ? `device ${f.id}` : `${f.platform ?? 'any'} device`);
+  const wanted = new Map<string, { need: number; have: number }>();
+  for (const f of filters) {
+    const key = label(f);
+    const entry = wanted.get(key) ?? { need: 0, have: usable.filter((d) => matches(d, f)).length };
+    entry.need++;
+    wanted.set(key, entry);
+  }
+  const short = [...wanted].filter(([, w]) => w.need > w.have);
+  const parts = (short.length ? short : [...wanted]).map(([k, w]) => `needs ${w.need} ${k}${w.need > 1 ? 's' : ''}, ${w.have} usable connected`);
+  return `${parts.join('; ')} (${usable.length} usable device${usable.length === 1 ? '' : 's'} connected in all)`;
 }
 
 function matches(d: DeviceInfo, f: DeviceFilter): boolean {

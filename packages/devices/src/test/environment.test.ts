@@ -572,3 +572,62 @@ test('ios images: gallery through simctl addmedia; the simulator has no camera',
     rmSync(img.dir, { recursive: true, force: true });
   }
 });
+
+test('android capture proxy: stale loopback proxy cleared, reverse + proxy set, undone by detach', async () => {
+  const { host, proxy } = proxyHost('127.0.0.1:7777');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  try {
+    const n = host.calls.length;
+    await driver.attachProxy({ port: 8080 });
+    assert.deepEqual(host.calls.slice(n).map((c) => c.args.slice(2).join(' ')), [
+      'shell settings get global http_proxy',
+      'shell settings put global http_proxy :0',
+      'reverse --remove tcp:7777',
+      'reverse tcp:8080 tcp:8080',
+      'shell settings put global http_proxy 127.0.0.1:8080',
+    ]);
+    assert.equal(proxy(), '127.0.0.1:8080');
+    await assert.rejects(driver.attachProxy({ port: 9090 }), /already attached/);
+    await driver.detachProxy();
+    assert.equal(proxy(), ':0');
+    assert.ok(host.adbCommands().includes('reverse --remove tcp:8080'));
+    await driver.detachProxy();
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('android capture proxy: dispose resets it; detaching while offline keeps the device unproxied when it comes back', async () => {
+  const { host, proxy } = proxyHost(':0');
+  const { driver } = makeAndroid({ host });
+  await driver.start();
+  await driver.attachProxy({ port: 8080 });
+  await driver.perform({ type: 'set_network', mode: 'offline' });
+  assert.equal(proxy(), ':0', 'offline parks the capture proxy');
+  await driver.detachProxy();
+  await driver.perform({ type: 'set_network', mode: 'online' });
+  assert.equal(proxy(), ':0', 'a detached proxy is not restored');
+  await driver.attachProxy({ port: 8081 });
+  await driver.dispose();
+  assert.equal(proxy(), ':0');
+  assert.ok(host.adbCommands().includes('reverse --remove tcp:8081'));
+  await assert.rejects(driver.attachProxy({ port: 8082 }));
+});
+
+test('ios simulator capture: the CA becomes a trusted root; nothing else changes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'appolo-ca-'));
+  const cert = join(dir, 'mitmproxy-ca-cert.pem');
+  writeFileSync(cert, '-----BEGIN CERTIFICATE-----\n');
+  const { driver, host } = makeIos();
+  await driver.start();
+  try {
+    await driver.attachProxy!({ port: 8080, caCertPath: cert });
+    assert.ok(host.simctlCommands().includes(`simctl keychain AAAA-BBBB add-root-cert ${cert}`));
+    await assert.rejects(driver.attachProxy!({ port: 8080, caCertPath: join(dir, 'missing.pem') }), /not found/);
+    await assert.rejects(driver.attachProxy!({ port: 8080, caCertPath: 'rel.pem' }), /absolute/);
+  } finally {
+    await driver.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

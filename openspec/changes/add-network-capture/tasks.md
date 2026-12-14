@@ -8,12 +8,12 @@
 ## 2. Redaction and summary
 
 - [x] 2.1 HAR redaction (headers, vault values in plain, URL-encoded and JSON forms, token keys) and summary
-- [ ] 2.2 Tests: every redaction rule, body caps, a TOTP code in a request body is redacted
+- [x] 2.2 Tests: every redaction rule, body caps, a TOTP code in a request body is redacted
 
 ## 3. Device hooks
 
-- [ ] 3.1 Android proxy (`http_proxy` + `adb reverse`, reset on lease and cleanup) and iOS simulator CA
-- [ ] 3.2 Tests: commands, cleanup on abort, allowlist
+- [x] 3.1 Android proxy (`http_proxy` + `adb reverse`, reset on lease and cleanup) and iOS simulator CA
+- [x] 3.2 Tests: commands, cleanup on abort, allowlist
 
 ## 4. CLI and report (with the main thread)
 

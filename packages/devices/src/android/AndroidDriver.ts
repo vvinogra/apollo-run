@@ -101,6 +101,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private dropNetworkCleanup: (() => void) | null = null;
   private networkOp: Promise<void> = Promise.resolve();
   private images: ImageStage | null = null;
+  private proxyPort: number | null = null;
 
   constructor(opts: AndroidDriverOptions) {
     if (opts.device.platform !== 'android') throw new TypeError('AndroidDriver needs an android device');
@@ -482,6 +483,40 @@ export class AndroidDriver extends GrpcDriverBase {
       this.trackNetwork({ delay: a.delay });
       await this.adb.emu(s, ['network', 'delay', a.delay], { signal });
     }
+  }
+
+  /**
+   * Network capture (see `Driver.attachProxy`). A loopback `http_proxy` already on the device is
+   * a leftover of a crashed run: it and its reverse are cleared first. The cleanup entry is
+   * registered before anything changes, so an abort mid-way still resets the device.
+   */
+  async attachProxy(opts: { port: number; caCertPath?: string }, signal?: AbortSignal): Promise<void> {
+    const port = opts.port;
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new TypeError(`invalid proxy port: ${String(port)}`);
+    this.assertAlive();
+    if (this.proxyPort !== null) throw new Error(`a capture proxy is already attached on port ${this.proxyPort}`);
+    const s = this.serial;
+    const stale = /^127\.0\.0\.1:(\d+)$/.exec((await this.adb.shellChecked(s, ['settings', 'get', 'global', 'http_proxy'], { signal })).trim());
+    if (stale) {
+      await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { signal });
+      await this.adb.removeReverse(s, Number(stale[1])).catch(() => undefined);
+    }
+    this.proxyPort = port;
+    this.cleanup.add('network-proxy', async () => {
+      // Offline parks the proxy; detaching drops it, so going online cannot bring it back.
+      this.parkedProxy = null;
+      this.proxyPort = null;
+      const errors: unknown[] = [];
+      await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', ':0'], { timeoutMs: 10_000 }).catch((e) => errors.push(e));
+      await this.adb.removeReverse(s, port).catch((e) => errors.push(e));
+      if (errors.length) throw errors[0];
+    });
+    await this.adb.reverse(s, port, signal);
+    await this.adb.shellChecked(s, ['settings', 'put', 'global', 'http_proxy', `127.0.0.1:${port}`], { signal });
+  }
+
+  async detachProxy(): Promise<void> {
+    await this.cleanup.runOne('network-proxy');
   }
 
   /** Park a loopback proxy, then turn the radios off; on any failure put back what was changed. */

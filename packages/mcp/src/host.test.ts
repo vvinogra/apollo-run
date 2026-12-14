@@ -3,7 +3,7 @@
 // must work without one. Runs share the pool, with a scripted fake model only where a run is needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, fakeLlm, loginApp, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
@@ -11,10 +11,9 @@ import type { DeviceFilter, DeviceInfo, Driver, Observation, UiNode } from '@app
 import { findWorkspace } from '@appolo/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { checkSystemBars, hideText, HIDDEN_TEXT, HostRefusal, HostSessions, intoSafeArea, looksLikeUrlBar, systemBars, type HostCallContext } from './host.js';
+import { checkSystemBars, HostRefusal, HostSessions, intoSafeArea, isSystemApp, placeholderRefusal, systemBars, type HostCallContext } from './host.js';
 import { InflightCalls } from './registry.js';
 import { DEFAULT_HOST_ALLOW, DEFAULT_RUN_LIMITS } from './run-config.js';
-import { SECRET_MARKS_FILE } from './secret-marks.js';
 import type { McpPool, RunServiceOptions } from './runs.js';
 import { createServer } from './server.js';
 
@@ -342,106 +341,51 @@ test('host-agent: an invalid mcp.allow is an error, not a silent default', async
   assert.equal(w.drivers.length, 0, 'no device leased');
 });
 
-test('host-agent: ${secrets.x} is typed from the env vault, masked everywhere, and screenshots stop', async (t) => {
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
-  const { out } = await call<{ session: string; env: string; secrets: string[]; appIds: string[] }>(w, 'acquire_device', {});
+test('host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} placeholder anywhere in an action is refused and nothing is performed', async (t) => {
+  const userConfig = 'mcp:\n  allow:\n    deep_links: true\n    set_permissions: true\n';
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig });
+  const { out } = await call<Record<string, unknown> & { session: string; env: string | null }>(w, 'acquire_device', {});
   const session = out.session;
   assert.equal(out.env, 'dev');
-  assert.deepEqual(out.secrets, ['password'], 'names only, and only those set');
-  assert.deepEqual(out.appIds, [SHOP_APP], 'the env\'s app for the device\'s platform');
+  assert.ok(!('secrets' in out) && !('secretOnDevice' in out), 'no secret names are offered');
+  const app = w.drivers[0]!;
+  const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const email = indexOf(observed.out.observation.elements, 'hint="Email"');
+  const refusal = (field: string, kind = 'secrets'): RegExp =>
+    new RegExp(`${field.replaceAll('.', '\\.').replaceAll('[', '\\[').replaceAll(']', '\\]')} holds a \\$\\{${kind}\\.\\*\\} placeholder: host mode does not type secrets; use a test with secrets: and run_test; nothing was performed`);
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ type: 'input_text', text: '${secrets.password}', target: { index: email } }, refusal('action.text')],
+    [{ type: 'input_text', text: 'pw: ${secrets.not_in_the_env}' }, refusal('action.text')],
+    [{ type: 'input_text', text: '${memory.code}' }, refusal('action.text', 'memory')],
+    [{ type: 'deep_link', url: 'shop://login?pw=${secrets.password}' }, refusal('action.url')],
+    [{ type: 'set_permissions', appId: SHOP_APP, permissions: [{ permission: 'camera', state: 'grant' }, { permission: '${secrets.password}', state: 'grant' }] }, refusal('action.permissions[1].permission')],
+    [{ type: 'launch_app', appId: '${memory.app}' }, refusal('action.appId', 'memory')],
+  ];
+  const observes = app.observes;
+  for (const [action, pattern] of cases) await refused(w, 'act', { session, action }, pattern);
+  assert.deepEqual(app.performed, [], 'nothing was performed');
+  assert.equal(app.observes, observes, 'refused before the device was even observed');
+  assert.equal(app.fields.email ?? '', '');
+  assert.equal(placeholderRefusal({ type: 'input_text', text: 'price: $5, {secrets} and $secrets.x are plain text' }), undefined);
+  await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: email } } });
+  assert.equal(app.fields.email, EMAIL, 'a value the agent knows is typed');
 
-  // A value on screen is masked in the element list, and that screenshot is withheld.
-  w.drivers[0]!.fields.email = PASSWORD;
+  // The env's secret values are still in the server's redactor: a screen that shows one is masked, and its screenshot withheld.
+  app.fields.email = PASSWORD;
   const shown = await call<Observed>(w, 'observe', { session });
-  assert.match(shown.out.observation.elements, /"\$\{secrets\.password\}"/);
+  assert.match(shown.out.observation.elements, /"\*\*\*" id="email"/);
   assert.ok(!JSON.stringify(shown.result).includes(PASSWORD));
   assert.equal(shown.out.screenshot?.sent, false);
   assert.match(shown.out.screenshot?.note ?? '', /shows a secret value/);
   assert.equal(images(shown.result).length, 0);
-  w.drivers[0]!.fields.email = '';
-
-  const observed = await call<Observed>(w, 'observe', { session });
-  assert.equal(observed.out.screenshot?.sent, true, 'nothing secret on screen yet');
-  const password = indexOf(observed.out.observation.elements, 'hint="Password"');
-  const typed = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: '${secrets.password}', target: { index: password } }, includeScreenshot: true });
-  assert.equal(w.drivers[0]!.fields.password, PASSWORD, 'the device got the value');
-  assert.equal(typed.out.performed[1], 'input_text text="${secrets.password}"', 'the result keeps the placeholder');
-  assert.equal(typed.out.screenshot?.sent, false);
-  assert.match(typed.out.screenshot?.note ?? '', /a secret was typed on this device/);
-  assert.equal(images(typed.result).length, 0);
-  assert.ok(!JSON.stringify(typed.result).includes(PASSWORD));
-  const later = await call<Observed>(w, 'observe', { session });
-  assert.equal(later.out.screenshot?.sent, false);
-  assert.equal(images(later.result).length, 0);
-
-  // A secret the env does not set, or one it does not have, is refused before anything is typed.
-  const before = w.drivers[0]!.performed.length;
-  await refused(w, 'act', { session, action: { type: 'input_text', text: '${secrets.unset}' } }, /unset/);
-  await refused(w, 'act', { session, action: { type: 'input_text', text: '${secrets.nope}' } }, /nope/);
-  assert.equal(w.drivers[0]!.performed.length, before);
-});
-
-test('host-agent: once a secret is typed, editable text is hidden (a partial erase reveals nothing), in later sessions on the device too, until clearState', async (t) => {
-  const userConfig = 'mcp:\n  allow:\n    clear_state: true\n    deep_links: true\n';
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig });
-  const session = await acquire(w, {});
-  const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
-  const email = indexOf(observed.out.observation.elements, 'hint="Email"');
-  /** Whether `text` holds a part of the password an erase leaves, or its middle (`secret` is also in the placeholder). */
-  const leaks = (text: string): boolean => text.includes(PASSWORD.slice(0, 4)) || text.includes(PASSWORD.slice(5, 12));
-
-  // Typed into a plain field, which shows what it holds; erasing one character would show the rest.
-  const typed = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: '${secrets.password}', target: { index: email } } });
-  assert.equal(w.drivers[0]!.fields.email, PASSWORD);
-  const erased = await call<Acted>(w, 'act', { session, action: { type: 'erase_text', count: 1 } });
-  assert.equal(w.drivers[0]!.fields.email, PASSWORD.slice(0, -1), 'the field holds all but the last character');
-  for (const r of [typed, erased]) {
-    assert.match(r.out.observation.elements, /"\[hidden: may hold a secret\]" id="email"/);
-    assert.ok(!leaks(JSON.stringify(r.result)), JSON.stringify(r.result));
-  }
-  assert.match(erased.out.observation.elements, /"Sign in to Shop"/, 'other text is still shown');
-
-  // A secret never goes into a deep link; a deep link of the app's own scheme is admitted by the app lock.
-  await refused(w, 'act', { session, action: { type: 'deep_link', url: 'shop://login?pw=${secrets.password}' } }, /deep_link url may not hold \$\{secrets\.\*\} placeholders/);
-  await call(w, 'act', { session, action: { type: 'deep_link', url: 'shop://cart' } });
-  assert.deepEqual(w.locks, [{ appId: SHOP_APP, schemes: [] }, { appId: SHOP_APP, schemes: ['shop'] }]);
-  assert.ok(!w.drivers[0]!.performed.some((a) => a.type === 'deep_link' && a.url.includes(PASSWORD.slice(0, 4))));
-
-  // The device keeps the mark: it is reset when given back, and the next session on it still hides.
   await call(w, 'release_device', { session });
-  assert.deepEqual(w.resets, [w.drivers[0]], 'a device that held a secret is reset when given back');
-  const second = await call<{ session: string; secretOnDevice: boolean }>(w, 'acquire_device', {});
-  assert.equal(second.out.secretOnDevice, true);
-  const device = w.drivers[1]!;
-  device.fields.email = PASSWORD.slice(0, 6);
-  const again = await call<Observed>(w, 'observe', { session: second.out.session });
-  assert.match(again.out.observation.elements, /"\[hidden: may hold a secret\]" id="email"/);
-  assert.ok(!leaks(JSON.stringify(again.result)));
-  assert.equal(again.out.screenshot?.sent, false);
-  assert.match(again.out.screenshot?.note ?? '', /typed on this device \(in this session or an earlier one\)/);
-  assert.equal(images(again.result).length, 0);
+  assert.deepEqual(w.resets, [], 'nothing was cut short: no reset');
 
-  // A launch with clearState wipes the app: text and screenshots are shown again, and the mark is gone.
-  device.hooks.afterPerform = (app, action) => {
-    if (action.type === 'launch_app' && action.clearState) for (const key of Object.keys(app.fields)) delete app.fields[key];
-  };
-  const wiped = await call<Acted>(w, 'act', { session: second.out.session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true }, includeScreenshot: true });
-  assert.equal(wiped.out.error, null);
-  assert.equal(wiped.out.screenshot?.sent, true);
-  device.fields.email = EMAIL;
-  const clear = await call<Observed>(w, 'observe', { session: second.out.session, includeScreenshot: false });
-  assert.match(clear.out.observation.elements, new RegExp(`"${EMAIL}" id="email"`));
-  await call(w, 'release_device', { session: second.out.session });
-  assert.equal(w.resets.length, 1, 'no reset once wiped');
-  const third = await call<{ secretOnDevice: boolean }>(w, 'acquire_device', {});
-  assert.equal(third.out.secretOnDevice, false);
-});
-
-test('host-agent: without an env, ${secrets.x} is refused', async (t) => {
-  const w = await world(t, {}, { noEnv: true, userConfig: 'mcp:\n  allow:\n    other_apps: true\n' });
-  const session = await acquire(w, { app: SHOP_APP });
-  await refused(w, 'act', { session, action: { type: 'input_text', text: 'pw ${secrets.password}' } }, /no env, so \$\{secrets\.\*\} placeholders cannot be typed/);
-  await refused(w, 'acquire_device', { app: SHOP_APP, env: 'staging' }, /one session at a time/);
+  // Without an env the refusal is the same.
+  const bare = await world(t, {}, { noEnv: true, userConfig: 'mcp:\n  allow:\n    other_apps: true\n' });
+  const s2 = await acquire(bare, { app: SHOP_APP });
+  await refused(bare, 'act', { session: s2, action: { type: 'input_text', text: 'pw ${secrets.password}' } }, refusal('action.text'));
+  assert.deepEqual(bare.drivers[0]!.performed, []);
 });
 
 test('host-agent: one session at a time; it is released after the idle timeout', async (t) => {
@@ -512,10 +456,17 @@ test('host-agent: a device error is reported and the rest of the action is not p
 test('host-agent: a session is for a workspace env\'s app only; another app needs the user\'s other_apps opt-in', async (t) => {
   const w = await world(t);
   await refused(w, 'acquire_device', { app: 'com.example.notes' }, /app "com\.example\.notes" is not the app of any env of this workspace \(their apps: com\.example\.shop\).*mcp\.allow\.other_apps/);
-  for (const app of ['com.android.settings', 'com.android.chrome', 'org.mozilla.firefox', 'com.google.android.apps.nexuslauncher']) {
+  for (const app of ['com.android.settings', 'com.android.chrome', 'org.mozilla.firefox', 'com.google.android.apps.nexuslauncher', 'com.google.android.apps.messaging']) {
     await refused(w, 'acquire_device', { app }, new RegExp(`app "${app.replaceAll('.', '\\.')}" is a system app or browser.*mcp\\.allow\\.other_apps`));
   }
   await refused(w, 'acquire_device', { app: 'com.apple.Preferences', platform: 'ios' }, /is a system app or browser/);
+  await refused(w, 'acquire_device', { app: 'com.google.chrome.ios', platform: 'ios' }, /app "com\.google\.chrome\.ios" is a system app or browser/);
+  for (const id of [
+    'com.google.android.dialer', 'com.google.android.apps.messaging', 'com.samsung.android.dialer', 'com.samsung.android.messaging',
+    'com.android.documentsui', 'com.google.android.documentsui', 'com.microsoft.msedge', 'com.brave.ios.browser', 'com.duckduckgo.mobile.ios',
+    'org.mozilla.ios.Firefox', 'com.google.chrome.ios',
+  ]) assert.equal(isSystemApp(id), true, id);
+  assert.equal(isSystemApp('com.example.messaging'), false);
   await refused(w, 'acquire_device', { app: SHOP_APP, platform: 'ios' }, /"com\.example\.shop" is not the ios app of any env of this workspace \(it is their android app\)/);
   assert.equal(w.drivers.length, 0, 'nothing was leased');
   // Releasing and acquiring again does not widen it: launch_app of another app stays refused.
@@ -673,7 +624,7 @@ test('host-agent: a run is refused when the host session holds every device it c
   assert.ok(out.runId);
 });
 
-test('host-agent: a secret name is usable only once the redactor has its value; a failed acquire gives the device back', async (t) => {
+test('host-agent: the env\'s secret values go to the redactor at acquire; a failed acquire gives the device back', async (t) => {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-host-unit-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
@@ -713,8 +664,7 @@ test('host-agent: a secret name is usable only once the redactor has its value; 
   assert.equal(released.length, 1, 'the device was given back');
   const added: string[] = [];
   const session = await host.acquire({}, ctx((value) => added.push(value)));
-  assert.deepEqual(session.secretNames, ['password']);
-  assert.deepEqual(added, [PASSWORD]);
+  assert.deepEqual(added, [PASSWORD], 'the set secret only (unset is not set)');
   await host.release(session.id);
 });
 
@@ -735,8 +685,8 @@ test('host-agent: a session needs an app: an env with only an ios app on an Andr
   assert.deepEqual(out.appIds, ['com.android.settings'], 'the user\'s other_apps opt-in allows it');
 });
 
-test('host-agent: act judges the foreground on a fresh observation before it performs anything; a secret is typed only into the session\'s app', async (t) => {
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+test('host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action', async (t) => {
+  const w = await world(t);
   const session = await acquire(w, {});
   const app = w.drivers[0]!;
   // No observation yet, and Settings is in front: a point tap is refused.
@@ -749,28 +699,41 @@ test('host-agent: act judges the foreground on a fresh observation before it per
   const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   assert.equal(observed.out.observation.leftApp, null);
   app.foreground = 'com.android.chrome';
-  await refused(w, 'act', { session, action: { type: 'input_text', text: '${secrets.password}' } }, /left its app: "com\.android\.chrome".*; input_text was not performed/);
+  await refused(w, 'act', { session, action: { type: 'input_text', text: 'hello' } }, /left its app: "com\.android\.chrome".*; input_text was not performed/);
   await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } }, /left its app: "com\.android\.chrome"/);
   assert.equal(app.performed.length, 0, 'nothing was typed or tapped');
 
-  // The tap that focuses the field brings another app to the front: the secret is not typed.
+  // input_text with a target: an observation before the tap, another before the typing.
   app.foreground = SHOP_APP;
   const fresh = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
-  const password = indexOf(fresh.out.observation.elements, 'hint="Password"');
-  app.hooks.afterPerform = (a, action) => {
-    if (action.type === 'tap') a.foreground = 'com.android.chrome';
-  };
-  const acted = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: '${secrets.password}', target: { index: password } } });
-  assert.deepEqual(acted.out.performed.map((p) => p.split(' ')[0]), ['tap']);
-  assert.match(acted.out.error ?? '', /the secret was not typed: "com\.android\.chrome" came to the foreground after tap/);
-  assert.ok(!app.performed.some((a) => a.type === 'input_text'), 'nothing was typed');
-  delete app.hooks.afterPerform;
+  const observes = app.observes;
+  await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(fresh.out.observation.elements, 'hint="Email"') } } });
+  assert.equal(app.observes - observes, 2);
+  assert.equal(app.fields.email, EMAIL);
 
-  // With leave_app, acting outside the app is allowed, but a secret is still typed only into the session's app.
-  const free = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  // The tap that focuses the field brings another app, or a system dialog, to the front: nothing is typed.
+  const typed = app.performed.filter((a) => a.type === 'input_text').length;
+  const cases: [string, RegExp][] = [
+    ['com.android.chrome', /^after tap target=\{.*\} the screen was observed again: the session has left its app: "com\.android\.chrome" is in the foreground.*; input_text was not performed/],
+    ['android', /^after tap target=\{.*\} the screen was observed again: a system dialog \(android\) is in the foreground: only tap and back are performed on it; input_text was not performed/],
+  ];
+  for (const [front, pattern] of cases) {
+    app.foreground = SHOP_APP;
+    const before = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+    app.hooks.afterPerform = (a, action) => {
+      if (action.type === 'tap') a.foreground = front;
+    };
+    const acted = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: 'typed', target: { index: indexOf(before.out.observation.elements, 'hint="Password"') } } });
+    delete app.hooks.afterPerform;
+    assert.deepEqual(acted.out.performed.map((p) => p.split(' ')[0]), ['tap']);
+    assert.match(acted.out.error ?? '', pattern);
+  }
+  assert.equal(app.performed.filter((a) => a.type === 'input_text').length, typed, 'nothing was typed');
+
+  // With leave_app, acting outside the app is allowed.
+  const free = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
   const s2 = await acquire(free, {});
   free.drivers[0]!.foreground = 'com.android.chrome';
-  await refused(free, 'act', { session: s2, action: { type: 'input_text', text: '${secrets.password}' } }, /typed only while the session's app \(com\.example\.shop\) is in the foreground, and "com\.android\.chrome" is; nothing was typed/);
   await call(free, 'act', { session: s2, action: { type: 'input_text', text: 'plain text' } });
   assert.deepEqual(free.drivers[0]!.performed.map((a) => a.type), ['input_text']);
 });
@@ -786,10 +749,10 @@ test('host-agent: on a system dialog only tap and back; on a permission prompt o
   );
   assert.equal(app.performed.length, 0);
   await call(w, 'act', { session, action: { type: 'back' } });
-  app.foreground = 'android';
+  app.foreground = 'com.google.android.packageinstaller';
   await call(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } });
   for (const action of [{ type: 'swipe', direction: 'up' }, { type: 'input_text', text: 'x' }, { type: 'press_key', key: 'enter' }]) {
-    await refused(w, 'act', { session, action }, new RegExp(`a system dialog \\(android\\) is in the foreground: only tap and back are performed on it; ${action.type} was not performed`));
+    await refused(w, 'act', { session, action }, new RegExp(`a system dialog \\(com\\.google\\.android\\.packageinstaller\\) is in the foreground: only tap and back are performed on it; ${action.type} was not performed`));
   }
   app.foreground = 'com.google.android.inputmethod.latin';
   await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } }, /left its app: "com\.google\.android\.inputmethod\.latin"/);
@@ -801,6 +764,59 @@ test('host-agent: on a system dialog only tap and back; on a permission prompt o
   await call(granted, 'act', { session: s2, action: { type: 'tap', target: { x: 540, y: 1500 } } });
   await refused(granted, 'act', { session: s2, action: { type: 'swipe', direction: 'up' } }, /only tap and back are performed on it/);
   assert.deepEqual(granted.drivers[0]!.performed.map((a) => a.type), ['tap']);
+});
+
+test('host-agent: on the android package (a share chooser up to API 33) only back, and taps on an app-not-responding or crash dialog\'s buttons', async (t) => {
+  const system = (): FakeAppSpec => ({
+    appId: 'android',
+    start: 'chooser',
+    screens: {
+      chooser: {
+        render: () => [
+          { key: 'title', className: 'android.widget.TextView', text: 'Share with', bounds: { x: 0, y: 1400, width: 1080, height: 120 } },
+          { key: 'messages', className: 'android.widget.LinearLayout', label: 'Messages', bounds: { x: 0, y: 1600, width: 540, height: 300 }, onTap: () => {} },
+        ],
+      },
+      anr: {
+        render: () => [
+          { key: 'title', className: 'android.widget.TextView', id: 'alertTitle', text: 'Shop isn\'t responding', bounds: { x: 100, y: 1000, width: 880, height: 120 } },
+          {
+            key: 'close', className: 'android.widget.LinearLayout', id: 'aerr_close', bounds: { x: 100, y: 1200, width: 880, height: 140 },
+            onTap: (a) => { a.foreground = SHOP_APP; },
+            children: [{ key: 'close-label', className: 'android.widget.TextView', text: 'Close app', bounds: { x: 200, y: 1230, width: 400, height: 80 } }],
+          },
+          { key: 'wait', className: 'android.widget.Button', id: 'aerr_wait', text: 'Wait', bounds: { x: 100, y: 1400, width: 880, height: 140 }, onTap: () => {} },
+        ],
+      },
+    },
+  });
+  const w = await world(t, {}, { app: system });
+  const session = await acquire(w);
+  const app = w.drivers[0]!;
+  const chooser = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.equal(chooser.out.observation.foregroundApp, 'android');
+  assert.equal(chooser.out.observation.leftApp, null, 'a system dialog is not leaving the app');
+  const onAndroid = /the android system package is in the foreground \(a share chooser or app picker, or an app-not-responding or crash dialog\): only back, and a tap on an app-not-responding or crash dialog's button \(android:id\/aerr_\*\), are performed on it/;
+  await refused(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(chooser.out.observation.elements, '"Messages"') } } }, new RegExp(`${onAndroid.source}.*lands on .*"Messages".*; tap was not performed`));
+  await refused(w, 'act', { session, action: { type: 'tap', target: app.centre('title') } }, /lands on .*"Share with"/);
+  await refused(w, 'act', { session, action: { type: 'long_press', target: app.centre('messages') } }, /a system dialog \(android\) is in the foreground: only tap and back/);
+  assert.equal(app.performed.length, 0, 'nothing reached the share chooser');
+  await call(w, 'act', { session, action: { type: 'back' } });
+
+  // An app-not-responding dialog: its buttons (by index, or a point on a label inside one) are tapped; its text is not.
+  app.goTo('anr');
+  const anr = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  await refused(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(anr.out.observation.elements, 'isn\'t responding') } } }, /lands on .*id="alertTitle"/);
+  await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(anr.out.observation.elements, 'id="aerr_wait"') } } });
+  const closed = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: app.centre('close-label') } });
+  assert.equal(closed.out.observation.foregroundApp, SHOP_APP);
+  assert.deepEqual(app.performed.map((a) => a.type), ['back', 'tap', 'tap']);
+
+  // The user's leave_app opt-in lifts the rule, as for the other system dialogs.
+  const free = await world(t, {}, { app: system, userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
+  const s2 = await acquire(free);
+  await call(free, 'act', { session: s2, action: { type: 'tap', target: free.drivers[0]!.centre('messages') } });
+  assert.deepEqual(free.drivers[0]!.performed.map((a) => a.type), ['tap']);
 });
 
 test('host-agent: the system bars come from the observation when it shows them, else from the screen size, in either orientation', () => {
@@ -820,8 +836,9 @@ test('host-agent: the system bars come from the observation when it shows them, 
   checkSystemBars(tap(196, 400), iphone, policy, 'ios');
   // iPhone SE (375x667 pt): 8% is 53, under the 60 pt floor.
   assert.equal(systemBars(obs(375, 667), 'ios')!.top, 60);
-  // An iOS status bar element sets the top line.
-  assert.equal(systemBars(obs(393, 852, [node(0, undefined, 0, 0, 393, 54, 'element_25')]), 'ios')!.top, 54);
+  // An iOS status bar element sets the top line, never under 60.
+  assert.equal(systemBars(obs(393, 852, [node(0, undefined, 0, 0, 393, 62, 'element_25')]), 'ios')!.top, 62);
+  assert.equal(systemBars(obs(393, 852, [node(0, undefined, 0, 0, 393, 54, 'element_25')]), 'ios')!.top, 60);
 
   // Android landscape (2400x1080 px; the status bar is 24 dp = 63 px): 8% of the height is 86, and a 3-button bar may be at either side.
   const land = obs(2400, 1080);
@@ -846,98 +863,30 @@ test('host-agent: the system bars come from the observation when it shows them, 
   assert.throws(() => checkSystemBars(tap(540, 1000), { ...shown, hierarchy: [], screen: { width: 0, height: 0 } }, policy, 'android'), /the screen size is unknown, so a tap cannot be checked/);
   checkSystemBars([{ type: 'back' }], { ...shown, hierarchy: [], screen: { width: 0, height: 0 } }, policy, 'android');
 
-  // An element whose centre is in a bar is acted on in its part outside it (an iOS tab bar item over the home indicator).
+  // A bar the observation shows never narrows a band below 60: a 1 px status or navigation bar view.
+  const thin = obs(1080, 2400, [node(0, 'statusBarBackground', 0, 0, 1080, 1), node(1, 'navigationBarBackground', 0, 2399, 1080, 1)]);
+  assert.deepEqual(lines(systemBars(thin, 'android')), { top: 60, bottom: 2340, left: 0, right: 1080 });
+  assert.match(systemBars(thin, 'android')!.how.top, /the status bar "statusBarBackground" the observation shows, widened to the 60 minimum/);
+  assert.throws(() => checkSystemBars([{ type: 'swipe', from: { x: 540, y: 30 }, to: { x: 540, y: 1500 } }], thin, policy, 'android'), /a swipe starting at \(540, 30\) is in the status bar \(above y=60/);
+  assert.throws(() => checkSystemBars(tap(540, 2370), thin, policy, 'android'), /\(from y=2340: the navigation bar "navigationBarBackground" the observation shows, widened/);
+  const thinSide = obs(2400, 1080, [node(0, 'navigationBarBackground', 2399, 0, 1, 1080)]);
+  assert.equal(systemBars(thinSide, 'android')!.right, 2340);
+
+  // An element whose centre is in a bar is acted on in its part outside it (an iOS tab bar item over the home indicator),
+  // when a touch there lands on it or inside it; another element over that part makes it a refusal.
   const bars = systemBars(iphone, 'ios')!;
-  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, { x: 0, y: 770, width: 100, height: 48 }, bars), { x: 50, y: 777 });
-  assert.deepEqual(intoSafeArea({ x: 50, y: 835 }, { x: 0, y: 818, width: 100, height: 34 }, bars), { x: 50, y: 835 }, 'all in the bar: unchanged, and refused');
-});
-
-test('host-agent: a secret mark survives a server restart in a 0600 state file; a corrupt file is tolerated; a clearState launch of the session\'s app clears it without the clear_state opt-in', async (t) => {
-  const state = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-state-')));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const file = path.join(state, 'appolo', SECRET_MARKS_FILE);
-  const env = { APP_PASSWORD: PASSWORD, XDG_STATE_HOME: state };
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, '{ not json');
-  const first = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env });
-  const { out } = await call<{ session: string; secretOnDevice: boolean }>(first, 'acquire_device', {});
-  assert.equal(out.secretOnDevice, false, 'a corrupt file reads as no mark');
-  assert.ok(first.stderr.some((line) => line.includes('is not a secret marks file')), first.stderr.join(''));
-  const observed = await call<Observed>(first, 'observe', { session: out.session, includeScreenshot: false });
-  const email = indexOf(observed.out.observation.elements, 'hint="Email"');
-  await call(first, 'act', { session: out.session, action: { type: 'input_text', text: '${secrets.password}', target: { index: email } } });
-  assert.equal((await stat(file)).mode & 0o777, 0o600);
-  const written = await readFile(file, 'utf8');
-  assert.deepEqual(JSON.parse(written), { version: 1, devices: { 'emulator-5554': [SHOP_APP] } });
-  assert.ok(!written.includes(PASSWORD));
-  first.shutdown.abort(new Error('server restart'));
-  await first.inflight.settled();
-
-  // A new server on the same state directory still knows.
-  const second = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env });
-  const again = await call<{ session: string; secretOnDevice: boolean; allowed: Record<string, boolean> }>(second, 'acquire_device', {});
-  assert.equal(again.out.secretOnDevice, true);
-  assert.equal(again.out.allowed.clearState, false, 'no clear_state opt-in');
-  const session = again.out.session;
-  const shown = await call<Observed>(second, 'observe', { session });
-  assert.equal(shown.out.screenshot?.sent, false);
-  // Another app's clearState stays refused; the session's own app may be wiped, which clears the mark.
-  await refused(second, 'act', { session, action: { type: 'launch_app', appId: OTHER_APP, clearState: true } }, /refused by policy/);
-  const wiped = await call<Acted>(second, 'act', { session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true }, includeScreenshot: true });
-  assert.equal(wiped.out.error, null);
-  assert.equal(wiped.out.screenshot?.sent, true);
-  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 1, devices: {} });
-  // Without a mark, clearState needs the opt-in again.
-  await refused(second, 'act', { session, action: { type: 'launch_app', appId: SHOP_APP, clearState: true } }, /launch_app with clearState is not allowed/);
-});
-
-test('host-agent: after a secret, labels, hints and 1-2 character texts are hidden too; a secret is never typed into a URL bar or search field', async (t) => {
-  const n = (over: Partial<UiNode>): UiNode => ({ index: 0, role: 'view', bounds: { x: 0, y: 0, width: 10, height: 10 }, enabled: true, children: [], ...over });
-  const field = n({ role: 'text_field', editable: true, text: 'hunt', label: 'Password hunt', hint: 'Password' });
-  assert.deepEqual(hideText(field, 'android'), { ...field, text: HIDDEN_TEXT, label: HIDDEN_TEXT, hint: HIDDEN_TEXT });
-  assert.equal(hideText(n({ role: 'text_view', text: '4' }), 'android').text, HIDDEN_TEXT, 'one box of a one-time code');
-  assert.equal(hideText(n({ role: 'image', label: '42' }), 'android').label, HIDDEN_TEXT);
-  assert.deepEqual(hideText(n({ role: 'button', text: 'Log in', hint: 'Sign in' }), 'android'), n({ role: 'button', text: 'Log in', hint: 'Sign in' }));
-  assert.equal(looksLikeUrlBar(n({ id: 'url_bar' })), true);
-  assert.equal(looksLikeUrlBar(n({ id: 'mozac_browser_toolbar_edit_url_view' })), true);
-  assert.equal(looksLikeUrlBar(n({ role: 'search_field' })), true);
-  assert.equal(looksLikeUrlBar(n({ hint: 'Search or type web address' })), true);
-  assert.equal(looksLikeUrlBar(n({ id: 'email_address', hint: 'Email address' })), false);
-
-  const browser = (): FakeAppSpec => ({
-    appId: SHOP_APP,
-    start: 'main',
-    screens: {
-      main: {
-        render: () => [
-          { key: 'url', className: 'android.widget.EditText', id: 'url_bar', field: 'url', bounds: { x: 0, y: 300, width: 1080, height: 140 } },
-          { key: 'search', className: 'android.widget.EditText', id: 'query', hint: 'Search products', field: 'search', bounds: { x: 0, y: 500, width: 1080, height: 140 } },
-          { key: 'code', className: 'android.widget.TextView', text: '7', bounds: { x: 0, y: 700, width: 100, height: 100 } },
-          { key: 'pin', className: 'android.widget.EditText', id: 'pin', hint: 'PIN', field: 'pin', bounds: { x: 0, y: 900, width: 1080, height: 140 } },
-        ],
-      },
-    },
-  });
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, app: browser });
-  const session = await acquire(w, {});
-  const app = w.drivers[0]!;
-  const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
-  const url = indexOf(observed.out.observation.elements, 'id="url_bar"');
-  const typeSecret = (target?: { index: number } | { x: number; y: number }) => ({ session, action: { type: 'input_text', text: '${secrets.password}', ...(target ? { target } : {}) } });
-  await refused(w, 'act', typeSecret({ index: url }), /not typed into .*id="url_bar".*looks like a URL bar or search field.*nothing was typed/);
-  await refused(w, 'act', typeSecret(app.centre('search')), /not typed into .*hint="Search products".*looks like a URL bar or search field/);
-  // Focused without a target: the focused field counts.
-  await call(w, 'act', { session, action: { type: 'tap', target: { index: url } } });
-  await refused(w, 'act', typeSecret(), /not typed into .*id="url_bar"/);
-  assert.ok(!app.performed.some((a) => a.type === 'input_text'), 'nothing was typed');
-  // A plain field takes it; then labels, hints and the one-character text are hidden.
-  const pin = indexOf(observed.out.observation.elements, 'id="pin"');
-  const typed = await call<Acted>(w, 'act', typeSecret({ index: pin }));
-  assert.equal(app.fields.pin, PASSWORD);
-  const elements = typed.out.observation.elements;
-  assert.match(elements, /"\[hidden: may hold a secret\]" id="pin" hint="\[hidden: may hold a secret\]"/);
-  assert.match(elements, /id="query" hint="\[hidden: may hold a secret\]"/);
-  assert.ok(!elements.includes('"7"'), elements);
+  const item = { ...node(1, 'tab_home', 0, 770, 100, 48, 'button'), children: [2] };
+  const label = node(2, undefined, 10, 772, 80, 10, 'static_text');
+  const tabBar = { ...node(0, 'tab_bar', 0, 770, 393, 82, 'tab_bar'), children: [1] };
+  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, label])), { x: 50, y: 777 });
+  assert.deepEqual(intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, { ...label, bounds: { x: 0, y: 772, width: 100, height: 20 } }])), { x: 50, y: 777 }, 'a label inside it');
+  const banner = node(3, 'toast', 0, 700, 393, 82, 'other');
+  assert.throws(
+    () => intoSafeArea({ x: 50, y: 794 }, item, bars, obs(393, 852, [tabBar, item, label, banner])),
+    (err) => err instanceof HostRefusal && /element \[1\]'s tap point \(50, 794\) is in a system bar.*at \(50, 777\), a touch lands on .*id="toast".*not on it; nothing was done/.test(err.message),
+  );
+  const low = node(1, 'tab_low', 0, 818, 100, 34, 'button');
+  assert.deepEqual(intoSafeArea({ x: 50, y: 835 }, low, bars, obs(393, 852, [low])), { x: 50, y: 835 }, 'all in the bar: unchanged, and refused');
 });
 
 test('host-agent: a run without a platform is refused when the host session holds every device of the platforms its env names an app for', async (t) => {

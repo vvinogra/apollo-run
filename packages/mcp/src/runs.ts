@@ -28,7 +28,6 @@ import { z } from 'zod';
 import { HostSessions, type HostSessionsDeps } from './host.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
 import { loadRunLimits, type LoadedRunLimits, type RunLimits } from './run-config.js';
-import { secretMarksPath } from './secret-marks.js';
 
 /**
  * A device pool; `releaseAll` (LocalDevicePool) is called when the server shuts down, `leased`
@@ -488,7 +487,6 @@ export class RunService {
       env: deps.env,
       inflight: deps.inflight,
       log: deps.log,
-      secretMarksFile: secretMarksPath(deps.env, deps.home),
       ...deps.options?.host,
     });
     if (deps.shutdown.aborted) this.#close();

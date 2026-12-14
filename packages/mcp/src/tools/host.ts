@@ -85,9 +85,9 @@ export const acquireDeviceTool = defineTool({
     '`app` is the app the session is for (it may launch, stop and grant permissions to it, and must stay in it): one of the workspace ' +
     'envs\' app: ids (default: the env\'s app for the device\'s platform). A session needs an app: with none known it is refused unless ' +
     'the user allowed other_apps or leave_app; any other app, and system apps and browsers even when an env names them, are refused ' +
-    'unless the user allowed it (mcp.allow.other_apps). `env` names the workspace env whose secrets act may type as ${secrets.name} ' +
-    '(default: dev, or the only env). The device is released by release_device, after 10 minutes without an observe or act call, or ' +
-    'when the server stops.',
+    'unless the user allowed it (mcp.allow.other_apps). `env` names the workspace env whose app: is the default app (default: dev, ' +
+    'or the only env). Host mode types no secrets: act refuses ${secrets.*} and ${memory.*} placeholders (secrets are for tests: ' +
+    'run_test). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
   input: z.object({
     platform: PlatformArg.optional().describe('Lease a device of this platform'),
     deviceId: DeviceIdArg.optional(),
@@ -97,17 +97,15 @@ export const acquireDeviceTool = defineTool({
       .max(200)
       .optional()
       .describe('The app under test, one of the workspace envs\' app: ids (default: the env\'s app): launch_app, kill_app and set_permissions may name only it'),
-    env: EnvName.optional().describe('Env whose secrets ${secrets.name} placeholders in act are typed from (default: dev, or the only env)'),
+    env: EnvName.optional().describe('Env whose app: is the session\'s default app (default: dev, or the only env)'),
   }),
   output: z.object({
     session: z.string(),
     device: Device,
     /** The apps launch_app, kill_app and set_permissions may name. */
     appIds: z.array(z.string()),
-    /** The env whose secrets act may type, or null. */
+    /** The session's env (its app: is the default app), or null. */
     env: z.string().nullable(),
-    /** Secret names usable as ${secrets.name} in act's text (names only). */
-    secrets: z.array(z.string()),
     /** What act may do beyond the app (the user's mcp.allow opt-ins), and whether any app may be named (other_apps). */
     allowed: z.object({
       deepLinks: z.boolean(),
@@ -118,8 +116,6 @@ export const acquireDeviceTool = defineTool({
       biometrics: z.boolean(),
       otherApps: z.boolean(),
     }),
-    /** A secret was typed on this device in an earlier session: editable text is hidden and no screenshot is sent until launch_app with clearState. */
-    secretOnDevice: z.boolean(),
     idleTimeoutS: z.number(),
     next: z.string(),
   }),
@@ -140,7 +136,6 @@ export const acquireDeviceTool = defineTool({
       device: { id: s.device.id, platform: s.device.platform, kind: s.device.kind, name: s.device.name, osVersion: s.device.osVersion },
       appIds: [...s.appIds],
       env: s.env?.name ?? null,
-      secrets: [...s.secretNames],
       allowed: {
         deepLinks: p.allowDeepLinks ?? false,
         setPermissions: p.allowSetPermissions ?? false,
@@ -150,11 +145,10 @@ export const acquireDeviceTool = defineTool({
         biometrics: p.allowBiometrics ?? false,
         otherApps: s.otherApps,
       },
-      secretOnDevice: s.secretOnDevice,
       idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
       next: s.appIds.length
         ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
-        : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused and no secret can be typed.`,
+        : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`,
     };
   },
 });
@@ -184,10 +178,9 @@ export const observeTool = defineTool({
   description:
     'The session device\'s screen once it is stable: the foreground app, the screen size and the element list (one line per ' +
     'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
-    'is false. Name an element in act by its [index] in the latest observation. Secret values are masked; once a secret was typed on ' +
-    'the device, editable fields\' text, label and hint and every 1-2 character text are hidden and no screenshot is sent until ' +
-    'launch_app with clearState of the session\'s app (screenshot.note says why). ' +
-    'observation.leftApp says when the screen is outside the session\'s app. Needs no model or API key.',
+    'is false. Name an element in act by its [index] in the latest observation. Known secret values are masked, and then no ' +
+    'screenshot is sent (screenshot.note says why). observation.leftApp says when the screen is outside the session\'s app. Needs no ' +
+    'model or API key.',
   input: z.object({
     session: SessionArg,
     includeScreenshot: z.boolean().optional().describe('Send the screenshot as an image (default true)'),
@@ -211,13 +204,14 @@ export const actTool = defineTool({
     'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
     'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +
     'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
-    'them (clearState of the session\'s app is allowed once a secret was typed: it wipes it). Before anything is performed the screen ' +
-    'is observed afresh: outside the app only back or launch_app of the app may follow; on a system dialog only tap and back (on a ' +
-    'permission prompt only back, unless the user allowed set_permissions); and no tap, long press, pinch or swipe/drag start may lie in ' +
-    'the status or navigation bar. input_text may use ${secrets.name} placeholders of the session\'s env, typed only while the session\'s ' +
-    'app is in front and never into a URL bar or search field (a deep_link may not hold one). Returns what was performed, any device ' +
-    'error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a call is cancelled after ' +
-    '60 s, and the next call waits briefly for its device action, else is refused.',
+    'them. Before anything is performed the screen is observed afresh: outside the app only back or launch_app of the app may follow; ' +
+    'on a system dialog only tap and back (on a permission prompt only back, unless the user allowed set_permissions; on the android ' +
+    'package, a share chooser or app picker, only back and taps on an app-not-responding or crash dialog\'s buttons); and no tap, long ' +
+    'press, pinch or swipe/drag start may lie in the status or navigation bar. input_text with a target taps the field, observes again ' +
+    'and types only if that still holds. Host mode types no secrets: any ${secrets.*} or ${memory.*} placeholder in the action is ' +
+    'refused and nothing is performed (type only values you already know; secrets are for tests: run_test). Returns what was ' +
+    'performed, any device error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a ' +
+    'call is cancelled after 60 s, and the next call waits briefly for its device action, else is refused.',
   input: z.object({
     session: SessionArg,
     action: HostAction,
@@ -226,9 +220,9 @@ export const actTool = defineTool({
   output: z.object({
     session: z.string(),
     action: z.string(),
-    /** The device actions performed, in order (typed text as given, placeholders kept). */
+    /** The device actions performed, in order. */
     performed: z.array(z.string()),
-    /** The device's error, when an action failed; the rest of the action was not performed. */
+    /** The device's error, or why a device action after the first was refused on the screen observed again; the rest of the action was not performed. */
     error: z.string().nullable(),
     observation: HostObservation,
     screenshot: HostScreenshot,

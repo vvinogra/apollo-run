@@ -256,18 +256,26 @@ it; `release_device { session }` gives it back.
   (which may be stale, or missing): the foreground app, the system bars, and its targets. An index
   must be listed in the latest observation, and is checked against the fresh one
   (`validateTarget`, as pro does): found in place or moved, the action uses where it is now; gone or
-  ambiguous, the call is refused and nothing is done. A point outside the screen is refused. A device error stops the action's remaining device actions
-  and is returned in `error`; a fresh observation always follows (its screenshot only with
+  ambiguous, the call is refused and nothing is done. A point outside the screen is refused. Before
+  each device action after the first (input_text with a target: the tap on the field, then the
+  typing), `act` observes the screen again and judges the foreground on it as below: a tap that
+  brought another app or a system dialog to the front stops the action there, and `error` says why.
+  What changes between an observation and the device action right after it (a notification, a
+  dialog that opens by itself, an app that starts itself) is not seen: the driver cannot make the
+  check and the action one step, so that window stays open (on Android the app lock covers adb
+  commands, not touches). A device error stops the action's remaining device actions and is
+  returned in `error`; a fresh observation always follows (its screenshot only with
   `includeScreenshot`).
 - **The session's app.** `app` must be the `app:` of one of the workspace's env files for the
   device's platform (default: the session env's app, and only devices of the platforms it names an
   app for are leased). A session needs an app: with none (no env, or none naming an app for the
   platform) `acquire_device` is refused before any device is leased, unless the user's
-  `mcp.allow.other_apps` or `leave_app` allows a session without one (then nothing may be launched
-  and no secret typed). Any other app is refused unless `other_apps` allows it, and so are system
-  apps and browsers (`SYSTEM_APP_IDS`: Android's settings, System UI, launchers, Play Store, phone,
-  shell, permission and install prompts, Play services, Chrome, Firefox and other browsers, and
-  Apple's `com.apple.*` apps) even when an env names them, since env files come with the workspace.
+  `mcp.allow.other_apps` or `leave_app` allows a session without one (then nothing may be
+  launched). Any other app is refused unless `other_apps` allows it, and so are system apps and
+  browsers (`SYSTEM_APP_IDS`: Android's settings, System UI, launchers, Play Store, phone and
+  messages (AOSP, Google, Samsung), files, shell, permission and install prompts, Play services,
+  Chrome, Firefox and other browsers, Apple's `com.apple.*` apps, and Chrome, Edge, Firefox, Brave
+  and DuckDuckGo for iOS) even when an env names them, since env files come with the workspace.
   So releasing and acquiring again cannot widen the boundary. On Android the driver's device
   commands are locked to the app for the lease (`setLockedPackage`: adb commands on other packages
   are refused, and deep links open in the app only).
@@ -282,48 +290,37 @@ it; `release_device { session }` gives it back.
   the notification shade and quick settings; from the navigation bar or home indicator a touch goes
   home or to the app switcher. A bar the observation shows is taken from it (Android's
   `statusBarBackground` / `navigationBarBackground` views and System UI's bars, iOS's status bar
-  element); one it does not show is estimated: the top 8% of the screen height and the bottom 8%,
-  each at least 60 units (an iPhone's status bar is 54-62 of 852 pt, Android's 24 dp is 5.8% of a
-  landscape phone's height), and on Android in landscape also 6% of the width at each side (where a
-  phone's 3-button bar goes). An element named by index whose tap point is in a bar but that
-  reaches out of it is acted on at the middle of its part outside the bars. The foreground app of
-  the fresh observation is judged as the live loop does: outside the session's app, only `back` or
-  `launch_app` of the app is performed until it is back (the observation's `leftApp` says so).
-  Permission and install prompts and system dialogs (`android`: app not responding) are inside
-  (`HOST_SYSTEM_PACKAGES`), but only `tap` and `back` are performed on them; on a permission prompt
-  only `back` (which dismisses it, denying the permission) unless the user allows
-  `set_permissions`, since a tap may grant it. A keyboard is not a foreground app. These rules but
-  the permission prompt's are lifted by `leave_app`. A refused action is a tool error; nothing
-  reaches the device.
-- **Secrets.** The session's env is `env` (a name that does not exist is refused), else the
-  workspace's default (dev, or the only one); its secret values are added to the server's redactor
-  at acquire (a name is listed only once its value is), and `acquire_device` lists the names that
-  are set. `input_text` text may use `${secrets.name}`: resolved from the vault as the runner does
-  (`secretsForStep`), the device gets the value, the result keeps the placeholder. Refused before
-  anything is typed: a secret that is not set, any placeholder in a session without an env, any
-  placeholder in a `deep_link` url (a url leaves the app), and any placeholder while the fresh
-  observation's foreground is not the session's app (with `leave_app` too, and on a system
-  dialog). If an earlier device action of the same `act` (the tap that focuses the field) brings
-  another app to the front, the text is not typed and `error` says so. A secret typed into an
-  in-app browser's or WebView's URL bar, or a search field, leaves the app as a deep link's would
-  (history, suggestions, search requests, server logs): a placeholder is refused for a field that
-  looks like one (`looksLikeUrlBar`, a heuristic on what the hierarchy shows: an id with `url`,
-  `omnibox`, `address_bar`, `location_bar` or `search` in it, a search or URL role, a hint or label
-  naming a URL, a web address or search; the field is the one the target names, the one under the
-  target point, or the focused one). A URL bar the hierarchy does not expose (a WebView drawing its
-  own) is not recognised: do not type secrets into web pages' address or search fields. Element
-  lists and errors are scrubbed with the vault, then redacted; an observation whose text had
-  anything masked sends no screenshot. Masking only finds whole values, a field keeps part of one
-  after `erase_text`, and one-time-code boxes show one character each: so once a secret was typed
-  on a device, every observation of it shows `[hidden: may hold a secret]` for editable fields'
-  text, label and hint and for any text or label of 1 or 2 characters, and sends no screenshot.
-  The server remembers the device, in `$XDG_STATE_HOME/appolo/host-secret-devices.json` (else
-  `~/.local/state/appolo/`; mode 0600, device ids and app ids only, never a value), so a restart
-  does not forget it (a file that does not parse is logged and read as empty; one that cannot be
-  written keeps the mark in memory): later sessions on it (`acquire_device` says `secretOnDevice`)
-  do the same, and it is reset when given back, until a `launch_app` with clearState of each app
-  the secret may be in succeeds. A clearState launch of the session's own app is allowed for that
-  without the user's `clear_state` opt-in while the device holds a secret.
+  element), but never narrows a band below 60 units (a 1 px `statusBarBackground` does not open
+  the top of the screen); one it does not show is estimated: the top 8% of the screen height and the
+  bottom 8%, each at least 60 units (an iPhone's status bar is 54-62 of 852 pt, Android's 24 dp is
+  5.8% of a landscape phone's height), and on Android in landscape also 6% of the width at each
+  side (where a phone's 3-button bar goes). An element named by index whose tap point is in a bar
+  but that reaches out of it is acted on at the middle of its part outside the bars, when a touch
+  there lands on it or inside it (the last element in hierarchy order under the point); another
+  element over that part makes it a refusal. The foreground app of the fresh observation is judged
+  as the live loop does: outside the session's app, only `back` or `launch_app` of the app is
+  performed until it is back (the observation's `leftApp` says so). Permission and install prompts
+  and system dialogs (`android`) are inside (`HOST_SYSTEM_PACKAGES`), but only `tap` and `back` are
+  performed on them; on a permission prompt only `back` (which dismisses it, denying the
+  permission) unless the user allows `set_permissions`, since a tap may grant it. The `android`
+  package also shows, up to API 33, the share chooser and app picker (ResolverActivity,
+  ChooserActivity), which hand the app's content to another app: while it is in front only `back`
+  is performed, and a tap only when it lands on an app-not-responding or crash dialog's button or
+  inside one (`android:id/aerr_*`: close, wait, restart, report, app info, mute). From API 34 the
+  chooser is `com.android.intentresolver`, another app. A keyboard is not a foreground app. These
+  rules but the permission prompt's are lifted by `leave_app`. A refused action is a tool error;
+  nothing reaches the device.
+- **No secrets.** Host mode types no secrets: the host agent types only values it already knows,
+  and secrets are for tests (`run_test` with a test that declares `secrets:`). A `${secrets.*}` or
+  `${memory.*}` placeholder in any string of an action (input_text's text, a deep link's url,
+  set_permissions' entries, nested ones too) is refused before anything is observed or performed:
+  "host mode does not type secrets; use a test with secrets: and run_test". Nothing is resolved,
+  so a host session never types a secret, and leaves none on a device. Defence in depth: the
+  session's env (`env`, a name that does not exist is refused, else the workspace's default: dev,
+  or the only one) has its secret values added to the server's redactor at acquire, as a run's
+  are, so what a screen or an error shows of one is masked in every result, and an observation
+  whose text had anything masked sends no screenshot. `launch_app` with clearState needs the
+  user's `clear_state` opt-in like any other.
 
 ### Diagnose
 

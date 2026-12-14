@@ -20,10 +20,15 @@
  * `launch_app` of that app may follow (the live loop's rule); on a system dialog only tap and back
  * (on a permission prompt only back, without the `set_permissions` opt-in); and no point of the
  * action may lie in the status or navigation bar (`checkSystemBars`). On Android the driver's
- * device commands are locked to the app too. Secrets are typed only while the session's app is in
- * front, never into what looks like a URL bar or search field; once one was typed on a device,
- * observations of it hide what may show it and send no screenshot, in later sessions and after a
- * server restart too (`SecretMarks`), until a `launch_app` with clearState of the app wipes it.
+ * device commands are locked to the app too. Before each device action after an action's first
+ * (input_text with a target: the tap, then the typing) the screen is observed and judged again.
+ * What changes between that observation and the device action itself is not seen: nothing makes
+ * the two atomic.
+ *
+ * Host mode types no secrets: a `${secrets.*}` or `${memory.*}` placeholder anywhere in an action
+ * is refused before anything is performed (`placeholderRefusal`). The host agent types only what
+ * it already knows; secrets are for tests (`run_test`). The session env's secret values are still
+ * added to the server's redactor, so what a screen shows of them is masked in every result.
  */
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -36,23 +41,20 @@ import {
   NORMALIZED_MAX,
   policyViolation,
   screenSize,
-  secretsForStep,
   toGrounding,
   untilAborted,
   validateTarget,
   type ActionPolicy,
   type StepAction,
-  type StepSecrets,
   type TargetGrounding,
 } from '@appolo/agent';
-import type { DeviceFilter, DeviceInfo, Driver, DriverAction, Observation, Platform, Point, UiNode } from '@appolo/devices';
+import type { DeviceFilter, DeviceInfo, Driver, Observation, Platform, Point, UiNode } from '@appolo/devices';
 import type { Env } from '@appolo/providers';
 import { assertRealWithin, listEnvNames, loadEnvFile, resolveEnv, secretPlaceholder, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
 import type { InflightCalls, ToolImage } from './registry.js';
 import { HOST_ALLOW_KEYS, OTHER_APPS_KEY, type HostAllow, type LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
-import { SecretMarks } from './secret-marks.js';
 
 /** A session ends after this long without an observe or act call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -90,7 +92,7 @@ export const NAV_BAR_BAND = 0.08;
  * 3-button bar moves to the side, 48 dp of 800 dp) when the observation does not show it.
  */
 export const SIDE_NAV_BAR_BAND = 0.06;
-/** The least an estimated band is, in screen units (pixels on Android, points on iOS). */
+/** The least a band is, estimated or shown by the observation, in screen units (pixels on Android, points on iOS); at most a quarter of the screen. */
 export const MIN_BAR_BAND = 60;
 /**
  * Permission prompts. Without the user's `set_permissions` opt-in only `back` (which dismisses the
@@ -100,8 +102,9 @@ export const PERMISSION_PACKAGES: readonly string[] = ['com.android.permissionco
 /**
  * Packages that may be in the foreground without the session having left its app: permission and
  * install prompts and system dialogs (`android`: app not responding, ...). Only tap and back are
- * performed while one is in front (PERMISSION_PACKAGES: see there). The live loop has no such list
- * (it treats any other package as outside the app). A keyboard is not a foreground app.
+ * performed while one is in front (PERMISSION_PACKAGES and ANDROID_PACKAGE: see there). The live
+ * loop has no such list (it treats any other package as outside the app). A keyboard is not a
+ * foreground app.
  */
 export const HOST_SYSTEM_PACKAGES: readonly string[] = [
   'android',
@@ -112,23 +115,37 @@ export const HOST_SYSTEM_PACKAGES: readonly string[] = [
 /** What `act` performs while one of HOST_SYSTEM_PACKAGES is in front (without the user's leave_app opt-in). */
 export const SYSTEM_DIALOG_ACTIONS: readonly string[] = ['tap', 'back'];
 /**
+ * The `android` package shows the app-not-responding and crash dialogs, but also, up to API 33,
+ * the share chooser and the app picker (ResolverActivity, ChooserActivity), which send the app's
+ * content to another app. While it is in front only `back` is performed, and a tap only on an
+ * app-not-responding or crash dialog's button (resource ids `android:id/aerr_*`: close, wait,
+ * restart, report, app info, mute), without the user's leave_app opt-in.
+ */
+export const ANDROID_PACKAGE = 'android';
+/** The resource ids (package part removed, as the hierarchy has them) of the app-not-responding and crash dialogs' buttons. */
+export const AERR_BUTTON_ID = /^(android:id\/)?aerr_[A-Za-z0-9_]+$/;
+/**
  * App ids that are never a session's app without the user's `mcp.allow.other_apps`, even when a
  * workspace env names them (env files come with the workspace, which a pull request can change):
- * Android's system UI, settings, launchers, stores, phone and shell, permission and install
- * prompts, Google Play services, browsers, and Apple's own apps (`com.apple.*`: Settings, Safari,
- * SpringBoard, ...).
+ * Android's system UI, settings, launchers, stores, phone, messages, files and shell, permission
+ * and install prompts, Google Play services, browsers, Apple's own apps (`com.apple.*`: Settings,
+ * Safari, SpringBoard, ...) and iOS browsers.
  */
 export const SYSTEM_APP_IDS: readonly RegExp[] = [
   /^android$/,
-  /^com\.android\.(settings|systemui|vending|shell|phone|dialer|contacts|mms|browser|chrome|launcher\d*|packageinstaller|permissioncontroller|providers\.[\w.]+)$/,
-  /^com\.google\.android\.(gms|gsf|packageinstaller|permissioncontroller|googlequicksearchbox|apps\.[\w.]*launcher[\w.]*)$/i,
+  /^com\.android\.(settings|systemui|vending|shell|phone|dialer|contacts|mms|browser|chrome|documentsui|launcher\d*|packageinstaller|permissioncontroller|providers\.[\w.]+)$/,
+  /^com\.google\.android\.(gms|gsf|packageinstaller|permissioncontroller|googlequicksearchbox|dialer|documentsui|apps\.messaging|apps\.[\w.]*launcher[\w.]*)$/i,
+  /^com\.samsung\.android\.(dialer|messaging)$/,
   /^com\.chrome\.(beta|dev|canary)$/,
   /^org\.mozilla\./,
   /^com\.(sec\.android\.app\.(launcher|sbrowser)|microsoft\.emmx|brave\.browser|opera\.[\w.]+|duckduckgo\.mobile\.android|vivaldi\.browser|UCMobile\.intl)$/,
   /^com\.apple\./,
+  /^(com\.microsoft\.msedge|com\.brave\.ios\.browser|com\.duckduckgo\.mobile\.ios|org\.mozilla\.ios\.firefox|com\.google\.chrome\.ios)$/i,
 ];
-/** Text shown instead of what may hold a secret, in an observation of a device a secret was typed on. */
-export const HIDDEN_TEXT = '[hidden: may hold a secret]';
+/** The refusal of an action that holds a `${secrets.*}` or `${memory.*}` placeholder. */
+export const HOST_NO_SECRETS = 'host mode does not type secrets; use a test with secrets: and run_test';
+/** A `${secrets.` or `${memory.` placeholder's start. */
+const PLACEHOLDER = /\$\{\s*(secrets|memory)\s*\./i;
 
 /** Whether `id` is a system app or browser (SYSTEM_APP_IDS). */
 export function isSystemApp(id: string): boolean {
@@ -136,24 +153,28 @@ export function isSystemApp(id: string): boolean {
 }
 
 /**
- * Whether `n` is a field that takes typed text: flagged editable, a text or search field, an
- * Android EditText or AutoCompleteTextView (subclasses too), or an iOS text view.
+ * Why `action` is refused for a placeholder, or undefined: any `${secrets.*}` or `${memory.*}` in
+ * any string of it, nested ones too (input_text's text, a deep link's url, set_permissions' entries, ...).
  */
-export function isTextEntry(n: UiNode, platform: Platform): boolean {
-  if (n.editable || /^(text_field|secure_text_field|search_field)$/.test(n.role)) return true;
-  return platform === 'ios' ? n.role === 'text_view' : /(^|_)(edit_text|auto_complete_text_view)$/.test(n.role);
-}
-
-/**
- * A field a typed secret would leave the app from as a deep link's would (history, suggestions,
- * server logs): a browser's or WebView's URL bar, or a search field. A heuristic on what the
- * hierarchy shows: an id with url, omnibox, address or location bar, or search in it; a search or
- * URL role; or a hint or label naming a URL, a web address or search.
- */
-export function looksLikeUrlBar(n: UiNode): boolean {
-  return /url|omnibox|address_?bar|location_?bar|search/i.test(n.id ?? '') ||
-    /search|url/.test(n.role) ||
-    /\burl\b|search|web address|address bar/i.test(`${n.hint ?? ''}\n${n.label ?? ''}`);
+export function placeholderRefusal(action: unknown, path = 'action'): string | undefined {
+  if (typeof action === 'string') {
+    const kind = PLACEHOLDER.exec(action)?.[1]?.toLowerCase();
+    return kind ? `${path} holds a \${${kind}.*} placeholder: ${HOST_NO_SECRETS}; nothing was performed` : undefined;
+  }
+  if (Array.isArray(action)) {
+    for (const [i, item] of action.entries()) {
+      const found = placeholderRefusal(item, `${path}[${i}]`);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (action && typeof action === 'object') {
+    for (const [key, value] of Object.entries(action)) {
+      const found = placeholderRefusal(key, `${path} key`) ?? placeholderRefusal(value, `${path}.${key}`);
+      if (found) return found;
+    }
+  }
+  return undefined;
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -248,11 +269,6 @@ export interface HostSessionsDeps {
   callTimeoutMs?: number;
   /** Default HOST_PENDING_WAIT_MS. */
   pendingWaitMs?: number;
-  /**
-   * Where the devices a secret was typed on are remembered across server restarts
-   * (`secretMarksPath`); undefined: in memory only, for the server's life.
-   */
-  secretMarksFile?: string;
 }
 
 export interface AcquireRequest {
@@ -274,12 +290,6 @@ export class HostSession {
   readonly controller = new AbortController();
   last: LastObservation | undefined;
   seq = 0;
-  /**
-   * A secret was typed on this device, in this session or an earlier one (SecretMarks), and no
-   * launch with clearState has wiped it since: observations hide what may show it and send no
-   * screenshot (a field may still hold part of it after erase_text; pixels cannot be masked).
-   */
-  secretOnDevice = false;
   /** Why the foreground is outside the session's app, as the latest observation showed it (see HostObservation.leftApp). */
   leftApp: string | undefined;
   /** A call was cut short (cancelled or over its time limit): the device is reset when it is given back. */
@@ -307,17 +317,9 @@ export class HostSession {
     readonly device: DeviceInfo,
     readonly appIds: readonly string[],
     readonly policy: ActionPolicy,
+    /** The env the session's default app came from; its secret values are in the server's redactor. */
     readonly env: LoadedEnv | undefined,
-    /** Types and scrubs the env's secrets; undefined without an env. */
-    readonly secrets: StepSecrets | undefined,
-    /** Secret names a `${secrets.name}` placeholder may use. */
-    readonly secretNames: readonly string[],
   ) {}
-
-  /** Masks the env's secret values (to their placeholders) in device-side text. */
-  scrub(text: string): string {
-    return this.secrets ? this.secrets.scrub(text) : text;
-  }
 }
 
 /** Why `act` did nothing: the call is a tool error. */
@@ -333,16 +335,9 @@ export class HostSessions {
   #acquiring = false;
   #closed = false;
   readonly #ended = new Map<string, string>();
-  /**
-   * Devices a secret was typed on, by id, with the apps it may be held in (the session's apps), in
-   * `secretMarksFile` so a restart does not forget them: later sessions on the device hide what may
-   * show it and send no screenshot until a launch with clearState of each of those apps succeeds.
-   */
-  readonly #marks: SecretMarks;
 
   constructor(deps: HostSessionsDeps) {
     this.#deps = deps;
-    this.#marks = new SecretMarks(deps.secretMarksFile, deps.log);
   }
 
   get idleMs(): number {
@@ -409,7 +404,7 @@ export class HostSessions {
       throw err;
     }
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
-    // server is closing, a secret cannot be registered), it is given back.
+    // server is closing, a secret value cannot be added to the redactor), it is given back.
     try {
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
@@ -423,25 +418,19 @@ export class HostSessions {
       if (appIds.length === 0 && !appless) throw new HostRefusal(`${noAppRefusal(env, device.platform)}; the device was given back`);
       const system = allowOtherApps ? undefined : appIds.find(isSystemApp);
       if (system !== undefined) throw new HostRefusal(`${systemAppRefusal(system)}; the device was given back`);
-      let secrets: StepSecrets | undefined;
-      const secretNames: string[] = [];
-      if (env) {
-        for (const name of env.vault.names) {
-          let value: string;
-          try {
-            value = env.vault.resolve(secretPlaceholder(name));
-          } catch {
-            continue; // Unset: a placeholder for it is refused when it is typed.
-          }
-          // The server's redactor masks the value everywhere (as for a run) before the name is usable.
-          ctx.addSecret(value);
-          secretNames.push(name);
+      // Host mode types no secret; the env's values only go to the server's redactor (as for a
+      // run), so whatever a screen or an error shows of them is masked in every result.
+      for (const name of env?.vault.names ?? []) {
+        let value: string;
+        try {
+          value = env!.vault.resolve(secretPlaceholder(name));
+        } catch {
+          continue; // Unset: nothing to mask.
         }
-        secrets = secretsForStep(env.vault, secretNames);
+        ctx.addSecret(value);
       }
       const id = `hs-${randomBytes(4).toString('hex')}`;
-      const session = new HostSession(id, pool, driver, device, appIds, hostPolicy(appIds, allow), env, secrets, secretNames.sort());
-      session.secretOnDevice = (await this.#marks.get(device.id)) !== undefined;
+      const session = new HostSession(id, pool, driver, device, appIds, hostPolicy(appIds, allow), env);
       session.otherApps = allowOtherApps;
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
@@ -452,10 +441,7 @@ export class HostSessions {
       }
       this.#session = session;
       this.#arm(session);
-      this.#deps.log(
-        `host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins from ${source}` +
-          `${session.secretOnDevice ? '; a secret was typed on it earlier' : ''})`,
-      );
+      this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins from ${source})`);
       return session;
     } catch (err) {
       await pool.release(driver).catch((releaseErr: unknown) => this.#deps.log(`host: giving back ${driver.device.id} failed: ${messageOf(releaseErr)}`));
@@ -513,14 +499,14 @@ export class HostSessions {
     return apps;
   }
 
-  /** The env whose secrets act may type: the one named, else the workspace's default when there is one. */
+  /** The session's env (its app is the default app): the one named, else the workspace's default when there is one. */
   async #loadEnv(workspace: Workspace | undefined, name: string | undefined): Promise<LoadedEnv | undefined> {
     if (!workspace) return undefined;
     try {
       const env = await resolveEnv(workspace, name, { processEnv: this.#deps.env, cwd: workspace.root });
       return env.name === 'none' ? undefined : env;
     } catch (err) {
-      // A named env must load; without a name the session simply has no env (placeholders refused).
+      // A named env must load; without a name the session simply has no env.
       if (name !== undefined) throw err;
       this.#deps.log(`host session: no env loaded: ${messageOf(err)}`);
       return undefined;
@@ -603,19 +589,21 @@ export class HostSessions {
     return this.#call(session, ctx, 'observe', async (signal) => {
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, ctx.redact);
-      return { observation, screenshot: includeScreenshot ? this.#screenshot(session, obs, masked, ctx) : null };
+      return { observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
     });
   }
 
   /**
-   * Perform one action. Refused (HostRefusal, nothing performed) when the action is invalid, the
+   * Perform one action. Refused (HostRefusal, nothing performed) when it holds a `${secrets.*}` or
+   * `${memory.*}` placeholder (placeholderRefusal: host mode types no secrets), is invalid, the
    * policy refuses it, or an index is not in the last observation; then, judged on a fresh
    * observation taken first: when the foreground is outside the session's app and the action is
-   * not `back` or `launch_app` of the app, a system dialog is in front and the action is not one
-   * it allows, an index is no longer on the screen, a point of the action lies in the system bars,
-   * or a placeholder cannot be typed (not set, no env, the app not in front, a URL bar). A device
-   * error stops the action's remaining device actions and is reported in `error`. Either way a
-   * fresh observation follows.
+   * not `back` or `launch_app` of the app, a system dialog is in front and the action is not one it
+   * allows (on the `android` package a tap only on an app-not-responding or crash dialog's button),
+   * an index is no longer on the screen, or a point of the action lies in the system bars. Before
+   * each device action after the first the screen is observed and judged again: refused there, the
+   * rest is not performed and `error` says why, as for a device error. Either way a fresh
+   * observation follows.
    */
   act(
     session: HostSession,
@@ -624,11 +612,11 @@ export class HostSessions {
     ctx: HostCallContext,
   ): Promise<{ action: string; performed: string[]; error: string | null; observation: HostObservation; screenshot: HostScreenshot }> {
     return this.#call(session, ctx, `act ${action.type}`, async (signal) => {
+      const placeholder = placeholderRefusal(action);
+      if (placeholder !== undefined) throw new HostRefusal(placeholder);
       const { intent, targets } = toIntent(action);
       const platform = session.device.platform;
-      // Wiping the session's own app is how a secret's mark goes: allowed without the clear_state opt-in once one was typed.
-      const wipe = session.secretOnDevice && intent.type === 'launch_app' && intent.clearState === true && session.appIds.includes(intent.appId);
-      const violation = policyViolation(intent, wipe ? { ...session.policy, allowClearState: true } : session.policy);
+      const violation = policyViolation(intent, session.policy);
       if (violation !== undefined) {
         throw new HostRefusal(
           `refused by policy: ${violation} (this session's apps: ${session.appIds.join(', ') || 'none'}; ` +
@@ -640,57 +628,52 @@ export class HostSessions {
       // the last observation may be stale, or there may be none yet.
       const actOn = await this.#device(session, (s) => session.driver.observe(s), signal);
       session.leftApp = outsideApp(session, actOn);
-      if (session.leftApp !== undefined && intent.type !== 'back' && !(intent.type === 'launch_app' && session.appIds.includes(intent.appId))) {
-        throw new HostRefusal(`${session.scrub(session.leftApp)}; ${intent.type} was not performed (staying outside the app needs the user's opt-in, mcp.allow.leave_app)`);
-      }
-      const dialog = systemDialogRefusal(session, intent.type, actOn.foregroundApp);
-      if (dialog !== undefined) throw new HostRefusal(dialog);
+      const front = foregroundRefusal(session, intent, actOn);
+      if (front !== undefined) throw new HostRefusal(front);
       const bars = session.policy.allowLeaveApp ? undefined : systemBars(actOn, platform);
-      const groundings = groundTargets(session, targets, last, actOn, bars);
+      const groundings = groundTargets(targets, last, actOn, bars);
       let steps: StepAction[];
       try {
         steps = intentToAction(intent, groundings, actOn);
       } catch (err) {
-        throw new HostRefusal(session.scrub(messageOf(err)));
+        throw new HostRefusal(messageOf(err));
       }
       checkSystemBars(steps, actOn, session.policy, platform);
-      // Resolve every placeholder before anything reaches the device: one that cannot be typed is a refusal.
-      const field = intent.type === 'input_text' ? fieldOf(groundings[0], actOn, platform) : undefined;
-      const sends = steps.map((step) => (step.type === 'wait' ? { send: step, secret: false } : this.#resolve(session, step, actOn, field)));
+      for (const step of steps) {
+        const tap = dialogTapRefusal(session, step, actOn);
+        if (tap !== undefined) throw new HostRefusal(tap);
+      }
       const performed: string[] = [];
       let error: string | null = null;
-      for (const [i, { send, secret }] of sends.entries()) {
+      for (const [i, step] of steps.entries()) {
         try {
           signal.throwIfAborted();
-          if (send.type === 'wait') await sleep(send.ms, undefined, { signal });
+          if (step.type === 'wait') await sleep(step.ms, undefined, { signal });
           else {
-            if (secret) {
-              // A device action before it (the tap that focuses the field) may have brought another app to the front.
-              const front = i > 0 ? (await this.#device(session, (s) => session.driver.observe(s), signal)).foregroundApp : actOn.foregroundApp;
-              if (!session.appIds.includes(front)) {
-                const now = front ? JSON.stringify(front) : 'an unknown app';
-                error = ctx.redact(session.scrub(`the secret was not typed: ${now} came to the foreground after ${performed.at(-1) ?? 'the observation'}, and secrets are typed only into the session's app`));
+            if (i > 0) {
+              // A device action before it (the tap that focuses a field) may have brought another
+              // app or a system dialog to the front: judged again on the screen as it is now.
+              const now = await this.#device(session, (s) => session.driver.observe(s), signal);
+              const refusal = foregroundRefusal(session, step, now) ?? dialogTapRefusal(session, step, now);
+              if (refusal !== undefined) {
+                error = ctx.redact(`after ${performed.at(-1) ?? 'the observation'} the screen was observed again: ${refusal}`);
                 break;
               }
-              // Marked before it is typed (in the marks file too): a crash right after cannot forget it.
-              await this.#marks.add(session.device.id, session.appIds);
-              session.secretOnDevice = true;
             }
-            if (send.type === 'deep_link') admitScheme(session, send.url);
-            await this.#device(session, (s) => session.driver.perform(send, s), signal);
-            if (send.type === 'launch_app' && send.clearState) await this.#wiped(session, send.appId);
+            if (step.type === 'deep_link') admitScheme(session, step.url);
+            await this.#device(session, (s) => session.driver.perform(step, s), signal);
           }
-          performed.push(describeAction(steps[i]!));
+          performed.push(describeAction(step));
         } catch (err) {
           if (signal.aborted) throw err;
-          // A driver error may echo what it was sent: the env's secrets are masked, then the server's.
-          error = ctx.redact(session.scrub(messageOf(err)));
+          // A driver error may echo what it was sent: masked with the server's redactor.
+          error = ctx.redact(messageOf(err));
           break;
         }
       }
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, ctx.redact);
-      return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(session, obs, masked, ctx) : null };
+      return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
     });
   }
 
@@ -782,8 +765,7 @@ export class HostSessions {
 
   /**
    * End `session`: abort its call, wait for it, give the device back. It is reset (the session's
-   * apps stopped, the home screen) when a call was cut short (its driver call may still run) or a
-   * secret is still on it.
+   * apps stopped, the home screen) when a call was cut short (its driver call may still run).
    */
   async #end(session: HostSession, reason: string): Promise<void> {
     if (this.#session === session) this.#session = undefined;
@@ -794,10 +776,9 @@ export class HostSessions {
     const interrupted = session.busy !== undefined || session.interrupted || session.pending !== undefined;
     session.controller.abort(new Error(`host session ended: ${reason}`));
     await session.busy?.catch(() => undefined);
-    const reset = interrupted || session.secretOnDevice;
     try {
-      await session.pool.release(session.driver, reset ? { reset: true } : undefined);
-      this.#deps.log(`host session ${session.id} released ${session.device.id}${reset ? ' (reset)' : ''}: ${reason}`);
+      await session.pool.release(session.driver, interrupted ? { reset: true } : undefined);
+      this.#deps.log(`host session ${session.id} released ${session.device.id}${interrupted ? ' (reset)' : ''}: ${reason}`);
     } catch (err) {
       this.#deps.log(`host session ${session.id}: releasing ${session.device.id} failed: ${messageOf(err)}`);
     }
@@ -808,20 +789,17 @@ export class HostSessions {
   }
 
   /**
-   * Format `obs` as the agent's element list and make it the session's last observation. On a
-   * device a secret was typed on, what may show it is HIDDEN_TEXT (hideText; the list's indices
-   * still name the real nodes). Also judges whether the session has left its app.
+   * Format `obs` as the agent's element list and make it the session's last observation (`masked`:
+   * the redactor masked some of its text). Also judges whether the session has left its app.
    */
   #record(session: HostSession, obs: Observation, redact: (text: string) => string): { observation: HostObservation; masked: boolean } {
     let masked = false;
     const scrub = (text: string): string => {
-      const out = redact(session.scrub(text));
+      const out = redact(text);
       if (out !== text) masked = true;
       return out;
     };
-    const platform = session.device.platform;
-    const shown = session.secretOnDevice ? { ...obs, hierarchy: obs.hierarchy.map((n) => hideText(n, platform)) } : obs;
-    const formatted = formatObservation(shown, { mode: 'grounder', scrub, platform });
+    const formatted = formatObservation(obs, { mode: 'grounder', scrub, platform: session.device.platform });
     const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
     const listed = new Map([...formatted.listed.keys()].flatMap((i) => (byIndex.has(i) ? [[i, byIndex.get(i)!] as const] : [])));
     const seq = ++session.seq;
@@ -842,93 +820,17 @@ export class HostSessions {
     };
   }
 
-  /** Attach the screenshot unless a secret may be on it, or it is too big or not an image. */
-  #screenshot(session: HostSession, obs: Observation, masked: boolean, ctx: HostCallContext): HostScreenshot {
+  /** Attach the screenshot unless the redactor masked a value in the observation's text, or it is too big or not an image. */
+  #screenshot(obs: Observation, masked: boolean, ctx: HostCallContext): HostScreenshot {
     const bytes = obs.screenshot.byteLength;
     const mimeType = imageType(obs.screenshot);
     const withheld = (note: string): HostScreenshot => ({ sent: false, mimeType: mimeType ?? null, bytes, note });
-    if (session.secretOnDevice) {
-      return withheld(
-        'a secret was typed on this device (in this session or an earlier one), so no screenshot is sent until launch_app with clearState ' +
-          'of the session\'s app wipes it (pixels cannot be masked)',
-      );
-    }
     if (masked) return withheld('the screen shows a secret value (masked in the element list), so its screenshot is not sent');
     if (!mimeType) return withheld('the screenshot is not a PNG or JPEG');
     if (bytes > MAX_HOST_SCREENSHOT_BYTES) return withheld(`the screenshot is ${bytes} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit`);
     ctx.attachImage({ data: obs.screenshot, mimeType });
     return { sent: true, mimeType, bytes, note: null };
   }
-
-  /**
-   * The action as the driver gets it: `${secrets.x}` placeholders in typed text resolved from the
-   * session's env vault, as the runner does (secretsForStep), and whether it carries a secret.
-   * Refused: a placeholder in a deep link (a url leaves the app: the browser, server logs), and one
-   * typed without an env, for a secret that is not set, while the foreground (`actOn`) is not the
-   * session's app, or into a field that looks like a URL bar or search field (`field`, see
-   * looksLikeUrlBar: what is typed there leaves the app like a deep link).
-   */
-  #resolve(session: HostSession, action: DriverAction, actOn: Observation, field: UiNode | undefined): { send: DriverAction; secret: boolean } {
-    if (action.type === 'deep_link' && action.url.includes('${secrets.')) {
-      throw new HostRefusal(
-        'a deep_link url may not hold ${secrets.*} placeholders in host-agent mode (a url leaves the app: the browser, history, server logs); ' +
-          'type the secret into the app\'s field with input_text instead',
-      );
-    }
-    if (action.type !== 'input_text' || !action.text.includes('${secrets.')) return { send: action, secret: false };
-    if (!session.secrets) {
-      throw new HostRefusal(
-        'this session has no env, so ${secrets.*} placeholders cannot be typed: acquire_device with env set (the workspace env whose secrets to use)',
-      );
-    }
-    const front = actOn.foregroundApp;
-    if (!session.appIds.includes(front)) {
-      throw new HostRefusal(
-        `\${secrets.*} placeholders are typed only while the session's app (${session.appIds.join(' or ') || 'none'}) is in the foreground, ` +
-          `and ${front ? session.scrub(JSON.stringify(front)) : 'an unknown app'} is; nothing was typed`,
-      );
-    }
-    if (field && looksLikeUrlBar(field)) {
-      const shown = session.secretOnDevice ? hideText(field, session.device.platform) : field;
-      throw new HostRefusal(
-        `\${secrets.*} placeholders are not typed into ${session.scrub(formatNode(shown, 'grounder', (s) => s))}: it looks like a URL bar or search ` +
-          'field, where a secret leaves the app as in a deep link (history, suggestions, server logs); nothing was typed',
-      );
-    }
-    let resolved: string;
-    try {
-      resolved = session.secrets.resolve(action.text);
-    } catch (err) {
-      throw new HostRefusal(`${session.scrub(messageOf(err))} (secrets of env ${session.env?.name ?? '?'}: ${session.secretNames.join(', ') || 'none set'})`);
-    }
-    return { send: { ...action, text: resolved }, secret: resolved !== action.text };
-  }
-
-  /** A launch of `appId` with clearState succeeded: once every app the secret may be in was wiped, the device's mark goes. */
-  async #wiped(session: HostSession, appId: string): Promise<void> {
-    if (await this.#marks.wiped(session.device.id, appId)) return;
-    if (!session.secretOnDevice) return;
-    session.secretOnDevice = false;
-    this.#deps.log(`host session ${session.id}: launch_app with clearState wiped ${appId}; ${session.device.id} no longer holds a typed secret`);
-  }
-}
-
-/**
- * `n` as an observation of a device a secret was typed on shows it. A field that takes typed text
- * shows HIDDEN_TEXT for its text, label and hint (it may hold part of the secret after
- * erase_text), and so does any node whose text or label is 1 or 2 characters for both (a PIN or
- * one-time-code box shows a digit each, a password reveal a character).
- */
-export function hideText(n: UiNode, platform: Platform): UiNode {
-  const entry = isTextEntry(n, platform);
-  const short = (s: string | undefined): boolean => s !== undefined && [...s].length <= 2;
-  if (!entry && !short(n.text) && !short(n.label)) return n;
-  return {
-    ...n,
-    ...(n.text ? { text: HIDDEN_TEXT } : {}),
-    ...(n.label ? { label: HIDDEN_TEXT } : {}),
-    ...(entry && n.hint ? { hint: HIDDEN_TEXT } : {}),
-  };
 }
 
 /**
@@ -951,10 +853,10 @@ function listedIn(session: HostSession, targets: readonly HostTarget[]): LastObs
  * Groundings for the action's targets, in targetsOf order, on `actOn` (the fresh observation). An
  * index (listed in `last`) is checked on it (validateTarget): found in place or moved, the action
  * uses where it is now; gone or ambiguous, it is refused. With `bars`, an element whose tap point
- * is in a system bar but that reaches out of it is acted on in its part outside the bars.
+ * is in a system bar but that reaches out of it is acted on in its part outside the bars
+ * (intoSafeArea), unless another element covers it there.
  */
 function groundTargets(
-  session: HostSession,
   targets: readonly HostTarget[],
   last: LastObservation | undefined,
   actOn: Observation,
@@ -966,19 +868,19 @@ function groundTargets(
       const node = last!.listed.get(t.index)!;
       const v = validateTarget(node, last!.obs, actOn);
       if (v.status === 'missing') {
-        const shown = session.secretOnDevice ? hideText(node, session.device.platform) : node;
         throw new HostRefusal(
-          `element ${session.scrub(formatNode(shown, 'grounder', (s) => s))} is no longer on the screen as observation #${last!.seq} showed it ` +
-            `(${session.scrub(v.reason)}); nothing was done: observe again`,
+          `element ${formatNode(node, 'grounder', (s) => s)} is no longer on the screen as observation #${last!.seq} showed it ` +
+            `(${v.reason}); nothing was done: observe again`,
         );
       }
+      let g: TargetGrounding;
       try {
-        const g = toGrounding({ reason: 'host index', result: { status: 'index', index: v.node.index } }, actOn, new Map([[v.node.index, v.node]]));
-        if (g.kind !== 'element') throw new Error(`element [${t.index}] could not be resolved`);
-        return { kind: 'planner-index', point: bars ? intoSafeArea(g.point, g.node.bounds, bars) : g.point, index: g.index, node: g.node };
+        g = toGrounding({ reason: 'host index', result: { status: 'index', index: v.node.index } }, actOn, new Map([[v.node.index, v.node]]));
       } catch (err) {
-        throw new HostRefusal(session.scrub(messageOf(err)));
+        throw new HostRefusal(messageOf(err));
       }
+      if (g.kind !== 'element') throw new HostRefusal(`element [${t.index}] could not be resolved`);
+      return { kind: 'planner-index', point: bars ? intoSafeArea(g.point, g.node, bars, actOn) : g.point, index: g.index, node: g.node };
     }
     if (screen && (t.x >= screen.width || t.y >= screen.height)) {
       throw new HostRefusal(`point (${t.x}, ${t.y}) is outside the ${screen.width}x${screen.height} screen`);
@@ -993,14 +895,37 @@ function groundTargets(
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
 
 /**
- * The field input_text types into, as far as `obs` shows it: the element its target names, the
- * deepest field under its target point, or, without a target, the focused field.
+ * The element a touch at `p` lands on, as far as `obs` shows: the last one in hierarchy order (a
+ * child after its parent, a later sibling drawn over an earlier one) that is shown and holds `p`.
  */
-function fieldOf(g: TargetGrounding | undefined, obs: Observation, platform: Platform): UiNode | undefined {
-  if (g && (g.kind === 'planner-index' || g.kind === 'element')) return g.node;
-  const fields = obs.hierarchy.filter((n) => isTextEntry(n, platform));
-  if (g?.kind === 'point') return fields.filter((n) => inside(g.point, n.bounds)).pop();
-  return fields.find((n) => n.focused);
+export function elementAt(p: Point, obs: Observation): UiNode | undefined {
+  return obs.hierarchy.filter((n) => n.bounds.width > 0 && n.bounds.height > 0 && n.visibleToUser !== false && inside(p, n.bounds)).pop();
+}
+
+/** `node` and its ancestors in `obs`, from `node` up (the hierarchy's children lists). */
+function lineage(node: UiNode, obs: Observation): UiNode[] {
+  const parent = new Map<number, UiNode>();
+  for (const n of obs.hierarchy) for (const c of n.children) if (!parent.has(c)) parent.set(c, n);
+  const out: UiNode[] = [];
+  const seen = new Set<number>();
+  for (let n: UiNode | undefined = node; n && !seen.has(n.index); n = parent.get(n.index)) {
+    seen.add(n.index);
+    out.push(n);
+  }
+  return out;
+}
+
+/**
+ * Why `action` is not performed on the foreground `obs` shows, or undefined: outside the session's
+ * app (outsideApp) anything but `back` or `launch_app` of the app, and on a system dialog what it
+ * does not allow (systemDialogRefusal).
+ */
+function foregroundRefusal(session: HostSession, action: { type: string; appId?: string }, obs: Observation): string | undefined {
+  const left = outsideApp(session, obs);
+  if (left !== undefined && action.type !== 'back' && !(action.type === 'launch_app' && action.appId !== undefined && session.appIds.includes(action.appId))) {
+    return `${left}; ${action.type} was not performed (staying outside the app needs the user's opt-in, mcp.allow.leave_app)`;
+  }
+  return systemDialogRefusal(session, action.type, obs.foregroundApp);
 }
 
 /** Why `type` is not performed while a system dialog (HOST_SYSTEM_PACKAGES) is in front, or undefined. */
@@ -1016,6 +941,24 @@ function systemDialogRefusal(session: HostSession, type: string, front: string):
     return `a system dialog (${front}) is in the foreground: only ${SYSTEM_DIALOG_ACTIONS.join(' and ')} are performed on it; ${type} was not performed`;
   }
   return undefined;
+}
+
+/**
+ * Why a tap `step` is not performed on the `android` package's screen `obs` shows (ANDROID_PACKAGE:
+ * a share chooser or app picker up to API 33, or an app-not-responding or crash dialog), or
+ * undefined: it must land on an `aerr_*` button or inside one. Lifted by the user's leave_app.
+ */
+function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observation): string | undefined {
+  if (step.type !== 'tap' || obs.foregroundApp !== ANDROID_PACKAGE || session.appIds.includes(ANDROID_PACKAGE) || session.policy.allowLeaveApp) return undefined;
+  const hit = elementAt(step.target, obs);
+  if (hit && lineage(hit, obs).some((n) => AERR_BUTTON_ID.test(n.id ?? ''))) return undefined;
+  const at = `(${Math.round(step.target.x)}, ${Math.round(step.target.y)})`;
+  return (
+    `the android system package is in the foreground (a share chooser or app picker, or an app-not-responding or crash dialog): only back, ` +
+    `and a tap on an app-not-responding or crash dialog's button (android:id/aerr_*), are performed on it, and a tap at ${at} lands on ` +
+    `${hit ? formatNode(hit, 'grounder', (s) => s) : 'no element'}; tap was not performed (back dismisses it; leaving the app needs the ` +
+    "user's opt-in, mcp.allow.leave_app)"
+  );
 }
 
 /**
@@ -1090,7 +1033,9 @@ const IOS_STATUS_BAR_ROLE = /^(status_bar|element_25)$/;
  * (`statusBarBackground`, `navigationBarBackground`, System UI's `status_bar`, ...) and iOS's
  * status bar element. A bar it does not show is estimated: STATUS_BAR_BAND of the height at the top,
  * NAV_BAR_BAND at the bottom, and on Android in landscape (width over height) SIDE_NAV_BAR_BAND of
- * the width at each side, each at least MIN_BAR_BAND and at most a quarter of the screen.
+ * the width at each side, each at least MIN_BAR_BAND and at most a quarter of the screen. A bar it
+ * shows never makes a band narrower than MIN_BAR_BAND (or a quarter of the screen, if less): a 1 px
+ * `statusBarBackground` does not open the top of the screen to drags.
  */
 export function systemBars(obs: Observation, platform: Platform): SystemBars | undefined {
   const screen = screenSize(obs);
@@ -1100,6 +1045,10 @@ export function systemBars(obs: Observation, platform: Platform): SystemBars | u
   const estimated = (share: number, of: string): string => `${share * 100}% of the screen ${of}, at least ${MIN_BAR_BAND}: the observation shows no such bar`;
   const shown = obs.hierarchy.filter((n) => n.bounds.width > 0 && n.bounds.height > 0 && n.visibleToUser !== false);
   const named = (n: UiNode): string => (n.id ? `"${n.id}"` : n.role);
+  // The least band a bar the observation shows leaves, across (`height`) or along (`width`) the screen.
+  const least = { height: Math.round(Math.min(height / 4, MIN_BAR_BAND)), width: Math.round(Math.min(width / 4, MIN_BAR_BAND)) };
+  const observed = (what: string, n: UiNode, raised: boolean): string =>
+    `${what} ${named(n)} the observation shows${raised ? `, widened to the ${MIN_BAR_BAND} minimum` : ''}`;
   const bars: SystemBars = {
     top: band(STATUS_BAR_BAND, height),
     bottom: height - band(NAV_BAR_BAND, height),
@@ -1110,28 +1059,29 @@ export function systemBars(obs: Observation, platform: Platform): SystemBars | u
   const status = shown.filter((n) => (platform === 'ios' ? IOS_STATUS_BAR_ROLE.test(n.role) : STATUS_BAR_ID.test(n.id ?? '')) && n.bounds.y <= 1 && n.bounds.width >= width / 2);
   if (status.length) {
     const n = status.reduce((a, b) => (b.bounds.y + b.bounds.height > a.bounds.y + a.bounds.height ? b : a));
-    bars.top = n.bounds.y + n.bounds.height;
-    bars.how.top = `the status bar ${named(n)} the observation shows`;
+    const edge = n.bounds.y + n.bounds.height;
+    bars.top = Math.max(edge, least.height);
+    bars.how.top = observed('the status bar', n, edge < least.height);
   }
   if (platform !== 'android') return bars;
   const nav = shown.filter((n) => NAV_BAR_ID.test(n.id ?? ''));
   const atBottom = nav.filter((n) => n.bounds.y + n.bounds.height >= height - 1 && n.bounds.width >= width / 2);
   if (atBottom.length) {
     const n = atBottom.reduce((a, b) => (b.bounds.y < a.bounds.y ? b : a));
-    bars.bottom = n.bounds.y;
-    bars.how.bottom = `the navigation bar ${named(n)} the observation shows`;
+    bars.bottom = Math.min(n.bounds.y, height - least.height);
+    bars.how.bottom = observed('the navigation bar', n, n.bounds.y > height - least.height);
   }
   if (width <= height) return bars;
   const atRight = nav.filter((n) => n.bounds.x + n.bounds.width >= width - 1 && n.bounds.height >= height / 2 && n.bounds.x > width / 2);
   const atLeft = nav.filter((n) => n.bounds.x <= 1 && n.bounds.height >= height / 2 && n.bounds.x + n.bounds.width < width / 2);
   if (atRight.length || atLeft.length) {
     for (const n of atRight) {
-      bars.right = Math.min(bars.right, n.bounds.x);
-      bars.how.right = `the navigation bar ${named(n)} the observation shows`;
+      bars.right = Math.min(bars.right, n.bounds.x, width - least.width);
+      bars.how.right = observed('the navigation bar', n, n.bounds.x > width - least.width);
     }
     for (const n of atLeft) {
-      bars.left = Math.max(bars.left, n.bounds.x + n.bounds.width);
-      bars.how.left = `the navigation bar ${named(n)} the observation shows`;
+      bars.left = Math.max(bars.left, n.bounds.x + n.bounds.width, least.width);
+      bars.how.left = observed('the navigation bar', n, n.bounds.x + n.bounds.width < least.width);
     }
   } else if (!atBottom.length) {
     // Landscape, and no navigation bar shown: a phone's 3-button bar may be at either side.
@@ -1152,17 +1102,30 @@ function barAt(p: Point, bars: SystemBars): Edge | undefined {
 }
 
 /**
- * `p` moved into the part of `bounds` outside the system bars, when it is in a bar and that part is
- * at least 4 units each way (the middle of the part, on each axis `p` is outside it); else `p`.
+ * `p` (the tap point of `target`) moved into the part of the target outside the system bars, when
+ * it is in a bar and that part is at least 4 units each way (the middle of the part, on each axis
+ * `p` is outside it); else `p` (checkSystemBars refuses it). Refused (HostRefusal) when what a touch
+ * at the moved point lands on in `obs` (elementAt) is neither the target nor inside it: another
+ * element covers that part of it.
  */
-export function intoSafeArea(p: Point, bounds: UiNode['bounds'], bars: SystemBars): Point {
+export function intoSafeArea(p: Point, target: UiNode, bars: SystemBars, obs: Observation): Point {
   if (barAt(p, bars) === undefined) return p;
+  const { bounds } = target;
   const x0 = Math.max(bounds.x, bars.left);
   const x1 = Math.min(bounds.x + bounds.width, bars.right);
   const y0 = Math.max(bounds.y, bars.top);
   const y1 = Math.min(bounds.y + bounds.height, bars.bottom);
   if (x1 - x0 < 4 || y1 - y0 < 4) return p;
-  return { x: p.x >= x0 && p.x < x1 ? p.x : Math.round((x0 + x1) / 2), y: p.y >= y0 && p.y < y1 ? p.y : Math.round((y0 + y1) / 2) };
+  const moved = { x: p.x >= x0 && p.x < x1 ? p.x : Math.round((x0 + x1) / 2), y: p.y >= y0 && p.y < y1 ? p.y : Math.round((y0 + y1) / 2) };
+  const hit = elementAt(moved, obs);
+  if (!hit || !lineage(hit, obs).some((n) => n.index === target.index)) {
+    throw new HostRefusal(
+      `element [${target.index}]'s tap point (${Math.round(p.x)}, ${Math.round(p.y)}) is in a system bar, and where it reaches out of the bars, ` +
+        `at (${moved.x}, ${moved.y}), a touch lands on ${hit ? formatNode(hit, 'grounder', (s) => s) : 'no element'}, not on it; nothing was done: ` +
+        'act inside the app\'s content',
+    );
+  }
+  return moved;
 }
 
 /**

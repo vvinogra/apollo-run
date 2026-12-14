@@ -137,7 +137,7 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **THEN** the call is refused and no device is leased
 
 ### Requirement: Host session boundary
-`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed: an action with a touch point in the system bars SHALL be refused, on a system dialog only tap and back SHALL be performed (on a permission prompt only back, unless the user allows setting permissions), and while another app is in front only back or launching the session's app SHALL be performed.
+`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action of the act: a touch in the system bars SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
 
 #### Scenario: Left the app
 - **WHEN** another app is in the foreground, even one that came to the front after the host's last observation, or an action touches the status or navigation bar
@@ -147,23 +147,20 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **WHEN** a permission prompt is in the foreground and the user's config does not allow setting permissions
 - **THEN** only back is performed on it
 
-### Requirement: Host session secrets
-A secret SHALL be typed only while the session's app is in the foreground, and never into a field that looks like a URL bar or search field; a deep link SHALL NOT hold a secret placeholder.
+#### Scenario: Share chooser
+- **WHEN** the android package is in the foreground and act taps anything but an app-not-responding or crash dialog's button
+- **THEN** the tap is refused and nothing reaches the device; back is performed
 
-#### Scenario: Another app in front
-- **WHEN** act types a secret placeholder while another app is in the foreground, or into a URL bar
-- **THEN** the call is refused and nothing is typed
+#### Scenario: Tap brings another app to the front
+- **WHEN** input_text's tap on its field brings another app or a system dialog to the front
+- **THEN** the text is not typed and the result's error says why
 
-#### Scenario: Secret in a deep link
-- **WHEN** act asks for a deep link whose url holds a secret placeholder
-- **THEN** the call is refused and nothing reaches the device
+### Requirement: Host mode types no secrets
+Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed, saying to use a test with secrets and run_test. The session env's secret values SHALL still be masked in every result.
 
-### Requirement: Host secret marks
-Once a secret was typed on a device, its observations SHALL hide what may show it (editable fields' text, label and hint, and texts of one or two characters) and send no screenshot, in later sessions on the device and after a server restart too, until a launch with clearState of the app succeeds, which SHALL be allowed for the session's own app without the user's clear_state opt-in.
-
-#### Scenario: Partial secret
-- **WHEN** a secret was typed into a field and part of it was erased, or a later session on the device observes it, also after the server restarted
-- **THEN** the field's text is hidden and no screenshot is sent
+#### Scenario: Placeholder refused
+- **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
+- **THEN** the call is refused and nothing is typed or performed
 
 ### Requirement: Diagnose
 `diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.

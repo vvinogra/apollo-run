@@ -152,7 +152,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private devicePort = 0;
   private starts = 0;
   private logs: CaptureProcess | null = null;
-  /** Apps this driver installed in this lease: bundle id -> file. */
+  /** Apps installed from a file, by this driver or by an earlier lease's (adoptInstalledApp): bundle id -> file. */
   private readonly installed = new Map<string, string>();
 
   constructor(opts: IosDeviceDriverOptions) {
@@ -387,6 +387,12 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.installed.set(meta.bundleId, file);
     await this.syncAppIds(signal);
     return { appId: meta.bundleId, version: meta.version, build: meta.build };
+  }
+
+  /** Record an install an earlier lease's driver made from `path`, so clearState can reinstall it. No device command. */
+  adoptInstalledApp(app: InstalledApp & { path: string }): void {
+    assertAppId(app.appId);
+    this.installed.set(app.appId, resolve(app.path));
   }
 
   private async deviceInstall(file: string, signal?: AbortSignal): Promise<void> {

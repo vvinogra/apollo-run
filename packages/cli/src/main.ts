@@ -15,7 +15,7 @@ import {
 } from '@appolo/runner';
 import { MAX_RETRIES, findWorkspace, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
 import { hashAppBuild } from './app-hash.js';
-import { appInstaller, versionedStore } from './app-install.js';
+import { appInstaller } from './app-install.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 import { jsonlSink } from './sink.js';
 
@@ -108,9 +108,11 @@ only written.
 App install: when the env file names the build for a platform (app_file.<platform>) and the
 device's driver can install apps (iOS simulators and devices), appolo installs it once on each
 device the run leases (every role's device in a multi-device test), before that device's first
-test, refusing a build that does not fit the device or whose app id is not app.<platform>. A failed
-install makes the tests leased on that device infrastructure errors (exit 2); other devices go on.
-The installed version labels the replay cache entries. Drivers that cannot install (Android)
+test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
+the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
+device during the run. A failed install makes the tests leased on that device infrastructure
+errors (exit 2), with one warning; the device stays in the pool, so later tests that lease it fail
+at once, without another install, while other devices go on. Drivers that cannot install (Android)
 expect the app installed already (adb install).
 
 Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error, 130 interrupted.
@@ -395,9 +397,9 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     // The replay cache lives in the workspace; its redactor is the run's vault, so no secret value reaches disk.
     // Both the store's and the recorder's warnings go to stderr, scrubbed.
     const cacheWarn = (m: string): void => { stderr.write(`warning: ${scrub(m)}\n`); };
-    // The app version is known only after an install (and not at all without one), so the cache is
-    // read only for a platform whose build file (the env's app_file) was hashed: its sha256 is in
-    // every key, so a new build misses. Each platform's build is hashed on first use (when a test
+    // The cache is read only for a platform whose build file (the env's app_file) was hashed: its
+    // sha256 is in every key, so a new build misses (an installed app's version is not used: the
+    // hash already tells builds apart). Each platform's build is hashed on first use (when a test
     // leases a device of that platform, before its budget starts), once: a platform no test runs on
     // is never hashed nor warned about.
     const appBinaryHash: Partial<Record<'android' | 'ios', string>> = {};
@@ -427,7 +429,10 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       return pending;
     };
     // The env's build is installed on each leased device whose driver can install (once per device,
-    // before its first test's budget starts); a failure makes the tests on that device infra errors.
+    // before its first test's budget starts; a later lease's new driver adopts that install); a
+    // failure makes the tests on that device infra errors. A device whose install failed is still
+    // released after each such lease: the pool cannot set a device aside for the rest of the run, and
+    // holding its lease would leave the other tests waiting forever when it is the only device.
     const installer = opts.install
       ? appInstaller({
         appFile: plan?.env.appFile ?? {},
@@ -440,8 +445,7 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     const cache = workspace && opts.cache !== 'off'
       ? {
         // Entries with no build hash are never read (requireAppBinaryHash): no "unversioned" warning.
-        // The version an install reported labels its platform's entries (versionedStore).
-        store: versionedStore(new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn, warnUnversioned: false }), installer?.versions ?? {}),
+        store: new FileReplayCache(workspace.root, { redact: scrub, warn: cacheWarn, warnUnversioned: false }),
         mode: opts.cache,
         warn: cacheWarn,
         appBinaryHash,

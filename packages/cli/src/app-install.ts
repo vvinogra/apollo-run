@@ -1,18 +1,22 @@
 import type { Driver, InstalledApp, Platform } from '@appolo/devices';
-import type { ReplayCache } from '@appolo/runner';
+import { DeviceSetupError } from '@appolo/runner';
 
 /**
  * Installs the env's app build (`app_file.<platform>`) on the devices a run leases, through the
  * driver's optional `installApp`, at most once per device per run: the first lease of a device
  * installs, later leases of it reuse that outcome (a failure included, so its warning is printed
- * once). A driver without `installApp` (Android today) is skipped silently: the app is expected to
- * be installed already. The driver checks the file against the device and the expected app id
- * (`app.<platform>`) before any device command runs.
+ * once). The pool creates a new driver for every lease, so a later lease's driver is told about
+ * the install (`adoptInstalledApp`, where the driver has it: a real iOS device's `clearState`
+ * reinstalls from the file). "Once per run" assumes nothing else reinstalls or removes the app on
+ * the device between two leases (another process, a person): appolo does not check it again.
+ * A driver without `installApp` (Android today) is skipped silently: the app is expected to be
+ * installed already. The driver checks the file against the device, and against the expected app
+ * id (`app.<platform>`) when the env sets one, before any device command runs.
  */
 export interface AppInstallerOptions {
   /** `app_file` per platform, absolute paths. */
   appFile: Partial<Record<Platform, string>>;
-  /** `app` per platform: the id the build must have. */
+  /** `app` per platform: the id the build must have. A platform without one is not checked. */
   appIds: Partial<Record<Platform, string>>;
   /** The run's secret scrubber; every message passes through it. */
   scrub(text: string): string;
@@ -22,21 +26,22 @@ export interface AppInstallerOptions {
   info(message: string): void;
 }
 
-/** The install failed on this device (now or earlier in the run). The message is already scrubbed. */
-export class AppInstallError extends Error {
+/**
+ * The install failed on this device (now or earlier in the run). The message is already scrubbed.
+ * A DeviceSetupError, so the test's result says why it did not run instead of "no device".
+ */
+export class AppInstallError extends DeviceSetupError {
   override readonly name = 'AppInstallError';
 }
 
 export interface AppInstaller {
   /**
    * Install the platform's build on `driver`'s device unless that device already had its install
-   * in this run. Resolves at once when there is no build for the platform or the driver cannot
-   * install. Rejects with AppInstallError when the install failed on this device, or with the
-   * driver's error when `signal` aborted it.
+   * in this run; then a new driver of the device adopts that install. Resolves at once when there
+   * is no build for the platform or the driver cannot install. Rejects with AppInstallError when
+   * the install failed on this device, or with the driver's error when `signal` aborted it.
    */
   ensure(driver: Driver, signal?: AbortSignal): Promise<void>;
-  /** The installed build's version per platform (`1.2.3 (45)`), from the first install that reported one. */
-  readonly versions: Partial<Record<Platform, string>>;
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -48,11 +53,10 @@ export function versionLabel(app: Pick<InstalledApp, 'version' | 'build'>): stri
 }
 
 export function appInstaller(opts: AppInstallerOptions): AppInstaller {
-  /** Per device (platform and id): the install, settled or running. */
-  const installs = new Map<string, Promise<void>>();
-  const versions: Partial<Record<Platform, string>> = {};
+  /** Per device (platform and id): the driver that installed, and its install, settled or running. */
+  const installs = new Map<string, { driver: Driver; app: Promise<InstalledApp> }>();
 
-  const install = async (driver: Driver, installApp: NonNullable<Driver['installApp']>, file: string, signal?: AbortSignal): Promise<void> => {
+  const install = async (driver: Driver, installApp: NonNullable<Driver['installApp']>, file: string, signal?: AbortSignal): Promise<InstalledApp> => {
     const { platform, id, name } = driver.device;
     const where = `${name} (${id})`;
     const expectedAppId = opts.appIds[platform];
@@ -67,43 +71,27 @@ export function appInstaller(opts: AppInstallerOptions): AppInstaller {
       throw new AppInstallError(message, { cause: err });
     }
     const version = versionLabel(app);
-    if (version !== undefined) versions[platform] ??= opts.scrub(version);
     opts.info(opts.scrub(`installed ${app.appId}${version !== undefined ? ` ${version}` : ''} on ${where}`));
+    return app;
   };
 
   return {
-    versions,
-    ensure(driver, signal) {
+    async ensure(driver, signal) {
       const { platform, id } = driver.device;
       const file = opts.appFile[platform];
       const installApp = driver.installApp;
-      if (!file || typeof installApp !== 'function') return Promise.resolve();
+      if (!file || typeof installApp !== 'function') return;
       const key = `${platform}\0${id}`;
-      let pending = installs.get(key);
-      if (!pending) {
-        pending = install(driver, installApp, file, signal);
-        installs.set(key, pending);
+      const earlier = installs.get(key);
+      if (!earlier) {
+        const app = install(driver, installApp, file, signal);
+        installs.set(key, { driver, app });
+        await app;
+        return;
       }
-      return pending;
+      const app = await earlier.app;
+      // A later lease: its driver is a new one that has not seen the install.
+      if (earlier.driver !== driver) driver.adoptInstalledApp?.({ ...app, path: file });
     },
-  };
-}
-
-/**
- * `store` with each scope's app version set to the version installed for the scope's platform,
- * when one is known. The runner's `cache.appVersion` is one value for the whole run while the
- * builds are per platform, so the CLI sets it here, per scope; the step keys already carry the
- * build's sha256 (`appBinaryHash`). The version labels the cache file, and entries recorded on
- * another version are dropped when the file is next written.
- */
-export function versionedStore(store: ReplayCache, versions: Partial<Record<Platform, string>>): ReplayCache {
-  const scoped = <S extends { platform: Platform; appVersion: string }>(scope: S): S => {
-    const version = versions[scope.platform];
-    return version === undefined ? scope : { ...scope, appVersion: version };
-  };
-  return {
-    get: (scope, key) => store.get(scoped(scope), key),
-    put: (scope, steps) => store.put(scoped(scope), steps),
-    invalidateFrom: (scope, index) => store.invalidateFrom(scoped(scope), index),
   };
 }

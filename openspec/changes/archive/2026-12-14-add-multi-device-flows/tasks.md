@@ -12,7 +12,7 @@
 - [x] 2.2 Compiler: `ResolvedStep.device`, `CompiledTest.devices`, `on:` through flows, errors for unknown roles
 - [x] 2.3 `${memory.x}` placeholders checked at compile time against earlier `remember` steps
 - [x] 2.4 Suite selection: `--platform` skips a test with a role pinned to another platform (`suite.ts`)
-- [ ] 2.5 Tests: schema, compiler and placeholder unit tests
+- [x] 2.5 Tests: schema, compiler and placeholder unit tests
 
 ## 3. Lockstep orchestration (appolo-ins.3)
 
@@ -20,4 +20,4 @@
 - [x] 3.2 Runner: `runTest` takes a driver per role, runs `remember` steps and fills `${memory.x}`
 - [x] 3.3 Runner: `runSuite` leases with several drivers, released together
 - [x] 3.4 CLI: `appolo run` leases every role of a multi-device test, with per-role app ids; `--device` rejected for them
-- [ ] 3.5 Tests: pool unit tests, runner unit tests, end-to-end test with two FakeApps, on-device case with two emulators in CI when the runner can host them
+- [x] 3.5 Tests: pool unit tests, runner unit tests, end-to-end test with two FakeApps (`packages/cli/src/multi-device.test.ts`). The on-device case with two emulators waits for the Android emulator CI job and is tracked as a follow-up bead under `appolo-ins`.

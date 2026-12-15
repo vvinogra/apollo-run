@@ -315,6 +315,43 @@ def _ensure_a11y(env, serial: str) -> str:
   return 'full_refresh'
 
 
+def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
+  """Waits until adb sees the emulator online again; reconnects it when adb says offline."""
+  deadline = time.monotonic() + timeout_s
+  while time.monotonic() < deadline:
+    state = subprocess.run([_ADB_PATH.value, '-s', serial, 'get-state'], capture_output=True, text=True,
+                           timeout=30, check=False).stdout.strip()
+    if state == 'device':
+      booted = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'getprop', 'sys.boot_completed'],
+                              capture_output=True, text=True, timeout=30, check=False).stdout.strip()
+      if booted == '1':
+        return True
+    else:
+      print(f'  adb: {serial} is {state or "missing"}; reconnecting', flush=True)
+      subprocess.run([_ADB_PATH.value, 'reconnect', 'offline'], capture_output=True, timeout=30, check=False)
+    time.sleep(5)
+  return False
+
+
+def _prepare_device(env, serial: str) -> str:
+  """Before a task: the device is online and AndroidWorld can read the screen.
+
+  AndroidWorld's own task setup reads the screen too (e.g. ExpenseAddSingle seeds its app through
+  the UI), so the forwarder must be back before initialize_task, not only before scoring. A full
+  refresh is harmless here: the task has not been set up yet.
+  """
+  was_offline = subprocess.run([_ADB_PATH.value, '-s', serial, 'get-state'], capture_output=True, text=True,
+                               timeout=30, check=False).stdout.strip() != 'device'
+  if not _wait_for_device(serial):
+    raise RuntimeError(f'{serial} did not come back online')
+  if was_offline:
+    # android_env's own adb and gRPC connections do not survive the device going offline.
+    env.controller.refresh_env()
+    time.sleep(2.0)
+    return 'reconnected'
+  return _ensure_a11y(env, serial)
+
+
 def _main() -> None:
   from android_world import registry
   from android_world.env import env_launcher
@@ -326,7 +363,9 @@ def _main() -> None:
   if _MODELS_FILE.value:
     shutil.copyfile(_MODELS_FILE.value, models)
   else:
-    models.write_text(f'models:\n  default: {_MODEL.value}\n  retry: {{ maxAttempts: 3 }}\n', encoding='utf-8')
+    # 120 s per call: 60 s planner calls timed out now and then and ended the task.
+    models.write_text(f'models:\n  default: {_MODEL.value}\n  timeoutMs: 120000\n  retry: {{ maxAttempts: 3 }}\n',
+                      encoding='utf-8')
 
   env = env_launcher.load_and_setup_env(
       console_port=_CONSOLE_PORT.value,
@@ -379,6 +418,7 @@ def _main() -> None:
                       max_actions=max_actions)
         print(f'[{name} #{instance}] {task.goal}', flush=True)
 
+        record['device'] = _prepare_device(env, serial)
         env.reset(go_home=True)
         task.initialize_task(env)
 

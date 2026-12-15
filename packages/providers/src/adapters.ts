@@ -76,7 +76,9 @@ export function capabilitiesFor(kind: ProviderKind, ref: ModelRef, settings: Pro
   if (cacheOn && kind === 'anthropic') cacheStyle = 'anthropic';
   if (cacheOn && kind === 'google-vertex' && isClaude) cacheStyle = 'anthropic';
   if (cacheOn && kind === 'amazon-bedrock') cacheStyle = 'bedrock';
-  const nativeDefault = kind !== 'openai-compatible' && kind !== 'ollama';
+  // Anthropic compiles the JSON schema into a grammar and rejects the agent's planner schema with
+  // HTTP 400 "The compiled grammar is too large": put the schema in the prompt there by default.
+  const nativeDefault = kind !== 'openai-compatible' && kind !== 'ollama' && kind !== 'anthropic';
   return { structuredOutputs: settings.structuredOutputs ?? nativeDefault, cacheStyle };
 }
 

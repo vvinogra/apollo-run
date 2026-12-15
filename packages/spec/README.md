@@ -73,6 +73,66 @@ Unknown fields are errors (a typo such as `retry:` fails the file instead of bei
 
 If an `assert:` fails, the test fails, whatever the model says.
 
+### Step forms
+
+| Step | Meaning |
+| --- | --- |
+| `- Tap "Sign in"` | natural language for the agent |
+| `- do: Tap "Sign in"` | the same as an object, so it can take `on:` |
+| `- assert: {...}` | a deterministic check (above) |
+| `- device: {...}` | a deterministic device action, no model (below) |
+| `- remember: { as: code, text_of: "Invite code" }` | keep the text of the one element `text_of` matches as `${memory.code}` |
+| `- flow: login` (`with: {...}`) | inline a sub-flow (below) |
+
+Every object form takes `on: <role>` in a multi-device test.
+
+### Device steps
+
+A `device:` step runs one action on the device without the model; it takes exactly one key.
+`push` and `image` are only available here: the agent never chooses them.
+
+```yaml
+- device: { biometric: match }          # enroll | match | no_match
+- device: { network: offline }          # online | offline | {mode?, speed?, delay?} (emulator presets)
+- device: { push: { title: "Sale", body: "50% off", data: { id: 7 }, android_action: com.example.PUSH } }
+- device: { image: { file: fixtures/receipt.png, to: camera } }   # camera | gallery
+- device: { otp: { totp: login_seed, save_as: code } }            # digits?, period?, algorithm?
+- device: { otp: { email: { inbox: qa, subject: "Your code" }, save_as: code } }  # to?, pattern?, timeout_s?
+```
+
+An `otp` step stores the code as the runtime secret `${secrets.<save_as>}` for the rest of the test
+attempt (see Runtime secrets). `totp` names the secret that holds the base32 seed; `email` names an
+entry of the env file's `inboxes:` (below). An `image` file is relative to the tests directory and
+must exist when the test loads. What each platform supports is in
+`openspec/specs/environment-actions/spec.md`.
+
+### Multi-device tests
+
+```yaml
+name: Invite a friend
+devices:                     # role -> { platform? }; the first role is the default for steps without on:
+  alice: { platform: android }
+  bob: {}
+steps:
+  - Open the invite screen
+  - remember: { as: code, text_of: "Invite code" }
+  - on: bob
+    do: Enter ${memory.code} and tap "Join"
+  - on: alice
+    assert: { visible: "Bob joined" }
+```
+
+Role names start with a lowercase letter and use `a-z`, `0-9`, `_` and `-`. `on:` naming an
+undeclared role, or `on:` in a test without `devices:`, is an error that lists the roles. Steps of a
+flow called with `on:` run on that role unless they name their own. Text entries of
+`expected_state` are judged on the role of the last action step; its `assert:` entries take `on:`.
+When `platforms:` lists more than one platform, every role must name its platform.
+
+`${memory.x}` works in step text, flow `with:` values, params rows and assertion fields of any test
+(one device or several), and is filled in when the step starts. A name no earlier `remember` step
+stores is an error. `remember` is allowed in `setup` and `steps` only. Requirements:
+`openspec/specs/multi-device/spec.md`.
+
 ### Errors name file, line and field
 
 Every problem the loader finds is reported, not just the first:
@@ -92,7 +152,8 @@ They are thrown as `SpecError`, whose `issues` list has `{ file, line, column, f
 |---|---|---|
 | `${variables.x}` | env file `variables:` | at load time |
 | `${params.x}` | the current params row, or a flow's `with:` | at load time |
-| `${secrets.x}` | env file `secrets:` | **never at load time**; only when typed on the device |
+| `${secrets.x}` | env file `secrets:`, or a device step's `save_as` | **never at load time**; only when typed on the device |
+| `${memory.x}` | an earlier `remember` step | when the step that uses it starts |
 
 An unknown reference is an error at its line. A params value or a `with:` value may itself
 contain `${variables.x}` or `${secrets.x}`; it is substituted once, where it is written, and the
@@ -125,6 +186,12 @@ variables:
 secrets:
   email: ${APP_TEST_EMAIL}        # must be exactly ${ENV_VAR}
   password: ${APP_TEST_PASSWORD}
+  mailpit_key: ${MAILPIT_API_KEY}
+inboxes:                          # optional: for device: {otp: {email: {inbox: qa}}}
+  qa:
+    provider: mailpit             # mailpit | mailosaur
+    url: https://mailpit.example.com
+    api_key: ${secrets.mailpit_key}   # credentials must be ${secrets.<name>} references
 ```
 
 `app_file:` names the app build under test per platform: an `.apk`, an `.ipa` or an iOS simulator
@@ -308,9 +375,11 @@ validation), and the Zod schemas `TestCase`, `Step`, `Assertion`, `FlowFile`, `E
 `SuiteFile`.
 
 A `CompiledTest` has `id`, `name`, `file`, `relativePath`, `tags`, `platforms`, `timeout_s`,
-`max_cost_usd`, `max_actions`, `retries`, `params`/`paramsRow`, the referenced `secrets` names, and
-`setup` / `steps` / `expected_state` / `teardown` as resolved steps:
-`{ kind: 'action', text, source }` or `{ kind: 'assert', assert, source }`, with flows inlined.
+`max_cost_usd`, `max_actions`, `retries`, `params`/`paramsRow`, the referenced `secrets` names, the
+`devices` of a multi-device test (`{ role, platform? }[]`), and `setup` / `steps` /
+`expected_state` / `teardown` as resolved steps with flows inlined: `{ kind: 'action', text,
+source }`, `{ kind: 'assert', assert, source }`, `{ kind: 'device', action, source }` or
+`{ kind: 'remember', as, selector, source }`, each with its role as `device` in a multi-device test.
 
 ## Provenance
 

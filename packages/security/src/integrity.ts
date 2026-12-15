@@ -5,7 +5,7 @@
  * artemis auto-installed a helper APK signed with a committed debug key on
  * every device (#119 asks for a checksum), and its vendored client silently
  * uninstalled Maestro from the device. Here installing needs consent
- * (`allowHelperInstall: true` in config or `--allow-helper-install`), and the
+ * (the appolo CLI and MCP server pass `APPOLO_ALLOW_HELPER_INSTALL=1` as `cliFlag`), and the
  * policy refuses to uninstall any package that is not one of our own helpers.
  */
 import { createHash } from 'node:crypto';
@@ -54,7 +54,7 @@ export interface HelperArtifact {
 export interface InstallConsentSources {
   /** `allowHelperInstall` from appolo config. */
   config?: { allowHelperInstall?: boolean };
-  /** `--allow-helper-install` on the command line. */
+  /** Explicit consent from the caller (the appolo CLI and MCP server: `APPOLO_ALLOW_HELPER_INSTALL=1`). */
   cliFlag?: boolean;
 }
 
@@ -81,7 +81,7 @@ export class InstallPolicy {
   assertMayInstall(artifact: HelperArtifact): void {
     if (!this.own.has(artifact.packageId)) throw new ConsentRequired(`${artifact.packageId} is not an appolo-run helper`);
     if (!this.consent) {
-      throw new ConsentRequired(`installing ${artifact.packageId} on the device needs consent: set allowHelperInstall: true in config or pass --allow-helper-install`);
+      throw new ConsentRequired(`installing ${artifact.packageId} on the device needs consent: set APPOLO_ALLOW_HELPER_INSTALL=1 in the environment appolo runs in`);
     }
   }
 

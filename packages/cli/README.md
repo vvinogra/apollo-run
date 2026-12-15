@@ -60,7 +60,7 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
 make a config file trusted. When no workspace loads (its `appolo.config.yaml` is invalid, or there
 is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
-the models config and `allow:` alike (`appolo doctor` and the MCP server's `diagnose` too). A home
+the models config and `allow:` alike (the MCP server's `diagnose` too). A home
 directory that is part of a workspace (a copy of a checkout without `.git`, such as a container
 whose HOME is, or is inside, the repository: `appolo.config.yaml` in it, its `.appolo/` holding
 `tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever
@@ -176,5 +176,7 @@ usage error.
 ## Installing the `appolo` command
 
 The build (`npm run build`) marks `dist/bin.js` executable. npm links the `appolo` bin at install
-time, before the first build: after a fresh `npm ci && npm run build`, run it as `npm exec appolo`
-or run `npm ci` again to relink it.
+time, and skips it while `dist/bin.js` does not exist yet: after a fresh `npm ci && npm run build`,
+run `node packages/cli/dist/bin.js`, or run `npm ci` again to link the bin, after which
+`npm exec --no -- appolo` works (`--no` keeps npm from installing an unrelated `appolo` package
+from the registry when the bin is not linked).

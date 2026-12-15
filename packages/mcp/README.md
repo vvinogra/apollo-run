@@ -153,7 +153,8 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
-Planned (later beads): `generate_test`.
+To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
+`list_tests` and `run_test` to check it.
 
 ### Runs
 
@@ -512,8 +513,8 @@ it; `release_device { session }` gives it back.
 working directory, HOME, environment and user config) and returns `checks` in a fixed order, each
 `{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
 `platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
-`@appolo/runner` (`src/doctor.ts`), so a CLI `appolo doctor` can print the same list; this tool
-adds `mcp-config`.
+`@appolo/runner` (`src/doctor.ts`); this tool adds `mcp-config`. The CLI has no `doctor` command
+yet: ask the agent to call `diagnose`.
 
 | Check | Fails or warns when, and the fix names |
 | --- | --- |

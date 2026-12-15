@@ -19,7 +19,7 @@
 // iOS simulators: a recording counts as stopped cleanly when `xcrun simctl io recordVideo` exits 0
 // on SIGINT (IosSimulatorDriver, ScreenRecording). That it does is assumed, not verified on macOS
 // here: if it exits with another code, every simulator video is dropped with a `recording` warning
-// (never kept broken). TODO(appolo-9al.8): confirm it in the iOS simulator CI job (on device).
+// (never kept broken). No CI job records a simulator yet, so confirm it on a Mac.
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Driver } from '@appolo/devices';

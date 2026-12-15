@@ -1,0 +1,342 @@
+# How appolo-run works
+
+This page walks through a run from the YAML file to the reports, then covers the two ways a coding
+agent can use appolo-run over MCP. Each section links to the package README that has the details,
+and `openspec/specs/` holds the requirements each part implements.
+
+```
+ .appolo/tests/*.yaml ──► @appolo/spec ──► @appolo/runner ──► @appolo/agent ──► @appolo/devices ──► drivers/
+  tests, flows, env,       load, compile,    plan the run,      observe, plan,     Driver interface,    gRPC servers on
+  suites                   secrets vault     lease devices,     ground, act,       device pool          the device or
+                                             budgets, replay,   verify                                  simulator
+                                             reports
+                                                 │                  │
+                                                 ▼                  ▼
+                                    junit.xml, summary.json,   @appolo/providers
+                                    events.jsonl, video, HAR   (any LLM, per role)
+```
+
+## 1. The workspace
+
+A workspace is the nearest directory, walking up from where you run `appolo`, that holds `.appolo/`
+or `appolo.config.yaml`:
+
+```
+.appolo/
+  tests/    test files (*.yaml), any depth
+  flows/    reusable sub-flows
+  env/      env files: app ids, app builds, variables, secrets
+  suites/   named selections of tests
+  cache/    the replay cache (written by runs)
+```
+
+`appolo.config.yaml` can move the tests, flows, env and suites folders (`paths:`; the cache stays
+in `.appolo/cache`) and hold a `models:` section. The full
+example workspace is in [`examples/`](../examples).
+
+## 2. The test DSL
+
+A test is a YAML file. Steps are plain language for the agent, or deterministic objects that run
+with no model call.
+
+```yaml
+name: Log in with a valid account
+tags: [smoke, auth]
+platforms: [android, ios]     # omit for both
+timeout_s: 180                # wall-clock limit per attempt
+max_cost_usd: 0.30            # model spend limit per attempt
+retries: 1
+setup:
+  - flow: open-app            # inline .appolo/flows/open-app.yaml
+steps:
+  - Tap "Sign in"
+  - Enter ${secrets.email} in the email field
+  - Enter ${secrets.password} in the password field
+  - Tap "Continue"
+  - assert: { visible: "Home" }
+expected_state:
+  - The home screen greets the signed-in user by first name
+teardown:
+  - Sign out
+```
+
+| Step | What it does |
+| --- | --- |
+| `- Tap "Sign in"` or `- do: Tap "Sign in"` | A goal for the agent loop (section 5). |
+| `- assert: {...}` | A deterministic check on the live UI hierarchy: `visible`, `not_visible`, `text_equals {target, value}`, `app_in_foreground`, `checked`. It waits for the screen to settle, and if it fails the test fails, whatever any model says. |
+| `- device: {...}` | A deterministic device action, one per step (below). |
+| `- remember: {as: code, text_of: "Invite code"}` | Reads the text of the one matching element into `${memory.code}` for later steps. |
+| `- flow: login` with `with: {...}` | Inlines a sub-flow with parameters. Flows can call flows; cycles are an error. |
+
+`expected_state` text entries are judged together with the last action step of `steps` (by the
+planner, or by the independent verifier in the `pro` profile), and its `assert:` entries are checked
+deterministically.
+
+References: `${variables.x}` and `${params.x}` are filled in when the file loads. `${secrets.x}` is
+never filled in at load time: prompts, logs and reports only ever hold the placeholder, and the
+real value is typed on the device only. `params:` turns one file into one test per data row.
+Unknown fields are errors that name the file, line and field, so a typo such as `retry:` fails
+loudly.
+
+### Device steps
+
+A `device:` step changes the device around the app, without the model:
+
+```yaml
+steps:
+  - device: { biometric: match }                  # enroll | match | no_match
+  - device: { network: offline }                  # online | offline | {mode, speed, delay} (Android)
+  - device: { push: { title: "Sale", body: "50% off today" } }
+  - device: { image: { file: fixtures/receipt.png, to: gallery } }   # camera | gallery; path relative to tests/
+  - device: { otp: { totp: login_seed, save_as: code } }             # or {email: {inbox: ...}, save_as}
+  - Enter ${secrets.code} in the verification code field
+```
+
+A one-time code (`otp`) comes from a TOTP seed held as a secret, or from a Mailpit or Mailosaur
+inbox declared under `inboxes:` in the env file. It is stored as a runtime secret for that test
+attempt only, so it is masked everywhere like any other secret. Which device can do what (for
+example, network shaping on Android only, camera images on the Android emulator) is in
+`openspec/specs/environment-actions/spec.md`.
+
+### Multi-device tests
+
+A test that declares `devices:` drives two or more devices, for chat, calls or pairing flows:
+
+```yaml
+name: Invite a friend
+devices:
+  alice: { platform: android }
+  bob: {}                          # any platform the run allows
+steps:
+  - Open the invite screen         # no on: runs on the first role (alice)
+  - remember: { as: code, text_of: "Invite code" }
+  - on: bob
+    do: Enter ${memory.code} in the "Join with a code" field and tap "Join"
+  - on: alice
+    assert: { visible: "Bob joined" }
+```
+
+The runner leases all of the test's devices or none, then runs the steps one at a time in file
+order, each on its role's device, under one test budget. `${memory.x}` values are masked in every
+report. The replay cache is off for multi-device tests and for tests that use `remember`.
+
+### Env files and suites
+
+An env file (`.appolo/env/dev.yaml`, chosen with `--env`) holds the app id per platform, the app
+build under test (`app_file`), plain `variables`, `secrets` as `${ENV_VAR}` references and email
+`inboxes`. A suite file (`.appolo/suites/smoke.yaml`) selects tests by path, glob and tag.
+
+Details: [packages/spec/README.md](../packages/spec/README.md).
+
+## 3. Devices and drivers
+
+`appolo run` finds devices through the device pool in `@appolo/devices`. Each one is driven by a
+small gRPC server that runs on the device and speaks `proto/appolo/driver.proto`:
+
+| Device | Driver | Started with | Notes |
+| --- | --- | --- | --- |
+| Android emulator or device | Kotlin instrumentation server (`drivers/android`) | `adb install`, `am instrument`, `adb forward` | Video with scrcpy, logs with logcat. |
+| iOS simulator | Swift XCUITest runner (`drivers/ios`) | `simctl launch` | Video with `simctl io recordVideo`. |
+| iPhone or iPad on USB, iOS 18+ | the same XCUITest runner, signed with your Apple team | `xcodebuild`, `iproxy`, `devicectl` | No video or permissions. Setup: [ios-real-devices.md](ios-real-devices.md). |
+
+How a device is chosen:
+
+- `--platform android|ios` uses only devices of that platform. Tests for the other platform are
+  skipped, with the reason in every report.
+- `--device <serial or udid>` uses that device.
+- With neither, a test that runs on one platform only leases a device of that platform. If none is
+  connected it is skipped, with a reason that says what to connect or boot.
+- `--shards N` runs up to N tests at once, each on its own device, with one merged report.
+
+Leases use lock files, so two `appolo` processes on one machine never drive the same device. A
+test that stopped part-way (a timeout, a cancel, an error) resets its device when it gives it
+back; a device whose reset fails is not used again in that run.
+
+The driver is installed on the device only with your consent: set `APPOLO_ALLOW_HELPER_INSTALL=1`.
+Its SHA-256 must match the pinned value before it is installed. Build the drivers with
+`scripts/build-drivers-android.sh` and `scripts/build-drivers-ios.sh`
+([drivers/README.md](../drivers/README.md)). When the env file names `app_file`, `appolo run`
+installs that build once on each device it leases (skip it with `--no-install`).
+
+Details: [packages/devices/README.md](../packages/devices/README.md).
+
+## 4. Models
+
+Every model call goes through `@appolo/providers`, which picks a model per role: `planner`,
+`grounder` and `verifier` (`models.roles` also accepts `summarizer`, which nothing calls yet). There
+is no built-in default: set `models.default` (or `APPOLO_MODEL`), or a run stops with a config error. Model ids are `provider/model`: `anthropic/...`,
+`openai/...`, `google/...`, `google-vertex/...`, `amazon-bedrock/...`, `ollama/...`, or any
+OpenAI-compatible endpoint you name. API keys come from environment variables, never from a file.
+
+```yaml
+# ~/.config/appolo/config.yaml (trusted) or the workspace appolo.config.yaml (untrusted)
+models:
+  default: anthropic/claude-sonnet-5-5
+  roles:
+    grounder: { model: google/gemini-2.5-flash }
+```
+
+Every call has a timeout and the test's abort signal, its output is schema-checked (with one repair
+retry), and its tokens and dollar cost are charged to the test and the run. The workspace config
+arrives through pull requests, so it cannot point a built-in key at another host or grant agent
+opt-ins. Details: [packages/providers/README.md](../packages/providers/README.md).
+
+## 5. The agent loop
+
+Each plain-language step is one goal for the agent (`@appolo/agent`). The loop repeats:
+
+1. **Observe.** Wait until the screen is stable (screenshot hashes stop changing), then read the
+   screenshot, the UI hierarchy and the foreground app. The hierarchy becomes a compact element
+   list: `[12] Button "Sign in" id="login" @(40,900,1000,120)`.
+2. **Plan.** The planner model sees the goal, the screen and a compressed history of earlier turns,
+   and returns either one action (tap, input_text, swipe, drag, pinch, back, launch_app, and so on)
+   or a verdict: done or failed.
+3. **Ground.** The action names its target by description and, when one line clearly matches, by
+   its `[index]` in the element list. Without an index, the grounder model finds the element or a
+   point on the screenshot.
+4. **Act.** The action passes the action policy first: it must stay in the app under test, and
+   actions that need an opt-in (`--allow`) are refused. Typed `${secrets.x}` placeholders are
+   resolved only here, for the device.
+
+Two profiles, chosen with `--profile`:
+
+- **flash** (the default): the loop above. The planner's own verdict ends the step.
+- **pro**: before each action, a validator checks the target against a fresh observation and
+  re-grounds it if it moved or vanished. When the planner says done, an independent verifier
+  model, which did not choose the actions, judges the final screen against the goal.
+
+Guards in both profiles: a no-progress guard fails a step as `stuck` after repeated actions that
+do not change the screen, the prompt stays under a token budget by folding older turns into a
+short summary (with no model call), and each step has an action limit.
+
+## 6. Budgets
+
+| Limit | Set in the test | Capped from the CLI | When reached |
+| --- | --- | --- | --- |
+| Test time | `timeout_s` | `--timeout-s` | the test stops with reason `timeout` (exit 1) |
+| Test cost | `max_cost_usd` | `--max-cost-usd` | the test stops with reason `budget` (exit 1) |
+| Device actions | `max_actions` | `--max-actions` | the test stops with reason `budget`, scope `actions` (exit 1) |
+| Run cost | | `--max-run-cost-usd` (default $20) | running tests stop and no new test starts (exit 2) |
+
+A CLI cap only lowers a test's own limit, never raises it.
+
+Teardown runs under its own budget. Spend against each limit is in the reports.
+
+## 7. Replay cache and self-heal
+
+When a test passes, the runner stores each step's resolved actions in `.appolo/cache/`, under a key
+that chains the step texts with the test, platform, screen size and the sha256 of the app build
+(`app_file`). The next run replays those actions with no model call:
+
+- Every cached target must be found again on the live screen (visible, with the same ids, text,
+  label and hint), and every action must pass the same action policy as a live one.
+- When a target is gone or renamed, that step runs live from the current screen. If it passes, only
+  that step's entry is rewritten. This is the self-heal.
+- Editing a step's text invalidates that step and the steps after it.
+- The cache is read only when the env file names `app_file`, so a cached step never replays on a
+  different build. `--no-cache` turns it off and `--update-cache` re-records every step live.
+- A step that typed a real secret value is never stored. A bad or unwritable cache only warns.
+
+Details: [packages/replay/README.md](../packages/replay/README.md).
+
+## 8. Reports
+
+`appolo run` writes to `--artifacts` (default `./artifacts`):
+
+| File | What |
+| --- | --- |
+| `junit.xml` | One testcase per test, with skips, failures, flaky reruns and warnings. |
+| `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. |
+| `summary.md` | The same as a Markdown table, for a CI job summary. |
+| `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
+| `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
+| `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
+
+Exit codes: `0` passed, `1` a test failed, `2` a config or infrastructure error (also a cancelled
+run, or a run where every test was skipped), `130` a second Ctrl-C. A test that passes on a retry
+is reported as flaky; `--strict` counts it as failed.
+
+**Report viewer.** `@appolo/report-web` serves an artifacts directory on 127.0.0.1 with a random
+token: the runs, each test's step timeline with screenshots, the video in step with the steps, the
+Network panel, and live progress of a run still going. There is no CLI command for it yet; start
+it from a built checkout:
+
+```bash
+node --input-type=module -e "const { serveReport } = await import('./packages/report-web/dist/index.js'); const r = await serveReport({ dir: 'artifacts', port: 0 }); console.log(r.url)"
+```
+
+**Secret masking.** Secret values are replaced with their placeholders in prompts, logs, events,
+JUnit, summaries and HAR files, including URL-encoded, JSON-escaped, HTML-escaped and base64 forms.
+Screenshots and video cannot be scrubbed, so once a test's events reference a secret its later
+screenshots are not written, and a test that uses secrets is not recorded at all. Remembered
+values (`${memory.x}`) are masked in every attempt's saved events and HAR once the test ends.
+
+Details: [packages/report-web/README.md](../packages/report-web/README.md),
+[packages/network/README.md](../packages/network/README.md),
+[packages/cli/README.md](../packages/cli/README.md).
+
+## 9. The CLI
+
+```bash
+appolo run                                   # every test, default env (dev)
+appolo run auth/login.yaml --env staging     # one test
+appolo run --suite smoke --platform android  # a suite on Android only
+appolo run --tag smoke --exclude-tag slow --shards 2 --retries 1
+appolo run --profile pro --record-video --capture-network
+appolo run --allow biometrics,deep-links     # agent opt-ins for this run
+```
+
+`appolo --help` lists every flag. The appolo packages are not published to npm: build from a
+checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
+checkout `npm exec --no -- appolo` works once `npm ci` has run again after the first build, which links the
+bin.
+For CI, see [examples/ci](../examples/ci/README.md).
+
+## 10. The MCP server
+
+`appolo mcp serve` runs an MCP server on stdio that a coding agent (Claude Code, Codex, Cursor, VS
+Code, Windsurf, Gemini CLI) starts. Install it into the agent's config from a built checkout:
+
+```bash
+appolo mcp install --client claude-code                  # or codex, cursor, vscode, windsurf, gemini
+appolo mcp install --client claude-code --with-skills    # also copy the skills/ for writing and fixing tests
+appolo mcp uninstall --client claude-code
+```
+
+The entry points at this machine's node and checkout, so it goes in your user config by default.
+
+The server has two modes.
+
+**YAML tests, with appolo's own models.** The agent writes or edits tests and runs them:
+
+| Tool | Does |
+| --- | --- |
+| `list_tests` | The workspace's tests, suites, and files that do not compile. |
+| `run_test`, `run_suite` | Start a run, the same run `appolo run` makes; returns a run id at once. |
+| `get_run` | State, progress, verdicts, cost and problems; can wait for the end. |
+| `stop_run` | Cancel a run; its reports are still written. |
+| `inspect_trace` | One attempt step by step: verdicts, actions, cache use, cost and screenshots. |
+
+**Host-agent mode, with the agent's own model.** The coding agent drives the device itself, with no
+appolo model, provider key or budget:
+
+| Tool | Does |
+| --- | --- |
+| `list_devices` | Devices and simulators, their state, and whether a run or a session uses them. |
+| `acquire_device` | Lease a device for the app named in an env file; returns a session id. |
+| `observe` | The screen as the agent's element list plus a screenshot. |
+| `act` | One action from the planner's schema, on an element `[index]` or a point. It is judged on a fresh observation under the same policy as a run, then returns a new observation. |
+| `release_device` | End the session and give the device back. |
+
+`version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds, consent and model
+keys, each with a fix) work in both modes. Agent opt-ins come only from the user-level config's
+`allow:` list, never from tool input.
+
+Details: [packages/mcp/README.md](../packages/mcp/README.md).
+
+## 11. Security defaults
+
+No shell strings (processes get argument arrays), an allowlist for every `adb shell` command,
+artifact paths that cannot leave the artifacts root, a token and loopback binding for every local
+HTTP server, driver installs only with consent and a matching hash, and an untrusted workspace
+config. See [SECURITY.md](../SECURITY.md).

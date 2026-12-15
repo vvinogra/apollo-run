@@ -2,17 +2,20 @@
 
 AI agentic QA testing for Android and iOS apps. Write tests in plain language, let an LLM agent drive real devices, and get results you can trust in CI.
 
-> Status: scaffold. The roadmap is written as OpenSpec changes in `openspec/changes/` and tracked as beads (`bd ready`). Nothing runs yet.
+It runs today on Android emulators and devices, iOS simulators, and iPhones and iPads on iOS 18 or newer. The appolo packages are not published to npm yet, so you run it from a checkout (see [Install](#install)).
 
-## Why another tool
+**[How it works](docs/how-it-works.md)** explains the whole path from a YAML test to the reports.
 
-appolo-run combines the best of two Apache-2.0 projects and fixes what both are missing:
+## What you get
 
-- From **finalrun-agent**: YAML tests, native Android and iOS gRPC drivers, video-synced reports, secret placeholders, coding-agent skills.
-- From **google/artemis**: Flash and Pro agent profiles, pre-action validation, an independent verdict, context compression, an MCP server, a device pool.
-- New: deterministic assertions, record and replay with self-healing, time and cost budgets, JUnit and correct exit codes, sharding, host-agent mode (your IDE agent drives, no API key), provider-neutral models, secure defaults.
-
-The full comparison is in [docs/plan.md](docs/plan.md).
+- **YAML tests** with plain-language steps, deterministic `assert:` checks, device steps (biometrics, network, push, images, one-time codes), sub-flows, data-driven params, tags, suites, env files and secrets that never reach a prompt or a report.
+- **Multi-device tests**: two or more devices in one test, each step on its role's device, with values shared between them.
+- **An agent loop** that observes, plans, grounds and acts, in a fast `flash` profile or a `pro` profile with pre-action validation and an independent verifier.
+- **Any model provider**: Anthropic, OpenAI, Google, Vertex AI, Bedrock, Ollama or any OpenAI-compatible endpoint, chosen per role.
+- **A replay cache**: passing steps replay with no model call, and a step whose screen changed runs live and heals its own entry.
+- **CI output**: JUnit XML, `summary.json`, `summary.md`, CI exit codes, retries with flaky tagging, sharding across devices, time, cost and action budgets.
+- **Reports**: a local report viewer with step timelines, screenshots, video in step with the steps and Android network capture (HAR), with secrets masked.
+- **An MCP server** for coding agents: run YAML tests, or let the agent drive the device itself (host-agent mode, no API key).
 
 ## A test
 
@@ -32,39 +35,97 @@ expected_state:
   - The home screen greets the signed-in user by first name
 ```
 
-## CI
+The full DSL is in [docs/how-it-works.md](docs/how-it-works.md#2-the-test-dsl) and [packages/spec](packages/spec/README.md). [examples/](examples) is a complete workspace.
 
-`appolo run` writes `junit.xml`, `summary.md` and `summary.json` and exits 0 (passed), 1 (a test failed) or 2 (config or infrastructure error). Test paths, `--suite <name|file>` (a name in `.appolo/suites`, or a suite file path relative to the current directory), `--tag` and `--exclude-tag` select what runs; `appolo --help` lists every flag. [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator and explains artifacts, retries, `--strict` and sharding. With `--record-video` each test attempt's screen is recorded next to its events, and the report viewer (`@appolo/report-web`) plays it in step with the steps. A test that uses secrets is not recorded, and a video is left out once the attempt's events show a secret; remembered values (`${memory.x}`) do not stop a recording, but an attempt whose screenshot showed one before it was remembered keeps no video ([packages/cli](packages/cli/README.md)).
+## Install
+
+Requirements: Node 22.12+; for Android the Android SDK (adb) and JDK 17 to build the driver; for iOS Xcode 16+, `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2` (see [drivers/README.md](drivers/README.md)).
+
+```bash
+git clone https://github.com/vvinogra/appolo-run && cd appolo-run
+npm ci && npm run build
+scripts/build-drivers-android.sh        # and/or scripts/build-drivers-ios.sh on macOS
+export APPOLO_ALLOW_HELPER_INSTALL=1    # consent to install the on-device driver
+export ANTHROPIC_API_KEY=...            # or another provider's key
+```
+
+Name the model to use. There is no default, so without this `appolo run` stops with `No model for role "planner"` (exit 2). Put it in your user config, `~/.config/appolo/config.yaml`:
+
+```yaml
+models:
+  default: anthropic/claude-sonnet-5-5   # any provider/model; see packages/providers
+```
+
+`APPOLO_MODEL=anthropic/claude-sonnet-5-5` in the environment works too. Then, from your app's appolo workspace:
+
+```bash
+node /path/to/appolo-run/packages/cli/dist/bin.js run --platform android
+```
+
+Inside the checkout, `npm exec --no -- appolo run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists; `--no` stops npm from fetching an unrelated `appolo` package from the registry instead). The examples below write `appolo` for whichever of these you use, or an alias to it. [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
+
+**Not on npm.** The `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
+
+## Run
+
+```bash
+appolo run                                   # every test, default env
+appolo run auth/login.yaml --env staging     # one test, another env
+appolo run --suite smoke --platform ios      # a suite on iOS only
+appolo run --tag smoke --shards 2 --retries 1 --record-video
+```
+
+`appolo run` writes `junit.xml`, `summary.md`, `summary.json` and per-test events, screenshots and videos to `./artifacts`, and exits 0 (passed), 1 (a test failed), 2 (config or infrastructure error, or a cancelled run) or 130 (a second Ctrl-C). `appolo --help` lists every flag. [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator, and [packages/cli](packages/cli/README.md) has the details of selection, opt-ins, device reset and video.
 
 ## Coding agents
 
-`appolo mcp install --client claude-code` (or `codex`, `cursor`, `vscode`, `windsurf`, `gemini`) adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. Run it from a checkout of this repository after `npm run build`: the entry points at this machine's node and the checkout, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md#install).
-
-**Not on npm.** The appolo packages are not published, and the `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
-
-## Developer setup
-
-Requirements: Node 22.12+, Android SDK (adb), Xcode for iOS.
-
 ```bash
-npm ci
-# Project tooling (install once per machine)
-npm i -g @beads/bd @fission-ai/openspec @colbymchenry/codegraph
-codegraph init .        # build the local code graph (.codegraph/ is gitignored)
-bd ready                # what to work on next
-openspec list           # planned changes
+appolo mcp install --client claude-code      # or codex, cursor, vscode, windsurf, gemini
+appolo mcp install --client claude-code --with-skills
 ```
 
-Agent configuration is committed: `.mcp.json` and `.codex/config.toml` wire up the CodeGraph MCP server, `.claude/settings.json` primes beads at session start, OpenSpec skills are in `.claude/skills` and `.agents/skills`, and `orca.yaml` sets up every [Orca](https://orca.dev) worktree.
+This adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. The agent can then run YAML tests (`run_test`, `run_suite`, `get_run`, `inspect_trace`) or drive a device itself (`acquire_device`, `observe`, `act`, `release_device`). Run the install from a checkout after `npm run build`: the entry points at this machine's node and checkout, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md).
 
-## Tooling
+## Where it comes from
+
+appolo-run combines two Apache-2.0 projects and fixes what both were missing:
+
+- From **finalrun-agent**: YAML tests, native Android and iOS gRPC drivers, video-synced reports, secret placeholders, coding-agent skills.
+- From **google/artemis** (ideas, no code): Flash and Pro agent profiles, pre-action validation, an independent verdict, context compression, an MCP server, a device pool.
+- New here: deterministic assertions, record and replay with self-healing, time and cost budgets, JUnit and correct exit codes, sharding, multi-device tests, environment actions, iOS real devices, host-agent mode, provider-neutral models and secure defaults.
+
+## Repository layout
+
+| Path | What |
+| --- | --- |
+| `packages/spec` | YAML test DSL, env files, secrets |
+| `packages/agent` | agent loop: Flash and Pro profiles, planner, grounder, validator, verifier |
+| `packages/devices` | `Driver` interface, Android and iOS adapters, device pool |
+| `packages/providers` | model routing per role, timeouts, cost |
+| `packages/assertions` | deterministic `assert:` checks |
+| `packages/replay` | replay cache |
+| `packages/runner` | runs, budgets, retries, sharding, reports, exit codes |
+| `packages/otp`, `packages/network`, `packages/security` | one-time codes, network capture, secure defaults |
+| `packages/cli`, `packages/mcp`, `packages/report-web` | the `appolo` command, the MCP server, the report viewer |
+| `drivers/`, `proto/appolo` | native on-device gRPC drivers and their protocol |
+| `openspec/specs` | the requirements each part implements |
+
+## Contributing
+
+```bash
+npm ci && npm run build && npm test
+npm run lint && npm run spec:validate
+npm i -g @beads/bd @fission-ai/openspec @colbymchenry/codegraph   # project tooling, once per machine
+```
 
 | Tool | Role here |
 |---|---|
-| [beads](https://github.com/gastownhall/beads) (`bd`) | Dependency-aware issue graph for agents. Every roadmap item is a bead. |
-| [OpenSpec](https://github.com/Fission-AI/OpenSpec) | Specs and change proposals in `openspec/`. Plan before code. |
-| [CodeGraph](https://github.com/colbymchenry/codegraph) | Local code knowledge graph exposed to agents over MCP. |
-| [Orca](https://github.com/stablyai/orca) | Runs many coding agents in parallel worktrees; configured by `orca.yaml`. |
+| [beads](https://github.com/gastownhall/beads) (`bd`) | Issue tracker for agents: `bd ready` lists open work. |
+| [OpenSpec](https://github.com/Fission-AI/OpenSpec) | Requirements in `openspec/specs/`; new behaviour starts as a change proposal in `openspec/changes/`. |
+| [CodeGraph](https://github.com/colbymchenry/codegraph) | Local code graph for agents (`codegraph init .`; `.codegraph/` is gitignored). |
+| [Orca](https://github.com/stablyai/orca) | Runs coding agents in parallel worktrees; configured by `orca.yaml`. |
+
+Agent configuration is committed: `.mcp.json` and `.codex/config.toml` wire up the CodeGraph MCP server, `.claude/settings.json` primes beads at session start, OpenSpec skills are in `.claude/skills` and `.agents/skills`. [AGENTS.md](AGENTS.md) has the workflow, and [SECURITY.md](SECURITY.md) the threat model.
 
 ## License
 

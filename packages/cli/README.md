@@ -168,12 +168,15 @@ agent starts. `appolo mcp install --client <claude-code|codex|cursor|vscode|wind
 [--scope user|project] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
 by default: the entry holds this machine's absolute node and checkout paths), keeping every other
 entry and backing the file up to `~/.appolo/backups/`; `appolo mcp uninstall` removes it again.
-This package is not published, and the `@appolo` npm scope is not ours: never install `@appolo/*`
-from the registry. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
+This workspace package is not published (the npm package `appolo-run` bundles it), and the
+`@appolo` npm scope is not ours: never install `@appolo/*` from the registry. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
 details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2
 usage error.
 
 ## Installing the `appolo` command
+
+From npm: `npm install -g appolo-run` (bins `appolo-run` and `appolo`), or `npx appolo-run`. In a
+checkout:
 
 The build (`npm run build`) marks `dist/bin.js` executable. npm links the `appolo` bin at install
 time, and skips it while `dist/bin.js` does not exist yet: after a fresh `npm ci && npm run build`,

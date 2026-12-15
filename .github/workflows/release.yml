@@ -1,0 +1,95 @@
+name: release
+# Publishes the npm package `appolo-run` when a version tag is pushed:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# The tag is the version (v1.2.3, or v1.2.3-rc.1 for a prerelease, published
+# under the `next` dist-tag). The workspace packages (`@appolo/*`) stay private
+# and are never published: scripts/pack-npm.mjs bundles them into the one
+# package, together with the Android driver APKs built here, whose SHA-256 is
+# compiled into the bundle (scripts/pin-helper-checksums.mjs).
+#
+# Auth: npm trusted publishing (OIDC, `id-token: write`) once it is set up for
+# the package on npmjs.com; until then the NPM_TOKEN repository secret (a
+# granular npm token that may publish `appolo-run`). npm uses OIDC when it can
+# and falls back to the token. Either way the package gets a provenance
+# statement linking it to this workflow run.
+#
+# Run it by hand (workflow_dispatch) for a dry run: everything but the upload.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to dry-run (no upload), e.g. 0.1.0
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Actions are pinned to full commit SHAs; the comment names the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # Node 24 ships an npm new enough for trusted publishing (11.5.1+); users need Node 22.12+.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Version from the tag
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then v="${INPUT_VERSION#v}"; else v="${REF_NAME#v}"; fi
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::not a release version: $v (tag v1.2.3 or v1.2.3-rc.1)"
+            exit 1
+          fi
+          case "$v" in *-*) tag=next ;; *) tag=latest ;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"
+          npm --version
+      - run: npm ci
+      # ubuntu-latest ships the Android SDK in ANDROID_HOME.
+      - name: Build the Android driver APKs
+        run: scripts/build-drivers-android.sh
+      - name: Pin the driver checksums into the build
+        run: |
+          npm run build
+          node scripts/pin-helper-checksums.mjs --android-driver resources/android/app-debug.apk --android-test resources/android/app-debug-androidTest.apk
+          npm run build
+      - name: npm test
+        run: |
+          export TMPDIR="$RUNNER_TEMP/appolo-tests"
+          mkdir -p "$TMPDIR"
+          npm test
+      - name: Assemble the package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/pack-npm.mjs --version "$VERSION" --android-dir resources/android
+      - name: Publish
+        working-directory: .npm-package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST_TAG: ${{ steps.version.outputs.dist-tag }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && '--dry-run' || '' }}
+        run: npm publish --provenance --access public --tag "$DIST_TAG" $DRY_RUN

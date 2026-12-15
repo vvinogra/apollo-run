@@ -17,6 +17,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 export function resolveProtoPath(): string {
   const candidates = [
     process.env['APPOLO_DRIVER_PROTO_PATH'],
+    // The npm package `appolo-run`: dist/bin.js next to proto/.
+    resolve(here, '../proto/appolo/driver.proto'),
     resolve(here, '../../proto/appolo/driver.proto'),
     resolve(here, '../../../../proto/appolo/driver.proto'),
   ].filter((c): c is string => Boolean(c));

@@ -286,8 +286,8 @@ appolo run --profile pro --record-video --capture-network
 appolo run --allow biometrics,deep-links     # agent opt-ins for this run
 ```
 
-`appolo --help` lists every flag. The appolo packages are not published to npm: build from a
-checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
+`appolo --help` lists every flag. Install it with `npm install -g appolo-run` (or `npx appolo-run`),
+or build from a checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
 checkout `npm exec --no -- appolo` works once `npm ci` has run again after the first build, which links the
 bin.
 For CI, see [examples/ci](../examples/ci/README.md).

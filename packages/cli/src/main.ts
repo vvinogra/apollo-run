@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import type { StructuredLlm } from '@appolo/agent';
@@ -95,6 +96,7 @@ Commands:
   mcp install      Add the MCP server to a coding agent's config: --client claude-code, codex,
                    cursor, vscode, windsurf or gemini (see "appolo mcp --help")
   mcp uninstall    Remove it again
+  --version        Print the version
 
 Run options:
   --profile flash|pro      Agent profile (default flash)
@@ -325,6 +327,20 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   };
 }
 
+/**
+ * This CLI's version: `../package.json` from `dist/` is packages/cli/package.json in a checkout and
+ * the `appolo-run` package's own package.json once published (one bundled `dist/bin.js`).
+ */
+export function cliVersion(): string {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    const version = (raw as { version?: unknown }).version;
+    return typeof version === 'string' && version ? version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** The CLI entry: returns the exit code. Never calls process.exit, except through `deps.exit` on a second Ctrl-C. */
 export async function main(argv: readonly string[], overrides: Partial<CliDeps> = {}): Promise<number> {
   const deps: CliDeps = { ...defaultDeps(), ...overrides };
@@ -332,6 +348,10 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
   if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
     deps[command === undefined ? 'stderr' : 'stdout'].write(USAGE);
     return command === undefined ? EXIT_USAGE : 0;
+  }
+  if (command === '--version' || command === '-v' || command === 'version') {
+    deps.stdout.write(`${cliVersion()}\n`);
+    return 0;
   }
   if (command === 'mcp') {
     // Loaded on demand: `appolo run` does not need the MCP server and its SDK.

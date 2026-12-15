@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// Assemble the publishable npm package `appolo-run` in .npm-package/ (or --out).
+//
+// The workspace packages (`@appolo/*`) stay private: the `@appolo` scope on npm
+// belongs to an unrelated project, so nothing here may ever install them from
+// the registry. Instead the CLI and every workspace package it uses are bundled
+// into one file, dist/bin.js. Third-party dependencies stay external and are
+// listed in the package's own dependencies at the versions the lockfile tested.
+// Runtime assets that the code finds relative to its own file sit next to dist/:
+//
+//   dist/bin.js        the CLI (bin `appolo-run` and `appolo`), from packages/cli
+//   dist/app/          the report viewer's browser modules (packages/report-web)
+//   static/            the report viewer's page and CSS
+//   prompts/           the agent prompts (packages/agent)
+//   proto/appolo/      driver.proto (gRPC to the on-device drivers)
+//   skills/            the agent skills `appolo mcp install --skills` copies
+//   drivers/android/   the driver APKs and appolo-checksums.json, with --android-dir
+//
+// Run after `npm run build` (and, for a release, after the driver build and
+// scripts/pin-helper-checksums.mjs, so the checksums are compiled in).
+//
+// Usage: node scripts/pack-npm.mjs [--version <semver>] [--android-dir <dir>] [--out <dir>]
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { values: args } = parseArgs({
+  options: { version: { type: 'string' }, 'android-dir': { type: 'string' }, out: { type: 'string' } },
+  strict: true,
+});
+const rootPkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+const version = (args.version ?? rootPkg.version).replace(/^v/, '');
+if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) fail(`not a semver version: ${version}`);
+const out = path.resolve(args.out ?? path.join(root, '.npm-package'));
+
+function fail(message) {
+  console.error(`pack-npm: ${message}`);
+  process.exit(1);
+}
+
+const entry = path.join(root, 'packages/cli/dist/bin.js');
+if (!existsSync(entry)) fail('packages/cli/dist/bin.js is missing: run `npm run build` first');
+
+rmSync(out, { recursive: true, force: true });
+mkdirSync(path.join(out, 'dist'), { recursive: true });
+
+// 1. Bundle. `@appolo/*` resolve through the workspace links; every other bare import stays external.
+const isWorkspace = (spec) => spec === '@appolo' || spec.startsWith('@appolo/');
+const externals = new Set();
+const result = await build({
+  entryPoints: [entry],
+  outfile: path.join(out, 'dist/bin.js'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  logLevel: 'warning',
+  metafile: true,
+  plugins: [{
+    name: 'externalize-third-party',
+    setup(b) {
+      b.onResolve({ filter: /^[^./]/ }, (a) => {
+        if (a.path.startsWith('node:') || isWorkspace(a.path)) return undefined;
+        externals.add(packageName(a.path));
+        return { path: a.path, external: true };
+      });
+    },
+  }],
+});
+if (result.errors.length) fail('bundle failed');
+
+function packageName(spec) {
+  const parts = spec.split('/');
+  return spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+}
+
+// esbuild keeps the entry's `#!/usr/bin/env node`.
+const bin = path.join(out, 'dist/bin.js');
+if (!readFileSync(bin, 'utf8').startsWith('#!')) fail('the bundle lost its #! line');
+
+// A workspace package that leaked through as an import would make npm fetch `@appolo/*` from the registry.
+const leaked = [...readFileSync(bin, 'utf8').matchAll(/(?:from\s*|import\s*\(\s*)["'](@appolo\/[^"']+)["']/g)].map((m) => m[1]);
+if (leaked.length) fail(`the bundle still imports workspace packages: ${[...new Set(leaked)].join(', ')}`);
+
+// 2. Dependencies: the externals the bundle imports, at the versions installed (and tested) here.
+const builtins = new Set((await import('node:module')).builtinModules);
+const dependencies = {};
+for (const name of [...externals].filter((n) => !builtins.has(n)).sort()) {
+  const manifest = path.join(root, 'node_modules', name, 'package.json');
+  if (!existsSync(manifest)) fail(`dependency ${name} is not installed: run npm ci`);
+  dependencies[name] = `^${JSON.parse(readFileSync(manifest, 'utf8')).version}`;
+}
+
+// 3. Runtime assets, at the paths the code looks for them relative to dist/bin.js.
+const copy = (from, to, filter) => {
+  const src = path.join(root, from);
+  if (!existsSync(src)) fail(`${from} is missing`);
+  cpSync(src, path.join(out, to), { recursive: true, filter });
+};
+copy('packages/report-web/dist/app', 'dist/app', (f) => statSync(f).isDirectory() || (f.endsWith('.js') && !f.endsWith('.test.js')));
+copy('packages/report-web/static', 'static');
+copy('packages/agent/prompts', 'prompts');
+copy('proto/appolo/driver.proto', 'proto/appolo/driver.proto');
+copy('skills', 'skills');
+for (const f of ['LICENSE', 'SECURITY.md']) copy(f, f);
+
+if (args['android-dir']) {
+  const dir = path.resolve(args['android-dir']);
+  const files = ['app-debug.apk', 'app-debug-androidTest.apk', 'appolo-checksums.json'];
+  for (const f of files) if (!existsSync(path.join(dir, f))) fail(`${path.join(dir, f)} is missing: run scripts/build-drivers-android.sh`);
+  mkdirSync(path.join(out, 'drivers/android'), { recursive: true });
+  for (const f of files) cpSync(path.join(dir, f), path.join(out, 'drivers/android', f));
+}
+
+// 4. NOTICE, plus the original headers of the ported files the bundle includes (the bundler drops comments).
+const ported = [];
+for (const input of Object.keys(result.metafile.inputs)) {
+  const js = path.resolve(root, input);
+  const ts = js.replace(`${path.sep}dist${path.sep}`, `${path.sep}src${path.sep}`).replace(/\.js$/, '.ts');
+  if (!existsSync(ts)) continue;
+  const lines = readFileSync(ts, 'utf8').split('\n');
+  const header = [];
+  for (const line of lines) {
+    if (!line.startsWith('//')) break;
+    header.push(line);
+  }
+  if (/(finalrun-agent|google\/artemis|Derived from|Ported from)/i.test(header.join('\n'))) ported.push({ file: path.relative(root, ts), header });
+}
+const notice = readFileSync(path.join(root, 'NOTICE'), 'utf8').trimEnd();
+writeFileSync(path.join(out, 'NOTICE'), `${notice}
+
+dist/bin.js bundles code from the files below (in the appolo-run repository,
+https://github.com/vvinogra/appolo-run). Their original headers follow.
+${ported.map((p) => `\n--- ${p.file}\n${p.header.join('\n')}`).join('\n')}
+`);
+
+// 5. README and package.json.
+cpSync(path.join(root, 'packages/cli/NPM_README.md'), path.join(out, 'README.md'));
+const pkg = {
+  name: 'appolo-run',
+  version,
+  description: rootPkg.description,
+  license: rootPkg.license,
+  type: 'module',
+  bin: { 'appolo-run': 'dist/bin.js', appolo: 'dist/bin.js' },
+  engines: rootPkg.engines,
+  repository: { type: 'git', url: 'git+https://github.com/vvinogra/appolo-run.git' },
+  homepage: 'https://github.com/vvinogra/appolo-run#readme',
+  bugs: { url: 'https://github.com/vvinogra/appolo-run/issues' },
+  keywords: ['mobile', 'qa', 'testing', 'e2e', 'android', 'ios', 'llm', 'agent', 'mcp'],
+  files: ['dist', 'static', 'prompts', 'proto', 'skills', 'drivers', 'NOTICE', 'SECURITY.md'],
+  dependencies,
+  publishConfig: { access: 'public' },
+};
+writeFileSync(path.join(out, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
+
+const listing = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: out, encoding: 'utf8' });
+const [{ entryCount, unpackedSize }] = JSON.parse(listing);
+console.log(`appolo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver included' : ', no Android driver (--android-dir)'}`);
+if (!readdirSync(path.join(out, 'skills')).length) fail('no skills copied');

@@ -2,7 +2,7 @@
 
 AI agentic QA testing for Android and iOS apps. Write tests in plain language, let an LLM agent drive real devices, and get results you can trust in CI.
 
-It runs today on Android emulators and devices, iOS simulators, and iPhones and iPads on iOS 18 or newer. The appolo packages are not published to npm yet, so you run it from a checkout (see [Install](#install)).
+It runs today on Android emulators and devices, iOS simulators, and iPhones and iPads on iOS 18 or newer. Install it from npm as [`appolo-run`](https://www.npmjs.com/package/appolo-run) (see [Install](#install)).
 
 **[How it works](docs/how-it-works.md)** explains the whole path from a YAML test to the reports.
 
@@ -39,15 +39,16 @@ The full DSL is in [docs/how-it-works.md](docs/how-it-works.md#2-the-test-dsl) a
 
 ## Install
 
-Requirements: Node 22.12+; for Android the Android SDK (adb) and JDK 17 to build the driver; for iOS Xcode 16+, `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2` (see [drivers/README.md](drivers/README.md)).
+Requirements: Node 22.12+; for Android the Android SDK (`adb` on `PATH`); for iOS Xcode 16+ and the iOS runner (below).
 
 ```bash
-git clone https://github.com/vvinogra/appolo-run && cd appolo-run
-npm ci && npm run build
-scripts/build-drivers-android.sh        # and/or scripts/build-drivers-ios.sh on macOS
+npm install -g appolo-run               # the `appolo-run` and `appolo` commands
+npx appolo-run --help                   # or run it without installing
 export APPOLO_ALLOW_HELPER_INSTALL=1    # consent to install the on-device driver
 export ANTHROPIC_API_KEY=...            # or another provider's key
 ```
+
+The npm package ships the Android driver APKs with their SHA-256 compiled in, so Android needs no build. The iOS runner is built on your Mac from a checkout (`scripts/build-drivers-ios.sh`, which needs `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2`) and found through `APPOLO_IOS_RUNNER_APP` (simulators) or `APPOLO_IOS_DEVICE_XCTESTRUN` (devices); see [drivers/README.md](drivers/README.md) and [docs/ios-real-devices.md](docs/ios-real-devices.md).
 
 Name the model to use. There is no default, so without this `appolo run` stops with `No model for role "planner"` (exit 2). Put it in your user config, `~/.config/appolo/config.yaml`:
 
@@ -56,15 +57,20 @@ models:
   default: anthropic/claude-sonnet-5-5   # any provider/model; see packages/providers
 ```
 
-`APPOLO_MODEL=anthropic/claude-sonnet-5-5` in the environment works too. Then, from your app's appolo workspace:
+`APPOLO_MODEL=anthropic/claude-sonnet-5-5` in the environment works too. Then, from your app's appolo workspace, `appolo run --platform android`. The examples below write `appolo`; `appolo-run` is the same command.
+
+**From a checkout** (to change appolo itself, or to try unreleased code):
 
 ```bash
-node /path/to/appolo-run/packages/cli/dist/bin.js run --platform android
+git clone https://github.com/vvinogra/appolo-run && cd appolo-run
+npm ci && npm run build
+scripts/build-drivers-android.sh        # and/or scripts/build-drivers-ios.sh on macOS
+node packages/cli/dist/bin.js run --platform android
 ```
 
-Inside the checkout, `npm exec --no -- appolo run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists; `--no` stops npm from fetching an unrelated `appolo` package from the registry instead). The examples below write `appolo` for whichever of these you use, or an alias to it. [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
+Inside the checkout, `npm exec --no -- appolo run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists; `--no` stops npm from fetching an unrelated `appolo` package from the registry instead).
 
-**Not on npm.** The `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
+**Only `appolo-run` is ours on npm.** The workspace packages are named `@appolo/*`, but the `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry. Every workspace package is `"private": true`, and CI checks it; the published package bundles them ([docs/releasing.md](docs/releasing.md)).
 
 ## Run
 
@@ -84,7 +90,7 @@ appolo mcp install --client claude-code      # or codex, cursor, vscode, windsur
 appolo mcp install --client claude-code --with-skills
 ```
 
-This adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. The agent can then run YAML tests (`run_test`, `run_suite`, `get_run`, `inspect_trace`) or drive a device itself (`acquire_device`, `observe`, `act`, `release_device`). Run the install from a checkout after `npm run build`: the entry points at this machine's node and checkout, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md).
+This adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. The agent can then run YAML tests (`run_test`, `run_suite`, `get_run`, `inspect_trace`) or drive a device itself (`acquire_device`, `observe`, `act`, `release_device`). Run it from a global install (`npm install -g appolo-run`) or a checkout, not through `npx`: the entry points at this machine's node and that copy of appolo, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md).
 
 ## Where it comes from
 

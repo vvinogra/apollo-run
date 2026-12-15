@@ -30,13 +30,15 @@ their abort listeners run, but does not wait for their cleanup.
 ## Install
 
 `appolo mcp install --client <client>` adds the server to a coding agent's MCP config;
-`appolo mcp uninstall --client <client>` takes it out again. Run it from a checkout of this
-repository after `npm run build`.
+`appolo mcp uninstall --client <client>` takes it out again. Run it from a global install
+(`npm install -g appolo-run`) or from a checkout of this repository after `npm run build`; not
+through `npx`, whose cached copy can be removed under the entry.
 
-> **Not on npm.** The appolo packages are not published, and the `@appolo` scope on the npm
-> registry belongs to an unrelated project. Never install `@appolo/*` (or run `npx @appolo/...`)
-> from the registry: you would get someone else's code, run with your environment and keys. Every
-> workspace package is `"private": true`, and `npm run check:actions` fails CI if one is not.
+> **Only `appolo-run` is ours on npm.** The workspace packages (`@appolo/*`) are not published:
+> the npm package `appolo-run` bundles them. The `@appolo` scope on the npm registry belongs to an
+> unrelated project. Never install `@appolo/*` (or run `npx @appolo/...`) from the registry: you
+> would get someone else's code, run with your environment and keys. Every workspace package is
+> `"private": true`, and `npm run check:actions` fails CI if one is not.
 
 ```sh
 appolo mcp install --client claude-code                     # ~/.claude.json (user scope, the default)

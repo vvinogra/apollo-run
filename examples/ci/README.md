@@ -8,13 +8,15 @@ that in this repository.
 
 ## Installing the CLI
 
-The appolo packages are not published to npm, so run the CLI from a checkout of appolo-run. The
+The example runs the CLI from a checkout of appolo-run, which also builds the Android driver from
+source. `npm install -g appolo-run@<exact version>` works as well (the npm package ships the driver
+APKs with their checksums compiled in); pin an exact version and bump it deliberately. The
 example checks out `vvinogra/appolo-run` at a pinned commit into `./appolo`
 (`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: appolo` and
 `persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
 `node appolo/packages/cli/dist/bin.js run ...` from your repository's root, where your appolo
 workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Do not install
-`@appolo/cli` (or any `@appolo/*` package) from npm instead: the `@appolo` scope on the registry
+`@appolo/cli` (or any `@appolo/*` package) from npm: the `@appolo` scope on the registry
 belongs to an unrelated project, so whatever is published there is not appolo-run.
 
 The job also builds appolo's Android driver (`scripts/build-drivers-android.sh`, with JDK 17) and

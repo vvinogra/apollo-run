@@ -69,10 +69,13 @@ export interface AndroidDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
 }
 
 export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): AndroidDriverArtifacts {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-  const out = join(root, 'drivers/android/app/build/outputs/apk');
-  const driverApk = env['APPOLO_ANDROID_DRIVER_APK'] ?? join(out, 'debug/app-debug.apk');
-  const testApk = env['APPOLO_ANDROID_TEST_APK'] ?? join(out, 'androidTest/debug/app-debug-androidTest.apk');
+  const here = dirname(fileURLToPath(import.meta.url));
+  // The npm package `appolo-run` ships the APKs in drivers/android/, next to its bundled dist/bin.js.
+  const packaged = resolve(here, '../drivers/android');
+  const shipped = existsSync(join(packaged, 'app-debug.apk'));
+  const out = join(resolve(here, '../../../..'), 'drivers/android/app/build/outputs/apk');
+  const driverApk = env['APPOLO_ANDROID_DRIVER_APK'] ?? (shipped ? join(packaged, 'app-debug.apk') : join(out, 'debug/app-debug.apk'));
+  const testApk = env['APPOLO_ANDROID_TEST_APK'] ?? (shipped ? join(packaged, 'app-debug-androidTest.apk') : join(out, 'androidTest/debug/app-debug-androidTest.apk'));
   return {
     driverApk,
     testApk,

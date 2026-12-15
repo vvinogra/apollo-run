@@ -1,7 +1,7 @@
 // `appolo init` and `appolo doctor` through main(): files written, flags, output and exit codes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { DoctorOptions, DoctorReport } from '@appolo/runner';
@@ -170,4 +170,54 @@ test('doctor exits 0 with warnings, prints JSON with --json, and refuses a bad p
 
   assert.equal(await main(['doctor', '--platform', 'windows'], b.deps({ runDoctor })), 2);
   assert.match(b.stderr.text, /--platform must be android or ios/);
+});
+
+test('init in a symlink to the home directory is refused', async (t) => {
+  const b = box(t);
+  const link = path.join(b.root, 'home-link');
+  symlinkSync(b.home, link);
+  assert.equal(await main(['init'], b.deps({ cwd: link })), 2);
+  assert.match(b.stderr.text, /not your home directory/);
+  assert.ok(!existsSync(path.join(b.home, '.appolo')));
+});
+
+test('init does not write through a symlinked folder that leads out of the workspace', async (t) => {
+  const b = box(t);
+  const outside = path.join(b.root, 'outside');
+  mkdirSync(outside);
+  mkdirSync(path.join(b.proj, '.appolo'));
+  symlinkSync(outside, path.join(b.proj, '.appolo', 'env'));
+  assert.equal(await main(['init', '--android', 'com.acme.shop'], b.deps()), 1);
+  assert.match(b.stderr.text, /outside the workspace/);
+  assert.ok(!existsSync(path.join(outside, 'dev.yaml')));
+});
+
+test('init where .appolo/ exists already fills in what is missing; -h prints usage', async (t) => {
+  const b = box(t);
+  mkdirSync(path.join(b.proj, '.appolo', 'tests'), { recursive: true });
+  assert.equal(await main(['init', '--ios', 'com.acme.shop'], b.deps()), 0, b.stderr.text);
+  assert.ok(existsSync(path.join(b.proj, '.appolo', 'env', 'dev.yaml')));
+  assert.ok(existsSync(path.join(b.proj, '.appolo', 'tests', 'smoke', 'app-opens.yaml')));
+  assert.match(b.stdout.text, /\.gitignore/);
+  const out = new Capture();
+  assert.equal(await main(['init', '-h'], b.deps({ stdout: out })), 0);
+  assert.match(out.text, /^Usage: appolo init/);
+  assert.equal(await main(['doctor', '-h'], b.deps({ stdout: out })), 0);
+  assert.match(out.text, /Usage: appolo doctor/);
+});
+
+test('init --model rejects a model id that ends in : or /', async (t) => {
+  const b = box(t);
+  assert.equal(await main(['init', '--model', 'anthropic/foo:'], b.deps()), 2);
+  assert.equal(await main(['init', '--model', 'anthropic/'], b.deps()), 2);
+  assert.ok(!existsSync(b.userConfigPath));
+});
+
+test('doctor reports checks that could not run and exits 2', async (t) => {
+  const b = box(t);
+  const runDoctor = async (): Promise<DoctorReport> => {
+    throw new Error('boom');
+  };
+  assert.equal(await main(['doctor'], b.deps({ runDoctor })), 2);
+  assert.match(b.stderr.text, /the checks could not run: boom/);
 });

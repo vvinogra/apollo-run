@@ -23,7 +23,7 @@ simulators and devices, and mitmdump. Nothing is changed: every check is a versi
   --json                  Print the report as JSON
   -h, --help              Show this help
 
-Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage error.
+Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage error or the checks could not run.
 `;
 
 export interface DoctorCommandDeps {
@@ -83,14 +83,20 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
   const platform = values.platform as Platform | undefined;
   const doctor = deps.runDoctor ?? runDoctor;
   if (!values.json) deps.stderr.write('appolo doctor: checking this machine (up to a minute)...\n');
-  const report = await doctor({
-    cwd: deps.cwd,
-    ...(deps.home ? { home: deps.home } : {}),
-    env: deps.env,
-    ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
-    ...(platform ? { platform } : {}),
-    ...(deps.signal ? { signal: deps.signal } : {}),
-  });
+  let report: DoctorReport;
+  try {
+    report = await doctor({
+      cwd: deps.cwd,
+      ...(deps.home ? { home: deps.home } : {}),
+      env: deps.env,
+      ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
+      ...(platform ? { platform } : {}),
+      ...(deps.signal ? { signal: deps.signal } : {}),
+    });
+  } catch (err) {
+    deps.stderr.write(`appolo doctor: the checks could not run: ${err instanceof Error ? err.message : String(err)}\n`);
+    return EXIT_USAGE;
+  }
   deps.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : formatReport(report));
   return report.ok ? 0 : EXIT_DOCTOR_FAILED;
 }

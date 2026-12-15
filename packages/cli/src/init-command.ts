@@ -4,12 +4,12 @@
  * Never overwrites a file: one that exists is kept and reported.
  */
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Env } from '@appolo/providers';
 import { defaultUserConfigPath } from '@appolo/runner';
-import { findWorkspace, findWorkspaceRoot, workspaceAt, type Workspace } from '@appolo/spec';
+import { findWorkspace, findWorkspaceRoot, isWithin, realpathOr, workspaceAt, type Workspace } from '@appolo/spec';
 
 const EXIT_USAGE = 2;
 /** A file could not be written. */
@@ -46,7 +46,7 @@ export interface InitCommandDeps {
 /** Android application ids and iOS bundle ids: dot-separated segments, at least two. */
 const APP_ID = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
 /** `provider/model`; the provider is checked when a run loads the config. */
-const MODEL = /^[a-z][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
+const MODEL = /^[a-z][a-z0-9-]*\/[A-Za-z0-9]([A-Za-z0-9._:@/-]*[A-Za-z0-9])?$/;
 const PLACEHOLDER_APP = 'com.example.app';
 
 export function envFile(apps: { android?: string; ios?: string }): string {
@@ -95,10 +95,23 @@ export function userConfigFile(model: string): string {
   return `# appolo user config: models, and opt-ins (allow:). Kept out of the project on purpose.\nmodels:\n  default: ${model}\n`;
 }
 
-/** Write `text` to `file` unless it exists. Returns whether it was written. */
-async function writeNew(file: string, text: string): Promise<boolean> {
+/** Paths as the file system compares them: case-insensitive on Windows and macOS (by default). */
+function samePath(a: string, b: string): boolean {
+  const fold = process.platform === 'win32' || process.platform === 'darwin';
+  return fold ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/**
+ * Write `text` to `file` unless it exists. Returns whether it was written. The file's directory,
+ * once created, must resolve inside `realRoot`: a symlinked folder in a cloned repository must not
+ * make init write elsewhere. `wx` refuses a file that exists, a symlink included.
+ */
+async function writeNew(file: string, text: string, realRoot: string): Promise<boolean> {
   if (existsSync(file)) return false;
-  await mkdir(path.dirname(file), { recursive: true });
+  const dir = path.dirname(file);
+  await mkdir(dir, { recursive: true });
+  const realDir = await realpath(dir);
+  if (!isWithin(realRoot, realDir)) throw new Error(`${dir} resolves to ${realDir}, outside the workspace ${realRoot}; not writing there`);
   try {
     await writeFile(file, text, { flag: 'wx' });
     return true;
@@ -144,7 +157,8 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
 
   const { stdout } = deps;
   const cwd = path.resolve(deps.cwd);
-  if (deps.home && path.isAbsolute(deps.home) && path.resolve(deps.home) === cwd) {
+  const realCwd = await realpathOr(cwd);
+  if (deps.home && path.isAbsolute(deps.home) && samePath(await realpathOr(path.resolve(deps.home)), realCwd)) {
     deps.stderr.write('appolo init: run it in your project\'s directory, not your home directory (~/.appolo holds user-level state).\n');
     return EXIT_USAGE;
   }
@@ -174,13 +188,13 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   const userConfig = deps.userConfigPath ?? defaultUserConfigPath(deps.env, deps.home);
   try {
     for (const { file, text } of files) {
-      const wrote = await writeNew(file, text);
+      const wrote = await writeNew(file, text, await realpathOr(workspace.root));
       stdout.write(`${wrote ? 'created' : 'kept   '} ${path.relative(cwd, file)}\n`);
     }
     if (values.model !== undefined) {
       if (!userConfig) {
         stdout.write(`No user config location (HOME is not set): set APPOLO_MODEL=${values.model} instead.\n`);
-      } else if (await writeNew(userConfig, userConfigFile(values.model))) {
+      } else if (await writeNew(userConfig, userConfigFile(values.model), path.parse(path.resolve(userConfig)).root)) {
         stdout.write(`created ${userConfig} (models.default: ${values.model})\n`);
       } else {
         stdout.write(`kept    ${userConfig}: set models.default: ${values.model} in it yourself if it has none\n`);
@@ -198,6 +212,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       ? ['Name a model: appolo init --model anthropic/claude-sonnet-5-5, or APPOLO_MODEL=... in the environment.']
       : []),
     'Set your provider\'s key (e.g. ANTHROPIC_API_KEY) and APPOLO_ALLOW_HELPER_INSTALL=1 (consent to install the on-device driver).',
+    'Keep run output out of git: add artifacts/ (and .appolo/cache/ unless you want to share it) to .gitignore.',
     'Check the machine: appolo doctor',
     'Run the test: appolo run',
   ];

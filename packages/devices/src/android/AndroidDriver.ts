@@ -41,6 +41,13 @@ export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
 const FIRST_ATTEMPT_SHARE = 1 / 2;
 /** Ports tried for the adb forward before giving up. */
 const FORWARD_ATTEMPTS = 5;
+/** Ports tried when the instrumentation cannot bind its device port (something on the device holds it). */
+const DEVICE_PORT_ATTEMPTS = 3;
+/** The instrumentation's gRPC server could not bind the device port. */
+const DEVICE_PORT_TAKEN = /EADDRINUSE|BindException|Address already in use|IoBridge\.bind/i;
+
+/** An error from startAndAwaitReady that a different port may fix. */
+class DevicePortTakenError extends DriverNotReadyError {}
 /** A fully qualified Android permission, passed through as is. */
 const ANDROID_PERMISSION_NAME = /^android\.permission\.[A-Z][A-Z0-9_]*$/;
 
@@ -210,7 +217,6 @@ export class AndroidDriver extends GrpcDriverBase {
       this.forwardedPort = null;
       if (port !== null) await this.adb.removeForward(this.serial, port);
     });
-    this.port = await this.forwardFreePort(signal);
     // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.
     this.cleanup.add('instrumentation', async () => {
       let gone: boolean;
@@ -222,9 +228,26 @@ export class AndroidDriver extends GrpcDriverBase {
       if (!gone) throw new DriverStopError(this.serial, `the instrumentation (${ANDROID_DRIVER_PACKAGE}) was still running after 5000 ms`);
     });
     this.cleanup.add('rpc', () => this.rpc.close());
-    this.assertAlive();
-    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
-    await this.startAndAwaitReady(signal);
+    // The port is free on the host, but something on the device may still hold it (an earlier
+    // driver's socket, another app): the instrumentation then exits on bind. Move to another port.
+    const tried = new Set<number>();
+    for (let attempt = 0; ; attempt++) {
+      this.port = await this.forwardFreePort(signal, tried);
+      tried.add(this.port);
+      this.assertAlive();
+      this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
+      try {
+        await this.startAndAwaitReady(signal);
+        return;
+      } catch (e) {
+        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw e;
+        await this.stopInstrumentation(5_000, signal);
+        const port = this.forwardedPort;
+        this.forwardedPort = null;
+        if (port !== null) await this.adb.removeForward(this.serial, port).catch(() => undefined);
+        await this.ports.release(this.serial);
+      }
+    }
   }
 
   /**
@@ -233,8 +256,8 @@ export class AndroidDriver extends GrpcDriverBase {
    * our forward instead of moving theirs to this device, and we try the next
    * port. The forward is also checked in `adb forward --list`.
    */
-  private async forwardFreePort(signal: AbortSignal): Promise<number> {
-    const tried = new Set<number>();
+  private async forwardFreePort(signal: AbortSignal, exclude: ReadonlySet<number> = new Set()): Promise<number> {
+    const tried = new Set<number>(exclude);
     let lastError: unknown;
     for (let attempt = 0; attempt < FORWARD_ATTEMPTS; attempt++) {
       signal.throwIfAborted();
@@ -272,7 +295,7 @@ export class AndroidDriver extends GrpcDriverBase {
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
     } catch (e) {
-      if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
+      if (!(e instanceof DriverNotReadyError) || e instanceof DevicePortTakenError || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
       const left = deadline - this.clock.now();
       if (left <= 0) throw e;
       const gone = await this.stopInstrumentation(left, AbortSignal.any([signal, this.clock.timeout(left)]));
@@ -287,6 +310,15 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   private awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    return this.awaitReadyInner(signal, timeoutMs).catch((e: unknown) => {
+      if (e instanceof DriverNotReadyError && e.reason === 'process_exited' && DEVICE_PORT_TAKEN.test(e.message)) {
+        throw new DevicePortTakenError('process_exited', e.message, { cause: e });
+      }
+      throw e;
+    });
+  }
+
+  private awaitReadyInner(signal: AbortSignal, timeoutMs: number): Promise<void> {
     const child = this.instrumentation;
     return awaitDriverReady(this.rpc, {
       platform: 'android',

@@ -123,14 +123,26 @@ jobs:
         run: |
           set -euo pipefail
           scripts/build-drivers-ios.sh --universal
+          # Every Mach-O in the bundle (the runner host is Apple's universal XCTRunner, so it alone
+          # proves nothing: our test bundle and any frameworks must have both slices too).
           app=resources/ios/appolo-ios-test-Runner.app
-          archs=$(lipo -archs "$app/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")")
-          echo "runner architectures: $archs"
-          case " $archs " in *" arm64 "*) ;; *) echo "::error::no arm64 slice"; exit 1 ;; esac
-          case " $archs " in *" x86_64 "*) ;; *) echo "::error::no x86_64 slice"; exit 1 ;; esac
-      # A tarball keeps the bundle's file modes, which the artifact upload would drop.
+          count=0
+          while IFS= read -r -d '' f; do
+            file -b "$f" | grep -q 'Mach-O' || continue
+            archs=$(lipo -archs "$f")
+            echo "$archs  ${f#"$app"/}"
+            case " $archs " in *" arm64 "*) ;; *) echo "::error::no arm64 slice in $f"; exit 1 ;; esac
+            case " $archs " in *" x86_64 "*) ;; *) echo "::error::no x86_64 slice in $f"; exit 1 ;; esac
+            count=$((count + 1))
+          done < <(find "$app" -type f -print0)
+          test -f "$app/PlugIns/appolo-ios-test.xctest/appolo-ios-test" || { echo "::error::test bundle binary not found"; exit 1; }
+          echo "$count Mach-O files, all arm64 + x86_64"
+      # A tarball keeps the bundle's file modes, which the artifact upload would drop. No extended
+      # attributes: macOS tar would store them as ._* files, which npm pack leaves out.
       - name: Archive the runner
-        run: tar -czf "$RUNNER_TEMP/ios-runner.tgz" -C resources/ios appolo-ios-test-Runner.app appolo-checksums.json
+        run: |
+          xattr -cr resources/ios/appolo-ios-test-Runner.app
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf "$RUNNER_TEMP/ios-runner.tgz" -C resources/ios appolo-ios-test-Runner.app appolo-checksums.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-runner

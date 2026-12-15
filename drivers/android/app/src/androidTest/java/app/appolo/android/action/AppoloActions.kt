@@ -64,6 +64,23 @@ object AppoloActions {
         inject(singleTouch(down, MotionEvent.ACTION_UP, x.toFloat(), y.toFloat()))
     }
 
+    /**
+     * Swipe (scroll / fling): press at start, move to end in frames over durationMs, release at once.
+     * Unlike drag there is no hold, so lists scroll instead of picking an item up.
+     */
+    fun swipe(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) {
+        checkOnScreen(startX to startY, endX to endY)
+        val down = now()
+        inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
+        val steps = max(2, (durationMs / FRAME_MS).toInt())
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps
+            inject(singleTouch(down, MotionEvent.ACTION_MOVE, startX + (endX - startX) * t, startY + (endY - startY) * t))
+            SystemClock.sleep(FRAME_MS)
+        }
+        inject(singleTouch(down, MotionEvent.ACTION_UP, endX.toFloat(), endY.toFloat()))
+    }
+
     /** Press at start, hold so the target picks the item up, move in frames, release at end. */
     fun drag(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int, holdMs: Int) {
         checkOnScreen(startX to startY, endX to endY)

@@ -88,3 +88,14 @@ test('proto: DriverInfoResponse.device_id and the token contract are documented'
   assert.match(proto, /string device_id = 8;/);
   assert.match(proto, /x-appolo-token/);
 });
+
+test('Android: the driver implements every DriverService RPC (Swipe was missing: UNIMPLEMENTED)', () => {
+  const proto = readFileSync(join(root, 'proto/appolo/driver.proto'), 'utf8');
+  const service = /service DriverService \{([\s\S]*?)\n\}/.exec(proto)?.[1] ?? '';
+  const rpcs = [...service.matchAll(/^\s*rpc (\w+)\(/gm)].map((m) => m[1]!);
+  assert.ok(rpcs.includes('Swipe'), 'parsed the service');
+  const impl = read(android, 'grpc/DriverServiceImpl.kt');
+  const lower = (name: string) => name[0]!.toLowerCase() + name.slice(1);
+  const missing = rpcs.filter((rpc) => !new RegExp(`override fun ${lower(rpc)}\\(`).test(impl));
+  assert.deepEqual(missing, []);
+});

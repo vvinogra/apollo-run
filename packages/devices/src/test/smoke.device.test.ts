@@ -22,6 +22,12 @@ async function smoke(driver: Driver): Promise<void> {
   // succeed. iOS has no system Back: its driver reports failure without a navigation bar.
   await driver.perform({ type: 'home' });
   if (driver.device.platform === 'android') await driver.perform({ type: 'back' });
+  // Swipe up from the lower middle of the home screen (opens the app drawer on Android); every
+  // driver must implement it, so the agent can scroll.
+  const screen = obs.screen ?? { width: 1080, height: 2400 };
+  const x = Math.round(screen.width / 2);
+  await driver.perform({ type: 'swipe', from: { x, y: Math.round(screen.height * 0.75) }, to: { x, y: Math.round(screen.height * 0.3) } });
+  await driver.perform({ type: 'home' });
   const stable = await driver.waitForStable({ capMs: 5_000 });
   assert.equal(typeof stable.stable, 'boolean');
 }

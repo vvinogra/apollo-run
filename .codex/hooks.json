@@ -40,11 +40,8 @@
       {
         "hooks": [
           {
-            "additionalContextLimit": 10000,
-            "command": "codegraph prompt-hook",
-            "commandWindows": "codegraph.cmd prompt-hook",
-            "statusMessage": "Checking CodeGraph",
-            "timeout": 60,
+            "command": "bd codex-hook UserPromptSubmit",
+            "statusMessage": "Refreshing Beads context",
             "type": "command"
           }
         ]
@@ -52,9 +49,12 @@
       {
         "hooks": [
           {
-            "command": "bd codex-hook UserPromptSubmit",
-            "statusMessage": "Refreshing Beads context",
-            "type": "command"
+            "type": "command",
+            "command": "codegraph prompt-hook",
+            "commandWindows": "codegraph.cmd prompt-hook",
+            "timeout": 60,
+            "statusMessage": "Checking CodeGraph",
+            "additionalContextLimit": 10000
           }
         ]
       }

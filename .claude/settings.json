@@ -15,8 +15,8 @@
       {
         "hooks": [
           {
-            "command": "codegraph prompt-hook",
-            "type": "command"
+            "type": "command",
+            "command": "codegraph prompt-hook"
           }
         ]
       }

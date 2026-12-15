@@ -46,8 +46,13 @@ object AppoloActions {
         }
     }
 
-    private fun singleTouch(downTime: Long, action: Int, x: Float, y: Float): MotionEvent =
-        MotionEvent.obtain(downTime, now(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+    // A finger, like `input` sends: the short obtain() leaves TOOL_TYPE_UNKNOWN, and androidx
+    // RecyclerView selection (e.g. the Files app) ignores a long press from an unknown tool.
+    private fun singleTouch(downTime: Long, action: Int, x: Float, y: Float): MotionEvent {
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+        return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+    }
 
     private fun checkOnScreen(vararg points: Pair<Int, Int>) {
         val w = getScreenWidth(); val h = getScreenHeight()

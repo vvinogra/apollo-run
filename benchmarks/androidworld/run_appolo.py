@@ -420,7 +420,20 @@ def _main() -> None:
 
         record['device'] = _prepare_device(env, serial)
         env.reset(go_home=True)
-        task.initialize_task(env)
+        try:
+          task.initialize_task(env)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+          # AndroidWorld's own setup is timing-sensitive on a loaded emulator (ExpenseAddSingle taps
+          # through onboarding before the app is up: "no such table: expense"). Try once more.
+          print(f'  task setup failed ({type(e).__name__}: {e}); retrying once', flush=True)
+          record['setup_retried'] = True
+          try:
+            task.tear_down(env)
+          except Exception:  # pylint: disable=broad-exception-caught
+            pass
+          time.sleep(5)
+          env.reset(go_home=True)
+          task.initialize_task(env)
 
         ep_dir = out / 'episodes' / f'{name}-{instance}'
         if ep_dir.exists():

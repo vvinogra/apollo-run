@@ -105,3 +105,9 @@ test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed t
   assert.match(actions, /private fun takeScreenshotWithRetry\(\): Bitmap\?/);
   assert.doesNotMatch(actions, /uiAutomation\.takeScreenshot\(\) \?: return null/);
 });
+
+test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown tool (long press in Files)', () => {
+  const actions = read(android, 'action/AppoloActions.kt');
+  assert.match(actions, /private fun singleTouch[\s\S]{0,400}toolType = MotionEvent\.TOOL_TYPE_FINGER/);
+  assert.doesNotMatch(actions, /MotionEvent\.obtain\(downTime, now\(\), action, x, y, 0\)/);
+});

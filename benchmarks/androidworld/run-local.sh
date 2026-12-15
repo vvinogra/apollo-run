@@ -71,7 +71,7 @@ status=0
   --appolo_bin "$ROOT/packages/cli/dist/bin.js" \
   --adb_path "$(command -v adb)" \
   --console_port "$PORT" \
-  "${setup[@]}" \
+  ${setup[@]+"${setup[@]}"} \
   "$@" || status=$?
 if [ "$status" -eq 0 ] && [ "${#setup[@]}" -gt 0 ]; then touch "$SETUP_MARK"; fi
 exit "$status"

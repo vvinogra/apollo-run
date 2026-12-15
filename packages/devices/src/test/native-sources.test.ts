@@ -99,3 +99,9 @@ test('Android: the driver implements every DriverService RPC (Swipe was missing:
   const missing = rpcs.filter((rpc) => !new RegExp(`override fun ${lower(rpc)}\\(`).test(impl));
   assert.deepEqual(missing, []);
 });
+
+test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed to capture screenshot")', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  assert.match(actions, /private fun takeScreenshotWithRetry\(\): Bitmap\?/);
+  assert.doesNotMatch(actions, /uiAutomation\.takeScreenshot\(\) \?: return null/);
+});

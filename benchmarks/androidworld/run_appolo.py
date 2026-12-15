@@ -249,22 +249,60 @@ def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal
   }
 
 
-def _ensure_a11y(env) -> bool:
+_FORWARDER = 'com.google.androidenv.accessibilityforwarder'
+_FORWARDER_SERVICE = f'{_FORWARDER}/{_FORWARDER}.AccessibilityForwarder'
+_FORWARDER_FLAGS = f'{_FORWARDER}/{_FORWARDER}.FlagsBroadcastReceiver'
+
+
+def _adb(serial: str, *args: str) -> None:
+  subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, timeout=30, check=False)
+
+
+def _has_ui(env) -> bool:
+  try:
+    return bool(env.get_state().ui_elements)
+  except Exception:  # pylint: disable=broad-exception-caught
+    return False
+
+
+def _ensure_a11y(env, serial: str) -> str:
   """Makes sure AndroidWorld's accessibility forwarder sees the screen again before scoring.
 
   While appolo's driver held UiAutomation, Android unbound the other accessibility services, the
-  forwarder included; its stream can come back empty, and checks that read the screen (such as
-  ClockStopWatchRunning) then fail on an empty element list. Returns True when it had to reconnect.
+  forwarder included, and AndroidWorld's element list then comes back empty: checks that read the
+  screen (such as ClockStopWatchRunning) fail although the task was done. Rebind the forwarder
+  and point it at the wrapper's gRPC port again, the way android_env starts it, but without
+  android_env's full re-initialisation: that also runs `svc wifi enable` and so undoes tasks
+  such as SystemWifiTurnOff before they are scored.
+
+  Returns 'ok' (it still worked), 'rebound', or 'full_refresh' (the light way failed).
   """
   time.sleep(1.0)
+  if _has_ui(env):
+    return 'ok'
+  # pylint: disable=protected-access
+  port = None
   try:
-    if env.get_state().ui_elements:
-      return False
+    port = env.controller._env.get_port()
   except Exception:  # pylint: disable=broad-exception-caught
     pass
+  # pylint: enable=protected-access
+  if port is not None:
+    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', '""')
+    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
+    _adb(serial, 'settings', 'put', 'secure', 'accessibility_enabled', '1')
+    time.sleep(1.0)
+    _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.SET_GRPC',
+         '--ei', 'port', str(port), '-n', _FORWARDER_FLAGS)
+    _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
+         '-n', _FORWARDER_FLAGS)
+    for _ in range(10):
+      time.sleep(1.0)
+      if _has_ui(env):
+        return 'rebound'
   env.controller.refresh_env()
   time.sleep(2.0)
-  return True
+  return 'full_refresh'
 
 
 def _main() -> None:
@@ -350,7 +388,7 @@ def _main() -> None:
         # reads the screen through its forwarder app). Make sure it is gone before scoring.
         subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'am', 'force-stop', 'app.appolo.android'],
                        capture_output=True, timeout=30, check=False)
-        record['a11y_refreshed'] = _ensure_a11y(env)
+        record['a11y'] = _ensure_a11y(env, serial)
 
         if is_answer:
           answer = _find_answer(artifacts)

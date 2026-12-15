@@ -254,8 +254,12 @@ _FORWARDER_SERVICE = f'{_FORWARDER}/{_FORWARDER}.AccessibilityForwarder'
 _FORWARDER_FLAGS = f'{_FORWARDER}/{_FORWARDER}.FlagsBroadcastReceiver'
 
 
-def _adb(serial: str, *args: str) -> None:
-  subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, timeout=30, check=False)
+def _adb(serial: str, *args: str) -> str:
+  r = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, text=True,
+                     timeout=30, check=False)
+  out = (r.stdout + r.stderr).strip()
+  print(f'  adb shell {" ".join(args)} -> {r.returncode} {out[:200]}', flush=True)
+  return out
 
 
 def _has_ui(env) -> bool:
@@ -277,6 +281,11 @@ def _ensure_a11y(env, serial: str) -> str:
 
   Returns 'ok' (it still worked), 'rebound', or 'full_refresh' (the light way failed).
   """
+  # The driver's process holds UiAutomation until it is gone; rebinding before that is undone.
+  for _ in range(20):
+    if not _adb(serial, 'pidof', 'app.appolo.android'):
+      break
+    time.sleep(0.5)
   time.sleep(1.0)
   if _has_ui(env):
     return 'ok'
@@ -300,6 +309,7 @@ def _ensure_a11y(env, serial: str) -> str:
       time.sleep(1.0)
       if _has_ui(env):
         return 'rebound'
+  print('  a11y: forwarder did not come back after the rebind; falling back to a full refresh', flush=True)
   env.controller.refresh_env()
   time.sleep(2.0)
   return 'full_refresh'

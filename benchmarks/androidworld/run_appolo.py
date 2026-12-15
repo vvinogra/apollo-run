@@ -249,6 +249,24 @@ def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal
   }
 
 
+def _ensure_a11y(env) -> bool:
+  """Makes sure AndroidWorld's accessibility forwarder sees the screen again before scoring.
+
+  While appolo's driver held UiAutomation, Android unbound the other accessibility services, the
+  forwarder included; its stream can come back empty, and checks that read the screen (such as
+  ClockStopWatchRunning) then fail on an empty element list. Returns True when it had to reconnect.
+  """
+  time.sleep(1.0)
+  try:
+    if env.get_state().ui_elements:
+      return False
+  except Exception:  # pylint: disable=broad-exception-caught
+    pass
+  env.controller.refresh_env()
+  time.sleep(2.0)
+  return True
+
+
 def _main() -> None:
   from android_world import registry
   from android_world.env import env_launcher
@@ -332,6 +350,7 @@ def _main() -> None:
         # reads the screen through its forwarder app). Make sure it is gone before scoring.
         subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'am', 'force-stop', 'app.appolo.android'],
                        capture_output=True, timeout=30, check=False)
+        record['a11y_refreshed'] = _ensure_a11y(env)
 
         if is_answer:
           answer = _find_answer(artifacts)

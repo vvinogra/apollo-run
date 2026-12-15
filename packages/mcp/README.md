@@ -151,6 +151,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `observe` | The session's screen: the agent's compact element list and the screenshot as an image | read-only, idempotent, closed-world |
 | `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
+| `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own, masked | read-only, closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
 To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
@@ -383,6 +384,21 @@ it; `release_device { session }` gives it back.
   action is still running"), so nothing is sent to the device behind it. `release_device` cancels
   a call still running and gives the device back at once; after a call was cut short the device is
   reset when it is given back.
+- **Logs.** `acquire_device` starts the driver's device log capture (Android `logcat -v threadtime`
+  after `logcat -c`, the simulator's `log stream --style compact`, a real iPhone's idevicesyslog)
+  into a file in a private temp directory, which `release_device` (or the session's end) stops and
+  deletes. `logs { session, since?, scope?, minLevel?, match?, maxLines? }` reads at most the last
+  4 MiB from `since` (`session`, `last_act` (default: from the start of the last act) or
+  `last_logs`) and keeps the session app's lines: Android by its process ids (`pidof`, and those
+  the log names: `Start proc <pid>:<app>/`, `Process: <app>, PID: <pid>`), iOS by the processes
+  RunningBoard names for it, and on both lines that name the app id; a line without a header goes
+  with the line before it. `scope: "all"` (every app's lines) needs `leave-app` or `other-apps` in
+  `allow:`. Crash reports (FATAL EXCEPTION, ANR in, native tombstones, uncaught NSException, Swift
+  fatal errors) come back in `crashes`, with interleaved lines of other processes left out. Every
+  line goes through the redactor and the session's mask, then token patterns (Authorization/Bearer
+  values, JWTs, values of keys naming a secret), and is cut at 1,000 characters. A driver that
+  cannot capture logs, or a capture that fails to start, leaves `capture` saying why; the other
+  tools still work.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then

@@ -65,6 +65,7 @@ import { ALLOW_NAMES } from '@appolo/runner';
 import { createRedactor, REDACTED, secretForms } from '@appolo/security';
 import { assertRealWithin, listEnvNames, loadEnvFile, resolveEnv, secretPlaceholder, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
+import { HostLogCapture, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
@@ -361,6 +362,8 @@ export class HostSession {
    */
   pending: { what: string; settled: Promise<void> } | undefined;
   timer: NodeJS.Timeout | undefined;
+  /** The device log capture (`logs`), set once acquire started it. */
+  logs: HostLogCapture | undefined;
 
   constructor(
     readonly id: string,
@@ -475,6 +478,7 @@ export class HostSessions {
     }
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
     // server is closing, a secret value cannot be added to the redactor), it is given back.
+    let logs: HostLogCapture | undefined;
     try {
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
@@ -498,6 +502,12 @@ export class HostSessions {
       session.mask = secretMask(secrets);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      // The device log, for `logs`: a driver that cannot capture it leaves a capture saying why.
+      logs = await HostLogCapture.start(driver, ctx.signal);
+      session.logs = logs;
+      if (logs.unavailable !== undefined) this.#deps.log(`host session ${id}: ${logs.unavailable}`);
+      ctx.signal.throwIfAborted();
+      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
       if (appIds[0] !== undefined && device.platform === 'android' && driver.setLockedPackage) {
         // adb commands (launch, stop, clear, permissions, deep links) stay inside the app for the lease.
         driver.setLockedPackage(appIds[0]);
@@ -508,6 +518,7 @@ export class HostSessions {
       this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins: ${names.length ? `${names.join(', ')} (allow: in ${allowSource})` : 'none'})`);
       return session;
     } catch (err) {
+      await logs?.stop(driver);
       await pool.release(driver).catch((releaseErr: unknown) => this.#deps.log(`host: giving back ${driver.device.id} failed: ${messageOf(releaseErr)}`));
       throw err;
     }
@@ -700,6 +711,8 @@ export class HostSessions {
       }
       const performed: string[] = [];
       let error: string | null = null;
+      // `logs` since the last act reads from here.
+      if (session.logs) session.logs.marks.act = await session.logs.size();
       for (const [i, step] of steps.entries()) {
         try {
           signal.throwIfAborted();
@@ -729,6 +742,46 @@ export class HostSessions {
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, scrub.text);
       return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
+    });
+  }
+
+  /**
+   * The session's device log (see host-logs.ts): since the session began, the last act or the last
+   * logs call; the app's lines unless `scope` is `all`, which needs the leave-app or other-apps
+   * opt-in. Every line is masked (the call's scrub, then maskTokens).
+   */
+  logs(session: HostSession, query: LogQuery, ctx: HostCallContext): Promise<LogResult & { capture: string | null; app: string | null }> {
+    return this.#call(session, ctx, 'logs', async (signal, scrub) => {
+      const capture = session.logs;
+      if (!capture || capture.unavailable !== undefined) {
+        return { lines: [], matched: 0, truncated: false, crashes: [], capture: capture?.unavailable ?? 'no device log capture', app: session.appIds[0] ?? null };
+      }
+      const app = session.appIds[0];
+      if (query.scope === 'all' && !session.policy.allowLeaveApp && !session.otherApps) {
+        throw new HostRefusal(
+          'refused by policy: every app\'s log lines need the leave-app or other-apps opt-in (in the allow: list of the user-level config); ' +
+            `scope "app" returns ${app ?? 'the session app'}'s lines`,
+        );
+      }
+      if (query.scope === 'app' && app === undefined) throw new HostRefusal('this session has no app, so there are no app lines: use scope "all"');
+      const from = query.since === 'session' ? 0 : query.since === 'last_act' ? capture.marks.act : capture.marks.logs;
+      const learned = capture.learned;
+      // The app's processes may be named before this call's window (a `Start proc` line): learned from every line.
+      if (app !== undefined) await capture.learn(app);
+      const read = await capture.read(from);
+      let pids: number[] = [];
+      if (query.scope === 'app' && app !== undefined && session.driver.appProcessIds) {
+        const appProcessIds = session.driver.appProcessIds.bind(session.driver);
+        pids = await this.#device(session, (s) => appProcessIds(app, s), signal).catch((err: unknown) => {
+          if (signal.aborted) throw err;
+          return [];
+        });
+      }
+      for (const pid of pids) learned.pids.add(pid);
+      const filter = query.scope === 'app' && app !== undefined ? { appId: app, pids: learned.pids, processes: learned.processes } : undefined;
+      const result = selectLogLines(read.lines, query, filter, scrub.text, read.cut);
+      capture.marks.logs = read.end;
+      return { ...result, capture: null, app: app ?? null };
     });
   }
 
@@ -850,6 +903,7 @@ export class HostSessions {
     const interrupted = session.busy !== undefined || session.interrupted || session.pending !== undefined;
     session.controller.abort(new Error(`host session ended: ${reason}`));
     await session.busy?.catch(() => undefined);
+    await session.logs?.stop(session.driver);
     try {
       await session.pool.release(session.driver, interrupted ? { reset: true } : undefined);
       this.#deps.log(`host session ${session.id} released ${session.device.id}${interrupted ? ' (reset)' : ''}: ${reason}`);

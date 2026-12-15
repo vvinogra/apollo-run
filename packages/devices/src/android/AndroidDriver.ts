@@ -815,6 +815,18 @@ export class AndroidDriver extends GrpcDriverBase {
     this.logs = null;
     await this.cleanup.runOne('logcat');
   }
+
+  /** `pidof <appId>`: its process ids, empty when it is not running (pidof exits 1). */
+  async appProcessIds(appId: string, signal?: AbortSignal): Promise<number[]> {
+    const r = await this.adb.shell(this.serial, ['pidof', appId], { signal, timeoutMs: 10_000 });
+    if (r.code !== 0) return [];
+    return parsePidof(r.stdout);
+  }
+}
+
+/** The process ids in `pidof` output (space-separated decimal ids); anything else is ignored. */
+export function parsePidof(out: string): number[] {
+  return out.trim().split(/\s+/).filter((t) => /^\d{1,9}$/.test(t)).map(Number);
 }
 
 /**

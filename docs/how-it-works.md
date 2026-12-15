@@ -327,6 +327,7 @@ appolo model, provider key or budget:
 | `observe` | The screen as the agent's element list plus a screenshot. |
 | `act` | One action from the planner's schema, on an element `[index]` or a point. It is judged on a fresh observation under the same policy as a run, then returns a new observation. |
 | `release_device` | End the session and give the device back. |
+| `logs` | The device log since the last act (or the session), only the app's lines, with crashes pulled out and secrets masked. |
 
 `version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds, consent and model
 keys, each with a fix) work in both modes. Agent opt-ins come only from the user-level config's

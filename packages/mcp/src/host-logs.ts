@@ -1,0 +1,401 @@
+/**
+ * Device logs for a host session (the `logs` tool). The session's driver streams the device log
+ * (Android logcat `-v threadtime`, the iOS simulator's `log stream --style compact`, a real iPhone's
+ * idevicesyslog) into a file in a private temp directory from acquire to release; `logs` reads a
+ * window of it, keeps the session app's lines (by process id, learned from the device and from the
+ * log itself, or by the app id in the text), pulls out crashes and app-not-responding reports, and
+ * masks every line: the server's redactor and the session's mask first, then token patterns
+ * (maskTokens) for values no env names.
+ */
+import { mkdtemp, open, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { REDACTED } from '@appolo/security';
+import type { Driver } from '@appolo/devices';
+
+/** How much of the log one call reads, from the end of its window back. */
+export const MAX_LOG_READ_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_LOG_LINES = 200;
+export const MAX_LOG_LINES = 2000;
+/** The longest line returned; a longer one is cut (after masking). */
+export const MAX_LOG_LINE_CHARS = 1000;
+/** Lines one crash report keeps, its first included. */
+export const MAX_CRASH_LINES = 80;
+/** Crash reports one call returns (the latest). */
+export const MAX_CRASHES = 5;
+/** Time to start the driver's log capture before the session goes on without it. */
+export const LOG_START_TIMEOUT_MS = 15_000;
+
+export const LOG_LEVELS = ['verbose', 'debug', 'info', 'warn', 'error', 'fatal'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+/** One parsed log line. Fields a format does not carry are undefined. */
+export interface LogLine {
+  raw: string;
+  /** The first MAX_RAW_LINE_CHARS characters: what the patterns of this file run on. */
+  head: string;
+  pid?: number;
+  process?: string;
+  tag?: string;
+  level?: LogLevel;
+}
+
+// Android `logcat -v threadtime`: `12-15 21:00:00.123  1234  1250 E AndroidRuntime: message`.
+const ANDROID_LINE = /^\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+\s+([VDIWEFA])\s+([^:\s][^:]{0,127}):\s/;
+const ANDROID_LEVEL: Record<string, LogLevel> = { V: 'verbose', D: 'debug', I: 'info', W: 'warn', E: 'error', F: 'fatal', A: 'fatal' };
+// iOS simulator `log stream --style compact`: `2026-12-15 21:00:00.123 E  MyApp[1234:5678] [sub:cat] message`.
+const IOS_COMPACT_LINE = /^\d{4}-\d\d-\d\d\s+\d\d:\d\d:\d\d\.\d+\s+(\w+)\s+([^[\s][^[]*?)\[(\d+):[0-9a-fx]+\]/i;
+const IOS_COMPACT_LEVEL: Record<string, LogLevel> = { Db: 'debug', I: 'info', Df: 'info', A: 'info', E: 'error', F: 'fatal' };
+// idevicesyslog: `Dec 15 21:00:00 iPhone MyApp(Foundation)[1234] <Error>: message`.
+const IOS_SYSLOG_LINE = /^[A-Z][a-z]{2}\s+\d+\s+\d\d:\d\d:\d\d\s+\S+\s+([^[(\s][^[(]*?)(?:\([^)]*\))?\[(\d+)\]\s+<(\w+)>:/;
+const IOS_SYSLOG_LEVEL: Record<string, LogLevel> = { Debug: 'debug', Info: 'info', Notice: 'info', Warning: 'warn', Error: 'error', Fault: 'fatal', Critical: 'fatal' };
+
+/** Parse one line of any of the three formats; a line of none (a continuation) has only `raw`. */
+export function parseLogLine(raw: string): LogLine {
+  // Headers are at the start: the patterns see only the first 512 characters of a long line.
+  const head = raw.length > MAX_RAW_LINE_CHARS ? raw.slice(0, MAX_RAW_LINE_CHARS) : raw;
+  const start = head.length > 512 ? head.slice(0, 512) : head;
+  let m = ANDROID_LINE.exec(start);
+  if (m) return { raw, head, pid: Number(m[1]), level: ANDROID_LEVEL[m[2]!], tag: m[3]!.trimEnd() };
+  m = IOS_COMPACT_LINE.exec(start);
+  if (m) return { raw, head, pid: Number(m[3]), process: m[2]!.trim(), level: IOS_COMPACT_LEVEL[m[1]!] ?? 'info' };
+  m = IOS_SYSLOG_LINE.exec(start);
+  if (m) return { raw, head, pid: Number(m[2]), process: m[1]!.trim(), level: IOS_SYSLOG_LEVEL[m[3]!] ?? 'info' };
+  return { raw, head };
+}
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const mentionRe = new Map<string, RegExp>();
+
+/** `appId` as a whole token of `text` (not inside a longer package name). */
+export function mentionsApp(text: string, appId: string): boolean {
+  let re = mentionRe.get(appId);
+  if (!re) {
+    re = new RegExp(`(?<![\\w.])${escapeRe(appId)}(?![\\w]|\\.\\w)`);
+    if (mentionRe.size > 100) mentionRe.clear();
+    mentionRe.set(appId, re);
+  }
+  return text.includes(appId) && re.test(text);
+}
+
+/**
+ * Process ids of `appId` that the log itself names: Android ActivityManager's `Start proc
+ * 1234:com.app/u0a12` and a crash's `Process: com.app, PID: 1234`; iOS RunningBoard's
+ * `[app<application.com.app.1234...>:1234]`.
+ */
+export function learnPids(lines: readonly LogLine[], appId: string, into = new Set<number>()): Set<number> {
+  const id = escapeRe(appId);
+  const patterns = [
+    new RegExp(`Start proc (\\d+):${id}(?:/|:|\\s)`),
+    new RegExp(`Process: ${id}, PID: (\\d+)`),
+    new RegExp(`<application\\.${id}(?:\\.[^>\\s]{0,256})?>:(\\d+)\\]`),
+  ];
+  const pids = into;
+  for (const line of lines) {
+    if (!line.head.includes(appId)) continue;
+    for (const re of patterns) {
+      const m = re.exec(line.head);
+      if (m) pids.add(Number(m[1]));
+    }
+  }
+  return pids;
+}
+
+/**
+ * Learn the app's processes from `lines` into `pids` and `processes`: the ids learnPids finds, and
+ * (iOS) the process names its ids log under, so the app's lines are known after a restart too.
+ */
+export function learnApp(lines: readonly LogLine[], appId: string, pids: Set<number>, processes: Set<string>): void {
+  // A process id the app had is reused by another app's process: forgotten.
+  for (const line of lines) {
+    if (!line.head.includes('Start proc ')) continue;
+    const m = /Start proc (\d+):([A-Za-z0-9_.]{1,256})/.exec(line.head);
+    if (m && m[2] !== appId) pids.delete(Number(m[1]));
+  }
+  learnPids(lines, appId, pids);
+  for (const line of lines) if (line.pid !== undefined && line.process !== undefined && pids.has(line.pid)) processes.add(line.process);
+}
+
+export interface AppFilter {
+  appId: string;
+  pids: ReadonlySet<number>;
+  /** iOS process names (the app's executable). */
+  processes: ReadonlySet<string>;
+}
+
+/** The line is the app's: one of its processes wrote it, or it names the app. A continuation line follows the line before it. */
+export function isAppLine(line: LogLine, filter: AppFilter): boolean {
+  if (line.pid !== undefined && filter.pids.has(line.pid)) return true;
+  if (line.process !== undefined && filter.processes.has(line.process)) return true;
+  return mentionsApp(line.head, filter.appId);
+}
+
+// Where a crash or app-not-responding report starts.
+const CRASH_START = [
+  /\bFATAL EXCEPTION\b/, // Android Java/Kotlin crash (AndroidRuntime)
+  /\bANR in \S+/, // Android app not responding (ActivityManager)
+  /\*\*\* \*\*\* \*\*\* \*\*\* \*\*\*/, // Android native crash (DEBUG / tombstone)
+  /Terminating app due to uncaught exception/, // iOS NSException
+  /\bFatal error: /, // Swift runtime trap
+  /\bEXC_(BAD_ACCESS|CRASH|BAD_INSTRUCTION)\b/,
+];
+
+export interface Crash {
+  /** The report's lines, masked. */
+  text: string;
+}
+
+/**
+ * Crash and app-not-responding reports in `lines`: from a start marker, the lines of the same
+ * process (and tag, on Android) that follow, plus continuation lines, up to MAX_CRASH_LINES.
+ * `belongs` says whether a report is the session's (its start line, or any line of it).
+ */
+export function findCrashes(lines: readonly LogLine[], belongs: (report: readonly LogLine[]) => boolean): LogLine[][] {
+  const out: LogLine[][] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const start = lines[i]!;
+    if (!CRASH_START.some((re) => re.test(start.head))) continue;
+    const report = [start];
+    let j = i + 1;
+    for (; j < lines.length && report.length < MAX_CRASH_LINES; j++) {
+      const l = lines[j]!;
+      if (l.pid === undefined && l.process === undefined && l.tag === undefined) {
+        report.push(l);
+        continue;
+      }
+      if (l.pid !== start.pid || l.tag !== start.tag) {
+        // Interleaved lines of other processes do not end the report; a new report does.
+        if (CRASH_START.some((re) => re.test(l.head))) break;
+        continue;
+      }
+      report.push(l);
+    }
+    if (belongs(report)) out.push(report);
+    i = j - 1;
+  }
+  return out;
+}
+
+// Values that look like credentials, whatever their name: masked in every returned line.
+const AUTH_SCHEME = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+// Starts only at the start of a run of token characters, so a line of `-eyJ-eyJ...` is one attempt, not one per `eyJ`.
+const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{0,4096}/g;
+const SECRET_KEY = /token|secret|passw(?:or)?d|pwd|api[-_]?key|private[-_]?key|session[-_]?id|sessionid|(?<![a-z])otp(?![a-z])|authorization|auth[-_]?code|bearer|jwt|credential|cookie/i;
+// A key (at most 64 characters, optionally quoted), a `:` or `=`, and its value: quoted (to the
+// closing quote, at most 512 characters) or bare. Bounded quantifiers only: lines are untrusted.
+const KEY_VALUE = /(["']?)([A-Za-z0-9_.-]{1,64})\1([ \t]{0,4}[:=][ \t]{0,4})("(?:[^"\\\n]|\\.){0,512}"|'(?:[^'\\\n]|\\.){0,512}'|[^\s"'&,;}\]]{1,512})/g;
+
+/** The longest line the patterns run on; the rest is dropped before masking. */
+export const MAX_RAW_LINE_CHARS = 8 * 1024;
+
+/** Mask token-like values: auth scheme values, JWTs, and values of keys that name a secret (`password=`, `"access_token": "..."`). */
+export function maskTokens(text: string): string {
+  return text
+    .replace(AUTH_SCHEME, (_m, scheme: string) => `${scheme} ${REDACTED}`)
+    .replace(JWT, REDACTED)
+    .replace(KEY_VALUE, (m, q: string, key: string, sep: string, value: string) => maskKeyValue(m, q, key, sep, value, true));
+}
+
+function maskKeyValue(m: string, q: string, key: string, sep: string, value: string, again: boolean): string {
+  if (value === REDACTED) return m;
+  if (!SECRET_KEY.test(key)) {
+    // `user=password=hunter2`: the value may hold a key=value of its own (looked at once more).
+    return again && /[:=]/.test(value) ? `${q}${key}${q}${sep}${value.replace(KEY_VALUE, (m2, q2: string, k2: string, s2: string, v2: string) => maskKeyValue(m2, q2, k2, s2, v2, false))}` : m;
+  }
+  const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+  return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
+}
+
+/**
+ * The session's log capture: a private temp directory holding the driver's log file, and the file
+ * offsets `logs` reads from (`marks`).
+ */
+export class HostLogCapture {
+  /** File offsets: where the last act began, and where the last logs call ended. */
+  readonly marks = { act: 0, logs: 0 };
+  /** The app's process ids and (iOS) process names learned so far, and the offset scanned up to. */
+  readonly learned = { pids: new Set<number>(), processes: new Set<string>(), scanned: 0 };
+  /** The driver's start call, which may still run after a start that timed out. */
+  private starting: Promise<void> | undefined;
+
+  private constructor(
+    readonly dir: string,
+    readonly file: string,
+    /** Why there is no capture (the driver cannot, or its start failed); undefined while it runs. */
+    public unavailable: string | undefined,
+  ) {}
+
+  /**
+   * Start `driver`'s log capture into a new private directory. Never rejects: a driver without log
+   * capture, or a start that fails or takes over LOG_START_TIMEOUT_MS, gives a capture that says why.
+   */
+  static async start(driver: Driver, signal: AbortSignal): Promise<HostLogCapture> {
+    let dir: string;
+    try {
+      dir = await mkdtemp(path.join(tmpdir(), 'appolo-host-logs-'));
+    } catch (err) {
+      return new HostLogCapture('', '', `no temp directory for the device log: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    const file = path.join(dir, 'device.log');
+    if (typeof driver.startLogCapture !== 'function') {
+      return new HostLogCapture(dir, file, `the ${driver.device.platform} driver of ${driver.device.id} cannot capture device logs`);
+    }
+    const start = driver.startLogCapture.bind(driver);
+    const starting = Promise.resolve().then(() => start(file));
+    try {
+      const timeout = AbortSignal.timeout(LOG_START_TIMEOUT_MS);
+      const limit = AbortSignal.any([signal, timeout]);
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = (): void =>
+          reject(timeout.aborted && !signal.aborted ? new Error(`log capture did not start within ${LOG_START_TIMEOUT_MS / 1000} s`) : limit.reason);
+        if (limit.aborted) return onAbort();
+        limit.addEventListener('abort', onAbort, { once: true });
+        starting.then(resolve, reject).finally(() => limit.removeEventListener('abort', onAbort));
+      });
+      return new HostLogCapture(dir, file, undefined);
+    } catch (err) {
+      const capture = new HostLogCapture(dir, file, `device log capture failed to start: ${err instanceof Error ? err.message : String(err)}`);
+      capture.starting = starting;
+      return capture;
+    }
+  }
+
+  /** The log file's size now (0 when there is none yet). */
+  async size(): Promise<number> {
+    try {
+      return (await stat(this.file)).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * The complete lines between `from` and the end of the file, at most MAX_LOG_READ_BYTES from the
+   * end back (`cut`: earlier lines of the window were left out). Also returns the end offset.
+   */
+  async read(from: number): Promise<{ lines: string[]; end: number; cut: boolean }> {
+    const size = await this.size();
+    const start = Math.max(Math.min(from, size), size - MAX_LOG_READ_BYTES);
+    const r = await this.readRange(start, size);
+    return { ...r, cut: start > from };
+  }
+
+  /**
+   * The complete lines that start in [from, to): a line `from` falls inside (an offset taken while it
+   * was being written, or a cut window) is left out, and so is a last line without its newline yet.
+   * `end` is the offset after the last line returned (`from` when there is none).
+   */
+  async readRange(from: number, to: number): Promise<{ lines: string[]; end: number }> {
+    if (to <= from) return { lines: [], end: from };
+    const at = from > 0 ? from - 1 : 0; // one byte back: does `from` start a line?
+    const fh = await open(this.file, 'r');
+    let buf: Buffer;
+    try {
+      buf = Buffer.alloc(to - at);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, at);
+      buf = buf.subarray(0, bytesRead);
+    } finally {
+      await fh.close();
+    }
+    const first = from > 0 ? buf.indexOf(0x0a) + 1 : 0; // after the newline that ends the line before (or the partial one)
+    const nl = buf.lastIndexOf(0x0a);
+    if (first <= 0 && from > 0) return { lines: [], end: from };
+    if (nl < first) return { lines: [], end: at + first };
+    const lines = buf.subarray(first, nl).toString('utf8').split(/\r?\n/);
+    return { lines: lines.filter((l) => l.length > 0), end: at + nl + 1 };
+  }
+
+  /**
+   * Learn the app's processes (learnApp) from every line not scanned yet, in chunks of at most
+   * MAX_LOG_READ_BYTES, so a process the log named long before a window is still known.
+   */
+  async learn(appId: string): Promise<void> {
+    const size = await this.size();
+    while (this.learned.scanned < size) {
+      const r = await this.readRange(this.learned.scanned, Math.min(size, this.learned.scanned + MAX_LOG_READ_BYTES));
+      if (r.end <= this.learned.scanned) {
+        // A line longer than a chunk: skipped (the next read starts inside it, so it is left out). Else one still being written.
+        if (size - this.learned.scanned > MAX_LOG_READ_BYTES) {
+          this.learned.scanned += MAX_LOG_READ_BYTES;
+          continue;
+        }
+        break;
+      }
+      learnApp(r.lines.map(parseLogLine), appId, this.learned.pids, this.learned.processes);
+      this.learned.scanned = r.end;
+    }
+  }
+
+  /** Stop the driver's capture (when it runs) and delete the directory. Never rejects. */
+  async stop(driver: Driver): Promise<void> {
+    if (this.starting) {
+      // A start that timed out may still have started the capture: wait briefly, then stop it too.
+      const started = await Promise.race([this.starting.then(() => true, () => false), new Promise<false>((r) => setTimeout(r, 2_000, false).unref())]);
+      if (started) await driver.stopLogCapture?.().catch(() => undefined);
+      this.starting = undefined;
+    } else if (this.unavailable === undefined) await driver.stopLogCapture?.().catch(() => undefined);
+    this.unavailable ??= 'the session ended';
+    if (this.dir) await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export interface LogQuery {
+  since: 'session' | 'last_act' | 'last_logs';
+  scope: 'app' | 'all';
+  minLevel?: LogLevel;
+  /** Case-insensitive substring a returned line must hold (after masking). */
+  match?: string;
+  maxLines: number;
+}
+
+export interface LogResult {
+  lines: string[];
+  /** Lines that passed the filters, before the maxLines tail. */
+  matched: number;
+  /** Lines were left out: earlier than the read window, or over maxLines. */
+  truncated: boolean;
+  crashes: Crash[];
+}
+
+const levelRank = (l: LogLevel | undefined): number => (l === undefined ? -1 : LOG_LEVELS.indexOf(l));
+
+/**
+ * Filter and mask `raw` lines. `filter` is the app filter (undefined: every line). A continuation
+ * line (no header) goes with the line before it. `scrub` masks a line (redactor and session mask);
+ * maskTokens runs after it.
+ */
+export function selectLogLines(raw: readonly string[], query: LogQuery, filter: AppFilter | undefined, scrub: (text: string) => string, cut: boolean): LogResult {
+  const parsed = raw.map(parseLogLine);
+  const pids = new Set(filter?.pids ?? []);
+  const processes = new Set(filter?.processes ?? []);
+  if (filter) learnApp(parsed, filter.appId, pids, processes);
+  const app = filter ? { ...filter, pids, processes } : undefined;
+  const clean = (line: string): string => {
+    // The redactor and mask (literal matching) see the whole line, so a secret is not cut in two first.
+    const scrubbed = scrub(line);
+    const masked = maskTokens(scrubbed.length > MAX_RAW_LINE_CHARS ? scrubbed.slice(0, MAX_RAW_LINE_CHARS) : scrubbed);
+    return masked.length > MAX_LOG_LINE_CHARS ? `${masked.slice(0, MAX_LOG_LINE_CHARS)}…` : masked;
+  };
+  const min = query.minLevel ? levelRank(query.minLevel) : -1;
+  const needle = query.match?.toLowerCase();
+  const kept: string[] = [];
+  let prevKept = false;
+  for (const line of parsed) {
+    const header = line.pid !== undefined || line.tag !== undefined || line.process !== undefined;
+    let keep: boolean;
+    if (!header) keep = prevKept;
+    else {
+      keep = (!app || isAppLine(line, app)) && (min < 0 || levelRank(line.level) >= min);
+      prevKept = keep;
+    }
+    if (!keep) continue;
+    const text = clean(line.raw);
+    if (needle && !text.toLowerCase().includes(needle)) continue;
+    kept.push(text);
+  }
+  const reports = findCrashes(parsed, (report) => !app || report.some((l) => isAppLine(l, app)));
+  const crashes = reports.slice(-MAX_CRASHES).map((r) => ({ text: r.map((l) => clean(l.raw)).join('\n') }));
+  const tail = kept.slice(-query.maxLines);
+  return { lines: tail, matched: kept.length, truncated: cut || tail.length < kept.length, crashes };
+}

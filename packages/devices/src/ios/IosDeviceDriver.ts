@@ -14,7 +14,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { driverRoot } from '../core/driver-root.js';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
 import type { DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
@@ -93,7 +93,7 @@ export interface IosDeviceDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
 
 /** Locate the device build: APPOLO_IOS_DEVICE_XCTESTRUN, else the first `.xctestrun` in the device derived data. */
 export function resolveIosDeviceArtifacts(env: NodeJS.ProcessEnv = process.env): IosDeviceArtifacts {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+  const root = driverRoot(import.meta.url);
   const products = join(root, 'drivers/ios/.derived-data-device/Build/Products');
   let xctestrun = env['APPOLO_IOS_DEVICE_XCTESTRUN'];
   if (!xctestrun) {

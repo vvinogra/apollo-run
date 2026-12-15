@@ -39,7 +39,7 @@ The full DSL is in [docs/how-it-works.md](docs/how-it-works.md#2-the-test-dsl) a
 
 ## Install
 
-Requirements: Node 22.12+; for Android the Android SDK (`adb` on `PATH`); for iOS Xcode 16+ and the iOS runner (below).
+Requirements: Node 22.12+; for Android the Android SDK (`adb` on `PATH`); for iOS Xcode 16+.
 
 ```bash
 npm install -g appolo-run               # the `appolo-run` and `appolo` commands
@@ -48,7 +48,7 @@ export APPOLO_ALLOW_HELPER_INSTALL=1    # consent to install the on-device drive
 export ANTHROPIC_API_KEY=...            # or another provider's key
 ```
 
-The npm package ships the Android driver APKs with their SHA-256 compiled in, so Android needs no build. The iOS runner is built on your Mac from a checkout (`scripts/build-drivers-ios.sh`, which needs `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2`) and found through `APPOLO_IOS_RUNNER_APP` (simulators) or `APPOLO_IOS_DEVICE_XCTESTRUN` (devices); see [drivers/README.md](drivers/README.md) and [docs/ios-real-devices.md](docs/ios-real-devices.md).
+The npm package ships the Android driver APKs and the iOS simulator runner (Apple silicon and Intel), with their SHA-256 compiled in, so Android emulators and devices and iOS simulators need no build. Real iPhones and iPads need a runner signed with your own Apple team: build it on your Mac from a checkout (`scripts/build-drivers-ios.sh --device`, which needs `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2`) and point to it with `APPOLO_IOS_DEVICE_XCTESTRUN`; see [docs/ios-real-devices.md](docs/ios-real-devices.md).
 
 Name the model to use. There is no default, so without this `appolo run` stops with `No model for role "planner"` (exit 2). Put it in your user config, `~/.config/appolo/config.yaml`:
 

@@ -13,7 +13,7 @@ npx appolo-run --help          # run without installing
 npm install -g appolo-run      # or install the `appolo-run` and `appolo` commands
 ```
 
-For Android you need the Android SDK (`adb` on `PATH`). The on-device driver APKs ship in this package, and their SHA-256 checksums are compiled in, so nothing has to be built. For iOS simulators and devices you need Xcode 16+ and the iOS runner, which you build from a checkout (`scripts/build-drivers-ios.sh`) and point to with `APPOLO_IOS_RUNNER_APP`; see [drivers/README.md](https://github.com/vvinogra/appolo-run/blob/main/drivers/README.md).
+For Android you need the Android SDK (`adb` on `PATH`); for iOS simulators Xcode 16+. The Android driver APKs and the iOS simulator runner ship in this package with their SHA-256 checksums compiled in, so nothing has to be built. To use your own Android driver build instead, set `APPOLO_ANDROID_DRIVER_APK`, `APPOLO_ANDROID_TEST_APK` and their checksums (`APPOLO_ANDROID_DRIVER_SHA256`, `APPOLO_ANDROID_TEST_SHA256`). Real iPhones and iPads need a runner signed with your own Apple team, so it cannot ship here: build it on your Mac from a checkout (`scripts/build-drivers-ios.sh --device`) and point to it with `APPOLO_IOS_DEVICE_XCTESTRUN`; see [docs/ios-real-devices.md](https://github.com/vvinogra/appolo-run/blob/main/docs/ios-real-devices.md).
 
 ```bash
 export APPOLO_ALLOW_HELPER_INSTALL=1         # consent to install the on-device driver

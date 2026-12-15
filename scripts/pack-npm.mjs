@@ -5,7 +5,7 @@
 // belongs to an unrelated project, so nothing here may ever install them from
 // the registry. Instead the CLI and every workspace package it uses are bundled
 // into one file, dist/bin.js. Third-party dependencies stay external and are
-// listed in the package's own dependencies at the versions the lockfile tested.
+// pinned in the package's own dependencies to the exact versions the lockfile tested.
 // Runtime assets that the code finds relative to its own file sit next to dist/:
 //
 //   dist/bin.js        the CLI (bin `appolo-run` and `appolo`), from packages/cli
@@ -15,11 +15,12 @@
 //   proto/appolo/      driver.proto (gRPC to the on-device drivers)
 //   skills/            the agent skills `appolo mcp install --skills` copies
 //   drivers/android/   the driver APKs and appolo-checksums.json, with --android-dir
+//   drivers/ios/       the simulator runner app and appolo-checksums.json, with --ios-dir
 //
 // Run after `npm run build` (and, for a release, after the driver build and
 // scripts/pin-helper-checksums.mjs, so the checksums are compiled in).
 //
-// Usage: node scripts/pack-npm.mjs [--version <semver>] [--android-dir <dir>] [--out <dir>]
+// Usage: node scripts/pack-npm.mjs [--version <semver>] [--android-dir <dir>] [--ios-dir <dir>] [--out <dir>]
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -29,7 +30,7 @@ import { parseArgs } from 'node:util';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { values: args } = parseArgs({
-  options: { version: { type: 'string' }, 'android-dir': { type: 'string' }, out: { type: 'string' } },
+  options: { version: { type: 'string' }, 'android-dir': { type: 'string' }, 'ios-dir': { type: 'string' }, out: { type: 'string' } },
   strict: true,
 });
 const rootPkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -92,7 +93,7 @@ const dependencies = {};
 for (const name of [...externals].filter((n) => !builtins.has(n)).sort()) {
   const manifest = path.join(root, 'node_modules', name, 'package.json');
   if (!existsSync(manifest)) fail(`dependency ${name} is not installed: run npm ci`);
-  dependencies[name] = `^${JSON.parse(readFileSync(manifest, 'utf8')).version}`;
+  dependencies[name] = JSON.parse(readFileSync(manifest, 'utf8')).version;
 }
 
 // 3. Runtime assets, at the paths the code looks for them relative to dist/bin.js.
@@ -114,6 +115,16 @@ if (args['android-dir']) {
   for (const f of files) if (!existsSync(path.join(dir, f))) fail(`${path.join(dir, f)} is missing: run scripts/build-drivers-android.sh`);
   mkdirSync(path.join(out, 'drivers/android'), { recursive: true });
   for (const f of files) cpSync(path.join(dir, f), path.join(out, 'drivers/android', f));
+}
+
+if (args['ios-dir']) {
+  const dir = path.resolve(args['ios-dir']);
+  const runner = 'appolo-ios-test-Runner.app';
+  for (const f of [runner, 'appolo-checksums.json']) if (!existsSync(path.join(dir, f))) fail(`${path.join(dir, f)} is missing: run scripts/build-drivers-ios.sh --universal`);
+  mkdirSync(path.join(out, 'drivers/ios'), { recursive: true });
+  // npm pack leaves symlinks out; so does the runner's integrity hash, so the shipped bundle still matches.
+  cpSync(path.join(dir, runner), path.join(out, 'drivers/ios', runner), { recursive: true, verbatimSymlinks: true });
+  cpSync(path.join(dir, 'appolo-checksums.json'), path.join(out, 'drivers/ios/appolo-checksums.json'));
 }
 
 // 4. NOTICE, plus the original headers of the ported files the bundle includes (the bundler drops comments).
@@ -159,6 +170,22 @@ const pkg = {
 writeFileSync(path.join(out, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
 
 const listing = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: out, encoding: 'utf8' });
-const [{ entryCount, unpackedSize }] = JSON.parse(listing);
-console.log(`appolo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver included' : ', no Android driver (--android-dir)'}`);
+const [{ entryCount, unpackedSize, files: packed }] = JSON.parse(listing);
+// The driver checksums cover every regular file: one that npm would leave out of the tarball
+// (npm skips some names) would make the installed helper fail its check on the user's machine.
+const inTarball = new Set(packed.map((f) => f.path));
+for (const file of walk(path.join(out, 'drivers'))) {
+  const rel = path.relative(out, file).split(path.sep).join('/');
+  if (!inTarball.has(rel)) fail(`npm pack would leave out ${rel}, so the shipped driver would not match its checksum`);
+}
+
+function walk(dir) {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) return walk(p);
+    return e.isFile() ? [p] : [];
+  });
+}
+console.log(`appolo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
 if (!readdirSync(path.join(out, 'skills')).length) fail('no skills copied');

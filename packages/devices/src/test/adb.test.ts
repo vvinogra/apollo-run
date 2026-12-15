@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { Adb, parseAdbDevices } from '../android/adb.js';
+import { Adb, ANDROID_DRIVER_PACKAGE, parseAdbDevices } from '../android/adb.js';
 import { quoteDeviceArg, assertAppId } from '../core/quote.js';
 import { discoverAndroid, discoverIos } from '../discovery.js';
 import { Simctl } from '../ios/simctl.js';
@@ -32,6 +32,27 @@ test('install failure printed with exit 0 is still a failure', async () => {
   host.hooks.push(() => ({ code: 0, stdout: 'Failure [INSTALL_FAILED_VERSION_DOWNGRADE]', stderr: '' }));
   const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
   await assert.rejects(adb.install('s', '/x.apk'), /INSTALL_FAILED_VERSION_DOWNGRADE/);
+});
+
+test('a helper signed with another key is uninstalled and installed again; other failures are not retried', async () => {
+  const host = new FakeHost();
+  let installs = 0;
+  host.hooks.push(({ args }) => {
+    if (!args.includes('install')) return undefined;
+    installs++;
+    return installs === 1 ? { code: 1, stdout: '', stderr: 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]' } : undefined;
+  });
+  const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
+  await adb.installHelperApk('s', ANDROID_DRIVER_PACKAGE, '/x.apk');
+  assert.equal(installs, 2);
+  assert.ok(host.adbCommands().includes(`uninstall ${ANDROID_DRIVER_PACKAGE}`));
+  await assert.rejects(adb.installHelperApk('s', 'com.example.app', '/x.apk'), /not an appolo helper package/);
+
+  const other = new FakeHost();
+  other.hooks.push(({ args }) => (args.includes('install') ? { code: 1, stdout: '', stderr: 'Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]' } : undefined));
+  const adb2 = new Adb({ adbPath: 'adb', run: other.run, env: {} });
+  await assert.rejects(adb2.installHelperApk('s', ANDROID_DRIVER_PACKAGE, '/x.apk'), /INSUFFICIENT_STORAGE/);
+  assert.ok(!other.adbCommands().some((c) => c.startsWith('uninstall')));
 });
 
 test('discovery: adb devices and simctl list', async () => {

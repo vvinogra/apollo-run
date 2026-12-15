@@ -18,15 +18,26 @@ The project SHALL publish exactly one npm package, `appolo-run`, whose bins `app
 - **THEN** packing fails
 
 ### Requirement: Packaged runtime assets
-The package SHALL ship the agent prompts, the report viewer's page and browser modules, the driver protocol, the agent skills and, in a release, the Android driver APKs with their checksum manifest, at paths the bundled code finds relative to itself; the code SHALL keep finding them in a checkout. A release SHALL compile the Android driver checksums into the bundle.
+The package SHALL ship the agent prompts, the report viewer's page and browser modules, the driver protocol, the agent skills and, in a release, the Android driver APKs and the iOS simulator runner (arm64 and x86_64) with their checksum manifests, at paths the bundled code finds relative to itself; the code SHALL keep finding them in a checkout.
 
 #### Scenario: Skills from the installed package
 - **WHEN** `appolo mcp install --client claude-code --with-skills` runs from an installed package
 - **THEN** it copies the skills shipped in the package, and the entry points at the installed `dist/bin.js`
 
+#### Scenario: iOS simulator runner from the package
+- **WHEN** a released package runs on an iOS simulator with no `APPOLO_IOS_RUNNER_APP` set
+- **THEN** it installs the runner shipped in the package, checked against the compiled-in checksum
+
 #### Scenario: Android driver from the package
 - **WHEN** a released package runs on Android with no `APPOLO_ANDROID_DRIVER_APK` set
 - **THEN** it installs the driver APKs shipped in the package, checked against the compiled-in checksums
+
+### Requirement: Shipped drivers are verified
+A release SHALL compile the shipped drivers' checksums into the bundle, and packing SHALL fail when the tarball would leave out a file of a shipped driver. The runner for real iOS devices SHALL NOT be shipped, since it must be signed with the user's own Apple team.
+
+#### Scenario: A driver file npm would skip
+- **WHEN** a shipped driver contains a file that `npm pack` leaves out
+- **THEN** packing fails, instead of publishing a driver that fails its checksum on install
 
 ### Requirement: Releases from version tags
 A pushed tag `v<semver>` SHALL publish that version with npm provenance, under the `latest` dist-tag, or `next` for a prerelease, after the tests pass. A manual run SHALL do everything except the upload.

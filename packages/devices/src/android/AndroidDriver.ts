@@ -14,6 +14,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { driverRoot } from '../core/driver-root.js';
 import {
   APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
@@ -73,7 +74,7 @@ export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): A
   // The npm package `appolo-run` ships the APKs in drivers/android/, next to its bundled dist/bin.js.
   const packaged = resolve(here, '../drivers/android');
   const shipped = existsSync(join(packaged, 'app-debug.apk'));
-  const out = join(resolve(here, '../../../..'), 'drivers/android/app/build/outputs/apk');
+  const out = join(driverRoot(import.meta.url), 'drivers/android/app/build/outputs/apk');
   const driverApk = env['APPOLO_ANDROID_DRIVER_APK'] ?? (shipped ? join(packaged, 'app-debug.apk') : join(out, 'debug/app-debug.apk'));
   const testApk = env['APPOLO_ANDROID_TEST_APK'] ?? (shipped ? join(packaged, 'app-debug-androidTest.apk') : join(out, 'androidTest/debug/app-debug-androidTest.apk'));
   return {
@@ -197,7 +198,7 @@ export class AndroidDriver extends GrpcDriverBase {
         [ANDROID_TEST_PACKAGE, this.artifacts.testApk, this.artifacts.testSha256],
       ] as const) {
         await installHelper(installs, { packageId, file, sha256 }, this.helperInstall.allowUnverified,
-          (f) => this.adb.install(this.serial, f, signal), signal);
+          (f) => this.adb.installHelperApk(this.serial, packageId, f, signal), signal);
       }
     } catch (e) {
       if (signal.aborted) throw e;

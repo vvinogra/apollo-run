@@ -1,29 +1,13 @@
 # appolo-run
 
-AI agentic QA testing for Android and iOS apps. Write tests in plain language, let an LLM agent drive real devices, and get results you can trust in CI.
+[![ci](https://github.com/vvinogra/appolo-run/actions/workflows/ci.yml/badge.svg)](https://github.com/vvinogra/appolo-run/actions/workflows/ci.yml)
+[![devices](https://github.com/vvinogra/appolo-run/actions/workflows/devices.yml/badge.svg)](https://github.com/vvinogra/appolo-run/actions/workflows/devices.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-It runs today on Android emulators and devices, iOS simulators, and iPhones and iPads on iOS 18 or newer. The appolo packages are not published to npm yet, so you run it from a checkout (see [Install](#install)).
-
-**[How it works](docs/how-it-works.md)** explains the whole path from a YAML test to the reports.
-
-## What you get
-
-- **YAML tests** with plain-language steps, deterministic `assert:` checks, device steps (biometrics, network, push, images, one-time codes), sub-flows, data-driven params, tags, suites, env files and secrets that never reach a prompt or a report.
-- **Multi-device tests**: two or more devices in one test, each step on its role's device, with values shared between them.
-- **An agent loop** that observes, plans, grounds and acts, in a fast `flash` profile or a `pro` profile with pre-action validation and an independent verifier.
-- **Any model provider**: Anthropic, OpenAI, Google, Vertex AI, Bedrock, Ollama or any OpenAI-compatible endpoint, chosen per role.
-- **A replay cache**: passing steps replay with no model call, and a step whose screen changed runs live and heals its own entry.
-- **CI output**: JUnit XML, `summary.json`, `summary.md`, CI exit codes, retries with flaky tagging, sharding across devices, time, cost and action budgets.
-- **Reports**: a local report viewer with step timelines, screenshots, video in step with the steps and Android network capture (HAR), with secrets masked.
-- **An MCP server** for coding agents: run YAML tests, or let the agent drive the device itself (host-agent mode, no API key).
-
-## A test
+**AI agentic QA testing for Android and iOS apps.** Write tests in plain language. An LLM agent runs them on real devices and simulators, and your CI gets results it can trust.
 
 ```yaml
 name: Log in with a valid account
-tags: [smoke, auth]
-timeout_s: 180
-max_cost_usd: 0.30
 steps:
   - Tap "Sign in"
   - Enter ${secrets.email} in the email field
@@ -31,101 +15,172 @@ steps:
   - Tap "Continue"
   - assert:
       visible: "Home"
-expected_state:
-  - The home screen greets the signed-in user by first name
 ```
 
-The full DSL is in [docs/how-it-works.md](docs/how-it-works.md#2-the-test-dsl) and [packages/spec](packages/spec/README.md). [examples/](examples) is a complete workspace.
+- **No selectors or page objects to maintain.** Describe what a user does, and the agent finds the buttons.
+- **Cheap to run again.** Steps that passed last time replay with no model call (once the env file names your app build).
+- **Made for CI.** It writes JUnit, exits with the right code, retries flaky tests, splits tests across devices, and stops at a cost limit.
 
-## Install
+[Quickstart](#quickstart) · [Why appolo-run](#why-appolo-run) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
 
-Requirements: Node 22.12+; for Android the Android SDK (adb) and JDK 17 to build the driver; for iOS Xcode 16+, `protoc`, `protoc-gen-swift` and `protoc-gen-grpc-swift-2` (see [drivers/README.md](drivers/README.md)).
+## Why appolo-run
+
+| | |
+| --- | --- |
+| **Reruns cost almost nothing** | Steps that passed before replay from a cache with no model call. When the screen changed, that step runs live and updates its own cache entry. The cache is tied to the exact app build, so it is used when the env file names that build (`app_file`). ([replay cache](docs/how-it-works.md#7-replay-cache-and-self-heal)) |
+| **A pass means it passed** | `assert:` checks (visible, text equals, and more) run without a model, and a failed one fails the test whatever the model says. The `pro` profile checks each action before it runs and has a separate verifier judge the result. ([agent loop](docs/how-it-works.md#5-the-agent-loop)) |
+| **Built for CI** | JUnit XML, `summary.json`, `summary.md` and exit codes 0, 1 and 2. Retries mark flaky tests. `--shards` spreads tests across devices into one report. Each test can cap its time, cost and number of actions, and each run is capped at $20 by default. ([budgets](docs/how-it-works.md#6-budgets)) |
+| **Use any model** | Anthropic, OpenAI, Google, Vertex AI, Bedrock, Ollama or any OpenAI-compatible endpoint. You can choose a model for each role (planner, grounder, verifier). ([models](docs/how-it-works.md#4-models)) |
+| **Real devices, both platforms** | Android emulators and phones, iOS simulators, and iPhones and iPads on iOS 18 or newer. One test can use several devices at once, for example a chat between two phones. ([devices](docs/how-it-works.md#3-devices-and-drivers)) |
+| **More than taps** | Deterministic device steps for biometrics, network conditions, push notifications, camera and gallery images and one-time codes (TOTP or email inbox). If you allow it, the agent can also rotate the screen and change location, dark mode and locale. Tests can use reusable flows, data-driven params, tags and suites. ([test DSL](docs/how-it-works.md#2-the-test-dsl)) |
+| **Works inside your coding agent** | One command adds it to Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI. Your agent can run tests, or drive the phone itself with no API key. ([MCP](#use-it-from-your-coding-agent-mcp)) |
+| **Reports you can debug from** | A local report viewer with step timelines, screenshots, video in step with the steps (`--record-video`) and Android network capture (HAR, `--capture-network`). ([reports](docs/how-it-works.md#8-reports)) |
+| **Secrets stay secret** | The model only ever sees `${secrets.email}`, never the value. Values are masked in every report, and a test that uses secrets is not recorded on video. Processes start without a shell, and device commands go through an allowlist. ([security](SECURITY.md)) |
+
+## Quickstart
+
+You need Node 22.12+ and, for Android, the Android SDK (adb) and JDK 17. For iOS you need a Mac with Xcode 16+ ([drivers/README.md](drivers/README.md) lists the extra tools).
+
+> **Not on npm yet.** A one-command install is on its way. Until then, run appolo from a checkout as shown below. Never install `@appolo/*` from the npm registry: that scope belongs to an unrelated project.
+
+**1. Install** (once per machine):
 
 ```bash
 git clone https://github.com/vvinogra/appolo-run && cd appolo-run
 npm ci && npm run build
-scripts/build-drivers-android.sh        # and/or scripts/build-drivers-ios.sh on macOS
-export APPOLO_ALLOW_HELPER_INSTALL=1    # consent to install the on-device driver
-export ANTHROPIC_API_KEY=...            # or another provider's key
+scripts/build-drivers-android.sh       # and/or scripts/build-drivers-ios.sh on a Mac
+alias appolo="node '$PWD/packages/cli/dist/bin.js'"   # or run that node command directly
 ```
 
-Name the model to use. There is no default, so without this `appolo run` stops with `No model for role "planner"` (exit 2). Put it in your user config, `~/.config/appolo/config.yaml`:
-
-```yaml
-models:
-  default: anthropic/claude-sonnet-5-5   # any provider/model; see packages/providers
-```
-
-`APPOLO_MODEL=anthropic/claude-sonnet-5-5` in the environment works too. Then, from your app's appolo workspace:
+**2. Set up your project**, from your app's repository:
 
 ```bash
-node /path/to/appolo-run/packages/cli/dist/bin.js run --platform android
+appolo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+export ANTHROPIC_API_KEY=...            # the key for the provider you picked
+export APPOLO_ALLOW_HELPER_INSTALL=1    # lets appolo install its driver on the device
 ```
 
-Inside the checkout, `npm exec --no -- appolo run ...` works too once `npm ci` has run again after the first build (npm links the `appolo` bin only when `dist/bin.js` exists; `--no` stops npm from fetching an unrelated `appolo` package from the registry instead). The examples below write `appolo` for whichever of these you use, or an alias to it. [drivers/README.md](drivers/README.md) covers the driver builds, and [docs/ios-real-devices.md](docs/ios-real-devices.md) covers signing the runner for a real iPhone or iPad.
+`init` creates `.appolo/env/dev.yaml` (your app) and `.appolo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/appolo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.appolo/cache/` to your `.gitignore`.
 
-**Not on npm.** The `@appolo` scope on the npm registry belongs to an unrelated project. Never install `@appolo/*` (or `npx @appolo/...`) from the registry: build from a checkout. Every workspace package is `"private": true`, and CI checks it.
+Install your app on the device yourself, or set `app_file:` in `dev.yaml` to your APK or app build. appolo then installs it before the first test, and the replay cache starts working.
 
-## Run
+**3. Check and run:**
+
+```bash
+appolo doctor     # checks tools, devices, the driver, the model and keys, and says how to fix each problem
+appolo run        # with an emulator, simulator or phone connected
+```
+
+Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). The [report viewer](docs/how-it-works.md#8-reports) has no CLI command yet; a one-line `node` command starts it.
+
+## Writing tests
+
+```yaml
+name: Check out with a promo code
+tags: [checkout]
+timeout_s: 300
+max_cost_usd: 0.60
+setup:
+  - flow: open-app                     # reusable sub-flows
+  - flow: login
+    with: { email: "${secrets.email}", password: "${secrets.password}" }
+steps:
+  - Add the first product on the home screen to the cart
+  - Open the cart and tap "Checkout"
+  - Enter ${variables.promo_code} in the promo code field
+  - Tap "Apply"
+  - assert:
+      text_equals: { target: "Discount", value: "-10%" }
+expected_state:
+  - The order total reflects the 10% discount
+```
+
+Plain-language steps go to the agent. `assert:` and `device:` steps are deterministic and use no model. [examples/](examples) is a complete workspace with env files, flows, suites, a multi-device test and Face ID. The full DSL is in [docs/how-it-works.md](docs/how-it-works.md#2-the-test-dsl).
+
+## Running
 
 ```bash
 appolo run                                   # every test, default env
 appolo run auth/login.yaml --env staging     # one test, another env
 appolo run --suite smoke --platform ios      # a suite on iOS only
 appolo run --tag smoke --shards 2 --retries 1 --record-video
+appolo run --profile pro                     # validate each action, independent verifier
 ```
 
-`appolo run` writes `junit.xml`, `summary.md`, `summary.json` and per-test events, screenshots and videos to `./artifacts`, and exits 0 (passed), 1 (a test failed), 2 (config or infrastructure error, or a cancelled run) or 130 (a second Ctrl-C). `appolo --help` lists every flag. [examples/ci](examples/ci/README.md) has a GitHub Actions workflow for an Android emulator, and [packages/cli](packages/cli/README.md) has the details of selection, opt-ins, device reset and video.
+Exit codes: 0 means passed, 1 means a test failed, 2 means a config or infrastructure error (also a cancelled run, or one where every test was skipped), and 130 means a second Ctrl-C. `appolo --help` lists every flag.
 
-## Coding agents
+**In CI**, [examples/ci](examples/ci/README.md) has a ready GitHub Actions workflow. It boots an Android emulator, runs the tests, uploads the reports and fails the job when a test fails.
+
+## Use it from your coding agent (MCP)
+
+appolo-run includes an MCP server, so Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI can test your app while it writes the code.
+
+**Set it up with one command** (after the Quickstart install):
 
 ```bash
-appolo mcp install --client claude-code      # or codex, cursor, vscode, windsurf, gemini
-appolo mcp install --client claude-code --with-skills
+appolo mcp install --client claude-code                # or codex, cursor, vscode, windsurf, gemini
+appolo mcp install --client claude-code --with-skills  # also add skills for writing and fixing tests
+appolo mcp install --client cursor --dry-run           # show the change first
 ```
 
-This adds the appolo MCP server to your agent's user config, and `--with-skills` adds the [skills](skills/) for writing, running and fixing tests. The agent can then run YAML tests (`run_test`, `run_suite`, `get_run`, `inspect_trace`) or drive a device itself (`acquire_device`, `observe`, `act`, `release_device`). Run the install from a checkout after `npm run build`: the entry points at this machine's node and checkout, so keep it out of committed project files (`--scope project` warns). See [packages/mcp/README.md](packages/mcp/README.md).
+This adds an `appolo` entry to your agent's user config and keeps every other entry. It backs the file up first, and running it again changes nothing. Restart the agent afterwards.
 
-## Where it comes from
+**The environment:** set `APPOLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `appolo mcp install` keeps an `env` you add to the entry.
 
-appolo-run combines two Apache-2.0 projects and fixes what both were missing:
+**Or add it by hand.** The entry runs this checkout's CLI with `mcp serve`, using absolute paths, because the agent may not have your `PATH`. For Claude Code, Cursor, Windsurf and Gemini CLI it looks like this:
 
-- From **finalrun-agent**: YAML tests, native Android and iOS gRPC drivers, video-synced reports, secret placeholders, coding-agent skills.
-- From **google/artemis** (ideas, no code): Flash and Pro agent profiles, pre-action validation, an independent verdict, context compression, an MCP server, a device pool.
-- New here: deterministic assertions, record and replay with self-healing, time and cost budgets, JUnit and correct exit codes, sharding, multi-device tests, environment actions, iOS real devices, host-agent mode, provider-neutral models and secure defaults.
-
-## Repository layout
-
-| Path | What |
-| --- | --- |
-| `packages/spec` | YAML test DSL, env files, secrets |
-| `packages/agent` | agent loop: Flash and Pro profiles, planner, grounder, validator, verifier |
-| `packages/devices` | `Driver` interface, Android and iOS adapters, device pool |
-| `packages/providers` | model routing per role, timeouts, cost |
-| `packages/assertions` | deterministic `assert:` checks |
-| `packages/replay` | replay cache |
-| `packages/runner` | runs, budgets, retries, sharding, reports, exit codes |
-| `packages/otp`, `packages/network`, `packages/security` | one-time codes, network capture, secure defaults |
-| `packages/cli`, `packages/mcp`, `packages/report-web` | the `appolo` command, the MCP server, the report viewer |
-| `drivers/`, `proto/appolo` | native on-device gRPC drivers and their protocol |
-| `openspec/specs` | the requirements each part implements |
-
-## Contributing
-
-```bash
-npm ci && npm run build && npm test
-npm run lint && npm run spec:validate
-npm i -g @beads/bd @fission-ai/openspec @colbymchenry/codegraph   # project tooling, once per machine
+```json
+{
+  "mcpServers": {
+    "appolo": {
+      "command": "/usr/local/bin/node",
+      "args": ["/path/to/appolo-run/packages/cli/dist/bin.js", "mcp", "serve"],
+      "env": { "APPOLO_ALLOW_HELPER_INSTALL": "1" }
+    }
+  }
+}
 ```
 
-| Tool | Role here |
-|---|---|
-| [beads](https://github.com/gastownhall/beads) (`bd`) | Issue tracker for agents: `bd ready` lists open work. |
-| [OpenSpec](https://github.com/Fission-AI/OpenSpec) | Requirements in `openspec/specs/`; new behaviour starts as a change proposal in `openspec/changes/`. |
-| [CodeGraph](https://github.com/colbymchenry/codegraph) | Local code graph for agents (`codegraph init .`; `.codegraph/` is gitignored). |
-| [Orca](https://github.com/stablyai/orca) | Runs coding agents in parallel worktrees; configured by `orca.yaml`. |
+VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_servers.appolo]`). [packages/mcp/README.md](packages/mcp/README.md#install) lists each client's file and format. The server finds the appolo workspace from the directory the agent starts it in. The Cursor entry and VS Code's project entry pass `--workspace ${workspaceFolder}` for you. These paths are specific to your machine, so keep the entry in your user config and out of committed project files.
 
-Agent configuration is committed: `.mcp.json` and `.codex/config.toml` wire up the CodeGraph MCP server, `.claude/settings.json` primes beads at session start, OpenSpec skills are in `.claude/skills` and `.agents/skills`. [AGENTS.md](AGENTS.md) has the workflow, and [SECURITY.md](SECURITY.md) the threat model.
+**What your agent can do with it:**
+
+| Mode | Tools | What happens |
+| --- | --- | --- |
+| **1. Run YAML tests** | `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then appolo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
+| **2. Drive the device itself** | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No appolo API key or budget is needed. Every action goes through the same safety checks as a run. |
+| Both | `diagnose`, `version` | `diagnose` checks the machine and says how to fix each problem. |
+
+Things to ask your agent: *"write a login test for my app and run it on the emulator"*, *"the checkout test fails, find out why and fix it"*, *"open the app and check the settings screen in dark mode"*.
+
+Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. See [packages/mcp/README.md](packages/mcp/README.md).
+
+## How it compares
+
+appolo-run started from two Apache-2.0 projects, [finalrun-agent](https://github.com/final-run/finalrun-agent) and [google/artemis](https://github.com/google/artemis), and adds what both were missing:
+
+| | finalrun-agent | artemis | appolo-run |
+| --- | :---: | :---: | :---: |
+| YAML tests with env files and secrets | ✓ | | ✓ |
+| Android and iOS simulators | ✓ | Android only | ✓ |
+| Real iPhones and iPads | | | ✓ |
+| Fast and thorough agent profiles, independent verifier | | ✓ | ✓ |
+| Deterministic assertions | | | ✓ |
+| Replay cache with self-healing | | | ✓ |
+| Time and cost budgets | | | ✓ |
+| JUnit, correct exit codes, retries, sharding | | | ✓ |
+| Multi-device tests | | | ✓ |
+| MCP server, host-agent mode with no API key | | MCP only | ✓ |
+
+The table compares the two projects as they were in December 2026, when appolo-run started. appolo-run reuses finalrun-agent's test format, its drivers and its report design. From artemis it takes ideas only, rewritten from scratch, with no copied code. [NOTICE](NOTICE) has the attributions.
+
+## Learn more
+
+- [How it works](docs/how-it-works.md): from a YAML test to the reports, part by part.
+- [iOS real devices](docs/ios-real-devices.md): signing the runner for an iPhone or iPad.
+- [CLI reference](packages/cli/README.md), [MCP server](packages/mcp/README.md), [drivers](drivers/README.md).
+- [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, the repository layout and the project tooling.
+- [SECURITY.md](SECURITY.md): the threat model.
 
 ## License
 

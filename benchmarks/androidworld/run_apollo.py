@@ -482,7 +482,7 @@ def _device_entries(serial: str, path: str) -> list[str]:
   code, out, err = _adb_shell(serial, 'ls', '-A', path)
   if code == 0:
     return out.split()
-  if 'No such file' in err:
+  if f'{path}: No such file' in err:
     return []
   raise _AdbUnsure(f'ls {path} -> {code} {(out + err).strip()[:200]}')
 
@@ -535,8 +535,8 @@ def _keep_app_snapshots(serial: str, *, refresh_copy: bool) -> None:
     saved = _device_entries(serial, copy)
     if not saved and _device_entries(serial, old):
       # A refresh stopped between its two renames: the previous copy is still whole.
-      _adb_ok(serial, 'rm', '-rf', copy)
-      _adb_ok(serial, 'mv', old, copy)
+      if not (_adb_ok(serial, 'rm', '-rf', copy) and _adb_ok(serial, 'mv', old, copy)):
+        raise _AdbUnsure(f'could not move {old} back to {copy}')
       saved = _device_entries(serial, copy)
   except _AdbUnsure as e:
     print(f'  warning: could not check AndroidWorld\'s saved app data ({e}); leaving it as it is', flush=True)
@@ -789,7 +789,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
       infra_in_a_row = infra_in_a_row + 1 if record.get('infra_error') else 0
       if infra_in_a_row >= _MAX_INFRA_ERRORS_IN_A_ROW:
         raise InfraErrorsError(f'{infra_in_a_row} tasks in a row ended in an apollo infrastructure '
-                               f'error (last: {record["error"][:200]})')
+                               f'error (last: …{record["error"][-200:]})')
 
   _write_summary(out)
 

@@ -65,8 +65,8 @@ Your API key stays in your shell: the scripts read it from the environment and n
    stop, a refused action or an over-long prompt) or without a result counts as a harness error too,
    since the agent never got a fair try. A network that hangs until the task's own time runs out is
    not caught: that task counts as a failure. If the emulator goes away for good, or three tasks in
-   a row end in a harness error (network down, wrong key), the run stops; fix the cause and run the
-   same command to carry on.
+   a row end in such an apollo error (network down, wrong key), the run stops; fix the cause and run
+   the same command to carry on.
 
    AndroidWorld keeps each app's starting data in `/data/data/android_world/snapshots` on the
    emulator, and Android deletes that folder on a cold boot. The harness keeps a copy in

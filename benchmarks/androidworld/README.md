@@ -61,16 +61,18 @@ Your API key stays in your shell: the scripts read it from the environment and n
    It takes several hours (each task is a few minutes). Stop it any time with Ctrl-C: the next run
    with the same `--output_dir` skips the tasks already scored and runs again the ones that ended in
    a harness error. An unsuccessful task that apollo ended in an error with no verdict (the model
-   API unreachable or still failing after its retries, the device lost; not a budget, timeout or
-   policy stop) or without a result counts as a harness error too, since the agent never got a fair
-   try. If the emulator goes away for good, or three tasks in a row end in such an error (network
-   down, wrong key), the run stops; fix the cause and run the same command to carry on.
+   API unreachable or still failing after its retries, the device lost; not a budget or timeout
+   stop, a refused action or an over-long prompt) or without a result counts as a harness error too,
+   since the agent never got a fair try. A network that hangs until the task's own time runs out is
+   not caught: that task counts as a failure. If the emulator goes away for good, or three tasks in
+   a row end in a harness error (network down, wrong key), the run stops; fix the cause and run the
+   same command to carry on.
 
    AndroidWorld keeps each app's starting data in `/data/data/android_world/snapshots` on the
    emulator, and Android deletes that folder on a cold boot. The harness keeps a copy in
    `/data/local/tmp/apollo-androidworld-snapshots` (refreshed at the start of every run, so hand fixes
-   are kept, unless it has fewer app folders than the copy) and puts it back when the folder is
-   gone. With neither, the run stops: redo the app setup with `AW_SETUP=1`.
+   are kept) and puts back the folder, or any app folder missing from it, from the copy. With
+   neither, the run stops: redo the app setup with `AW_SETUP=1`.
 
 ## Results
 

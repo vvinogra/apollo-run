@@ -215,10 +215,14 @@ def _apollo_summary(artifacts: pathlib.Path) -> dict:
   except (OSError, ValueError):
     return {}
   test = (data.get('tests') or [{}])[0]
+  message = test.get('message') or ''
   return {
       'apollo_status': test.get('status'),
       'apollo_reason': test.get('reason'),
-      'apollo_message': (test.get('message') or '')[:500],
+      # The message starts with the step's whole goal: keep its end, where the error is.
+      'apollo_message': message if len(message) <= 500 else f'{message[:200]} … {message[-300:]}',
+      # Decided on the whole message, which the record cuts.
+      'apollo_agent_error': any(m in message for m in _AGENT_ERRORS),
       'cost_usd': data.get('costUsd') or 0.0,
   }
 
@@ -248,10 +252,9 @@ def _apollo_infra_error(record: dict) -> str | None:
     return f'apollo exited {record.get("apollo_exit")} without a result'
   if status != 'error' or record.get('apollo_reason') not in (None, 'infra'):
     return None
-  message = record.get('apollo_message') or ''
-  if any(m in message for m in _AGENT_ERRORS):
+  if record.get('apollo_agent_error'):
     return None
-  return f'apollo infra error: {message or "no message"}'
+  return f'apollo infra error: {record.get("apollo_message") or "no message"}'
 
 
 def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path, serial: str,
@@ -453,27 +456,35 @@ class SnapshotsLostError(RuntimeError):
 _SNAPSHOTS_COPY = '/data/local/tmp/apollo-androidworld-snapshots'
 
 
-def _adb_shell(serial: str, *args: str, timeout_s: int = 30) -> tuple[int, str]:
-  """Runs a device command; a timeout comes back as code 124."""
+def _adb_shell(serial: str, *args: str, timeout_s: int = 30) -> tuple[int, str, str]:
+  """Runs a device command: (code, stdout, stderr). A timeout comes back as code 124."""
   try:
     r = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, text=True,
                        timeout=timeout_s, check=False)
   except subprocess.TimeoutExpired:
-    return 124, f'timed out after {timeout_s} s'
-  return r.returncode, r.stdout
+    return 124, '', f'timed out after {timeout_s} s'
+  return r.returncode, r.stdout, r.stderr
 
 
 def _adb_ok(serial: str, *args: str, timeout_s: int = 600) -> bool:
-  code, out = _adb_shell(serial, *args, timeout_s=timeout_s)
+  code, out, err = _adb_shell(serial, *args, timeout_s=timeout_s)
   if code != 0:
-    print(f'  adb shell {" ".join(args)} -> {code} {out.strip()[:200]}', flush=True)
+    print(f'  adb shell {" ".join(args)} -> {code} {(out + err).strip()[:200]}', flush=True)
   return code == 0
 
 
-def _device_entries(serial: str, path: str) -> int:
-  """How many entries the device folder holds (0 if it is missing)."""
-  code, out = _adb_shell(serial, 'ls', '-A', path)
-  return len(out.split()) if code == 0 else 0
+class _AdbUnsure(Exception):
+  """adb did not answer a question about the device's files: better to leave them alone."""
+
+
+def _device_entries(serial: str, path: str) -> list[str]:
+  """The names in a device folder ([] if it is missing); _AdbUnsure if adb could not tell."""
+  code, out, err = _adb_shell(serial, 'ls', '-A', path)
+  if code == 0:
+    return out.split()
+  if 'No such file' in err:
+    return []
+  raise _AdbUnsure(f'ls {path} -> {code} {(out + err).strip()[:200]}')
 
 
 def _ensure_root(serial: str) -> None:
@@ -491,41 +502,64 @@ def _ensure_root(serial: str) -> None:
                              'checked (use a Google APIs image)')
 
 
+def _refresh_copy(serial: str, snapshots: str, copy: str, old: str, tmp: str, *, keep_old: bool) -> bool:
+  """Copies snapshots to tmp, then renames it to copy. mv onto an existing folder would move into it,
+  so the copy is first moved aside to old (keep_old) or removed (empty or missing)."""
+  if not (_adb_ok(serial, 'rm', '-rf', tmp, old) and _adb_ok(serial, 'cp', '-a', snapshots, tmp)):
+    return False
+  if not (_adb_ok(serial, 'mv', copy, old) if keep_old else _adb_ok(serial, 'rm', '-rf', copy)):
+    return False
+  if not _adb_ok(serial, 'mv', tmp, copy):
+    if keep_old:
+      _adb_ok(serial, 'mv', old, copy)
+    return False
+  _adb_ok(serial, 'rm', '-rf', old)
+  return True
+
+
 def _keep_app_snapshots(serial: str, *, refresh_copy: bool) -> None:
   """Puts AndroidWorld's saved app data back after a cold boot deleted it; refreshes the copy.
 
   refresh_copy (at the start of a run) copies the current data over the copy, so fixes made to it by
-  hand are kept too; never with fewer app folders than the copy holds. Every copy goes to a .tmp
-  folder first and is renamed into place, so an interrupted copy never stands in for a whole one.
+  hand are kept too. App folders the copy has and the device lacks are put back first, so a refresh
+  never loses one. Every copy goes to a .tmp folder and is renamed into place, so an interrupted copy
+  never stands in for a whole one. When adb cannot tell what is there, nothing is touched.
   """
   from android_world.env import device_constants
 
   _ensure_root(serial)
   snapshots = device_constants.SNAPSHOT_DATA
   copy, old, tmp = _SNAPSHOTS_COPY, f'{_SNAPSHOTS_COPY}.old', f'{_SNAPSHOTS_COPY}.tmp'
-  live = _device_entries(serial, snapshots)
-  saved = _device_entries(serial, copy)
-  if not saved and _device_entries(serial, old):
-    # A refresh stopped between its two renames: the previous copy is still whole.
-    _adb_ok(serial, 'mv', old, copy)
+  try:
+    live = _device_entries(serial, snapshots)
     saved = _device_entries(serial, copy)
+    if not saved and _device_entries(serial, old):
+      # A refresh stopped between its two renames: the previous copy is still whole.
+      _adb_ok(serial, 'rm', '-rf', copy)
+      _adb_ok(serial, 'mv', old, copy)
+      saved = _device_entries(serial, copy)
+  except _AdbUnsure as e:
+    print(f'  warning: could not check AndroidWorld\'s saved app data ({e}); leaving it as it is', flush=True)
+    return
+
   if live:
-    if refresh_copy and live >= saved:
-      if (_adb_ok(serial, 'rm', '-rf', tmp, old) and _adb_ok(serial, 'cp', '-a', snapshots, tmp)
-          and (not saved or _adb_ok(serial, 'mv', copy, old)) and _adb_ok(serial, 'mv', tmp, copy)):
-        _adb_ok(serial, 'rm', '-rf', old)
-      else:
-        _adb_ok(serial, 'rm', '-rf', tmp)
-        print(f'  warning: could not copy {snapshots} to {copy}; a cold boot would lose it', flush=True)
-    elif refresh_copy:
-      print(f'  warning: {snapshots} has {live} app folders, the copy {saved}; keeping the copy', flush=True)
+    missing = [name for name in saved if name not in live]
+    for name in missing:
+      print(f'  {snapshots}/{name} is gone; putting back the copy', flush=True)
+      if not (_adb_ok(serial, 'rm', '-rf', f'{snapshots}/{name}.tmp')
+              and _adb_ok(serial, 'cp', '-a', f'{copy}/{name}', f'{snapshots}/{name}.tmp')
+              and _adb_ok(serial, 'mv', f'{snapshots}/{name}.tmp', f'{snapshots}/{name}')):
+        _adb_ok(serial, 'rm', '-rf', f'{snapshots}/{name}.tmp')
+        raise SnapshotsLostError(f'could not put back {snapshots}/{name} on {serial} from {copy}')
+    if refresh_copy and not _refresh_copy(serial, snapshots, copy, old, tmp, keep_old=bool(saved)):
+      _adb_ok(serial, 'rm', '-rf', tmp)
+      print(f'  warning: could not copy {snapshots} to {copy}; a cold boot would lose it', flush=True)
     return
   if saved:
     print(f'  {snapshots} is gone (cold boot?); putting back the copy from {copy}', flush=True)
     target_tmp = f'{snapshots}.tmp'
     if (_adb_ok(serial, 'rm', '-rf', target_tmp, snapshots) and _adb_ok(serial, 'mkdir', '-p', snapshots.rsplit('/', 1)[0])
-        and _adb_ok(serial, 'cp', '-a', copy, target_tmp) and _adb_ok(serial, 'mv', target_tmp, snapshots)
-        and _device_entries(serial, snapshots) == saved):
+        and _adb_ok(serial, 'cp', '-a', copy, target_tmp) and _adb_ok(serial, 'mv', target_tmp, snapshots)):
       return
     _adb_ok(serial, 'rm', '-rf', target_tmp)
     raise SnapshotsLostError(f'could not put back {snapshots} on {serial} from {copy}')

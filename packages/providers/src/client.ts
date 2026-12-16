@@ -242,7 +242,14 @@ export class LlmClient implements ModelRouter {
   async generateText(opts: CallOptions): Promise<TextResult> {
     const calls: CallRecord[] = [];
     const { ref } = this.resolve(opts.role);
-    const out = await this.request(opts, opts.messages, undefined, 1, calls);
+    let out: RawOutcome;
+    try {
+      out = await this.request(opts, opts.messages, undefined, 1, calls);
+    } catch (err) {
+      // An empty reply was paid for before the try that failed.
+      if (err instanceof LlmError && calls.length > 0 && !err.usage) err.usage = sum(calls);
+      throw err;
+    }
     return { text: out.text, modelId: ref.id, finishReason: out.finishReason, usage: sum(calls), calls, ...flag(out) };
   }
 
@@ -326,9 +333,10 @@ export class LlmClient implements ModelRouter {
       tokens: inputTokens + outputTokens,
       costUsd: costOf({ inputTokens, outputTokens, cachedInputTokens: 0, cacheWriteTokens: 0 }, price.price),
     };
-    const reservation = await this.meter.reserve(opts.testId, estimate, opts.signal);
-    const deadline = createDeadline(timeoutMs, opts.signal, `${opts.role} call to ${ref.id}`);
+    let reservation = await this.meter.reserve(opts.testId, estimate, opts.signal);
+    let deadline = createDeadline(timeoutMs, opts.signal, `${opts.role} call to ${ref.id}`);
     let settled = false;
+    let timeouts = 0;
 
     const maxAttempts = this.config.retry.maxAttempts;
     try {
@@ -377,30 +385,46 @@ export class LlmClient implements ModelRouter {
           settled = true;
           const { record, exceeded } = this.chargeCall(opts, ref.id, price, raw.usage, attempt, started, reservation);
           calls.push(record);
-          return exceeded ? { ...raw, budgetExceeded: exceeded } : raw;
+          if (exceeded) return { ...raw, budgetExceeded: exceeded };
+          // An empty reply that the token limit or a content filter did not cause is a provider
+          // hiccup: ask again (it was paid for, and is recorded) rather than spend the repair retry on it.
+          if (!isEmptyReply(raw) || tryNo >= maxAttempts) return raw;
         } catch (err) {
           if (requested && !settled && (err instanceof LlmTimeoutError || err instanceof LlmAbortedError)) {
             // The request was cut off: record it so reports show the attempt (no usage is known).
             settled = true;
             this.chargeCall(opts, ref.id, price, undefined, attempt, started, reservation, err instanceof LlmTimeoutError ? 'timeout' : 'aborted');
           }
-          if (err instanceof LlmError) throw err;
-          const info = classifyError(err);
-          if (!info.transient || tryNo >= maxAttempts) {
-            throw new LlmProviderError(`${ref.id} failed${info.statusCode ? ` (HTTP ${info.statusCode})` : ''}: ${(err as Error)?.message ?? String(err)}`, {
-              cause: err,
-              ...(info.statusCode !== undefined ? { statusCode: info.statusCode } : {}),
-              attempts: tryNo,
-              transient: info.transient,
-            });
-          }
-          const delay = backoffDelay(tryNo, this.config.retry, info.retryAfterMs, this.runtime.random);
-          try {
-            await this.runtime.sleep(delay, deadline.signal);
-          } catch (e) {
-            throw deadline.translate(e) ?? e;
+          // A call that timed out once gets one more try with a fresh timeout: a slow reply now and
+          // then ended a whole test. Not more: each try can take the full timeout.
+          const retryTimeout = err instanceof LlmTimeoutError && !opts.signal?.aborted && ++timeouts === 1 && tryNo < maxAttempts;
+          if (!retryTimeout) {
+            if (err instanceof LlmError) throw err;
+            const info = classifyError(err);
+            if (!info.transient || tryNo >= maxAttempts) {
+              throw new LlmProviderError(`${ref.id} failed${info.statusCode ? ` (HTTP ${info.statusCode})` : ''}: ${(err as Error)?.message ?? String(err)}`, {
+                cause: err,
+                ...(info.statusCode !== undefined ? { statusCode: info.statusCode } : {}),
+                attempts: tryNo,
+                transient: info.transient,
+              });
+            }
+            const delay = backoffDelay(tryNo, this.config.retry, info.retryAfterMs, this.runtime.random);
+            try {
+              await this.runtime.sleep(delay, deadline.signal);
+            } catch (e) {
+              throw deadline.translate(e) ?? e;
+            }
+            continue;
           }
         }
+        // Another try after an empty reply or a timeout: the last try's time and reservation are
+        // spent, so it gets its own of each (the reservation also checks the budget again).
+        deadline.dispose();
+        reservation.release();
+        reservation = await this.meter.reserve(opts.testId, estimate, opts.signal);
+        deadline = createDeadline(timeoutMs, opts.signal, `${opts.role} call to ${ref.id}`);
+        settled = false;
       }
     } finally {
       deadline.dispose();
@@ -436,6 +460,11 @@ export class LlmClient implements ModelRouter {
     // Never throws: a reply that was paid for is returned, and the next call is refused.
     return this.meter.settle(reservation, record);
   }
+}
+
+/** No text at all, and not because of the output token limit or a content filter. */
+function isEmptyReply(raw: RawOutcome): boolean {
+  return raw.text.trim() === '' && raw.structuredText === undefined && raw.finishReason !== 'length' && raw.finishReason !== 'content-filter';
 }
 
 function flag(out: RawOutcome): { budgetExceeded?: BudgetExceeded } {

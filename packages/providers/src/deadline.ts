@@ -16,7 +16,11 @@ export interface Deadline {
   dispose(): void;
 }
 
-/** One timeout for the whole call (all attempts), combined with the caller's AbortSignal. */
+/**
+ * One timeout for a model request and its transient retries, combined with the caller's
+ * AbortSignal. The client starts a fresh one for its single retry after a timeout and for a request
+ * asked again after an empty reply.
+ */
 export function createDeadline(timeoutMs: number, callerSignal: AbortSignal | undefined, what: string): Deadline {
   // Config validation caps timeouts; clamp here too, since setTimeout fires after 1 ms above 2^31-1.
   const ms = Math.min(Math.max(1, Math.floor(timeoutMs)), MAX_TIMEOUT_MS);

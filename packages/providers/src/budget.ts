@@ -19,7 +19,10 @@ export interface CallRecord {
   testId?: string;
   /** Free-form step label from the caller, e.g. `step-3`. */
   step?: string;
-  /** 1 for the first try; 2 for the repair retry of a structured call. */
+  /**
+   * 1 for the first try; 2 for the repair retry of a structured call. A request repeated after a
+   * timeout or an empty reply keeps the number of the try it repeats.
+   */
   attempt: number;
   usage: Usage;
   /** `unknown` when no price is known for the model: cost is 0 and the report should say so. */

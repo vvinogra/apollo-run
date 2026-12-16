@@ -123,12 +123,18 @@ const { value, usage } = await llm.generateStructured({
 - **Timeout and abort.** Each model request gets one deadline (`timeoutMs` of the
   role, or the per-call override) that covers its transient retries. The deadline is
   combined with the caller's `signal`. The call settles when either fires, even if
-  the provider ignores the signal. Errors: `LlmTimeoutError` (`code: 'timeout'`) and
-  `LlmAbortedError` (`code: 'aborted'`, `name: 'AbortError'`).
+  the provider ignores the signal. A request that times out is tried once more with a
+  fresh deadline (within `retry.maxAttempts`; a timeout while waiting out a backoff is
+  final), so a call can take up to twice its timeout. Errors: `LlmTimeoutError`
+  (`code: 'timeout'`) and `LlmAbortedError` (`code: 'aborted'`, `name: 'AbortError'`).
+  An aborted call is never retried.
 - **Retries.** 408, 409, 425, 429, 5xx and network errors are retried with
   full-jitter exponential backoff (honouring `Retry-After`), up to
   `retry.maxAttempts`. Other errors fail at once. The SDK's own retries are off.
   The final error is `LlmProviderError` (`code: 'provider'`, `statusCode`, `attempts`).
+- **Empty replies.** A reply with no text that the token limit or a content filter
+  did not cause is requested again, up to `retry.maxAttempts`. Each empty reply is
+  charged and recorded; structured output's repair retry is kept for wrong replies.
 - **Structured output on every provider.** The Zod schema is turned into a JSON
   Schema that every provider accepts: `propertyNames` (emitted for `z.record`,
   rejected by Anthropic, finalrun #100/#146) and other unsupported keywords are

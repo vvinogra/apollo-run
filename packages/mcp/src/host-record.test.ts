@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ActionIntent } from '@appolo/agent';
-import type { UiNode } from '@appolo/devices';
+import type { ActionIntent } from '@apollo-run/agent';
+import type { UiNode } from '@apollo-run/devices';
 import { describeTarget, recordIntent, stepOf, testYaml, type RecordedAct } from './host-record.js';
 
 const node = (o: Partial<UiNode>): UiNode => ({ index: 1, role: 'android.widget.Button', bounds: { x: 0, y: 0, width: 10, height: 10 }, enabled: true, children: [], ...o });

@@ -15,7 +15,7 @@ import { createServer, type ServerBaseDeps, type ServerDeps } from './server.js'
 const SECRET = 'sk-test-0123456789abcdef';
 
 function tempDir(t: { after(fn: () => void): void }): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'appolo-mcp-')));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'apollo-mcp-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -43,7 +43,7 @@ async function connect(
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  const client = new Client({ name: 'appolo-mcp-test', version: '0.0.0' });
+  const client = new Client({ name: 'apollo-mcp-test', version: '0.0.0' });
   await client.connect(clientSide);
   t.after(async () => {
     await client.close();
@@ -60,15 +60,15 @@ function text(result: Awaited<ReturnType<Client['callTool']>>): string {
 
 test('serverInfo comes from package.json; tools/list shows version with strict input and output schemas', async (t) => {
   const { client } = await connect(t);
-  assert.deepEqual(client.getServerVersion(), { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'appolo-run' });
-  assert.equal(PACKAGE_INFO.name, '@appolo/mcp');
+  assert.deepEqual(client.getServerVersion(), { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' });
+  assert.equal(PACKAGE_INFO.name, '@apollo-run/mcp');
   const { tools } = await client.listTools();
   const version = tools.find((tool) => tool.name === 'version');
   assert.ok(version, 'version tool is listed');
   assert.equal(version.inputSchema.additionalProperties, false);
   assert.ok(version.outputSchema, 'output schema is advertised');
   assert.deepEqual(version.annotations, {
-    title: 'appolo-run version',
+    title: 'apollo-run version',
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
@@ -78,7 +78,7 @@ test('serverInfo comes from package.json; tools/list shows version with strict i
 
 test('version reports the workspace found from cwd, like the CLI', async (t) => {
   const root = tempDir(t);
-  mkdirSync(path.join(root, '.appolo'));
+  mkdirSync(path.join(root, '.apollo'));
   const nested = path.join(root, 'app', 'src');
   mkdirSync(nested, { recursive: true });
   const { client } = await connect(t, { cwd: nested });
@@ -89,7 +89,7 @@ test('version reports the workspace found from cwd, like the CLI', async (t) => 
     version: PACKAGE_INFO.version,
     node: process.versions.node,
     tools: ['version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run', 'inspect_trace', 'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'diagnose'],
-    workspace: { root, testsDir: path.join(root, '.appolo', 'tests') },
+    workspace: { root, testsDir: path.join(root, '.apollo', 'tests') },
   });
   assert.deepEqual(JSON.parse(text(result)), result.structuredContent);
 });
@@ -101,7 +101,7 @@ test('version without a workspace: workspace null and the reason, not a tool err
   assert.equal(result.isError, undefined);
   const out = result.structuredContent as { workspace: unknown; workspaceProblem?: string };
   assert.equal(out.workspace, null);
-  assert.match(out.workspaceProblem ?? '', /No appolo workspace found/);
+  assert.match(out.workspaceProblem ?? '', /No apollo workspace found/);
 });
 
 test('unknown arguments are an input error the model can read', async (t) => {

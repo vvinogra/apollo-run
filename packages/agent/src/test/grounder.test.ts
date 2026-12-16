@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { REPAIR_ERROR_MAX_CHARS, StructuredOutputError, toProviderJsonSchema, validateOutput } from '@appolo/providers';
+import { REPAIR_ERROR_MAX_CHARS, StructuredOutputError, toProviderJsonSchema, validateOutput } from '@apollo-run/providers';
 import { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, GrounderReply, NEARBY_INDICES, toGrounding } from '../grounder.js';
 import { formatObservation } from '../observation.js';
 import { fitGrounderPrompt, MIN_ELEMENTS, REPAIR_RESERVE } from '../context.js';

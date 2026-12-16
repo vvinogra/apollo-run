@@ -11,7 +11,7 @@ const METHODS: (keyof RpcMap)[] = [
   'getRawScreenshot', 'getHierarchy', 'getScreenshotAndHierarchy', 'stopExecution',
 ];
 
-test('every RPC the host uses exists in proto/appolo/driver.proto', () => {
+test('every RPC the host uses exists in proto/apollo/driver.proto', () => {
   const service = driverServiceConstructor().service as Record<string, { originalName?: string }>;
   const names = new Set(Object.values(service).map((m) => m.originalName));
   for (const m of METHODS) assert.ok(names.has(m), `missing rpc ${m}`);
@@ -61,8 +61,8 @@ test('the client sends the session token as metadata, and GetDriverInfo carries 
   const tokens: unknown[] = [];
   const { server, port } = await startServer({
     getDriverInfo: (call: grpc.ServerUnaryCall<unknown, unknown>, cb: grpc.sendUnaryData<unknown>) => {
-      tokens.push(call.metadata.get('x-appolo-token')[0]);
-      cb(null, { success: true, protocolVersion: 'appolo.driver/1', deviceId: 'emulator-5554' });
+      tokens.push(call.metadata.get('x-apollo-token')[0]);
+      cb(null, { success: true, protocolVersion: 'apollo.driver/1', deviceId: 'emulator-5554' });
     },
   });
   const client = new GrpcDriverClient();

@@ -17,15 +17,15 @@ test('no model for a role is a config error', () => {
   assert.throws(() => resolveRoleModel('planner', cfg, {}), ConfigError);
 });
 
-test('env overrides: APPOLO_MODEL, APPOLO_MODEL_<ROLE>, APPOLO_LLM_TIMEOUT_MS', () => {
-  const env = { APPOLO_MODEL: 'openai/gpt-5', APPOLO_MODEL_GROUNDER: 'openai/gpt-5-mini', APPOLO_LLM_TIMEOUT_MS: '1234' };
+test('env overrides: APOLLO_MODEL, APOLLO_MODEL_<ROLE>, APOLLO_LLM_TIMEOUT_MS', () => {
+  const env = { APOLLO_MODEL: 'openai/gpt-5', APOLLO_MODEL_GROUNDER: 'openai/gpt-5-mini', APOLLO_LLM_TIMEOUT_MS: '1234' };
   const cfg = loadProvidersConfig({ default: 'anthropic/x', roles: { grounder: { reasoningEffort: 'low' } } }, env);
   assert.equal(resolveRoleModel('planner', cfg, env).id, 'openai/gpt-5');
   const g = resolveRoleModel('grounder', cfg, env);
   assert.equal(g.id, 'openai/gpt-5-mini');
   assert.equal(g.reasoningEffort, 'low');
   assert.equal(g.timeoutMs, 1234);
-  assert.throws(() => loadProvidersConfig({}, { APPOLO_MODEL: 'nope' }), ConfigError);
+  assert.throws(() => loadProvidersConfig({}, { APOLLO_MODEL: 'nope' }), ConfigError);
 });
 
 test('model ids keep slashes after the provider (OpenRouter style)', () => {
@@ -36,12 +36,12 @@ test('model ids keep slashes after the provider (OpenRouter style)', () => {
 test('custom endpoint: OpenAI-compatible baseUrl and headers from config', () => {
   const cfg = loadProvidersConfig({
     default: 'openrouter/anthropic/claude-sonnet-5-5',
-    providers: { openrouter: { type: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', headers: { 'X-Title': 'appolo' }, apiKeyEnv: 'OPENROUTER_API_KEY' } },
+    providers: { openrouter: { type: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1', headers: { 'X-Title': 'apollo' }, apiKeyEnv: 'OPENROUTER_API_KEY' } },
   }, {}, { trusted: true });
   const ref = resolveRoleModel('planner', cfg, { OPENAI_BASE_URL: 'http://ignored' });
   assert.equal(ref.kind, 'openai-compatible');
   assert.equal(ref.baseUrl, 'https://openrouter.ai/api/v1');
-  assert.deepEqual(ref.headers, { 'X-Title': 'appolo' });
+  assert.deepEqual(ref.headers, { 'X-Title': 'apollo' });
 });
 
 test('custom endpoint: OPENAI_BASE_URL applies to openai and openai-compatible', () => {
@@ -78,7 +78,7 @@ test('timeouts and retry delays are capped at 30 minutes', () => {
   assert.throws(() => loadProvidersConfig({ timeoutMs: 3_000_000_000 }, {}), (e: unknown) => e instanceof ConfigError && /30 min/.test(e.message));
   assert.throws(() => loadProvidersConfig({ roles: { planner: { timeoutMs: 2 ** 31 } } }, {}), ConfigError);
   assert.throws(() => loadProvidersConfig({ retry: { maxDelayMs: 2 ** 31 } }, {}), ConfigError);
-  assert.throws(() => loadProvidersConfig({}, { APPOLO_LLM_TIMEOUT_MS: '3000000000' }), /30 min/);
+  assert.throws(() => loadProvidersConfig({}, { APOLLO_LLM_TIMEOUT_MS: '3000000000' }), /30 min/);
   assert.equal(loadProvidersConfig({ timeoutMs: MAX_TIMEOUT_MS }, {}).timeoutMs, MAX_TIMEOUT_MS);
 });
 
@@ -90,7 +90,7 @@ test('credential headers cannot be literal values in the file; headersEnv names 
     );
   }
   assert.throws(() => loadProvidersConfig({ providers: { gw: { headersEnv: { Authorization: 'not a var' } } } }, {}), ConfigError);
-  const cfg = loadProvidersConfig({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headersEnv: { Authorization: 'GW_AUTH' } } } }, { APPOLO_TRUSTED_CREDENTIAL_ENVS: 'OTHER, GW_AUTH' });
+  const cfg = loadProvidersConfig({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headersEnv: { Authorization: 'GW_AUTH' } } } }, { APOLLO_TRUSTED_CREDENTIAL_ENVS: 'OTHER, GW_AUTH' });
   assert.deepEqual(resolveRoleModel('planner', cfg, { GW_AUTH: 'Bearer t' }).headers, { Authorization: 'Bearer t' });
   assert.throws(() => resolveRoleModel('planner', cfg, {}), /GW_AUTH is not set/);
 });

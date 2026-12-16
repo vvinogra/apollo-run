@@ -161,7 +161,7 @@ test('OPENAI_API_KEY is never sent to OpenAI-compatible endpoints or Ollama', as
 
 test('named endpoints use only their apiKeyEnv, never the built-in provider key', async (t) => {
   const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
-  const env = { OPENAI_API_KEY: 'sk-openai', GW_KEY: 'gw-secret', APPOLO_TRUSTED_CREDENTIAL_ENVS: 'GW_KEY' };
+  const env = { OPENAI_API_KEY: 'sk-openai', GW_KEY: 'gw-secret', APOLLO_TRUSTED_CREDENTIAL_ENVS: 'GW_KEY' };
   await new LlmClient({ config: { default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: `${ep.baseUrl}/v1`, apiKeyEnv: 'GW_KEY' } } }, env })
     .generateText({ role: 'planner', messages: hi, signal: sig() });
   assert.equal(ep.seen[0]!.headers.authorization, 'Bearer gw-secret');
@@ -191,10 +191,10 @@ test('openai-compatible with structuredOutputs sends a non-strict JSON schema', 
 
 test('headersEnv reads credential headers from the environment', async (t) => {
   const ep = await fakeEndpoint(t, () => chatCompletion('ok'));
-  const providers = { gw: { type: 'openai-compatible' as const, baseUrl: `${ep.baseUrl}/v1`, headers: { 'x-title': 'appolo' }, headersEnv: { 'x-api-key': 'GW_TOKEN' } } };
+  const providers = { gw: { type: 'openai-compatible' as const, baseUrl: `${ep.baseUrl}/v1`, headers: { 'x-title': 'apollo' }, headersEnv: { 'x-api-key': 'GW_TOKEN' } } };
   await new LlmClient({ config: { default: 'gw/m', providers }, env: { GW_TOKEN: 'tok' }, trust: { trusted: true } }).generateText({ role: 'planner', messages: hi, signal: sig() });
   assert.equal(ep.seen[0]!.headers['x-api-key'], 'tok');
-  assert.equal(ep.seen[0]!.headers['x-title'], 'appolo');
+  assert.equal(ep.seen[0]!.headers['x-title'], 'apollo');
   assert.throws(() => new LlmClient({ config: { default: 'gw/m', providers }, env: {}, trust: { trusted: true } }).model('planner'), /GW_TOKEN/);
 });
 
@@ -253,7 +253,7 @@ test('untrusted workspace config cannot send env secrets to a host it picks', as
     .generateText({ role: 'planner', messages: hi, signal: sig() });
   assert.equal(ep.seen.at(-1)!.headers.authorization, undefined);
   // 2. apiKeyEnv / headersEnv may not name arbitrary env vars.
-  assert.throws(() => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: url, apiKeyEnv: 'OPENAI_API_KEY' } } }, env), /APPOLO_TRUSTED_CREDENTIAL_ENVS/);
+  assert.throws(() => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: url, apiKeyEnv: 'OPENAI_API_KEY' } } }, env), /APOLLO_TRUSTED_CREDENTIAL_ENVS/);
   assert.throws(() => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: url, headersEnv: { 'X-Leak': 'GITHUB_TOKEN' } } } }, env), /GITHUB_TOKEN/);
   // Also when the config bypassed loadProvidersConfig.
   const raw = ProvidersConfig.parse({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: url, apiKeyEnv: 'GITHUB_TOKEN' } } });

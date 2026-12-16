@@ -1,9 +1,9 @@
-import type { StructuredLlm } from '@appolo/agent';
-import type { Driver, Platform } from '@appolo/devices';
-import type { CostMeter } from '@appolo/providers';
+import type { StructuredLlm } from '@apollo-run/agent';
+import type { Driver, Platform } from '@apollo-run/devices';
+import type { CostMeter } from '@apollo-run/providers';
 import path from 'node:path';
-import { safeJoin } from '@appolo/security';
-import { MAX_RETRIES, type CompiledTest, type SkippedTest } from '@appolo/spec';
+import { safeJoin } from '@apollo-run/security';
+import { MAX_RETRIES, type CompiledTest, type SkippedTest } from '@apollo-run/spec';
 import {
   BudgetConfigError,
   RunBudget,

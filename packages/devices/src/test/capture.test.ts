@@ -11,7 +11,7 @@ import { makeAndroid, makeIos, testTempDir } from './helpers.js';
 
 test('log capture: stop resolves only after the file is fully written (finalrun #177)', async () => {
   const host = new FakeHost();
-  const dir = testTempDir('appolo-logs-');
+  const dir = testTempDir('apollo-logs-');
   const file = join(dir, 'device.log');
   const cap = new CaptureProcess(host.spawn, 'logcat');
   await cap.start('adb', ['logcat'], { pipeStdoutTo: file, settleMs: 5 });
@@ -45,7 +45,7 @@ test('output ring is bounded (finalrun #158)', () => {
 test('iOS recording and log capture use simctl and stop on dispose', async () => {
   const { driver, host } = makeIos();
   await driver.start();
-  const dir = testTempDir('appolo-ioslog-');
+  const dir = testTempDir('apollo-ioslog-');
   await driver.startRecording(join(dir, 'v.mp4'));
   await driver.startLogCapture(join(dir, 'sim.log'));
   await assert.rejects(driver.startRecording(join(dir, 'w.mp4')), /already running/);
@@ -59,7 +59,7 @@ test('iOS recording and log capture use simctl and stop on dispose', async () =>
 test('a missing recorder tool is reported by name, not as a silent no-op', async () => {
   const { defaultSpawner } = await import('../core/process.js');
   const cap = new CaptureProcess(defaultSpawner, 'scrcpy recording');
-  await assert.rejects(cap.start('appolo-no-such-tool-xyz', ['--record', 'x.mp4'], { settleMs: 2_000 }), /exited during startup: .*ENOENT/);
+  await assert.rejects(cap.start('apollo-no-such-tool-xyz', ['--record', 'x.mp4'], { settleMs: 2_000 }), /exited during startup: .*ENOENT/);
 });
 
 test('capture to an unwritable path rejects start, spawns nothing and does not crash the process', async () => {
@@ -98,7 +98,7 @@ for (const platform of ['android', 'ios'] as const) {
     const { driver, host } = platform === 'android' ? makeAndroid() : makeIos();
     await driver.start();
     const before = host.spawned.length;
-    const starting = driver.startRecording(join(testTempDir('appolo-rec-'), '.video.mp4.part'));
+    const starting = driver.startRecording(join(testTempDir('apollo-rec-'), '.video.mp4.part'));
     const rec = host.spawned[before]!;
     assert.ok(rec, 'the recorder is spawned at once');
     assert.equal(rec.hasExited(), false);
@@ -109,8 +109,8 @@ for (const platform of ['android', 'ios'] as const) {
     assert.ok(rec.hasExited());
     await driver.stopRecording();
     // A new recording can start once the last one stopped.
-    const again = driver.startRecording(join(testTempDir('appolo-rec-'), 'v.mp4'));
-    await assert.rejects(driver.startRecording(join(testTempDir('appolo-rec-'), 'w.mp4')), /already running/, 'a pending start counts as running');
+    const again = driver.startRecording(join(testTempDir('apollo-rec-'), 'v.mp4'));
+    await assert.rejects(driver.startRecording(join(testTempDir('apollo-rec-'), 'w.mp4')), /already running/, 'a pending start counts as running');
     await again;
     await driver.stopRecording();
     await driver.dispose();
@@ -122,7 +122,7 @@ test('a start that fails while a stop waits for it: the stop resolves, the start
   const { driver, host } = makeAndroid();
   await driver.start();
   const before = host.spawned.length;
-  const starting = driver.startRecording('/tmp/appolo-x.mp4');
+  const starting = driver.startRecording('/tmp/apollo-x.mp4');
   const rec = host.spawned[before]!;
   setTimeout(() => { rec.stderr.write('ERROR: Could not find any ADB device\n'); rec.exit(1); }, 5);
   const stopping = driver.stopRecording();
@@ -135,7 +135,7 @@ test('a recorder that ended on its own with an error: stopRecording throws a Dri
   const { driver, host } = makeIos();
   await driver.start();
   const before = host.spawned.length;
-  await driver.startRecording(join(testTempDir('appolo-rec-'), '.video.mp4.part'));
+  await driver.startRecording(join(testTempDir('apollo-rec-'), '.video.mp4.part'));
   host.spawned[before]!.exit(1);
   await assert.rejects(driver.stopRecording(), (e: Error) => e instanceof DriverActionError && /simctl recordVideo did not stop cleanly/.test(e.message));
   await driver.dispose();
@@ -202,7 +202,7 @@ for (const platform of ['android', 'ios'] as const) {
   test(`${platform}: startRecording right after stopRecording waits for the last recorder to exit before it launches the next`, async () => {
     const { driver, host } = platform === 'android' ? makeAndroid() : makeIos();
     await driver.start();
-    const dir = testTempDir('appolo-rec-');
+    const dir = testTempDir('apollo-rec-');
     const before = host.spawned.length;
     await driver.startRecording(join(dir, 'a.mp4'));
     const first = host.spawned[before]!;
@@ -261,7 +261,7 @@ for (const platform of ['android', 'ios'] as const) {
     {
       const { driver, host } = make();
       await driver.start();
-      const dir = testTempDir('appolo-rec-');
+      const dir = testTempDir('apollo-rec-');
       const before = host.spawned.length;
       await driver.startRecording(join(dir, 'a.mp4'));
       slowToStop(host.spawned[before]!, 30);
@@ -281,7 +281,7 @@ for (const platform of ['android', 'ios'] as const) {
     {
       const { driver, host } = make();
       await driver.start();
-      const dir = testTempDir('appolo-rec-');
+      const dir = testTempDir('apollo-rec-');
       const before = host.spawned.length;
       await driver.startRecording(join(dir, 'a.mp4'));
       slowToStop(host.spawned[before]!, 30);
@@ -299,7 +299,7 @@ for (const platform of ['android', 'ios'] as const) {
   test(`${platform}: a recorder a signal's cleanup stopped first: stopRecording reports when SIGINT was sent, and no recorder starts after the signal`, async () => {
     const { driver, host, sig } = platform === 'android' ? makeAndroid() : makeIos();
     await driver.start();
-    const dir = testTempDir('appolo-rec-');
+    const dir = testTempDir('apollo-rec-');
     const before = host.spawned.length;
     await driver.startRecording(join(dir, '.video.mp4.part'));
     const rec = host.spawned[before]!;

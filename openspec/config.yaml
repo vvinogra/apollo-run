@@ -2,8 +2,8 @@ schema: spec-driven
 skillsScope: project
 
 context: |
-  appolo-run is an AI agentic QA tool for Android and iOS apps: plain-language YAML tests, an LLM agent that drives real devices, deterministic assertions, replay, CI output and an MCP server.
-  TypeScript on Node 22, npm workspaces under packages/*. Native drivers in drivers/ (Kotlin, Swift) speak gRPC (proto/appolo).
+  apollo-run is an AI agentic QA tool for Android and iOS apps: plain-language YAML tests, an LLM agent that drives real devices, deterministic assertions, replay, CI output and an MCP server.
+  TypeScript on Node 22, npm workspaces under packages/*. Native drivers in drivers/ (Kotlin, Swift) speak gRPC (proto/apollo).
   It reuses code from finalrun-agent and ideas from google/artemis (both Apache-2.0): copied files keep their headers and say they were modified.
   Every LLM call takes an AbortSignal and is charged against a budget. No shell string building; device commands go through an allowlist.
   Track implementation work in beads (bd); an OpenSpec change's tasks.md lists the bead id per task group.

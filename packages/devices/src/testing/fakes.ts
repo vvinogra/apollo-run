@@ -5,7 +5,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { RunOptions, RunResult } from '@appolo/security';
+import type { RunOptions, RunResult } from '@apollo-run/security';
 import { abortError, type ChildHandle, type Runner } from '../core/process.js';
 import type { Clock } from '../core/clock.js';
 import type { CallOptions, DriverConnectOptions, DriverRpc, RpcMap, RpcMethod } from '../grpc/messages.js';
@@ -73,7 +73,7 @@ export class FakeHost {
       if (line.startsWith('am force-stop')) {
         this.running.delete(more[2]!);
         // The instrumentation lives in the target package's process.
-        if (more[2] === 'app.appolo.android') this.running.delete('app.appolo.android.test');
+        if (more[2] === 'app.apollo.android') this.running.delete('app.apollo.android.test');
         return ok();
       }
       if (line.startsWith('pidof')) return this.running.has(more[1]!) ? ok('1234\n') : { code: 1, stdout: '', stderr: '' };
@@ -88,7 +88,7 @@ export class FakeHost {
   readonly spawn = (file: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }): FakeChild => {
     const child = new FakeChild(file, [...args], opts?.env);
     this.spawned.push(child);
-    if (args.includes('instrument')) { this.running.add('app.appolo.android'); this.running.add('app.appolo.android.test'); }
+    if (args.includes('instrument')) { this.running.add('app.apollo.android'); this.running.add('app.apollo.android.test'); }
     return child;
   };
 
@@ -201,7 +201,7 @@ export class FakeRpc implements DriverRpc {
       case 'tap': case 'longPress': return { success: true, x: 0, y: 0 };
       case 'setOrientation': return { success: true, orientation: 'portrait' };
       case 'getDriverInfo':
-        return { success: true, protocolVersion: 'appolo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: this.deviceId ?? '' };
+        return { success: true, protocolVersion: 'apollo.driver/1', platform: '', osVersion: '', hierarchyReady: true, capabilities: [], deviceId: this.deviceId ?? '' };
       default: return { success: true };
     }
   }

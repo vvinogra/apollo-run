@@ -7,7 +7,7 @@ import { DriverNotReadyError } from '../types.js';
 import { Adb } from '../android/adb.js';
 import { PortAllocator } from '../core/ports.js';
 import { CHECKSUM_MANIFEST, expectedChecksum, installHelper, sha256Artifact } from '../core/integrity.js';
-import { InstallPolicy } from '@appolo/security';
+import { InstallPolicy } from '@apollo-run/security';
 import { ANDROID_HIERARCHY, FakeClock, FakeHost, FakeRpc, IOS_HIERARCHY } from '../testing/fakes.js';
 import { artifactsDir, makeAndroid, makeIos, testTempDir } from './helpers.js';
 
@@ -137,8 +137,8 @@ test('session token: passed to the Android instrumentation and the iOS runner, a
   assert.equal(a.rpc.token, token);
   assert.equal(args[args.indexOf('deviceId') + 1], 'emulator-5554');
   const runner = i.host.spawned.find((c) => c.file === 'xcrun')!;
-  assert.match(runner.env?.['SIMCTL_CHILD_appoloToken'] ?? '', /^[0-9a-f]{48}$/);
-  assert.equal(i.rpc.token, runner.env?.['SIMCTL_CHILD_appoloToken']);
+  assert.match(runner.env?.['SIMCTL_CHILD_apolloToken'] ?? '', /^[0-9a-f]{48}$/);
+  assert.equal(i.rpc.token, runner.env?.['SIMCTL_CHILD_apolloToken']);
   assert.ok(!runner.args.some((x) => x === i.rpc.token), 'iOS token is not on the command line');
   assert.notEqual(a.rpc.token, i.rpc.token);
   await a.driver.dispose();
@@ -227,7 +227,7 @@ test('every adb shell command goes through the allowlist; a bad package is refus
   assert.equal(host.calls.length, 0, 'no adb process was started');
   const a = makeAndroid({ host });
   await a.driver.start();
-  assert.ok(host.adbCommands().includes('shell appops set app.appolo.android android:mock_location allow'));
+  assert.ok(host.adbCommands().includes('shell appops set app.apollo.android android:mock_location allow'));
   await assert.rejects(a.driver.perform({ type: 'deep_link', url: 'file:///data/data/x' }), { name: 'CommandNotAllowed' });
   await assert.rejects(a.driver.perform({ type: 'deep_link', url: 'javascript:alert(1)' }), { name: 'CommandNotAllowed' });
   await a.driver.dispose();
@@ -288,12 +288,12 @@ test('pinned hashes compiled into the package take precedence over the sidecar m
 });
 
 test('the helper installed is a private copy of what was hashed (no swap between check and install)', async () => {
-  const dir = testTempDir('appolo-toctou-');
+  const dir = testTempDir('apollo-toctou-');
   const apk = join(dir, 'driver.apk');
   writeFileSync(apk, 'apk');
-  const policy = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], cliFlag: true });
+  const policy = new InstallPolicy({ ownPackages: ['dev.apollo.driver'], cliFlag: true });
   let installed = '';
-  await installHelper(policy, { packageId: 'dev.appolo.driver', file: apk, sha256: sha('apk') }, false, async (f) => {
+  await installHelper(policy, { packageId: 'dev.apollo.driver', file: apk, sha256: sha('apk') }, false, async (f) => {
     assert.notEqual(f, apk, 'installs a copy, not the original path');
     writeFileSync(apk, 'evil'); // swapped right after the check
     installed = readFileSync(f, 'utf8');
@@ -306,16 +306,16 @@ test('the helper installed is a private copy of what was hashed (no swap between
   symlinkSync('/etc/hostname', join(app, 'link'));
   const tree = await sha256Artifact(app);
   let copied: string[] = [];
-  await installHelper(new InstallPolicy({ ownPackages: ['dev.appolo.runner'], cliFlag: true }), { packageId: 'dev.appolo.runner', file: app, sha256: tree }, false, async (f) => {
+  await installHelper(new InstallPolicy({ ownPackages: ['dev.apollo.runner'], cliFlag: true }), { packageId: 'dev.apollo.runner', file: app, sha256: tree }, false, async (f) => {
     assert.notEqual(f, app);
     copied = readdirSync(f);
   });
   assert.deepEqual(copied, ['Info.plist']);
-  await assert.rejects(installHelper(policy, { packageId: 'dev.appolo.driver', file: apk, sha256: sha('apk') }, false, async () => undefined), (e: Error) => e.message.includes(apk) && /mismatch/.test(e.message));
+  await assert.rejects(installHelper(policy, { packageId: 'dev.apollo.driver', file: apk, sha256: sha('apk') }, false, async () => undefined), (e: Error) => e.message.includes(apk) && /mismatch/.test(e.message));
 });
 
 test('iOS runner bundle is checked with the tree hash the build script writes', async () => {
-  const dir = testTempDir('appolo-runner-');
+  const dir = testTempDir('apollo-runner-');
   const app = join(dir, 'Runner.app');
   mkdirSync(join(app, 'Frameworks'), { recursive: true });
   writeFileSync(join(app, 'Info.plist'), 'plist');

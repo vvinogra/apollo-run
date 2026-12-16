@@ -1,6 +1,6 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0: the
 // compiled AndroidManifest.xml of resources/android/app-debug.apk (built by aapt2), base64.
-// Modified by appolo-run: only the manifest is kept, as a test fixture for the binary XML reader.
+// Modified by apollo-run: only the manifest is kept, as a test fixture for the binary XML reader.
 export const FINALRUN_APP_DEBUG_MANIFEST = Buffer.from(`
 AwAIABQKAAABABwAoAUAAB0AAAAAAAAAAAAAAJAAAAAAAAAAAAAAAAwAAAAkAAAAQgAAAFwAAAB2AAAAmgAAAMAAAADmAAAAHAEAACYBAAAuAQAAQAEAAJYB
 AADoAQAAOgIAAIwCAADeAgAAGAMAAGYDAACsAwAA2AMAAPIDAABKBAAAXgQAAHAEAACkBAAA2AQAAPoEAAAEAG4AYQBtAGUAAAAKAGQAZQBiAHUAZwBnAGEA

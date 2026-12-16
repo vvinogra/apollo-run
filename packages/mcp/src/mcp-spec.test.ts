@@ -12,7 +12,7 @@
 //   packages/mcp/src/stdio.test.ts > a stdio client (${mode} era) lists tools and calls version
 //   packages/mcp/src/stdio.test.ts > stdout carries only JSON-RPC; logs go to stderr; no secret is echoed
 //   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
-//   packages/cli/src/mcp-command.test.ts > appolo mcp serve speaks MCP on stdio and finds the workspace given
+//   packages/cli/src/mcp-command.test.ts > apollo mcp serve speaks MCP on stdio and finds the workspace given
 // Scenario: Unknown argument
 //   packages/mcp/src/server.test.ts > unknown arguments are an input error the model can read
 //   packages/mcp/src/server.test.ts > registry: nested objects reject unknown keys too
@@ -56,7 +56,7 @@
 //   packages/mcp/src/trace.test.ts > a running run: the partial trace so far, marked running
 //   packages/mcp/src/trace.test.ts > no summary.json yet: complete lines only (a cut last line is ignored), bad lines counted
 // Scenario: CLI run in progress
-//   packages/mcp/src/trace.test.ts > runId "cli" while a newer appolo run writes artifacts/: the older summary is ignored and only the new attempts shown
+//   packages/mcp/src/trace.test.ts > runId "cli" while a newer apollo run writes artifacts/: the older summary is ignored and only the new attempts shown
 // Scenario: Path outside the run
 //   packages/mcp/src/trace.test.ts > invalid ids, traversal and symlinks out of the run are refused
 // Scenario: Screenshot inline
@@ -85,7 +85,7 @@
 // Scenario: Merge into an existing config
 //   packages/mcp/src/install/install.test.ts > ${client} (${scope}): create, idempotent re-run, merge, backup, uninstall
 //   packages/mcp/src/install/install.test.ts > JSON layout is kept: tabs, CRLF and the final newline
-//   packages/mcp/src/install/install.test.ts > backups: a byte copy in ~/.appolo/backups (private), never replacing a file, not even the user's own .bak
+//   packages/mcp/src/install/install.test.ts > backups: a byte copy in ~/.apollo/backups (private), never replacing a file, not even the user's own .bak
 // Scenario: Malformed config
 //   packages/mcp/src/install/install.test.ts > ${client}: a malformed config is an error and is not written
 //   packages/cli/src/mcp-command.test.ts > a malformed config fails with exit 1 and nothing written
@@ -101,7 +101,7 @@
 //   packages/mcp/src/install/install.test.ts > skills: copied for Claude Code, idempotent, edited copies backed up and kept on uninstall
 //   packages/mcp/src/install/install.test.ts > bundled skills: Claude Code frontmatter and the finalrun attribution header
 // Scenario: Linked skills
-//   packages/mcp/src/install/install.test.ts > skills: nothing in the appolo-run checkout is written or removed, whichever link leads there
+//   packages/mcp/src/install/install.test.ts > skills: nothing in the apollo-run checkout is written or removed, whichever link leads there
 //   packages/mcp/src/install/install.test.ts > skills: links inside home are followed by install and uninstall alike (dotfiles); links elsewhere are refused by both
 // Scenario: Private backups
 //   packages/mcp/src/install/install.test.ts > the backup folder is private: a wider one is narrowed, a symlinked one or another user's is refused before anything is written

@@ -12,7 +12,7 @@ import { FINALRUN_APP_DEBUG_MANIFEST } from './fixtures-real-manifest.js';
 import { testTempDir } from './helpers.js';
 
 function apk(files: ZipInput[]): string {
-  const dir = testTempDir('appolo-apk-');
+  const dir = testTempDir('apollo-apk-');
   const path = join(dir, 'app.apk');
   writeFileSync(path, makeZip(files));
   return path;
@@ -150,7 +150,7 @@ test('APK metadata: package, versions, SDK levels, flags and native ABIs', () =>
 });
 
 test('APK metadata: not an APK, bundles and broken files are named', () => {
-  const dir = testTempDir('appolo-apk-bad-');
+  const dir = testTempDir('apollo-apk-bad-');
   const reasons = (path: string): string => {
     try { readAndroidAppMetadata(path); } catch (e) { assert.ok(e instanceof AppMetadataError, String(e)); return e.message; }
     return 'no error';

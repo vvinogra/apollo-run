@@ -191,8 +191,8 @@ export {
   DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, VIDEO_FILE, VIDEO_PART_FILE, startRecordings, usesSecrets, videoFileName, videoPartFileName,
   type RecordingEvent, type RecordingOptions, type RecordingTarget, type Recordings, type VideoEvent,
 } from './video.js';
-/** The file-backed replay cache, for callers that wire `cache` without depending on @appolo/replay. */
-export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@appolo/replay';
+/** The file-backed replay cache, for callers that wire `cache` without depending on @apollo-run/replay. */
+export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@apollo-run/replay';
 
 /** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 config or infra error. See exit-codes.ts. */
 export const EXIT = { ok: EXIT_OK, failed: EXIT_FAILED, error: EXIT_INFRA } as const;

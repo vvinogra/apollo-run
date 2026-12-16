@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-# Modified by appolo-run: paths renamed; artifacts staged under resources/android;
+# Modified by apollo-run: paths renamed; artifacts staged under resources/android;
 # SHA-256 manifest written for the host's install check.
 #
 # Builds the Android driver APKs (app + instrumentation test APK).
 # Needs: JDK 17+, Android SDK (ANDROID_HOME) with platform 36 and build-tools, node.
-# Writes appolo-checksums.json next to the APKs; the host installs them only
+# Writes apollo-checksums.json next to the APKs; the host installs them only
 # with consent and when the hashes match.
 set -euo pipefail
 
-# Writes appolo-checksums.json (artifact file name -> SHA-256) into a directory.
+# Writes apollo-checksums.json (artifact file name -> SHA-256) into a directory.
 # The host refuses to install a helper whose hash differs (artemis #119). A
 # directory (.app bundle) hashes to the SHA-256 of "<sha256 of file>  <relative
 # path>\n" for every regular file, sorted by path; packages/devices/src/core/
@@ -30,7 +30,7 @@ const list = (root, rel = '') => readdirSync(join(root, rel), { withFileTypes: t
 const hash = (p) => (lstatSync(p).isDirectory()
   ? sha(list(p).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).map((r) => `${sha(readFileSync(join(p, r)))}  ${r}\n`).join(''))
   : sha(readFileSync(p)));
-const file = join(dir, 'appolo-checksums.json');
+const file = join(dir, 'apollo-checksums.json');
 const manifest = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 for (const a of artifacts) manifest[basename(a)] = hash(a);
 writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -59,11 +59,11 @@ cp -f "$ANDROID_ROOT/sample/build/outputs/apk/debug/sample-debug.apk" "$OUTPUT_R
 
 # Pin the checksums next to every copy the host may install from.
 APK_OUT="$ANDROID_ROOT/app/build/outputs/apk"
-rm -f "$APK_OUT/debug/appolo-checksums.json" "$APK_OUT/androidTest/debug/appolo-checksums.json" "$OUTPUT_ROOT/appolo-checksums.json"
+rm -f "$APK_OUT/debug/apollo-checksums.json" "$APK_OUT/androidTest/debug/apollo-checksums.json" "$OUTPUT_ROOT/apollo-checksums.json"
 write_checksums "$APK_OUT/debug" "$APK_OUT/debug/app-debug.apk"
 write_checksums "$APK_OUT/androidTest/debug" "$APK_OUT/androidTest/debug/app-debug-androidTest.apk"
 write_checksums "$OUTPUT_ROOT" "$OUTPUT_ROOT/app-debug.apk" "$OUTPUT_ROOT/app-debug-androidTest.apk"
 
 printf 'Android driver APKs staged in %s\n' "$OUTPUT_ROOT"
-printf 'Use them with APPOLO_ANDROID_DRIVER_APK=%s APPOLO_ANDROID_TEST_APK=%s\n' \
+printf 'Use them with APOLLO_ANDROID_DRIVER_APK=%s APOLLO_ANDROID_TEST_APK=%s\n' \
   "$OUTPUT_ROOT/app-debug.apk" "$OUTPUT_ROOT/app-debug-androidTest.apk"

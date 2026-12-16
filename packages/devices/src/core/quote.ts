@@ -1,4 +1,4 @@
-import { assertDeepLink } from '@appolo/security';
+import { assertDeepLink } from '@apollo-run/security';
 import { DriverActionError } from '../types.js';
 /**
  * `adb shell a b c` joins its arguments with spaces and hands the result to
@@ -28,7 +28,7 @@ export function assertLocale(locale: string): string {
 }
 
 /**
- * Deep links go through @appolo/security's `assertDeepLink`: a scheme, no
+ * Deep links go through @apollo-run/security's `assertDeepLink`: a scheme, no
  * whitespace, quotes or shell metacharacters, and never `file:`, `content:`,
  * `javascript:` or `data:`.
  */

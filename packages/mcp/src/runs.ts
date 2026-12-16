@@ -2,15 +2,15 @@
  * Test runs started by MCP tools. One `RunService` per server process: it owns the device pool
  * (created on first need, shared by every run, released at shutdown), the run limits and the runs
  * themselves, which outlive the tool call that started them. A run is `runFromOptions` from
- * @appolo/runner, the same run `appolo run` makes, with its own artifacts directory under
+ * @apollo-run/runner, the same run `apollo run` makes, with its own artifacts directory under
  * `artifacts/mcp/<run id>` in the workspace, created (reserved) before the run starts.
  */
 import { randomBytes } from 'node:crypto';
 import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import type { Profile, StructuredLlm } from '@appolo/agent';
-import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } from '@appolo/devices';
-import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
+import type { Profile, StructuredLlm } from '@apollo-run/agent';
+import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } from '@apollo-run/devices';
+import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
 import {
   defaultUserConfigPath,
   deviceNeeds,
@@ -23,8 +23,8 @@ import {
   type SuiteTestOptions,
   type TestEvent,
   type TestResult,
-} from '@appolo/runner';
-import { findWorkspace, isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@appolo/spec';
+} from '@apollo-run/runner';
+import { findWorkspace, isWithin, planRun, toPosix, type CompiledTest, type RunPlan, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 import { HostSessions, type HostSessionsDeps } from './host.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, type InflightCalls } from './registry.js';
@@ -50,7 +50,7 @@ export interface RunServiceOptions {
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
-  /** The user-level config (models, `mcp:` limits). Default: as `appolo run` finds it. */
+  /** The user-level config (models, `mcp:` limits). Default: as `apollo run` finds it. */
   userConfigPath?: string;
   /** Replace these limits whatever the user config says (tests). */
   limits?: Partial<RunLimits>;
@@ -108,7 +108,7 @@ export interface RunRequest {
   platform?: 'android' | 'ios';
   device?: string;
   cache?: 'replay' | 'update' | 'off';
-  /** Install the env's app_file on each leased device whose driver can (default true; `appolo run --no-install` is false). */
+  /** Install the env's app_file on each leased device whose driver can (default true; `apollo run --no-install` is false). */
   install?: boolean;
 }
 
@@ -183,7 +183,7 @@ export const RunStatus = z.object({
   state: z.enum(['running', 'stopping', 'done']),
   /** Once done: passed (exit 0), failed (exit 1), error (exit 2: config, device or budget problem), cancelled. */
   outcome: z.enum(['passed', 'failed', 'error', 'cancelled']).nullable(),
-  /** `appolo run`'s exit code, once done. */
+  /** `apollo run`'s exit code, once done. */
   exitCode: z.number().int().nullable(),
   request: z.object({
     tool: z.enum(['run_test', 'run_suite']),
@@ -235,7 +235,7 @@ export const RunStatus = z.object({
   /** The run's reports and per-test artifacts, relative to the workspace root. */
   artifactsDir: z.string(),
   reports: z.object({ junit: z.string(), summary: z.string(), json: z.string() }).nullable(),
-  /** The last lines `appolo run` would have printed (models source, skipped tests, warnings, budget summary). */
+  /** The last lines `apollo run` would have printed (models source, skipped tests, warnings, budget summary). */
   log: z.array(z.string()),
   /** What to do next. */
   next: z.string(),
@@ -572,7 +572,7 @@ export class RunService {
     const workspace = await findWorkspace(this.#deps.cwd, { home: this.#deps.home });
     const { limits, source } = await this.limits(workspace);
     const raise = source === 'defaults'
-      ? `the user can raise it with mcp.max_run_cost_usd in ${this.userConfigPath ?? '~/.config/appolo/config.yaml'}`
+      ? `the user can raise it with mcp.max_run_cost_usd in ${this.userConfigPath ?? '~/.config/apollo/config.yaml'}`
       : `set by mcp.max_run_cost_usd in ${source}`;
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
       throw new Error(`maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);

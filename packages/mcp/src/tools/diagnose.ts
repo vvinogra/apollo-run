@@ -1,10 +1,10 @@
 /**
  * `diagnose`: what keeps this machine from testing, each problem with its fix. The checks are
- * `runDoctor` from @appolo/runner (host tools, devices, drivers, models, workspace), the same
- * `appolo doctor` runs, plus this server's own config (`mcp:` and `allow:`). Read-only: host commands are
+ * `runDoctor` from @apollo-run/runner (host tools, devices, drivers, models, workspace), the same
+ * `apollo doctor` runs, plus this server's own config (`mcp:` and `allow:`). Read-only: host commands are
  * version and list calls with argument arrays and timeouts; key variables are named, never shown.
  */
-import { ALLOW_NAMES, runDoctor, type DoctorCheck, type DoctorStatus } from '@appolo/runner';
+import { ALLOW_NAMES, runDoctor, type DoctorCheck, type DoctorStatus } from '@apollo-run/runner';
 import { z } from 'zod';
 import { defineTool, type ToolContext } from '../registry.js';
 import { PlatformArg } from './args.js';
@@ -16,7 +16,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 /** The `mcp:` section and the `allow:` list of the user config: run limits and opt-ins. */
 async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
   const base = { id: 'mcp-config', title: 'MCP server config (mcp:, allow:)', platform: null };
-  const file = ctx.runs.userConfigPath ?? '~/.config/appolo/config.yaml';
+  const file = ctx.runs.userConfigPath ?? '~/.config/apollo/config.yaml';
   const workspace = await ctx.workspace().catch(() => undefined);
   try {
     const { limits, names, source, ignored } = await ctx.runs.limits(workspace);
@@ -29,7 +29,7 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
         ...base,
         status: 'warn',
         summary: `${summary}; ${ignored.join('; ')}`,
-        fix: 'Only the user-level config outside the project grants limits and opt-ins: keep HOME and XDG_CONFIG_HOME outside the workspace, and put allow: there, not in appolo.config.yaml.',
+        fix: 'Only the user-level config outside the project grants limits and opt-ins: keep HOME and XDG_CONFIG_HOME outside the workspace, and put allow: there, not in apollo.config.yaml.',
       };
     }
     return { ...base, status: 'ok', summary, fix: null };

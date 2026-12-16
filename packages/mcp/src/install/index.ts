@@ -1,4 +1,4 @@
-/** `appolo mcp install` / `uninstall`: the MCP server in a coding agent's config, plus the bundled skills. */
+/** `apollo mcp install` / `uninstall`: the MCP server in a coding agent's config, plus the bundled skills. */
 export {
   CLIENT_IDS,
   INSTALL_SCOPES,

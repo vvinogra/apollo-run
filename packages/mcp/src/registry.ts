@@ -21,12 +21,12 @@
  *   the registry fails closed: when redaction changed any string of the result, the images are
  *   dropped too (the secret it masked may be on them).
  */
-import type { Workspace } from '@appolo/spec';
+import type { Workspace } from '@apollo-run/spec';
 import type { CallToolResult, ImageContent, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { RunService } from './runs.js';
 
-/** Tool names: lower snake case, as the host shows them (`mcp__appolo__run_test`). */
+/** Tool names: lower snake case, as the host shows them (`mcp__apollo__run_test`). */
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 /**
@@ -66,7 +66,7 @@ export interface ToolContext {
   /** Aborted when the client cancels the call or the server shuts down. Pass it to long-running work. */
   readonly signal: AbortSignal;
   /**
-   * The appolo workspace, found upward from the server's working directory the way `appolo run`
+   * The apollo workspace, found upward from the server's working directory the way `apollo run`
    * finds it. Rejects when there is none or its config is invalid. Nothing in it is executed.
    */
   workspace(): Promise<Workspace>;

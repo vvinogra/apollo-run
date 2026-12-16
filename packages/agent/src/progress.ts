@@ -1,7 +1,7 @@
 // No-progress detection for the agent loop: a screen fingerprint that ignores volatile content, and a
 // guard that trips when device actions stop changing the screen or the same action keeps repeating.
 import { createHash } from 'node:crypto';
-import type { Observation, UiNode } from '@appolo/devices';
+import type { Observation, UiNode } from '@apollo-run/devices';
 import type { StepAction } from './index.js';
 
 /** Defaults for the guard: the spec scenario is four taps at the same point with no change. */

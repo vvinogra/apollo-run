@@ -1,7 +1,7 @@
 import path from 'node:path';
-import { DriverActionError, type Driver, type DriverAction, type NetworkDelayPreset, type NetworkSpeedPreset } from '@appolo/devices';
-import { createInbox, freshTotp, OtpTimeoutError, type InboxConfig, type InboxProvider, type Sleep } from '@appolo/otp';
-import { secretPlaceholder, type DeviceStepAction, type Platform, type SecretVault } from '@appolo/spec';
+import { DriverActionError, type Driver, type DriverAction, type NetworkDelayPreset, type NetworkSpeedPreset } from '@apollo-run/devices';
+import { createInbox, freshTotp, OtpTimeoutError, type InboxConfig, type InboxProvider, type Sleep } from '@apollo-run/otp';
+import { secretPlaceholder, type DeviceStepAction, type Platform, type SecretVault } from '@apollo-run/spec';
 import type { Clock } from './budget.js';
 
 /** Where a `device:` step runs and what it may use. */

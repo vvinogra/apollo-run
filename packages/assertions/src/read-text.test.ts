@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Driver, Observation, UiNode } from '@appolo/devices';
+import type { Driver, Observation, UiNode } from '@apollo-run/devices';
 import { readText, waitForText } from './evaluate.js';
 import { SelectorSyntaxError } from './selector.js';
 import { node } from './test-helpers.js';

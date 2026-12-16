@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
 import { runFlashStep, type FlashEvent } from '../flash.js';
 import { isOpaqueHierarchy, NoProgressGuard, screenFingerprint } from '../progress.js';
 import { fakeLlm, node, observation, promptOf, reply } from '../testing/support.js';

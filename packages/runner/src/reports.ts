@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { openInside, safeJoin } from '@appolo/security';
+import { openInside, safeJoin } from '@apollo-run/security';
 import { formatBudgetSummary, formatDuration, formatUsd, type NotStartedTest, type RunBudgetReport } from './budget-report.js';
 import type { RunProblem } from './exit-codes.js';
 import type { TestResult } from './run-test.js';

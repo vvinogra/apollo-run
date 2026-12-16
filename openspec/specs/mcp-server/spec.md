@@ -2,15 +2,15 @@
 
 ## Purpose
 
-The MCP server lets a coding agent list, run, follow and stop appolo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe and act inside the workspace's apps unless the user opts in to others. It runs on stdio under user-level run limits and opt-ins, never types secrets, masks secrets and remembered values, and installs into common coding agents' MCP configs without disturbing them.
+The MCP server lets a coding agent list, run, follow and stop apollo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe and act inside the workspace's apps unless the user opts in to others. It runs on stdio under user-level run limits and opt-ins, never types secrets, masks secrets and remembered values, and installs into common coding agents' MCP configs without disturbing them.
 
 ## Requirements
 
 ### Requirement: Stdio server
-The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 protocol revisions, SHALL write only JSON-RPC messages to stdout, SHALL validate every tool's arguments with a schema that rejects unknown keys, SHALL NOT return secret values, and SHALL exit when stdin closes or on SIGHUP, SIGINT or SIGTERM.
+The `apollo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 protocol revisions, SHALL write only JSON-RPC messages to stdout, SHALL validate every tool's arguments with a schema that rejects unknown keys, SHALL NOT return secret values, and SHALL exit when stdin closes or on SIGHUP, SIGINT or SIGTERM.
 
 #### Scenario: Host lists and calls tools
-- **WHEN** a host starts `appolo-mcp` in a project and calls `version`
+- **WHEN** a host starts `apollo-mcp` in a project and calls `version`
 - **THEN** it gets the server version and the workspace root, and stdout carries nothing but JSON-RPC
 
 #### Scenario: Unknown argument
@@ -22,7 +22,7 @@ The `appolo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 prot
 - **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
 
 ### Requirement: Run from an agent
-The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options, tag filters included), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `appolo run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
+The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options, tag filters included), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `apollo run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
 
 #### Scenario: Agent runs a test
 - **WHEN** the agent calls run_test
@@ -70,7 +70,7 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** it gets the trace so far, marked running, and a last line still being written is ignored
 
 #### Scenario: CLI run in progress
-- **WHEN** the agent calls inspect_trace with runId `cli` while a newer `appolo run` rewrites a test's events.jsonl and the older summary.json is still there
+- **WHEN** the agent calls inspect_trace with runId `cli` while a newer `apollo run` rewrites a test's events.jsonl and the older summary.json is still there
 - **THEN** the summary is ignored for that test, only the newer attempts are shown, and the run is marked unfinished
 
 #### Scenario: Path outside the run
@@ -109,11 +109,11 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** inspecting attempt 1 lists `token`, not `code`, and sends no screenshot of it; a second call reads attempt 2 again only once its file changed
 
 ### Requirement: Installer
-`appolo mcp install` SHALL add the server to a coding agent's MCP config (Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI), the user's unless the project scope is asked for, keeping every other byte, backing the file up to the user's state directory, writing atomically and changing nothing when run again. It SHALL write nothing when the file does not parse or a symlink leads outside home and the project. `uninstall` SHALL remove only its entry.
+`apollo mcp install` SHALL add the server to a coding agent's MCP config (Claude Code, Codex, Cursor, VS Code, Windsurf, Gemini CLI), the user's unless the project scope is asked for, keeping every other byte, backing the file up to the user's state directory, writing atomically and changing nothing when run again. It SHALL write nothing when the file does not parse or a symlink leads outside home and the project. `uninstall` SHALL remove only its entry.
 
 #### Scenario: Merge into an existing config
 - **WHEN** the client's config holds other servers and the user runs install
-- **THEN** the appolo entry is added, every other byte of the file is unchanged and the previous file is saved under `~/.appolo/backups/`, never replacing an existing file
+- **THEN** the apollo entry is added, every other byte of the file is unchanged and the previous file is saved under `~/.apollo/backups/`, never replacing an existing file
 
 #### Scenario: Malformed config
 - **WHEN** the config file is not valid JSON or TOML
@@ -133,14 +133,14 @@ When the user-level config sets a cost total for the server, the runs of one ser
 
 #### Scenario: Skills
 - **WHEN** the user installs for Claude Code with `--with-skills`
-- **THEN** the appolo skills, ported from finalrun with their attribution, are copied to its skills folder
+- **THEN** the apollo skills, ported from finalrun with their attribution, are copied to its skills folder
 
 #### Scenario: Linked skills
 - **WHEN** an installed skill's path leads through a symlink
-- **THEN** install and uninstall both follow it when it stays inside home or the project, both refuse it when it leads elsewhere, and neither writes or removes a file in the appolo-run checkout, so the bundled skill is never deleted
+- **THEN** install and uninstall both follow it when it stays inside home or the project, both refuse it when it leads elsewhere, and neither writes or removes a file in the apollo-run checkout, so the bundled skill is never deleted
 
 #### Scenario: Private backups
-- **WHEN** `~/.appolo` or `~/.appolo/backups` is a symlink or belongs to another user
+- **WHEN** `~/.apollo` or `~/.apollo/backups` is a symlink or belongs to another user
 - **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
@@ -190,7 +190,7 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **THEN** the call is refused and no device is leased
 
 #### Scenario: Opt-in in the workspace config
-- **WHEN** the workspace `appolo.config.yaml` has `allow: [other-apps, clear-state]`
+- **WHEN** the workspace `apollo.config.yaml` has `allow: [other-apps, clear-state]`
 - **THEN** it grants nothing: acquire_device for another app is refused and act refuses clearState
 
 ### Requirement: Host session boundary

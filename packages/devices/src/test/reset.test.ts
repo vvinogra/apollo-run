@@ -17,7 +17,7 @@ test('Android reset: driver stopped first, then the launched apps are force-stop
   const before = host.adbCommands().length;
   await driver.dispose({ reset: true });
   const after = host.adbCommands().slice(before);
-  const stopDriver = after.findIndex((c) => c === 'shell am force-stop app.appolo.android');
+  const stopDriver = after.findIndex((c) => c === 'shell am force-stop app.apollo.android');
   const stopApp = after.indexOf('shell am force-stop com.example.app');
   const home = after.indexOf('shell input keyevent KEYCODE_HOME');
   assert.ok(stopDriver >= 0, `driver stopped: ${after.join(' | ')}`);
@@ -61,7 +61,7 @@ function stopErrorIn(e: unknown): DriverStopError | undefined {
 
 test('Android: an instrumentation that does not stop turns a reset into DeviceResetError (quarantine); the device is not reset', async () => {
   const stuck = (host: FakeHost): void => {
-    host.hooks.push((call) => (call.args.includes('pidof') && call.args.includes('app.appolo.android') ? { code: 0, stdout: '1234\n', stderr: '' } : undefined));
+    host.hooks.push((call) => (call.args.includes('pidof') && call.args.includes('app.apollo.android') ? { code: 0, stdout: '1234\n', stderr: '' } : undefined));
   };
   const { driver, host } = makeAndroid({ clock: new FakeClock() });
   await driver.start();
@@ -70,7 +70,7 @@ test('Android: an instrumentation that does not stop turns a reset into DeviceRe
   const before = host.adbCommands().length;
   await assert.rejects(driver.dispose({ reset: true }), (e: unknown) => {
     assert.ok(e instanceof DeviceResetError, String(e));
-    assert.match(e.message, /^reset of emulator-5554 failed: the on-device driver did not stop: cleanup instrumentation: the instrumentation \(app\.appolo\.android\) was still running after 5000 ms$/);
+    assert.match(e.message, /^reset of emulator-5554 failed: the on-device driver did not stop: cleanup instrumentation: the instrumentation \(app\.apollo\.android\) was still running after 5000 ms$/);
     assert.ok(stopErrorIn(e), 'the stop error is in the cause');
     return true;
   });
@@ -91,7 +91,7 @@ test('Android: an instrumentation that does not stop turns a reset into DeviceRe
 
 test('iOS: a runner that simctl cannot terminate turns a reset into DeviceResetError; without a reset it is a cleanup error', async () => {
   const failTerminate = (host: FakeHost): void => {
-    host.hooks.unshift((call) => (call.args.includes('terminate') && call.args.includes('app.appolo.iosUITests.xctrunner')
+    host.hooks.unshift((call) => (call.args.includes('terminate') && call.args.includes('app.apollo.iosUITests.xctrunner')
       ? { code: 1, stdout: '', stderr: 'CoreSimulatorService connection became invalid' } : undefined));
   };
   const { driver, host } = makeIos();
@@ -111,12 +111,12 @@ test('iOS: a runner that simctl cannot terminate turns a reset into DeviceResetE
 test('pool: a driver that did not stop on a reset release is quarantined', async () => {
   const { driver, host } = makeAndroid({ clock: new FakeClock() });
   const pool = new LocalDevicePool({
-    lockDir: testTempDir('appolo-locks-'), pollMs: 10,
+    lockDir: testTempDir('apollo-locks-'), pollMs: 10,
     discover: async () => [{ ...androidDevice, state: 'ready' }],
     createDriver: async () => driver.start(),
   });
   const leased = await pool.acquire({ id: 'emulator-5554' });
-  host.hooks.push((call) => (call.args.includes('pidof') && call.args.includes('app.appolo.android') ? { code: 0, stdout: '1234\n', stderr: '' } : undefined));
+  host.hooks.push((call) => (call.args.includes('pidof') && call.args.includes('app.apollo.android') ? { code: 0, stdout: '1234\n', stderr: '' } : undefined));
   await assert.rejects(pool.release(leased, { reset: true }), DeviceResetError);
   assert.match(pool.quarantinedDevices().get('emulator-5554') ?? '', /the on-device driver did not stop/);
 });
@@ -154,7 +154,7 @@ function fakeDriver(device: DeviceInfo, log: string[], failReset: Set<string>, f
 function makePool(failReset = new Set<string>(), failCleanup = new Set<string>()) {
   const log: string[] = [];
   const pool = new LocalDevicePool({
-    lockDir: testTempDir('appolo-locks-'), pollMs: 10,
+    lockDir: testTempDir('apollo-locks-'), pollMs: 10,
     discover: async () => devices,
     createDriver: async (d) => fakeDriver(d, log, failReset, failCleanup),
   });

@@ -119,7 +119,7 @@ A role's `platform` SHALL be one of the test's `platforms:` when both are set. W
 - **THEN** compiling the test fails
 
 #### Scenario: Run limited to Android
-- **WHEN** `appolo run --platform android` selects a test whose role bob is pinned to ios
+- **WHEN** `apollo run --platform android` selects a test whose role bob is pinned to ios
 - **THEN** the test is skipped with a reason naming bob
 
 ### Requirement: Replay cache off for multi-device and memory tests
@@ -137,7 +137,7 @@ The CLI SHALL reject `--device` for a multi-device test (the test errors with re
 - **THEN** both alice's and bob's devices are released with `reset: true`
 
 #### Scenario: --device with a multi-device test
-- **WHEN** `appolo run --device emulator-5554` selects a test that declares `devices:`
+- **WHEN** `apollo run --device emulator-5554` selects a test that declares `devices:`
 - **THEN** that test errors with reason infra and a message saying `--device` selects one device
 
 ### Requirement: Remembered values are masked in reports

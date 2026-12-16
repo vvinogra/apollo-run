@@ -1,8 +1,8 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/cli/src/reportServer.ts (routes, static app serving), src/reportArtifactStream.ts
 // (artifact serving, realpath containment) and src/contentTypes.ts.
 // Changes: one function serves one artifacts dir, read-only; it binds loopback only and needs the
-// per-session token (@appolo/security createLocalAuth/listenLocal); artifact paths are decoded per
+// per-session token (@apollo-run/security createLocalAuth/listenLocal); artifact paths are decoded per
 // segment, `.`/`..`/dot-file segments refused, and opened through openInside (safeJoin plus
 // O_NOFOLLOW), so neither `..` (plain or encoded) nor a symlink leaves the dir (finalrun #129); only
 // allowlisted artifact types are served, never HTML, SVG or scripts; error pages carry no paths;
@@ -17,13 +17,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { createLocalAuth, listenLocal, openInside } from '@appolo/security';
+import { createLocalAuth, listenLocal, openInside } from '@apollo-run/security';
 import { isSafeSegment, type RunListEntry } from './app/model.js';
 import { EVENT_STREAM, LiveHub, liveOptions, type LiveOptions } from './live.js';
 import { READ_FLAGS, RunListCache, listRuns, resolveRun } from './runs.js';
 
 export interface ServeReportOptions {
-  /** The artifacts dir (`appolo run --artifacts`): its summary.json, or its subdirectories' ones. */
+  /** The artifacts dir (`apollo run --artifacts`): its summary.json, or its subdirectories' ones. */
   dir: string;
   /** Default 0: a free port. */
   port?: number;

@@ -1,4 +1,4 @@
-// `appolo run` with a multi-device test, end to end with injected deps: two FakeApps sharing a
+// `apollo run` with a multi-device test, end to end with injected deps: two FakeApps sharing a
 // fake chat server, a scripted fake planner, a pool with acquireMany (add-multi-device-flows).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,9 +6,9 @@ import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { DeviceResetError, SignalCleanup, type DeviceFilter, type DeviceInfo, type Driver, type InstallAppOptions, type InstalledApp } from '@appolo/devices';
-import { promptText } from '@appolo/providers/testing';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import { DeviceResetError, SignalCleanup, type DeviceFilter, type DeviceInfo, type Driver, type InstallAppOptions, type InstalledApp } from '@apollo-run/devices';
+import { promptText } from '@apollo-run/providers/testing';
 import { main, type CliDeps, type CliPool } from './main.js';
 
 /** What both phones talk to. */
@@ -54,11 +54,11 @@ const CHAT_TEST = [
 ].join('\n');
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string>) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-cli-multi-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-cli-multi-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
   for (const [rel, text] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
@@ -103,8 +103,8 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   return { root, deps, stdout, stderr, alice, bob, server, leases, released, calls: () => calls };
 }
 
-test('appolo run: a two-device test pairs with a remembered code and chats, each step on its device', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+test('apollo run: a two-device test pairs with a remembered code and chats, each step on its device', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   const code = await main(['run'], w.deps);
   assert.equal(code, 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(w.leases, [[{}, {}]], 'one acquireMany for both roles');
@@ -120,34 +120,34 @@ test('appolo run: a two-device test pairs with a remembered code and chats, each
   assert.deepEqual(ends, ['alice:remember', 'bob:action', 'bob:assert', 'alice:action', 'bob:assert']);
 });
 
-test('appolo run: a failed assertion on bob fails the test (exit 1) and both devices are released', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST.replace('value: hello', 'value: bye') });
+test('apollo run: a failed assertion on bob fails the test (exit 1) and both devices are released', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST.replace('value: hello', 'value: bye') });
   assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
   assert.deepEqual(new Set(w.released), new Set([w.alice, w.bob]));
   const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
   assert.match(junit, /<failure/);
 });
 
-test('appolo run: --device is refused for a multi-device test; --platform pins unpinned roles', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+test('apollo run: --device is refused for a multi-device test; --platform pins unpinned roles', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   assert.equal(await main(['run', '--device', 'emulator-5554'], w.deps), 2);
   assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /--device selects one device/);
   assert.equal(w.leases.length, 0);
-  const w2 = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST.replace('bob: {}', 'bob: { platform: android }') });
+  const w2 = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST.replace('bob: {}', 'bob: { platform: android }') });
   assert.equal(await main(['run', '--platform', 'android'], w2.deps), 0, w2.stderr.text);
   assert.deepEqual(w2.leases, [[{ platform: 'android' }, { platform: 'android' }]]);
 });
 
-test('appolo run: --platform skips a test with a role pinned to the other platform', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST.replace('bob: {}', 'bob: { platform: ios }') });
+test('apollo run: --platform skips a test with a role pinned to the other platform', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST.replace('bob: {}', 'bob: { platform: ios }') });
   // Nothing else runs, so the run is empty (exit 2), but the skip is reported with its reason.
   assert.equal(await main(['run', '--platform', 'android'], w.deps), 2, w.stderr.text);
   assert.match(w.stdout.text, /skipped chat: device role "bob" runs on ios; the run is limited to android/);
   assert.equal(w.leases.length, 0);
 });
 
-test('appolo run: a pool without acquireMany cannot run a multi-device test (exit 2); a failed release names the role', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+test('apollo run: a pool without acquireMany cannot run a multi-device test (exit 2); a failed release names the role', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   /** The fake pool ignores where drivers would register for signals. */
   const signals = new SignalCleanup(new EventEmitter(), () => {});
   const pool = w.deps.createPool!({ signals });
@@ -155,18 +155,18 @@ test('appolo run: a pool without acquireMany cannot run a multi-device test (exi
   assert.equal(await main(['run'], w.deps), 2);
   assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /cannot lease several devices for one test/);
 
-  const w2 = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  const w2 = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   const p2 = w2.deps.createPool!({ signals });
   w2.deps.createPool = () => ({ ...p2, acquireMany: p2.acquireMany!, release: async (d) => { if (d === w2.bob) throw new Error('dispose failed'); } });
   assert.equal(await main(['run'], w2.deps), 2);
   assert.match(w2.stderr.text, /problem \(device\): .*bob \(fake-1\): dispose failed/);
 });
 
-test('appolo run: a multi-device test that stopped part-way resets every role\'s device; a failed reset is a warning naming the role', async (t) => {
+test('apollo run: a multi-device test that stopped part-way resets every role\'s device; a failed reset is a warning naming the role', async (t) => {
   /** The fake pool ignores where drivers would register for signals. */
   const signals = new SignalCleanup(new EventEmitter(), () => {});
   // A pass gives both devices back as they are.
-  const ok = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  const ok = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   const okLog: string[] = [];
   const okPool = ok.deps.createPool!({ signals });
   ok.deps.createPool = () => ({ ...okPool, acquireMany: okPool.acquireMany!, release: async (d, o) => { okLog.push(`${d === ok.alice ? 'alice' : 'bob'}${o?.reset ? ' reset' : ''}`); } });
@@ -175,7 +175,7 @@ test('appolo run: a multi-device test that stopped part-way resets every role\'s
 
   // The planner has no reply for bob's step: an error, so both devices are reset. Bob's reset fails
   // (quarantined, a warning naming the role); alice's cleanup fails (a warning); neither is a problem.
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST });
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   w.deps.llm = (_config, meter) => fakeLlm({ planner: [] }, { meter }).llm;
   (w.bob as { device: DeviceInfo }).device = { ...w.bob.device, id: 'emu-bob' };
   const log: string[] = [];
@@ -196,10 +196,10 @@ test('appolo run: a multi-device test that stopped part-way resets every role\'s
   assert.doesNotMatch(w.stderr.text, /problem \(device\)/);
 });
 
-test('appolo run: a test with one platforms: entry pins unpinned roles; each role gets its platform\'s app id', async (t) => {
+test('apollo run: a test with one platforms: entry pins unpinned roles; each role gets its platform\'s app id', async (t) => {
   const w = await world(t, {
-    '.appolo/tests/chat.yaml': CHAT_TEST.replace('devices:', 'platforms: [android]\ndevices:'),
-    '.appolo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n  ios: com.example.ios\n`,
+    '.apollo/tests/chat.yaml': CHAT_TEST.replace('devices:', 'platforms: [android]\ndevices:'),
+    '.apollo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n  ios: com.example.ios\n`,
   });
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(w.leases, [[{ platform: 'android' }, { platform: 'android' }]]);
@@ -233,8 +233,8 @@ function installable(w: Awaited<ReturnType<typeof world>>, fail?: string) {
   return { log, calls };
 }
 
-test('appolo run: a multi-device test installs app_file on every role\'s device before either is used; --no-install skips it', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST, '.appolo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
+test('apollo run: a multi-device test installs app_file on every role\'s device before either is used; --no-install skips it', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST, '.apollo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
   const { log, calls } = installable(w);
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(calls.map((c) => c.id).sort(), ['sim-alice', 'sim-bob']);
@@ -249,15 +249,15 @@ test('appolo run: a multi-device test installs app_file on every role\'s device 
   assert.doesNotMatch(w.stderr.text, /install/);
 
   // --no-install leaves both devices alone.
-  const w2 = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST, '.appolo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
+  const w2 = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST, '.apollo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
   const second = installable(w2);
   assert.equal(await main(['run', '--no-install'], w2.deps), 0, w2.stderr.text + w2.stdout.text);
   assert.deepEqual(second.calls, []);
   assert.doesNotMatch(w2.stdout.text, /^installed /m);
 });
 
-test('appolo run: a failed install on one role\'s device makes the multi-device test an infra error; both devices are given back unused', async (t) => {
-  const w = await world(t, { '.appolo/tests/chat.yaml': CHAT_TEST, '.appolo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
+test('apollo run: a failed install on one role\'s device makes the multi-device test an infra error; both devices are given back unused', async (t) => {
+  const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST, '.apollo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
   const { log } = installable(w, 'sim-bob');
   assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
   assert.deepEqual(log.filter((l) => l.startsWith('install')).sort(), ['install sim-alice', 'install sim-bob']);

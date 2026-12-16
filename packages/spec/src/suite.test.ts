@@ -41,10 +41,10 @@ test('tag filters apply before the platform filter (excluded tests are not repor
 });
 
 const tree = {
-  '.appolo/tests/auth/login.yaml': yaml('name: Login', 'tags: [smoke, auth]', 'steps: [Log in]'),
-  '.appolo/tests/auth/logout.yaml': yaml('name: Logout', 'tags: [auth]', 'platforms: [ios]', 'steps: [Log out]'),
-  '.appolo/tests/cart/add.yaml': yaml('name: Add', 'tags: [smoke, slow]', 'params: [{ item: a }, { item: b }]', 'steps: ["Add ${params.item}"]'),
-  '.appolo/suites/smoke.yaml': yaml('name: Smoke', 'tests: ["**/*.yaml"]', 'tags: [smoke]', 'exclude_tags: [slow]'),
+  '.apollo/tests/auth/login.yaml': yaml('name: Login', 'tags: [smoke, auth]', 'steps: [Log in]'),
+  '.apollo/tests/auth/logout.yaml': yaml('name: Logout', 'tags: [auth]', 'platforms: [ios]', 'steps: [Log out]'),
+  '.apollo/tests/cart/add.yaml': yaml('name: Add', 'tags: [smoke, slow]', 'params: [{ item: a }, { item: b }]', 'steps: ["Add ${params.item}"]'),
+  '.apollo/suites/smoke.yaml': yaml('name: Smoke', 'tests: ["**/*.yaml"]', 'tags: [smoke]', 'exclude_tags: [slow]'),
 };
 
 test('selectTestFiles: files, extensionless names, directories, globs, prefixes, commas', async () => {
@@ -55,7 +55,7 @@ test('selectTestFiles: files, extensionless names, directories, globs, prefixes,
   assert.deepEqual(rel(await selectTestFiles(ws, ['auth/login'])), ['auth/login.yaml']);
   assert.deepEqual(rel(await selectTestFiles(ws, ['auth'])), ['auth/login.yaml', 'auth/logout.yaml']);
   assert.deepEqual(rel(await selectTestFiles(ws, ['**/log*.yaml'])), ['auth/login.yaml', 'auth/logout.yaml']);
-  assert.deepEqual(rel(await selectTestFiles(ws, ['.appolo/tests/cart/add.yaml,auth/login.yaml'])), ['cart/add.yaml', 'auth/login.yaml']);
+  assert.deepEqual(rel(await selectTestFiles(ws, ['.apollo/tests/cart/add.yaml,auth/login.yaml'])), ['cart/add.yaml', 'auth/login.yaml']);
   assert.deepEqual(rel(await selectTestFiles(ws, ['auth/login.yaml', 'auth/*.yaml'])), ['auth/login.yaml', 'auth/logout.yaml']);
 });
 
@@ -68,7 +68,7 @@ test('selectTestFiles: errors for no match, typos and escapes', async () => {
   await assert.rejects(selectTestFiles(workspaceAt(await makeTree({ 'x.txt': '' }))), /no YAML tests found/);
 });
 
-test('loadSuite reads .appolo/suites/<name>.yaml and rejects unsafe names', async () => {
+test('loadSuite reads .apollo/suites/<name>.yaml and rejects unsafe names', async () => {
   const ws = workspaceAt(await makeTree(tree));
   const suite = await loadSuite(ws, 'smoke');
   assert.equal(suite.name, 'Smoke');
@@ -79,7 +79,7 @@ test('loadSuite reads .appolo/suites/<name>.yaml and rejects unsafe names', asyn
 
 test('loadSuite: a suite name refuses a symlink out of the workspace, as .yaml and as the .yml fallback', async () => {
   const outside = await makeTree({ 'evil.yaml': yaml('name: Evil', 'tests: ["**/*.yaml"]') });
-  const root = await makeTree({ '.appolo/suites/plain.yml': yaml('name: Plain', 'tests: [a.yaml]') });
+  const root = await makeTree({ '.apollo/suites/plain.yml': yaml('name: Plain', 'tests: [a.yaml]') });
   const ws = workspaceAt(root);
   assert.equal((await loadSuite(ws, 'plain')).name, 'Plain', 'a .yml suite inside the workspace loads');
   await symlink(path.join(outside, 'evil.yaml'), path.join(ws.suitesDir, 'evil.yml'));
@@ -104,7 +104,7 @@ test('planRun: suite globs and tags, CLI tags, platform skips, params cases', as
 
 test('planRun reports every invalid file in one error', async () => {
   const ws = workspaceAt(
-    await makeTree({ '.appolo/tests/a.yaml': yaml('name: a', 'retries: -1', 'steps: [x]'), '.appolo/tests/b.yaml': yaml('name: b') }),
+    await makeTree({ '.apollo/tests/a.yaml': yaml('name: a', 'retries: -1', 'steps: [x]'), '.apollo/tests/b.yaml': yaml('name: b') }),
   );
   const err = await planRun({ workspace: ws }).catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);

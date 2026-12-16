@@ -1,7 +1,7 @@
 /**
  * Checksums for the helper artifacts this package installs on devices (the
  * Android driver APKs, the iOS runner bundle), and the manifest the driver
- * build scripts write next to them (`appolo-checksums.json`, mapping the
+ * build scripts write next to them (`apollo-checksums.json`, mapping the
  * artifact's file name to its SHA-256). See artemis #119: a helper is only
  * installed with consent and after its checksum matches.
  *
@@ -25,10 +25,10 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { IntegrityError, type InstallPolicy } from '@appolo/security';
+import { IntegrityError, type InstallPolicy } from '@apollo-run/security';
 import { PINNED_CHECKSUMS } from './pinned-checksums.js';
 
-export const CHECKSUM_MANIFEST = 'appolo-checksums.json';
+export const CHECKSUM_MANIFEST = 'apollo-checksums.json';
 
 async function sha256OfFile(file: string, signal?: AbortSignal): Promise<string> {
   const h = createHash('sha256');
@@ -61,7 +61,7 @@ export type HelperArtifactKey = 'android-driver' | 'android-test' | 'ios-runner'
 /**
  * Expected checksum for an artifact, in order of trust: the explicit value
  * (from the environment) if given; else the hash pinned into this package for
- * `opts.key`; else the entry for its file name in `appolo-checksums.json` next
+ * `opts.key`; else the entry for its file name in `apollo-checksums.json` next
  * to it (corruption check only, see above). Undefined when nothing is pinned
  * (a dev build without a manifest).
  */
@@ -90,7 +90,7 @@ export function expectedChecksum(
  * copy is exactly what gets hashed. Returns the copy and a disposer.
  */
 function privateCopy(src: string): { path: string; dispose: () => void } {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-helper-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apollo-helper-'));
   const dest = join(dir, basename(src));
   try {
     const st = lstatSync(src);
@@ -114,14 +114,14 @@ function copyTree(src: string, dest: string): void {
 
 export interface HelperInstallOptions {
   /**
-   * Explicit consent to install appolo-run's helper on the device.
-   * Default: `APPOLO_ALLOW_HELPER_INSTALL=1` in the environment.
+   * Explicit consent to install apollo-run's helper on the device.
+   * Default: `APOLLO_ALLOW_HELPER_INSTALL=1` in the environment.
    */
   consent?: boolean;
   /**
    * Install a helper that has no pinned checksum (a local dev build without
-   * `appolo-checksums.json`). Off unless set; default:
-   * `APPOLO_ALLOW_UNVERIFIED_HELPERS=1`. A mismatching checksum always fails.
+   * `apollo-checksums.json`). Off unless set; default:
+   * `APOLLO_ALLOW_UNVERIFIED_HELPERS=1`. A mismatching checksum always fails.
    */
   allowUnverified?: boolean;
 }
@@ -129,7 +129,7 @@ export interface HelperInstallOptions {
 const truthy = (v: string | undefined): boolean => v === '1' || v === 'true';
 
 export function helperInstallFromEnv(env: NodeJS.ProcessEnv = process.env): Required<HelperInstallOptions> {
-  return { consent: truthy(env['APPOLO_ALLOW_HELPER_INSTALL']), allowUnverified: truthy(env['APPOLO_ALLOW_UNVERIFIED_HELPERS']) };
+  return { consent: truthy(env['APOLLO_ALLOW_HELPER_INSTALL']), allowUnverified: truthy(env['APOLLO_ALLOW_UNVERIFIED_HELPERS']) };
 }
 
 /**
@@ -151,7 +151,7 @@ export async function installHelper(
   policy.assertMayInstall({ ...artifact, sha256 });
   if (!sha256) {
     if (!allowUnverified) {
-      throw new IntegrityError(`no pinned SHA-256 for ${artifact.file} (${CHECKSUM_MANIFEST} missing): rebuild with scripts/build-drivers-*.sh, pass the checksum, or allow unverified helpers explicitly (APPOLO_ALLOW_UNVERIFIED_HELPERS=1)`);
+      throw new IntegrityError(`no pinned SHA-256 for ${artifact.file} (${CHECKSUM_MANIFEST} missing): rebuild with scripts/build-drivers-*.sh, pass the checksum, or allow unverified helpers explicitly (APOLLO_ALLOW_UNVERIFIED_HELPERS=1)`);
     }
     await install(artifact.file);
     return;

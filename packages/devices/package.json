@@ -1,5 +1,5 @@
 {
-  "name": "@appolo/devices",
+  "name": "@apollo-run/devices",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@appolo/security": "0.0.0",
+    "@apollo-run/security": "0.0.0",
     "@grpc/grpc-js": "^1.14.0",
     "@grpc/proto-loader": "^0.8.0"
   }

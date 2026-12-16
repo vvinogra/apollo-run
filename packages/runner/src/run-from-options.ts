@@ -1,11 +1,11 @@
 import { rmSync } from 'node:fs';
 import path from 'node:path';
-import type { Profile, StructuredLlm } from '@appolo/agent';
-import { DeviceResetError, usableDevices, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@appolo/devices';
-import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@appolo/providers';
-import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@appolo/network';
-import { FileReplayCache } from '@appolo/replay';
-import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SkippedTest, type Workspace } from '@appolo/spec';
+import type { Profile, StructuredLlm } from '@apollo-run/agent';
+import { DeviceResetError, usableDevices, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@apollo-run/devices';
+import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
+import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@apollo-run/network';
+import { FileReplayCache } from '@apollo-run/replay';
+import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SkippedTest, type Workspace } from '@apollo-run/spec';
 import { hashAppBuild } from './app-hash.js';
 import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
 import { appInstaller } from './app-install.js';
@@ -17,13 +17,13 @@ import type { ArtifactSink, TestEvent, TestResult } from './run-test.js';
 import { jsonlSink } from './sink.js';
 
 /**
- * One run of a workspace's tests, as `appolo run` does it: find the workspace, plan the run, load
+ * One run of a workspace's tests, as `apollo run` does it: find the workspace, plan the run, load
  * the models config (SECURITY.md, "LLM credentials"), wire the replay cache, lease devices from the
  * caller's pool (one per role for a multi-device test), install the env's app build on them, run
  * the suite, write the reports and the per-test events. The CLI and the MCP
  * server both call it, so a run from an agent is the same run as one from a terminal.
  *
- * Text goes to `stdout` and `stderr` exactly as `appolo run` prints it (the models source, skipped
+ * Text goes to `stdout` and `stderr` exactly as `apollo run` prints it (the models source, skipped
  * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
  * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
  * are `problems` and exit code 2, as runSuite reports them; only a programmer error rejects.
@@ -51,7 +51,7 @@ import { jsonlSink } from './sink.js';
 /** Most tests one run drives at once (`--shards`). */
 export const MAX_SHARDS = 32;
 
-/** What to run and how: the options of `appolo run` (the CLI parses them from flags, the MCP server from tool arguments). */
+/** What to run and how: the options of `apollo run` (the CLI parses them from flags, the MCP server from tool arguments). */
 export interface RunFromOptions {
   /** Test files, directories or globs under the tests dir; none runs every test (or the suite's). */
   paths: readonly string[];
@@ -105,7 +105,7 @@ export interface RunFromOptions {
    */
   captureNetwork?: boolean;
   /**
-   * The live agent's opt-ins the caller grants (`appolo run --allow`), merged with the user-level
+   * The live agent's opt-ins the caller grants (`apollo run --allow`), merged with the user-level
    * config's `allow:` (loadAllowConfig). Only a trusted caller sets it: the MCP server never takes
    * it from tool input.
    */
@@ -130,7 +130,7 @@ export interface RunFromOptionsDeps {
   env: Env;
   /** Home directory, for the user-level config path and workspace discovery. Empty or relative: no user-level config. */
   home: string;
-  /** The user-level models config. Default: `$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`. */
+  /** The user-level models config. Default: `$XDG_CONFIG_HOME/apollo/config.yaml` or `~/.config/apollo/config.yaml`. */
   userConfigPath?: string;
   stdout: TextOutput;
   stderr: TextOutput;
@@ -478,7 +478,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
    * A cleanup-only error (AggregateError: the driver stopped, a log capture or forward did not)
    * leaves it usable: a stderr warning only. The run goes on either way; any other error is
    * rethrown (runSuite makes it a `device` problem). `who` names the device in the warning.
-   * The quarantine lasts for this pool: a later `appolo run` (another process) may lease the device.
+   * The quarantine lasts for this pool: a later `apollo run` (another process) may lease the device.
    */
   const giveBack = async (p: DevicePool, driver: Driver, reset: boolean, testId: string, who = driver.device.id): Promise<ReleaseOutcome> => {
     try {
@@ -624,7 +624,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     if (!capture && !(deps.signal?.aborted && !problems.length)) tests = [];
   }
   const result = await runSuite({
-    suiteName: workspace ? path.basename(workspace.root) : 'appolo',
+    suiteName: workspace ? path.basename(workspace.root) : 'apollo',
     tests,
     // Tests skipped for the platform (the run's, or one no device is connected for): in the reports
     // as skipped, with their reason; never in the exit code.

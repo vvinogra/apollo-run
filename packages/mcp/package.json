@@ -1,5 +1,5 @@
 {
-  "name": "@appolo/mcp",
+  "name": "@apollo-run/mcp",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "appolo-mcp": "dist/bin.js"
+    "apollo-mcp": "dist/bin.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -17,14 +17,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@appolo/agent": "0.0.0",
-    "@appolo/assertions": "0.0.0",
-    "@appolo/devices": "0.0.0",
-    "@appolo/providers": "0.0.0",
-    "@appolo/report-web": "0.0.0",
-    "@appolo/runner": "0.0.0",
-    "@appolo/security": "0.0.0",
-    "@appolo/spec": "0.0.0",
+    "@apollo-run/agent": "0.0.0",
+    "@apollo-run/assertions": "0.0.0",
+    "@apollo-run/devices": "0.0.0",
+    "@apollo-run/providers": "0.0.0",
+    "@apollo-run/report-web": "0.0.0",
+    "@apollo-run/runner": "0.0.0",
+    "@apollo-run/security": "0.0.0",
+    "@apollo-run/spec": "0.0.0",
     "@modelcontextprotocol/server": "^2.5.0",
     "yaml": "^2.8.0",
     "zod": "^4.6.7"

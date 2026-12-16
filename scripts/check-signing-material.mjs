@@ -3,11 +3,11 @@
 // certificates, keychains and keys (.mobileprovision, .provisionprofile, .p12,
 // .cer, .p8, private-key PEMs in any text file), or a development team id in an
 // Xcode project or .xcconfig. Signing stays with the user (docs/ios-real-devices.md);
-// the device build gets the team from APPOLO_IOS_TEAM_ID at build time.
+// the device build gets the team from APOLLO_IOS_TEAM_ID at build time.
 //
 // Checks the files git tracks or would add (tracked plus untracked, not ignored),
 // so build output and local files that .gitignore covers are not reported. Outside
-// a git work tree (or with APPOLO_SIGNING_CHECK_WALK=1) it walks the directory,
+// a git work tree (or with APOLLO_SIGNING_CHECK_WALK=1) it walks the directory,
 // skipping only .git and node_modules. Inside a work tree where git fails, it fails.
 //
 // Usage: node scripts/check-signing-material.mjs [repo-root]   (default: cwd)
@@ -33,7 +33,7 @@ function insideGitWorkTree(dir) {
 }
 
 function gitFiles() {
-  if (process.env.APPOLO_SIGNING_CHECK_WALK === '1' || !insideGitWorkTree(root)) return undefined;
+  if (process.env.APOLLO_SIGNING_CHECK_WALK === '1' || !insideGitWorkTree(root)) return undefined;
   const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0 || r.error) {
     // Walking instead would check ignored build output (a signed runner's profile) and fail
@@ -77,11 +77,11 @@ for (const rel of gitFiles() ?? walkFiles(root)) {
   if (name === 'project.pbxproj' || name.endsWith('.xcconfig')) {
     for (const m of text.matchAll(TEAM)) {
       const value = m[2] ?? '';
-      if (value && !isReference(value)) problems.push(`${rel}: DEVELOPMENT_TEAM${m[1] ?? ''} = ${value} (pass APPOLO_IOS_TEAM_ID at build time instead)`);
+      if (value && !isReference(value)) problems.push(`${rel}: DEVELOPMENT_TEAM${m[1] ?? ''} = ${value} (pass APOLLO_IOS_TEAM_ID at build time instead)`);
     }
     for (const m of text.matchAll(TEAM_ATTRIBUTE)) {
       const value = m[1] ?? '';
-      if (value && !isReference(value)) problems.push(`${rel}: DevelopmentTeam = ${value} (a team picked in Xcode; pass APPOLO_IOS_TEAM_ID at build time instead)`);
+      if (value && !isReference(value)) problems.push(`${rel}: DevelopmentTeam = ${value} (a team picked in Xcode; pass APOLLO_IOS_TEAM_ID at build time instead)`);
     }
   }
   if (PRIVATE_KEY.test(text)) problems.push(`${rel}: private key`);

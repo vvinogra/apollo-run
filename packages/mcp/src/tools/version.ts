@@ -5,10 +5,10 @@ import { defineTool } from '../registry.js';
 /** Proves the wiring: no arguments, reads no files but the workspace marker, runs nothing. */
 export const versionTool = defineTool({
   name: 'version',
-  title: 'appolo-run version',
+  title: 'apollo-run version',
   description:
-    'Report the appolo MCP server version, the Node.js version, the tools it exposes, and the appolo workspace it found ' +
-    '(the nearest directory with .appolo/ or appolo.config.yaml, searched upward from where the server was started). ' +
+    'Report the apollo MCP server version, the Node.js version, the tools it exposes, and the apollo workspace it found ' +
+    '(the nearest directory with .apollo/ or apollo.config.yaml, searched upward from where the server was started). ' +
     'Call it to check that the server works and which project it will test.',
   input: z.object({}),
   output: z.object({

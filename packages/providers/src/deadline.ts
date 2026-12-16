@@ -1,7 +1,7 @@
 import { LlmAbortedError, LlmTimeoutError } from './errors.js';
 import { MAX_TIMEOUT_MS } from './config.js';
 
-const TIMEOUT = Symbol('appolo.timeout');
+const TIMEOUT = Symbol('apollo.timeout');
 
 export interface Deadline {
   /** Fires on caller abort or timeout. Pass to the SDK and to sleeps. */

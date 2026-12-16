@@ -26,7 +26,7 @@ const SHOT_FILE = /^screenshot-\d{4,}\.png$/;
 
 /** The network capture's HAR next to events.jsonl, as `TestResult.network.har` names it (`network.har`). */
 const HAR_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.har$/;
-/** The name @appolo/network writes it under (NETWORK_HAR_FILE). */
+/** The name @apollo-run/network writes it under (NETWORK_HAR_FILE). */
 const DEFAULT_HAR = 'network.har';
 
 /** The videos runTest records next to events.jsonl (`recordVideo`): `video.mp4`, `video-<role>.mp4`. */

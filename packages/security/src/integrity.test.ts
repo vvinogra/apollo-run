@@ -7,7 +7,7 @@ import path from 'node:path';
 import { ConsentRequired, InstallPolicy, IntegrityError, hasInstallConsent, sha256File, verifySha256 } from './integrity.js';
 
 function fixture(): { dir: string; file: string; sum: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-int-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-int-'));
   const file = path.join(dir, 'helper.apk');
   writeFileSync(file, 'helper bytes');
   return { dir, file, sum: createHash('sha256').update('helper bytes').digest('hex') };
@@ -36,12 +36,12 @@ test('installVerified needs consent, a matching checksum, and our own package', 
   try {
     const installed: string[] = [];
     const install = async (f: string): Promise<void> => { installed.push(f); };
-    const artifact = { packageId: 'dev.appolo.driver', file, sha256: sum };
+    const artifact = { packageId: 'dev.apollo.driver', file, sha256: sum };
 
-    const noConsent = new InstallPolicy({ ownPackages: ['dev.appolo.driver'] });
+    const noConsent = new InstallPolicy({ ownPackages: ['dev.apollo.driver'] });
     await assert.rejects(noConsent.installVerified(artifact, install), ConsentRequired);
 
-    const p = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], cliFlag: true });
+    const p = new InstallPolicy({ ownPackages: ['dev.apollo.driver'], cliFlag: true });
     await assert.rejects(p.installVerified({ ...artifact, sha256: 'f'.repeat(64) }, install), IntegrityError);
     await assert.rejects(p.installVerified({ ...artifact, packageId: 'com.other' }, install), ConsentRequired);
     assert.deepEqual(installed, []);
@@ -51,8 +51,8 @@ test('installVerified needs consent, a matching checksum, and our own package', 
 });
 
 test('never uninstalls other tools (artemis removed Maestro)', () => {
-  const p = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], config: { allowHelperInstall: true } });
-  assert.doesNotThrow(() => p.assertMayUninstall('dev.appolo.driver'));
+  const p = new InstallPolicy({ ownPackages: ['dev.apollo.driver'], config: { allowHelperInstall: true } });
+  assert.doesNotThrow(() => p.assertMayUninstall('dev.apollo.driver'));
   assert.throws(() => p.assertMayUninstall('dev.mobile.maestro'), ConsentRequired);
   assert.throws(() => p.assertMayUninstall('dev.mobile.maestro.test'), ConsentRequired);
 });

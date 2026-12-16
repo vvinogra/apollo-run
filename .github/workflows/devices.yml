@@ -1,5 +1,5 @@
 name: devices
-# On-device tests: the native drivers are built and the @appolo/devices smoke
+# On-device tests: the native drivers are built and the @apollo-run/devices smoke
 # tests run against a real Android emulator and an iOS simulator. Cloud dev
 # sessions have neither, so this workflow is where the drivers and every
 # on-device test case are exercised.
@@ -125,15 +125,15 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # Device tests, then one end-to-end `appolo run` of examples/e2e-android with the stub LLM.
+      # Device tests, then one end-to-end `apollo run` of examples/e2e-android with the stub LLM.
       - name: Smoke tests on the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
-          APPOLO_ANDROID_DRIVER_APK: ${{ github.workspace }}/resources/android/app-debug.apk
-          APPOLO_ANDROID_TEST_APK: ${{ github.workspace }}/resources/android/app-debug-androidTest.apk
+          APOLLO_ANDROID_DRIVER_APK: ${{ github.workspace }}/resources/android/app-debug.apk
+          APOLLO_ANDROID_TEST_APK: ${{ github.workspace }}/resources/android/app-debug-androidTest.apk
           # Naming the device is consent to install the driver helpers on this throwaway emulator.
-          APPOLO_SMOKE_ANDROID: emulator-5554
-          APPOLO_SAMPLE_APK: ${{ github.workspace }}/resources/android/sample-debug.apk
+          APOLLO_SMOKE_ANDROID: emulator-5554
+          APOLLO_SAMPLE_APK: ${{ github.workspace }}/resources/android/sample-debug.apk
         with:
           api-level: ${{ matrix.api-level }}
           target: google_apis
@@ -143,8 +143,8 @@ jobs:
           script: |
             mkdir -p device-artifacts
             adb logcat -c || true
-            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; fi; exit $status
-            scripts/e2e/run-android.sh emulator-5554 "$APPOLO_SAMPLE_APK" device-artifacts/e2e
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 'packages/devices/dist/test/*.device.test.js'; status=$?; adb logcat -d > device-artifacts/logcat.txt; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -iE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat.txt | tail -200; echo '--- focus, launches and ANRs ---'; adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)|ActivityManager: (Start proc|Killing|Force stopping)' device-artifacts/logcat.txt | tail -60 || true; fi; exit $status
+            scripts/e2e/run-android.sh emulator-5554 "$APOLLO_SAMPLE_APK" device-artifacts/e2e
       - name: Upload device logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -187,10 +187,10 @@ jobs:
       - name: Multi-device test on two emulators
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
-          APPOLO_ANDROID_DRIVER_APK: ${{ github.workspace }}/resources/android/app-debug.apk
-          APPOLO_ANDROID_TEST_APK: ${{ github.workspace }}/resources/android/app-debug-androidTest.apk
+          APOLLO_ANDROID_DRIVER_APK: ${{ github.workspace }}/resources/android/app-debug.apk
+          APOLLO_ANDROID_TEST_APK: ${{ github.workspace }}/resources/android/app-debug-androidTest.apk
           # Naming the devices is consent to install the driver helpers on these throwaway emulators.
-          APPOLO_MULTI_ANDROID: emulator-5554,emulator-5556
+          APOLLO_MULTI_ANDROID: emulator-5554,emulator-5556
         with:
           api-level: ${{ env.API_LEVEL }}
           # The AOSP image (no Play services) and 3 GB each: with google_apis two emulators on a
@@ -204,7 +204,7 @@ jobs:
           script: |
             mkdir -p device-artifacts
             scripts/ci-second-emulator.sh ${{ env.API_LEVEL }} 5556 default
-            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 packages/runner/dist/multi-device.device.test.js; status=$?; for s in emulator-5554 emulator-5556; do adb -s $s logcat -d > device-artifacts/logcat-$s.txt || true; done; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -ihE 'appolo|AndroidRuntime|TestRunner' device-artifacts/logcat-*.txt | tail -200; for s in emulator-5554 emulator-5556; do echo "--- $s focus and ANRs ---"; adb -s $s shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)' device-artifacts/logcat-$s.txt | tail -30 || true; done; fi; adb -s emulator-5556 emu kill || true; exit $status
+            node --test --test-concurrency=1 --test-reporter=spec --test-timeout=600000 packages/runner/dist/multi-device.device.test.js; status=$?; for s in emulator-5554 emulator-5556; do adb -s $s logcat -d > device-artifacts/logcat-$s.txt || true; done; if [ $status -ne 0 ]; then echo '--- driver log (tail) ---'; grep -ihE 'apollo|AndroidRuntime|TestRunner' device-artifacts/logcat-*.txt | tail -200; for s in emulator-5554 emulator-5556; do echo "--- $s focus and ANRs ---"; adb -s $s shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true; grep -hE 'ANR in|not responding|ActivityTaskManager: (START|Displayed)' device-artifacts/logcat-$s.txt | tail -30 || true; done; fi; adb -s emulator-5556 emu kill || true; exit $status
       - name: Upload device logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -253,27 +253,27 @@ jobs:
         id: gen-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.appolo-swift-gen
-          key: swift-gen-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.xcode.outputs.version }}-${{ env.SWIFT_PROTOBUF_SHA }}-${{ env.GRPC_SWIFT_PROTOBUF_SHA }}-${{ hashFiles('drivers/ios/appolo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          path: ~/.apollo-swift-gen
+          key: swift-gen-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.xcode.outputs.version }}-${{ env.SWIFT_PROTOBUF_SHA }}-${{ env.GRPC_SWIFT_PROTOBUF_SHA }}-${{ hashFiles('drivers/ios/apollo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
       - name: Build protoc-gen-swift and protoc-gen-grpc-swift-2
         if: ${{ steps.gen-cache.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
-          mkdir -p ~/.appolo-swift-gen/bin
+          mkdir -p ~/.apollo-swift-gen/bin
           src=$(mktemp -d)
           # The package manifest declares a protoc target from a submodule: without it nothing builds.
           git clone --depth 1 --recurse-submodules --shallow-submodules --branch "$SWIFT_PROTOBUF_VERSION" https://github.com/apple/swift-protobuf.git "$src/swift-protobuf"
           # Tags can move: build only the reviewed commit.
           test "$(git -C "$src/swift-protobuf" rev-parse HEAD)" = "$SWIFT_PROTOBUF_SHA"
           swift build -c release --package-path "$src/swift-protobuf" --product protoc-gen-swift
-          cp "$src/swift-protobuf/.build/release/protoc-gen-swift" ~/.appolo-swift-gen/bin/
+          cp "$src/swift-protobuf/.build/release/protoc-gen-swift" ~/.apollo-swift-gen/bin/
           git clone --depth 1 --branch "$GRPC_SWIFT_PROTOBUF_VERSION" https://github.com/grpc/grpc-swift-protobuf.git "$src/grpc-swift-protobuf"
           test "$(git -C "$src/grpc-swift-protobuf" rev-parse HEAD)" = "$GRPC_SWIFT_PROTOBUF_SHA"
           # The plugin's own dependencies (grpc-swift-2, swift-protobuf, ...) at the driver's pins.
-          cp drivers/ios/appolo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved "$src/grpc-swift-protobuf/Package.resolved"
+          cp drivers/ios/apollo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved "$src/grpc-swift-protobuf/Package.resolved"
           swift build -c release --package-path "$src/grpc-swift-protobuf" --product protoc-gen-grpc-swift-2
-          cp "$src/grpc-swift-protobuf/.build/release/protoc-gen-grpc-swift-2" ~/.appolo-swift-gen/bin/
-      - run: echo "$HOME/.appolo-swift-gen/bin" >> "$GITHUB_PATH"
+          cp "$src/grpc-swift-protobuf/.build/release/protoc-gen-grpc-swift-2" ~/.apollo-swift-gen/bin/
+      - run: echo "$HOME/.apollo-swift-gen/bin" >> "$GITHUB_PATH"
       # The same build the npm package ships (universal, optimized, stripped), so these tests cover it.
       - name: Build the iOS driver
         run: scripts/build-drivers-ios.sh --universal
@@ -297,7 +297,7 @@ jobs:
             if (!phones.length) { console.error(`no iPhone for ${rs[0].identifier}`); process.exit(1); }
             console.log(rs[0].identifier, phones[0].identifier);' "$sdk")
           test -n "$runtime" && test -n "$devtype"
-          udid=$(xcrun simctl create appolo-ci "$devtype" "$runtime")
+          udid=$(xcrun simctl create apollo-ci "$devtype" "$runtime")
           echo "iOS $sdk, $runtime, $devtype -> $udid"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
@@ -307,18 +307,18 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Smoke tests on the simulator
         env:
-          APPOLO_IOS_RUNNER_APP: ${{ github.workspace }}/resources/ios/appolo-ios-test-Runner.app
+          APOLLO_IOS_RUNNER_APP: ${{ github.workspace }}/resources/ios/apollo-ios-test-Runner.app
           # Naming the simulator is consent to install the runner on this throwaway simulator.
-          APPOLO_SMOKE_IOS: ${{ steps.sim.outputs.udid }}
+          APOLLO_SMOKE_IOS: ${{ steps.sim.outputs.udid }}
           # A shared CI macOS runner can take well over the 60s default to bring the XCTest
           # runner up on a fresh simulator; the budget covers both launch attempts.
-          APPOLO_READINESS_TIMEOUT_MS: '180000'
+          APOLLO_READINESS_TIMEOUT_MS: '180000'
         run: |
           status=0
           node --test --test-concurrency=1 --test-reporter=spec --test-timeout=900000 'packages/devices/dist/test/*.device.test.js' || status=$?
           if [ $status -ne 0 ]; then
             echo '--- simulator log for the runner (last 20 min) ---'
-            xcrun simctl spawn "$APPOLO_SMOKE_IOS" log show --last 20m --style compact --predicate 'process CONTAINS "appolo" OR eventMessage CONTAINS "appolo"' | tail -150 || true
+            xcrun simctl spawn "$APOLLO_SMOKE_IOS" log show --last 20m --style compact --predicate 'process CONTAINS "apollo" OR eventMessage CONTAINS "apollo"' | tail -150 || true
           fi
           exit $status
       # Real-device build without signing: catches device-only build breakage (no device in CI).
@@ -332,7 +332,7 @@ jobs:
           UDID: ${{ steps.sim.outputs.udid }}
         run: |
           mkdir -p device-artifacts
-          xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process CONTAINS "appolo" OR subsystem CONTAINS "appolo"' > device-artifacts/simulator.log || true
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact --predicate 'process CONTAINS "apollo" OR subsystem CONTAINS "apollo"' > device-artifacts/simulator.log || true
           tail -300 device-artifacts/simulator.log
       - name: Upload device logs
         if: ${{ failure() }}

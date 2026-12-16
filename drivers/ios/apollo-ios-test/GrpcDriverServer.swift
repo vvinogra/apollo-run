@@ -1,0 +1,1082 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by apollo-run: renamed from finalrun to apollo; see drivers/README.md for changes.
+// Binds 127.0.0.1 only and rejects calls without the per-session token
+// (SessionTokenInterceptor); GetDriverInfo reports the simulator udid, or on a real
+// device the udid the host started it for (apolloDeviceId).
+
+// MARK: - GrpcDriverServer.swift
+// gRPC server for the iOS driver using grpc-swift v2.x
+// This replaces XCTestWSServer.swift with gRPC-based communication
+
+import Foundation
+import UIKit
+import GRPCCore
+import GRPCNIOTransportHTTP2
+import XCTest
+import os.log
+
+private let serverLogger = OSLog(subsystem: "app.apollo.driver", category: "GrpcServer")
+
+// MARK: - AtomicFlag
+
+/// Thread-safe atomic boolean flag using NSLock
+/// Similar to Java's AtomicBoolean, used for cross-thread synchronization
+final class AtomicFlag: @unchecked Sendable {
+    private var _value: Bool
+    private let lock = NSLock()
+    
+    init(_ initialValue: Bool) {
+        _value = initialValue
+    }
+    
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _value
+    }
+    
+    func set(_ newValue: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        _value = newValue
+    }
+}
+
+// MARK: - Session token
+
+/// Rejects every call whose `x-apollo-token` metadata is not this session's
+/// token. The simulator shares the host's loopback, so without it any local
+/// process could drive the simulator, and a host that reached another
+/// session's runner on a reused port would not notice.
+@available(iOS 18.0, *)
+struct SessionTokenInterceptor: ServerInterceptor {
+    let token: String
+
+    func intercept<Input: Sendable, Output: Sendable>(
+        request: StreamingServerRequest<Input>,
+        context: ServerContext,
+        next: @Sendable (StreamingServerRequest<Input>, ServerContext) async throws -> StreamingServerResponse<Output>
+    ) async throws -> StreamingServerResponse<Output> {
+        var provided: String? = nil
+        for value in request.metadata[stringValues: "x-apollo-token"] {
+            provided = value
+            break
+        }
+        guard let got = provided, SessionTokenInterceptor.constantTimeEquals(got, token) else {
+            throw RPCError(code: .unauthenticated, message: "missing or wrong apollo session token")
+        }
+        return try await next(request, context)
+    }
+
+    static func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8)
+        let y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<x.count { diff |= x[i] ^ y[i] }
+        return diff == 0
+    }
+}
+
+// MARK: - gRPC Server
+
+/// gRPC Driver Server for iOS
+///
+/// This server starts a gRPC service on the device, allowing the TypeScript
+/// client (packages/device-node) to send commands and receive responses over
+/// HTTP/2.
+@available(iOS 18.0, *)
+@MainActor
+final class GrpcDriverServer {
+    private let port: Int
+    private let token: String?
+    private let testManager = XCTestManager()
+    private let viewHierarchyManager = XCViewHierarchyManager()
+    
+    init(port: Int, token: String?) {
+        self.port = port
+        self.token = token
+        os_log("GrpcDriverServer: Initialized on port %d", log: serverLogger, type: .error, port)
+    }
+    
+    func start() async throws {
+        os_log("GrpcDriverServer: Creating transport on port %d...", log: serverLogger, type: .error, port)
+        
+        // apollo-run: loopback only. The host connects to 127.0.0.1 and probes
+        // that same address when it picks the port.
+        let transport = HTTP2ServerTransport.Posix(
+            address: .ipv4(host: "127.0.0.1", port: port),
+            transportSecurity: .plaintext
+        )
+        
+        let service = DriverServiceImpl(
+            testManager: testManager,
+            viewHierarchyManager: viewHierarchyManager
+        )
+        
+        var interceptors: [any ServerInterceptor] = []
+        if let token = token, !token.isEmpty {
+            interceptors.append(SessionTokenInterceptor(token: token))
+        } else {
+            // Development only: the host always passes a token.
+            os_log("GrpcDriverServer: no session token passed; accepting unauthenticated calls", log: serverLogger, type: .error)
+        }
+        let server = GRPCServer(
+            transport: transport,
+            services: [service],
+            interceptors: interceptors
+        )
+        
+        os_log("GrpcDriverServer: Server created, calling serve()...", log: serverLogger, type: .error)
+        
+        // Run the server (blocks until stopped)
+        do {
+            try await server.serve()
+            os_log("GrpcDriverServer: serve() RETURNED (unexpected!)", log: serverLogger, type: .error)
+        } catch {
+            os_log("GrpcDriverServer: serve() THREW ERROR: %{public}@", log: serverLogger, type: .error, String(describing: error))
+            throw error
+        }
+    }
+}
+
+
+// MARK: - Service Implementation
+
+@available(iOS 18.0, *)
+@MainActor
+final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
+    private let testManager: XCTestManager
+    private let viewHierarchyManager: XCViewHierarchyManager
+    // AtomicFlag is Sendable, so it can be safely accessed from nonisolated functions
+    private let isStreaming = AtomicFlag(false)
+
+    /// JPEG quality used when a screenshot request omits `quality`.
+    ///
+    /// 5 is the value every live participant in this contract already uses: the
+    /// TypeScript client sends `quality ?? 5` at all three screenshot call
+    /// sites (packages/device-node/src/grpc/GrpcDriverClient.ts), the Android
+    /// driver uses 5, and driver.proto documents `Default: 5` on all four
+    /// screenshot request messages. Do NOT raise this to 10 "to match the Dart
+    /// default": there is no Dart code in this repository, so that claim cannot
+    /// be checked against anything, and every live consumer contradicts it.
+    ///
+    /// `nonisolated` because both readers — `getScreenshot` and
+    /// `getRawScreenshot` — are `nonisolated func`s while the enclosing class is
+    /// `@MainActor`. An immutable `Sendable` static is safe to read from any
+    /// isolation, so this only states what is already true, and it states it in
+    /// a way this target's SWIFT_VERSION 6.0 strict concurrency checking cannot
+    /// read differently.
+    private nonisolated static let defaultScreenshotQuality = 5
+
+    /// Accepted range for a `StartStreaming` fps, and the range every requested
+    /// fps is clamped into before it is used as a divisor.
+    ///
+    /// The clamp is not cosmetic: `startStreaming` computes
+    /// `UInt64(1_000_000_000 / fps)`, so `fps == 0` divides by zero and a
+    /// negative fps converts a negative Int to UInt64 — in Swift both are traps,
+    /// not errors, and a trap here kills the XCUITest runner hosting the driver.
+    /// Bounds match XCViewHierarchyManager's `streamingFpsRange` and Android's
+    /// `TestUtils.calculateFrameDelay` (`coerceIn(1, 60)`), so all three
+    /// streaming paths accept the same range.
+    private nonisolated static let streamingFpsRange = 1...60
+
+    /// fps used when a `StartStreaming` request omits the field.
+    ///
+    /// 24 — driver.proto's documented default for this RPC, and the value this
+    /// handler has always used. Deliberately NOT XCViewHierarchyManager's
+    /// `defaultStreamingFps` of 1: that constant defaults the legacy WebSocket
+    /// timer path, and aligning the two would change this RPC's behaviour rather
+    /// than just guard its arithmetic.
+    private nonisolated static let defaultStreamingFps = 24
+
+    init(testManager: XCTestManager, viewHierarchyManager: XCViewHierarchyManager) {
+        self.testManager = testManager
+        self.viewHierarchyManager = viewHierarchyManager
+        os_log("DriverServiceImpl: Initialized", log: serverLogger, type: .error)
+    }
+    
+    /// Response for an RPC this driver does not implement.
+    ///
+    /// Returning `success = true` from a handler that does nothing is worse
+    /// than returning an error: the caller cannot tell "done" from "silently
+    /// ignored", so a test passes having never performed the step. The Android
+    /// driver answers its own unimplemented actions the same way — false plus a
+    /// message naming the action (see DriverServiceImpl.copyText / pasteText /
+    /// hideKeyboard) — and so does `back` below.
+    private nonisolated func unsupportedOnIOS(_ action: String) -> APActionResponse {
+        var response = APActionResponse()
+        response.success = false
+        response.message = "\(action) not supported on iOS"
+        logRpc(action, success: false)
+        return response
+    }
+
+    private nonisolated func logRpc(_ method: String, params: String = "", success: Bool? = nil) {
+        if let success = success {
+            os_log("RPC [%{public}@] -> success=%{public}@", log: serverLogger, type: .error, method, success ? "true" : "false")
+        } else {
+            os_log("RPC [%{public}@] <- %{public}@", log: serverLogger, type: .error, method, params)
+        }
+    }
+
+    
+    // MARK: - Device Interaction
+    
+    nonisolated func tap(request: APTapRequest, context: GRPCCore.ServerContext) async throws -> APTapResponse {
+        let x = Int(request.point.x)
+        let y = Int(request.point.y)
+        logRpc("tap", params: "x=\(x), y=\(y)")
+        
+        let success = await performTapSync(x: x, y: y)
+        
+        var response = APTapResponse()
+        response.success = success
+        response.x = request.point.x
+        response.y = request.point.y
+        logRpc("tap", success: success)
+        return response
+    }
+    
+    nonisolated func tapPercent(request: APTapPercentRequest, context: GRPCCore.ServerContext) async throws -> APTapResponse {
+        let (x, y) = await MainActor.run { () -> (Int, Int) in
+            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                ?? XCViewHierarchyManager.springboardApplication
+            let screenSize = app.frame.size
+            let x = Int(request.point.xPercent * Double(screenSize.width))
+            let y = Int(request.point.yPercent * Double(screenSize.height))
+            print("gRPC tapPercent: percent=(\(request.point.xPercent), \(request.point.yPercent)) -> screenSize=\(screenSize) -> point=(\(x), \(y))")
+            return (x, y)
+        }
+        
+        let success = await performTapSync(x: x, y: y)
+
+        var response = APTapResponse()
+        response.success = success
+        response.x = Int32(x)
+        response.y = Int32(y)
+        return response
+    }
+    
+    nonisolated func enterText(request: APEnterTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let success = await MainActor.run {
+            performEnterTextSync(text: request.value)
+        }
+        
+        var response = APActionResponse()
+        response.success = success
+        return response
+    }
+    
+    nonisolated func eraseText(request: APEraseTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let success = await MainActor.run {
+            // apollo-run: honour `count`; 0/unset clears up to 100 characters.
+            let count = request.hasCount && request.count > 0 ? Int(request.count) : 100
+            let deleteText = String(repeating: XCUIKeyboardKey.delete.rawValue, count: count)
+            return performEnterTextSync(text: deleteText)
+        }
+        
+        var response = APActionResponse()
+        response.success = success
+        return response
+    }
+    
+    nonisolated func copyText(request: APCopyTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        return unsupportedOnIOS("CopyText")
+    }
+    
+    nonisolated func pasteText(request: APPasteTextRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        return unsupportedOnIOS("PasteText")
+    }
+    
+    nonisolated func back(request: APBackRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        // apollo-run: iOS has no system back. Use the navigation bar's back button
+        // when there is one; otherwise report failure instead of pretending.
+        let result = await MainActor.run { () -> (Bool, String) in
+            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds)
+                ?? XCViewHierarchyManager.springboardApplication
+            let backButton = app.navigationBars.buttons.element(boundBy: 0)
+            guard backButton.exists, backButton.isHittable else {
+                return (false, "Back not available: no navigation bar back button on screen")
+            }
+            backButton.tap()
+            return (true, "")
+        }
+        var response = APActionResponse()
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
+        return response
+    }
+    
+    nonisolated func home(request: APHomeRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        await MainActor.run {
+            XCUIDevice.shared.press(.home)
+        }
+        
+        var response = APActionResponse()
+        response.success = true
+        return response
+    }
+    
+    nonisolated func rotate(request: APRotateRequest, context: GRPCCore.ServerContext) async throws -> APRotateResponse {
+        logRpc("rotate")
+        
+        let result = await MainActor.run { () -> (success: Bool, orientation: String, message: String) in
+            let device = XCUIDevice.shared
+            let currentOrientation = device.orientation
+            
+            if currentOrientation == .landscapeLeft || currentOrientation == .landscapeRight {
+                device.orientation = .portrait
+            } else {
+                device.orientation = .landscapeLeft  // landscapeLeft = home button on right
+            }
+
+            // Small delay to allow rotation to complete
+            Thread.sleep(forTimeInterval: 0.3)
+
+            let newOrientation = device.orientation
+            let orientationString = self.orientationToString(newOrientation)
+            
+            return (true, orientationString, "")
+        }
+        
+        var response = APRotateResponse()
+        response.success = result.success
+        response.orientation = result.orientation
+        if !result.message.isEmpty {
+            response.message = result.message
+        }
+        logRpc("rotate", success: result.success)
+        return response
+    }
+    
+    private nonisolated func orientationToString(_ orientation: UIDeviceOrientation) -> String {
+        switch orientation {
+        case .portrait:
+            return "Portrait"
+        case .portraitUpsideDown:
+            return "Reverse Portrait"
+        case .landscapeLeft:
+            return "Landscape"  // Home button on right
+        case .landscapeRight:
+            return "Reverse Landscape"  // Home button on left
+        case .faceUp:
+            return "Face Up"
+        case .faceDown:
+            return "Face Down"
+        case .unknown:
+            return "Unknown"
+        @unknown default:
+            return "Unknown"
+        }
+    }
+
+    
+    nonisolated func hideKeyboard(request: APHideKeyboardRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let result = await MainActor.run { () -> (Bool, String) in
+            ApolloActions.hideKeyboard()
+        }
+        var response = APActionResponse()
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
+        return response
+    }
+    
+    nonisolated func pressKey(request: APPressKeyRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let key = request.key.lowercased()
+        
+        let result = await MainActor.run { () -> (success: Bool, message: String) in
+            var success = true
+            var message = ""
+            
+            switch key {
+            case "home":
+                XCUIDevice.shared.press(.home)
+            case "enter", "return":
+                performKeyPressSync(key: XCUIKeyboardKey.return.rawValue)
+            case "delete", "backspace":
+                performKeyPressSync(key: XCUIKeyboardKey.delete.rawValue)
+            default:
+                success = false
+                message = "Unsupported key: \(key)"
+            }
+            return (success, message)
+        }
+        
+        var response = APActionResponse()
+        response.success = result.success
+        if !result.message.isEmpty {
+            response.message = result.message
+        }
+        return response
+    }
+    
+    nonisolated func swipe(request: APSwipeRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let startX = Int(request.startX)
+        let startY = Int(request.startY)
+        let endX = Int(request.endX)
+        let endY = Int(request.endY)
+        let durationMs = Int(request.durationMs)
+        logRpc("swipe", params: "(\(startX),\(startY)) -> (\(endX),\(endY)), duration=\(durationMs)ms")
+        
+        let success = await MainActor.run {
+            performSwipeSync(startX: startX, startY: startY, endX: endX, endY: endY, durationMs: durationMs)
+        }
+        
+        var response = APActionResponse()
+        response.success = success
+        logRpc("swipe", success: success)
+        return response
+    }
+    
+    // MARK: - App Management
+    
+    nonisolated func launchApp(request: APLaunchAppRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let bundleId = request.appUpload.packageName
+        logRpc("launchApp", params: bundleId)
+        
+        let result = await MainActor.run { () -> (success: Bool, message: String) in
+            let app = XCUIApplication(bundleIdentifier: bundleId)
+            
+            // Note: `type` field is data type (string/int/bool), not env vs arg
+            var launchArgs: [String] = []
+            for (key, arg) in request.arguments {
+                // Pass as "-key" "value" pairs (standard iOS launch argument format)
+                launchArgs.append("-\(key)")
+                launchArgs.append(arg.value)
+            }
+            
+            // apollo-run: a locale set through SetLocale applies to apps launched afterwards.
+            launchArgs.append(contentsOf: ApolloActions.localeLaunchArguments())
+
+            let hasArgs = !launchArgs.isEmpty
+            
+            if !hasArgs && app.state == .runningForeground {
+                // No arguments and already in foreground - just activate (no-op but ensures focus)
+                app.activate()
+            } else {
+                // Need to launch (applies arguments, or app not running)
+                if !launchArgs.isEmpty {
+                    app.launchArguments = launchArgs
+                }
+                app.launch()
+            }
+            
+            Thread.sleep(forTimeInterval: 0.5)
+            
+            if app.state == .runningForeground {
+                return (true, "")
+            } else {
+                return (false, "App failed to reach foreground state: \(app.state.rawValue)")
+            }
+        }
+        
+        var response = APActionResponse()
+        response.success = result.success
+        if !result.message.isEmpty {
+            response.message = result.message
+        }
+        logRpc("launchApp", success: result.success)
+        return response
+    }
+    
+    nonisolated func killApp(request: APKillAppRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let bundleId = request.packageName
+        
+        let stopped = await MainActor.run { () -> Bool in
+            let app = XCUIApplication(bundleIdentifier: bundleId)
+            app.terminate()
+            return app.wait(for: .notRunning, timeout: 5)
+        }
+
+        var response = APActionResponse()
+        response.success = stopped
+        if !stopped { response.message = "\(bundleId) is still running after terminate" }
+        return response
+    }
+    
+    nonisolated func switchToPrimaryApp(request: APSwitchToPrimaryAppRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let bundleId = request.packageName
+        
+        await MainActor.run {
+            let app = XCUIApplication(bundleIdentifier: bundleId)
+            app.activate()
+        }
+        
+        var response = APActionResponse()
+        response.success = true
+        return response
+    }
+    
+    nonisolated func checkAppInForeground(request: APCheckAppInForegroundRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let bundleId = request.packageName
+        
+        let isForeground = await MainActor.run {
+            let app = XCUIApplication(bundleIdentifier: bundleId)
+            return app.state == .runningForeground
+        }
+        
+        var response = APActionResponse()
+        response.success = isForeground
+        if !isForeground {
+            response.message = "App is not in foreground"
+        }
+        return response
+    }
+    
+    nonisolated func getAppList(request: APGetAppListRequest, context: GRPCCore.ServerContext) async throws -> APAppListResponse {
+        // Same contract as unsupportedOnIOS, but this RPC returns an
+        // APAppListResponse: an empty `apps` list with success = true is
+        // indistinguishable from a device with no apps installed.
+        var response = APAppListResponse()
+        response.success = false
+        response.message = "GetAppList not supported on iOS"
+        logRpc("GetAppList", success: false)
+        return response
+    }
+    
+    nonisolated func updateAppIds(request: APUpdateAppIdsRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let count = request.appIds.count
+        await MainActor.run {
+            XCViewHierarchyManager.availableAppIds = request.appIds
+            print("gRPC: updateAppIds received \(count) app IDs: \(request.appIds.prefix(3))...")
+        }
+        
+        var response = APActionResponse()
+        response.success = true
+        return response
+    }
+    
+    // MARK: - Device Info
+    
+    nonisolated func getDeviceScale(request: APGetDeviceScaleRequest, context: GRPCCore.ServerContext) async throws -> APDeviceScaleResponse {
+        let scale = await MainActor.run { Float(UIScreen.main.scale) }
+        
+        var response = APDeviceScaleResponse()
+        response.success = true
+        response.scale = scale
+        return response
+    }
+    
+    nonisolated func getScreenDimension(request: APGetScreenDimensionRequest, context: GRPCCore.ServerContext) async throws -> APScreenDimensionResponse {
+        // Use getForegroundApp for consistency with streaming and tapPercent
+        let screenSize = await MainActor.run { 
+            (XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                ?? XCViewHierarchyManager.springboardApplication).frame.size 
+        }
+        
+        var response = APScreenDimensionResponse()
+        response.success = true
+        response.screenWidth = Int32(screenSize.width)
+        response.screenHeight = Int32(screenSize.height)
+        return response
+    }
+    
+    nonisolated func setLocation(request: APSetLocationRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let latitude = request.latitude, longitude = request.longitude
+        let result = await MainActor.run { () -> (Bool, String) in
+            ApolloActions.setLocation(latitude: latitude, longitude: longitude)
+        }
+        var response = APActionResponse()
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
+        logRpc("SetLocation", params: "\(latitude),\(longitude)", success: result.0)
+        return response
+    }
+    
+    // MARK: - Screenshot and Hierarchy
+    
+    nonisolated func getScreenshot(request: APGetScreenshotRequest, context: GRPCCore.ServerContext) async throws -> APScreenshotResponse {
+        let quality = request.hasQuality ? Int(request.quality) : Self.defaultScreenshotQuality
+        
+        let result = await MainActor.run { () -> (screenshot: String, screenSize: CGSize)? in
+            // Use getForegroundApp for consistency
+            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                ?? XCViewHierarchyManager.springboardApplication
+            let screenSize = app.frame.size
+            guard screenSize.width > 0, screenSize.height > 0 else { return nil }
+            
+            let screenshot = XCUIScreen.main.screenshot()
+            let compressionQuality = CGFloat(Double(quality) / 100.0)
+            guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+                return nil
+            }
+            let base64 = jpegData.base64EncodedString()
+            return (base64, screenSize)
+        }
+        
+        var response = APScreenshotResponse()
+        response.success = result != nil
+        response.screenshot = result?.screenshot ?? ""
+        response.screenWidth = Int32(result?.screenSize.width ?? 0)
+        response.screenHeight = Int32(result?.screenSize.height ?? 0)
+        return response
+    }
+    
+    /// Get raw screenshot bytes (no base64 encoding).
+    ///
+    /// Optimized for comparison-only scenarios like stability checking where base64
+    /// encoding/decoding overhead is wasteful. Returns raw JPEG bytes directly.
+    ///
+    /// Performance benefit: ~140-245ms savings per stability check (4 screenshots)
+    /// - Eliminates base64 encoding on device (~10-20ms per screenshot)
+    /// - Reduces gRPC transfer size by ~33%
+    /// - Eliminates base64 decoding on client (~30-50ms per screenshot)
+    nonisolated func getRawScreenshot(request: APGetRawScreenshotRequest, context: GRPCCore.ServerContext) async throws -> APRawScreenshotResponse {
+        let quality = request.hasQuality ? Int(request.quality) : Self.defaultScreenshotQuality
+        
+        let result = await MainActor.run { () -> (jpegData: Data, screenSize: CGSize)? in
+            // Use getForegroundApp for consistency with other screenshot methods
+            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                ?? XCViewHierarchyManager.springboardApplication
+            let screenSize = app.frame.size
+            guard screenSize.width > 0, screenSize.height > 0 else { return nil }
+            
+            let screenshot = XCUIScreen.main.screenshot()
+            let compressionQuality = CGFloat(Double(quality) / 100.0)
+            guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+                return nil
+            }
+            return (jpegData, screenSize)
+        }
+        
+        var response = APRawScreenshotResponse()
+        response.success = result != nil
+        if let result = result {
+            response.screenshot = result.jpegData
+            response.screenWidth = Int32(result.screenSize.width)
+            response.screenHeight = Int32(result.screenSize.height)
+        } else {
+            response.message = "Failed to capture screenshot"
+        }
+        return response
+    }
+    
+    nonisolated func getHierarchy(request: APGetHierarchyRequest, context: GRPCCore.ServerContext) async throws -> APScreenshotResponse {
+        let result = await MainActor.run { () -> (hierarchy: String, screenSize: CGSize) in
+            // Use getForegroundApp for consistency
+            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                ?? XCViewHierarchyManager.springboardApplication
+            let flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy()
+            var hierarchyJson = "[]"
+            if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
+                hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
+            }
+            return (hierarchyJson, app.frame.size)
+        }
+        
+        var response = APScreenshotResponse()
+        // apollo-run: an empty hierarchy is a failed read, so host readiness never passes on it.
+        response.success = result.hierarchy != "[]"
+        if !response.success { response.message = "XCTest returned an empty hierarchy" }
+        else { ApolloActions.hierarchyReady.set(true) }
+        response.hierarchy = result.hierarchy
+        response.screenWidth = Int32(result.screenSize.width)
+        response.screenHeight = Int32(result.screenSize.height)
+        return response
+    }
+    
+    nonisolated func getScreenshotAndHierarchy(request: APGetScreenshotAndHierarchyRequest, context: GRPCCore.ServerContext) async throws -> APScreenshotResponse {
+        let quality = request.hasQuality ? Int(request.quality) : 5
+        logRpc("getScreenshotAndHierarchy", params: "quality=\(quality)")
+        
+        let result = await MainActor.run { () -> (String, String, CGSize, String, String, String)? in
+            // Use getForegroundApp for consistency with streaming
+            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                ?? XCViewHierarchyManager.springboardApplication
+            let screenSize = app.frame.size
+            guard screenSize.width > 0, screenSize.height > 0 else { return nil }
+            
+            // Capture screenshot (synchronous UIKit call)
+            let screenshot = XCUIScreen.main.screenshot()
+
+            let compressionQuality = CGFloat(Double(quality) / 100.0)
+            guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+                return nil
+            }
+            let base64 = jpegData.base64EncodedString()
+            
+            // Get hierarchy (synchronous call)
+            let flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy()
+            var hierarchyJson = "[]"
+            if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
+                hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
+            }
+            
+            let formatter = ISO8601DateFormatter()
+            formatter.timeZone = TimeZone.current
+            let deviceTime = formatter.string(from: Date())
+            let timezone = TimeZone.current.identifier
+            
+            return (base64, hierarchyJson, screenSize, deviceTime, timezone, ApolloActions.foregroundBundleId() ?? "")
+        }
+        
+        var response = APScreenshotResponse()
+        // apollo-run: no screenshot or no hierarchy is a failure, never a placeholder.
+        response.success = result != nil && result?.1 != "[]"
+        if result == nil { response.message = "screenshot capture failed" }
+        else if result?.1 == "[]" { response.message = "XCTest returned an empty hierarchy" }
+        response.foregroundApp = result?.5 ?? ""
+        response.screenshot = result?.0 ?? ""
+        response.hierarchy = result?.1 ?? "[]"
+        response.screenWidth = Int32(result?.2.width ?? 0)
+        response.screenHeight = Int32(result?.2.height ?? 0)
+        response.deviceTime = result?.3 ?? ""
+        response.timezone = result?.4 ?? ""
+        logRpc("getScreenshotAndHierarchy", success: response.success)
+        return response
+    }
+    
+    // MARK: - apollo-run additions
+
+    nonisolated func drag(request: APDragRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        logRpc("drag", params: "(\(request.startX),\(request.startY)) -> (\(request.endX),\(request.endY))")
+        let ok = await MainActor.run {
+            ApolloActions.drag(
+                from: CGPoint(x: Int(request.startX), y: Int(request.startY)),
+                to: CGPoint(x: Int(request.endX), y: Int(request.endY)),
+                durationMs: request.durationMs > 0 ? Int(request.durationMs) : 800,
+                holdMs: request.holdMs > 0 ? Int(request.holdMs) : 600
+            )
+        }
+        return actionResponse(ok, "Drag")
+    }
+
+    nonisolated func pinch(request: APPinchRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        logRpc("pinch", params: "center=(\(request.center.x),\(request.center.y)) scale=\(request.scale)")
+        let ok = await MainActor.run {
+            ApolloActions.pinch(
+                center: CGPoint(x: Int(request.center.x), y: Int(request.center.y)),
+                scale: request.scale,
+                durationMs: request.durationMs > 0 ? Int(request.durationMs) : 400
+            )
+        }
+        return actionResponse(ok, "Pinch")
+    }
+
+    nonisolated func longPress(request: APLongPressRequest, context: GRPCCore.ServerContext) async throws -> APTapResponse {
+        let ok = await MainActor.run {
+            ApolloActions.longPress(
+                at: CGPoint(x: Int(request.point.x), y: Int(request.point.y)),
+                durationMs: request.durationMs > 0 ? Int(request.durationMs) : 1000
+            )
+        }
+        var response = APTapResponse()
+        response.success = ok
+        response.x = request.point.x
+        response.y = request.point.y
+        if !ok { response.message = "LongPress failed" }
+        return response
+    }
+
+    nonisolated func setOrientation(request: APSetOrientationRequest, context: GRPCCore.ServerContext) async throws -> APRotateResponse {
+        let landscape = request.orientation == .landscape
+        let orientation = await MainActor.run { () -> UIDeviceOrientation in
+            XCUIDevice.shared.orientation = landscape ? .landscapeLeft : .portrait
+            Thread.sleep(forTimeInterval: 0.3)
+            return XCUIDevice.shared.orientation
+        }
+        var response = APRotateResponse()
+        response.success = landscape ? orientation.isLandscape : orientation == .portrait
+        response.orientation = orientationToString(orientation)
+        if !response.success { response.message = "device did not reach the requested orientation" }
+        return response
+    }
+
+    nonisolated func openDeepLink(request: APOpenDeepLinkRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let result = await MainActor.run { () -> (Bool, String) in
+            ApolloActions.openDeepLink(request.url)
+        }
+        var response = APActionResponse()
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
+        return response
+    }
+
+    nonisolated func setAppearance(request: APSetAppearanceRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let dark = request.appearance == .dark
+        let result = await MainActor.run { () -> (Bool, String) in
+            ApolloActions.setAppearance(dark: dark)
+        }
+        var response = APActionResponse()
+        response.success = result.0
+        if !result.1.isEmpty { response.message = result.1 }
+        return response
+    }
+
+    nonisolated func setLocale(request: APSetLocaleRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        let locale = request.locale
+        await MainActor.run { ApolloActions.pendingLocale = locale }
+        var response = APActionResponse()
+        response.success = true
+        response.message = "applies to apps launched from now on"
+        return response
+    }
+
+    nonisolated func setPermissions(request: APSetPermissionsRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        // XCUITest can only reset authorization, not grant it. The host sets
+        // simulator permissions with `simctl privacy` instead.
+        return unsupportedOnIOS("SetPermissions (use simctl privacy on the host)")
+    }
+
+    nonisolated func getDriverInfo(request: APGetDriverInfoRequest, context: GRPCCore.ServerContext) async throws -> APDriverInfoResponse {
+        var response = APDriverInfoResponse()
+        response.success = true
+        response.protocolVersion = "apollo.driver/1"
+        response.platform = "ios"
+        response.osVersion = await MainActor.run { UIDevice.current.systemVersion }
+        response.hierarchyReady = ApolloActions.hierarchyReady.get()
+        // The simulator's own udid, so the host can tell it reached the runner it launched.
+        // On a real device there is none: the host passes the udid it started the runner
+        // for (apolloDeviceId, from the session's .xctestrun), which shows which session
+        // started this runner; the per-udid usbmux forward ties the port to the device.
+        let env = ProcessInfo.processInfo.environment
+        response.deviceID = env["SIMULATOR_UDID"] ?? env["apolloDeviceId"] ?? ""
+        response.capabilities = ["tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag",
+                                 "pinch", "home", "back", "hide_keyboard", "press_key", "set_orientation",
+                                 "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale"]
+        return response
+    }
+
+    private nonisolated func actionResponse(_ ok: Bool, _ name: String) -> APActionResponse {
+        var response = APActionResponse()
+        response.success = ok
+        if !ok { response.message = "\(name) failed" }
+        logRpc(name, success: ok)
+        return response
+    }
+
+    // MARK: - Streaming (Server Streaming RPC)
+    
+    nonisolated func startStreaming(
+        request: APStartStreamingRequest,
+        response: GRPCCore.RPCWriter<APStreamFrame>,
+        context: GRPCCore.ServerContext
+    ) async throws {
+        // The requested fps MUST be clamped before it is used as a divisor. An
+        // unclamped `request.fps` is attacker- or bug-supplied Int32: 0 makes
+        // `1_000_000_000 / fps` an integer division by zero and a negative value
+        // makes `UInt64(...)` a negative-to-unsigned conversion — both TRAP in
+        // Swift, which terminates the XCUITest runner and takes the whole driver
+        // with it. Clamping is the same protection XCViewHierarchyManager's
+        // legacy timer path applies (`streamingFpsRange`), and the same range
+        // Android's TestUtils.calculateFrameDelay coerces to.
+        let requestedFps = request.hasFps ? Int(request.fps) : Self.defaultStreamingFps
+        let fps = min(
+            max(requestedFps, Self.streamingFpsRange.lowerBound),
+            Self.streamingFpsRange.upperBound
+        )
+        let quality = request.hasQuality ? Int(request.quality) : Self.defaultScreenshotQuality
+        let frameDelayNs = UInt64(1_000_000_000 / fps)
+        
+        os_log("gRPC: Starting streaming with fps=%d, quality=%d", log: serverLogger, type: .error, fps, quality)
+        isStreaming.set(true)
+        
+        var lastSentHierarchy: [XCViewHierarchy]?
+        var lastSentImageData: Data?
+        var consecutiveErrors = 0
+        let maxConsecutiveErrors = 10
+        var frameCount = 0
+        
+        while isStreaming.get() && !Task.isCancelled {
+            frameCount += 1
+            do {
+                let frame = await MainActor.run { () -> APStreamFrame? in
+                    // Use getForegroundApp like WebSocket code
+                    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+                        ?? XCViewHierarchyManager.springboardApplication
+                    
+                    // Check if app is in foreground - if not, skip this frame (don't crash)
+                    guard app.state == .runningForeground else { 
+                        // App transitioning - skip frame silently like WebSocket does
+                        return nil 
+                    }
+                    
+                    // Read screen size fresh on every frame (like Android's getDisplayMetrics())
+                    // This ensures correct dimensions immediately after rotation
+                    let screenSize = app.frame.size
+                    guard screenSize.width > 0, screenSize.height > 0 else { return nil }
+                    
+                    // Also update the static cache for other methods that use it
+                    XCViewHierarchyManager.screenSize = screenSize
+                    
+                    let screenshot = XCUIScreen.main.screenshot()
+                    let compressionQuality = CGFloat(Double(quality) / 100.0)
+                    guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+                        return nil
+                    }
+
+                    let imageChanged = lastSentImageData != jpegData
+
+                    var flattenedHierarchy: [XCViewHierarchy] = []
+                    // Using the existing getFlattenedHierarchy which has its own try-catch
+                    flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy()
+                    
+                    let hierarchyChanged = lastSentHierarchy != flattenedHierarchy
+                    
+                    // Like WebSocket: skip if nothing changed
+                    guard imageChanged || hierarchyChanged else { return nil }
+                    
+                    var frame = APStreamFrame()
+                    frame.screenWidth = Int32(screenSize.width)
+                    frame.screenHeight = Int32(screenSize.height)
+                    
+                    // Only include image if changed (like WebSocket sentImageData check line 264)
+                    if imageChanged {
+                        frame.imageData = jpegData
+                        lastSentImageData = jpegData
+                    }
+                    
+                    // Only include hierarchy if changed (like WebSocket sentFlattenedHierarchy check line 248)
+                    if hierarchyChanged {
+                        var hierarchyJson = "[]"
+                        if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
+                            hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
+                        }
+                        frame.hierarchy = hierarchyJson
+                        lastSentHierarchy = flattenedHierarchy
+                    }
+                    
+                    return frame
+                }
+                
+                if let frame = frame {
+                    try await response.write(frame)
+                    consecutiveErrors = 0
+                }
+                
+            } catch {
+                consecutiveErrors += 1
+                os_log("gRPC: Streaming error (attempt %d): %{public}@", log: serverLogger, type: .error, consecutiveErrors, String(describing: error))
+                
+                if consecutiveErrors >= maxConsecutiveErrors {
+                    os_log("gRPC: Too many errors, ending stream", log: serverLogger, type: .error)
+                    isStreaming.set(false)
+                    break
+                }
+                // Continue loop - don't crash the server
+            }
+            
+            try? await Task.sleep(nanoseconds: frameDelayNs)
+        }
+        
+        os_log("gRPC: Streaming ended after %d frames", log: serverLogger, type: .error, frameCount)
+        isStreaming.set(false)  // Ensure flag is reset on normal exit
+    }
+    
+    nonisolated func stopStreaming(request: APStopStreamingRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        isStreaming.set(false)
+        
+        var response = APActionResponse()
+        response.success = true
+        return response
+    }
+    
+    nonisolated func stopExecution(request: APStopExecutionRequest, context: GRPCCore.ServerContext) async throws -> APActionResponse {
+        isStreaming.set(false)
+        
+        var response = APActionResponse()
+        response.success = true
+        return response
+    }
+}
+
+// MARK: - Helper Methods (must be called on MainActor)
+
+/// Performs a tap at the given coordinates using EventRecord + async RunnerDaemonProxy
+/// Properly waits for the tap gesture to complete before returning, preventing race conditions with subsequent actions.
+@MainActor
+private func performTapSync(x: Int, y: Int) async -> Bool {
+    // Use EventRecord + RunnerDaemonProxy.synthesize() which waits for completion
+    // This fixes intermittent tap failures caused by the old fire-and-forget approach
+    let interfaceOrientation = getCurrentInterfaceOrientation()
+    let eventRecord = EventRecord(orientation: interfaceOrientation)
+    _ = eventRecord.addPointerTouchEvent(
+        at: CGPoint(x: CGFloat(x), y: CGFloat(y)),
+        touchUpAfter: 0.1  // 100ms touch duration
+    )
+    
+    do {
+        try await RunnerDaemonProxy().synthesize(eventRecord: eventRecord)
+        return true
+    } catch {
+        print("Tap failed at (\(x), \(y)): \(error.localizedDescription)")
+        return false
+    }
+}
+
+@MainActor
+private func performSwipeSync(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) -> Bool {
+    // Use XCUICoordinate API which handles orientation internally
+    let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
+        ?? XCViewHierarchyManager.springboardApplication
+    
+    // Get screen size in current orientation
+    let screenSize = app.frame.size
+    
+    let startNormX = CGFloat(startX) / screenSize.width
+    let startNormY = CGFloat(startY) / screenSize.height
+    let endNormX = CGFloat(endX) / screenSize.width
+    let endNormY = CGFloat(endY) / screenSize.height
+
+    let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: startNormX, dy: startNormY))
+    let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: endNormX, dy: endNormY))
+
+    // XCUIGestureVelocity is in points per second
+    let distance = sqrt(pow(CGFloat(endX - startX), 2) + pow(CGFloat(endY - startY), 2))
+    let durationSec = max(0.1, Double(durationMs) / 1000.0)
+    let velocity = distance / durationSec
+
+    // press(forDuration:thenDragTo:withVelocity:thenHoldForDuration:) is the most reliable method
+    startCoord.press(forDuration: 0.05, thenDragTo: endCoord, withVelocity: XCUIGestureVelocity(velocity), thenHoldForDuration: 0)
+    
+    return true
+}
+
+@MainActor
+private func performEnterTextSync(text: String) -> Bool {
+    var success = false
+    let semaphore = DispatchSemaphore(value: 0)
+    
+    TextInputHelper.inputText(text) { result in
+        success = result
+        semaphore.signal()
+    }
+    _ = semaphore.wait(timeout: .now() + 10.0)
+    return success
+}
+
+@MainActor
+private func performKeyPressSync(key: String) {
+    var eventPath = PointerEventPath.pathForTextInput()
+    eventPath.typeKey(key)
+    // Use actual device orientation instead of hardcoded .portrait
+    let interfaceOrientation = getCurrentInterfaceOrientation()
+    let eventRecord = EventRecord(orientation: interfaceOrientation)
+    _ = eventRecord.add(eventPath)
+    RunnerDaemonProxy().synthesize(eventRecord: eventRecord) { _ in }
+}
+
+/// Converts the current UIDeviceOrientation to UIInterfaceOrientation for EventRecord
+@MainActor
+private func getCurrentInterfaceOrientation() -> UIInterfaceOrientation {
+    let deviceOrientation = XCUIDevice.shared.orientation
+    switch deviceOrientation {
+    case .portrait:
+        return .portrait
+    case .portraitUpsideDown:
+        return .portraitUpsideDown
+    case .landscapeLeft:
+        // Device landscapeLeft = Interface landscapeRight (they're inverted)
+        return .landscapeRight
+    case .landscapeRight:
+        // Device landscapeRight = Interface landscapeLeft (they're inverted)
+        return .landscapeLeft
+    case .faceUp, .faceDown, .unknown:
+        // Default to portrait for ambiguous orientations
+        return .portrait
+    @unknown default:
+        return .portrait
+    }
+}
+

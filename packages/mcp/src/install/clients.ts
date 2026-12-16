@@ -1,12 +1,12 @@
 /**
- * The coding agents `appolo mcp install` knows: where each reads its MCP servers (per scope), the
+ * The coding agents `apollo mcp install` knows: where each reads its MCP servers (per scope), the
  * file's format and the entry it expects. Paths and formats were checked against `claude mcp add`
  * and against the CodeGraph installer's targets (see packages/mcp/README.md, "Install").
  */
 import path from 'node:path';
 
 /** The key our server is installed under, in every client. */
-export const MCP_SERVER_NAME = 'appolo';
+export const MCP_SERVER_NAME = 'apollo';
 
 export const CLIENT_IDS = ['claude-code', 'codex', 'cursor', 'vscode', 'windsurf', 'gemini'] as const;
 export type ClientId = (typeof CLIENT_IDS)[number];
@@ -82,7 +82,7 @@ function vscodeUserDir(env: InstallEnv): string {
   return path.join(envDir(env, 'XDG_CONFIG_HOME') ?? path.join(env.home, '.config'), 'Code', 'User');
 }
 
-const restart = (name: string): string => `Restart ${name} (or reload its MCP servers) to start appolo.`;
+const restart = (name: string): string => `Restart ${name} (or reload its MCP servers) to start apollo.`;
 
 const plain = (server: ServerCommand): Record<string, string | string[]> => ({ command: server.command, args: [...server.args] });
 
@@ -133,7 +133,7 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
     entry: (server, scope) => ({ type: 'stdio', command: server.command, args: [...server.args, ...(scope === 'project' ? WORKSPACE_FOLDER_ARGS : [])] }),
     notes: (scope) => [
       restart('VS Code'),
-      ...(scope === 'user' ? ['VS Code starts the server in the window\'s workspace folder; in a window with no folder open it finds no appolo workspace.'] : []),
+      ...(scope === 'user' ? ['VS Code starts the server in the window\'s workspace folder; in a window with no folder open it finds no apollo workspace.'] : []),
     ],
   },
   windsurf: {

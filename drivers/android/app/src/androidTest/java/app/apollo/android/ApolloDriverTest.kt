@@ -1,0 +1,47 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by apollo-run: renamed from finalrun to apollo; see drivers/README.md for changes.
+// Also reads the per-session token and the device id the host passes as
+// instrumentation arguments.
+
+package app.apollo.android
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.apollo.android.grpc.DriverState
+import app.apollo.android.grpc.GrpcDriverServer
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * This class is started by the command line, to check more refer run_instrumentation_test.sh
+ */
+private const val PORT = "port"
+private const val TOKEN = "token"
+private const val DEVICE_ID = "deviceId"
+
+@RunWith(AndroidJUnit4::class)
+class ApolloDriverTest {
+
+    /**
+     * Main test entry point - starts gRPC server
+     */
+    @Test
+    fun testDriver() {
+        debugLog(msg = "Starting gRPC Server...")
+        startGrpcServer()
+
+        // Keep the test running
+        while (!Thread.interrupted()) {
+            Thread.sleep(100)
+        }
+    }
+
+    private fun startGrpcServer() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val port = arguments.getString(PORT)?.toIntOrNull() ?: 7001
+        DriverState.deviceId = arguments.getString(DEVICE_ID) ?: ""
+        val token = arguments.getString(TOKEN)
+        debugLog(msg = "gRPC: Starting on port $port")
+        GrpcDriverServer.start(port, token)
+    }
+}

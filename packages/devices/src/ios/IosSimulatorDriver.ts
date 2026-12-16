@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: IOSSimulatorSetup + IOSSimulator folded into one
+// Modified by apollo-run: IOSSimulatorSetup + IOSSimulator folded into one
 // `Driver` adapter with the shared lifecycle (cleanup on success, failure and
 // SIGINT), real-hierarchy readiness, no replay of state-changing actions after
 // a driver restart (finalrun #167), honest launch results (artemis #234), and
@@ -14,7 +14,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { driverRoot } from '../core/driver-root.js';
-import { InstallPolicy, assertDeepLink } from '@appolo/security';
+import { InstallPolicy, assertDeepLink } from '@apollo-run/security';
 import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
@@ -30,11 +30,11 @@ import { ImageStage } from '../core/image.js';
 import { Simctl, SIMCTL_PRIVACY } from './simctl.js';
 import { AppMetadataError, validateIosApp } from './app-metadata.js';
 
-export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.appolo.iosUITests.xctrunner';
+export const IOS_DRIVER_RUNNER_BUNDLE_ID = 'app.apollo.iosUITests.xctrunner';
 
 export interface IosDriverArtifacts {
   runnerApp: string;
-  /** Pinned tree SHA-256 of the runner bundle. Default: `appolo-checksums.json` next to it, or APPOLO_IOS_RUNNER_SHA256. */
+  /** Pinned tree SHA-256 of the runner bundle. Default: `apollo-checksums.json` next to it, or APOLLO_IOS_RUNNER_SHA256. */
   runnerSha256?: string;
 }
 
@@ -58,11 +58,11 @@ export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'
 
 export function resolveIosArtifacts(env: NodeJS.ProcessEnv = process.env): IosDriverArtifacts {
   const root = driverRoot(import.meta.url);
-  // The npm package `appolo-run` ships the simulator runner in drivers/ios/; a checkout builds it into derived data.
-  const shipped = join(root, 'drivers/ios/appolo-ios-test-Runner.app');
-  const runnerApp = env['APPOLO_IOS_RUNNER_APP']
-    ?? (existsSync(shipped) ? shipped : join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/appolo-ios-test-Runner.app'));
-  return { runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_RUNNER_SHA256'], { key: 'ios-runner' }) };
+  // The npm package `apollo-run` ships the simulator runner in drivers/ios/; a checkout builds it into derived data.
+  const shipped = join(root, 'drivers/ios/apollo-ios-test-Runner.app');
+  const runnerApp = env['APOLLO_IOS_RUNNER_APP']
+    ?? (existsSync(shipped) ? shipped : join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/apollo-ios-test-Runner.app'));
+  return { runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APOLLO_IOS_RUNNER_SHA256'], { key: 'ios-runner' }) };
 }
 
 export class IosSimulatorDriver extends GrpcDriverBase {
@@ -98,7 +98,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
 
   protected async setup(signal: AbortSignal): Promise<void> {
     if (!existsSync(this.artifacts.runnerApp)) {
-      throw new DriverNotReadyError('install_failed', `iOS runner app not found: ${this.artifacts.runnerApp} (run scripts/build-drivers-ios.sh or set APPOLO_IOS_RUNNER_APP)`);
+      throw new DriverNotReadyError('install_failed', `iOS runner app not found: ${this.artifacts.runnerApp} (run scripts/build-drivers-ios.sh or set APOLLO_IOS_RUNNER_APP)`);
     }
     try {
       const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID], cliFlag: this.helperInstall.consent });
@@ -228,7 +228,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     // SIMCTL_CHILD_* reaches the runner without the prefix. The token is in the
     // environment, not the command line, so other users cannot read it from ps.
     const child = this.spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.udid, IOS_DRIVER_RUNNER_BUNDLE_ID], {
-      env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_appoloToken: this.sessionToken },
+      env: { ...process.env, SIMCTL_CHILD_port: String(this.port), SIMCTL_CHILD_apolloToken: this.sessionToken },
     });
     attachRing(child, this.runnerLog);
     this.runner = child;

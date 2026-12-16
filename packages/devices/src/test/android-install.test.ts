@@ -10,7 +10,7 @@ import { makeAxml, manifest } from './fixtures-axml.js';
 import { makeAndroid, testTempDir } from './helpers.js';
 
 function apk(m: Parameters<typeof manifest>[0], extra: ZipInput[] = []): string {
-  const path = join(testTempDir('appolo-apk-'), 'shop.apk');
+  const path = join(testTempDir('apollo-apk-'), 'shop.apk');
   writeFileSync(path, makeZip([{ name: 'AndroidManifest.xml', data: makeAxml(manifest(m)), deflate: true }, ...extra]));
   return path;
 }

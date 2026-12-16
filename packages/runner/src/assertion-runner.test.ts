@@ -3,8 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import type { Driver, StableObservation, UiNode } from '@appolo/devices';
-import type { Assertion } from '@appolo/spec';
+import type { Driver, StableObservation, UiNode } from '@apollo-run/devices';
+import type { Assertion } from '@apollo-run/spec';
 import { createAssertionRunner, type AssertionOutcome, type AssertionRunnerOptions } from './assertion-runner.js';
 import type { Clock } from './budget.js';
 

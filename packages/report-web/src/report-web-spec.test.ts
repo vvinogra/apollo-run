@@ -4,7 +4,7 @@
 // first argument as written (a template literal's `${...}` included). Scenarios are listed under
 // their requirement. The test at the end of this file checks the map: every scenario is listed, in
 // spec order, nothing else is, and every named test is declared (`test(` or `it(` with exactly that
-// name) in its file. The browser tests (headless Chromium against serveReport on runs `appolo run`
+// name) in its file. The browser tests (headless Chromium against serveReport on runs `apollo run`
 // wrote) are in scripts/e2e/report-web.test.mjs.
 //
 // Requirement: Report viewer

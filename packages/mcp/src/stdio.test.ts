@@ -23,8 +23,8 @@ const SECRET = 'sk-test-must-never-appear-0123456789';
 const MODERN = '2026-07-28';
 
 function workspace(t: { after(fn: () => void): void }): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'appolo-mcp-stdio-')));
-  mkdirSync(path.join(dir, '.appolo'));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'apollo-mcp-stdio-')));
+  mkdirSync(path.join(dir, '.apollo'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -74,7 +74,7 @@ function start(t: { after(fn: () => void): void }, cwd: string, bin = BIN): Chil
     poke();
   });
   const gone = (what: string): Error =>
-    new Error(`appolo-mcp exited (${JSON.stringify(exit)}) before ${what}\nstderr:\n${err}`);
+    new Error(`apollo-mcp exited (${JSON.stringify(exit)}) before ${what}\nstderr:\n${err}`);
   const exited = new Promise<Exit>((resolve) =>
     // 'close', not 'exit': by then all of stdout and stderr has been read.
     proc.on('close', (code, signal) => {
@@ -144,7 +144,7 @@ for (const mode of ['legacy', 'modern'] as const) {
     const transport = new StdioClientTransport({ command: process.execPath, args: [BIN], cwd, env: childEnv(), stderr: 'pipe' });
     transport.stderr?.pipe(stderr);
     const client = new Client(
-      { name: 'appolo-mcp-test', version: '0.0.0' },
+      { name: 'apollo-mcp-test', version: '0.0.0' },
       mode === 'modern' ? { versionNegotiation: { mode: { pin: MODERN } } } : {},
     );
     await client.connect(transport);
@@ -176,7 +176,7 @@ test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', TIM
     params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'raw', version: '0' } },
   });
   const init = await child.response(1);
-  assert.deepEqual((init.result as { serverInfo: unknown }).serverInfo, { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'appolo-run' });
+  assert.deepEqual((init.result as { serverInfo: unknown }).serverInfo, { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' });
   child.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   child.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   child.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'version', arguments: {} } });
@@ -200,7 +200,7 @@ test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', TIM
     assert.equal(message.jsonrpc, '2.0', `not JSON-RPC on stdout: ${line}`);
   }
   assert.equal(lines.length, 5, 'one response per request, nothing else');
-  assert.match(child.stderr(), /appolo-mcp: @appolo\/mcp \S+ serving MCP on stdio/);
+  assert.match(child.stderr(), /apollo-mcp: @apollo-run\/mcp \S+ serving MCP on stdio/);
   assert.match(child.stderr(), /shutting down: stdin closed/);
   assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
 });
@@ -271,7 +271,7 @@ for (const how of ['stdin closed', 'SIGTERM', 'SIGHUP'] as const) {
       // The connection was still open, so the aborted call got its answer.
       const answer = (await child.response(2)).result as { isError?: boolean; content: { text: string }[] };
       assert.equal(answer.isError, true);
-      assert.match(answer.content[0]?.text ?? '', new RegExp(`appolo-mcp is shutting down: ${how}`));
+      assert.match(answer.content[0]?.text ?? '', new RegExp(`apollo-mcp is shutting down: ${how}`));
     }
   });
 }
@@ -302,7 +302,7 @@ for (const kind of ['exception', 'rejection'] as const) {
     child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crash', arguments: { kind } } });
     assert.deepEqual(await child.exited, { code: 1, signal: null });
     const label = kind === 'exception' ? 'uncaught exception' : 'unhandled rejection';
-    assert.match(child.stderr(), new RegExp(`appolo-mcp: ${label}: boom \\*\\*\\*\\n`));
+    assert.match(child.stderr(), new RegExp(`apollo-mcp: ${label}: boom \\*\\*\\*\\n`));
     assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
   });
 }
@@ -323,7 +323,7 @@ test('a crash aborts running tool calls at once (their abort listeners run) and 
   assert.ok(!existsSync(marker), "the exit did not wait for the tool's 10 s cleanup");
   // The exit itself is bounded by FLUSH_TIMEOUT_MS; the slack is for a loaded machine.
   assert.ok(took < FLUSH_TIMEOUT_MS + 3_000, `exited ${took} ms after the crash`);
-  assert.match(child.stderr(), /appolo-mcp: uncaught exception: boom \*\*\*\n/);
+  assert.match(child.stderr(), /apollo-mcp: uncaught exception: boom \*\*\*\n/);
   assert.doesNotMatch(child.stdout() + child.stderr(), new RegExp(SECRET));
 });
 
@@ -332,7 +332,7 @@ test('a crash whose reason cannot be formatted still exits 1, with a fallback li
   await initialize(child);
   child.send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crash', arguments: { kind: 'unformattable' } } });
   assert.deepEqual(await child.exited, { code: 1, signal: null });
-  assert.match(child.stderr(), /appolo-mcp: unhandled rejection \(its message could not be formatted\)\n/);
+  assert.match(child.stderr(), /apollo-mcp: unhandled rejection \(its message could not be formatted\)\n/);
 });
 
 test('when the host dies (all three pipes close), a running tool still cleans up and the server exits 0', TIMEOUT, async (t) => {
@@ -449,7 +449,7 @@ test('runStdio: aborting deps.abort aborts running tools synchronously, without 
   send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'waits', arguments: {} } });
   await running;
-  const reason = new Error('appolo-mcp crashed (test)');
+  const reason = new Error('apollo-mcp crashed (test)');
   abort.abort(reason);
   assert.equal(seen, reason, "the tool's abort listener ran before abort() returned, with its reason");
   assert.doesNotMatch(log, /shutting down/, 'the server keeps running');

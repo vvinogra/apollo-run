@@ -10,8 +10,8 @@
 import { mkdtemp, open, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { REDACTED } from '@appolo/security';
-import type { Driver } from '@appolo/devices';
+import { REDACTED } from '@apollo-run/security';
+import type { Driver } from '@apollo-run/devices';
 
 /** How much of the log one call reads, from the end of its window back. */
 export const MAX_LOG_READ_BYTES = 4 * 1024 * 1024;
@@ -246,7 +246,7 @@ export class HostLogCapture {
   static async start(driver: Driver, signal: AbortSignal): Promise<HostLogCapture> {
     let dir: string;
     try {
-      dir = await mkdtemp(path.join(tmpdir(), 'appolo-host-logs-'));
+      dir = await mkdtemp(path.join(tmpdir(), 'apollo-host-logs-'));
     } catch (err) {
       return new HostLogCapture('', '', `no temp directory for the device log: ${err instanceof Error ? err.message : String(err)}`);
     }

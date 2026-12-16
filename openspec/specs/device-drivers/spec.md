@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Device drivers let appolo-run drive Android emulators and devices and iOS simulators through one `Driver` interface in `@appolo/devices`, backed by native gRPC drivers (Kotlin UiAutomator, Swift XCUITest) ported from finalrun-agent. They fix finalrun's lifecycle bugs (readiness, cleanup, port-forward leaks), install helpers only with consent and a pinned checksum, refuse a driver whose session token does not match, wait for a stable screen before observing, and hand devices out through a pool with per-device leases. CI exercises them on a real Android emulator and an iOS simulator.
+Device drivers let apollo-run drive Android emulators and devices and iOS simulators through one `Driver` interface in `@apollo-run/devices`, backed by native gRPC drivers (Kotlin UiAutomator, Swift XCUITest) ported from finalrun-agent. They fix finalrun's lifecycle bugs (readiness, cleanup, port-forward leaks), install helpers only with consent and a pinned checksum, refuse a driver whose session token does not match, wait for a stable screen before observing, and hand devices out through a pool with per-device leases. CI exercises them on a real Android emulator and an iOS simulator.
 
 ## Requirements
 
@@ -14,7 +14,7 @@ Android and iOS drivers SHALL implement the same `Driver` interface, and the age
 - **THEN** both runs use the same agent code path
 
 ### Requirement: Readiness check
-A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL fail within the readiness budget otherwise (default 60 seconds, set by `APPOLO_READINESS_TIMEOUT_MS`) with a named cause.
+A driver SHALL report ready only after a real hierarchy read succeeds, and SHALL fail within the readiness budget otherwise (default 60 seconds, set by `APOLLO_READINESS_TIMEOUT_MS`) with a named cause.
 
 #### Scenario: Stale UiAutomation
 - **WHEN** the second run reuses a dead UiAutomation binding

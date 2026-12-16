@@ -85,7 +85,7 @@ function result(over: Partial<TestResult> & Partial<ReportTest> = {}): TestResul
 }
 
 const run = (tests: ReportTest[], over: Partial<ReportRun> = {}): ReportRun => ({
-  suiteName: 'appolo', tests, startedAt: Date.UTC(2026, 11, 13, 10, 0, 0, 500), durationMs: 5000, ...over,
+  suiteName: 'apollo', tests, startedAt: Date.UTC(2026, 11, 13, 10, 0, 0, 500), durationMs: 5000, ...over,
 });
 
 function failedStep(cause?: 'stuck' | 'verifier' | 'max-actions'): TestResult['steps'][number] {
@@ -207,8 +207,8 @@ test('snapshot: output is deterministic', () => {
   const xml = junitXml(input);
   assert.equal(xml, junitXml(structuredClone(input)));
   assert.equal(xml, `<?xml version="1.0" encoding="UTF-8"?>
-<testsuites name="appolo" tests="4" failures="1" errors="1" skipped="1" time="5.000">
-  <testsuite name="appolo" tests="4" failures="1" errors="1" skipped="1" time="5.000" timestamp="2026-12-13T10:00:00">
+<testsuites name="apollo" tests="4" failures="1" errors="1" skipped="1" time="5.000">
+  <testsuite name="apollo" tests="4" failures="1" errors="1" skipped="1" time="5.000" timestamp="2026-12-13T10:00:00">
     <testcase name="auth/login[0] [user=a]" classname="auth.login" file="e2e/tests/auth/login.yaml" time="1.234">
       <properties>
         <property name="flaky" value="true"/>
@@ -268,7 +268,7 @@ test('markdown summary: a backtick run in a test id cannot close the budget bloc
 });
 
 async function tempDir(): Promise<string> {
-  return mkdtemp(path.join(tmpdir(), 'appolo-reports-'));
+  return mkdtemp(path.join(tmpdir(), 'apollo-reports-'));
 }
 
 test('writeReports creates the dir and writes junit.xml and summary.md atomically', async () => {
@@ -369,7 +369,7 @@ test('markdown cells neutralise mentions, issue refs, math and autolinks', () =>
   assert.ok(!/#(?!\d+;)/.test(row.replace(/&#\d+;/g, '')), 'every # is part of a character reference');
   assert.ok(!/(?<!\\)\$/.test(row), 'every $ is escaped');
   assert.ok(row.includes('cc &#64;octocat fixes &#35;1 owner/repo&#35;3 \\$\\\\sqrt{x}\\$ \\$\\$y\\$\\$ https&#58;//evil.example/x WWW&#46;evil.example'));
-  assert.ok(md.startsWith('## appolo\n'));
+  assert.ok(md.startsWith('## apollo\n'));
 });
 
 test('markdown cells render as plain text under pandoc (gfm with math)', { skip: !tool('pandoc', ['--version']) && 'pandoc not on PATH' }, () => {
@@ -535,7 +535,7 @@ test('summary.json: deterministic run data from the same input, no step text', (
   assert.equal(JSON.stringify(json), JSON.stringify(runSummaryJson(structuredClone(input))));
   assert.ok(!JSON.stringify(json).includes('must not appear'));
   assert.deepEqual({ ...json, tests: undefined }, {
-    schemaVersion: 1, suiteName: 'appolo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
+    schemaVersion: 1, suiteName: 'apollo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
     totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1, platformSkipped: 0 },
     costUsd: 0.36, cache: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });

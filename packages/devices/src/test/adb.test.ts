@@ -46,7 +46,7 @@ test('a helper signed with another key is uninstalled and installed again; other
   await adb.installHelperApk('s', ANDROID_DRIVER_PACKAGE, '/x.apk');
   assert.equal(installs, 2);
   assert.ok(host.adbCommands().includes(`uninstall ${ANDROID_DRIVER_PACKAGE}`));
-  await assert.rejects(adb.installHelperApk('s', 'com.example.app', '/x.apk'), /not an appolo helper package/);
+  await assert.rejects(adb.installHelperApk('s', 'com.example.app', '/x.apk'), /not an apollo helper package/);
 
   const other = new FakeHost();
   other.hooks.push(({ args }) => (args.includes('install') ? { code: 1, stdout: '', stderr: 'Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]' } : undefined));
@@ -89,14 +89,14 @@ test('emulator console commands pass the console allowlist and report KO answers
 test('media push and reverse forwards use fixed argument shapes', async () => {
   const host = new FakeHost();
   const adb = new Adb({ adbPath: 'adb', run: host.run, env: {} });
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-adb-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apollo-adb-'));
   try {
     const png = join(dir, 'qr code.png');
     writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]));
     const fakePng = join(dir, 'credentials.png');
     writeFileSync(fakePng, '[default]\naws_secret_access_key=x\n');
-    assert.equal(await adb.pushMedia('S', png, 'qr.png'), '/sdcard/Pictures/appolo/qr.png');
-    assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'push', realpathSync(png), '/sdcard/Pictures/appolo/qr.png']);
+    assert.equal(await adb.pushMedia('S', png, 'qr.png'), '/sdcard/Pictures/apollo/qr.png');
+    assert.deepEqual(host.calls.at(-1)!.args, ['-s', 'S', 'push', realpathSync(png), '/sdcard/Pictures/apollo/qr.png']);
     const before = host.calls.length;
     await assert.rejects(adb.pushMedia('S', png, '../x.png'), /invalid media file name/);
     await assert.rejects(adb.pushMedia('S', fakePng, 'x.png'), /not a PNG or JPEG/);

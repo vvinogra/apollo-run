@@ -160,7 +160,7 @@ async function loadRuns(): Promise<RunListEntry[]> {
 
 async function loadSummary(runId: string): Promise<RunSummary> {
   const summary = parseSummary(JSON.parse(await getText(fileUrl(runId, SUMMARY_FILE))));
-  if (!summary) throw new Error(`${SUMMARY_FILE} of run ${runId} is not a summary appolo-run wrote`);
+  if (!summary) throw new Error(`${SUMMARY_FILE} of run ${runId} is not a summary apollo-run wrote`);
   return summary;
 }
 
@@ -340,17 +340,17 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
   try {
     if (route.view === 'runs') {
       view = renderRunList(document, await loadRuns());
-      document.title = 'appolo report';
+      document.title = 'apollo report';
     } else if (route.view === 'run') {
       const run = await loadRun(route.runId);
       if ('summary' in run) {
         view = renderRun(document, route.runId, run.summary);
-        document.title = `${run.summary.suiteName} · appolo report`;
+        document.title = `${run.summary.suiteName} · apollo report`;
       } else {
         if (run.progress.unfinished) unfinishedRun = route.runId;
         else liveRun = route.runId;
         view = renderLiveRun(document, route.runId, run.progress);
-        document.title = `${run.progress.unfinished ? 'Unfinished run' : 'Run in progress'} · appolo report`;
+        document.title = `${run.progress.unfinished ? 'Unfinished run' : 'Run in progress'} · apollo report`;
       }
     } else if (route.view === 'test') {
       const runId = route.runId;
@@ -377,7 +377,7 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
           }
           view = renderTest(document, input);
         }
-        document.title = `${route.testId} · appolo report`;
+        document.title = `${route.testId} · apollo report`;
       } else {
         const summary = run.summary;
         const test = summary.tests.find((t) => t.id === route.testId);
@@ -398,7 +398,7 @@ async function show(root: HTMLElement, refresh = false): Promise<void> {
           }
         }
         view = renderTest(document, input);
-        document.title = `${test.name} · appolo report`;
+        document.title = `${test.name} · apollo report`;
       }
     } else {
       view = renderMessage(document, 'Page not found.');

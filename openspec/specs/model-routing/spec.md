@@ -25,7 +25,7 @@ An OpenAI-compatible model SHALL accept `baseUrl` and extra headers from config 
 - **THEN** the request carries no `OPENAI_API_KEY`
 
 #### Scenario: Untrusted workspace config
-- **WHEN** the workspace `appolo.config.yaml` names an env var in `apiKeyEnv` or `headersEnv` that is not allowlisted by `APPOLO_TRUSTED_CREDENTIAL_ENVS` or the CLI, or moves a built-in provider to a non-vendor `baseUrl`
+- **WHEN** the workspace `apollo.config.yaml` names an env var in `apiKeyEnv` or `headersEnv` that is not allowlisted by `APOLLO_TRUSTED_CREDENTIAL_ENVS` or the CLI, or moves a built-in provider to a non-vendor `baseUrl`
 - **THEN** the named variable is refused with a config error, and no built-in key or ambient credential is sent to that URL
 
 ### Requirement: Bounded calls

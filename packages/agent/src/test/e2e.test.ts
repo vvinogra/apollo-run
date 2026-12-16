@@ -2,8 +2,8 @@
 // drives a stateful fake app (fake-app.ts) with a scripted fake model per role (support.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateTokens, jsonInstruction, CHARS_PER_TOKEN, IMAGE_TOKENS } from '@appolo/providers';
-import { SecretVault } from '@appolo/spec';
+import { estimateTokens, jsonInstruction, CHARS_PER_TOKEN, IMAGE_TOKENS } from '@apollo-run/providers';
+import { SecretVault } from '@apollo-run/spec';
 import { runFlashStep, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { fitPlannerPrompt, MESSAGE_CHARS_PER_TOKEN, REPAIR_RESERVE } from '../context.js';
 import { fakeLlm, promptOf, reply, GROUNDER_MODEL, PLANNER_MODEL, VERIFIER_MODEL } from '../testing/support.js';

@@ -429,6 +429,59 @@ class InfraErrorsError(RuntimeError):
   """apollo kept ending with infrastructure errors (network, API key): the run stops."""
 
 
+class SnapshotsLostError(RuntimeError):
+  """AndroidWorld's saved app data is gone from the device and no copy is left: the run stops."""
+
+
+# AndroidWorld keeps each app's starting data in device_constants.SNAPSHOT_DATA
+# (/data/data/android_world/snapshots). No app called android_world is installed, so Android deletes
+# that folder as left-over app data on a cold boot, and every task that restores an app fails after.
+# A copy in /data/local/tmp survives boots.
+_SNAPSHOTS_COPY = '/data/local/tmp/apollo-androidworld-snapshots'
+
+
+def _device_dir_has_files(serial: str, path: str) -> bool:
+  r = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'ls', '-A', path], capture_output=True,
+                     text=True, timeout=30, check=False)
+  return r.returncode == 0 and bool(r.stdout.strip())
+
+
+def _adb_ok(serial: str, *args: str, timeout_s: int = 600) -> bool:
+  r = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, text=True,
+                     timeout=timeout_s, check=False)
+  if r.returncode != 0:
+    print(f'  adb shell {" ".join(args)} -> {r.returncode} {(r.stdout + r.stderr).strip()[:200]}', flush=True)
+  return r.returncode == 0
+
+
+def _keep_app_snapshots(serial: str, *, refresh_copy: bool) -> None:
+  """Puts AndroidWorld's saved app data back after a cold boot deleted it; refreshes the copy.
+
+  refresh_copy (at the start of a run) copies the current data over the copy, so fixes made to it by
+  hand are kept too.
+  """
+  from android_world.env import device_constants
+
+  snapshots = device_constants.SNAPSHOT_DATA
+  if _device_dir_has_files(serial, snapshots):
+    if refresh_copy:
+      tmp = f'{_SNAPSHOTS_COPY}.tmp'
+      if not (_adb_ok(serial, 'rm', '-rf', tmp) and _adb_ok(serial, 'cp', '-a', snapshots, tmp)
+              and _adb_ok(serial, 'rm', '-rf', _SNAPSHOTS_COPY) and _adb_ok(serial, 'mv', tmp, _SNAPSHOTS_COPY)):
+        print(f'  warning: could not copy {snapshots} to {_SNAPSHOTS_COPY}; a cold boot would lose it',
+              flush=True)
+    return
+  if _device_dir_has_files(serial, _SNAPSHOTS_COPY):
+    print(f'  {snapshots} is gone (cold boot?); putting back the copy from {_SNAPSHOTS_COPY}', flush=True)
+    parent = snapshots.rsplit('/', 1)[0]
+    if (_adb_ok(serial, 'rm', '-rf', snapshots) and _adb_ok(serial, 'mkdir', '-p', parent)
+        and _adb_ok(serial, 'cp', '-a', _SNAPSHOTS_COPY, snapshots) and _device_dir_has_files(serial, snapshots)):
+      return
+    raise SnapshotsLostError(f'could not put back {snapshots} on {serial} from {_SNAPSHOTS_COPY}')
+  raise SnapshotsLostError(f'AndroidWorld\'s saved app data ({snapshots}) is missing on {serial} '
+                           '(a cold boot deletes it) and there is no copy')
+
+
 def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
   """Waits until adb sees the emulator online again; reconnects it when adb says offline."""
   deadline = time.monotonic() + timeout_s
@@ -458,6 +511,7 @@ def _prepare_device(env, serial: str) -> str:
                                timeout=30, check=False).stdout.strip() != 'device'
   if not _wait_for_device(serial):
     raise DeviceLostError(f'{serial} did not come back online')
+  _keep_app_snapshots(serial, refresh_copy=False)
   if was_offline:
     # android_env's own adb and gRPC connections do not survive the device going offline.
     env.controller.refresh_env()
@@ -524,6 +578,7 @@ def _main() -> None:
   total_cost = sum(float(r.get('cost_usd') or 0.0) for r in previous)
 
   try:
+    _keep_app_snapshots(serial, refresh_copy=True)
     _run_episodes(env, serial, suite, names, out, models, done, total_cost)
   except DeviceLostError as e:
     _write_summary(out)
@@ -532,6 +587,10 @@ def _main() -> None:
     _write_summary(out)
     raise SystemExit(f'Stopping: {e}. Check the network and the API key, then run the same command '
                      'again to resume.') from e
+  except SnapshotsLostError as e:
+    _write_summary(out)
+    raise SystemExit(f'Stopping: {e}. Redo AndroidWorld\'s app setup (run-local.sh with AW_SETUP=1, or '
+                     '--perform_emulator_setup), then run the same command again to resume.') from e
   finally:
     try:
       env.close()
@@ -623,7 +682,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           infra = _apollo_infra_error(record)
           if infra:
             record.update(error=infra, infra_error=True)
-      except DeviceLostError:
+      except (DeviceLostError, SnapshotsLostError):
         raise
       except Exception as e:  # pylint: disable=broad-exception-caught
         record['success'] = 0.0

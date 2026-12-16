@@ -66,6 +66,12 @@ Your API key stays in your shell: the scripts read it from the environment and n
    good, or three tasks in a row end in such an error (network down, wrong key), the run stops;
    fix the cause and run the same command to carry on.
 
+   AndroidWorld keeps each app's starting data in `/data/data/android_world/snapshots` on the
+   emulator, and Android deletes that folder on a cold boot. The harness keeps a copy in
+   `/data/local/tmp/apollo-androidworld-snapshots` (refreshed at the start of every run, so hand fixes
+   are kept) and puts it back when the folder is gone. With neither, the run stops: redo the app
+   setup with `AW_SETUP=1`.
+
 ## Results
 
 Everything goes to `~/androidworld-results` (change with `--output_dir`; keep it outside this

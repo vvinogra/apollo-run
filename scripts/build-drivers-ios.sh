@@ -6,6 +6,8 @@
 #
 # Builds the iOS XCUITest driver.
 #   scripts/build-drivers-ios.sh                      simulator build (unsigned)
+#   scripts/build-drivers-ios.sh --universal          simulator build for Apple silicon and Intel Macs
+#                                                     (what the npm package ships)
 #   scripts/build-drivers-ios.sh --device             signed build for real devices; needs
 #                                                     APPOLO_IOS_TEAM_ID (your Apple team id)
 #   scripts/build-drivers-ios.sh --device --unsigned  device build without signing (CI compile check)
@@ -21,13 +23,18 @@ set -euo pipefail
 
 MODE=simulator
 SIGN=yes
+UNIVERSAL=no
 for arg in "$@"; do
   case "$arg" in
     --device) MODE=device ;;
     --unsigned) SIGN=no ;;
+    --universal) UNIVERSAL=yes ;;
     *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
+if [[ "$UNIVERSAL" == yes && "$MODE" != simulator ]]; then
+  printf -- '--universal only applies to simulator builds\n' >&2; exit 2
+fi
 if [[ "$SIGN" == no && "$MODE" != device ]]; then
   printf -- '--unsigned only applies to --device (simulator builds are always unsigned)\n' >&2; exit 2
 fi
@@ -166,6 +173,8 @@ if [[ "$MODE" == device ]]; then
   exit 0
 fi
 
+ARCH_SETTINGS=()
+if [[ "$UNIVERSAL" == yes ]]; then ARCH_SETTINGS=(ONLY_ACTIVE_ARCH=NO "ARCHS=arm64 x86_64"); fi
 rm -rf "$DERIVED_DATA_PATH"
 xcodebuild \
   -project "$PROJECT_PATH" \
@@ -173,6 +182,7 @@ xcodebuild \
   -configuration Debug \
   -sdk iphonesimulator \
   -derivedDataPath "$DERIVED_DATA_PATH" \
+  ${ARCH_SETTINGS[@]+"${ARCH_SETTINGS[@]}"} \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \

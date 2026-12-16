@@ -30,13 +30,15 @@ their abort listeners run, but does not wait for their cleanup.
 ## Install
 
 `appolo mcp install --client <client>` adds the server to a coding agent's MCP config;
-`appolo mcp uninstall --client <client>` takes it out again. Run it from a checkout of this
-repository after `npm run build`.
+`appolo mcp uninstall --client <client>` takes it out again. Run it from a global install
+(`npm install -g appolo-run`) or from a checkout of this repository after `npm run build`; not
+through `npx`, whose cached copy can be removed under the entry.
 
-> **Not on npm.** The appolo packages are not published, and the `@appolo` scope on the npm
-> registry belongs to an unrelated project. Never install `@appolo/*` (or run `npx @appolo/...`)
-> from the registry: you would get someone else's code, run with your environment and keys. Every
-> workspace package is `"private": true`, and `npm run check:actions` fails CI if one is not.
+> **Only `appolo-run` is ours on npm.** The workspace packages (`@appolo/*`) are not published:
+> the npm package `appolo-run` bundles them. The `@appolo` scope on the npm registry belongs to an
+> unrelated project. Never install `@appolo/*` (or run `npx @appolo/...`) from the registry: you
+> would get someone else's code, run with your environment and keys. Every workspace package is
+> `"private": true`, and `npm run check:actions` fails CI if one is not.
 
 ```sh
 appolo mcp install --client claude-code                     # ~/.claude.json (user scope, the default)
@@ -151,9 +153,14 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `observe` | The session's screen: the agent's compact element list and the screenshot as an image | read-only, idempotent, closed-world |
 | `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
+| `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own, masked | read-only, closed-world |
+| `save_as_test` | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
+| `ui_tree` | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
+| `network` | The requests a `captureNetwork` session's device made (Android, mitmdump): method, URL, status, time, sizes, redacted | read-only, closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
-Planned (later beads): `generate_test`.
+To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
+`list_tests` and `run_test` to check it.
 
 ### Runs
 
@@ -365,7 +372,7 @@ same way.
 
 The host's own model drives a device: no appolo model, provider key or budget is involved, so it
 works with no models config at all (artemis's host-agent idea, written from scratch here).
-`acquire_device { platform?, deviceId?, app?, env? }` leases a device and starts its driver;
+`acquire_device { platform?, deviceId?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
 
@@ -382,6 +389,56 @@ it; `release_device { session }` gives it back.
   action is still running"), so nothing is sent to the device behind it. `release_device` cancels
   a call still running and gives the device back at once; after a call was cut short the device is
   reset when it is given back.
+- **Logs.** `acquire_device` starts the driver's device log capture (Android `logcat -v threadtime`
+  after `logcat -c`, the simulator's `log stream --style compact`, a real iPhone's idevicesyslog)
+  into a file in a private temp directory, which `release_device` (or the session's end) stops and
+  deletes. `logs { session, since?, scope?, minLevel?, match?, maxLines? }` reads at most the last
+  4 MiB from `since` (`session`, `last_act` (default: from the start of the last act) or
+  `last_logs`) and keeps the session app's lines: Android by its process ids (`pidof`, and those
+  the log names: `Start proc <pid>:<app>/`, `Process: <app>, PID: <pid>`), iOS by the processes
+  RunningBoard names for it, and on both lines that name the app id; a line without a header goes
+  with the line before it. `scope: "all"` (every app's lines) needs `leave-app` or `other-apps` in
+  `allow:`. Crash reports (FATAL EXCEPTION, ANR in, native tombstones, uncaught NSException, Swift
+  fatal errors) come back in `crashes`, with interleaved lines of other processes left out. Every
+  line goes through the redactor and the session's mask, then token patterns (Authorization/Bearer
+  values, JWTs, values of keys naming a secret), and is cut at 1,000 characters. A driver that
+  cannot capture logs, or a capture that fails to start, leaves `capture` saying why; the other
+  tools still work.
+- **UI tree.** `ui_tree { session, maxNodes? }` waits for a stable screen and returns every node of
+  it, children indented under their parent: `[index] role "text" label=".." hint=".." id=".."
+  @(x,y,w,h) flags pkg=..`, nothing filtered out (containers, hidden or off-screen nodes, other
+  windows), at most `maxNodes` (default 500, at most 3,000) and 200,000 characters, every string
+  through the session's scrub and cut at 200 characters, and no screenshot. It is not an
+  observation for `act`, whose indices come from the latest `observe`.
+- **Network.** `acquire_device { ..., captureNetwork: true }` (Android only; needs mitmdump 10.1+)
+  starts the run capture's mitmdump with its own private CA and points the device's proxy at it;
+  without mitmdump, or on iOS, the acquire is refused and the device given back. mitmdump writes
+  its HAR only when it stops, so `network { session, since?, match?, failedOnly?, max? }` ends the
+  current capture segment (device proxy reset, HAR redacted as a run's: env secrets, token-like
+  header, query and body keys), keeps its requests (at most 2,000 per session) and starts the next
+  segment; a request made during that brief switch goes direct and is not seen. It returns method,
+  URL (also through the token patterns), status (0: no response), time, sizes and response type,
+  since the last act (default) or the session began. `release_device` stops the capture, resets
+  the proxy and deletes the CA and every HAR. Without `captureNetwork`, `capture` says how to turn
+  it on. When mitmdump stops on its own, the next `observe` or `act` resets the device proxy (so
+  the device is not left offline), the capture stays stopped and `network` says so.
+- **Save as test.** Every `act` whose device actions all ran is recorded (at most 500 per session),
+  each target described from the screen it was judged on: its text, label or hint, else its id,
+  and a kind of element from its role (button, field, switch, ...), all through the session's
+  scrub, and so are the action's own strings (typed text, URL, key, locale, app ids, permission
+  names, each cut at 2,000 characters). A field is named by its label or hint, not its contents.
+  A recorded step holding a `${variables|secrets|params|memory.*}` reference is left out with a
+  warning, since the test would replace it; `name` and the assert texts may use references on purpose.
+  `save_as_test { session, name, file, steps?, visible?, notVisible?, tags?, overwrite?,
+  dryRun? }` turns them into a test: natural-language steps (`Tap the "Log in" button`, `Type
+  "ada@example.com" in the "Email" field`), `device: {network: ...}` and `device: {biometric: ...}`
+  for set_network and biometric, then `assert: visible` / `not_visible` for the texts given. The
+  YAML is compiled like a run compiles it (the session env) before anything is written; `file` is
+  a relative `.yaml` or `.yml` path inside the tests directory (no `..`, `#`, absolute path, symlink
+  out, dot directory, config, env, flows or suites, nor a file with an existing test's id in another extension or case),
+  and an existing file is replaced only with `overwrite`, and only when it is a test (a test's shape). A masked value stays `***` and is named in
+  `warnings`, and so is a target that was a bare point. `dryRun` returns the YAML and the numbered
+  `recorded` steps without writing.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
@@ -512,8 +569,8 @@ it; `release_device { session }` gives it back.
 working directory, HOME, environment and user config) and returns `checks` in a fixed order, each
 `{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
 `platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
-`@appolo/runner` (`src/doctor.ts`), so a CLI `appolo doctor` can print the same list; this tool
-adds `mcp-config`.
+`@appolo/runner` (`src/doctor.ts`); this tool adds `mcp-config`. The CLI has no `doctor` command
+yet: ask the agent to call `diagnose`.
 
 | Check | Fails or warns when, and the fix names |
 | --- | --- |

@@ -41,6 +41,8 @@
  * screenshot; whether one was is decided in one pass over all of them (`masksAny`).
  */
 import { randomBytes } from 'node:crypto';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ACTION_VARIANTS,
@@ -63,10 +65,14 @@ import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Ob
 import type { Env } from '@appolo/providers';
 import { ALLOW_NAMES } from '@appolo/runner';
 import { createRedactor, REDACTED, secretForms } from '@appolo/security';
-import { assertRealWithin, listEnvNames, loadEnvFile, resolveEnv, secretPlaceholder, type LoadedEnv, type Workspace } from '@appolo/spec';
+import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
+import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
+import { HostNetworkCapture, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
+import { HostLogCapture, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
+import type { RunNetworkCaptureOptions } from '@appolo/network';
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
 
@@ -310,6 +316,31 @@ export interface HostSessionsDeps {
   callTimeoutMs?: number;
   /** Default HOST_PENDING_WAIT_MS. */
   pendingWaitMs?: number;
+  /** mitmdump for `captureNetwork` sessions (tests: a fake mitmdump). */
+  networkCapture?: RunNetworkCaptureOptions;
+}
+
+export interface SaveAsTestRequest {
+  name: string;
+  /** Relative to the workspace tests directory. */
+  file: string;
+  /** Record numbers to keep, in this order (default: all). */
+  steps?: readonly number[];
+  visible?: readonly string[];
+  notVisible?: readonly string[];
+  tags?: readonly string[];
+  overwrite?: boolean;
+  dryRun?: boolean;
+}
+
+export interface SaveAsTestResult {
+  /** Relative to the workspace root. */
+  file: string;
+  written: boolean;
+  yaml: string;
+  warnings: string[];
+  /** Every recorded step, numbered: what `steps` picks from. */
+  recorded: string[];
 }
 
 export interface AcquireRequest {
@@ -317,6 +348,8 @@ export interface AcquireRequest {
   deviceId?: string;
   app?: string;
   env?: string;
+  /** Capture the device's network traffic for `network` (Android, mitmdump). */
+  captureNetwork?: boolean;
 }
 
 interface LastObservation {
@@ -361,6 +394,14 @@ export class HostSession {
    */
   pending: { what: string; settled: Promise<void> } | undefined;
   timer: NodeJS.Timeout | undefined;
+  /** The device log capture (`logs`), set once acquire started it. */
+  logs: HostLogCapture | undefined;
+  /** The network capture (`network`), when acquire was asked for it. */
+  network: HostNetworkCapture | undefined;
+  /** The acts whose device actions all ran, in order (save_as_test); at most MAX_RECORDED_ACTS. */
+  readonly recorded: RecordedAct[] = [];
+  /** Acts recorded so far, dropped ones included: the next record's `n` is this plus 1. */
+  recordedCount = 0;
 
   constructor(
     readonly id: string,
@@ -475,6 +516,8 @@ export class HostSessions {
     }
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
     // server is closing, a secret value cannot be added to the redactor), it is given back.
+    let logs: HostLogCapture | undefined;
+    let network: HostNetworkCapture | undefined;
     try {
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
@@ -498,6 +541,23 @@ export class HostSessions {
       session.mask = secretMask(secrets);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      // The device log, for `logs`: a driver that cannot capture it leaves a capture saying why.
+      logs = await HostLogCapture.start(driver, ctx.signal);
+      session.logs = logs;
+      if (logs.unavailable !== undefined) this.#deps.log(`host session ${id}: ${logs.unavailable}`);
+      ctx.signal.throwIfAborted();
+      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      if (req.captureNetwork) {
+        try {
+          network = await HostNetworkCapture.open(driver, this.#deps.networkCapture ?? {}, ctx.signal);
+        } catch (err) {
+          ctx.signal.throwIfAborted();
+          throw new HostRefusal(`captureNetwork: ${messageOf(err).split('\n')[0]}; the device was given back (acquire without captureNetwork to go on without it)`);
+        }
+        session.network = network;
+        ctx.signal.throwIfAborted();
+        if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      }
       if (appIds[0] !== undefined && device.platform === 'android' && driver.setLockedPackage) {
         // adb commands (launch, stop, clear, permissions, deep links) stay inside the app for the lease.
         driver.setLockedPackage(appIds[0]);
@@ -508,6 +568,8 @@ export class HostSessions {
       this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins: ${names.length ? `${names.join(', ')} (allow: in ${allowSource})` : 'none'})`);
       return session;
     } catch (err) {
+      await network?.close(ctx.redact);
+      await logs?.stop(driver);
       await pool.release(driver).catch((releaseErr: unknown) => this.#deps.log(`host: giving back ${driver.device.id} failed: ${messageOf(releaseErr)}`));
       throw err;
     }
@@ -639,6 +701,10 @@ export class HostSessions {
   /** Take an observation, with the screenshot unless `includeScreenshot` is false. */
   observe(session: HostSession, includeScreenshot: boolean, ctx: HostCallContext): Promise<{ observation: HostObservation; screenshot: HostScreenshot }> {
     return this.#call(session, ctx, 'observe', async (signal, scrub) => {
+      const network = session.network;
+      if (network && (await this.#device(session, (sig) => network.check(scrub.text, sig), signal))) {
+        this.#deps.log(`host session ${session.id}: mitmdump stopped; network capture off, device proxy reset`);
+      }
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, scrub.text);
       return { observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
@@ -700,6 +766,13 @@ export class HostSessions {
       }
       const performed: string[] = [];
       let error: string | null = null;
+      // `logs` since the last act reads from here.
+      if (session.logs) session.logs.marks.act = await session.logs.size();
+      if (session.network) {
+        session.network.actMs = Date.now();
+        const network = session.network;
+        if (await this.#device(session, (sig) => network.check(scrub.text, sig), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; network capture off, device proxy reset`);
+      }
       for (const [i, step] of steps.entries()) {
         try {
           signal.throwIfAborted();
@@ -726,10 +799,181 @@ export class HostSessions {
           break;
         }
       }
+      if (error === null && performed.length > 0) {
+        // Kept for save_as_test: each target as the screen the action was judged on showed it.
+        const targetsOf = groundings.map((g) =>
+          describeTarget(g.kind === 'planner-index' || g.kind === 'element' ? g.node : 'point' in g ? namedAt(g.point, actOn) : undefined, 'point' in g ? g.point : undefined, scrub.text),
+        );
+        const kept = recordIntent(intent, scrub.text, session.packages);
+        session.recorded.push({ n: ++session.recordedCount, intent: kept.intent, targets: targetsOf, maskedFields: kept.maskedFields, sessionApps: session.appIds });
+        if (session.recorded.length > MAX_RECORDED_ACTS) session.recorded.shift();
+      }
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, scrub.text);
       return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
     });
+  }
+
+  /**
+   * The session's device log (see host-logs.ts): since the session began, the last act or the last
+   * logs call; the app's lines unless `scope` is `all`, which needs the leave-app or other-apps
+   * opt-in. Every line is masked (the call's scrub, then maskTokens).
+   */
+  logs(session: HostSession, query: LogQuery, ctx: HostCallContext): Promise<LogResult & { capture: string | null; app: string | null }> {
+    return this.#call(session, ctx, 'logs', async (signal, scrub) => {
+      const capture = session.logs;
+      if (!capture || capture.unavailable !== undefined) {
+        return { lines: [], matched: 0, truncated: false, crashes: [], capture: capture?.unavailable ?? 'no device log capture', app: session.appIds[0] ?? null };
+      }
+      const app = session.appIds[0];
+      if (query.scope === 'all' && !session.policy.allowLeaveApp && !session.otherApps) {
+        throw new HostRefusal(
+          'refused by policy: every app\'s log lines need the leave-app or other-apps opt-in (in the allow: list of the user-level config); ' +
+            `scope "app" returns ${app ?? 'the session app'}'s lines`,
+        );
+      }
+      if (query.scope === 'app' && app === undefined) throw new HostRefusal('this session has no app, so there are no app lines: use scope "all"');
+      const from = query.since === 'session' ? 0 : query.since === 'last_act' ? capture.marks.act : capture.marks.logs;
+      const learned = capture.learned;
+      // The app's processes may be named before this call's window (a `Start proc` line): learned from every line.
+      if (app !== undefined) await capture.learn(app);
+      const read = await capture.read(from);
+      let pids: number[] = [];
+      if (query.scope === 'app' && app !== undefined && session.driver.appProcessIds) {
+        const appProcessIds = session.driver.appProcessIds.bind(session.driver);
+        pids = await this.#device(session, (s) => appProcessIds(app, s), signal).catch((err: unknown) => {
+          if (signal.aborted) throw err;
+          return [];
+        });
+      }
+      for (const pid of pids) learned.pids.add(pid);
+      const filter = query.scope === 'app' && app !== undefined ? { appId: app, pids: learned.pids, processes: learned.processes } : undefined;
+      const result = selectLogLines(read.lines, query, filter, scrub.text, read.cut);
+      capture.marks.logs = read.end;
+      return { ...result, capture: null, app: app ?? null };
+    });
+  }
+
+  /**
+   * The session's captured requests (host-network.ts): the current capture segment is ended and its
+   * requests kept first, then the next one starts. Off unless acquire had captureNetwork.
+   */
+  network(session: HostSession, query: NetworkQuery, ctx: HostCallContext): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[] }> {
+    return this.#call(session, ctx, 'network', async (signal, scrub) => {
+      const capture = session.network;
+      if (!capture) {
+        return { capture: 'off: network capture was not asked for; release_device, then acquire_device with captureNetwork: true (Android, needs mitmdump)', requests: [], matched: 0, problems: [] };
+      }
+      await this.#device(session, (s) => capture.collect(scrub.text, s), signal);
+      const { requests, matched } = selectRequests(capture.requests, query, capture.actMs);
+      return { capture: capture.running ? null : 'stopped: see problems', requests, matched, problems: [...capture.problems] };
+    });
+  }
+
+  /**
+   * The whole view hierarchy of a fresh, stable observation (uiTreeText), every string through the
+   * call's scrub. It does not become the session's last observation: act's indices still come
+   * from observe. No screenshot.
+   */
+  uiTree(session: HostSession, maxNodes: number, ctx: HostCallContext): Promise<{ foregroundApp: string; nodes: number; shown: number; tree: string }> {
+    return this.#call(session, ctx, 'ui_tree', async (signal, scrub) => {
+      const obs = await this.#stable(session, signal);
+      const { text, shown } = uiTreeText(obs, maxNodes, scrub.text);
+      return { foregroundApp: obs.foregroundApp, nodes: obs.hierarchy.length, shown, tree: text };
+    });
+  }
+
+  /**
+   * The session's recorded acts as a YAML test (host-record.ts): `steps` picks records by number
+   * (default all). The test is compiled before anything is written; it is written only inside the
+   * workspace tests directory (real paths: no symlink out), never over an existing file unless
+   * `overwrite`, and not at all with `dryRun`. Texts the agent gives go through the call's scrub.
+   */
+  async saveAsTest(session: HostSession, req: SaveAsTestRequest, ctx: HostCallContext): Promise<SaveAsTestResult> {
+    const scrub = (text: string): string => session.mask(ctx.redact(text));
+    const warnings: string[] = [];
+    const recorded = session.recorded;
+    if (recorded.length === 0) throw new HostRefusal('nothing recorded yet: only act calls whose device actions all ran are recorded');
+    let picked = recorded;
+    if (req.steps) {
+      const byN = new Map(recorded.map((r) => [r.n, r]));
+      const missing = req.steps.filter((n) => !byN.has(n));
+      if (missing.length) throw new HostRefusal(`no recorded step ${missing.join(', ')}; the recorded steps are ${recorded[0]!.n}-${recorded.at(-1)!.n} (dryRun lists them)`);
+      picked = req.steps.map((n) => byN.get(n)!);
+    }
+    const steps: SavedStep[] = [];
+    for (const r of picked) {
+      const s = stepOf(r);
+      warnings.push(...s.warnings);
+      if (s.step !== undefined) steps.push(s.step);
+    }
+    if (steps.length === 0) throw new HostRefusal(`no step can be saved: ${warnings.join('; ')}`);
+    const given = (texts: readonly string[] | undefined, what: string): string[] =>
+      (texts ?? []).map((t) => {
+        const masked = scrub(t);
+        if (masked !== t) warnings.push(`a ${what} text held a secret value and shows ${REDACTED}`);
+        return masked;
+      });
+    const name = scrub(req.name);
+    if (name !== req.name) warnings.push(`the name held a secret value and shows ${REDACTED}`);
+    const yaml = testYaml({ name, ...(req.tags ? { tags: req.tags } : {}), steps, visible: given(req.visible, 'visible'), notVisible: given(req.notVisible, 'not_visible') });
+    const recordedLines = recorded.map(recordLine);
+    const workspace = await ctx.workspace();
+    const rel = req.file.replace(/\\/g, '/');
+    if (path.isAbsolute(req.file) || rel.split('/').includes('..') || !/\.ya?ml$/i.test(rel) || rel.includes('#')) {
+      throw new HostRefusal(`file "${req.file}" must be a relative .yaml or .yml path inside the tests directory (${path.relative(workspace.root, workspace.testsDir) || '.'}), without .. or #`);
+    }
+    const file = path.resolve(workspace.testsDir, rel);
+    try {
+      await assertRealWithin(workspace.testsDir, file, `test file "${req.file}"`);
+    } catch (err) {
+      throw new HostRefusal(messageOf(err));
+    }
+    // Only where a test is listed (listTestFiles): not in a dot directory, nor in the config, env, flows or suites (tests: . puts them under the tests dir).
+    // Compared case-folded too: on a case-insensitive disk `Flows/x.yaml` is the flows directory.
+    const fold = (p: string): string => p.toLowerCase();
+    if (
+      rel.split('/').some((seg) => seg.startsWith('.') || fold(seg) === 'node_modules') ||
+      nonTestPaths(workspace).some((p) => isWithin(p, file) || isWithin(fold(p), fold(file)))
+    ) {
+      throw new HostRefusal(`file "${req.file}" is not where tests are listed (a dot directory, node_modules, or the config, env, flows or suites); pick a path under the tests directory`);
+    }
+    // a.yml (or a.YAML) next to a.yaml would be a second test with the same id.
+    const stem = (name: string): string => name.replace(/\.ya?ml$/i, '');
+    const siblings = await readdir(path.dirname(file)).catch(() => [] as string[]);
+    const twin = siblings.find((n) => n !== path.basename(file) && /\.ya?ml$/i.test(n) && stem(n) === stem(path.basename(file)));
+    if (twin !== undefined) {
+      throw new HostRefusal(`${path.relative(workspace.root, path.join(path.dirname(file), twin))} exists and has the same test id; use that file (overwrite) or another name`);
+    }
+    // Compiled as the run would compile it (the session env's variables), so a test that would not run is not written.
+    try {
+      await compileTestSource(YamlSource.parse(yaml, file), { workspace, ...(session.env ? { env: session.env } : {}) });
+    } catch (err) {
+      throw new HostRefusal(`the recorded test does not compile: ${scrub(messageOf(err))}`);
+    }
+    const shown = path.relative(workspace.root, file);
+    if (req.dryRun) return { file: shown, written: false, yaml, warnings, recorded: recordedLines };
+    if (req.overwrite && (await stat(file).then(() => true, () => false))) {
+      // Only a test is replaced: not any other YAML file that happens to sit where tests are listed.
+      // Its shape only (a test's name and steps): it may use another env's variables.
+      try {
+        (await YamlSource.read(file)).validate(TestCase);
+      } catch {
+        throw new HostRefusal(`${shown} exists and is not a test; overwrite replaces only a test: pick another file`);
+      }
+    }
+    await mkdir(path.dirname(file), { recursive: true });
+    await assertRealWithin(workspace.testsDir, file, `test file "${req.file}"`).catch((err: unknown) => {
+      throw new HostRefusal(messageOf(err));
+    });
+    try {
+      await writeFile(file, yaml, { flag: req.overwrite ? 'w' : 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new HostRefusal(`${shown} exists; pass overwrite: true to replace it, or another file`);
+      throw err;
+    }
+    this.#deps.log(`host session ${session.id}: saved ${steps.length} recorded steps as ${shown}`);
+    return { file: shown, written: true, yaml, warnings, recorded: recordedLines };
   }
 
   /**
@@ -850,6 +1094,8 @@ export class HostSessions {
     const interrupted = session.busy !== undefined || session.interrupted || session.pending !== undefined;
     session.controller.abort(new Error(`host session ended: ${reason}`));
     await session.busy?.catch(() => undefined);
+    await session.logs?.stop(session.driver);
+    await session.network?.close(session.mask);
     try {
       await session.pool.release(session.driver, interrupted ? { reset: true } : undefined);
       this.#deps.log(`host session ${session.id} released ${session.device.id}${interrupted ? ' (reset)' : ''}: ${reason}`);
@@ -972,6 +1218,67 @@ function groundTargets(
 }
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+
+/** The longest ui_tree text. */
+export const MAX_UI_TREE_CHARS = 200_000;
+
+/**
+ * `obs`'s hierarchy as an indented tree (children under their parent, in order), one node a line:
+ * `[index] Role "text" label="..." hint="..." id="..." @(x,y,w,h) flags pkg=...`, every string
+ * through `scrub` and cut at 200 characters, at most `maxNodes` nodes and MAX_UI_TREE_CHARS.
+ */
+export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: string) => string): { text: string; shown: number } {
+  const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
+  const isChild = new Set(obs.hierarchy.flatMap((n) => n.children));
+  const roots = obs.hierarchy.filter((n) => !isChild.has(n.index));
+  const field = (v: string): string => {
+    const m = scrub(v).replace(/\s+/g, ' ');
+    return JSON.stringify(m.length > 200 ? `${m.slice(0, 199)}…` : m);
+  };
+  const lines: string[] = [];
+  let chars = 0;
+  const seen = new Set<number>();
+  const stack: { node: UiNode; depth: number }[] = roots.reverse().map((node) => ({ node, depth: 0 }));
+  while (stack.length && lines.length < maxNodes) {
+    const { node: n, depth } = stack.pop()!;
+    if (seen.has(n.index)) continue;
+    seen.add(n.index);
+    const b = n.bounds;
+    const flags = [
+      !n.enabled && 'disabled', n.checked && 'checked', n.focused && 'focused', n.selected && 'selected', n.scrollable && 'scrollable',
+      n.editable && 'editable', n.clickable && 'clickable', n.visibleToUser === false && 'hidden',
+    ].filter(Boolean);
+    const line =
+      `${'  '.repeat(Math.min(depth, 40))}[${n.index}] ${scrub(n.role).slice(0, 80)}` +
+      (n.text ? ` ${field(n.text)}` : '') +
+      (n.label ? ` label=${field(n.label)}` : '') +
+      (n.hint ? ` hint=${field(n.hint)}` : '') +
+      (n.id ? ` id=${field(n.id)}` : '') +
+      ` @(${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)})` +
+      (flags.length ? ` ${flags.join(' ')}` : '') +
+      (n.package ? ` pkg=${scrub(n.package).slice(0, 200)}` : '');
+    if (chars + line.length + 1 > MAX_UI_TREE_CHARS) break;
+    lines.push(line);
+    chars += line.length + 1;
+    for (const c of [...n.children].reverse()) {
+      const child = byIndex.get(c);
+      if (child) stack.push({ node: child, depth: depth + 1 });
+    }
+  }
+  const more = obs.hierarchy.length - lines.length;
+  if (more > 0) lines.push(`(${more} more nodes not shown)`);
+  return { text: lines.join('\n'), shown: lines.length - (more > 0 ? 1 : 0) };
+}
+
+/**
+ * The element a touch at `p` names: the one it lands on (elementAt, so whatever is drawn on top),
+ * or its nearest ancestor with a text, label or hint (an unlabelled icon inside a labelled button
+ * names the button). None when no such element holds it (a bare container's id would hide the point).
+ */
+function namedAt(p: Point, obs: Observation): UiNode | undefined {
+  const hit = elementAt(p, obs);
+  return hit && lineage(hit, obs).find((n) => n.text || n.label || n.hint);
+}
 
 /**
  * The element a touch at `p` lands on, as far as `obs` shows: the last one in hierarchy order (a

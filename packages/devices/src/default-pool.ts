@@ -13,8 +13,7 @@ export interface CreateDevicePoolOptions {
   adb?: Adb;
   lockDir?: string;
   /**
-   * Consent and checksum rules for installing the driver helpers. Pass the
-   * user's `allowHelperInstall` / `--allow-helper-install` as `consent`.
+   * Consent and checksum rules for installing the driver helpers.
    * Default: APPOLO_ALLOW_HELPER_INSTALL / APPOLO_ALLOW_UNVERIFIED_HELPERS.
    */
   helperInstall?: HelperInstallOptions;

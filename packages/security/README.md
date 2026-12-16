@@ -126,6 +126,9 @@ addresses (and malformed ones such as `127.999.0.1`) unless
 
 ## Helper installs
 
+The appolo CLI and MCP server take consent only from `APPOLO_ALLOW_HELPER_INSTALL=1`; `config` and
+`cliFlag` are for other callers of the library.
+
 ```ts
 const policy = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], config, cliFlag: argv.allowHelperInstall });
 await policy.installVerified({ packageId, file, sha256: PINNED }, (f) => runChecked('adb', ['-s', serial, 'install', '-r', f]));

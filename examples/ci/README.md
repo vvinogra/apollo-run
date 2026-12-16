@@ -8,21 +8,28 @@ that in this repository.
 
 ## Installing the CLI
 
-The appolo packages are not published to npm, so run the CLI from a checkout of appolo-run. The
+The example runs the CLI from a checkout of appolo-run, which also builds the Android driver from
+source. `npm install -g appolo-run@<exact version>` works as well (the npm package ships the driver
+APKs with their checksums compiled in); pin an exact version and bump it deliberately. The
 example checks out `vvinogra/appolo-run` at a pinned commit into `./appolo`
 (`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: appolo` and
 `persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
 `node appolo/packages/cli/dist/bin.js run ...` from your repository's root, where your appolo
 workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Do not install
-`@appolo/cli` (or any `@appolo/*` package) from npm instead: the `@appolo` scope on the registry
+`@appolo/cli` (or any `@appolo/*` package) from npm: the `@appolo` scope on the registry
 belongs to an unrelated project, so whatever is published there is not appolo-run.
+
+The job also builds appolo's Android driver (`scripts/build-drivers-android.sh`, with JDK 17) and
+sets `APPOLO_ALLOW_HELPER_INSTALL=1`, your consent for appolo to install that driver on the
+emulator. appolo installs it only when its SHA-256 matches the checksum manifest the build writes.
+Without the build or the consent, every test fails with `install_failed` (exit 2).
 
 ## Installing the app
 
 The example installs the APK itself (`adb install -r` in the emulator script) and passes
 `--no-install`. Without that flag, when the env file names the build for a platform
 (`app_file.android` / `app_file.ios`, see [Replay cache](#replay-cache)) and the device's driver can
-install apps (iOS simulators and devices today), `appolo run` installs it once on each device it
+install apps (Android emulators and devices, iOS simulators and devices), `appolo run` installs it once on each device it
 leases (every role's device in a multi-device test), before that device's first test and outside
 the test's time and cost limits. "Once" assumes nothing else reinstalls or removes the app on that
 device while the run is going: another `appolo run` on this host sharing the device, another job or
@@ -31,8 +38,8 @@ command when it does not fit the device (a device build on a simulator, a minimu
 device's) or, when the env file sets `app.<platform>`, its app id is not that one. A failed install
 makes the tests leased on that device infrastructure errors (exit 2), with one warning per device.
 The device stays in the pool, so a later test that leases it fails right after the driver starts,
-without a second install; tests on other devices still run. Drivers that cannot install (Android)
-expect the app to be installed already, as the example does.
+without a second install; tests on other devices still run. With `--no-install`, appolo expects
+the app to be installed already, as the example does.
 
 ## Exit codes
 

@@ -16,3 +16,5 @@ export {
   type ModelsConfigSource,
   type ModelsConfigSourceKind,
 } from '@appolo/runner';
+export { DOCTOR_USAGE, EXIT_DOCTOR_FAILED, doctorCommand, formatReport, type DoctorCommandDeps } from './doctor-command.js';
+export { EXIT_INIT_FAILED, INIT_USAGE, initCommand, type InitCommandDeps } from './init-command.js';

@@ -907,6 +907,14 @@ test('usage errors exit 2 with a message; --help exits 0', async () => {
   assert.match(out.text, /appolo <command>/);
 });
 
+test('--version prints the package version and exits 0', async () => {
+  const out = new Capture();
+  const err = new Capture();
+  assert.equal(await main(['--version'], { stdout: out, stderr: err }), 0);
+  assert.match(out.text, /^\d+\.\d+\.\d+\S*\n$/);
+  assert.equal(err.text, '');
+});
+
 test('a passing run exits 0, writes reports and per-test events, and prints the budget summary', async (t) => {
   const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
   const code = await main(['run', '--artifacts', 'out'], w.deps);

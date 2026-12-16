@@ -25,13 +25,18 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 | `core/base-driver.ts` | shared lifecycle, action mapping and observation for both platforms |
 | `android/AndroidDriver.ts`, `android/adb.ts` | install APKs, `adb forward`, `am instrument`, adb-side actions |
 | `ios/IosSimulatorDriver.ts`, `ios/simctl.ts` | install runner, `simctl launch`, simctl-side actions |
+| `ios/IosDeviceDriver.ts`, `ios/devicectl.ts`, `ios/xctestrun.ts` | real iPhones and iPads: `xcodebuild test-without-building`, `iproxy`, `devicectl` (see docs/ios-real-devices.md) |
+| `android/app-metadata.ts`, `ios/app-metadata.ts` | read an APK's manifest or an app's Info.plist before installing it (app id, minimum OS, device or simulator build) |
+| `core/integrity.ts`, `core/pinned-checksums.ts` | helper install consent and SHA-256 checks |
+| `core/push.ts`, `core/image.ts` | push notification payloads and image checks for environment actions |
 | `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS, like finalrun) |
 | `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (`APPOLO_READINESS_TIMEOUT_MS`), named cause |
 | `core/stable.ts` | screenshot-hash polling, 300 ms poll, 5 s cap |
 | `core/cleanup.ts` | cleanup stack run on success, failure, abort and SIGINT/SIGTERM |
 | `core/capture.ts` | recorder/log processes with SIGINT stop and awaited file finalisation |
 | `pool.ts` | `LocalDevicePool`, `DeviceLock` (O_EXCL lock files in `$TMPDIR/appolo-device-locks`) |
-| `discovery.ts` | `adb devices -l` + getprop, `simctl list devices --json` |
+| `discovery.ts` | `adb devices -l` + getprop, `simctl list devices --json`, `devicectl list devices` |
+| `default-pool.ts` | the pool the CLI and MCP server use, with driver factories per device kind |
 | `testing/fakes.ts` | fake adb/simctl host, fake gRPC connection, fake signals |
 
 ## Behaviour worth knowing
@@ -72,8 +77,8 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
   meanwhile. iOS simulators: the clean-stop check assumes `xcrun simctl io
   recordVideo` exits 0 on SIGINT. That is unverified on macOS here (nothing in
   the repo documents its exit code); if it is wrong, every simulator video is
-  dropped as not stopped cleanly. TODO(appolo-9al.8): check it in the iOS
-  simulator CI job (an on-device recording).
+  dropped as not stopped cleanly. No CI job records a simulator yet, so this
+  is still to be checked on a Mac.
 - **Signals**: drivers register their cleanup with a `SignalCleanup`
   (`createDevicePool({ signals })`; default `sharedSignalCleanup()`, which exits
   the process after cleanup). The CLI passes one that never exits, so its own

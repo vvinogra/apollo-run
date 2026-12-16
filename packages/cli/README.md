@@ -4,6 +4,27 @@ The `appolo` command line.
 
 See `openspec/specs/` for the requirements this package implements.
 
+## `appolo init`
+
+Starts a workspace in the current directory: `.appolo/env/dev.yaml` (the app ids, from `--android`
+and `--ios`, else the placeholder `com.example.app`) and `.appolo/tests/smoke/app-opens.yaml`, a
+first test. An `appolo.config.yaml` already there decides the folders (`paths:`). It never
+overwrites a file. `--model <provider/model>` also writes the user-level models config
+(`~/.config/appolo/config.yaml`) when that file does not exist yet. It refuses the home directory
+and a directory inside another workspace (exit 2).
+
+```bash
+appolo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+```
+
+## `appolo doctor`
+
+Checks this machine and says how to fix each problem: Node.js, the workspace and env files, the
+models config and provider keys (names only), driver install consent, adb, the Android SDK and
+devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmdump. The checks are
+the MCP server's `diagnose`; nothing is changed. `--platform android|ios` limits them, `--json`
+prints the report as JSON. Exits 0 when no check failed (warnings allowed), 1 when one failed.
+
 ## `appolo run [paths...]`
 
 Runs the selected tests (all tests when no paths are given) and writes `junit.xml`, `summary.md`,
@@ -60,7 +81,7 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
 make a config file trusted. When no workspace loads (its `appolo.config.yaml` is invalid, or there
 is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
-the models config and `allow:` alike (`appolo doctor` and the MCP server's `diagnose` too). A home
+the models config and `allow:` alike (the MCP server's `diagnose` too). A home
 directory that is part of a workspace (a copy of a checkout without `.git`, such as a container
 whose HOME is, or is inside, the repository: `appolo.config.yaml` in it, its `.appolo/` holding
 `tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever
@@ -168,13 +189,18 @@ agent starts. `appolo mcp install --client <claude-code|codex|cursor|vscode|wind
 [--scope user|project] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
 by default: the entry holds this machine's absolute node and checkout paths), keeping every other
 entry and backing the file up to `~/.appolo/backups/`; `appolo mcp uninstall` removes it again.
-This package is not published, and the `@appolo` npm scope is not ours: never install `@appolo/*`
-from the registry. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
+This workspace package is not published (the npm package `appolo-run` bundles it), and the
+`@appolo` npm scope is not ours: never install `@appolo/*` from the registry. Run `appolo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
 details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2
 usage error.
 
 ## Installing the `appolo` command
 
+From npm: `npm install -g appolo-run` (bins `appolo-run` and `appolo`), or `npx appolo-run`. In a
+checkout:
+
 The build (`npm run build`) marks `dist/bin.js` executable. npm links the `appolo` bin at install
-time, before the first build: after a fresh `npm ci && npm run build`, run it as `npm exec appolo`
-or run `npm ci` again to relink it.
+time, and skips it while `dist/bin.js` does not exist yet: after a fresh `npm ci && npm run build`,
+run `node packages/cli/dist/bin.js`, or run `npm ci` again to link the bin, after which
+`npm exec --no -- appolo` works (`--no` keeps npm from installing an unrelated `appolo` package
+from the registry when the bin is not linked).

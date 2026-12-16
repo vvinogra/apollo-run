@@ -24,3 +24,6 @@ drivers/android/local.properties
 drivers/ios/.derived-data/
 drivers/ios/appolo-ios-test/Generated/
 __pycache__/
+
+# npm package assembled by scripts/pack-npm.mjs
+/.npm-package/

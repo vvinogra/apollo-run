@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
 import type { StructuredLlm } from '@appolo/agent';
 import { SignalCleanup, createDevicePool, type DevicePool } from '@appolo/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
-import { MAX_SHARDS, runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
+import { MAX_SHARDS, runFromOptions, type DoctorOptions, type DoctorReport, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
 import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
 import { ALLOW_FLAG_NAMES, parseAllowFlag } from './allow.js';
 
@@ -61,6 +62,8 @@ export interface CliDeps {
   /** For `appolo mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
   platform?: NodeJS.Platform;
   nodePath?: string;
+  /** `appolo doctor`'s checks. Default: runDoctor from @appolo/runner. */
+  runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
 }
 
 function defaultDeps(): CliDeps {
@@ -90,11 +93,16 @@ export class UsageError extends Error {
 export const USAGE = `Usage: appolo <command> [options]
 
 Commands:
+  init             Start a workspace here: an env file for your app and a first smoke test
+                   (see "appolo init --help")
+  doctor           Check this machine (tools, devices, drivers, models, keys) and say how to fix
+                   each problem (see "appolo doctor --help")
   run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
   mcp serve        Serve the MCP server on stdio (what a coding agent starts)
   mcp install      Add the MCP server to a coding agent's config: --client claude-code, codex,
                    cursor, vscode, windsurf or gemini (see "appolo mcp --help")
   mcp uninstall    Remove it again
+  --version        Print the version
 
 Run options:
   --profile flash|pro      Agent profile (default flash)
@@ -325,6 +333,20 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   };
 }
 
+/**
+ * This CLI's version: `../package.json` from `dist/` is packages/cli/package.json in a checkout and
+ * the `appolo-run` package's own package.json once published (one bundled `dist/bin.js`).
+ */
+export function cliVersion(): string {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    const version = (raw as { version?: unknown }).version;
+    return typeof version === 'string' && version ? version : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** The CLI entry: returns the exit code. Never calls process.exit, except through `deps.exit` on a second Ctrl-C. */
 export async function main(argv: readonly string[], overrides: Partial<CliDeps> = {}): Promise<number> {
   const deps: CliDeps = { ...defaultDeps(), ...overrides };
@@ -332,6 +354,10 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
   if (command === undefined || command === '--help' || command === '-h' || command === 'help') {
     deps[command === undefined ? 'stderr' : 'stdout'].write(USAGE);
     return command === undefined ? EXIT_USAGE : 0;
+  }
+  if (command === '--version' || command === '-v' || command === 'version') {
+    deps.stdout.write(`${cliVersion()}\n`);
+    return 0;
   }
   if (command === 'mcp') {
     // Loaded on demand: `appolo run` does not need the MCP server and its SDK.
@@ -347,6 +373,22 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
       nodePath: deps.nodePath ?? process.execPath,
       cliBin: CLI_BIN,
     });
+  }
+  if (command === 'doctor' || command === 'init') {
+    const common = {
+      cwd: deps.cwd,
+      home: deps.home,
+      env: deps.env,
+      ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
+      stdout: deps.stdout,
+      stderr: deps.stderr,
+    };
+    if (command === 'init') {
+      const { initCommand } = await import('./init-command.js');
+      return initCommand(rest, common);
+    }
+    const { doctorCommand } = await import('./doctor-command.js');
+    return doctorCommand(rest, { ...common, ...(deps.runDoctor ? { runDoctor: deps.runDoctor } : {}) });
   }
   if (command !== 'run') {
     deps.stderr.write(`appolo: unknown command "${command}"\n\n${USAGE}`);

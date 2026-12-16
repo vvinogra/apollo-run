@@ -1,7 +1,7 @@
 /**
  * Readiness checks for this machine: host tools, devices, drivers, models and the workspace, each
- * with a status and a concrete fix. The MCP server's `diagnose` tool calls `runDoctor`, and a CLI
- * `appolo doctor` can too. Nothing here changes the machine or a device: every host command is a
+ * with a status and a concrete fix. The MCP server's `diagnose` tool and `appolo doctor` call
+ * `runDoctor`. Nothing here changes the machine or a device: every host command is a
  * version or list call, run through the injected Runner (`@appolo/security` run by default:
  * argument arrays, no shell) with a timeout and the caller's signal; adb shell commands go through
  * the Adb class and its shell allowlist. Results name environment variables, never their values.

@@ -1,0 +1,17 @@
+# A multi-device test: two roles, each step on one device, run in file order (lockstep).
+name: Invite a friend with a code
+tags: [social]
+devices:
+  alice: { platform: android }
+  bob: {}                            # any platform the run allows
+setup:
+  - flow: open-app                   # no on: runs on the first role (alice)
+  - on: bob
+    flow: open-app
+steps:
+  - Open the invite screen
+  - remember: { as: code, text_of: "Invite code" }
+  - on: bob
+    do: Enter ${memory.code} in the "Join with a code" field and tap "Join"
+  - on: alice
+    assert: { visible: "Bob joined" }

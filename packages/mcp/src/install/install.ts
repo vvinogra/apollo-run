@@ -7,6 +7,7 @@
  * with nothing written. Only our entry changes; the rest of the file is kept, and the file is backed
  * up to `~/.appolo/backups/` before it is rewritten (never next to it: no `.bak` in the project).
  */
+import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,8 +19,13 @@ import { removeTomlServer, upsertTomlServer } from './toml-config.js';
 /** The skills this repository ships, in `skills/<name>/SKILL.md`. */
 export const BUNDLED_SKILLS = ['appolo-generate-test', 'appolo-test-and-fix', 'appolo-use-cli'] as const;
 
-/** `skills/` of the checkout this module runs from (dist/install/ -> the repository root). */
+/**
+ * `skills/` shipped with this code: next to `dist/` in the npm package `appolo-run` (one bundled
+ * `dist/bin.js`), else at the root of the checkout this module runs from (dist/install/ -> root).
+ */
 export function bundledSkillsDir(): string {
+  const packaged = fileURLToPath(new URL('../skills/', import.meta.url));
+  if (existsSync(path.join(packaged, BUNDLED_SKILLS[0], 'SKILL.md'))) return packaged;
   return fileURLToPath(new URL('../../../../skills/', import.meta.url));
 }
 

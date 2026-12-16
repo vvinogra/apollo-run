@@ -98,6 +98,7 @@ export const acquireDeviceTool = defineTool({
       .optional()
       .describe('The app under test, one of the workspace envs\' app: ids (default: the env\'s app): launch_app, kill_app and set_permissions may name only it'),
     env: EnvName.optional().describe('Env whose app: is the session\'s default app (default: dev, or the only env)'),
+    captureNetwork: z.boolean().optional().describe('Capture the device\'s HTTP(S) traffic for the network tool (Android; needs mitmdump; the device proxy is reset at release)'),
   }),
   output: z.object({
     session: z.string(),
@@ -117,6 +118,8 @@ export const acquireDeviceTool = defineTool({
       otherApps: z.boolean(),
     }),
     idleTimeoutS: z.number(),
+    /** The session captures network traffic (captureNetwork). */
+    networkCapture: z.boolean(),
     next: z.string(),
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -127,6 +130,7 @@ export const acquireDeviceTool = defineTool({
         ...(input.deviceId ? { deviceId: input.deviceId } : {}),
         ...(input.app ? { app: input.app } : {}),
         ...(input.env ? { env: input.env } : {}),
+        ...(input.captureNetwork ? { captureNetwork: true } : {}),
       },
       hostContext(ctx),
     );
@@ -146,6 +150,7 @@ export const acquireDeviceTool = defineTool({
         otherApps: s.otherApps,
       },
       idleTimeoutS: Math.round(ctx.runs.host.idleMs / 1000),
+      networkCapture: s.network !== undefined,
       next: s.appIds.length
         ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
         : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`,

@@ -757,3 +757,10 @@ test('android network: a change after dispose is a not-ready error, not an actio
   await driver.dispose();
   await assert.rejects(driver.perform({ type: 'set_network', mode: 'offline' }), (e: unknown) => e instanceof DriverNotReadyError);
 });
+
+test('parsePidof: the process ids of pidof output, nothing else', async () => {
+  const { parsePidof } = await import('../android/AndroidDriver.js');
+  assert.deepEqual(parsePidof('4242 5151\n'), [4242, 5151]);
+  assert.deepEqual(parsePidof(''), []);
+  assert.deepEqual(parsePidof('pidof: not found'), []);
+});

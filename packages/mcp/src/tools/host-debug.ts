@@ -1,0 +1,202 @@
+/**
+ * Host-agent debugging tools, next to observe and act (./host.ts): `logs` reads the session
+ * device's log, filtered to the session's app and masked (`../host-logs.ts`); `save_as_test`
+ * writes the session's recorded acts as a YAML test (`../host-record.ts`); `ui_tree` shows the
+ * whole view hierarchy; `network` lists the requests a captureNetwork session saw (`../host-network.ts`).
+ */
+import { z } from 'zod';
+import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
+import { DEFAULT_LOG_LINES, LOG_LEVELS, MAX_LOG_LINES } from '../host-logs.js';
+import { DEFAULT_NETWORK_REQUESTS, MAX_NETWORK_REQUESTS } from '../host-network.js';
+import { defineTool, type ToolContext } from '../registry.js';
+
+const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
+
+const hostContext = (ctx: ToolContext): HostCallContext => ({
+  signal: ctx.signal,
+  redact: ctx.redact,
+  addSecret: ctx.addSecret,
+  attachImage: (image) => ctx.attachImage(image),
+  workspace: ctx.workspace,
+});
+
+export const logsTool = defineTool({
+  name: 'logs',
+  title: 'Read the device log of the host session',
+  description:
+    'The device log of the host session (Android logcat, the iOS simulator log or a real iPhone\'s syslog), captured since ' +
+    'acquire_device: the lines since the session began, the last act (default) or the last logs call. By default only the ' +
+    'session app\'s lines (its processes, and lines naming its app id); scope "all" returns every app\'s and needs the user\'s ' +
+    'leave-app or other-apps opt-in. crashes lists crash and app-not-responding reports (stack traces) on their own. Every line ' +
+    'is masked: env secret values, Authorization/Bearer values, JWTs and values of keys such as password= or access_token. ' +
+    'Read-only; needs no model or API key.',
+  input: z.object({
+    session: SessionArg,
+    since: z.enum(['session', 'last_act', 'last_logs']).optional().describe('Where to start reading (default last_act)'),
+    scope: z.enum(['app', 'all']).optional().describe('The session app\'s lines (default) or every app\'s (needs the leave-app or other-apps opt-in)'),
+    minLevel: z.enum(LOG_LEVELS).optional().describe('Only lines of this level or above'),
+    match: z.string().min(1).max(200).optional().describe('Only lines holding this text (case-insensitive, plain text)'),
+    maxLines: z.number().int().min(1).max(MAX_LOG_LINES).optional().describe(`The last this many matching lines (default ${DEFAULT_LOG_LINES})`),
+  }),
+  output: z.object({
+    session: z.string(),
+    /** The session's app (whose lines scope app keeps), or null for a session without one. */
+    app: z.string().nullable(),
+    lines: z.array(z.string()),
+    /** Lines that matched before the maxLines tail. */
+    matched: z.number(),
+    /** Earlier lines were left out (over maxLines, or older than the read window). */
+    truncated: z.boolean(),
+    crashes: z.array(z.object({ text: z.string() })),
+    /** Why there is no log (the driver cannot capture it, or its capture failed), else null. */
+    capture: z.string().nullable(),
+  }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.logs(
+      session,
+      {
+        since: input.since ?? 'last_act',
+        scope: input.scope ?? 'app',
+        ...(input.minLevel ? { minLevel: input.minLevel } : {}),
+        ...(input.match ? { match: input.match } : {}),
+        maxLines: input.maxLines ?? DEFAULT_LOG_LINES,
+      },
+      hostContext(ctx),
+    );
+    return { session: session.id, app: result.app, lines: result.lines, matched: result.matched, truncated: result.truncated, crashes: result.crashes, capture: result.capture };
+  },
+});
+
+const Text = z.string().min(1).max(200);
+
+export const saveAsTestTool = defineTool({
+  name: 'save_as_test',
+  title: 'Save the host session\'s steps as a test',
+  description:
+    'Write what this host session did as an appolo YAML test, to keep a reproduced bug or a checked flow as a regression test. ' +
+    'Every act whose device actions all ran is recorded, with its target described from the screen (text, label or id, and a kind ' +
+    'of element): it becomes a natural-language step ("Tap the \\"Sign in\\" button", "Type \\"ada@example.com\\" in the \\"Email\\" field"); ' +
+    'set_network and biometric become deterministic device: steps; a step holding a ${variables|secrets|params|memory.*} reference is left out (a test would replace it); name and the visible/notVisible texts may use such references on purpose. `steps` picks recorded steps by number (dryRun lists them), ' +
+    '`visible` / `notVisible` add assert: checks at the end. The test is compiled first and written only inside the workspace tests ' +
+    'directory (not a dot directory, config, env, flows or suites), never over an existing file unless overwrite (which replaces only a test). Masked values stay *** and are listed in warnings (use ${secrets.*} ' +
+    'placeholders there). dryRun returns the YAML without writing. Run it with run_test.',
+  input: z.object({
+    session: SessionArg,
+    name: Text.describe('The test\'s name'),
+    file: z.string().min(1).max(300).describe('Path of the new test file, relative to the tests directory, ending in .yaml or .yml (e.g. bugs/cart-crash.yaml)'),
+    steps: z.array(z.number().int().min(1)).min(1).max(500).optional().describe('Recorded step numbers to keep, in order (default all)'),
+    visible: z.array(Text).max(20).optional().describe('Texts that must be visible at the end (assert: visible)'),
+    notVisible: z.array(Text).max(20).optional().describe('Texts that must not be visible at the end (assert: not_visible)'),
+    tags: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,40}$/)).max(10).optional(),
+    overwrite: z.boolean().optional().describe('Replace an existing file (default false)'),
+    dryRun: z.boolean().optional().describe('Return the YAML and the recorded steps without writing'),
+  }),
+  output: z.object({
+    session: z.string(),
+    /** Relative to the workspace root. */
+    file: z.string(),
+    written: z.boolean(),
+    yaml: z.string(),
+    warnings: z.array(z.string()),
+    /** Every recorded step, numbered. */
+    recorded: z.array(z.string()),
+  }),
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.saveAsTest(
+      session,
+      {
+        name: input.name,
+        file: input.file,
+        ...(input.steps ? { steps: input.steps } : {}),
+        ...(input.visible ? { visible: input.visible } : {}),
+        ...(input.notVisible ? { notVisible: input.notVisible } : {}),
+        ...(input.tags ? { tags: input.tags } : {}),
+        ...(input.overwrite ? { overwrite: true } : {}),
+        ...(input.dryRun ? { dryRun: true } : {}),
+      },
+      hostContext(ctx),
+    );
+    return { session: session.id, ...result };
+  },
+});
+
+export const uiTreeTool = defineTool({
+  name: 'ui_tree',
+  title: 'The full view hierarchy of the device screen',
+  description:
+    'Every node of the session device\'s screen once it is stable, as an indented tree: `[index] Role "text" label="..." hint="..." ' +
+    'id="..." @(x,y,width,height) flags pkg=...` (the Android resource id or iOS accessibility identifier is what to search the ' +
+    'source for). Unlike observe it leaves nothing out (containers, hidden and off-screen nodes, other windows), up to maxNodes, ' +
+    'and sends no screenshot. Known secret values are masked. It is not an observation for act: act takes indices from the latest ' +
+    'observe. Read-only; needs no model or API key.',
+  input: z.object({
+    session: SessionArg,
+    maxNodes: z.number().int().min(1).max(3000).optional().describe('At most this many nodes (default 500)'),
+  }),
+  output: z.object({ session: z.string(), foregroundApp: z.string(), nodes: z.number(), shown: z.number(), tree: z.string() }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.uiTree(session, input.maxNodes ?? 500, hostContext(ctx));
+    return { session: session.id, ...result };
+  },
+});
+
+export const networkTool = defineTool({
+  name: 'network',
+  title: 'The HTTP(S) requests the host session\'s app made',
+  description:
+    'The requests the session device made, captured through mitmdump when acquire_device had captureNetwork: true (Android only): ' +
+    'method, URL, status (0: no response), time, sizes and response type, since the last act (default) or the session began. ' +
+    'Header, query and body values are redacted as in a run\'s HAR (env secrets, token-like keys), and URLs through token patterns. ' +
+    'Each call briefly restarts the capture to read what it holds (the device proxy is reset and set again); the app is not changed. Needs no model.',
+  input: z.object({
+    session: SessionArg,
+    since: z.enum(['session', 'last_act']).optional().describe('Requests since the last act (default) or the session began'),
+    match: z.string().min(1).max(200).optional().describe('Only requests whose method or URL holds this text (case-insensitive)'),
+    failedOnly: z.boolean().optional().describe('Only status 400 and above, or no response'),
+    max: z.number().int().min(1).max(MAX_NETWORK_REQUESTS).optional().describe(`The last this many matching requests (default ${DEFAULT_NETWORK_REQUESTS})`),
+  }),
+  output: z.object({
+    session: z.string(),
+    /** Why there is no capture (off, or stopped), else null. */
+    capture: z.string().nullable(),
+    requests: z.array(
+      z.object({
+        startedMs: z.number(),
+        method: z.string(),
+        url: z.string(),
+        status: z.number(),
+        timeMs: z.number(),
+        requestBytes: z.number().nullable(),
+        responseBytes: z.number().nullable(),
+        mimeType: z.string().nullable(),
+      }),
+    ),
+    matched: z.number(),
+    problems: z.array(z.string()),
+  }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.network(
+      session,
+      {
+        since: input.since ?? 'last_act',
+        ...(input.match ? { match: input.match } : {}),
+        ...(input.failedOnly ? { failedOnly: true } : {}),
+        max: input.max ?? DEFAULT_NETWORK_REQUESTS,
+      },
+      hostContext(ctx),
+    );
+    return { session: session.id, ...result };
+  },
+});

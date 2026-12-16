@@ -3,9 +3,11 @@
 // must work without one. Runs share the pool, with a scripted fake model only where a run is needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
 import { DeviceResetError, parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@appolo/devices';
 import { findWorkspace } from '@appolo/spec';
@@ -75,6 +77,10 @@ interface WorldOptions {
   beforeRelease?: () => Promise<void>;
   /** The fake app each leased driver runs (default: loginApp). */
   app?: () => FakeAppSpec;
+  /** Adds to or changes each leased driver (log capture, process ids). */
+  driver?: (app: FakeApp) => void;
+  /** Runs options of the server (network capture's mitmdump). */
+  runs?: Partial<RunServiceOptions>;
 }
 
 const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
@@ -119,6 +125,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
         w.locks.push({ appId, schemes: [...(o?.allowedSchemes ?? [])] });
       };
       Object.assign(app, { device: { ...device }, setLockedPackage });
+      opts.driver?.(app);
       leases.set(device.id, app);
       w.drivers.push(app);
       return app;
@@ -143,6 +150,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
         testOptions: { graceMs: 50 },
         userConfigPath,
         ...(opts.host ? { host: opts.host } : {}),
+        ...opts.runs,
       },
     },
   );
@@ -1557,4 +1565,315 @@ test('host-agent: Baidu and OpenWnn are keyboards, as Gboard and SwiftKey are', 
     assert.ok(IME_PACKAGE.test(pkg), pkg);
   }
   for (const pkg of ['com.baidu.searchbox', 'com.example.shop', 'jp.co.omronsoft.openwnnx', 'com.android.systemui']) assert.ok(!IME_PACKAGE.test(pkg), pkg);
+});
+
+// ---- logs (appolo-q7y.1) ----
+
+const APP_PID = 4242;
+const logLine = (pid: number, level: string, tag: string, msg: string): string => `12-15 21:00:00.123  ${pid}  ${pid} ${level} ${tag}: ${msg}\n`;
+
+/** A fake log capture: startLogCapture writes `initial` to the file; `append` adds lines later. */
+function fakeLogs(initial = ''): { decorate: (app: FakeApp) => void; append: (text: string) => Promise<void>; file: () => string | undefined; stopped: () => number } {
+  let file: string | undefined;
+  let stops = 0;
+  return {
+    decorate: (app) => {
+      Object.assign(app, {
+        startLogCapture: async (p: string) => {
+          file = p;
+          await writeFile(p, initial);
+        },
+        stopLogCapture: async () => {
+          stops++;
+        },
+        appProcessIds: async (appId: string) => (appId === SHOP_APP ? [APP_PID] : []),
+      });
+    },
+    append: async (text) => {
+      assert.ok(file, 'log capture started');
+      await appendFile(file, text);
+    },
+    file: () => file,
+    stopped: () => stops,
+  };
+}
+
+test('logs: the app\'s lines since the last act, its crash, masked; other processes left out; the capture ends with the session', async (t) => {
+  const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'before the act'));
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });
+  const session = await acquire(w);
+  const { out: first } = await call<{ lines: string[]; capture: string | null; app: string }>(w, 'logs', { session });
+  assert.equal(first.capture, null);
+  assert.equal(first.app, SHOP_APP);
+  assert.deepEqual(first.lines.map((l) => l.replace(/^.*: /, '')), ['before the act']);
+
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(obs.observation.elements, 'Email') } } });
+  await logs.append(
+    logLine(APP_PID, 'D', 'Http', 'GET /me Authorization: Bearer abcdefghijklmnop123') +
+      logLine(APP_PID, 'D', 'Auth', `login password=${PASSWORD} token eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.sig`) +
+      logLine(999, 'I', 'OtherApp', 'not ours') +
+      logLine(1000, 'I', 'ActivityManager', `Start proc 5151:${SHOP_APP}:sync/u0a12 for service`) +
+      logLine(5151, 'W', 'Sync', 'second process') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', 'FATAL EXCEPTION: main') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', `Process: ${SHOP_APP}, PID: ${APP_PID}`) +
+      logLine(999, 'I', 'OtherApp', 'interleaved') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', 'java.lang.IllegalStateException: cart is null') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', '\tat com.example.shop.Cart.total(Cart.kt:42)'),
+  );
+  await logs.append('12-15 21:00:00.123  5151  5151 W Sync: half a li');
+  const { out } = await call<{ lines: string[]; matched: number; crashes: { text: string }[] }>(w, 'logs', { session });
+  assert.doesNotMatch(out.lines.join('\n'), /half a li/, 'a line still being written is read next time');
+  const all = out.lines.join('\n');
+  assert.doesNotMatch(all, /before the act/, 'since the last act');
+  assert.doesNotMatch(all, /not ours|interleaved/);
+  assert.match(all, /second process/, 'a process the log says the app started');
+  assert.match(all, /Start proc 5151/, 'a system line naming the app');
+  assert.doesNotMatch(all, new RegExp(PASSWORD));
+  assert.doesNotMatch(all, /abcdefghijklmnop123|eyJhbGci/);
+  assert.match(all, /Authorization: Bearer \*\*\*|Authorization: \*\*\*/);
+  assert.equal(out.crashes.length, 1);
+  assert.match(out.crashes[0]!.text, /FATAL EXCEPTION[\s\S]*cart is null[\s\S]*Cart\.kt:42/);
+  assert.doesNotMatch(out.crashes[0]!.text, /interleaved/);
+
+  const { out: filtered } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'session', minLevel: 'error', match: 'cart' });
+  assert.equal(filtered.lines.length, 2, 'the error line and its stack line');
+  assert.match(filtered.lines[0]!, /cart is null/);
+  assert.match(filtered.lines[1]!, /Cart\.kt:42/);
+  await logs.append('ne\n');
+  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['half a line'], 'the rest of the line, from the second process the log named earlier');
+  const { out: none } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  assert.deepEqual(none.lines, []);
+
+  await refused(w, 'logs', { session, scope: 'all' }, /leave-app or other-apps opt-in/);
+  const file = logs.file()!;
+  await call(w, 'release_device', { session });
+  assert.equal(logs.stopped(), 1);
+  await assert.rejects(stat(path.dirname(file)), /ENOENT/, 'the log directory is deleted');
+});
+
+test('logs: every app\'s lines with the leave-app opt-in; a driver without log capture says so', async (t) => {
+  const logs = fakeLogs(logLine(999, 'I', 'OtherApp', 'someone else'));
+  const w = await world(t, {}, { userConfig: 'allow: [leave-app]\n', driver: logs.decorate });
+  const session = await acquire(w);
+  const { out } = await call<{ lines: string[]; app: string | null }>(w, 'logs', { session, scope: 'all', since: 'session' });
+  assert.equal(out.app, SHOP_APP);
+  assert.match(out.lines.join('\n'), /someone else/);
+  await call(w, 'release_device', { session });
+
+  const plain = await world(t);
+  const s2 = await acquire(plain);
+  const { out: off } = await call<{ lines: string[]; capture: string | null }>(plain, 'logs', { session: s2 });
+  assert.match(off.capture ?? '', /cannot capture device logs/);
+  assert.deepEqual(off.lines, []);
+  await call(plain, 'act', { session: s2, action: { type: 'wait', seconds: 0.01 } });
+});
+
+// ---- save_as_test (appolo-q7y.2) ----
+
+test('save_as_test: the session\'s steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded', async (t) => {
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'x.yaml' }, /nothing recorded yet/);
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } } });
+  await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } } });
+  // Refused (an index never listed): not recorded.
+  await refused(w, 'act', { session, action: { type: 'tap', target: { index: 9999 } } }, /not listed/);
+  const { out: tapped } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(el, 'Log in') } } });
+  assert.match(tapped.observation.elements, /Welcome/);
+  await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
+
+  const { out: dry } = await call<{ file: string; written: boolean; yaml: string; warnings: string[]; recorded: string[] }>(
+    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', visible: [`Welcome, ${EMAIL}`], tags: ['bug'], dryRun: true },
+  );
+  assert.equal(dry.written, false);
+  assert.equal(dry.file, path.join('.appolo', 'tests', 'bugs', 'sign-in.yaml'));
+  assert.equal(dry.recorded.length, 4);
+  assert.match(dry.recorded[0]!, /^1\. Type "ada@example\.com" in the "Email" field$/);
+  assert.match(dry.recorded[2]!, /^3\. Tap the "Log in" button$/);
+  assert.doesNotMatch(dry.yaml, new RegExp(PASSWORD));
+  assert.ok(dry.warnings.some((x) => /step 2: the typed text held a secret value/.test(x)), dry.warnings.join('\n'));
+  await assert.rejects(stat(path.join(w.root, dry.file)), /ENOENT/, 'dryRun writes nothing');
+
+  const { out } = await call<{ file: string; written: boolean; yaml: string }>(
+    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', steps: [1, 3], visible: [`Welcome, ${EMAIL}`] },
+  );
+  assert.equal(out.written, true);
+  const written = await readFile(path.join(w.root, out.file), 'utf8');
+  assert.equal(written, out.yaml);
+  assert.match(written, /name: Sign in works/);
+  assert.match(written, /- Type "ada@example.com" in the "Email" field\n {2}- Tap the "Log in" button\n {2}- assert:\n {6}visible: Welcome, ada@example.com/);
+  const { out: listed } = await call<{ tests: { id: string; error?: string | null }[] }>(w, 'list_tests', {});
+  assert.ok(listed.tests.some((x) => x.id === 'bugs/sign-in' && !x.error), JSON.stringify(listed));
+
+  await refused(w, 'save_as_test', { session, name: 'again', file: 'bugs/sign-in.yaml' }, /exists; pass overwrite/);
+  assert.equal(await readFile(path.join(w.root, out.file), 'utf8'), written);
+  await call(w, 'save_as_test', { session, name: 'again', file: 'bugs/sign-in.yaml', overwrite: true });
+  assert.match(await readFile(path.join(w.root, out.file), 'utf8'), /name: again/);
+  for (const file of ['../escape.yaml', '/tmp/abs.yaml', 'a/../../b.yaml', 'not-yaml.txt', 'x#1.yaml']) {
+    await refused(w, 'save_as_test', { session, name: 'x', file }, /relative \.yaml or \.yml path inside the tests directory/);
+  }
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'y.yaml', steps: [42] }, /no recorded step 42/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/sign-in.yml' }, /same test id/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/sign-in.YAML' }, /same test id/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: '.hidden/a.yaml' }, /not where tests are listed/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'node_modules/p/a.yaml' }, /not where tests are listed/);
+  await writeFile(path.join(w.root, '.appolo', 'tests', 'compose.yml'), 'services: {}\n');
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'compose.yml', overwrite: true }, /is not a test; overwrite replaces only a test/);
+  // A literal `${` would be read as a placeholder: the step is left out, with a warning.
+  const { out: o2 } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.match(o2.observation.elements, /Welcome/);
+  await call(w, 'act', { session, action: { type: 'deep_link', url: 'shop://x?u=${variables.base}' } }).catch(() => undefined);
+  await call(w, 'act', { session, action: { type: 'press_key', key: '${params.k}' } }).catch(() => undefined);
+  const { out: o3 } = await call<{ yaml: string; warnings: string[]; recorded: string[] }>(w, 'save_as_test', { session, name: 'x', file: 'z.yaml', dryRun: true });
+  assert.doesNotMatch(o3.yaml, /\$\{/);
+  assert.ok(o3.warnings.some((x) => /was left out: it holds a \$\{variables/.test(x)), o3.warnings.join('\n'));
+  await call(w, 'release_device', { session });
+});
+
+test('save_as_test: device steps for network and biometrics, and a symlink out of the tests dir is refused', async (t) => {
+  const w = await world(t, {}, { userConfig: 'allow: [biometrics, device-settings]\n' });
+  const session = await acquire(w);
+  await call(w, 'act', { session, action: { type: 'set_network', mode: 'offline' } }).catch(() => undefined);
+  await call(w, 'act', { session, action: { type: 'back' } });
+  const { out } = await call<{ yaml: string; recorded: string[] }>(w, 'save_as_test', { session, name: 'n', file: 'n.yaml', dryRun: true });
+  assert.ok(out.recorded.length >= 1);
+  assert.match(out.yaml, /- Go back/);
+  await symlink(tmpdir(), path.join(w.root, '.appolo', 'tests', 'out'));
+  await refused(w, 'save_as_test', { session, name: 'n', file: 'out/n.yaml' }, /symlink|inside/);
+  await call(w, 'release_device', { session });
+});
+
+test('save_as_test: with tests: . the env, config and flows are not test paths', async (t) => {
+  const w = await world(t, { 'appolo.config.yaml': 'paths:\n  tests: .\n  flows: flows\n', 'flows/open.yaml': 'name: open\nsteps:\n  - Launch the app\n' }, {});
+  const session = await acquire(w);
+  await call(w, 'act', { session, action: { type: 'back' } });
+  for (const file of ['appolo.config.yaml', 'APPOLO.CONFIG.YAML', 'Flows/open.yaml', '.appolo/env/dev.yaml', '.github/workflows/ci.yml']) {
+    await refused(w, 'save_as_test', { session, name: 'x', file, overwrite: true }, /not where tests are listed|relative \.yaml or \.yml path/);
+  }
+  const { out } = await call<{ file: string }>(w, 'save_as_test', { session, name: 'x', file: 'checks/back.yaml' });
+  assert.equal(out.file, path.join('checks', 'back.yaml'));
+  await call(w, 'release_device', { session });
+});
+
+// ---- ui_tree (appolo-q7y.3) ----
+
+test('ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited', async (t) => {
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  // The secret typed into the (not secure) Email field is on screen.
+  await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(obs.observation.elements, 'Email') } } });
+  const { out, result } = await call<{ tree: string; nodes: number; shown: number; foregroundApp: string }>(w, 'ui_tree', { session });
+  assert.match(out.tree, /text_field "\*\*\*" hint="Email"/);
+  assert.equal(images(result).length, 0);
+  assert.equal(out.foregroundApp, SHOP_APP);
+  assert.equal(out.shown, out.nodes);
+  assert.match(out.tree, /\[\d+\] button "Log in" id="login" @\(60,900,960,140\) clickable pkg=com\.example\.shop/);
+  assert.match(out.tree, /\n {4}\[\d+\] text_field hint="Password"/, 'children are indented under their parent');
+  assert.doesNotMatch(out.tree, new RegExp(PASSWORD));
+  const { out: few } = await call<{ tree: string; shown: number }>(w, 'ui_tree', { session, maxNodes: 2 });
+  assert.equal(few.shown, 2);
+  assert.match(few.tree, /more nodes not shown\)$/);
+  await call(w, 'release_device', { session });
+});
+
+// ---- network (appolo-q7y.4) ----
+
+const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@appolo/network'))), 'test-support', 'fake-mitmdump.js');
+
+test('network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it', async (t) => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(req.url?.startsWith('/missing') ? 404 : 200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  let proxyPort: number | undefined;
+  const detaches: number[] = [];
+  const fetchVia = (p: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const u = new URL(base + p);
+      const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'GET', path: u.href, headers: { host: u.host, authorization: 'Bearer abcdefghijkl-secret' } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve());
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  const w = await world(t, {}, {
+    driver: (app) => Object.assign(app, {
+      attachProxy: async (o: { port: number }) => {
+        proxyPort = o.port;
+      },
+      detachProxy: async () => {
+        detaches.push(proxyPort ?? 0);
+        proxyPort = undefined;
+      },
+    }),
+    runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env } } } },
+  });
+  const { out: acquired } = await call<{ session: string; networkCapture: boolean }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
+  const session = acquired.session;
+  assert.equal(acquired.networkCapture, true);
+  assert.ok(proxyPort, 'the device proxy points at the capture');
+  await fetchVia('/before?token=s3cr3tvalue');
+  await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
+  await fetchVia('/api/profile?access_token=s3cr3tvalue&q=1');
+  await fetchVia('/missing');
+  type Net = { capture: string | null; requests: { method: string; url: string; status: number }[]; matched: number; problems: string[] };
+  const { out } = await call<Net>(w, 'network', { session });
+  assert.equal(out.capture, null, out.problems.join('; '));
+  assert.deepEqual(out.requests.map((r) => [r.method, r.url.replace(base, ''), r.status]), [['GET', '/api/profile?access_token=***&q=1', 200], ['GET', '/missing', 404]]);
+  assert.doesNotMatch(JSON.stringify(out), /s3cr3tvalue|abcdefghijkl/);
+  assert.ok(proxyPort, 'the capture runs again after the call');
+  await fetchVia('/after');
+  const { out: all } = await call<Net>(w, 'network', { session, since: 'session' });
+  assert.deepEqual(all.requests.map((r) => new URL(r.url).pathname), ['/before', '/api/profile', '/missing', '/after']);
+  const { out: failed } = await call<Net>(w, 'network', { session, since: 'session', failedOnly: true });
+  assert.deepEqual(failed.requests.map((r) => r.status), [404]);
+  const before = detaches.length;
+  await call(w, 'release_device', { session });
+  assert.equal(detaches.length, before + 1, 'the proxy is reset at release');
+  assert.equal(proxyPort, undefined);
+
+  const s2 = await acquire(w);
+  const { out: off } = await call<Net>(w, 'network', { session: s2 });
+  assert.match(off.capture ?? '', /^off: .*captureNetwork: true/);
+  await call(w, 'release_device', { session: s2 });
+});
+
+test('network: captureNetwork without mitmdump, or on iOS, is refused and gives the device back', async (t) => {
+  const w = await world(t, {}, { runs: { host: { networkCapture: { command: '/nonexistent/mitmdump' } } } });
+  await refused(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true }, /captureNetwork: .*mitmdump/);
+  assert.equal(w.releases.length, 1);
+  await call(w, 'release_device', { session: await acquire(w) });
+});
+
+test('network: when mitmdump dies, the next act resets the device proxy and network says the capture stopped', async (t) => {
+  let proxyPort: number | undefined;
+  const w = await world(t, {}, {
+    driver: (app) => Object.assign(app, {
+      attachProxy: async (o: { port: number }) => {
+        proxyPort = o.port;
+      },
+      detachProxy: async () => {
+        proxyPort = undefined;
+      },
+    }),
+    runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env, FAKE_MITM_MODE: 'sigint-300' } } } },
+  });
+  const { out } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
+  // The warm-up's mitmdump also shut down after 300 ms; the session's segment does the same.
+  await new Promise((r) => setTimeout(r, 600));
+  await call(w, 'act', { session: out.session, action: { type: 'wait', seconds: 0.01 } });
+  assert.equal(proxyPort, undefined, 'the device proxy was reset');
+  const { out: net } = await call<{ capture: string | null; problems: string[] }>(w, 'network', { session: out.session });
+  assert.match(net.capture ?? '', /^stopped/);
+  assert.ok(net.problems.some((p) => /mitmdump stopped on its own/.test(p)), net.problems.join('; '));
+  await call(w, 'release_device', { session: out.session });
 });

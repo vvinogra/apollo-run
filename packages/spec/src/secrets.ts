@@ -39,7 +39,7 @@ export class ShortSecretError extends Error {
     super(
       `secret${many ? 's' : ''} ${secretNames.map((n) => `"${n}"`).join(', ')} ${many ? 'are' : 'is'} shorter than ` +
         `${MIN_SCRUBBABLE_SECRET_LENGTH} characters and could not be scrubbed from logs and reports; ` +
-        'use a longer value or opt out with allowShortSecrets',
+        'use a longer value',
     );
     this.name = 'ShortSecretError';
     this.secretNames = secretNames;

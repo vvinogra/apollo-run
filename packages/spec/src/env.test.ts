@@ -85,7 +85,7 @@ test('short secret values are an error unless explicitly allowed (then a warning
   const err = await loadEnvFile(path.join(root, 'dev.yaml'), { processEnv: { PIN: '12' } }).catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);
   assert.equal(err.issues[0]!.line, 2);
-  assert.match(err.message, /shorter than 3 characters.*--allow-short-secrets/);
+  assert.match(err.message, /shorter than 3 characters.*use a longer value/);
   const env = await loadEnvFile(path.join(root, 'dev.yaml'), { processEnv: { PIN: '12' }, allowShortSecrets: true });
   assert.match(env.warnings[0]!, /secret "pin" is shorter than 3/);
 });

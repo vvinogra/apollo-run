@@ -4,6 +4,27 @@ The `appolo` command line.
 
 See `openspec/specs/` for the requirements this package implements.
 
+## `appolo init`
+
+Starts a workspace in the current directory: `.appolo/env/dev.yaml` (the app ids, from `--android`
+and `--ios`, else the placeholder `com.example.app`) and `.appolo/tests/smoke/app-opens.yaml`, a
+first test. An `appolo.config.yaml` already there decides the folders (`paths:`). It never
+overwrites a file. `--model <provider/model>` also writes the user-level models config
+(`~/.config/appolo/config.yaml`) when that file does not exist yet. It refuses the home directory
+and a directory inside another workspace (exit 2).
+
+```bash
+appolo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+```
+
+## `appolo doctor`
+
+Checks this machine and says how to fix each problem: Node.js, the workspace and env files, the
+models config and provider keys (names only), driver install consent, adb, the Android SDK and
+devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmdump. The checks are
+the MCP server's `diagnose`; nothing is changed. `--platform android|ios` limits them, `--json`
+prints the report as JSON. Exits 0 when no check failed (warnings allowed), 1 when one failed.
+
 ## `appolo run [paths...]`
 
 Runs the selected tests (all tests when no paths are given) and writes `junit.xml`, `summary.md`,

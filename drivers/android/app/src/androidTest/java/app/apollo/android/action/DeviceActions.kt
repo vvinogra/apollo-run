@@ -50,6 +50,8 @@ import app.apollo.android.VERSION
 object DeviceActions {
     /** How long Home waits for the launcher to come to the front. */
     private const val HOME_TIMEOUT_MS = 3_000L
+    /** apollo-run: longer text is set or pasted in one go instead of typed key by key with `input text`. */
+    const val INPUT_TEXT_MAX_CHARS = 40
     /** What getLauncherPackageName() returns when there is no real launcher to wait for. */
     private val NOT_A_LAUNCHER = setOf("android", "com.android.settings")
 
@@ -255,8 +257,12 @@ object DeviceActions {
         // a space). Everything else, including control characters and non-ASCII,
         // takes the clipboard-paste path, whose only shell call is the fixed
         // string "input keyevent 279".
+        // apollo-run: long text is pasted too (an empty field gets it with ACTION_SET_TEXT before
+        // this). `input text` sends it key by key, and on a loaded device the end of a long text was
+        // lost. KEYCODE_PASTE needs API 24; below that, `input text` it is.
         val shellMetachars = setOf('&', '|', ';', '<', '>', '$', '`', '\\', '"', '\'', '(', ')', '{', '}', '!', '#', '~', '*', '?', '[', ']')
-        val isSafeForShell = !text.startsWith("-") && '%' !in text &&
+        val pasteLong = text.length > INPUT_TEXT_MAX_CHARS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+        val isSafeForShell = !pasteLong && !text.startsWith("-") && '%' !in text &&
             text.all { it.code in 32..126 && it !in shellMetachars }
         if (isSafeForShell) {
             val escaped = text.replace(" ", "%s")

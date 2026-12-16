@@ -106,7 +106,8 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     }
 
     override fun enterText(request: EnterTextRequest, responseObserver: StreamObserver<ActionResponse>) {
-        debugLog("gRPC: Processing EnterText: value=${request.value}, shouldErase=${request.shouldEraseText}")
+        // apollo-run: the length only; the text may be a secret, and logcat is collected.
+        debugLog("gRPC: Processing EnterText: ${request.value.length} characters, shouldErase=${request.shouldEraseText}")
         try {
             // apollo-run: clearing without a count empties the field with one
             // ACTION_SET_TEXT instead of 100 `input keyevent 67` shell commands.
@@ -115,14 +116,12 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             if (request.value.isNotEmpty()) ApolloActions.awaitTextInputReady()
             if (request.shouldEraseText && !(request.hasEraseCount() && request.eraseCount > 0)) {
                 ApolloActions.clearFocusedField()
-                DeviceActions.enterText(request.value, false, 0)
-                if (request.value.isNotEmpty()) ApolloActions.repairTypedText(request.value)
+                typeIntoEmptyField(request.value)
             } else if (!request.shouldEraseText && request.value.isNotEmpty()) {
                 // Only an empty field is checked: in a non-empty one the caret may sit anywhere,
                 // so the expected text is unknown.
-                val wasEmpty = ApolloActions.focusedFieldText() == ""
-                DeviceActions.enterText(request.value, false, 0)
-                if (wasEmpty) ApolloActions.repairTypedText(request.value)
+                if (ApolloActions.focusedFieldText() == "") typeIntoEmptyField(request.value)
+                else DeviceActions.enterText(request.value, false, 0)
             } else {
                 DeviceActions.enterText(request.value, request.shouldEraseText, request.eraseCount)
             }
@@ -130,6 +129,21 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
         } catch (e: Exception) {
             sendErrorResponse(responseObserver, "EnterText failed: ${e.message}")
         }
+    }
+
+    /**
+     * apollo-run: types [value] into the focused, empty field and checks it arrived whole. A long
+     * text is set in one go (ACTION_SET_TEXT): key by key, the end of a long text was lost.
+     */
+    private fun typeIntoEmptyField(value: String) {
+        if (value.isEmpty()) return
+        val field = ApolloActions.focusedField()
+        if (field != null && value.length > DeviceActions.INPUT_TEXT_MAX_CHARS) {
+            ApolloActions.setFieldText(field, value)
+        } else {
+            DeviceActions.enterText(value, false, 0)
+        }
+        ApolloActions.repairTypedText(field, value)
     }
 
     override fun eraseText(request: EraseTextRequest, responseObserver: StreamObserver<ActionResponse>) {

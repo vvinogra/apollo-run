@@ -14,8 +14,10 @@ import type { TestCase } from '@apollo-run/spec';
  *   3. the built-in `DEFAULT_BUDGETS`;
  *
  * then clamped down to the run's caps (`RunBudgetConfig.caps`, from CLI flags), so a cap can only
- * tighten a value, never loosen it. `maxActionsPerStep` has no test-file key: it comes from defaults
- * then built-ins, clamped by the cap. Every value is validated (positive, finite, actions
+ * tighten a value, never loosen it. `maxActionsPerStep` has no test-file key: it comes from the
+ * run's defaults, else the built-in; for a test with a single agent step and its own `max_actions`,
+ * the built-in is raised to the test's (capped) total, since that one step is the whole test. Then
+ * the cap clamps it. Every value is validated (positive, finite, actions
  * an integer, timeouts within what a timer can hold); invalid input throws BudgetConfigError rather
  * than being clamped, so a typo fails loudly.
  */
@@ -64,7 +66,11 @@ export interface RunBudgetConfig {
 }
 
 /** The budget fields of a test file. */
-export type TestBudgetSpec = Partial<Pick<TestCase, 'timeout_s' | 'max_cost_usd' | 'max_actions'>>;
+export type TestBudgetSpec = Partial<Pick<TestCase, 'timeout_s' | 'max_cost_usd' | 'max_actions'>> & {
+  /** The compiled test's setup and steps, when known: a test with one agent step may use its whole action total in it. */
+  setup?: readonly { kind: string }[];
+  steps?: readonly { kind: string }[];
+};
 
 /** A test's budget after precedence and caps. */
 export interface EffectiveBudget {
@@ -124,11 +130,18 @@ export function resolveTestBudget(test: TestBudgetSpec, config: RunBudgetConfig 
   validateRunBudgetConfig(config);
   const { defaults = {}, caps = {} } = config;
   const timeoutS = clamp(test.timeout_s ?? defaults.timeoutS ?? DEFAULT_BUDGETS.testTimeoutS, caps.timeoutS);
+  const maxActionsPerTest = clamp(test.max_actions ?? defaults.maxActionsPerTest ?? DEFAULT_BUDGETS.maxActionsPerTest, caps.maxActionsPerTest);
+  // A long task written as one goal: its one step may use what the test asked for. With several
+  // steps, each keeps the built-in limit, so one stuck step cannot use up the whole test.
+  const agentSteps = test.steps === undefined ? undefined : [...(test.setup ?? []), ...test.steps].filter((s) => s.kind === 'action').length;
+  const builtInPerStep = test.max_actions !== undefined && agentSteps === 1
+    ? Math.max(DEFAULT_BUDGETS.maxActionsPerStep, maxActionsPerTest)
+    : DEFAULT_BUDGETS.maxActionsPerStep;
   return {
     timeoutMs: Math.max(1, Math.round(timeoutS * 1000)),
     maxCostUsd: clamp(test.max_cost_usd ?? defaults.maxCostUsd ?? DEFAULT_BUDGETS.maxCostUsdPerTest, caps.maxCostUsd),
-    maxActionsPerStep: clamp(defaults.maxActionsPerStep ?? DEFAULT_BUDGETS.maxActionsPerStep, caps.maxActionsPerStep),
-    maxActionsPerTest: clamp(test.max_actions ?? defaults.maxActionsPerTest ?? DEFAULT_BUDGETS.maxActionsPerTest, caps.maxActionsPerTest),
+    maxActionsPerStep: clamp(defaults.maxActionsPerStep ?? builtInPerStep, caps.maxActionsPerStep),
+    maxActionsPerTest,
   };
 }
 

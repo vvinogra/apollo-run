@@ -43,7 +43,7 @@ tags: [smoke, auth]                      # used by --tag / --exclude-tag and sui
 platforms: [android, ios]                # omit for both; non-matching devices skip the test
 timeout_s: 180                           # wall-clock limit for one attempt
 max_cost_usd: 0.30                       # LLM budget for one attempt
-max_actions: 60                          # device actions for the whole test (clamped by the runner's cap)
+max_actions: 60                          # device actions for the whole test (clamped by the runner's cap); a one-step test's step may use them all (else 25 per step)
 retries: 1                               # extra attempts after a failure (integer 0 to 10)
 params:                                  # optional: one test case per row
   - { user: ann }

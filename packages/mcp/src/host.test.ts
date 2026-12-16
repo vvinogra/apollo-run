@@ -3,7 +3,7 @@
 // must work without one. Runs share the pool, with a scripted fake model only where a run is needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
@@ -1663,4 +1663,93 @@ test('logs: every app\'s lines with the leave-app opt-in; a driver without log c
   assert.match(off.capture ?? '', /cannot capture device logs/);
   assert.deepEqual(off.lines, []);
   await call(plain, 'act', { session: s2, action: { type: 'wait', seconds: 0.01 } });
+});
+
+// ---- save_as_test (appolo-q7y.2) ----
+
+test('save_as_test: the session\'s steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded', async (t) => {
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'x.yaml' }, /nothing recorded yet/);
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } } });
+  await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } } });
+  // Refused (an index never listed): not recorded.
+  await refused(w, 'act', { session, action: { type: 'tap', target: { index: 9999 } } }, /not listed/);
+  const { out: tapped } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(el, 'Log in') } } });
+  assert.match(tapped.observation.elements, /Welcome/);
+  await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
+
+  const { out: dry } = await call<{ file: string; written: boolean; yaml: string; warnings: string[]; recorded: string[] }>(
+    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', visible: [`Welcome, ${EMAIL}`], tags: ['bug'], dryRun: true },
+  );
+  assert.equal(dry.written, false);
+  assert.equal(dry.file, path.join('.appolo', 'tests', 'bugs', 'sign-in.yaml'));
+  assert.equal(dry.recorded.length, 4);
+  assert.match(dry.recorded[0]!, /^1\. Type "ada@example\.com" in the "Email" field$/);
+  assert.match(dry.recorded[2]!, /^3\. Tap the "Log in" button$/);
+  assert.doesNotMatch(dry.yaml, new RegExp(PASSWORD));
+  assert.ok(dry.warnings.some((x) => /step 2: the typed text held a secret value/.test(x)), dry.warnings.join('\n'));
+  await assert.rejects(stat(path.join(w.root, dry.file)), /ENOENT/, 'dryRun writes nothing');
+
+  const { out } = await call<{ file: string; written: boolean; yaml: string }>(
+    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', steps: [1, 3], visible: [`Welcome, ${EMAIL}`] },
+  );
+  assert.equal(out.written, true);
+  const written = await readFile(path.join(w.root, out.file), 'utf8');
+  assert.equal(written, out.yaml);
+  assert.match(written, /name: Sign in works/);
+  assert.match(written, /- Type "ada@example.com" in the "Email" field\n {2}- Tap the "Log in" button\n {2}- assert:\n {6}visible: Welcome, ada@example.com/);
+  const { out: listed } = await call<{ tests: { id: string; error?: string | null }[] }>(w, 'list_tests', {});
+  assert.ok(listed.tests.some((x) => x.id === 'bugs/sign-in' && !x.error), JSON.stringify(listed));
+
+  await refused(w, 'save_as_test', { session, name: 'again', file: 'bugs/sign-in.yaml' }, /exists; pass overwrite/);
+  assert.equal(await readFile(path.join(w.root, out.file), 'utf8'), written);
+  await call(w, 'save_as_test', { session, name: 'again', file: 'bugs/sign-in.yaml', overwrite: true });
+  assert.match(await readFile(path.join(w.root, out.file), 'utf8'), /name: again/);
+  for (const file of ['../escape.yaml', '/tmp/abs.yaml', 'a/../../b.yaml', 'not-yaml.txt', 'x#1.yaml']) {
+    await refused(w, 'save_as_test', { session, name: 'x', file }, /relative \.yaml or \.yml path inside the tests directory/);
+  }
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'y.yaml', steps: [42] }, /no recorded step 42/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/sign-in.yml' }, /same test id/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/sign-in.YAML' }, /same test id/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: '.hidden/a.yaml' }, /not where tests are listed/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'node_modules/p/a.yaml' }, /not where tests are listed/);
+  await writeFile(path.join(w.root, '.appolo', 'tests', 'compose.yml'), 'services: {}\n');
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'compose.yml', overwrite: true }, /is not a test; overwrite replaces only a test/);
+  // A literal `${` would be read as a placeholder: the step is left out, with a warning.
+  const { out: o2 } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  assert.match(o2.observation.elements, /Welcome/);
+  await call(w, 'act', { session, action: { type: 'deep_link', url: 'shop://x?u=${variables.base}' } }).catch(() => undefined);
+  await call(w, 'act', { session, action: { type: 'press_key', key: '${params.k}' } }).catch(() => undefined);
+  const { out: o3 } = await call<{ yaml: string; warnings: string[]; recorded: string[] }>(w, 'save_as_test', { session, name: 'x', file: 'z.yaml', dryRun: true });
+  assert.doesNotMatch(o3.yaml, /\$\{/);
+  assert.ok(o3.warnings.some((x) => /was left out: it holds a \$\{variables/.test(x)), o3.warnings.join('\n'));
+  await call(w, 'release_device', { session });
+});
+
+test('save_as_test: device steps for network and biometrics, and a symlink out of the tests dir is refused', async (t) => {
+  const w = await world(t, {}, { userConfig: 'allow: [biometrics, device-settings]\n' });
+  const session = await acquire(w);
+  await call(w, 'act', { session, action: { type: 'set_network', mode: 'offline' } }).catch(() => undefined);
+  await call(w, 'act', { session, action: { type: 'back' } });
+  const { out } = await call<{ yaml: string; recorded: string[] }>(w, 'save_as_test', { session, name: 'n', file: 'n.yaml', dryRun: true });
+  assert.ok(out.recorded.length >= 1);
+  assert.match(out.yaml, /- Go back/);
+  await symlink(tmpdir(), path.join(w.root, '.appolo', 'tests', 'out'));
+  await refused(w, 'save_as_test', { session, name: 'n', file: 'out/n.yaml' }, /symlink|inside/);
+  await call(w, 'release_device', { session });
+});
+
+test('save_as_test: with tests: . the env, config and flows are not test paths', async (t) => {
+  const w = await world(t, { 'appolo.config.yaml': 'paths:\n  tests: .\n  flows: flows\n', 'flows/open.yaml': 'name: open\nsteps:\n  - Launch the app\n' }, {});
+  const session = await acquire(w);
+  await call(w, 'act', { session, action: { type: 'back' } });
+  for (const file of ['appolo.config.yaml', 'APPOLO.CONFIG.YAML', 'Flows/open.yaml', '.appolo/env/dev.yaml', '.github/workflows/ci.yml']) {
+    await refused(w, 'save_as_test', { session, name: 'x', file, overwrite: true }, /not where tests are listed|relative \.yaml or \.yml path/);
+  }
+  const { out } = await call<{ file: string }>(w, 'save_as_test', { session, name: 'x', file: 'checks/back.yaml' });
+  assert.equal(out.file, path.join('checks', 'back.yaml'));
+  await call(w, 'release_device', { session });
 });

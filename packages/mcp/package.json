@@ -26,6 +26,7 @@
     "@appolo/security": "0.0.0",
     "@appolo/spec": "0.0.0",
     "@modelcontextprotocol/server": "^2.5.0",
+    "yaml": "^2.8.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

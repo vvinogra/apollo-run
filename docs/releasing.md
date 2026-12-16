@@ -41,19 +41,29 @@ Run the workflow by hand (Actions, release, Run workflow, with a version) for a 
 
 ## npm credentials (one-time setup)
 
-The workflow publishes with npm trusted publishing (OIDC) when it is configured, and otherwise with the `NPM_TOKEN` secret.
+The workflow publishes only with npm trusted publishing (OIDC): no npm token is stored in GitHub. npm no longer lets a token publish without two-factor authentication, and trusted publishing can only be set up for a package that already exists, so the first version is published by hand.
 
-**First release, with a token:**
+**First release (once):**
 
-1. On [npmjs.com](https://www.npmjs.com), sign in (or create an account) and turn on two-factor authentication.
-2. Avatar menu, Access Tokens, Generate New Token, Granular Access Token. Give it a name, an expiration, Packages and scopes: Read and write, and All packages (the package does not exist yet, so it cannot be selected).
-3. In GitHub: the repository's Settings, Environments, New environment `npm`. Under Deployment branches and tags choose Selected branches and tags and add the tag rule `v*`, so only release tags can use it. Add the token as an environment secret `NPM_TOKEN` there, not as a repository secret (every workflow can read those).
-4. Push the tag.
+1. In GitHub: the repository's Settings, Environments, New environment `npm`. Under Deployment branches and tags choose Selected branches and tags and add the tag rule `v*`, so only release tags can use it.
+2. Push the tag. The workflow builds and packs the package; its publish job fails because no trusted publisher exists yet.
+3. Download the `npm-package` artifact of that run and publish it from your machine, with two-factor authentication:
 
-**After the first release, switch to trusted publishing (recommended):**
+   ```sh
+   cd "$(mktemp -d)"
+   gh run download <run-id> -R vvinogra/apollo-run -n npm-package
+   npm login
+   npm publish ./apollo-run-<version>.tgz --access public
+   ```
 
-1. On npmjs.com, open the `apollo-run` package, Settings, Trusted Publisher, GitHub Actions: owner `vvinogra`, repository `apollo-run`, workflow file `release.yml`, environment `npm`.
-2. In the same settings, set Publishing access to require two-factor authentication and disallow tokens.
-3. Delete the `NPM_TOKEN` secret in GitHub and revoke the token on npmjs.com.
+4. Add the trusted publisher (npm 11.15 or later), or do the same on npmjs.com under the package's Settings, Trusted Publisher:
+
+   ```sh
+   npm trust github apollo-run --file release.yml --repo vvinogra/apollo-run --env npm --allow-publish
+   ```
+
+5. On npmjs.com, in the package's Settings, set Publishing access to require two-factor authentication and disallow tokens.
+
+Every later tag publishes from the workflow, with provenance.
 
 For a second pair of eyes, add yourself as a required reviewer on the `npm` environment: each publish then waits for your approval.

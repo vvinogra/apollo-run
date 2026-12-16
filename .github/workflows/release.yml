@@ -11,18 +11,17 @@ name: release
 # (scripts/pin-helper-checksums.mjs). The iOS runner for real devices is not
 # shipped: it must be signed with the user's own Apple team.
 #
-# Auth: npm trusted publishing (OIDC, `id-token: write`) once it is set up for
-# the package on npmjs.com; until then the NPM_TOKEN secret of the `npm`
-# environment (a granular npm token that may publish `apollo-run`). npm uses OIDC when it can
-# and falls back to the token. Either way the package gets a provenance
-# statement linking it to this workflow run.
+# Auth: npm trusted publishing only (OIDC, `id-token: write`); no npm token is
+# stored. The first version of a new package must be published by hand (see
+# docs/releasing.md). The package gets a provenance statement linking it to
+# this workflow run.
 #
 # The workflow's parts: `version` checks the version and that a tag points at
 # a commit on main; `ios-runner` (macOS) and `build` have no secrets and no
 # OIDC token: they build the drivers, test and pack, and on a manual run
 # (workflow_dispatch) `build` stops there with `npm publish --dry-run`. Only
 # `publish`, for a pushed tag, runs in the `npm` environment (restrict it to
-# `v*` tags in the repository settings) with `id-token: write` and NPM_TOKEN,
+# `v*` tags in the repository settings) with `id-token: write`,
 # and only uploads the tarball `build` made.
 on:
   push:
@@ -241,8 +240,8 @@ jobs:
           name: npm-package
           path: tarball
       - name: Publish
+        # Trusted publishing (OIDC) only: no token. See docs/releasing.md for the first release.
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DIST_TAG: ${{ needs.version.outputs.dist-tag }}
         run: |
           npm --version

@@ -17,7 +17,7 @@ import { describeJsonEntry, removeJsonServer, upsertJsonServer } from './json-co
 import { removeTomlServer, upsertTomlServer } from './toml-config.js';
 
 /** The skills this repository ships, in `skills/<name>/SKILL.md`. */
-export const BUNDLED_SKILLS = ['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli'] as const;
+export const BUNDLED_SKILLS = ['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli', 'apollo-reproduce-bug', 'apollo-fix-app'] as const;
 
 /**
  * `skills/` shipped with this code: next to `dist/` in the npm package `apollo-run` (one bundled

@@ -363,7 +363,7 @@ test('dry run: reports and previews, writes nothing', async (t) => {
   const box = sandbox(t);
   const report = await installMcpServer(box.opts('claude-code', { dryRun: true, withSkills: true }));
   assert.equal(report.dryRun, true);
-  assert.deepEqual(report.files.map((f) => f.action), ['created', 'created', 'created', 'created']);
+  assert.deepEqual(report.files.map((f) => f.action), ['created', 'created', 'created', 'created', 'created', 'created']);
   assert.ok(report.files[0]?.preview.some((l) => l.startsWith('+ ') && l.includes('"command": "/usr/bin/node"')));
   assert.deepEqual(readdirSync(box.proj), []);
 
@@ -449,7 +449,7 @@ test('skills: copied for Claude Code, idempotent, edited copies backed up and ke
     assert.equal(read(path.join(dir, name, 'SKILL.md')), read(path.join(bundledSkillsDir(), name, 'SKILL.md')));
   }
   const again = await installMcpServer(box.opts('claude-code', project));
-  assert.deepEqual(again.files.map((f) => f.action), ['unchanged', 'unchanged', 'unchanged', 'unchanged']);
+  assert.deepEqual(again.files.map((f) => f.action), ['unchanged', 'unchanged', 'unchanged', 'unchanged', 'unchanged', 'unchanged']);
 
   // An edited copy is replaced, its edit backed up (outside the project); uninstall keeps a copy that differs.
   const edited = path.join(dir, 'apollo-use-cli', 'SKILL.md');
@@ -461,7 +461,7 @@ test('skills: copied for Claude Code, idempotent, edited copies backed up and ke
   assert.deepEqual(readdirSync(path.dirname(edited)), ['SKILL.md']);
   writeFileSync(path.join(dir, 'apollo-test-and-fix', 'SKILL.md'), 'edited again');
   const removed = await uninstallMcpServer(box.opts('claude-code', project));
-  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'kept', 'removed']);
+  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'kept', 'removed', 'removed', 'removed']);
   assert.ok(removed.notes.some((n) => n.includes('apollo-test-and-fix') && n.includes('left in place')));
   assert.equal(existsSync(path.join(dir, 'apollo-generate-test')), false, 'an emptied skill dir is removed');
   assert.equal(existsSync(path.join(dir, 'apollo-use-cli')), false);
@@ -494,7 +494,7 @@ test('skills: nothing in the apollo-run checkout is written or removed, whicheve
   rmSync(path.join(dest, 'apollo-use-cli'), { recursive: true });
   symlinkSync(path.join(skillsDir, 'apollo-use-cli'), path.join(dest, 'apollo-use-cli'));
   const removed = await uninstallMcpServer(opts());
-  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'removed', 'kept']);
+  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'removed', 'kept', 'removed', 'removed']);
   assert.ok(removed.notes.some((n) => n.includes(path.join('apollo-use-cli', 'SKILL.md')) && n.includes('left in place') && n.includes('checkout')));
   assert.equal(read(source('apollo-use-cli')), bundled, 'the source skill is still there');
   assert.ok(lstatSync(path.join(dest, 'apollo-use-cli')).isSymbolicLink());
@@ -510,13 +510,13 @@ test('skills: nothing in the apollo-run checkout is written or removed, whicheve
   symlinkSync(checkout, dest);
   rmSync(path.join(box.home, '.claude.json'));
   const into = await installMcpServer(opts());
-  assert.deepEqual(into.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped']);
+  assert.deepEqual(into.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped', 'skipped', 'skipped']);
   assert.deepEqual(readdirSync(checkout), ['skills']);
   assert.equal(into.files[0]?.action, 'created', 'the config is still written');
 
   // A project that is the checkout itself: its .claude/skills is not written either.
   const inCheckout = await installMcpServer({ ...opts({ scope: 'project', dryRun: true }), env: { ...box.env, cwd: checkout } });
-  assert.deepEqual(inCheckout.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped']);
+  assert.deepEqual(inCheckout.files.slice(1).map((f) => f.action), ['skipped', 'skipped', 'skipped', 'skipped', 'skipped']);
 });
 
 test('skills: links inside home are followed by install and uninstall alike (dotfiles); links elsewhere are refused by both', async (t) => {
@@ -530,10 +530,10 @@ test('skills: links inside home are followed by install and uninstall alike (dot
   mkdirSync(dotfiles, { recursive: true });
   symlinkSync(dotfiles, path.join(box.home, '.claude'));
   const installed = await installMcpServer(opts());
-  assert.deepEqual(installed.files.map((f) => f.action), ['created', 'created', 'created', 'created']);
+  assert.deepEqual(installed.files.map((f) => f.action), ['created', 'created', 'created', 'created', 'created', 'created']);
   for (const name of BUNDLED_SKILLS) assert.equal(read(path.join(dotfiles, 'skills', name, 'SKILL.md')), bundled(name));
   const removed = await uninstallMcpServer(opts());
-  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'removed', 'removed']);
+  assert.deepEqual(removed.files.map((f) => f.action), ['removed', 'removed', 'removed', 'removed', 'removed', 'removed']);
   assert.deepEqual(removed.notes, []);
   assert.deepEqual(readdirSync(path.join(dotfiles, 'skills')), [], 'the skill folders install made are gone');
   assert.ok(lstatSync(path.join(box.home, '.claude')).isSymbolicLink(), 'the link stays');
@@ -591,8 +591,12 @@ test('skills: other clients get a note, not files', async (t) => {
   await assert.rejects(installMcpServer(box.opts('claude-code', { withSkills: true, skillsDir: path.join(box.root, 'none') })), /skill apollo-generate-test not found/);
 });
 
+/** The skills ported from finalrun-agent; the others are apollo-run's own. */
+const PORTED_SKILLS = new Set(['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli']);
+
 test('bundled skills: Claude Code frontmatter and the finalrun attribution header', () => {
   const dir = bundledSkillsDir();
+  for (const name of PORTED_SKILLS) assert.ok((BUNDLED_SKILLS as readonly string[]).includes(name), `${name} is bundled`);
   assert.deepEqual(readdirSync(dir).sort(), [...BUNDLED_SKILLS].sort());
   for (const name of BUNDLED_SKILLS) {
     const text = read(path.join(dir, name, 'SKILL.md'));
@@ -603,8 +607,12 @@ test('bundled skills: Claude Code frontmatter and the finalrun attribution heade
     assert.ok((fields.description ?? '').length > 50 && (fields.description ?? '').length <= 1024, `${name}: description`);
     assert.equal(fields.license, 'Apache-2.0');
     const head = text.split('\n').slice(0, 15).join('\n');
+    assert.doesNotMatch(text, /finalrun (check|test|suite|doctor|runs)|\.finalrun\//, `${name}: no finalrun commands or paths left`);
+    if (!PORTED_SKILLS.has(name)) {
+      assert.doesNotMatch(head, /finalrun/i, `${name}: an own skill claims no finalrun origin`);
+      continue;
+    }
     assert.match(head, /<!--\nDerived from finalrun-agent \(https:\/\/github\.com\/final-run\/finalrun-agent\), Apache-2\.0\. Modified by apollo-run\./);
     assert.match(head, new RegExp(`Based on skills/${name.replace('apollo-', 'finalrun-')}/SKILL\\.md`));
-    assert.doesNotMatch(text, /finalrun (check|test|suite|doctor|runs)|\.finalrun\//, `${name}: no finalrun commands or paths left`);
   }
 });

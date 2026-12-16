@@ -299,7 +299,7 @@ Code, Windsurf, Gemini CLI) starts. Install it into the agent's config from a bu
 
 ```bash
 apollo mcp install --client claude-code                  # or codex, cursor, vscode, windsurf, gemini
-apollo mcp install --client claude-code --with-skills    # also copy the skills/ for writing and fixing tests
+apollo mcp install --client claude-code --with-skills    # also copy the skills/ for tests and host-mode bug fixing
 apollo mcp uninstall --client claude-code
 ```
 

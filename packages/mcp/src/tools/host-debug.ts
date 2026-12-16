@@ -5,7 +5,7 @@
  * whole view hierarchy; `network` lists the requests a captureNetwork session saw (`../host-network.ts`).
  */
 import { z } from 'zod';
-import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
+import { HOST_SESSION_ID, HostObservation, type HostCallContext } from '../host.js';
 import { DEFAULT_LOG_LINES, LOG_LEVELS, MAX_LOG_LINES } from '../host-logs.js';
 import { DEFAULT_NETWORK_REQUESTS, MAX_NETWORK_REQUESTS } from '../host-network.js';
 import { defineTool, type ToolContext } from '../registry.js';
@@ -197,6 +197,39 @@ export const networkTool = defineTool({
       },
       hostContext(ctx),
     );
+    return { session: session.id, ...result };
+  },
+});
+
+export const installAppTool = defineTool({
+  name: 'install_app',
+  title: 'Install a new build of the session\'s app',
+  description:
+    'Install a build of the host session\'s app on its device, then launch it (launch: false to only install): after you change ' +
+    'the app\'s code and rebuild, to check the fix on the device. `file` is the .apk / .app / .ipa, inside the workspace (relative ' +
+    'to its root); without it the session env\'s app_file for the device\'s platform. A file whose app id is not the session\'s ' +
+    'app, or that does not fit the device (platform, simulator or device build, minimum OS), is refused before anything is ' +
+    'installed. clearState (a fresh start) needs the user\'s clear-state opt-in. Returns the installed id and version and a fresh ' +
+    'observation. Up to 5 minutes; needs no model.',
+  input: z.object({
+    session: SessionArg,
+    file: z.string().min(1).max(1000).optional().describe('The build to install, relative to the workspace root (default: the env\'s app_file)'),
+    launch: z.boolean().optional().describe('Launch the app after installing (default true)'),
+    clearState: z.boolean().optional().describe('Launch with the app\'s data cleared (needs the clear-state opt-in)'),
+  }),
+  output: z.object({
+    session: z.string(),
+    appId: z.string(),
+    version: z.string().nullable(),
+    file: z.string(),
+    launched: z.boolean(),
+    observation: HostObservation,
+  }),
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.installApp(session, { ...(input.file ? { file: input.file } : {}), launch: input.launch ?? true, clearState: input.clearState ?? false }, hostContext(ctx));
     return { session: session.id, ...result };
   },
 });

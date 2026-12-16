@@ -41,7 +41,7 @@
  * screenshot; whether one was is decided in one pass over all of them (`masksAny`).
  */
 import { randomBytes } from 'node:crypto';
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -93,6 +93,8 @@ export const MAX_ENDED_SESSIONS = 20;
 export const APP_ID = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
 /** Longest one observe or act call may run (60 s); then it is cancelled and the session is free again. */
 export const HOST_CALL_TIMEOUT_MS = 60_000;
+/** install_app's time limit: a large build takes a while to push and install. */
+export const HOST_INSTALL_TIMEOUT_MS = 300_000;
 /**
  * How long a call waits for a device call that an earlier observe or act left running when it was
  * cut short (5 s): the driver may not have returned yet. Still running then, the call is refused.
@@ -398,6 +400,8 @@ export class HostSession {
   logs: HostLogCapture | undefined;
   /** The network capture (`network`), when acquire was asked for it. */
   network: HostNetworkCapture | undefined;
+  /** install_app may install the session's app: an env names it for this platform and it is no system app (other-apps does not widen this). */
+  installable = false;
   /** The acts whose device actions all ran, in order (save_as_test); at most MAX_RECORDED_ACTS. */
   readonly recorded: RecordedAct[] = [];
   /** Acts recorded so far, dropped ones included: the next record's `n` is this plus 1. */
@@ -538,6 +542,7 @@ export class HostSessions {
       const id = `hs-${randomBytes(4).toString('hex')}`;
       const session = new HostSession(id, pool, driver, device, appIds, hostPolicy(appIds, allow), env);
       session.otherApps = allowOtherApps;
+      session.installable = appIds[0] !== undefined && !isSystemApp(appIds[0]) && envAppIds([env, ...envs])[device.platform].has(appIds[0]);
       session.mask = secretMask(secrets);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
@@ -871,6 +876,76 @@ export class HostSessions {
   }
 
   /**
+   * Install a build of the session's app (`file` inside the workspace root, else the session env's
+   * app_file for the device's platform), refused before any device command unless its app id is
+   * the session's (Driver.installApp's expectedAppId), then launch it unless `launch` is false.
+   * `clearState` needs the clear-state opt-in. Allowed up to HOST_INSTALL_TIMEOUT_MS.
+   */
+  installApp(
+    session: HostSession,
+    req: { file?: string; launch: boolean; clearState: boolean },
+    ctx: HostCallContext,
+  ): Promise<{ appId: string; version: string | null; file: string; launched: boolean; observation: HostObservation }> {
+    return this.#call(
+      session,
+      ctx,
+      'install_app',
+      async (signal, scrub) => {
+        const app = session.appIds[0];
+        if (app === undefined) throw new HostRefusal('this session has no app; install_app installs only the session\'s app');
+        if (!session.installable) {
+          throw new HostRefusal(`install_app installs only an app a workspace env names for ${session.device.platform} (app:), and not a system app; ${app} is not one`);
+        }
+        const install = session.driver.installApp?.bind(session.driver);
+        if (!install) throw new HostRefusal(`the ${session.device.platform} driver of ${session.device.id} cannot install apps`);
+        if (req.clearState && !req.launch) throw new HostRefusal('clearState applies to the launch: drop it, or launch');
+        if (req.clearState && !session.policy.allowClearState) {
+          throw new HostRefusal('refused by policy: clearState needs the clear-state opt-in (in the allow: list of the user-level config)');
+        }
+        let file: string;
+        let shown: string;
+        if (req.file !== undefined) {
+          const workspace = await ctx.workspace();
+          const resolved = path.resolve(workspace.root, req.file);
+          try {
+            await assertRealWithin(workspace.root, resolved, `app file "${req.file}"`);
+            // The path checked is the one installed: a link swapped in later is not followed.
+            file = await realpath(resolved);
+            await assertRealWithin(workspace.root, file, `app file "${req.file}"`);
+          } catch (err) {
+            throw new HostRefusal((err as NodeJS.ErrnoException).code === 'ENOENT' ? `app file "${req.file}" does not exist` : messageOf(err));
+          }
+          shown = path.relative(workspace.root, resolved);
+        } else {
+          const envFile = session.env?.appFile?.[session.device.platform];
+          if (!envFile) {
+            throw new HostRefusal(`no file given and the session env ${session.env ? `"${session.env.name}" ` : ''}has no app_file for ${session.device.platform}; pass file (inside the workspace)`);
+          }
+          file = envFile;
+          // Not the user's full host path: relative to the workspace when inside it, else the env's name for it.
+          const root = await ctx.workspace().then((w) => w.root, () => undefined);
+          shown = root !== undefined && isWithin(root, envFile) ? path.relative(root, envFile) : `app_file.${session.device.platform} of env ${session.env!.name}`;
+        }
+        const installed = await this.#device(session, (s) => install(file, { expectedAppId: app, signal: s }), signal).catch((err: unknown) => {
+          if (signal.aborted) throw err;
+          throw new Error(messageOf(err).split(file).join(shown));
+        });
+        let launched = false;
+        if (req.launch) {
+          await this.#device(session, (s) => session.driver.perform({ type: 'launch_app', appId: app, ...(req.clearState ? { clearState: true } : {}) }, s), signal);
+          launched = true;
+        }
+        this.#deps.log(`host session ${session.id}: installed ${installed.appId} from ${scrub.text(shown)}${launched ? ' and launched it' : ''}`);
+        const obs = await this.#stable(session, signal);
+        const { observation } = this.#record(session, obs, scrub.text);
+        const version = [installed.version, installed.build && `(${installed.build})`].filter(Boolean).join(' ');
+        return { appId: installed.appId, version: version || null, file: scrub.text(shown), launched, observation };
+      },
+      HOST_INSTALL_TIMEOUT_MS,
+    );
+  }
+
+  /**
    * The whole view hierarchy of a fresh, stable observation (uiTreeText), every string through the
    * call's scrub. It does not become the session's last observation: act's indices still come
    * from observe. No screenshot.
@@ -989,9 +1064,12 @@ export class HostSessions {
     ctx: HostCallContext,
     what: string,
     fn: (signal: AbortSignal, scrub: CallScrub) => Promise<T>,
+    /** This call's time limit, when longer than callTimeoutMs (install_app). */
+    longMs?: number,
   ): Promise<T> {
     if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another observe or act call; wait for it`);
-    const limitMs = this.#deps.callTimeoutMs ?? HOST_CALL_TIMEOUT_MS;
+    const base = this.#deps.callTimeoutMs ?? HOST_CALL_TIMEOUT_MS;
+    const limitMs = longMs !== undefined ? Math.max(base, longMs) : base;
     const timeout = AbortSignal.timeout(limitMs);
     const signal = AbortSignal.any([ctx.signal, session.controller.signal, timeout]);
     clearTimeout(session.timer);

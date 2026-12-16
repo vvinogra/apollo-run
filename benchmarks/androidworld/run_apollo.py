@@ -66,7 +66,15 @@ _PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'apollo agent
 _STEP_FACTOR = flags.DEFINE_float(
     'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
 )
-_MAX_COST_PER_TASK = flags.DEFINE_float('max_cost_usd_per_task', 1.0, 'apollo cost cap per task.')
+# A flat $1 stopped the long multi-item tasks (60 actions at about $0.02 each) before their action cap.
+_COST_PER_ACTION_USD = 0.05
+_MIN_TASK_COST_USD = 1.0
+_MAX_COST_PER_TASK = flags.DEFINE_float(
+    'max_cost_usd_per_task', None,
+    f'apollo cost cap per task (default: ${_COST_PER_ACTION_USD:.2f} per allowed action, at least '
+    f'${_MIN_TASK_COST_USD:.0f}).',
+    lower_bound=0.05,
+)
 _MAX_TOTAL_COST = flags.DEFINE_float('max_total_cost_usd', 50.0, 'Stop starting tasks past this total.')
 _AGENT = flags.DEFINE_enum(
     'agent', 'apollo', ['apollo', 'claude_mcp'],
@@ -117,7 +125,8 @@ def _goal_text(task, is_answer_task: bool) -> str:
   return ' '.join(parts)
 
 
-def _write_workspace(ws: pathlib.Path, name: str, goal: str, max_actions: int, timeout_s: int) -> None:
+def _write_workspace(ws: pathlib.Path, name: str, goal: str, max_actions: int, timeout_s: int,
+                     max_cost_usd: float) -> None:
   (ws / 'tests').mkdir(parents=True, exist_ok=True)
   (ws / 'env').mkdir(parents=True, exist_ok=True)
   (ws / 'apollo.config.yaml').write_text('paths:\n  tests: tests\n  env: env\n', encoding='utf-8')
@@ -127,6 +136,8 @@ def _write_workspace(ws: pathlib.Path, name: str, goal: str, max_actions: int, t
       'tags': ['androidworld'],
       'timeout_s': timeout_s,
       'max_actions': max_actions,
+      # In the test itself: apollo's --max-cost-usd can only lower its $1 default, never raise it.
+      'max_cost_usd': max_cost_usd,
       'steps': [goal],
   }
   # JSON is valid YAML and quotes the goal safely.
@@ -204,15 +215,50 @@ def _apollo_summary(artifacts: pathlib.Path) -> dict:
   except (OSError, ValueError):
     return {}
   test = (data.get('tests') or [{}])[0]
+  message = test.get('message') or ''
   return {
       'apollo_status': test.get('status'),
-      'apollo_message': (test.get('message') or '')[:500],
+      'apollo_reason': test.get('reason'),
+      # The message starts with the step's whole goal: keep its end, where the error is.
+      'apollo_message': message if len(message) <= 500 else f'{message[:200]} … {message[-300:]}',
+      # Decided on the whole message, which the record cuts.
+      'apollo_agent_error': any(m in message for m in _AGENT_ERRORS),
       'cost_usd': data.get('costUsd') or 0.0,
   }
 
 
+def _task_cost_cap(max_actions: int) -> float:
+  """One task's cost cap: --max_cost_usd_per_task, or a price per allowed action (at least $1)."""
+  if _MAX_COST_PER_TASK.value is not None:
+    return _MAX_COST_PER_TASK.value
+  return max(_MIN_TASK_COST_USD, round(_COST_PER_ACTION_USD * max_actions, 2))
+
+
+# Step errors that are the agent's own doing, though apollo reports them like infrastructure errors.
+_AGENT_ERRORS = ('refused by policy', 'over the context budget')
+
+
+def _apollo_infra_error(record: dict) -> str | None:
+  """Why an unsuccessful apollo episode says nothing about the agent, or None.
+
+  That is a test that ended in an error with no verdict and no budget, timeout or setup reason (the
+  model API unreachable or still failing after its retries, the device lost, ...), or no
+  summary.json at all. apollo's exit code is no guide: 2 also covers a planner action refused by
+  policy, and a run problem next to a real verdict. Such an episode is a harness error, so a resumed
+  run tries it again instead of keeping a 0 the agent never earned.
+  """
+  status = record.get('apollo_status')
+  if status is None:
+    return f'apollo exited {record.get("apollo_exit")} without a result'
+  if status != 'error' or record.get('apollo_reason') not in (None, 'infra'):
+    return None
+  if record.get('apollo_agent_error'):
+    return None
+  return f'apollo infra error: {record.get("apollo_message") or "no message"}'
+
+
 def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path, serial: str,
-                max_actions: int, timeout_s: int) -> tuple[int, float]:
+                max_actions: int, timeout_s: int, cost_cap: float) -> tuple[int, float]:
   cmd = [
       'node', _APOLLO_BIN.value, 'run',
       '--models', str(models),
@@ -223,8 +269,9 @@ def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path,
       '--retries', '0',
       '--max-actions', str(max_actions),
       '--timeout-s', str(timeout_s),
-      '--max-cost-usd', str(_MAX_COST_PER_TASK.value),
-      '--max-run-cost-usd', str(_MAX_COST_PER_TASK.value),
+      # Above the test's own max_cost_usd, so that is what stops it: an error with reason budget
+      # (exit 1), where the run's cap would end it as an infrastructure exit (2).
+      '--max-run-cost-usd', f'{cost_cap * 1.5:.2f}',
   ]
   cmd += ['--allow', ','.join(ALLOW)]
   env = dict(os.environ, APOLLO_ALLOW_HELPER_INSTALL='1')
@@ -389,6 +436,138 @@ class DeviceLostError(RuntimeError):
   """The emulator did not come back: every later task would fail the same way, so the run stops."""
 
 
+# Infra errors in a row before the run stops: most likely the network or the API key, and every later
+# task would end the same way after its AndroidWorld setup.
+_MAX_INFRA_ERRORS_IN_A_ROW = 3
+
+
+class InfraErrorsError(RuntimeError):
+  """apollo kept ending with infrastructure errors (network, API key): the run stops."""
+
+
+class SnapshotsLostError(RuntimeError):
+  """AndroidWorld's saved app data is gone or cannot be checked: every task would be set up wrong."""
+
+
+# AndroidWorld keeps each app's starting data in device_constants.SNAPSHOT_DATA
+# (/data/data/android_world/snapshots). No app called android_world is installed, so Android deletes
+# that folder as left-over app data on a cold boot, and every task that restores an app fails after.
+# A copy in /data/local/tmp survives boots.
+_SNAPSHOTS_COPY = '/data/local/tmp/apollo-androidworld-snapshots'
+
+
+def _adb_shell(serial: str, *args: str, timeout_s: int = 30) -> tuple[int, str, str]:
+  """Runs a device command: (code, stdout, stderr). A timeout comes back as code 124."""
+  try:
+    r = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, text=True,
+                       timeout=timeout_s, check=False)
+  except subprocess.TimeoutExpired:
+    return 124, '', f'timed out after {timeout_s} s'
+  return r.returncode, r.stdout, r.stderr
+
+
+def _adb_ok(serial: str, *args: str, timeout_s: int = 600) -> bool:
+  code, out, err = _adb_shell(serial, *args, timeout_s=timeout_s)
+  if code != 0:
+    print(f'  adb shell {" ".join(args)} -> {code} {(out + err).strip()[:200]}', flush=True)
+  return code == 0
+
+
+class _AdbUnsure(Exception):
+  """adb did not answer a question about the device's files: better to leave them alone."""
+
+
+def _device_entries(serial: str, path: str) -> list[str]:
+  """The names in a device folder ([] if it is missing); _AdbUnsure if adb could not tell."""
+  code, out, err = _adb_shell(serial, 'ls', '-A', path)
+  if code == 0:
+    return out.split()
+  if f'{path}: No such file' in err:
+    return []
+  raise _AdbUnsure(f'ls {path} -> {code} {(out + err).strip()[:200]}')
+
+
+def _ensure_root(serial: str) -> None:
+  """adbd must run as root to read /data/data; a cold boot brings it back as shell."""
+  if _adb_shell(serial, 'id', '-u')[1].strip() == '0':
+    return
+  try:
+    subprocess.run([_ADB_PATH.value, '-s', serial, 'root'], capture_output=True, timeout=60, check=False)
+    subprocess.run([_ADB_PATH.value, '-s', serial, 'wait-for-device'], capture_output=True, timeout=120,
+                   check=False)
+  except subprocess.TimeoutExpired:
+    pass
+  if _adb_shell(serial, 'id', '-u')[1].strip() != '0':
+    raise SnapshotsLostError(f'adb root failed on {serial}, so AndroidWorld\'s saved app data cannot be '
+                             'checked (use a Google APIs image)')
+
+
+def _refresh_copy(serial: str, snapshots: str, copy: str, old: str, tmp: str, *, keep_old: bool) -> bool:
+  """Copies snapshots to tmp, then renames it to copy. mv onto an existing folder would move into it,
+  so the copy is first moved aside to old (keep_old) or removed (empty or missing)."""
+  if not (_adb_ok(serial, 'rm', '-rf', tmp, old) and _adb_ok(serial, 'cp', '-a', snapshots, tmp)):
+    return False
+  if not (_adb_ok(serial, 'mv', copy, old) if keep_old else _adb_ok(serial, 'rm', '-rf', copy)):
+    return False
+  if not _adb_ok(serial, 'mv', tmp, copy):
+    if keep_old:
+      _adb_ok(serial, 'mv', old, copy)
+    return False
+  _adb_ok(serial, 'rm', '-rf', old)
+  return True
+
+
+def _keep_app_snapshots(serial: str, *, refresh_copy: bool) -> None:
+  """Puts AndroidWorld's saved app data back after a cold boot deleted it; refreshes the copy.
+
+  refresh_copy (at the start of a run) copies the current data over the copy, so fixes made to it by
+  hand are kept too. App folders the copy has and the device lacks are put back first, so a refresh
+  never loses one. Every copy goes to a .tmp folder and is renamed into place, so an interrupted copy
+  never stands in for a whole one. When adb cannot tell what is there, nothing is touched.
+  """
+  from android_world.env import device_constants
+
+  _ensure_root(serial)
+  snapshots = device_constants.SNAPSHOT_DATA
+  copy, old, tmp = _SNAPSHOTS_COPY, f'{_SNAPSHOTS_COPY}.old', f'{_SNAPSHOTS_COPY}.tmp'
+  try:
+    live = _device_entries(serial, snapshots)
+    saved = _device_entries(serial, copy)
+    if not saved and _device_entries(serial, old):
+      # A refresh stopped between its two renames: the previous copy is still whole.
+      if not (_adb_ok(serial, 'rm', '-rf', copy) and _adb_ok(serial, 'mv', old, copy)):
+        raise _AdbUnsure(f'could not move {old} back to {copy}')
+      saved = _device_entries(serial, copy)
+  except _AdbUnsure as e:
+    print(f'  warning: could not check AndroidWorld\'s saved app data ({e}); leaving it as it is', flush=True)
+    return
+
+  if live:
+    missing = [name for name in saved if name not in live]
+    for name in missing:
+      print(f'  {snapshots}/{name} is gone; putting back the copy', flush=True)
+      if not (_adb_ok(serial, 'rm', '-rf', f'{snapshots}/{name}.tmp')
+              and _adb_ok(serial, 'cp', '-a', f'{copy}/{name}', f'{snapshots}/{name}.tmp')
+              and _adb_ok(serial, 'mv', f'{snapshots}/{name}.tmp', f'{snapshots}/{name}')):
+        _adb_ok(serial, 'rm', '-rf', f'{snapshots}/{name}.tmp')
+        raise SnapshotsLostError(f'could not put back {snapshots}/{name} on {serial} from {copy}')
+    if refresh_copy and not _refresh_copy(serial, snapshots, copy, old, tmp, keep_old=bool(saved)):
+      _adb_ok(serial, 'rm', '-rf', tmp)
+      print(f'  warning: could not copy {snapshots} to {copy}; a cold boot would lose it', flush=True)
+    return
+  if saved:
+    print(f'  {snapshots} is gone (cold boot?); putting back the copy from {copy}', flush=True)
+    target_tmp = f'{snapshots}.tmp'
+    if (_adb_ok(serial, 'rm', '-rf', target_tmp, snapshots) and _adb_ok(serial, 'mkdir', '-p', snapshots.rsplit('/', 1)[0])
+        and _adb_ok(serial, 'cp', '-a', copy, target_tmp) and _adb_ok(serial, 'mv', target_tmp, snapshots)):
+      return
+    _adb_ok(serial, 'rm', '-rf', target_tmp)
+    raise SnapshotsLostError(f'could not put back {snapshots} on {serial} from {copy}')
+  raise SnapshotsLostError(f'AndroidWorld\'s saved app data ({snapshots}) is missing on {serial} '
+                           '(a cold boot deletes it) and there is no copy. Redo AndroidWorld\'s app setup '
+                           '(run-local.sh with AW_SETUP=1, or --perform_emulator_setup)')
+
+
 def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
   """Waits until adb sees the emulator online again; reconnects it when adb says offline."""
   deadline = time.monotonic() + timeout_s
@@ -418,6 +597,7 @@ def _prepare_device(env, serial: str) -> str:
                                timeout=30, check=False).stdout.strip() != 'device'
   if not _wait_for_device(serial):
     raise DeviceLostError(f'{serial} did not come back online')
+  _keep_app_snapshots(serial, refresh_copy=False)
   if was_offline:
     # android_env's own adb and gRPC connections do not survive the device going offline.
     env.controller.refresh_env()
@@ -484,10 +664,18 @@ def _main() -> None:
   total_cost = sum(float(r.get('cost_usd') or 0.0) for r in previous)
 
   try:
+    _keep_app_snapshots(serial, refresh_copy=True)
     _run_episodes(env, serial, suite, names, out, models, done, total_cost)
   except DeviceLostError as e:
     _write_summary(out)
     raise SystemExit(f'Stopping: {e}. Restart the emulator and run the same command again to resume.') from e
+  except InfraErrorsError as e:
+    _write_summary(out)
+    raise SystemExit(f'Stopping: {e}. Check the network and the API key, then run the same command '
+                     'again to resume.') from e
+  except SnapshotsLostError as e:
+    _write_summary(out)
+    raise SystemExit(f'Stopping: {e}. Then run the same command again to resume.') from e
   finally:
     try:
       env.close()
@@ -503,6 +691,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
   results_path = out / 'results.jsonl'
 
   started = time.monotonic()
+  infra_in_a_row = 0
   for name in names:
     for instance in range(_N_COMBINATIONS.value):
       if (name, instance) in done:
@@ -554,10 +743,12 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           shutil.rmtree(ep_dir)
         ws, artifacts = ep_dir / 'workspace', ep_dir / 'artifacts'
         goal = _goal_text(task, is_answer)
-        _write_workspace(ws, f'{name} #{instance}', goal, max_actions, timeout_s)
+        cost_cap = _task_cost_cap(max_actions)
+        _write_workspace(ws, f'{name} #{instance}', goal, max_actions, timeout_s, cost_cap)
         if _AGENT.value == 'apollo':
-          code, seconds = _run_apollo(ws, artifacts, models, serial, max_actions, timeout_s)
-          record.update(apollo_exit=code, seconds=round(seconds, 1), **_apollo_summary(artifacts))
+          code, seconds = _run_apollo(ws, artifacts, models, serial, max_actions, timeout_s, cost_cap)
+          record.update(apollo_exit=code, seconds=round(seconds, 1), cost_cap_usd=cost_cap,
+                        **_apollo_summary(artifacts))
         else:
           record.update(_run_claude_mcp(ws, artifacts, serial, goal, max_actions, timeout_s))
 
@@ -572,7 +763,11 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           env.interaction_cache = answer or ''
         score = float(task.is_successful(env))
         record['success'] = score
-      except DeviceLostError:
+        if _AGENT.value == 'apollo' and score != 1.0:
+          infra = _apollo_infra_error(record)
+          if infra:
+            record.update(error=infra, infra_error=True)
+      except (DeviceLostError, SnapshotsLostError):
         raise
       except Exception as e:  # pylint: disable=broad-exception-caught
         record['success'] = 0.0
@@ -591,6 +786,10 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
             f'apollo={record.get("apollo_status")} {record.get("error", "")}', flush=True)
       with results_path.open('a', encoding='utf-8') as f:
         f.write(json.dumps(record) + '\n')
+      infra_in_a_row = infra_in_a_row + 1 if record.get('infra_error') else 0
+      if infra_in_a_row >= _MAX_INFRA_ERRORS_IN_A_ROW:
+        raise InfraErrorsError(f'{infra_in_a_row} tasks in a row ended in an apollo infrastructure '
+                               f'error (last: …{record["error"][-200:]})')
 
   _write_summary(out)
 

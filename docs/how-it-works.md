@@ -329,6 +329,9 @@ apollo model, provider key or budget:
 | `release_device` | End the session and give the device back. |
 | `logs` | The device log since the last act (or the session), only the app's lines, with crashes pulled out and secrets masked. |
 | `save_as_test` | What the session did, as a YAML test in the tests directory, to keep a reproduced bug fixed. |
+| `ui_tree` | Every node on screen with its id, to find the code that renders it. |
+| `network` | The app's HTTP(S) requests since the last act (Android, when `acquire_device` had `captureNetwork`), redacted. |
+| `install_app` | Install a fresh build of the session's app and relaunch it, to check a fix. |
 
 `version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds, consent and model
 keys, each with a fix) work in both modes. Agent opt-ins come only from the user-level config's

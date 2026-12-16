@@ -4,8 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+<<<<<<< HEAD
+=======
+import { fileURLToPath } from 'node:url';
+>>>>>>> origin/main
 import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import { DeviceResetError, parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@apollo-run/devices';
 import { findWorkspace } from '@apollo-run/spec';
@@ -77,6 +82,8 @@ interface WorldOptions {
   app?: () => FakeAppSpec;
   /** Adds to or changes each leased driver (log capture, process ids). */
   driver?: (app: FakeApp) => void;
+  /** Runs options of the server (network capture's mitmdump). */
+  runs?: Partial<RunServiceOptions>;
 }
 
 const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
@@ -146,6 +153,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
         testOptions: { graceMs: 50 },
         userConfigPath,
         ...(opts.host ? { host: opts.host } : {}),
+        ...opts.runs,
       },
     },
   );
@@ -1752,4 +1760,159 @@ test('save_as_test: with tests: . the env, config and flows are not test paths',
   const { out } = await call<{ file: string }>(w, 'save_as_test', { session, name: 'x', file: 'checks/back.yaml' });
   assert.equal(out.file, path.join('checks', 'back.yaml'));
   await call(w, 'release_device', { session });
+});
+
+// ---- ui_tree (appolo-q7y.3) ----
+
+test('ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited', async (t) => {
+  const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  // The secret typed into the (not secure) Email field is on screen.
+  await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(obs.observation.elements, 'Email') } } });
+  const { out, result } = await call<{ tree: string; nodes: number; shown: number; foregroundApp: string }>(w, 'ui_tree', { session });
+  assert.match(out.tree, /text_field "\*\*\*" hint="Email"/);
+  assert.equal(images(result).length, 0);
+  assert.equal(out.foregroundApp, SHOP_APP);
+  assert.equal(out.shown, out.nodes);
+  assert.match(out.tree, /\[\d+\] button "Log in" id="login" @\(60,900,960,140\) clickable pkg=com\.example\.shop/);
+  assert.match(out.tree, /\n {4}\[\d+\] text_field hint="Password"/, 'children are indented under their parent');
+  assert.doesNotMatch(out.tree, new RegExp(PASSWORD));
+  const { out: few } = await call<{ tree: string; shown: number }>(w, 'ui_tree', { session, maxNodes: 2 });
+  assert.equal(few.shown, 2);
+  assert.match(few.tree, /more nodes not shown\)$/);
+  await call(w, 'release_device', { session });
+});
+
+// ---- network (appolo-q7y.4) ----
+
+const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@apollo-run/network'))), 'test-support', 'fake-mitmdump.js');
+
+test('network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it', async (t) => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(req.url?.startsWith('/missing') ? 404 : 200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise<void>((r) => server.close(() => r())));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  let proxyPort: number | undefined;
+  const detaches: number[] = [];
+  const fetchVia = (p: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const u = new URL(base + p);
+      const req = http.request({ host: '127.0.0.1', port: proxyPort, method: 'GET', path: u.href, headers: { host: u.host, authorization: 'Bearer abcdefghijkl-secret' } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve());
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  const w = await world(t, {}, {
+    driver: (app) => Object.assign(app, {
+      attachProxy: async (o: { port: number }) => {
+        proxyPort = o.port;
+      },
+      detachProxy: async () => {
+        detaches.push(proxyPort ?? 0);
+        proxyPort = undefined;
+      },
+    }),
+    runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env } } } },
+  });
+  const { out: acquired } = await call<{ session: string; networkCapture: boolean }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
+  const session = acquired.session;
+  assert.equal(acquired.networkCapture, true);
+  assert.ok(proxyPort, 'the device proxy points at the capture');
+  await fetchVia('/before?token=s3cr3tvalue');
+  await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
+  await fetchVia('/api/profile?access_token=s3cr3tvalue&q=1');
+  await fetchVia('/missing');
+  type Net = { capture: string | null; requests: { method: string; url: string; status: number }[]; matched: number; problems: string[] };
+  const { out } = await call<Net>(w, 'network', { session });
+  assert.equal(out.capture, null, out.problems.join('; '));
+  assert.deepEqual(out.requests.map((r) => [r.method, r.url.replace(base, ''), r.status]), [['GET', '/api/profile?access_token=***&q=1', 200], ['GET', '/missing', 404]]);
+  assert.doesNotMatch(JSON.stringify(out), /s3cr3tvalue|abcdefghijkl/);
+  assert.ok(proxyPort, 'the capture runs again after the call');
+  await fetchVia('/after');
+  const { out: all } = await call<Net>(w, 'network', { session, since: 'session' });
+  assert.deepEqual(all.requests.map((r) => new URL(r.url).pathname), ['/before', '/api/profile', '/missing', '/after']);
+  const { out: failed } = await call<Net>(w, 'network', { session, since: 'session', failedOnly: true });
+  assert.deepEqual(failed.requests.map((r) => r.status), [404]);
+  const before = detaches.length;
+  await call(w, 'release_device', { session });
+  assert.equal(detaches.length, before + 1, 'the proxy is reset at release');
+  assert.equal(proxyPort, undefined);
+
+  const s2 = await acquire(w);
+  const { out: off } = await call<Net>(w, 'network', { session: s2 });
+  assert.match(off.capture ?? '', /^off: .*captureNetwork: true/);
+  await call(w, 'release_device', { session: s2 });
+});
+
+test('network: captureNetwork without mitmdump, or on iOS, is refused and gives the device back', async (t) => {
+  const w = await world(t, {}, { runs: { host: { networkCapture: { command: '/nonexistent/mitmdump' } } } });
+  await refused(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true }, /captureNetwork: .*mitmdump/);
+  assert.equal(w.releases.length, 1);
+  await call(w, 'release_device', { session: await acquire(w) });
+});
+
+test('network: when mitmdump dies, the next act resets the device proxy and network says the capture stopped', async (t) => {
+  let proxyPort: number | undefined;
+  const w = await world(t, {}, {
+    driver: (app) => Object.assign(app, {
+      attachProxy: async (o: { port: number }) => {
+        proxyPort = o.port;
+      },
+      detachProxy: async () => {
+        proxyPort = undefined;
+      },
+    }),
+    runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env, FAKE_MITM_MODE: 'sigint-300' } } } },
+  });
+  const { out } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
+  // The warm-up's mitmdump also shut down after 300 ms; the session's segment does the same.
+  await new Promise((r) => setTimeout(r, 600));
+  await call(w, 'act', { session: out.session, action: { type: 'wait', seconds: 0.01 } });
+  assert.equal(proxyPort, undefined, 'the device proxy was reset');
+  const { out: net } = await call<{ capture: string | null; problems: string[] }>(w, 'network', { session: out.session });
+  assert.match(net.capture ?? '', /^stopped/);
+  assert.ok(net.problems.some((p) => /mitmdump stopped on its own/.test(p)), net.problems.join('; '));
+  await call(w, 'release_device', { session: out.session });
+});
+
+// ---- install_app (appolo-q7y.5) ----
+
+test('install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded', async (t) => {
+  const installs: { file: string; expectedAppId: string | undefined }[] = [];
+  const w = await world(t, { '.apollo/env/dev.yaml': `${APP_ENV}app_file:\n  android: ../../build/app.apk\n`, 'build/app.apk': 'apk', 'build/other.apk': 'apk' }, {
+    driver: (app) => Object.assign(app, {
+      installApp: async (file: string, o: { expectedAppId?: string }) => {
+        installs.push({ file, expectedAppId: o.expectedAppId });
+        if (file.endsWith('other.apk')) throw new Error(`app id com.example.other is not the expected ${o.expectedAppId}`);
+        return { appId: o.expectedAppId!, version: '1.2.3', build: '45' };
+      },
+    }),
+  });
+  const session = await acquire(w);
+  type Installed = { appId: string; version: string | null; file: string; launched: boolean; observation: { foregroundApp: string } };
+  const { out } = await call<Installed>(w, 'install_app', { session, file: 'build/app.apk' });
+  assert.deepEqual([out.appId, out.version, out.file, out.launched], [SHOP_APP, '1.2.3 (45)', path.join('build', 'app.apk'), true]);
+  assert.deepEqual(installs.at(-1), { file: path.join(w.root, 'build', 'app.apk'), expectedAppId: SHOP_APP });
+  assert.equal(out.observation.foregroundApp, SHOP_APP);
+  const { out: fromEnv } = await call<Installed>(w, 'install_app', { session, launch: false });
+  assert.equal(fromEnv.launched, false);
+  assert.equal(installs.at(-1)!.file, path.join(w.root, 'build', 'app.apk'));
+  const other = await w.client.callTool({ name: 'install_app', arguments: { session, file: 'build/other.apk' } });
+  assert.equal(other.isError, true);
+  assert.match(text(other), /not the expected com\.example\.shop/);
+  await refused(w, 'install_app', { session, file: '../outside.apk' }, /must stay inside/);
+  await refused(w, 'install_app', { session, file: 'build/app.apk', clearState: true }, /clear-state opt-in/);
+  await refused(w, 'install_app', { session, file: 'build/missing.apk' }, /does not exist/);
+  await call(w, 'release_device', { session });
+
+  const any = await world(t, { 'build/app.apk': 'apk' }, { userConfig: 'allow: [other-apps]\n', driver: (app) => Object.assign(app, { installApp: async () => ({ appId: OTHER_APP }) }) });
+  const s2 = await acquire(any, { app: OTHER_APP });
+  await refused(any, 'install_app', { session: s2, file: 'build/app.apk' }, /only an app a workspace env names/);
+  await call(any, 'release_device', { session: s2 });
 });

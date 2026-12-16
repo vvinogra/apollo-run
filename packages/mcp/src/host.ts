@@ -41,6 +41,8 @@
  * screenshot; whether one was is decided in one pass over all of them (`masksAny`).
  */
 import { randomBytes } from 'node:crypto';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   ACTION_VARIANTS,
@@ -63,8 +65,9 @@ import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Ob
 import type { Env } from '@appolo/providers';
 import { ALLOW_NAMES } from '@appolo/runner';
 import { createRedactor, REDACTED, secretForms } from '@appolo/security';
-import { assertRealWithin, listEnvNames, loadEnvFile, resolveEnv, secretPlaceholder, type LoadedEnv, type Workspace } from '@appolo/spec';
+import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
+import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
 import { HostLogCapture, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
@@ -313,6 +316,29 @@ export interface HostSessionsDeps {
   pendingWaitMs?: number;
 }
 
+export interface SaveAsTestRequest {
+  name: string;
+  /** Relative to the workspace tests directory. */
+  file: string;
+  /** Record numbers to keep, in this order (default: all). */
+  steps?: readonly number[];
+  visible?: readonly string[];
+  notVisible?: readonly string[];
+  tags?: readonly string[];
+  overwrite?: boolean;
+  dryRun?: boolean;
+}
+
+export interface SaveAsTestResult {
+  /** Relative to the workspace root. */
+  file: string;
+  written: boolean;
+  yaml: string;
+  warnings: string[];
+  /** Every recorded step, numbered: what `steps` picks from. */
+  recorded: string[];
+}
+
 export interface AcquireRequest {
   platform?: Platform;
   deviceId?: string;
@@ -364,6 +390,10 @@ export class HostSession {
   timer: NodeJS.Timeout | undefined;
   /** The device log capture (`logs`), set once acquire started it. */
   logs: HostLogCapture | undefined;
+  /** The acts whose device actions all ran, in order (save_as_test); at most MAX_RECORDED_ACTS. */
+  readonly recorded: RecordedAct[] = [];
+  /** Acts recorded so far, dropped ones included: the next record's `n` is this plus 1. */
+  recordedCount = 0;
 
   constructor(
     readonly id: string,
@@ -739,6 +769,15 @@ export class HostSessions {
           break;
         }
       }
+      if (error === null && performed.length > 0) {
+        // Kept for save_as_test: each target as the screen the action was judged on showed it.
+        const targetsOf = groundings.map((g) =>
+          describeTarget(g.kind === 'planner-index' || g.kind === 'element' ? g.node : 'point' in g ? namedAt(g.point, actOn) : undefined, 'point' in g ? g.point : undefined, scrub.text),
+        );
+        const kept = recordIntent(intent, scrub.text, session.packages);
+        session.recorded.push({ n: ++session.recordedCount, intent: kept.intent, targets: targetsOf, maskedFields: kept.maskedFields, sessionApps: session.appIds });
+        if (session.recorded.length > MAX_RECORDED_ACTS) session.recorded.shift();
+      }
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, scrub.text);
       return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
@@ -783,6 +822,99 @@ export class HostSessions {
       capture.marks.logs = read.end;
       return { ...result, capture: null, app: app ?? null };
     });
+  }
+
+  /**
+   * The session's recorded acts as a YAML test (host-record.ts): `steps` picks records by number
+   * (default all). The test is compiled before anything is written; it is written only inside the
+   * workspace tests directory (real paths: no symlink out), never over an existing file unless
+   * `overwrite`, and not at all with `dryRun`. Texts the agent gives go through the call's scrub.
+   */
+  async saveAsTest(session: HostSession, req: SaveAsTestRequest, ctx: HostCallContext): Promise<SaveAsTestResult> {
+    const scrub = (text: string): string => session.mask(ctx.redact(text));
+    const warnings: string[] = [];
+    const recorded = session.recorded;
+    if (recorded.length === 0) throw new HostRefusal('nothing recorded yet: only act calls whose device actions all ran are recorded');
+    let picked = recorded;
+    if (req.steps) {
+      const byN = new Map(recorded.map((r) => [r.n, r]));
+      const missing = req.steps.filter((n) => !byN.has(n));
+      if (missing.length) throw new HostRefusal(`no recorded step ${missing.join(', ')}; the recorded steps are ${recorded[0]!.n}-${recorded.at(-1)!.n} (dryRun lists them)`);
+      picked = req.steps.map((n) => byN.get(n)!);
+    }
+    const steps: SavedStep[] = [];
+    for (const r of picked) {
+      const s = stepOf(r);
+      warnings.push(...s.warnings);
+      if (s.step !== undefined) steps.push(s.step);
+    }
+    if (steps.length === 0) throw new HostRefusal(`no step can be saved: ${warnings.join('; ')}`);
+    const given = (texts: readonly string[] | undefined, what: string): string[] =>
+      (texts ?? []).map((t) => {
+        const masked = scrub(t);
+        if (masked !== t) warnings.push(`a ${what} text held a secret value and shows ${REDACTED}`);
+        return masked;
+      });
+    const name = scrub(req.name);
+    if (name !== req.name) warnings.push(`the name held a secret value and shows ${REDACTED}`);
+    const yaml = testYaml({ name, ...(req.tags ? { tags: req.tags } : {}), steps, visible: given(req.visible, 'visible'), notVisible: given(req.notVisible, 'not_visible') });
+    const recordedLines = recorded.map(recordLine);
+    const workspace = await ctx.workspace();
+    const rel = req.file.replace(/\\/g, '/');
+    if (path.isAbsolute(req.file) || rel.split('/').includes('..') || !/\.ya?ml$/i.test(rel) || rel.includes('#')) {
+      throw new HostRefusal(`file "${req.file}" must be a relative .yaml or .yml path inside the tests directory (${path.relative(workspace.root, workspace.testsDir) || '.'}), without .. or #`);
+    }
+    const file = path.resolve(workspace.testsDir, rel);
+    try {
+      await assertRealWithin(workspace.testsDir, file, `test file "${req.file}"`);
+    } catch (err) {
+      throw new HostRefusal(messageOf(err));
+    }
+    // Only where a test is listed (listTestFiles): not in a dot directory, nor in the config, env, flows or suites (tests: . puts them under the tests dir).
+    // Compared case-folded too: on a case-insensitive disk `Flows/x.yaml` is the flows directory.
+    const fold = (p: string): string => p.toLowerCase();
+    if (
+      rel.split('/').some((seg) => seg.startsWith('.') || fold(seg) === 'node_modules') ||
+      nonTestPaths(workspace).some((p) => isWithin(p, file) || isWithin(fold(p), fold(file)))
+    ) {
+      throw new HostRefusal(`file "${req.file}" is not where tests are listed (a dot directory, node_modules, or the config, env, flows or suites); pick a path under the tests directory`);
+    }
+    // a.yml (or a.YAML) next to a.yaml would be a second test with the same id.
+    const stem = (name: string): string => name.replace(/\.ya?ml$/i, '');
+    const siblings = await readdir(path.dirname(file)).catch(() => [] as string[]);
+    const twin = siblings.find((n) => n !== path.basename(file) && /\.ya?ml$/i.test(n) && stem(n) === stem(path.basename(file)));
+    if (twin !== undefined) {
+      throw new HostRefusal(`${path.relative(workspace.root, path.join(path.dirname(file), twin))} exists and has the same test id; use that file (overwrite) or another name`);
+    }
+    // Compiled as the run would compile it (the session env's variables), so a test that would not run is not written.
+    try {
+      await compileTestSource(YamlSource.parse(yaml, file), { workspace, ...(session.env ? { env: session.env } : {}) });
+    } catch (err) {
+      throw new HostRefusal(`the recorded test does not compile: ${scrub(messageOf(err))}`);
+    }
+    const shown = path.relative(workspace.root, file);
+    if (req.dryRun) return { file: shown, written: false, yaml, warnings, recorded: recordedLines };
+    if (req.overwrite && (await stat(file).then(() => true, () => false))) {
+      // Only a test is replaced: not any other YAML file that happens to sit where tests are listed.
+      // Its shape only (a test's name and steps): it may use another env's variables.
+      try {
+        (await YamlSource.read(file)).validate(TestCase);
+      } catch {
+        throw new HostRefusal(`${shown} exists and is not a test; overwrite replaces only a test: pick another file`);
+      }
+    }
+    await mkdir(path.dirname(file), { recursive: true });
+    await assertRealWithin(workspace.testsDir, file, `test file "${req.file}"`).catch((err: unknown) => {
+      throw new HostRefusal(messageOf(err));
+    });
+    try {
+      await writeFile(file, yaml, { flag: req.overwrite ? 'w' : 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new HostRefusal(`${shown} exists; pass overwrite: true to replace it, or another file`);
+      throw err;
+    }
+    this.#deps.log(`host session ${session.id}: saved ${steps.length} recorded steps as ${shown}`);
+    return { file: shown, written: true, yaml, warnings, recorded: recordedLines };
   }
 
   /**
@@ -1026,6 +1158,16 @@ function groundTargets(
 }
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+
+/**
+ * The element a touch at `p` names: the one it lands on (elementAt, so whatever is drawn on top),
+ * or its nearest ancestor with a text, label or hint (an unlabelled icon inside a labelled button
+ * names the button). None when no such element holds it (a bare container's id would hide the point).
+ */
+function namedAt(p: Point, obs: Observation): UiNode | undefined {
+  const hit = elementAt(p, obs);
+  return hit && lineage(hit, obs).find((n) => n.text || n.label || n.hint);
+}
 
 /**
  * The element a touch at `p` lands on, as far as `obs` shows: the last one in hierarchy order (a

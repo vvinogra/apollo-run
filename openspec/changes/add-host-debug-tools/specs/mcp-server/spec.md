@@ -31,22 +31,30 @@ Every line `logs` returns SHALL go through the server's redactor, the session's 
 - **THEN** logs says so, and the other host tools still work
 
 ### Requirement: Save a host session as a test
-The host session SHALL record every act whose device actions all ran, describing each target from the observation it was grounded on. `save_as_test` SHALL turn the recorded actions (all, or those picked) into a YAML test of natural-language steps, `device:` steps for network and biometric actions, and the `assert: visible` checks given, validated by the test DSL before anything is written.
+The host session SHALL record every act whose device actions all ran, describing each target from the observation it was grounded on. `save_as_test` SHALL turn the recorded actions (all, or those picked) into a YAML test of natural-language steps, `device:` steps for network and biometric actions, and the `assert: visible` / `not_visible` checks given, validated by the test DSL before anything is written. A recorded step holding a placeholder reference SHALL be left out with a warning.
 
 #### Scenario: Reproduction kept as a test
 - **WHEN** the agent taps "Sign in", types into the Email field and calls save_as_test with an assert
 - **THEN** the written test has steps naming "Sign in" and the Email field, the assert, and it compiles
 
 ### Requirement: Saved tests stay in the tests directory
-`save_as_test` SHALL write only inside the workspace tests directory and SHALL NOT replace an existing file unless asked. It SHALL write no value the session masked: a masked text stays `***` and is reported as a warning.
+`save_as_test` SHALL write only where tests are listed (inside the tests directory, outside dot directories, node_modules and the config, env, flows and suites, case-insensitively), SHALL NOT write a second file with an existing test's id, and SHALL NOT replace an existing file unless asked, and then only a test. It SHALL write no value the session masked: a masked text stays `***` and is reported as a warning.
 
 #### Scenario: Path outside the tests directory
 - **WHEN** save_as_test names `../app/src/x.yaml` or an absolute path
 - **THEN** the call is refused and nothing is written
 
+#### Scenario: Overwrite of a non-test file
+- **WHEN** save_as_test names an existing YAML file that is not a test, with overwrite
+- **THEN** the call is refused and the file is unchanged
+
 #### Scenario: Existing test
 - **WHEN** the named file exists and overwrite is not set
 - **THEN** the call is refused and the file is unchanged
+
+#### Scenario: Dry run
+- **WHEN** save_as_test is called with dryRun
+- **THEN** it returns the YAML and the numbered recorded steps and writes nothing
 
 #### Scenario: Refused action
 - **WHEN** an act was refused or its device action failed

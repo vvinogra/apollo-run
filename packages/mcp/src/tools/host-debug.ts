@@ -1,6 +1,7 @@
 /**
  * Host-agent debugging tools, next to observe and act (./host.ts): `logs` reads the session
- * device's log, filtered to the session's app and masked. See `../host-logs.ts`.
+ * device's log, filtered to the session's app and masked (`../host-logs.ts`); `save_as_test`
+ * writes the session's recorded acts as a YAML test (`../host-record.ts`).
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
@@ -64,5 +65,61 @@ export const logsTool = defineTool({
       hostContext(ctx),
     );
     return { session: session.id, app: result.app, lines: result.lines, matched: result.matched, truncated: result.truncated, crashes: result.crashes, capture: result.capture };
+  },
+});
+
+const Text = z.string().min(1).max(200);
+
+export const saveAsTestTool = defineTool({
+  name: 'save_as_test',
+  title: 'Save the host session\'s steps as a test',
+  description:
+    'Write what this host session did as an appolo YAML test, to keep a reproduced bug or a checked flow as a regression test. ' +
+    'Every act whose device actions all ran is recorded, with its target described from the screen (text, label or id, and a kind ' +
+    'of element): it becomes a natural-language step ("Tap the \\"Sign in\\" button", "Type \\"ada@example.com\\" in the \\"Email\\" field"); ' +
+    'set_network and biometric become deterministic device: steps; a step holding a ${variables|secrets|params|memory.*} reference is left out (a test would replace it); name and the visible/notVisible texts may use such references on purpose. `steps` picks recorded steps by number (dryRun lists them), ' +
+    '`visible` / `notVisible` add assert: checks at the end. The test is compiled first and written only inside the workspace tests ' +
+    'directory (not a dot directory, config, env, flows or suites), never over an existing file unless overwrite (which replaces only a test). Masked values stay *** and are listed in warnings (use ${secrets.*} ' +
+    'placeholders there). dryRun returns the YAML without writing. Run it with run_test.',
+  input: z.object({
+    session: SessionArg,
+    name: Text.describe('The test\'s name'),
+    file: z.string().min(1).max(300).describe('Path of the new test file, relative to the tests directory, ending in .yaml or .yml (e.g. bugs/cart-crash.yaml)'),
+    steps: z.array(z.number().int().min(1)).min(1).max(500).optional().describe('Recorded step numbers to keep, in order (default all)'),
+    visible: z.array(Text).max(20).optional().describe('Texts that must be visible at the end (assert: visible)'),
+    notVisible: z.array(Text).max(20).optional().describe('Texts that must not be visible at the end (assert: not_visible)'),
+    tags: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,40}$/)).max(10).optional(),
+    overwrite: z.boolean().optional().describe('Replace an existing file (default false)'),
+    dryRun: z.boolean().optional().describe('Return the YAML and the recorded steps without writing'),
+  }),
+  output: z.object({
+    session: z.string(),
+    /** Relative to the workspace root. */
+    file: z.string(),
+    written: z.boolean(),
+    yaml: z.string(),
+    warnings: z.array(z.string()),
+    /** Every recorded step, numbered. */
+    recorded: z.array(z.string()),
+  }),
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.saveAsTest(
+      session,
+      {
+        name: input.name,
+        file: input.file,
+        ...(input.steps ? { steps: input.steps } : {}),
+        ...(input.visible ? { visible: input.visible } : {}),
+        ...(input.notVisible ? { notVisible: input.notVisible } : {}),
+        ...(input.tags ? { tags: input.tags } : {}),
+        ...(input.overwrite ? { overwrite: true } : {}),
+        ...(input.dryRun ? { dryRun: true } : {}),
+      },
+      hostContext(ctx),
+    );
+    return { session: session.id, ...result };
   },
 });

@@ -1,7 +1,7 @@
 import type { AnyTool } from '../registry.js';
 import { diagnoseTool } from './diagnose.js';
 import { acquireDeviceTool, actTool, listDevicesTool, observeTool, releaseDeviceTool } from './host.js';
-import { logsTool } from './host-debug.js';
+import { logsTool, saveAsTestTool } from './host-debug.js';
 import { inspectTraceTool } from './inspect-trace.js';
 import { listTestsTool } from './list-tests.js';
 import { getRunTool, runSuiteTool, runTestTool, stopRunTool } from './run.js';
@@ -24,6 +24,7 @@ export const BUILTIN_TOOLS: readonly AnyTool[] = [
   actTool,
   releaseDeviceTool,
   logsTool,
+  saveAsTestTool,
   diagnoseTool,
 ];
 
@@ -40,6 +41,7 @@ export {
   releaseDeviceTool,
   runSuiteTool,
   runTestTool,
+  saveAsTestTool,
   stopRunTool,
   versionTool,
 };

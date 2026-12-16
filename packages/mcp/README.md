@@ -152,6 +152,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
 | `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own, masked | read-only, closed-world |
+| `save_as_test` | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
 To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
@@ -399,6 +400,23 @@ it; `release_device { session }` gives it back.
   values, JWTs, values of keys naming a secret), and is cut at 1,000 characters. A driver that
   cannot capture logs, or a capture that fails to start, leaves `capture` saying why; the other
   tools still work.
+- **Save as test.** Every `act` whose device actions all ran is recorded (at most 500 per session),
+  each target described from the screen it was judged on: its text, label or hint, else its id,
+  and a kind of element from its role (button, field, switch, ...), all through the session's
+  scrub, and so are the action's own strings (typed text, URL, key, locale, app ids, permission
+  names, each cut at 2,000 characters). A field is named by its label or hint, not its contents.
+  A recorded step holding a `${variables|secrets|params|memory.*}` reference is left out with a
+  warning, since the test would replace it; `name` and the assert texts may use references on purpose.
+  `save_as_test { session, name, file, steps?, visible?, notVisible?, tags?, overwrite?,
+  dryRun? }` turns them into a test: natural-language steps (`Tap the "Log in" button`, `Type
+  "ada@example.com" in the "Email" field`), `device: {network: ...}` and `device: {biometric: ...}`
+  for set_network and biometric, then `assert: visible` / `not_visible` for the texts given. The
+  YAML is compiled like a run compiles it (the session env) before anything is written; `file` is
+  a relative `.yaml` or `.yml` path inside the tests directory (no `..`, `#`, absolute path, symlink
+  out, dot directory, config, env, flows or suites, nor a file with an existing test's id in another extension or case),
+  and an existing file is replaced only with `overwrite`, and only when it is a test (a test's shape). A masked value stays `***` and is named in
+  `warnings`, and so is a target that was a bare point. `dryRun` returns the YAML and the numbered
+  `recorded` steps without writing.
 - **Observe.** Waits for the screen to be stable, then returns the foreground app, the screen size
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then

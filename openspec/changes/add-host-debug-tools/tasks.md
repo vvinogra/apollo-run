@@ -5,9 +5,9 @@
 - [x] 1.4 Tests
 
 ## 2. Save as test (appolo-q7y.2)
-- [ ] 2.1 Record each act whose device actions all ran, with its targets described from the observation it was grounded on
-- [ ] 2.2 `save_as_test` tool: steps to natural language and `device:` steps, asserts, validated by the test DSL, written inside the tests dir, no overwrite unless asked, dryRun
-- [ ] 2.3 Tests
+- [x] 2.1 Record each act whose device actions all ran, with its targets described from the observation it was grounded on
+- [x] 2.2 `save_as_test` tool: steps to natural language and `device:` steps, asserts, validated by the test DSL, written inside the tests dir, no overwrite unless asked, dryRun
+- [x] 2.3 Tests
 
 ## 3. UI tree (appolo-q7y.3)
 - [ ] 3.1 `ui_tree` tool over a fresh observation, masked, with a node limit

@@ -30,7 +30,7 @@ const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no PO
 /** Every tool a host sees, in order (BUILTIN_TOOLS is checked against it too). */
 const EXPECTED_TOOLS = [
   'version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run', 'inspect_trace',
-  'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'diagnose',
+  'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'diagnose',
 ];
 
 const FILES: Record<string, string> = {

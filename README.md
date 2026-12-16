@@ -147,12 +147,34 @@ VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_serve
 | Mode | Tools | What happens |
 | --- | --- | --- |
 | **1. Run YAML tests** | `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then apollo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
-| **2. Drive the device itself** | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No apollo API key or budget is needed. Every action goes through the same safety checks as a run. |
+| **2. Drive the device itself** (host mode) | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No apollo API key or budget is needed. |
+| Host-mode debugging | `logs`, `ui_tree`, `network`, `install_app`, `save_as_test` | Read the app's own log lines and crashes, the full view tree and the app's HTTP requests; install a new build; save what the agent did as a YAML test. |
 | Both | `diagnose`, `version` | `diagnose` checks the machine and says how to fix each problem. |
 
-Things to ask your agent: *"write a login test for my app and run it on the emulator"*, *"the checkout test fails, find out why and fix it"*, *"open the app and check the settings screen in dark mode"*.
+**Skills** (added by `--with-skills`) tell the agent how to use the tools for a whole task: `apollo-reproduce-bug` turns a bug report into evidence and a failing test, `apollo-fix-app` fixes the code, installs the new build and proves the fix with a passing run. `apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli` cover writing tests, fixing failures and the CLI.
 
-Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. See [packages/mcp/README.md](packages/mcp/README.md).
+**A typical session.** You ask *"users say the app crashes when they apply a promo code; reproduce it on the emulator, fix it and add a test"*. The agent:
+
+1. `acquire_device` and taps through checkout with `observe` and `act`, until the app crashes.
+2. `logs` returns the stack trace, `network` shows the server's reply, and the agent finds the cause in the code.
+3. `save_as_test` writes `.apollo/tests/checkout/promo-code.yaml` from the steps it took.
+4. It fixes the code, rebuilds, `install_app`, repeats the steps and checks the screen and the log.
+5. `release_device`, then `run_test` on the new test: it passes, and it runs in CI from now on.
+
+The full walkthrough, with the tool calls, is in [docs/mcp.md](docs/mcp.md#example-from-a-bug-report-to-a-tested-fix).
+
+**Why not let the agent run `adb` or `simctl` itself?** A coding agent with a shell can tap coordinates and pull screenshots, but:
+
+- **It taps the right thing.** `observe` gives a short numbered element list with the screenshot, so the agent taps `[12] "Sign in"`, not a guessed pixel. Before each action `act` looks at the screen again: a target that moved is followed, one that is gone is refused, and nothing is sent.
+- **It stays inside your app.** Leaving the app, deep links, clearing data, permissions, device settings and biometrics are refused unless you allow them in your own config. There is no device shell: commands go through an allowlist, and on Android they are locked to your app.
+- **No collisions.** Devices are leased with locks, so two agents, or an agent and a test run, never drive the same phone.
+- **Useful, safe output.** `logs` keeps your app's lines and pulls out crashes; `network` lists its requests with no proxy setup. Secrets, tokens and JWTs are masked, and every result has a size limit.
+- **One interface for both platforms**: Android emulators and phones, iOS simulators and iPhones.
+- **The work is kept.** `save_as_test` turns a debugging session into a regression test that runs in CI.
+
+[docs/mcp.md](docs/mcp.md#why-not-let-the-agent-run-adb-or-simctl-itself) compares the two point by point, and covers setup per client and what you control.
+
+Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. Host mode never types secrets: tests that log in run through `run_test`. See [packages/mcp/README.md](packages/mcp/README.md) for every tool's arguments and limits.
 
 ## How it compares
 
@@ -176,6 +198,7 @@ The table compares the two projects as they were in December 2026, when apollo-r
 ## Learn more
 
 - [How it works](docs/how-it-works.md): from a YAML test to the reports, part by part.
+- [Using it from a coding agent](docs/mcp.md): MCP setup, both modes, skills, an example session, and why it beats raw `adb`.
 - [iOS real devices](docs/ios-real-devices.md): signing the runner for an iPhone or iPad.
 - [Releasing](docs/releasing.md): how the npm package is built and published.
 - [CLI reference](packages/cli/README.md), [MCP server](packages/mcp/README.md), [drivers](drivers/README.md).

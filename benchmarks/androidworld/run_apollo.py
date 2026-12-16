@@ -66,7 +66,14 @@ _PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'apollo agent
 _STEP_FACTOR = flags.DEFINE_float(
     'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
 )
-_MAX_COST_PER_TASK = flags.DEFINE_float('max_cost_usd_per_task', 1.0, 'apollo cost cap per task.')
+# A flat $1 stopped the long multi-item tasks (60 actions at about $0.02 each) before their action cap.
+_COST_PER_ACTION_USD = 0.05
+_MIN_TASK_COST_USD = 1.0
+_MAX_COST_PER_TASK = flags.DEFINE_float(
+    'max_cost_usd_per_task', None,
+    f'apollo cost cap per task (default: ${_COST_PER_ACTION_USD:.2f} per allowed action, at least '
+    f'${_MIN_TASK_COST_USD:.0f}).'
+)
 _MAX_TOTAL_COST = flags.DEFINE_float('max_total_cost_usd', 50.0, 'Stop starting tasks past this total.')
 _AGENT = flags.DEFINE_enum(
     'agent', 'apollo', ['apollo', 'claude_mcp'],
@@ -211,8 +218,30 @@ def _apollo_summary(artifacts: pathlib.Path) -> dict:
   }
 
 
+def _task_cost_cap(max_actions: int) -> float:
+  """One task's cost cap: --max_cost_usd_per_task, or a price per allowed action (at least $1)."""
+  if _MAX_COST_PER_TASK.value is not None:
+    return _MAX_COST_PER_TASK.value
+  return max(_MIN_TASK_COST_USD, round(_COST_PER_ACTION_USD * max_actions, 2))
+
+
+def _apollo_infra_error(record: dict) -> str | None:
+  """Why an unsuccessful apollo episode says nothing about the agent, or None.
+
+  Exit 2 is apollo's infrastructure exit (the model API unreachable or still failing after its retries,
+  the device lost, ...); without a summary.json apollo did not get as far as a result. Such an episode
+  is a harness error, so a resumed run tries it again instead of keeping a 0 the agent never earned.
+  """
+  code = record.get('apollo_exit')
+  if code == 2:
+    return f'apollo infra error: {record.get("apollo_message") or "exit 2"}'
+  if record.get('apollo_status') is None:
+    return f'apollo exited {code} without a result'
+  return None
+
+
 def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path, serial: str,
-                max_actions: int, timeout_s: int) -> tuple[int, float]:
+                max_actions: int, timeout_s: int, cost_cap: float) -> tuple[int, float]:
   cmd = [
       'node', _APOLLO_BIN.value, 'run',
       '--models', str(models),
@@ -223,8 +252,10 @@ def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path,
       '--retries', '0',
       '--max-actions', str(max_actions),
       '--timeout-s', str(timeout_s),
-      '--max-cost-usd', str(_MAX_COST_PER_TASK.value),
-      '--max-run-cost-usd', str(_MAX_COST_PER_TASK.value),
+      '--max-cost-usd', str(cost_cap),
+      # Above the test's cap, so the test's own cap is what stops it: a failed test (exit 1), where
+      # the run's cap would end it as an infrastructure exit (2), which counts as a harness error.
+      '--max-run-cost-usd', str(round(cost_cap * 1.5, 2)),
   ]
   cmd += ['--allow', ','.join(ALLOW)]
   env = dict(os.environ, APOLLO_ALLOW_HELPER_INSTALL='1')
@@ -389,6 +420,15 @@ class DeviceLostError(RuntimeError):
   """The emulator did not come back: every later task would fail the same way, so the run stops."""
 
 
+# Infra errors in a row before the run stops: most likely the network or the API key, and every later
+# task would end the same way after its AndroidWorld setup.
+_MAX_INFRA_ERRORS_IN_A_ROW = 3
+
+
+class InfraErrorsError(RuntimeError):
+  """apollo kept ending with infrastructure errors (network, API key): the run stops."""
+
+
 def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
   """Waits until adb sees the emulator online again; reconnects it when adb says offline."""
   deadline = time.monotonic() + timeout_s
@@ -488,6 +528,10 @@ def _main() -> None:
   except DeviceLostError as e:
     _write_summary(out)
     raise SystemExit(f'Stopping: {e}. Restart the emulator and run the same command again to resume.') from e
+  except InfraErrorsError as e:
+    _write_summary(out)
+    raise SystemExit(f'Stopping: {e}. Check the network and the API key, then run the same command '
+                     'again to resume.') from e
   finally:
     try:
       env.close()
@@ -503,6 +547,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
   results_path = out / 'results.jsonl'
 
   started = time.monotonic()
+  infra_in_a_row = 0
   for name in names:
     for instance in range(_N_COMBINATIONS.value):
       if (name, instance) in done:
@@ -556,8 +601,10 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
         goal = _goal_text(task, is_answer)
         _write_workspace(ws, f'{name} #{instance}', goal, max_actions, timeout_s)
         if _AGENT.value == 'apollo':
-          code, seconds = _run_apollo(ws, artifacts, models, serial, max_actions, timeout_s)
-          record.update(apollo_exit=code, seconds=round(seconds, 1), **_apollo_summary(artifacts))
+          cost_cap = _task_cost_cap(max_actions)
+          code, seconds = _run_apollo(ws, artifacts, models, serial, max_actions, timeout_s, cost_cap)
+          record.update(apollo_exit=code, seconds=round(seconds, 1), cost_cap_usd=cost_cap,
+                        **_apollo_summary(artifacts))
         else:
           record.update(_run_claude_mcp(ws, artifacts, serial, goal, max_actions, timeout_s))
 
@@ -572,6 +619,10 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           env.interaction_cache = answer or ''
         score = float(task.is_successful(env))
         record['success'] = score
+        if _AGENT.value == 'apollo' and score != 1.0:
+          infra = _apollo_infra_error(record)
+          if infra:
+            record.update(error=infra, infra_error=True)
       except DeviceLostError:
         raise
       except Exception as e:  # pylint: disable=broad-exception-caught
@@ -591,6 +642,10 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
             f'apollo={record.get("apollo_status")} {record.get("error", "")}', flush=True)
       with results_path.open('a', encoding='utf-8') as f:
         f.write(json.dumps(record) + '\n')
+      infra_in_a_row = infra_in_a_row + 1 if record.get('infra_error') else 0
+      if infra_in_a_row >= _MAX_INFRA_ERRORS_IN_A_ROW:
+        raise InfraErrorsError(f'{infra_in_a_row} tasks in a row ended in an apollo infrastructure '
+                               f'error (last: {record["error"][:200]})')
 
   _write_summary(out)
 

@@ -35,12 +35,12 @@ test('readiness fails within the timeout with a named cause', async () => {
   await assert.rejects(awaitDriverReady(down, { platform: 'android', timeoutMs: 1_000, processExited: () => 'instrumentation crashed' }), { reason: 'process_exited' });
 });
 
-test('default readiness timeout is 60 s; APPOLO_READINESS_TIMEOUT_MS overrides it when valid', async () => {
+test('default readiness timeout is 60 s; APOLLO_READINESS_TIMEOUT_MS overrides it when valid', async () => {
   const { DEFAULT_READINESS_TIMEOUT_MS, readinessTimeoutFromEnv } = await import('../core/readiness.js');
   assert.equal(DEFAULT_READINESS_TIMEOUT_MS, 60_000);
   assert.equal(readinessTimeoutFromEnv({}), 60_000);
-  assert.equal(readinessTimeoutFromEnv({ APPOLO_READINESS_TIMEOUT_MS: '120000' }), 120_000);
-  for (const bad of ['', '0', '-5', '1.5', 'abc', '1e9']) assert.equal(readinessTimeoutFromEnv({ APPOLO_READINESS_TIMEOUT_MS: bad }), 60_000, bad);
+  assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: '120000' }), 120_000);
+  for (const bad of ['', '0', '-5', '1.5', 'abc', '1e9']) assert.equal(readinessTimeoutFromEnv({ APOLLO_READINESS_TIMEOUT_MS: bad }), 60_000, bad);
 });
 
 test('each readiness poll waits at most 15 s, and never past the budget', async () => {
@@ -77,10 +77,10 @@ test('stale UiAutomation on the second run: readiness fails, driver restarts the
   assert.equal(instr.length, 2, 'instrumentation restarted once');
   assert.ok(instr[0]!.hasExited(), 'first instrumentation was killed');
   const cmds = host.adbCommands();
-  assert.ok(cmds.filter((c) => c === 'shell pm clear app.appolo.android.test').length >= 2, 'test package cleared before the restart');
+  assert.ok(cmds.filter((c) => c === 'shell pm clear app.apollo.android.test').length >= 2, 'test package cleared before the restart');
   // The instrumentation runs in the target package's process, so that is the one to wait for.
-  assert.ok(cmds.includes('shell pidof app.appolo.android'), 'waited for the old process instead of sleeping');
-  assert.ok(!cmds.includes('shell pidof app.appolo.android.test'), 'not the test package, which never has its own process');
+  assert.ok(cmds.includes('shell pidof app.apollo.android'), 'waited for the old process instead of sleeping');
+  assert.ok(!cmds.includes('shell pidof app.apollo.android.test'), 'not the test package, which never has its own process');
   await driver.dispose();
 });
 

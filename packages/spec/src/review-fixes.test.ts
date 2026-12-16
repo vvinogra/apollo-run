@@ -47,10 +47,10 @@ test('substitute: inserted values are not re-substituted and leftover references
 
 test('a params row cannot reference params; flow with: values are substituted once at the call site', async () => {
   const root = await makeTree({
-    '.appolo/env/dev.yaml': yaml('variables:', '  host: dev.example.com', 'secrets:', '  pw: ${PW}'),
-    '.appolo/flows/echo.yaml': yaml('params: { msg: null, d: "${variables.host}" }', 'steps: ["Say ${params.msg} at ${params.d}"]'),
-    '.appolo/tests/row.yaml': yaml('name: r', 'params:', '  - { zip: "1", ref: "${params.zip}" }', 'steps: ["x ${params.ref}"]'),
-    '.appolo/tests/flow.yaml': yaml(
+    '.apollo/env/dev.yaml': yaml('variables:', '  host: dev.example.com', 'secrets:', '  pw: ${PW}'),
+    '.apollo/flows/echo.yaml': yaml('params: { msg: null, d: "${variables.host}" }', 'steps: ["Say ${params.msg} at ${params.d}"]'),
+    '.apollo/tests/row.yaml': yaml('name: r', 'params:', '  - { zip: "1", ref: "${params.zip}" }', 'steps: ["x ${params.ref}"]'),
+    '.apollo/tests/flow.yaml': yaml(
       'name: f',
       'params: [{ m: "${variables.host}" }]',
       'steps:',
@@ -60,12 +60,12 @@ test('a params row cannot reference params; flow with: values are substituted on
   });
   const workspace = workspaceAt(root);
   const env = await resolveEnv(workspace, 'dev', { processEnv: { PW: 'hunter2' } });
-  const err = await compileTestFile(path.join(root, '.appolo/tests/row.yaml'), { workspace, env }).catch((e: unknown) => e);
+  const err = await compileTestFile(path.join(root, '.apollo/tests/row.yaml'), { workspace, env }).catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);
   assert.equal(err.issues[0]!.field, 'params[0].ref');
   assert.match(err.message, /a params row cannot use params/);
 
-  const [c] = await compileTestFile(path.join(root, '.appolo/tests/flow.yaml'), { workspace, env });
+  const [c] = await compileTestFile(path.join(root, '.apollo/tests/flow.yaml'), { workspace, env });
   assert.deepEqual(c!.steps.map(text), ['Say dev.example.com ${secrets.pw} at dev.example.com']);
   assert.deepEqual(c!.secrets, ['pw']);
 });
@@ -73,8 +73,8 @@ test('a params row cannot reference params; flow with: values are substituted on
 // Finding 3: unquoted numbers keep their source text.
 test('params rows and flow with: values keep the source text of numbers', async () => {
   const root = await makeTree({
-    '.appolo/flows/card.yaml': yaml('params: { c: null, n: 007 }', 'steps: ["Card ${params.c} pin ${params.n}"]'),
-    '.appolo/tests/t.yaml': yaml(
+    '.apollo/flows/card.yaml': yaml('params: { c: null, n: 007 }', 'steps: ["Card ${params.c} pin ${params.n}"]'),
+    '.apollo/tests/t.yaml': yaml(
       'name: t ${params.zip}',
       'params:',
       '  - { zip: 01234, card: 1234567890123456789, rate: 1.50, ok: true }',
@@ -85,7 +85,7 @@ test('params rows and flow with: values keep the source text of numbers', async 
     ),
   });
   const workspace = workspaceAt(root);
-  const [c] = await compileTestFile(path.join(root, '.appolo/tests/t.yaml'), { workspace });
+  const [c] = await compileTestFile(path.join(root, '.apollo/tests/t.yaml'), { workspace });
   assert.equal(c!.name, 't 01234');
   assert.deepEqual(c!.params, { zip: '01234', card: '1234567890123456789', rate: '1.50', ok: 'true' });
   assert.deepEqual(c!.steps.map(text), ['Zip 01234 1.50 true', 'Card 1234567890123456789 pin 007']);
@@ -94,20 +94,20 @@ test('params rows and flow with: values keep the source text of numbers', async 
 // Finding 4: ids keep the relative path, and duplicates fail the plan.
 test('test ids are unique per path; x.yaml next to x.yml fails planRun', async () => {
   const root = await makeTree({
-    '.appolo/tests/a b.yaml': yaml('name: n1', 'steps: [x]'),
-    '.appolo/tests/a-b.yaml': yaml('name: n2', 'steps: [x]'),
-    '.appolo/tests/a/b.yaml': yaml('name: n3', 'steps: [x]'),
-    '.appolo/tests/a__b.yaml': yaml('name: n4', 'steps: [x]'),
-    '.appolo/tests/x.test.yaml': yaml('name: n5', 'steps: [x]'),
-    '.appolo/tests/x-test.yaml': yaml('name: n6', 'steps: [x]'),
+    '.apollo/tests/a b.yaml': yaml('name: n1', 'steps: [x]'),
+    '.apollo/tests/a-b.yaml': yaml('name: n2', 'steps: [x]'),
+    '.apollo/tests/a/b.yaml': yaml('name: n3', 'steps: [x]'),
+    '.apollo/tests/a__b.yaml': yaml('name: n4', 'steps: [x]'),
+    '.apollo/tests/x.test.yaml': yaml('name: n5', 'steps: [x]'),
+    '.apollo/tests/x-test.yaml': yaml('name: n6', 'steps: [x]'),
   });
   const plan = await planRun({ workspace: workspaceAt(root) });
   const ids = plan.selected.map((t) => t.id).sort();
   assert.deepEqual(ids, ['a b', 'a-b', 'a/b', 'a__b', 'x-test', 'x.test']);
 
   const dup = await makeTree({
-    '.appolo/tests/a.yaml': yaml('name: a', 'steps: [x]'),
-    '.appolo/tests/a.yml': yaml('name: dup', 'steps: [x]'),
+    '.apollo/tests/a.yaml': yaml('name: a', 'steps: [x]'),
+    '.apollo/tests/a.yml': yaml('name: dup', 'steps: [x]'),
   });
   await assert.rejects(planRun({ workspace: workspaceAt(dup) }), /test id "a" is also used by/);
 });
@@ -150,9 +150,9 @@ test('scrubDeep handles buffers, typed arrays, errors, maps and sets', () => {
 // Finding 7: only secrets used by selected tests must be set.
 test('planRun fails only for unset secrets that selected tests use', async () => {
   const root = await makeTree({
-    '.appolo/env/dev.yaml': yaml('secrets:', '  pw: ${PW}', '  token: ${TOKEN}'),
-    '.appolo/tests/a.yaml': yaml('name: a', 'tags: [smoke]', 'steps: ["Type ${secrets.pw}"]'),
-    '.appolo/tests/b.yaml': yaml('name: b', 'tags: [api]', 'steps: ["Use ${secrets.token}"]'),
+    '.apollo/env/dev.yaml': yaml('secrets:', '  pw: ${PW}', '  token: ${TOKEN}'),
+    '.apollo/tests/a.yaml': yaml('name: a', 'tags: [smoke]', 'steps: ["Type ${secrets.pw}"]'),
+    '.apollo/tests/b.yaml': yaml('name: b', 'tags: [api]', 'steps: ["Use ${secrets.token}"]'),
   });
   const workspace = workspaceAt(root);
   const plan = await planRun({ workspace, tags: ['smoke'], processEnv: { PW: 'hunter2' } });
@@ -167,9 +167,9 @@ test('planRun fails only for unset secrets that selected tests use', async () =>
 // Finding 8: filter before compiling; CLI filters narrow a suite.
 test('planRun: errors in tests left out by tags or platform do not fail the run', async () => {
   const root = await makeTree({
-    '.appolo/tests/good.yaml': yaml('name: good', 'tags: [smoke]', 'steps: [x]'),
-    '.appolo/tests/broken.yaml': yaml('name: broken', 'tags: [wip]', 'steps: ["${variables.nope}"]'),
-    '.appolo/tests/ios.yaml': yaml('name: ios only', 'platforms: [ios]', 'tags: [smoke]', 'steps: ["${params.nope}"]'),
+    '.apollo/tests/good.yaml': yaml('name: good', 'tags: [smoke]', 'steps: [x]'),
+    '.apollo/tests/broken.yaml': yaml('name: broken', 'tags: [wip]', 'steps: ["${variables.nope}"]'),
+    '.apollo/tests/ios.yaml': yaml('name: ios only', 'platforms: [ios]', 'tags: [smoke]', 'steps: ["${params.nope}"]'),
   });
   const workspace = workspaceAt(root);
   const plan = await planRun({ workspace, excludeTags: ['wip'], platform: 'android' });
@@ -180,11 +180,11 @@ test('planRun: errors in tests left out by tags or platform do not fail the run'
 
 test('planRun: --tag and selectors narrow a suite instead of extending it', async () => {
   const root = await makeTree({
-    '.appolo/suites/smoke.yaml': yaml('name: smoke', 'tests: ["auth/**"]', 'tags: [smoke]'),
-    '.appolo/tests/auth/a.yaml': yaml('name: a', 'tags: [smoke, fast]', 'steps: [x]'),
-    '.appolo/tests/auth/b.yaml': yaml('name: b', 'tags: [smoke]', 'steps: [x]'),
-    '.appolo/tests/auth/c.yaml': yaml('name: c', 'tags: [fast]', 'steps: [x]'),
-    '.appolo/tests/shop/d.yaml': yaml('name: d', 'tags: [smoke, fast]', 'steps: [x]'),
+    '.apollo/suites/smoke.yaml': yaml('name: smoke', 'tests: ["auth/**"]', 'tags: [smoke]'),
+    '.apollo/tests/auth/a.yaml': yaml('name: a', 'tags: [smoke, fast]', 'steps: [x]'),
+    '.apollo/tests/auth/b.yaml': yaml('name: b', 'tags: [smoke]', 'steps: [x]'),
+    '.apollo/tests/auth/c.yaml': yaml('name: c', 'tags: [fast]', 'steps: [x]'),
+    '.apollo/tests/shop/d.yaml': yaml('name: d', 'tags: [smoke, fast]', 'steps: [x]'),
   });
   const workspace = workspaceAt(root);
   const ids = async (o: object): Promise<string[]> => (await planRun({ workspace, suite: 'smoke', ...o })).selected.map((t) => t.id);
@@ -201,7 +201,7 @@ test('glob: invalid ranges are selector errors; nested braces parse with depth',
   assert.equal(matchesGlob('{a,b{c,d}}.yaml', 'a.yaml'), true);
   assert.equal(matchesGlob('{a,b{c,d}}.yaml', 'b.yaml'), false);
   assert.equal(matchesGlob('{x,[,}]}.yaml', ',.yaml'), true);
-  const root = await makeTree({ '.appolo/tests/a.yaml': yaml('name: a', 'steps: [x]') });
+  const root = await makeTree({ '.apollo/tests/a.yaml': yaml('name: a', 'steps: [x]') });
   await assert.rejects(selectTestFiles(workspaceAt(root), ['[z-a]*']), GlobError);
 });
 
@@ -209,9 +209,9 @@ test('glob: invalid ranges are selector errors; nested braces parse with depth',
 test('symlinks out of the workspace are refused by listing, selectors and flows alike', async () => {
   const outside = await makeTree({ 'evil.yaml': yaml('name: evil', 'steps: [x]'), 'f.yaml': yaml('steps: [x]') });
   const root = await makeTree({
-    '.appolo/tests/ok.yaml': yaml('name: ok', 'steps: [x]'),
-    '.appolo/tests/shared/real.yaml': yaml('name: real', 'steps: [x]'),
-    '.appolo/tests/f.yaml': yaml('name: f', 'steps: [{ flow: evil }]'),
+    '.apollo/tests/ok.yaml': yaml('name: ok', 'steps: [x]'),
+    '.apollo/tests/shared/real.yaml': yaml('name: real', 'steps: [x]'),
+    '.apollo/tests/f.yaml': yaml('name: f', 'steps: [{ flow: evil }]'),
     'common/c.yaml': yaml('name: c', 'steps: [x]'),
   });
   const ws = workspaceAt(root);
@@ -229,8 +229,8 @@ test('symlinks out of the workspace are refused by listing, selectors and flows 
 
 test('a flow reached under two names (symlink) is still a cycle', async () => {
   const root = await makeTree({
-    '.appolo/flows/loop.yaml': yaml('steps:', '  - flow: alias'),
-    '.appolo/tests/t.yaml': yaml('name: t', 'steps:', '  - flow: loop'),
+    '.apollo/flows/loop.yaml': yaml('steps:', '  - flow: alias'),
+    '.apollo/tests/t.yaml': yaml('name: t', 'steps:', '  - flow: loop'),
   });
   const ws = workspaceAt(root);
   await symlink(path.join(ws.flowsDir, 'loop.yaml'), path.join(ws.flowsDir, 'alias.yaml'));
@@ -243,7 +243,7 @@ test('a flow reached under two names (symlink) is still a cycle', async () => {
 // Finding 11: overlapping dirs and `paths: null`.
 test('tests: . does not pick up flows, env, suites or the config; paths: null is accepted', async () => {
   const root = await makeTree({
-    'appolo.config.yaml': yaml('paths:', '  tests: .', '  flows: flows', '  env: env', '  suites: suites'),
+    'apollo.config.yaml': yaml('paths:', '  tests: .', '  flows: flows', '  env: env', '  suites: suites'),
     'flows/f.yaml': yaml('steps: [x]'),
     'env/dev.yaml': yaml('variables: {}'),
     'suites/s.yaml': yaml('name: s', 'tests: ["*.yaml"]'),
@@ -255,19 +255,19 @@ test('tests: . does not pick up flows, env, suites or the config; paths: null is
   const plan = await planRun({ workspace: ws });
   assert.deepEqual(plan.selected.map((t) => t.id), ['login']);
 
-  const nullPaths = await makeTree({ 'appolo.config.yaml': yaml('paths:', 'other: 1'), 'x/.keep': '' });
-  assert.equal((await findWorkspace(nullPaths)).testsDir, path.join(nullPaths, '.appolo/tests'));
-  const nullField = await makeTree({ 'appolo.config.yaml': yaml('paths:', '  tests:') });
-  assert.equal((await findWorkspace(nullField)).testsDir, path.join(nullField, '.appolo/tests'));
+  const nullPaths = await makeTree({ 'apollo.config.yaml': yaml('paths:', 'other: 1'), 'x/.keep': '' });
+  assert.equal((await findWorkspace(nullPaths)).testsDir, path.join(nullPaths, '.apollo/tests'));
+  const nullField = await makeTree({ 'apollo.config.yaml': yaml('paths:', '  tests:') });
+  assert.equal((await findWorkspace(nullField)).testsDir, path.join(nullField, '.apollo/tests'));
 });
 
 // Finding 13: line numbers for empty files and call sites for flow errors.
 test('an empty test file is reported at line 1; flow-body errors name the call site', async () => {
   const root = await makeTree({
-    '.appolo/tests/empty.yaml': '',
-    '.appolo/flows/inner.yaml': yaml('steps:', '  - Open ${variables.missing}'),
-    '.appolo/flows/outer.yaml': yaml('steps:', '  - Go', '  - flow: inner'),
-    '.appolo/tests/t.yaml': yaml('name: t', 'steps:', '  - x', '  - flow: outer'),
+    '.apollo/tests/empty.yaml': '',
+    '.apollo/flows/inner.yaml': yaml('steps:', '  - Open ${variables.missing}'),
+    '.apollo/flows/outer.yaml': yaml('steps:', '  - Go', '  - flow: inner'),
+    '.apollo/tests/t.yaml': yaml('name: t', 'steps:', '  - x', '  - flow: outer'),
   });
   const ws = workspaceAt(root);
   const empty = await compileTestFile(path.join(ws.testsDir, 'empty.yaml'), { workspace: ws }).catch((e: unknown) => e);

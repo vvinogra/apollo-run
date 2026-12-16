@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Runner } from '@appolo/devices';
+import type { Runner } from '@apollo-run/devices';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { InflightCalls } from './registry.js';
@@ -48,14 +48,14 @@ async function connect(
   t: { after(fn: () => Promise<void>): void },
   opts: { table?: Record<string, string>; userConfig?: string; env?: Record<string, string>; workspaceConfig?: string; checkout?: boolean } = {},
 ): Promise<{ client: Client; calls: string[]; stderr: string[] }> {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-diagnose-')));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-diagnose-')));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
   // `checkout`: the project and the home directory in one git checkout (HOME in the checkout).
   if (opts.checkout) await mkdir(path.join(dir, '.git'));
-  if (opts.workspaceConfig !== undefined) await writeFile(path.join(root, 'appolo.config.yaml'), opts.workspaceConfig);
+  if (opts.workspaceConfig !== undefined) await writeFile(path.join(root, 'apollo.config.yaml'), opts.workspaceConfig);
   const apk = path.join(dir, 'driver.apk');
   await writeFile(apk, 'apk');
   if (opts.userConfig !== undefined) await writeFile(path.join(home, 'config.yaml'), opts.userConfig);
@@ -64,11 +64,11 @@ async function connect(
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const env = {
-    APPOLO_ALLOW_HELPER_INSTALL: '1',
-    APPOLO_ANDROID_DRIVER_APK: apk,
-    APPOLO_ANDROID_TEST_APK: apk,
-    APPOLO_ANDROID_DRIVER_SHA256: 'a'.repeat(64),
-    APPOLO_ANDROID_TEST_SHA256: 'b'.repeat(64),
+    APOLLO_ALLOW_HELPER_INSTALL: '1',
+    APOLLO_ANDROID_DRIVER_APK: apk,
+    APOLLO_ANDROID_TEST_APK: apk,
+    APOLLO_ANDROID_DRIVER_SHA256: 'a'.repeat(64),
+    APOLLO_ANDROID_TEST_SHA256: 'b'.repeat(64),
     ...opts.env,
   };
   const server = createServer(
@@ -85,7 +85,7 @@ async function connect(
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  const client = new Client({ name: 'appolo-mcp-diagnose-test', version: '0.0.0' });
+  const client = new Client({ name: 'apollo-mcp-diagnose-test', version: '0.0.0' });
   await client.connect(clientSide);
   t.after(async () => {
     shutdown.abort(new Error('test over'));
@@ -173,7 +173,7 @@ test('diagnose: provider keys by name only; an invalid mcp: section or allow: fa
 test('diagnose: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
   const userConfig = 'models:\n  default: anthropic/claude-test\nallow: [other-apps, clear-state]\nmcp:\n  max_run_cost_usd: 50\n';
   const env = { ANTHROPIC_API_KEY: KEY };
-  // HOME in the checkout, and appolo.config.yaml does not load: both the models config and the
+  // HOME in the checkout, and apollo.config.yaml does not load: both the models config and the
   // opt-ins are judged against the checkout the workspace would be loaded from.
   const inside = await connect(t, { userConfig, env, checkout: true, workspaceConfig: 'paths: 5\n' });
   const i = await diagnose(inside.client);

@@ -1,11 +1,11 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/goal-executor/src/ai/AIAgent.ts (planner call) and src/ai/schemas.ts (PLANNER_SCHEMA).
 // Changes: one Zod schema produces the validator, the JSON schema the providers send and the action catalog
 // in the prompt (finalrun kept the prompt and schema in sync by hand); calls go through LlmClient with role
 // `planner` and an AbortSignal; an optional action policy limits actions outside the app under test.
 import { z } from 'zod';
-import type { LlmClient, MessagePart, Usage } from '@appolo/providers';
-import type { Observation, Platform } from '@appolo/devices';
+import type { LlmClient, MessagePart, Usage } from '@apollo-run/providers';
+import type { Observation, Platform } from '@apollo-run/devices';
 import { ActionIntent, actionCatalog, orNull, type ActionIntentType } from './intents.js';
 import { formatObservation, type ObservationLimits, type Scrub } from './observation.js';
 import { renderPrompt } from './prompts.js';

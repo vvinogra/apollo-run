@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { DriverAction } from '@appolo/devices';
+import type { DriverAction } from '@apollo-run/devices';
 
 // Number fields avoid `.int()`, `.min()` and `.max()`: they emit `minimum`/`maximum`, which some
 // providers' structured-output modes reject. Ranges are checked with `.refine`, which Zod
@@ -93,7 +93,7 @@ export const ActionIntent = z.union(ACTION_VARIANTS);
 export type ActionIntent = z.infer<typeof ActionIntent>;
 export type ActionIntentType = ActionIntent['type'];
 
-// Compile-time link to @appolo/devices: every DriverAction kind has an intent, and every intent
+// Compile-time link to @apollo-run/devices: every DriverAction kind has an intent, and every intent
 // except `wait` is a DriverAction kind. Adding a driver action without an intent fails the build.
 type AssertNever<T extends never> = T;
 /** Driver actions only a test author may use (the `device:` step); the planner has no intent for them. */

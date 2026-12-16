@@ -103,7 +103,7 @@ test('duplicate keys are rejected', async () => {
 });
 
 test('a missing file is a SpecError naming the file', async () => {
-  const err = await compileTestFile('/nonexistent/appolo/t.yaml').catch((e: unknown) => e);
+  const err = await compileTestFile('/nonexistent/apollo/t.yaml').catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);
   assert.match(err.message, /t\.yaml: file not found/);
 });

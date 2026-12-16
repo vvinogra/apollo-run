@@ -2,7 +2,7 @@
 // Release step: compute the SHA-256 of the helper artifacts and compile them
 // into packages/devices/src/core/pinned-checksums.ts, so the host checks them
 // against hashes shipped in the package rather than (only) the
-// appolo-checksums.json next to the artifacts. Run after the driver builds and
+// apollo-checksums.json next to the artifacts. Run after the driver builds and
 // `npm run build`, then rebuild.
 //
 // Usage: node scripts/pin-helper-checksums.mjs [--android-driver <apk>] [--android-test <apk>] [--ios-runner <app>]
@@ -29,7 +29,7 @@ const out = `/**
  * package so a hash next to the artifact (which an attacker who can replace
  * the artifact can also replace) is not the only check. Generated at release
  * by \`node scripts/pin-helper-checksums.mjs\` (same hashes as the build
- * scripts' \`appolo-checksums.json\`); empty in development builds. Do not edit by hand.
+ * scripts' \`apollo-checksums.json\`); empty in development builds. Do not edit by hand.
  */
 import type { HelperArtifactKey } from './integrity.js';
 

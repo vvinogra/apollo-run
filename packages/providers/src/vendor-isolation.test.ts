@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Requirement "Per-role models": no package other than @appolo/providers names a vendor SDK.
+// Requirement "Per-role models": no package other than @apollo-run/providers names a vendor SDK.
 const packagesDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VENDOR_IMPORT = /from\s+['"](?:ai|ai\/[^'"]*|@ai-sdk\/[^'"]+|@anthropic-ai\/[^'"]+|openai|@google\/genai|@google-cloud\/vertexai|@aws-sdk\/client-bedrock[^'"]*)['"]/;
 
@@ -18,7 +18,7 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-test('only @appolo/providers imports vendor LLM SDKs', () => {
+test('only @apollo-run/providers imports vendor LLM SDKs', () => {
   const offenders: string[] = [];
   for (const pkg of readdirSync(packagesDir)) {
     if (pkg === 'providers') continue;

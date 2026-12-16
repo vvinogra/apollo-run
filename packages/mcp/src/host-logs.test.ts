@@ -113,7 +113,7 @@ test('HostLogCapture.readRange leaves out a line the offset falls inside and one
       await appendFile(p, '12-15 21:00:00.1  1  1 I ActivityManager: Start proc 77:com.example.shop/u0a1\n');
     },
     stopLogCapture: async () => {},
-  } as unknown as import('@appolo/devices').Driver;
+  } as unknown as import('@apollo-run/devices').Driver;
   const capture = await HostLogCapture.start(driver, new AbortController().signal);
   assert.equal(capture.unavailable, undefined);
   await appendFile(file, 'second line\nthird li');
@@ -135,7 +135,7 @@ test('HostLogCapture.start never rejects when the driver throws at once', async 
     startLogCapture: () => {
       throw new Error('boom');
     },
-  } as unknown as import('@appolo/devices').Driver;
+  } as unknown as import('@apollo-run/devices').Driver;
   const capture = await HostLogCapture.start(driver, new AbortController().signal);
   assert.match(capture.unavailable ?? '', /boom/);
   await capture.stop(driver);
@@ -161,7 +161,7 @@ test('learning stays linear on long lines, forgets a reused pid, and skips a lin
       await appendFile(p, 'x'.repeat(MAX_LOG_READ_BYTES + 1000) + '\nStart proc 7:com.example.shop/u0a1\n');
     },
     stopLogCapture: async () => {},
-  } as unknown as import('@appolo/devices').Driver;
+  } as unknown as import('@apollo-run/devices').Driver;
   const capture = await HostLogCapture.start(driver, new AbortController().signal);
   await capture.learn('com.example.shop');
   assert.deepEqual([...capture.learned.pids], [7]);

@@ -16,7 +16,7 @@ export async function hashAppBuild(file: string): Promise<string> {
   if (st.isFile()) {
     await streamInto(h, file);
   } else if (st.isDirectory()) {
-    h.update('appolo-app-dir\0');
+    h.update('apollo-app-dir\0');
     for (const rel of await filesUnder(file, '')) {
       const abs = path.join(file, rel);
       const size = (await lstat(abs)).size;

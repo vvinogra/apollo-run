@@ -1,11 +1,11 @@
-# @appolo/report-web
+# @apollo-run/report-web
 
-Local report viewer for an `appolo run` artifacts dir: the runs it holds, each run's tests, and a
-test's step timeline with screenshots and, when the run was recorded (`appolo run --record-video`),
+Local report viewer for an `apollo run` artifacts dir: the runs it holds, each run's tests, and a
+test's step timeline with screenshots and, when the run was recorded (`apollo run --record-video`),
 its video in step with the steps. Requirements: `openspec/specs/report-web/spec.md`.
 
 ```ts
-import { serveReport } from '@appolo/report-web';
+import { serveReport } from '@apollo-run/report-web';
 
 const report = await serveReport({ dir: 'artifacts', port: 0 }); // host defaults to 127.0.0.1
 console.log(report.url); // http://127.0.0.1:<port>/?token=...
@@ -13,7 +13,7 @@ console.log(report.url); // http://127.0.0.1:<port>/?token=...
 await report.close();
 ```
 
-There is no `appolo` command for it yet. From a built checkout, this serves `./artifacts` until
+There is no `apollo` command for it yet. From a built checkout, this serves `./artifacts` until
 Ctrl-C and prints the URL to open:
 
 ```bash
@@ -22,7 +22,7 @@ node --input-type=module -e "const { serveReport } = await import('./packages/re
 
 ## What it reads
 
-- `summary.json` (`runSummaryJson` in `@appolo/runner`) at the top of `dir`, and in each direct
+- `summary.json` (`runSummaryJson` in `@apollo-run/runner`) at the top of `dir`, and in each direct
   subdirectory whose name is a valid run id, so several runs can be kept side by side.
 - `tests/<id>/events.jsonl` and, for a retried test, `attempts/<n>/<id>/events.jsonl` (the CLI
   sink), found through the test's `artifacts` in the summary (or on disk while the run is in
@@ -134,7 +134,7 @@ never guessed.
 
 ## Video
 
-`appolo run --record-video` records each attempt's screen, from before its first step to after its
+`apollo run --record-video` records each attempt's screen, from before its first step to after its
 teardown, as `video.mp4` next to its events.jsonl (`video-<role>.mp4` per role of a multi-device
 test). Its `video` event gives the file, `startRequestedAt` (just before the recorder was asked to
 start), `startedAt` (when its start answered) and `stopRequestedAt` (just before it was asked to
@@ -218,7 +218,7 @@ then shows the video instead of the screenshot:
 
 ## Security
 
-Loopback only, per-session token (`@appolo/security` `createLocalAuth`), GET and HEAD only. The
+Loopback only, per-session token (`@apollo-run/security` `createLocalAuth`), GET and HEAD only. The
 event stream is authenticated like every other route: EventSource cannot set headers, so the page
 relies on the session cookie the token was exchanged for (same origin), and the token never goes in
 a stream URL; API clients send `Authorization: Bearer`. Its run id is checked like `/api/runs`
@@ -242,11 +242,11 @@ the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
 
 ## Tests
 
-- `npm test -w @appolo/report-web`: the model, views, live feed and video sync in Node with fakes
+- `npm test -w @apollo-run/report-web`: the model, views, live feed and video sync in Node with fakes
   (no DOM), and the server over HTTP. `src/report-web-spec.test.ts` maps every scenario of the
   report-web spec to the tests that cover it and fails when one is missing or renamed.
 - `npm run test:e2e-report` (after `npm run build`; `npm test` runs it too): the viewer in headless
-  Chromium through Playwright (`scripts/e2e/report-web.test.mjs`). It runs `appolo run` on fake
+  Chromium through Playwright (`scripts/e2e/report-web.test.mjs`). It runs `apollo run` on fake
   devices with scripted models into a temp artifacts dir, serves it with `serveReport` and drives
   the page: run list to timeline, a step's screenshot, verdict source, cost and cache, a failed
   test, remembered values and secrets in no page or response, the session token, a recording that
@@ -254,9 +254,9 @@ the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
   run in progress that gains a step without a reload. Playwright is not a dependency: it is loaded
   from `NODE_PATH` or a global install, and without it, or when Chromium does not launch, the
   tests are skipped with the reason. The video test needs `ffmpeg` with libx264 on PATH (it makes
-  the recording), else it is skipped. `APPOLO_E2E_SHOTS=<dir>` saves a screenshot of each page
+  the recording), else it is skipped. `APOLLO_E2E_SHOTS=<dir>` saves a screenshot of each page
   checked there, for debugging; they are not committed.
 
 ## Not yet
 
-Live updates of the run list itself, and `appolo report serve` in the CLI.
+Live updates of the run list itself, and `apollo report serve` in the CLI.

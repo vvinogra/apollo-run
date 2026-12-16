@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
-import type { ActionPolicy } from '@appolo/agent';
-import { ALLOW_NAMES, allowPolicy, DEFAULT_BUDGETS, insideWorkspace, loadAllowConfig, type AllowName, type WorkspaceFrom } from '@appolo/runner';
-import { YamlSource, type Workspace } from '@appolo/spec';
+import type { ActionPolicy } from '@apollo-run/agent';
+import { ALLOW_NAMES, allowPolicy, DEFAULT_BUDGETS, insideWorkspace, loadAllowConfig, type AllowName, type WorkspaceFrom } from '@apollo-run/runner';
+import { YamlSource, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 
 /** What the run tools may do on this server. Only the user can change it (`mcp:` in the user-level config). */
@@ -32,7 +32,7 @@ export const MAX_CONFIG_SERVER_COST_USD = 10_000;
 /**
  * What host-agent `act` may do beyond the session's app, on top of the planner's default policy
  * (`flashPolicy`: everything here denied). Only the user grants these, with the top-level `allow:`
- * of the user-level config (the list `appolo run` reads: ALLOW_NAMES, loadAllowConfig); a tool
+ * of the user-level config (the list `apollo run` reads: ALLOW_NAMES, loadAllowConfig); a tool
  * argument never does.
  */
 export type HostAllow = Required<Omit<ActionPolicy, 'appIds' | 'allowedActions'>>;
@@ -83,13 +83,13 @@ function movedAllow(old: unknown): string {
 }
 
 /**
- * The run limits: the `mcp:` section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`
- * or `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from),
+ * The run limits: the `mcp:` section of the user-level config (`$XDG_CONFIG_HOME/apollo/config.yaml`
+ * or `~/.config/apollo/config.yaml`, the file `apollo run` reads its trusted models config from),
  * over DEFAULT_RUN_LIMITS; and the host-agent opt-ins: the same file's top-level `allow:`
- * (loadAllowConfig, the list and trust rule of `appolo run` and this server's runs) over
+ * (loadAllowConfig, the list and trust rule of `apollo run` and this server's runs) over
  * DEFAULT_HOST_ALLOW and no other apps. A user config inside the workspace or its git checkout
  * (HOME in the checkout) arrives through pull requests like the workspace config, so its section
- * and its `allow:` are ignored, with a warning; the workspace config (`appolo.config.yaml`) is never
+ * and its `allow:` are ignored, with a warning; the workspace config (`apollo.config.yaml`) is never
  * read for limits, and its `allow:` grants nothing. Without a workspace (none found, or its config
  * does not load), "inside" is judged from where it was looked for (`from`: the directory it would
  * be loaded from, the cwd's checkout); without `from` either, neither is trusted. An invalid section
@@ -123,7 +123,7 @@ export async function loadRunLimits(userConfigPath: string | undefined, workspac
   const inside = await insideWorkspace(workspace, userConfigPath, from);
   if (inside) {
     out.ignored.unshift(inside === 'home'
-      ? `${userConfigPath} is in a home directory that is part of a workspace (appolo.config.yaml, or .appolo/ with tests, flows, env or suites, in it or above it: a copy of a checkout), so its mcp: section is not trusted`
+      ? `${userConfigPath} is in a home directory that is part of a workspace (apollo.config.yaml, or .apollo/ with tests, flows, env or suites, in it or above it: a copy of a checkout), so its mcp: section is not trusted`
       : `${userConfigPath} is inside the workspace${workspace ? '' : ' (the directory it would be loaded from)'} or its git checkout, so its mcp: section is not trusted`);
     return out;
   }

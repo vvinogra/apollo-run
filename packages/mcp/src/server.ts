@@ -1,6 +1,6 @@
 import { format } from 'node:util';
-import type { Env } from '@appolo/providers';
-import { findWorkspace } from '@appolo/spec';
+import type { Env } from '@apollo-run/providers';
+import { findWorkspace } from '@apollo-run/spec';
 import { McpServer } from '@modelcontextprotocol/server';
 import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor, type Redactor } from './redaction.js';
@@ -16,7 +16,7 @@ export interface Output {
 export interface ServerBaseDeps {
   /** Where workspace discovery starts: the directory the host launched the server in. */
   cwd: string;
-  /** Home directory for discovery (`~/.appolo` alone does not make it a workspace). Empty: none. */
+  /** Home directory for discovery (`~/.apollo` alone does not make it a workspace). Empty: none. */
   home: string;
   /**
    * The environment runs read model credentials and the env files' secrets from (never returned).
@@ -71,12 +71,12 @@ export interface CreateServerOptions {
 export const MAX_TOOL_INPUT_ELEMENTS = 10_000;
 
 const INSTRUCTIONS =
-  'appolo-run tests Android and iOS apps from plain-language YAML tests. ' +
-  'Call `version` to check the server and see which appolo workspace it will use, `list_tests` to see the tests. ' +
+  'apollo-run tests Android and iOS apps from plain-language YAML tests. ' +
+  'Call `version` to check the server and see which apollo workspace it will use, `list_tests` to see the tests. ' +
   '`run_test` and `run_suite` start a run on a real device and spend model budget (capped per run); they return a run id at once. ' +
   'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
   '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). ' +
-  'To drive a device yourself (no appolo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
+  'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
   '(element list and screenshot) and `act` (one action, an element by its [index] or a point), and `release_device` when done. ' +
   'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose` says what is wrong and how to fix it.';
 
@@ -84,10 +84,10 @@ const INSTRUCTIONS =
 export function createServer(deps: ServerDeps, options: CreateServerOptions = {}): McpServer {
   const redact = deps.redact ?? secretRedactor();
   const log = (line: string): void => {
-    deps.stderr.write(`appolo-mcp: ${redact(line)}\n`);
+    deps.stderr.write(`apollo-mcp: ${redact(line)}\n`);
   };
   const server = new McpServer(
-    { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'appolo-run' },
+    { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' },
     {
       capabilities: { tools: {} },
       instructions: INSTRUCTIONS,

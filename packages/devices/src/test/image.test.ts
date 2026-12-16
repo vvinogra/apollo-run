@@ -9,7 +9,7 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0]);
 
 test('images: real PNG/JPEG bytes, absolute paths, symlinks resolved, size capped', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-image-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apollo-image-'));
   try {
     const png = join(dir, 'a.png');
     writeFileSync(png, PNG);
@@ -45,7 +45,7 @@ test('ImageStage: a checked private copy under a content-hash name, removed on d
   const { existsSync, mkdtempSync: mk, readFileSync, writeFileSync: wr, symlinkSync, statSync, rmSync: rm } = await import('node:fs');
   const { tmpdir: td } = await import('node:os');
   const { join: j } = await import('node:path');
-  const dir = mk(j(td(), 'appolo-stage-'));
+  const dir = mk(j(td(), 'apollo-stage-'));
   try {
     const png = j(dir, 'a b.png');
     wr(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]));
@@ -54,7 +54,7 @@ test('ImageStage: a checked private copy under a content-hash name, removed on d
     const stage = new ImageStage();
     const a = stage.stage('x', png);
     const b = stage.stage('x', link);
-    assert.match(a.name, /^appolo-[0-9a-f]{16}\.png$/);
+    assert.match(a.name, /^apollo-[0-9a-f]{16}\.png$/);
     assert.equal(a.path, b.path, 'same bytes, same copy');
     assert.ok(!a.path.includes(' '));
     assert.deepEqual(readFileSync(a.path), readFileSync(png));
@@ -69,7 +69,7 @@ test('ImageStage: a checked private copy under a content-hash name, removed on d
 
 test('a FIFO named like an image is refused without blocking', async () => {
   const { execFileSync } = await import('node:child_process');
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-fifo-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apollo-fifo-'));
   try {
     const fifo = join(dir, 'x.png');
     execFileSync('mkfifo', [fifo]);

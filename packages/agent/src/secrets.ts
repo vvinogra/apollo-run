@@ -1,4 +1,4 @@
-import { secretPlaceholder, type SecretVault } from '@appolo/spec';
+import { secretPlaceholder, type SecretVault } from '@apollo-run/spec';
 import type { FlashEvent } from './flash.js';
 import type { Scrub } from './observation.js';
 

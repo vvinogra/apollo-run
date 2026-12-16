@@ -1,6 +1,6 @@
 /**
- * @appolo/devices: one `Driver` contract for Android and iOS, the adapters
- * that implement it over `proto/appolo/driver.proto`, device discovery and a
+ * @apollo-run/devices: one `Driver` contract for Android and iOS, the adapters
+ * that implement it over `proto/apollo/driver.proto`, device discovery and a
  * pool with per-device leases.
  */
 export * from './types.js';

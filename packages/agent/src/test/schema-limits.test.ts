@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toProviderJsonSchema } from '@appolo/providers';
+import { toProviderJsonSchema } from '@apollo-run/providers';
 import { PlannerDecision } from '../planner.js';
 import { GrounderReply, grounderReplyFor } from '../grounder.js';
 import { VerifierVerdict } from '../verifier.js';

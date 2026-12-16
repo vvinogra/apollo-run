@@ -1,15 +1,15 @@
-import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@appolo/agent';
-import type { Driver, Observation, Platform } from '@appolo/devices';
-import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@appolo/replay';
-import { usdOver, usdReached, type CostMeter, type Role } from '@appolo/providers';
-import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef } from '@appolo/spec';
+import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPolicy, type FlashEvent, type Profile, type StepResult, type StructuredLlm } from '@apollo-run/agent';
+import type { Driver, Observation, Platform } from '@apollo-run/devices';
+import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
+import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
+import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef } from '@apollo-run/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
 import { TestAbortedError, type AbortReason, type BudgetAbortScope, type Clock, type TestBudget } from './budget.js';
 import { appBinaryHashFor, cacheStepText, chainKeys, healEntry, writeTestCache, type RecordedStep, type TestCacheOptions } from './recorder.js';
 import { replayStep } from './replayer.js';
 import { describeDeviceStep, runDeviceStep } from './device-step.js';
-import type { InboxConfig, InboxProvider } from '@appolo/otp';
+import type { InboxConfig, InboxProvider } from '@apollo-run/otp';
 import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_VIDEO, startRecordings, usesSecrets, type RecordingEvent, type RecordingTarget, type Recordings, type VideoEvent } from './video.js';
 
 /**
@@ -206,7 +206,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
  * that carries the result and the cause.
  *
- * Network capture (`networkCapture`, `appolo run --capture-network`): started on the default
+ * Network capture (`networkCapture`, `apollo run --capture-network`): started on the default
  * device (the first role's, in a multi-device test) before the first step, so setup, steps and
  * teardown are all captured. A start that fails makes the test an `infra` error and no step runs
  * (nor teardown); the device is reported unsettled, since a failed attach may have left its proxy. After teardown, and also after an abort or an unexpected error, the session's

@@ -1,6 +1,6 @@
 // Pre-action validation for the pro profile: is the element grounded on an earlier observation still
 // in the live hierarchy, where it was, somewhere else, or not at all? Pure: no driver or model calls.
-import type { Observation, UiNode } from '@appolo/devices';
+import type { Observation, UiNode } from '@apollo-run/devices';
 import { actionable, onScreen, screenSize } from './observation.js';
 import { inBand, normalizeClock, PROGRESS_ROLE, screenSize as extent, statusBarBottom } from './progress.js';
 

@@ -16,8 +16,8 @@ import {
   type RunTestInput,
   type TestEvent,
   type TestResult,
-} from '@appolo/runner';
-import { MAX_RETRIES, MemoryName, RoleName, SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
+} from '@apollo-run/runner';
+import { MAX_RETRIES, MemoryName, RoleName, SecretVault, type CompiledTest, type ResolvedStep } from '@apollo-run/spec';
 import {
   MAX_ATTEMPTS,
   MAX_MODELS,
@@ -136,7 +136,7 @@ test('a test skipped for the platform: read with its reason, decided by the plat
   assert.equal(verdictLabel(testVerdict(t)), 'Platform filter');
   assert.equal(runOutcome(s.totals), 'passed', 'a skip for the platform is not an error');
   assert.equal(runOutcome({ ...s.totals, tests: 3, skipped: 2 }), 'error', 'a test that did not start still is');
-  // Every test skipped: no test ran, as `appolo run`'s exit code 2 says.
+  // Every test skipped: no test ran, as `apollo run`'s exit code 2 says.
   assert.equal(runOutcome(parseSummary(JSON.parse(JSON.stringify(runSummaryJson({ ...run, tests: [] }))))!.totals), 'error');
   // An older summary has no platformSkipped (its skipped tests did not start); a count over `skipped` is capped.
   assert.equal(parseSummary({ schemaVersion: 1, tests: [], totals: { tests: 2, passed: 1, skipped: 1 } })!.totals.platformSkipped, 0);
@@ -1178,7 +1178,7 @@ test('compareRuns puts runs in progress first; parseRunList keeps the flag only 
 });
 
 test('the runner\'s rewritten events.jsonl (a value shown before its remember step, masked at finish) still builds the timeline (appolo-gqi.6)', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-report-masked-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-report-masked-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const source = { file: 'tests/pair.yaml', flows: [] };
   const observe = (index: number, n: number, text: string): TestEvent => ({

@@ -1,12 +1,12 @@
-# @appolo/devices
+# @apollo-run/devices
 
 One `Driver` interface for Android and iOS, the adapters that implement it over
-`proto/appolo/driver.proto`, device discovery, and a pool with per-device leases.
+`proto/apollo/driver.proto`, device discovery, and a pool with per-device leases.
 The agent imports only the types in `src/types.ts`; it never sees adb, simctl
 or gRPC.
 
 ```ts
-import { createDevicePool } from '@appolo/devices';
+import { createDevicePool } from '@apollo-run/devices';
 
 const pool = createDevicePool();
 await pool.withDevice({ platform: 'android' }, async (driver) => {
@@ -30,18 +30,18 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 | `core/integrity.ts`, `core/pinned-checksums.ts` | helper install consent and SHA-256 checks |
 | `core/push.ts`, `core/image.ts` | push notification payloads and image checks for environment actions |
 | `grpc/client.ts` | gRPC client; the proto is loaded at runtime with `@grpc/proto-loader` (no generated TS, like finalrun) |
-| `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (`APPOLO_READINESS_TIMEOUT_MS`), named cause |
+| `core/readiness.ts` | ready = a real hierarchy read, 60 s timeout (`APOLLO_READINESS_TIMEOUT_MS`), named cause |
 | `core/stable.ts` | screenshot-hash polling, 300 ms poll, 5 s cap |
 | `core/cleanup.ts` | cleanup stack run on success, failure, abort and SIGINT/SIGTERM |
 | `core/capture.ts` | recorder/log processes with SIGINT stop and awaited file finalisation |
-| `pool.ts` | `LocalDevicePool`, `DeviceLock` (O_EXCL lock files in `$TMPDIR/appolo-device-locks`) |
+| `pool.ts` | `LocalDevicePool`, `DeviceLock` (O_EXCL lock files in `$TMPDIR/apollo-device-locks`) |
 | `discovery.ts` | `adb devices -l` + getprop, `simctl list devices --json`, `devicectl list devices` |
 | `default-pool.ts` | the pool the CLI and MCP server use, with driver factories per device kind |
 | `testing/fakes.ts` | fake adb/simctl host, fake gRPC connection, fake signals |
 
 ## Behaviour worth knowing
 
-- **Processes**: short commands go through `@appolo/security` `run()` with
+- **Processes**: short commands go through `@apollo-run/security` `run()` with
   argument arrays; long-lived ones (instrumentation, scrcpy, logcat,
   `simctl io recordVideo`, `log stream`) through a `Spawner` that also refuses a
   shell. Arguments for `adb shell` are quoted for the device's `sh`, and app ids,
@@ -112,12 +112,12 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 
 ## Driver artifacts
 
-See `drivers/README.md`. Set `APPOLO_ANDROID_DRIVER_APK`,
-`APPOLO_ANDROID_TEST_APK` and `APPOLO_IOS_RUNNER_APP`, or build into the default
+See `drivers/README.md`. Set `APOLLO_ANDROID_DRIVER_APK`,
+`APOLLO_ANDROID_TEST_APK` and `APOLLO_IOS_RUNNER_APP`, or build into the default
 paths.
 
 ## Tests
 
-`npm test -w @appolo/devices` runs unit tests with fakes (no device, no adb,
+`npm test -w @apollo-run/devices` runs unit tests with fakes (no device, no adb,
 no network except a loopback gRPC server). The on-device smoke test runs when
-`APPOLO_SMOKE_ANDROID=<serial>` or `APPOLO_SMOKE_IOS=<udid>` is set.
+`APOLLO_SMOKE_ANDROID=<serial>` or `APOLLO_SMOKE_IOS=<udid>` is set.

@@ -28,7 +28,7 @@ test('relative paths: no absolute, drive letters or ..', () => {
 });
 
 test('safeJoin keeps paths inside the root', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'appolo-paths-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'apollo-paths-'));
   try {
     const real = realpathSync(root);
     assert.equal(safeJoin(root, 'run-1', 'shot.png'), path.join(real, 'run-1', 'shot.png'));
@@ -46,7 +46,7 @@ test('safeJoin keeps paths inside the root', () => {
 });
 
 test('safeJoin resolves symlinks that point outside the root', { skip: process.platform === 'win32' }, () => {
-  const base = mkdtempSync(path.join(tmpdir(), 'appolo-paths-'));
+  const base = mkdtempSync(path.join(tmpdir(), 'apollo-paths-'));
   try {
     const root = path.join(base, 'root');
     const outside = path.join(base, 'outside');
@@ -74,7 +74,7 @@ test('run ids: Windows device names and a trailing dot are rejected', () => {
 });
 
 test('safeJoin accepts a child whose name starts with ".."', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'appolo-paths-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'apollo-paths-'));
   try {
     const real = realpathSync(root);
     assert.equal(safeJoin(root, '..foo'), path.join(real, '..foo'));
@@ -86,7 +86,7 @@ test('safeJoin accepts a child whose name starts with ".."', () => {
 });
 
 test('safeJoin follows dangling symlinks that point outside the root', { skip: process.platform === 'win32' }, () => {
-  const base = mkdtempSync(path.join(tmpdir(), 'appolo-paths-'));
+  const base = mkdtempSync(path.join(tmpdir(), 'apollo-paths-'));
   try {
     const root = path.join(base, 'root');
     const outside = path.join(base, 'outside');
@@ -116,7 +116,7 @@ test('safeJoin follows dangling symlinks that point outside the root', { skip: p
 });
 
 test('openInside refuses a symlink at the last component (O_NOFOLLOW)', { skip: process.platform === 'win32' }, async () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'appolo-paths-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'apollo-paths-'));
   try {
     const fh = await openInside(root, ['ok.txt']);
     await fh.writeFile('x');

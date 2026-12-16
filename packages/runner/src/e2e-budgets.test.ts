@@ -1,13 +1,13 @@
 // End-to-end tests of run budgets (openspec/specs/run-budgets/spec.md, every scenario): compiled
-// tests run through RunBudget and runTest against a stateful fake app (@appolo/agent/testing) with a
+// tests run through RunBudget and runTest against a stateful fake app (@apollo-run/agent/testing) with a
 // scripted, priced fake planner charged to the run's meter, then through testBudgetReport,
 // runBudgetReport and formatBudgetSummary. Time is a fake clock that advances one second per device
 // action, so timeouts and reported durations are deterministic and nothing waits.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { CostMeter } from '@appolo/providers';
-import type { CompiledTest } from '@appolo/spec';
-import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, type FakeAppSpec, type FakeCall, type FakeStep } from '@appolo/agent/testing';
+import type { CostMeter } from '@apollo-run/providers';
+import type { CompiledTest } from '@apollo-run/spec';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, type FakeAppSpec, type FakeCall, type FakeStep } from '@apollo-run/agent/testing';
 import { RunBudget, RunBudgetExhaustedError, type Clock, type RunBudgetConfig, type TestBudget } from './budget.js';
 import { runTest, type ArtifactSink, type TestEvent, type TestResult } from './run-test.js';
 import {

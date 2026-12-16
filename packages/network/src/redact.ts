@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import path from 'node:path';
-import { MIN_SECRET_LENGTH, REDACTED, secretForms } from '@appolo/security';
+import { MIN_SECRET_LENGTH, REDACTED, secretForms } from '@apollo-run/security';
 import { assertHar, type Har, type HarContent, type HarCookie, type HarNameValue, type HarPostData } from './har.js';
 
 /** A vault value (including runtime secrets such as OTP codes) and the name its placeholder shows. */
@@ -14,7 +14,7 @@ export interface RedactHarOptions {
    * Values shorter than 3 characters are ignored.
    */
   secrets?: readonly SecretValue[];
-  /** Extra scrubber applied to every string after `secrets`, e.g. `createRedactor(...)` from @appolo/security. */
+  /** Extra scrubber applied to every string after `secrets`, e.g. `createRedactor(...)` from @apollo-run/security. */
   scrub?: (text: string) => string;
   /** Header names (any case) whose values are masked, on top of {@link DEFAULT_MASKED_HEADERS} and {@link MASKED_HEADER_PATTERN}. */
   maskHeaders?: readonly string[];
@@ -232,7 +232,7 @@ function redactPostData(pd: HarPostData, maskKeys: KeyTest, scrub: Scrub): void 
   if (MULTIPART_MIME.test(mime) || !isTextMime(mime)) {
     const bytes = Buffer.byteLength(pd.text);
     delete pd.text;
-    appendComment(pd, `${MULTIPART_MIME.test(mime) ? 'multipart' : 'binary'} body (${mime}, ${bytes} bytes) dropped by appolo-run`);
+    appendComment(pd, `${MULTIPART_MIME.test(mime) ? 'multipart' : 'binary'} body (${mime}, ${bytes} bytes) dropped by apollo-run`);
     return;
   }
   pd.text = FORM_MIME.test(mime) ? maskQueryString(pd.text, maskKeys) : maskJsonText(pd.text, maskKeys, scrub);
@@ -244,7 +244,7 @@ function redactContent(c: HarContent, maskKeys: KeyTest, scrub: Scrub): void {
   if (c.encoding === 'base64' || MULTIPART_MIME.test(mime) || !isTextMime(mime)) {
     delete c.text;
     delete c.encoding;
-    appendComment(c, `${MULTIPART_MIME.test(mime) ? 'multipart' : 'binary'} body (${mime || 'unknown type'}) dropped by appolo-run`);
+    appendComment(c, `${MULTIPART_MIME.test(mime) ? 'multipart' : 'binary'} body (${mime || 'unknown type'}) dropped by apollo-run`);
     return;
   }
   c.text = FORM_MIME.test(mime) ? maskQueryString(c.text, maskKeys) : maskJsonText(c.text, maskKeys, scrub);
@@ -338,5 +338,5 @@ function cutBody(body: { text?: string; comment?: string }, maxBytes: number): v
   let end = Math.max(0, maxBytes);
   while (end > 0 && ((buf[end] ?? 0) & 0xc0) === 0x80) end--;
   body.text = buf.subarray(0, end).toString('utf8');
-  appendComment(body, `body cut from ${bytes} to ${Buffer.byteLength(body.text)} bytes by appolo-run`);
+  appendComment(body, `body cut from ${bytes} to ${Buffer.byteLength(body.text)} bytes by apollo-run`);
 }

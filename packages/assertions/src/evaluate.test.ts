@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseHierarchy, type Driver, type Observation, type UiNode } from '@appolo/devices';
-import type { Assertion } from '@appolo/spec';
+import { parseHierarchy, type Driver, type Observation, type UiNode } from '@apollo-run/devices';
+import type { Assertion } from '@apollo-run/spec';
 import { evaluateAssertion, waitForAssertion, type Observer } from './evaluate.js';
 import { SelectorSyntaxError } from './selector.js';
 import { node } from './test-helpers.js';
@@ -121,7 +121,7 @@ test('No LLM call: evaluation takes no model client and only observes the device
   assert.deepEqual(new Set(used), new Set(['observe']));
   // Package: no dependency on a model provider or the agent.
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
-  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@appolo/devices', '@appolo/spec']);
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@apollo-run/devices', '@apollo-run/spec']);
 });
 
 test('not_visible: an empty hierarchy is no reading; fails at the deadline with "hierarchy empty"', async () => {

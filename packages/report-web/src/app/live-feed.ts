@@ -143,7 +143,7 @@ let tabIds = 0;
 const newTabId = (): string => `${Math.random().toString(36).slice(2, 12)}-${(++tabIds).toString(36)}`;
 
 /** The lock and channel name for a run: per origin, so per report server. */
-export const feedName = (runId: string): string => `appolo-live:${runId}`;
+export const feedName = (runId: string): string => `apollo-live:${runId}`;
 
 /** Follows at most one run's stream at a time; see the file comment. */
 export class LiveFeed {

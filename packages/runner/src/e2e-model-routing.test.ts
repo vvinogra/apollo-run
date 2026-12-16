@@ -1,7 +1,7 @@
 // End-to-end tests of the model-routing scenarios that end at a step or in the report
 // (openspec/specs/model-routing/spec.md: "Hung provider", "Truncated JSON" and its "then fail the
 // step", "Report shows cost"): compiled tests run through runTest against a stateful fake app
-// (@appolo/agent/testing) with a real LlmClient over the providers' scripted fake model, charged to
+// (@apollo-run/agent/testing) with a real LlmClient over the providers' scripted fake model, charged to
 // the run's meter. The call-level half (LlmTimeoutError after the timeout, StructuredOutputError
 // after one repair retry) is proven in packages/providers/src/client.test.ts; here the error has to
 // end the step, and the test, as `error`, and every step's tokens and cost have to reach events.jsonl.
@@ -10,11 +10,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Profile } from '@appolo/agent';
-import { FakeApp, GROUNDER_MODEL, PLANNER_MODEL, SHOP_APP, VERIFIER_MODEL, type FakeAppSpec } from '@appolo/agent/testing';
-import { LlmClient, type CostMeter, type Role } from '@appolo/providers';
-import { fakeFactory, promptText, type FakeCall, type FakeStep } from '@appolo/providers/testing';
-import type { CompiledTest } from '@appolo/spec';
+import type { Profile } from '@apollo-run/agent';
+import { FakeApp, GROUNDER_MODEL, PLANNER_MODEL, SHOP_APP, VERIFIER_MODEL, type FakeAppSpec } from '@apollo-run/agent/testing';
+import { LlmClient, type CostMeter, type Role } from '@apollo-run/providers';
+import { fakeFactory, promptText, type FakeCall, type FakeStep } from '@apollo-run/providers/testing';
+import type { CompiledTest } from '@apollo-run/spec';
 import { RunBudget } from './budget.js';
 import { runTest, type ArtifactSink, type StepRecord, type TestEvent, type TestResult } from './run-test.js';
 import { EVENTS_FILE, jsonlSink } from './sink.js';
@@ -188,7 +188,7 @@ test('truncated JSON once: the repair retry\'s valid reply is used and the step 
 // ---- Cost accounting: "Report shows cost" ----
 
 test('report shows cost: events.jsonl lists each step\'s tokens and cost, as the meter charged them per step', async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-model-routing-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-model-routing-'));
   try {
     // Step 1: a tap through the grounder, then done. Step 2: done. Every reply has its own token counts.
     const r = await run({

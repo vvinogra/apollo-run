@@ -22,7 +22,7 @@ export interface LoadedFlow {
 }
 
 /**
- * Loads flow files from a directory (`.appolo/flows/<name>.yaml`) and caches them, so a flow used
+ * Loads flow files from a directory (`.apollo/flows/<name>.yaml`) and caches them, so a flow used
  * by many tests is parsed once. Share one library across the tests of a run.
  */
 export class FlowLibrary {

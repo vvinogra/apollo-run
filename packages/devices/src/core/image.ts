@@ -79,8 +79,8 @@ export class ImageStage {
 
   stage(action: string, file: string): { path: string; name: string; type: 'png' | 'jpeg' } {
     const img = readImageFile(action, file);
-    const name = `appolo-${createHash('sha256').update(img.bytes).digest('hex').slice(0, 16)}.${img.type === 'png' ? 'png' : 'jpg'}`;
-    this.dir ??= mkdtempSync(path.join(tmpdir(), 'appolo-images-'));
+    const name = `apollo-${createHash('sha256').update(img.bytes).digest('hex').slice(0, 16)}.${img.type === 'png' ? 'png' : 'jpg'}`;
+    this.dir ??= mkdtempSync(path.join(tmpdir(), 'apollo-images-'));
     const copy = path.join(this.dir, name);
     writeFileSync(copy, img.bytes, { mode: 0o600 });
     return { path: copy, name, type: img.type };

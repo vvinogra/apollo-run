@@ -1,6 +1,6 @@
-# @appolo/security
+# @apollo-run/security
 
-Security primitives every other appolo-run package uses. No runtime
+Security primitives every other apollo-run package uses. No runtime
 dependencies. Threat model and reporting: [SECURITY.md](../../SECURITY.md).
 
 | Module | Exports | Fixes |
@@ -16,7 +16,7 @@ dependencies. Threat model and reporting: [SECURITY.md](../../SECURITY.md).
 ## Running processes
 
 ```ts
-import { run, runChecked } from '@appolo/security';
+import { run, runChecked } from '@apollo-run/security';
 const { code, stdout, truncated, timedOut } = await run('adb', ['-s', serial, 'devices'], { timeoutMs: 10_000, signal });
 ```
 
@@ -126,11 +126,11 @@ addresses (and malformed ones such as `127.999.0.1`) unless
 
 ## Helper installs
 
-The appolo CLI and MCP server take consent only from `APPOLO_ALLOW_HELPER_INSTALL=1`; `config` and
+The apollo CLI and MCP server take consent only from `APOLLO_ALLOW_HELPER_INSTALL=1`; `config` and
 `cliFlag` are for other callers of the library.
 
 ```ts
-const policy = new InstallPolicy({ ownPackages: ['dev.appolo.driver'], config, cliFlag: argv.allowHelperInstall });
+const policy = new InstallPolicy({ ownPackages: ['dev.apollo.driver'], config, cliFlag: argv.allowHelperInstall });
 await policy.installVerified({ packageId, file, sha256: PINNED }, (f) => runChecked('adb', ['-s', serial, 'install', '-r', f]));
 policy.assertMayUninstall(pkg); // throws for anything that is not ours
 ```

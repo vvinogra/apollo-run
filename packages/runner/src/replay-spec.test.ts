@@ -91,11 +91,11 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CostMeter } from '@appolo/providers';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { FileReplayCache, MemoryReplayCache, refind, type CacheFile, type ReplayCache } from '@appolo/replay';
-import type { CompiledTest, ResolvedStep } from '@appolo/spec';
-import type { Platform, UiNode } from '@appolo/devices';
+import type { CostMeter } from '@apollo-run/providers';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import { FileReplayCache, MemoryReplayCache, refind, type CacheFile, type ReplayCache } from '@apollo-run/replay';
+import type { CompiledTest, ResolvedStep } from '@apollo-run/spec';
+import type { Platform, UiNode } from '@apollo-run/devices';
 import { RunBudget, type Clock } from './budget.js';
 import type { TestCacheOptions } from './recorder.js';
 import { runTest, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
@@ -301,7 +301,7 @@ test('New app build or screen: another app version, build hash or platform misse
 
 /** A temp workspace root for a file-backed cache. */
 async function workspace(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-replay-spec-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-replay-spec-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -313,7 +313,7 @@ test('Corrupt cache file: its steps run live with one warning, the next green ru
   const tc = compiled(['Tap Next', 'Tap Add ten']);
   const script = (): FakeStep[] => [tapNext(), done(), tapTen(), done()];
   assert.equal((await run(tc, script(), fileCache())).res.status, 'passed');
-  const dir = path.join(root, '.appolo', 'cache');
+  const dir = path.join(root, '.apollo', 'cache');
   const [name, ...others] = await readdir(dir);
   assert.ok(name && others.length === 0);
   const file = path.join(dir, name);
@@ -336,7 +336,7 @@ test('Corrupt cache file: its steps run live with one warning, the next green ru
   assert.equal(warnings.length, 1, 'no new warning');
 });
 
-for (const linked of ['.appolo', '.appolo/cache']) {
+for (const linked of ['.apollo', '.apollo/cache']) {
   test(`Symlinked cache directory: every step runs live, one warning, nothing written through the link (${linked})`, { skip: process.platform === 'win32' }, async (t) => {
     const dir = await workspace(t);
     const root = path.join(dir, 'proj');

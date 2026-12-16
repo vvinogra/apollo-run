@@ -1,4 +1,4 @@
-import { ROLES, usdReached, type Role } from '@appolo/providers';
+import { ROLES, usdReached, type Role } from '@apollo-run/providers';
 import type { AbortReason, BudgetAbortScope, EffectiveBudget } from './budget.js';
 import type { StepRecord, TestBudgetScope, TestResult, TestResultReason } from './run-test.js';
 

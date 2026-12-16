@@ -1,5 +1,5 @@
 {
-  "name": "@appolo/assertions",
+  "name": "@apollo-run/assertions",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -12,7 +12,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@appolo/devices": "0.0.0",
-    "@appolo/spec": "0.0.0"
+    "@apollo-run/devices": "0.0.0",
+    "@apollo-run/spec": "0.0.0"
   }
 }

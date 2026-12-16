@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: parses both drivers' flat payloads straight into the
+// Modified by apollo-run: parses both drivers' flat payloads straight into the
 // platform-neutral `UiNode[]` (children as indices, bounds as x/y/width/height)
 // and validates field types instead of casting (finalrun Hierarchy._pick note).
 //

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-# Modified by appolo-run: Swift gRPC code is generated from proto/appolo/driver.proto
+# Modified by apollo-run: Swift gRPC code is generated from proto/apollo/driver.proto
 # before the build instead of being committed, so it can never drift from the proto;
 # a SHA-256 manifest of the runner bundle is written for the host's install check.
 #
@@ -9,11 +9,11 @@
 #   scripts/build-drivers-ios.sh --universal          simulator build for Apple silicon and Intel Macs
 #                                                     (what the npm package ships)
 #   scripts/build-drivers-ios.sh --device             signed build for real devices; needs
-#                                                     APPOLO_IOS_TEAM_ID (your Apple team id)
+#                                                     APOLLO_IOS_TEAM_ID (your Apple team id)
 #   scripts/build-drivers-ios.sh --device --unsigned  device build without signing (CI compile check)
-# Optional, --device only: APPOLO_IOS_BUNDLE_ID_PREFIX (default app.appolo) when your team
-# cannot use the app.appolo.* bundle ids; APPOLO_IOS_ASC_KEY_PATH, APPOLO_IOS_ASC_KEY_ID and
-# APPOLO_IOS_ASC_KEY_ISSUER_ID (an App Store Connect API key) for provisioning without an
+# Optional, --device only: APOLLO_IOS_BUNDLE_ID_PREFIX (default app.apollo) when your team
+# cannot use the app.apollo.* bundle ids; APOLLO_IOS_ASC_KEY_PATH, APOLLO_IOS_ASC_KEY_ID and
+# APOLLO_IOS_ASC_KEY_ISSUER_ID (an App Store Connect API key) for provisioning without an
 # Xcode account signed in. See docs/ios-real-devices.md. No signing material is stored here.
 # Needs: macOS, Xcode 16+, protoc, protoc-gen-swift (swift-protobuf 1.33.x) and
 # protoc-gen-grpc-swift-2 (grpc-swift-protobuf 2.1.x), e.g.
@@ -38,47 +38,47 @@ fi
 if [[ "$SIGN" == no && "$MODE" != device ]]; then
   printf -- '--unsigned only applies to --device (simulator builds are always unsigned)\n' >&2; exit 2
 fi
-if [[ "$MODE" != device && -n "${APPOLO_IOS_BUNDLE_ID_PREFIX:-}" ]]; then
-  printf 'APPOLO_IOS_BUNDLE_ID_PREFIX only applies to --device (the simulator runner keeps app.appolo.*)\n' >&2; exit 2
+if [[ "$MODE" != device && -n "${APOLLO_IOS_BUNDLE_ID_PREFIX:-}" ]]; then
+  printf 'APOLLO_IOS_BUNDLE_ID_PREFIX only applies to --device (the simulator runner keeps app.apollo.*)\n' >&2; exit 2
 fi
-BUNDLE_PREFIX="${APPOLO_IOS_BUNDLE_ID_PREFIX:-app.appolo}"
+BUNDLE_PREFIX="${APOLLO_IOS_BUNDLE_ID_PREFIX:-app.apollo}"
 if [[ ! "$BUNDLE_PREFIX" =~ ^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$ ]]; then
-  printf 'APPOLO_IOS_BUNDLE_ID_PREFIX must look like com.example.appolo, got: %s\n' "$BUNDLE_PREFIX" >&2; exit 2
+  printf 'APOLLO_IOS_BUNDLE_ID_PREFIX must look like com.example.apollo, got: %s\n' "$BUNDLE_PREFIX" >&2; exit 2
 fi
 TEAM=""
 if [[ "$MODE" == device && "$SIGN" == yes ]]; then
-  TEAM="${APPOLO_IOS_TEAM_ID:-}"
+  TEAM="${APOLLO_IOS_TEAM_ID:-}"
   if [[ -z "$TEAM" ]]; then
-    printf 'APPOLO_IOS_TEAM_ID is not set: a device build must be signed with your Apple development team.\n' >&2
+    printf 'APOLLO_IOS_TEAM_ID is not set: a device build must be signed with your Apple development team.\n' >&2
     printf 'Find the 10-character team id at developer.apple.com/account (Membership details), or as the OU of your Apple Development certificate; see docs/ios-real-devices.md.\n' >&2
     exit 2
   fi
   if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
-    printf 'APPOLO_IOS_TEAM_ID must be the 10-character team id (letters and digits), got: %s\n' "$TEAM" >&2; exit 2
+    printf 'APOLLO_IOS_TEAM_ID must be the 10-character team id (letters and digits), got: %s\n' "$TEAM" >&2; exit 2
   fi
 fi
 ASC_AUTH=()
-ASC_PATH="${APPOLO_IOS_ASC_KEY_PATH:-}"; ASC_ID="${APPOLO_IOS_ASC_KEY_ID:-}"; ASC_ISSUER="${APPOLO_IOS_ASC_KEY_ISSUER_ID:-}"
+ASC_PATH="${APOLLO_IOS_ASC_KEY_PATH:-}"; ASC_ID="${APOLLO_IOS_ASC_KEY_ID:-}"; ASC_ISSUER="${APOLLO_IOS_ASC_KEY_ISSUER_ID:-}"
 if [[ -n "$ASC_PATH$ASC_ID$ASC_ISSUER" ]]; then
   if [[ "$MODE" != device || "$SIGN" != yes ]]; then
-    printf 'APPOLO_IOS_ASC_KEY_* only apply to a signed --device build\n' >&2; exit 2
+    printf 'APOLLO_IOS_ASC_KEY_* only apply to a signed --device build\n' >&2; exit 2
   fi
   if [[ -z "$ASC_PATH" || -z "$ASC_ID" || -z "$ASC_ISSUER" ]]; then
-    printf 'set all of APPOLO_IOS_ASC_KEY_PATH, APPOLO_IOS_ASC_KEY_ID and APPOLO_IOS_ASC_KEY_ISSUER_ID, or none\n' >&2; exit 2
+    printf 'set all of APOLLO_IOS_ASC_KEY_PATH, APOLLO_IOS_ASC_KEY_ID and APOLLO_IOS_ASC_KEY_ISSUER_ID, or none\n' >&2; exit 2
   fi
   if [[ ! "$ASC_ID" =~ ^[A-Z0-9]{10}$ ]]; then
-    printf 'APPOLO_IOS_ASC_KEY_ID must be the 10-character key id, got: %s\n' "$ASC_ID" >&2; exit 2
+    printf 'APOLLO_IOS_ASC_KEY_ID must be the 10-character key id, got: %s\n' "$ASC_ID" >&2; exit 2
   fi
   if [[ ! "$ASC_ISSUER" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
-    printf 'APPOLO_IOS_ASC_KEY_ISSUER_ID must be a UUID, got: %s\n' "$ASC_ISSUER" >&2; exit 2
+    printf 'APOLLO_IOS_ASC_KEY_ISSUER_ID must be a UUID, got: %s\n' "$ASC_ISSUER" >&2; exit 2
   fi
   if [[ ! -f "$ASC_PATH" ]]; then
-    printf 'APPOLO_IOS_ASC_KEY_PATH is not a file: %s\n' "$ASC_PATH" >&2; exit 2
+    printf 'APOLLO_IOS_ASC_KEY_PATH is not a file: %s\n' "$ASC_PATH" >&2; exit 2
   fi
   ASC_AUTH=(-authenticationKeyPath "$ASC_PATH" -authenticationKeyID "$ASC_ID" -authenticationKeyIssuerID "$ASC_ISSUER")
 fi
 
-# Writes appolo-checksums.json (artifact file name -> SHA-256) into a directory.
+# Writes apollo-checksums.json (artifact file name -> SHA-256) into a directory.
 # The host refuses to install a helper whose hash differs (artemis #119). A
 # directory (.app bundle) hashes to the SHA-256 of "<sha256 of file>  <relative
 # path>\n" for every regular file, sorted by path; packages/devices/src/core/
@@ -99,7 +99,7 @@ const list = (root, rel = '') => readdirSync(join(root, rel), { withFileTypes: t
 const hash = (p) => (lstatSync(p).isDirectory()
   ? sha(list(p).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))).map((r) => `${sha(readFileSync(join(p, r)))}  ${r}\n`).join(''))
   : sha(readFileSync(p)));
-const file = join(dir, 'appolo-checksums.json');
+const file = join(dir, 'apollo-checksums.json');
 const manifest = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 for (const a of artifacts) manifest[basename(a)] = hash(a);
 writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -108,10 +108,10 @@ JS
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IOS_ROOT="$REPO_ROOT/drivers/ios"
-PROJECT_PATH="$IOS_ROOT/appolo-ios.xcodeproj"
+PROJECT_PATH="$IOS_ROOT/apollo-ios.xcodeproj"
 DERIVED_DATA_PATH="$IOS_ROOT/.derived-data"
 PRODUCTS_PATH="$DERIVED_DATA_PATH/Build/Products/Debug-iphonesimulator"
-GENERATED="$IOS_ROOT/appolo-ios-test/Generated"
+GENERATED="$IOS_ROOT/apollo-ios-test/Generated"
 OUTPUT_ROOT="$REPO_ROOT/resources/ios"
 
 for tool in protoc protoc-gen-swift protoc-gen-grpc-swift-2 xcodebuild node; do
@@ -124,10 +124,10 @@ protoc \
   --proto_path="$REPO_ROOT/proto" \
   --swift_out="$GENERATED" --swift_opt=Visibility=Public \
   --grpc-swift-2_out="$GENERATED" --grpc-swift-2_opt=Visibility=Public,Client=false,Server=true \
-  "$REPO_ROOT/proto/appolo/driver.proto"
-# Xcode project expects Generated/appolo/driver.pb.swift and driver.grpc.swift.
-test -f "$GENERATED/appolo/driver.pb.swift"
-test -f "$GENERATED/appolo/driver.grpc.swift"
+  "$REPO_ROOT/proto/apollo/driver.proto"
+# Xcode project expects Generated/apollo/driver.pb.swift and driver.grpc.swift.
+test -f "$GENERATED/apollo/driver.pb.swift"
+test -f "$GENERATED/apollo/driver.grpc.swift"
 
 if [[ "$MODE" == device ]]; then
   # Unsigned builds go elsewhere: the host picks up .derived-data-device, and an
@@ -145,16 +145,16 @@ if [[ "$MODE" == device ]]; then
   fi
   xcodebuild \
     -project "$PROJECT_PATH" \
-    -scheme appolo-ios \
+    -scheme apollo-ios \
     -configuration Debug \
     -sdk iphoneos \
     -destination 'generic/platform=iOS' \
     -derivedDataPath "$DEVICE_DERIVED" \
     ${PROVISIONING[@]+"${PROVISIONING[@]}"} \
-    APPOLO_BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
+    APOLLO_BUNDLE_ID_PREFIX="$BUNDLE_PREFIX" \
     "${SIGNING[@]}" \
     build-for-testing
-  RUNNER_PATH="$DEVICE_PRODUCTS/Debug-iphoneos/appolo-ios-test-Runner.app"
+  RUNNER_PATH="$DEVICE_PRODUCTS/Debug-iphoneos/apollo-ios-test-Runner.app"
   [[ -d "$RUNNER_PATH" ]] || { printf 'Expected bundle not found: %s\n' "$RUNNER_PATH" >&2; exit 1; }
   shopt -s nullglob
   XCTESTRUNS=("$DEVICE_PRODUCTS"/*.xctestrun)
@@ -166,10 +166,10 @@ if [[ "$MODE" == device ]]; then
   fi
   # Sidecar checksum: catches a runner that changed or got corrupted after this build
   # (it cannot be pinned in the repo, because every team signs its own runner).
-  rm -f "$DEVICE_PRODUCTS/Debug-iphoneos/appolo-checksums.json"
+  rm -f "$DEVICE_PRODUCTS/Debug-iphoneos/apollo-checksums.json"
   write_checksums "$DEVICE_PRODUCTS/Debug-iphoneos" "$RUNNER_PATH"
   printf 'iOS device runner built: %s\n' "${XCTESTRUNS[0]}"
-  printf 'appolo-run finds it there; or set APPOLO_IOS_DEVICE_XCTESTRUN=%s\n' "${XCTESTRUNS[0]}"
+  printf 'apollo-run finds it there; or set APOLLO_IOS_DEVICE_XCTESTRUN=%s\n' "${XCTESTRUNS[0]}"
   exit 0
 fi
 
@@ -178,7 +178,7 @@ if [[ "$UNIVERSAL" == yes ]]; then ARCH_SETTINGS=(ONLY_ACTIVE_ARCH=NO "ARCHS=arm
 rm -rf "$DERIVED_DATA_PATH"
 xcodebuild \
   -project "$PROJECT_PATH" \
-  -scheme appolo-ios \
+  -scheme apollo-ios \
   -configuration Debug \
   -sdk iphonesimulator \
   -derivedDataPath "$DERIVED_DATA_PATH" \
@@ -188,19 +188,19 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   build-for-testing
 
-APP_PATH="$PRODUCTS_PATH/appolo-ios.app"
-RUNNER_PATH="$PRODUCTS_PATH/appolo-ios-test-Runner.app"
+APP_PATH="$PRODUCTS_PATH/apollo-ios.app"
+RUNNER_PATH="$PRODUCTS_PATH/apollo-ios-test-Runner.app"
 for p in "$APP_PATH" "$RUNNER_PATH"; do
   [[ -d "$p" ]] || { printf 'Expected bundle not found: %s\n' "$p" >&2; exit 1; }
 done
 
 mkdir -p "$OUTPUT_ROOT"
-rm -rf "$OUTPUT_ROOT/appolo-ios-test-Runner.app"
+rm -rf "$OUTPUT_ROOT/apollo-ios-test-Runner.app"
 cp -R "$RUNNER_PATH" "$OUTPUT_ROOT/"
 
 # Pin the runner bundle's tree hash next to both copies the host may install from.
-rm -f "$PRODUCTS_PATH/appolo-checksums.json" "$OUTPUT_ROOT/appolo-checksums.json"
+rm -f "$PRODUCTS_PATH/apollo-checksums.json" "$OUTPUT_ROOT/apollo-checksums.json"
 write_checksums "$PRODUCTS_PATH" "$RUNNER_PATH"
-write_checksums "$OUTPUT_ROOT" "$OUTPUT_ROOT/appolo-ios-test-Runner.app"
+write_checksums "$OUTPUT_ROOT" "$OUTPUT_ROOT/apollo-ios-test-Runner.app"
 printf 'iOS runner staged in %s\n' "$OUTPUT_ROOT"
-printf 'Use it with APPOLO_IOS_RUNNER_APP=%s\n' "$OUTPUT_ROOT/appolo-ios-test-Runner.app"
+printf 'Use it with APOLLO_IOS_RUNNER_APP=%s\n' "$OUTPUT_ROOT/apollo-ios-test-Runner.app"

@@ -5,9 +5,9 @@
  * YAML test of natural-language steps (what a run's planner reads), `device:` steps for network
  * and biometrics (deterministic, no model), and the `assert:` checks the agent gives.
  */
-import type { ActionIntent } from '@appolo/agent';
-import type { Point, UiNode } from '@appolo/devices';
-import { REDACTED } from '@appolo/security';
+import type { ActionIntent } from '@apollo-run/agent';
+import type { Point, UiNode } from '@apollo-run/devices';
+import { REDACTED } from '@apollo-run/security';
 import { stringify } from 'yaml';
 
 /** Records a session keeps; older ones are dropped. */

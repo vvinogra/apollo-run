@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { ResolvedAction, Selector } from '@appolo/agent';
-import type { Platform } from '@appolo/devices';
+import type { ResolvedAction, Selector } from '@apollo-run/agent';
+import type { Platform } from '@apollo-run/devices';
 import { CACHE_SCHEMA_VERSION } from './key.js';
 
 const num = z.number().finite();

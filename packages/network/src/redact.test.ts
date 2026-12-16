@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createRedactor } from '@appolo/security';
+import { createRedactor } from '@apollo-run/security';
 import type { Har, HarEntry } from './har.js';
 import { createSecretScrubber, redactHar, writeRedactedHar } from './redact.js';
 import { summarizeHar } from './summary.js';
@@ -191,7 +191,7 @@ test('redactHar rejects something that is not a HAR', () => {
 });
 
 test('writeRedactedHar writes 0600, deletes the raw file, and deletes it on failure too', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-har-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-har-'));
   try {
     const raw = path.join(dir, 'raw.har');
     writeFileSync(raw, JSON.stringify(har(entry({ request: { headers: [{ name: 'authorization', value: 'Bearer abc' }] } }))));

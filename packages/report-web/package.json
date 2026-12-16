@@ -1,9 +1,9 @@
 {
-  "name": "@appolo/report-web",
+  "name": "@apollo-run/report-web",
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Local report viewer: runs, tests, step timeline and screenshots from appolo's artifacts, served read-only on loopback.",
+  "description": "Local report viewer: runs, tests, step timeline and screenshots from apollo's artifacts, served read-only on loopback.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
@@ -13,10 +13,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@appolo/security": "0.0.0"
+    "@apollo-run/security": "0.0.0"
   },
   "devDependencies": {
-    "@appolo/runner": "0.0.0",
-    "@appolo/spec": "0.0.0"
+    "@apollo-run/runner": "0.0.0",
+    "@apollo-run/spec": "0.0.0"
   }
 }

@@ -2,10 +2,10 @@
 // alone whether the step's goal (and expected outcome) holds. It never sees the planner's reasoning, verdict or
 // any planner-written text, only the goal, a structured action history and the screens, so a planner that wrongly
 // claims success is caught (the "verifier model" idea of google/artemis, Apache-2.0, re-implemented here;
-// no code copied). Modified by appolo-run.
+// no code copied). Modified by apollo-run.
 import { z } from 'zod';
-import type { MessagePart, Usage } from '@appolo/providers';
-import type { Observation, Platform } from '@appolo/devices';
+import type { MessagePart, Usage } from '@apollo-run/providers';
+import type { Observation, Platform } from '@apollo-run/devices';
 import type { ActionIntentType } from './intents.js';
 import { formatObservation, shortRole, type ObservationLimits, type Scrub } from './observation.js';
 import type { StructuredLlm } from './planner.js';

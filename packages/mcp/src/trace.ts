@@ -1,6 +1,6 @@
 /**
  * One test attempt's trace, for inspect_trace. The run's artifacts are parsed by the report
- * viewer's own model (`@appolo/report-web`: summary.json, a test's attempts, events.jsonl into a
+ * viewer's own model (`@apollo-run/report-web`: summary.json, a test's attempts, events.jsonl into a
  * step timeline with verdict sources, replay-cache and cost fields, remember steps' values hidden),
  * so an agent reads what the viewer shows. This module picks the attempt (by default the one the
  * summary's result comes from, as the viewer picks it) and the step, adds the screen the step last
@@ -27,8 +27,8 @@
  * reads again only the files that changed since one last did.
  *
  * Files are read only below the run's directory: `artifacts/mcp/<run id>` (runs this or an earlier
- * server started) or, for the run id `cli`, `artifacts` (the last `appolo run` started from the
- * workspace root with the default `--artifacts`; `appolo run` does not clear it, so a summary.json
+ * server started) or, for the run id `cli`, `artifacts` (the last `apollo run` started from the
+ * workspace root with the default `--artifacts`; `apollo run` does not clear it, so a summary.json
  * that an attempt written after it disagrees with is another run's and is ignored: see
  * `summaryAgrees`). That directory must be a real
  * directory (not a symlink) that stays inside the workspace once resolved. Every file below it is
@@ -40,9 +40,9 @@
 import { constants as fsConstants } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
-import { formatObservation, screenSize } from '@appolo/agent';
-import { findNodes, readText } from '@appolo/assertions';
-import type { Observation, UiNode } from '@appolo/devices';
+import { formatObservation, screenSize } from '@apollo-run/agent';
+import { findNodes, readText } from '@apollo-run/assertions';
+import type { Observation, UiNode } from '@apollo-run/devices';
 import {
   attemptDir,
   buildTimeline,
@@ -66,14 +66,14 @@ import {
   type TestTimeline,
   type TimelineStep,
   type Verdict,
-} from '@appolo/report-web';
-import { openInside, PathEscapeError, REDACTED, safeJoin, secretForms } from '@appolo/security';
+} from '@apollo-run/report-web';
+import { openInside, PathEscapeError, REDACTED, safeJoin, secretForms } from '@apollo-run/security';
 import { z } from 'zod';
 import { RUN_ID, RUNS_DIR } from './runs.js';
 
-/** The run id that names the last `appolo run` started from the workspace root (CLI_ARTIFACTS_DIR). */
+/** The run id that names the last `apollo run` started from the workspace root (CLI_ARTIFACTS_DIR). */
 export const CLI_RUN_ID = 'cli';
-/** `appolo run`'s default `--artifacts`, relative to the workspace root. */
+/** `apollo run`'s default `--artifacts`, relative to the workspace root. */
 export const CLI_ARTIFACTS_DIR = 'artifacts';
 /** What inspect_trace takes as a run id: an MCP run's (RUN_ID) or CLI_RUN_ID. */
 export const TRACE_RUN_ID = new RegExp(`^(?:${RUN_ID.source.replace(/^\^|\$$/g, '')}|${CLI_RUN_ID})$`);
@@ -213,7 +213,7 @@ export type TraceStepDetail = z.infer<typeof TraceStepDetail>;
 /** What inspect_trace returns. */
 export const TraceResult = z.object({
   runId: z.string(),
-  /** `mcp`: a run under artifacts/mcp; `cli`: the last `appolo run` under artifacts. */
+  /** `mcp`: a run under artifacts/mcp; `cli`: the last `apollo run` under artifacts. */
   source: z.enum(['mcp', 'cli']),
   /**
    * `running` / `stopping`: a run of this server still going, so the trace is partial; `unfinished`:
@@ -499,7 +499,7 @@ interface Unfound {
   attempt?: number;
 }
 
-/** Each value's forms (plain, URL, JSON, HTML, base64; `@appolo/security` secretForms) replaced by `${memory.<key>}`. */
+/** Each value's forms (plain, URL, JSON, HTML, base64; `@apollo-run/security` secretForms) replaced by `${memory.<key>}`. */
 function memoryMask(values: readonly MemoryValue[]): Mask | undefined {
   const byForm = new Map<string, string>();
   for (const { key, value } of values) {
@@ -611,7 +611,7 @@ function toObservation(obs: Rec, maxText: number): Observation {
 }
 
 /**
- * The texts `selectors` read on a recorded screen: what the runner's reader (`@appolo/assertions`
+ * The texts `selectors` read on a recorded screen: what the runner's reader (`@apollo-run/assertions`
  * readText) reads, and the text and label of every element a selector matches.
  */
 function readings(selectors: readonly string[], recorded: Rec | undefined): Set<string> {
@@ -868,7 +868,7 @@ async function runDirOf(root: string, runId: string): Promise<RunDir> {
     if (!isMissing(err)) throw new Error(`run ${runId}: ${rel}: ${whyUnreadable(err)}`);
     throw new Error(
       source === 'cli'
-        ? `no ${CLI_ARTIFACTS_DIR}/ directory in this workspace: runId "${CLI_RUN_ID}" reads the last \`appolo run\` started from the workspace root with the default --artifacts`
+        ? `no ${CLI_ARTIFACTS_DIR}/ directory in this workspace: runId "${CLI_RUN_ID}" reads the last \`apollo run\` started from the workspace root with the default --artifacts`
         : `no run ${runId} in this workspace (no ${rel}); run ids come from run_test, run_suite or get_run`,
     );
   }
@@ -1063,7 +1063,7 @@ const NOT_RETRIED_SUFFIX = ' (not retried: device still busy)';
 
 /**
  * Whether summary.json is the run that wrote these attempts (for `cli`, whose artifacts/ a newer
- * `appolo run` rewrites): every attempt written after it, or as it was (`recent`), is one the
+ * `apollo run` rewrites): every attempt written after it, or as it was (`recent`), is one the
  * summary lists and agrees with it. The attempt the summary's result comes from
  * (findReportedAttempt) has a result line with the status the summary implies
  * (reportedResultStatus) and the summary's message; one before it has a message the summary
@@ -1365,7 +1365,7 @@ function nextHint(
   const tips: string[] = [];
   if (staleSummary) {
     tips.push(
-      `${CLI_ARTIFACTS_DIR}/${SUMMARY_FILE} does not match this test's events written after it, so it belongs to an earlier \`appolo run\` and is ignored: ` +
+      `${CLI_ARTIFACTS_DIR}/${SUMMARY_FILE} does not match this test's events written after it, so it belongs to an earlier \`apollo run\` and is ignored: ` +
         'a newer run is writing these files (or stopped before its summary), so this trace is partial; call inspect_trace again once that run ends.',
     );
   }
@@ -1489,7 +1489,7 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     return hidden;
   };
 
-  // `appolo run` does not clear artifacts/: while a newer run writes it, summary.json is still the
+  // `apollo run` does not clear artifacts/: while a newer run writes it, summary.json is still the
   // last finished run's. An events.jsonl of this test written after it (or as it was) that does
   // not agree with it belongs to the newer run; one that agrees is the summary's own (copied
   // artifacts get new times).

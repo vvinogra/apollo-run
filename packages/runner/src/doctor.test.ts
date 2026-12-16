@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Runner } from '@appolo/devices';
-import { MITMDUMP_INSTALL_HINT } from '@appolo/network';
-import type { RunOptions, RunResult } from '@appolo/security';
+import type { Runner } from '@apollo-run/devices';
+import { MITMDUMP_INSTALL_HINT } from '@apollo-run/network';
+import type { RunOptions, RunResult } from '@apollo-run/security';
 import { runDoctor, type DoctorCheck, type DoctorOptions, type DoctorReport } from './doctor.js';
 
 type Answer = Partial<RunResult> | 'missing' | 'timeout' | ((args: readonly string[]) => Partial<RunResult>);
@@ -47,7 +47,7 @@ const adb = (devices: Record<string, string>): Record<string, Answer> => ({
 });
 
 function tempDir(t: { after(fn: () => void): void }): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'appolo-doctor-')));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'apollo-doctor-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -58,7 +58,7 @@ function builtDriver(dir: string): Record<string, string> {
   const test = path.join(dir, 'test.apk');
   writeFileSync(apk, 'apk');
   writeFileSync(test, 'apk');
-  return { APPOLO_ANDROID_DRIVER_APK: apk, APPOLO_ANDROID_TEST_APK: test, APPOLO_ANDROID_DRIVER_SHA256: 'a'.repeat(64), APPOLO_ANDROID_TEST_SHA256: 'b'.repeat(64) };
+  return { APOLLO_ANDROID_DRIVER_APK: apk, APOLLO_ANDROID_TEST_APK: test, APOLLO_ANDROID_DRIVER_SHA256: 'a'.repeat(64), APOLLO_ANDROID_TEST_SHA256: 'b'.repeat(64) };
 }
 
 async function doctor(t: { after(fn: () => void): void }, table: Record<string, Answer>, opts: Partial<DoctorOptions> = {}): Promise<{ report: DoctorReport; byId: Record<string, DoctorCheck>; h: Host; dir: string }> {
@@ -71,7 +71,7 @@ async function doctor(t: { after(fn: () => void): void }, table: Record<string, 
     nodeVersion: '22.14.0',
     userConfigPath: path.join(dir, 'no-config.yaml'),
     ...opts,
-    env: { APPOLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir), ...opts.env },
+    env: { APOLLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir), ...opts.env },
     run: h.run,
   });
   return { report, byId: Object.fromEntries(report.checks.map((c) => [c.id, c])), h, dir };
@@ -148,7 +148,7 @@ test('doctor: macOS-only checks are skipped on linux, and run on darwin', async 
     'xcodebuild -version': { stdout: 'Xcode 16.2\nBuild version 16C5032a\n' },
     'xcrun simctl list devices --json': { stdout: sims },
     'xcrun devicectl': 'missing',
-  }, { hostPlatform: 'darwin', env: { APPOLO_IOS_RUNNER_APP: runner, APPOLO_IOS_RUNNER_SHA256: 'c'.repeat(64) } });
+  }, { hostPlatform: 'darwin', env: { APOLLO_IOS_RUNNER_APP: runner, APOLLO_IOS_RUNNER_SHA256: 'c'.repeat(64) } });
   assert.equal(mac.byId.xcode!.status, 'ok');
   assert.equal(mac.byId.xcode!.summary, 'Xcode 16.2');
   assert.equal(mac.byId['ios-simulators']!.status, 'ok');
@@ -157,7 +157,7 @@ test('doctor: macOS-only checks are skipped on linux, and run on darwin', async 
   assert.match(mac.byId['ios-devices']!.summary, /devicectl was not found/);
   assert.equal(mac.byId['ios-runner']!.status, 'ok');
   assert.equal(mac.byId['ios-device-runner']!.status, 'warn');
-  assert.match(mac.byId['ios-device-runner']!.summary, /APPOLO_IOS_TEAM_ID is not set/);
+  assert.match(mac.byId['ios-device-runner']!.summary, /APOLLO_IOS_TEAM_ID is not set/);
   // An iOS simulator is ready, so no Android device is only a warning on a Mac.
   assert.equal(mac.byId['android-devices']!.status, 'warn');
 
@@ -214,27 +214,27 @@ test('doctor: provider keys are named, never shown; no model is a warning, a mis
 test('doctor: workspace config, env files with unset secrets, consent and driver builds', async (t) => {
   const dir = tempDir(t);
   const ws = path.join(dir, 'proj');
-  mkdirSync(path.join(ws, '.appolo', 'env'), { recursive: true });
-  writeFileSync(path.join(ws, '.appolo', 'env', 'dev.yaml'), 'secrets:\n  password: ${APP_PASSWORD}\n');
+  mkdirSync(path.join(ws, '.apollo', 'env'), { recursive: true });
+  writeFileSync(path.join(ws, '.apollo', 'env', 'dev.yaml'), 'secrets:\n  password: ${APP_PASSWORD}\n');
   const ok = await doctor(t, adb({ 'emulator-5554': 'device' }), { cwd: ws });
   assert.equal(ok.byId.workspace!.status, 'ok');
   assert.equal(ok.byId['env-files']!.status, 'warn');
   assert.match(ok.byId['env-files']!.summary, /dev: password \(APP_PASSWORD\)/);
 
-  writeFileSync(path.join(ws, 'appolo.config.yaml'), 'paths: [1, 2]\n');
+  writeFileSync(path.join(ws, 'apollo.config.yaml'), 'paths: [1, 2]\n');
   const broken = await doctor(t, adb({ 'emulator-5554': 'device' }), { cwd: ws });
   assert.equal(broken.byId.workspace!.status, 'fail');
   assert.match(broken.byId.workspace!.summary, /does not parse/);
 
   const outside = await doctor(t, adb({ 'emulator-5554': 'device' }));
   assert.equal(outside.byId.workspace!.status, 'warn');
-  assert.match(outside.byId.workspace!.summary, /No appolo workspace found/);
+  assert.match(outside.byId.workspace!.summary, /No apollo workspace found/);
 
-  const noConsent = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APPOLO_ALLOW_HELPER_INSTALL: '' } });
+  const noConsent = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APOLLO_ALLOW_HELPER_INSTALL: '' } });
   assert.equal(noConsent.byId['helper-consent']!.status, 'fail');
-  assert.match(noConsent.byId['helper-consent']!.fix ?? '', /APPOLO_ALLOW_HELPER_INSTALL=1/);
+  assert.match(noConsent.byId['helper-consent']!.fix ?? '', /APOLLO_ALLOW_HELPER_INSTALL=1/);
 
-  const notBuilt = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APPOLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
+  const notBuilt = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APOLLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
   assert.equal(notBuilt.byId['android-driver']!.status, 'fail');
   assert.match(notBuilt.byId['android-driver']!.fix ?? '', /scripts\/build-drivers-android\.sh/);
 
@@ -254,8 +254,8 @@ test('doctor: on a Mac, an Android device without driver APKs and no booted simu
     'xcrun simctl list devices --json': { stdout: sims },
     'xcrun devicectl': 'missing' as const,
   };
-  const ios = { APPOLO_IOS_RUNNER_APP: runner, APPOLO_IOS_RUNNER_SHA256: 'c'.repeat(64) };
-  const mixed = await doctor(t, table, { hostPlatform: 'darwin', env: { ...ios, APPOLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
+  const ios = { APOLLO_IOS_RUNNER_APP: runner, APOLLO_IOS_RUNNER_SHA256: 'c'.repeat(64) };
+  const mixed = await doctor(t, table, { hostPlatform: 'darwin', env: { ...ios, APOLLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
   assert.equal(mixed.byId['android-devices']!.status, 'ok', 'the device itself is ready');
   assert.equal(mixed.byId['android-driver']!.status, 'fail', 'but nothing can drive it, and iOS has no booted simulator');
   assert.equal(mixed.byId['ios-simulators']!.status, 'fail');
@@ -270,7 +270,7 @@ test('doctor: on a Mac, an Android device without driver APKs and no booted simu
 
 test('doctor: a real iPhone with the signed runner built is enough for iOS: no booted simulator or simulator runner then only warns', async (t) => {
   const dir = tempDir(t);
-  const xctestrun = path.join(dir, 'appolo-ios.xctestrun');
+  const xctestrun = path.join(dir, 'apollo-ios.xctestrun');
   writeFileSync(xctestrun, '<plist/>');
   const sims = JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-18-2': [{ udid: 'AAAA-1111', name: 'iPhone 16', state: 'Shutdown', isAvailable: true }] } });
   const iphone = {
@@ -288,7 +288,7 @@ test('doctor: a real iPhone with the signed runner built is enough for iOS: no b
       return {};
     },
   };
-  const env = { APPOLO_IOS_DEVICE_XCTESTRUN: xctestrun, APPOLO_IOS_RUNNER_APP: path.join(dir, 'no-Runner.app') };
+  const env = { APOLLO_IOS_DEVICE_XCTESTRUN: xctestrun, APOLLO_IOS_RUNNER_APP: path.join(dir, 'no-Runner.app') };
   const asked = await doctor(t, table, { hostPlatform: 'darwin', platform: 'ios', env });
   assert.equal(asked.byId['ios-devices']!.status, 'ok');
   assert.match(asked.byId['ios-devices']!.summary, /1 device ready: 00008110-001A2B3C4D5E801E/);
@@ -304,7 +304,7 @@ test('doctor: a real iPhone with the signed runner built is enough for iOS: no b
   assert.equal(any.report.ok, true, any.report.checks.filter((c) => c.status === 'fail').map((c) => c.summary).join('\n'));
 
   // Without the signed runner the iPhone cannot run: the simulator blockers fail again.
-  const unsigned = await doctor(t, table, { hostPlatform: 'darwin', platform: 'ios', env: { ...env, APPOLO_IOS_DEVICE_XCTESTRUN: path.join(dir, 'none.xctestrun') } });
+  const unsigned = await doctor(t, table, { hostPlatform: 'darwin', platform: 'ios', env: { ...env, APOLLO_IOS_DEVICE_XCTESTRUN: path.join(dir, 'none.xctestrun') } });
   assert.equal(unsigned.byId['ios-device-runner']!.status, 'warn');
   assert.equal(unsigned.byId['ios-simulators']!.status, 'fail');
   assert.equal(unsigned.byId['ios-runner']!.status, 'fail');
@@ -329,7 +329,7 @@ test('doctor: a hung getprop gets the signal and a timeout, and the deadline ret
     hostPlatform: 'linux',
     nodeVersion: '22.14.0',
     userConfigPath: path.join(dir, 'no-config.yaml'),
-    env: { APPOLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir) },
+    env: { APOLLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir) },
     run,
     timeoutMs: 3_000,
     deadlineMs: 200,

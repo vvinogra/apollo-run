@@ -37,13 +37,13 @@ const allowed: string[][] = [
   ['dumpsys', 'fingerprint'],
   ['am', 'get-current-user'],
   ['cmd', 'package', 'query-receivers', '-a', 'com.example.app.DEBUG_PUSH', '-p', 'com.example.app'],
-  ['cmd', 'notification', 'post', '-t', 'Sale today', 'appolo', 'Everything is 50% off; $(id)'],
+  ['cmd', 'notification', 'post', '-t', 'Sale today', 'apollo', 'Everything is 50% off; $(id)'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'title', 'Hi there', '--es', 'body', '', '--es', 'deal.id', '42'],
-  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png', '-p', 'com.android.providers.media.module'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/apollo/qr-1.png', '-p', 'com.android.providers.media.module'],
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:65535'],
   ['content', 'call', '--uri', 'content://media', '--method', 'scan_volume', '--arg', 'external_primary'],
-  ['content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name', '--where', "_display_name='appolo-0123456789abcdef.png'"],
+  ['content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name', '--where', "_display_name='apollo-0123456789abcdef.png'"],
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:8080'],
   ['settings', 'put', 'global', 'http_proxy', ':0'],
   ['settings', 'get', 'global', 'http_proxy'],
@@ -57,17 +57,17 @@ const denied: string[][] = [
   [],
   ['dumpsys', 'fingerprint', '--proto'],
   ['cmd', 'notification', 'post', '-t', 'T', 'other', 'body'],
-  ['cmd', 'notification', 'post', '-t', 'T', 'appolo', '--help'],
-  ['cmd', 'notification', 'post', '-t', 'line\nbreak', 'appolo', 'b'],
-  ['cmd', 'notification', 'post', '-t', 'T', 'appolo', 'x'.repeat(1025)],
+  ['cmd', 'notification', 'post', '-t', 'T', 'apollo', '--help'],
+  ['cmd', 'notification', 'post', '-t', 'line\nbreak', 'apollo', 'b'],
+  ['cmd', 'notification', 'post', '-t', 'T', 'apollo', 'x'.repeat(1025)],
   ['am', 'broadcast', '-a', 'com.example.app.DEBUG_PUSH'], // no -p: any receiver could get it
   ['am', 'broadcast', '-p', 'bad name', '-a', 'com.example.app.DEBUG_PUSH'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'k'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--ei', 'k', '1'],
   ['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH', '--es', 'k', 'a\nb'],
   ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Download/x.png'],
-  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/../x.png'],
-  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/x.sh'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/apollo/../x.png'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/apollo/x.sh'],
   ['content', 'call', '--uri', 'content://media', '--method', 'delete', '--arg', 'external_primary'],
   ['content', 'query', '--uri', 'content://media'],
   ['content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name', '--where', "_display_name='x.png' OR 1=1"],
@@ -80,9 +80,9 @@ const denied: string[][] = [
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:0'],
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:65536'],
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:99999'],
-  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png'],
-  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/appolo/qr-1.png', '-p', 'com.evil.app'],
-  ['cmd', 'notification', 'post', '-t', 'T', 'appolo', 'a\u0085b'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/apollo/qr-1.png'],
+  ['am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file:///sdcard/Pictures/apollo/qr-1.png', '-p', 'com.evil.app'],
+  ['cmd', 'notification', 'post', '-t', 'T', 'apollo', 'a\u0085b'],
   ['rm', '-rf', '/sdcard'],
   ['sh', '-c', 'id'],
   ['su'],
@@ -193,11 +193,11 @@ test('locked package: deep links must be pinned to the locked app and use an all
 });
 
 test('helper packages stay usable under a lock; withLock keeps helpers and schemes', () => {
-  const base = new AdbShellPolicy({ helperPackages: ['app.appolo.android', 'app.appolo.android.test'], allowedSchemes: ['mineapp'] });
+  const base = new AdbShellPolicy({ helperPackages: ['app.apollo.android', 'app.apollo.android.test'], allowedSchemes: ['mineapp'] });
   const p = base.withLock('com.mine.app');
   assert.equal(p.lockedPackage, 'com.mine.app');
-  assert.doesNotThrow(() => p.check(['am', 'force-stop', 'app.appolo.android.test']));
-  assert.doesNotThrow(() => p.check(['pidof', 'app.appolo.android']));
+  assert.doesNotThrow(() => p.check(['am', 'force-stop', 'app.apollo.android.test']));
+  assert.doesNotThrow(() => p.check(['pidof', 'app.apollo.android']));
   assert.doesNotThrow(() => p.check(['am', 'start', '-p', 'com.mine.app', '-d', 'mineapp://x']));
   assert.throws(() => p.check(['am', 'force-stop', 'com.other.app']), CommandNotAllowed);
   assert.equal(p.withLock(undefined).lockedPackage, undefined);
@@ -205,9 +205,9 @@ test('helper packages stay usable under a lock; withLock keeps helpers and schem
 
 test('the exact appops and am instrument shapes the Android driver uses are allowed, nothing looser', () => {
   const instrument = ['am', 'instrument', '-w', '-e', 'port', '47100', '-e', 'token', 'a'.repeat(48), '-e', 'deviceId', 'emulator-5554',
-    '-e', 'class', 'app.appolo.android.AppoloDriverTest#testDriver', 'app.appolo.android.test/androidx.test.runner.AndroidJUnitRunner'];
+    '-e', 'class', 'app.apollo.android.ApolloDriverTest#testDriver', 'app.apollo.android.test/androidx.test.runner.AndroidJUnitRunner'];
   assert.doesNotThrow(() => assertAllowedAdbShell(instrument));
-  assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'set', 'app.appolo.android', 'android:mock_location', 'allow']));
+  assert.doesNotThrow(() => assertAllowedAdbShell(['appops', 'set', 'app.apollo.android', 'android:mock_location', 'allow']));
   const variants: string[][] = [
     instrument.slice(0, -1),
     [...instrument.slice(0, -1), 'com.evil/androidx.test.runner.AndroidJUnitRunner'],
@@ -215,8 +215,8 @@ test('the exact appops and am instrument shapes the Android driver uses are allo
     instrument.map((w) => (w === 'emulator-5554' ? 'x;reboot' : w)),
     instrument.map((w) => (w.startsWith('aaaa') ? 'not-hex' : w)),
     instrument.map((w) => (w.includes('#testDriver') ? 'com.evil.Test' : w)),
-    ['appops', 'set', 'app.appolo.android', 'android:camera', 'allow'],
-    ['appops', 'set', 'app.appolo.android;id', 'android:mock_location', 'allow'],
+    ['appops', 'set', 'app.apollo.android', 'android:camera', 'allow'],
+    ['appops', 'set', 'app.apollo.android;id', 'android:mock_location', 'allow'],
     ['appops', 'reset'],
   ];
   for (const v of variants) assert.throws(() => assertAllowedAdbShell(v), CommandNotAllowed, v.join(' '));
@@ -240,12 +240,12 @@ test('app broadcasts are checked against the lock', () => {
   const p = new AdbShellPolicy({ lockedPackage: 'com.example.app' });
   assert.doesNotThrow(() => p.check(['am', 'broadcast', '-p', 'com.example.app', '-a', 'com.example.app.DEBUG_PUSH']));
   assert.throws(() => p.check(['am', 'broadcast', '-p', 'com.other.app', '-a', 'com.other.app.DEBUG_PUSH']), /outside the locked app/);
-  const withHelper = new AdbShellPolicy({ lockedPackage: 'com.example.app', helperPackages: ['app.appolo.android'] });
-  assert.doesNotThrow(() => withHelper.check(['am', 'broadcast', '-p', 'app.appolo.android', '-a', 'app.appolo.android.PING']));
+  const withHelper = new AdbShellPolicy({ lockedPackage: 'com.example.app', helperPackages: ['app.apollo.android'] });
+  assert.doesNotThrow(() => withHelper.check(['am', 'broadcast', '-p', 'app.apollo.android', '-a', 'app.apollo.android.PING']));
 });
 
-test('media paths stay in the appolo folder', async () => {
+test('media paths stay in the apollo folder', async () => {
   const { androidMediaPath } = await import('./adb-policy.js');
-  assert.equal(androidMediaPath('qr.png'), '/sdcard/Pictures/appolo/qr.png');
+  assert.equal(androidMediaPath('qr.png'), '/sdcard/Pictures/apollo/qr.png');
   for (const bad of ['../qr.png', 'a/b.png', 'qr.sh', '.hidden.png', 'q r.png', '']) assert.throws(() => androidMediaPath(bad), CommandNotAllowed, bad);
 });

@@ -1,5 +1,5 @@
 {
-  "name": "@appolo/spec",
+  "name": "@apollo-run/spec",
   "version": "0.0.0",
   "private": true,
   "type": "module",

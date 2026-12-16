@@ -1,13 +1,13 @@
 // The report viewer in a real browser: headless Chromium (Playwright) against serveReport on an
-// artifacts dir that `appolo run` wrote. The runs are the CLI's (main() from @appolo/cli, as
-// stub-llm.test.mjs runs it) on fake devices (FakeApp) with scripted models (@appolo/agent/testing),
+// artifacts dir that `apollo run` wrote. The runs are the CLI's (main() from @apollo-run/cli, as
+// stub-llm.test.mjs runs it) on fake devices (FakeApp) with scripted models (@apollo-run/agent/testing),
 // so summary.json, events.jsonl, the screenshots and the recording are the runner's own output.
 // Run with `npm run test:e2e-report` (after `npm run build`); `npm test` runs it too.
 //
 // Playwright is not a dependency of this repo: it is loaded from wherever `require` finds it
 // (NODE_PATH, a global install). Without it, or when Chromium does not launch, every test is
 // skipped and says why. The video test needs ffmpeg on PATH to make a recording, else it is skipped.
-// APPOLO_E2E_SHOTS=<dir> saves a screenshot of each page checked there (deviceScaleFactor 1), for
+// APOLLO_E2E_SHOTS=<dir> saves a screenshot of each page checked there (deviceScaleFactor 1), for
 // debugging only.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,10 +17,10 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply } from '@appolo/agent/testing';
-import { main } from '@appolo/cli';
-import { serveReport } from '@appolo/report-web';
-import { offsetIn, seekTarget, videoStartAt } from '@appolo/report-web/dist/app/model.js';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply } from '@apollo-run/agent/testing';
+import { main } from '@apollo-run/cli';
+import { serveReport } from '@apollo-run/report-web';
+import { offsetIn, seekTarget, videoStartAt } from '@apollo-run/report-web/dist/app/model.js';
 
 // The AI SDK's notices about the fake models' image parts are noise here.
 globalThis.AI_SDK_LOG_WARNINGS = false;
@@ -105,10 +105,10 @@ const SCRIPTS = {
 
 const FILES = {
   // app_file pins the build, so the second run replays from the cache.
-  '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\napp_file:\n  android: ../../build/app.apk\nsecrets:\n  password: ${APP_PASSWORD}\n',
+  '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\napp_file:\n  android: ../../build/app.apk\nsecrets:\n  password: ${APP_PASSWORD}\n',
   'build/app.apk': 'apk build 1',
-  '.appolo/tests/checkout.yaml': 'name: Checkout\nsteps:\n  - Tap Next\n  - Tap Next again\n  - Tap Next a third time\n',
-  '.appolo/tests/pin.yaml':
+  '.apollo/tests/checkout.yaml': 'name: Checkout\nsteps:\n  - Tap Next\n  - Tap Next again\n  - Tap Next a third time\n',
+  '.apollo/tests/pin.yaml':
     'name: Pin\nsteps:\n  - remember: { as: code, text_of: "id:code" }\n  - Type ${secrets.password} in the password field\n'
     + '  - assert: { text_equals: { target: "id:count", value: "Count: 9" } }\n',
 };
@@ -136,10 +136,10 @@ class RecordingApp extends FakeApp {
 }
 
 /**
- * `appolo run <args>` in `root`, every device a fresh `App` (the shop app), the models scripted,
+ * `apollo run <args>` in `root`, every device a fresh `App` (the shop app), the models scripted,
  * priced at $10 per million input tokens.
  */
-async function appolo(root, args, { App = FakeApp, code = false, expect } = {}) {
+async function apollo(root, args, { App = FakeApp, code = false, expect } = {}) {
   const out = [];
   const pool = { list: async () => [], acquire: async () => new App(shopApp({ code })), release: async () => {} };
   const exitCode = await main(['run', '--max-run-cost-usd', '1', ...args], {
@@ -165,7 +165,7 @@ let report;
 
 before(async () => {
   if (skip) return;
-  tmp = await mkdtemp(path.join(tmpdir(), 'appolo-report-e2e-'));
+  tmp = await mkdtemp(path.join(tmpdir(), 'apollo-report-e2e-'));
   const root = path.join(tmp, 'proj');
   for (const [rel, text] of Object.entries(FILES)) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
@@ -174,14 +174,14 @@ before(async () => {
   artifacts = path.join(root, 'artifacts');
   const into = (name) => ['--artifacts', path.join(artifacts, name)];
   // record: checkout runs live and fills the replay cache; replay: it replays every step.
-  await appolo(root, ['checkout.yaml', ...into('record')], { expect: 0 });
-  await appolo(root, ['checkout.yaml', ...into('replay')], { expect: 0 });
+  await apollo(root, ['checkout.yaml', ...into('record')], { expect: 0 });
+  await apollo(root, ['checkout.yaml', ...into('replay')], { expect: 0 });
   // pin: a remember step, a secret typed, then an assertion fails. It uses a secret, so it is not recorded.
-  await appolo(root, ['pin.yaml', '--no-cache', '--record-video', ...into('pin')], { code: true, expect: 1 });
+  await apollo(root, ['pin.yaml', '--no-cache', '--record-video', ...into('pin')], { code: true, expect: 1 });
   // video: checkout recorded, its steps ACTION_MS apart.
-  if (!ffmpegSkip) await appolo(root, ['checkout.yaml', '--no-cache', '--record-video', ...into('video')], { App: RecordingApp, expect: 0 });
+  if (!ffmpegSkip) await apollo(root, ['checkout.yaml', '--no-cache', '--record-video', ...into('video')], { App: RecordingApp, expect: 0 });
   // live: a finished run taken back to its first step, its summary set aside: a run in progress.
-  await appolo(root, ['checkout.yaml', '--no-cache', ...into('live')], { expect: 0 });
+  await apollo(root, ['checkout.yaml', '--no-cache', ...into('live')], { expect: 0 });
   const live = path.join(artifacts, 'live');
   const events = path.join(live, 'tests', 'checkout', 'events.jsonl');
   const lines = (await readFile(events, 'utf8')).split(/(?<=\n)/);
@@ -241,9 +241,9 @@ async function open(t, hash = '') {
   return { page, seen };
 }
 
-/** Save a screenshot of the page to APPOLO_E2E_SHOTS, when set (debugging only). */
+/** Save a screenshot of the page to APOLLO_E2E_SHOTS, when set (debugging only). */
 async function shot(page, name) {
-  const dir = process.env.APPOLO_E2E_SHOTS;
+  const dir = process.env.APOLLO_E2E_SHOTS;
   if (!dir) return;
   await mkdir(dir, { recursive: true });
   await page.screenshot({ path: path.join(dir, `${name}.png`), fullPage: true });

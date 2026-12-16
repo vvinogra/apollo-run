@@ -1,11 +1,11 @@
 /**
  * The runner's default assertion engine: evaluates a compiled `assert:` entry with
- * @appolo/assertions against fresh observations from `driver.waitForStable`, polling until it
+ * @apollo-run/assertions against fresh observations from `driver.waitForStable`, polling until it
  * passes or its timeout (default 5 s) runs out. No model is involved.
  */
-import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, shownText, waitForAssertion, waitForText } from '@appolo/assertions';
-import type { Driver, Observation, UiNode } from '@appolo/devices';
-import type { Assertion, SourceRef } from '@appolo/spec';
+import { DEFAULT_FINAL_READING_MS, SelectorSyntaxError, findNodes, shownText, waitForAssertion, waitForText } from '@apollo-run/assertions';
+import type { Driver, Observation, UiNode } from '@apollo-run/devices';
+import type { Assertion, SourceRef } from '@apollo-run/spec';
 import type { Clock } from './budget.js';
 
 /** What an assertion wanted and what the screen showed. Strings only, so they can be scrubbed. */

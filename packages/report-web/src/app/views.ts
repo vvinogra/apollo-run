@@ -1,4 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/report-web/src/ui/pages/RunIndexView.tsx, src/ui/pages/RunDetailView.tsx,
 // src/ui/components/TestDetailSection.tsx, StepButton.tsx and StatusPill.tsx (layout and class names).
 // Changes: plain DOM instead of React; every value from the artifacts goes into a text node (no
@@ -156,7 +156,7 @@ export function renderRunList(doc: Doc, runs: readonly RunListEntry[]): HTMLElem
       h(doc, 'td', { class: r.budget?.exceeded ? 'cost-cell over-budget' : 'cost-cell' }, formatRunCost(r.costUsd, r.budget)),
       h(doc, 'td', {}, pill(doc, r.inProgress ? 'running' : r.unfinished ? 'unfinished' : runOutcome(r.totals)))));
   return h(doc, 'main', { class: 'page report-page' },
-    header(doc, undefined, 'appolo-run', 'Test runs', 'Runs found in this artifacts directory.'),
+    header(doc, undefined, 'apollo-run', 'Test runs', 'Runs found in this artifacts directory.'),
     h(doc, 'section', { class: 'runs-shell' },
       runs.length === 0
         ? h(doc, 'div', { class: 'empty-state' }, 'No summary.json found in this directory or its subdirectories.')

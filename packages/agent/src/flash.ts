@@ -1,4 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/goal-executor/src/TestExecutor.ts (observe, plan, act loop; one history line per action)
 // and src/ActionExecutor.ts (intent to device action).
 // Changes: the action cap is required (no default; artemis flash ran unlimited by default); every planner turn
@@ -9,8 +9,8 @@
 // test app may follow; resolved secrets are redacted from device-side text.
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { LlmError, type Usage } from '@appolo/providers';
-import { DriverNotReadyError, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@appolo/devices';
+import { LlmError, type Usage } from '@apollo-run/providers';
+import { DriverNotReadyError, type Driver, type DriverAction, type Observation, type PermissionState, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
@@ -21,7 +21,7 @@ import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
 import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
-import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@appolo/spec';
+import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@apollo-run/spec';
 import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
 export { deviceActionCount };

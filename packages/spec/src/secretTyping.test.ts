@@ -9,9 +9,9 @@ import { workspaceAt } from './workspace.js';
 
 test('typing a password: the prompt shows the placeholder, the device gets the real value', async () => {
   const root = await makeTree({
-    '.appolo/env/dev.yaml': yaml('variables:', '  base_url: https://dev.example.com', 'secrets:', '  password: ${APP_PASSWORD}'),
-    '.appolo/flows/login.yaml': yaml('params: [password]', 'steps: ["Enter ${params.password} in the password field"]'),
-    '.appolo/tests/login.yaml': yaml(
+    '.apollo/env/dev.yaml': yaml('variables:', '  base_url: https://dev.example.com', 'secrets:', '  password: ${APP_PASSWORD}'),
+    '.apollo/flows/login.yaml': yaml('params: [password]', 'steps: ["Enter ${params.password} in the password field"]'),
+    '.apollo/tests/login.yaml': yaml(
       'name: Login',
       'steps:',
       '  - Open ${variables.base_url}',
@@ -22,7 +22,7 @@ test('typing a password: the prompt shows the placeholder, the device gets the r
   });
   const workspace = workspaceAt(root);
   const env = await resolveEnv(workspace, 'dev', { processEnv: { APP_PASSWORD: 'hunter2!' } });
-  const [tc] = await compileTestFile(path.join(root, '.appolo/tests/login.yaml'), { workspace, env });
+  const [tc] = await compileTestFile(path.join(root, '.apollo/tests/login.yaml'), { workspace, env });
   const step = tc!.steps[1]!;
   assert.equal(step.kind, 'action');
   const prompt = step.kind === 'action' ? step.text : '';

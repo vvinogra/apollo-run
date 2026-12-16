@@ -1,11 +1,11 @@
 /**
- * `appolo mcp install` / `uninstall`: add the appolo MCP server to a coding agent's config (or take
- * it out again), and optionally copy the appolo skills where the agent reads skills.
+ * `apollo mcp install` / `uninstall`: add the apollo MCP server to a coding agent's config (or take
+ * it out again), and optionally copy the apollo skills where the agent reads skills.
  *
  * Everything is planned before anything is written: a config that does not parse, a symlink that
  * leads out of the home directory and the project, or a skill that cannot be read stops the command
  * with nothing written. Only our entry changes; the rest of the file is kept, and the file is backed
- * up to `~/.appolo/backups/` before it is rewritten (never next to it: no `.bak` in the project).
+ * up to `~/.apollo/backups/` before it is rewritten (never next to it: no `.bak` in the project).
  */
 import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath } from 'node:fs/promises';
@@ -17,10 +17,10 @@ import { describeJsonEntry, removeJsonServer, upsertJsonServer } from './json-co
 import { removeTomlServer, upsertTomlServer } from './toml-config.js';
 
 /** The skills this repository ships, in `skills/<name>/SKILL.md`. */
-export const BUNDLED_SKILLS = ['appolo-generate-test', 'appolo-test-and-fix', 'appolo-use-cli'] as const;
+export const BUNDLED_SKILLS = ['apollo-generate-test', 'apollo-test-and-fix', 'apollo-use-cli'] as const;
 
 /**
- * `skills/` shipped with this code: next to `dist/` in the npm package `appolo-run` (one bundled
+ * `skills/` shipped with this code: next to `dist/` in the npm package `apollo-run` (one bundled
  * `dist/bin.js`), else at the root of the checkout this module runs from (dist/install/ -> root).
  */
 export function bundledSkillsDir(): string {
@@ -145,7 +145,7 @@ async function planConfig(client: McpClient, scope: InstallScope, opts: InstallO
 async function readSkill(dir: string, name: string): Promise<string> {
   const file = path.join(dir, name, 'SKILL.md');
   const st = await lstat(file).catch(() => undefined);
-  if (!st?.isFile()) throw new InstallError(`skill ${name} not found at ${file} (the skills ship with a checkout of appolo-run)`);
+  if (!st?.isFile()) throw new InstallError(`skill ${name} not found at ${file} (the skills ship with a checkout of apollo-run)`);
   return readFile(file, 'utf8');
 }
 
@@ -160,7 +160,7 @@ async function planSkills(client: McpClient, scope: InstallScope, opts: InstallO
     const source = opts.skillsDir ?? bundledSkillsDir();
     return {
       plans: [],
-      notes: [`Skills were not ${install ? 'copied' : 'removed'}: this installer handles Claude Code's skills folder only. Copy ${path.join(source, 'appolo-*')} to ${client.name}'s skills folder yourself.`],
+      notes: [`Skills were not ${install ? 'copied' : 'removed'}: this installer handles Claude Code's skills folder only. Copy ${path.join(source, 'apollo-*')} to ${client.name}'s skills folder yourself.`],
     };
   }
   const source = opts.skillsDir ?? bundledSkillsDir();
@@ -176,11 +176,11 @@ async function planSkills(client: McpClient, scope: InstallScope, opts: InstallO
       continue;
     }
     const real = await realLocation(file);
-    // In the appolo-run checkout the skills come from (through a symlink, or a project that is the
+    // In the apollo-run checkout the skills come from (through a symlink, or a project that is the
     // checkout): the file may be the bundled skill itself, so it is neither written nor removed.
     if (real !== undefined && inside(real, checkout)) {
       plans.push({ target: { path: file, real, exists: true }, kind: 'skill', action: install ? 'skipped' : 'kept', newMode: 0o644, preview: [] });
-      notes.push(`${file} was ${install ? 'not written' : 'left in place'}: it is in the appolo-run checkout the skills come from (${real}).`);
+      notes.push(`${file} was ${install ? 'not written' : 'left in place'}: it is in the apollo-run checkout the skills come from (${real}).`);
       continue;
     }
     // Any other symlink on the way (a dotfiles folder) is treated alike by install and uninstall:
@@ -248,7 +248,7 @@ async function plan(opts: InstallOptions, install: boolean): Promise<InstallRepo
   const configChanged = config.action === 'created' || config.action === 'updated';
   const notes = [
     ...(install && configChanged && scope === 'project'
-      ? [`${config.target.path} now holds absolute paths on this machine (node and this appolo-run checkout): do not commit it; other machines need their own install (--scope user keeps it out of the project).`]
+      ? [`${config.target.path} now holds absolute paths on this machine (node and this apollo-run checkout): do not commit it; other machines need their own install (--scope user keeps it out of the project).`]
       : []),
     ...skills.notes,
     ...(install && changed ? client.notes(scope) : []),
@@ -256,12 +256,12 @@ async function plan(opts: InstallOptions, install: boolean): Promise<InstallRepo
   return { client: client.id, clientName: client.name, scope, dryRun, files, notes };
 }
 
-/** Adds (or updates) the appolo server in the client's config. */
+/** Adds (or updates) the apollo server in the client's config. */
 export function installMcpServer(opts: InstallOptions): Promise<InstallReport> {
   return plan(opts, true);
 }
 
-/** Removes the appolo server from the client's config; other servers and keys stay. */
+/** Removes the apollo server from the client's config; other servers and keys stay. */
 export function uninstallMcpServer(opts: InstallOptions): Promise<InstallReport> {
   return plan(opts, false);
 }

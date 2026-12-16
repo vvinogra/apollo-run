@@ -1,6 +1,6 @@
 // The replay-cache recorder (openspec/specs/replay-cache, "Record on green"; task 1.2 of the archived
 // change openspec/changes/archive/2026-12-13-add-replay-cache): compiled tests run through runTest
-// against a stateful fake app (@appolo/agent/testing) with a scripted fake planner, and the resolved
+// against a stateful fake app (@apollo-run/agent/testing) with a scripted fake planner, and the resolved
 // actions of a passing test land in the cache with keys chained over the executed sequence. Tests
 // about what is recorded use the in-memory cache (the same parsing and secret rules); those about
 // files (the dir, one file per scope, an unwritable dir) use the file-backed one, whose real I/O
@@ -10,10 +10,10 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { CostMeter } from '@appolo/providers';
-import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { FileReplayCache, MemoryReplayCache, cacheFileName, stepKeys, type CacheFile, type ReplayCache } from '@appolo/replay';
-import { SecretVault, compileTestFile, workspaceAt, type Assertion, type CompiledTest, type ResolvedStep } from '@appolo/spec';
+import type { CostMeter } from '@apollo-run/providers';
+import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import { FileReplayCache, MemoryReplayCache, cacheFileName, stepKeys, type CacheFile, type ReplayCache } from '@apollo-run/replay';
+import { SecretVault, compileTestFile, workspaceAt, type Assertion, type CompiledTest, type ResolvedStep } from '@apollo-run/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { canonicalJson, cacheStepText, recordPassedTest, type TestCacheOptions } from './recorder.js';
 import { runTest, type RunTestInput, type TestResult } from './run-test.js';
@@ -74,7 +74,7 @@ function compiled(steps: ResolvedStep[], extra: Partial<CompiledTest> = {}): Com
 }
 
 async function tempRoot(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-recorder-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-recorder-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -93,7 +93,7 @@ function memCache(redact: (s: string) => string = (s) => s): { store: MemoryRepl
 
 async function readCache(root: string, testId = 't'): Promise<CacheFile | undefined> {
   try {
-    return JSON.parse(await readFile(path.join(root, '.appolo', 'cache', cacheFileName(testId, 'android')), 'utf8')) as CacheFile;
+    return JSON.parse(await readFile(path.join(root, '.apollo', 'cache', cacheFileName(testId, 'android')), 'utf8')) as CacheFile;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
@@ -290,10 +290,10 @@ test('a step with a non-replayable action or a secret value is not stored', asyn
 test('editing a flow file changes the keys of the steps it expands to, and of the steps after; not those before', async (t) => {
   const root = await tempRoot(t);
   const ws = path.join(root, 'ws');
-  await mkdir(path.join(ws, '.appolo', 'flows'), { recursive: true });
-  await mkdir(path.join(ws, '.appolo', 'tests'), { recursive: true });
-  const flow = path.join(ws, '.appolo', 'flows', 'next.yaml');
-  const testFile = path.join(ws, '.appolo', 'tests', 't.yaml');
+  await mkdir(path.join(ws, '.apollo', 'flows'), { recursive: true });
+  await mkdir(path.join(ws, '.apollo', 'tests'), { recursive: true });
+  const flow = path.join(ws, '.apollo', 'flows', 'next.yaml');
+  const testFile = path.join(ws, '.apollo', 'tests', 't.yaml');
   await writeFile(testFile, 'name: Uses a flow\nsteps:\n  - Tap Next\n  - flow: next\n  - Tap Next at the end\n');
   await writeFile(flow, 'steps:\n  - Tap Next in the flow\n');
   const workspace = workspaceAt(ws);
@@ -320,14 +320,14 @@ test('editing a flow file changes the keys of the steps it expands to, and of th
 test('params rows record under distinct scopes (one file each)', async (t) => {
   const root = await tempRoot(t);
   const ws = path.join(root, 'ws');
-  await mkdir(path.join(ws, '.appolo', 'tests'), { recursive: true });
-  const testFile = path.join(ws, '.appolo', 'tests', 'p.yaml');
+  await mkdir(path.join(ws, '.apollo', 'tests'), { recursive: true });
+  const testFile = path.join(ws, '.apollo', 'tests', 'p.yaml');
   await writeFile(testFile, 'name: Rows ${params.n}\nparams: [{ n: "1" }, { n: "2" }]\nsteps:\n  - Tap Next ${params.n} times\n');
   const { store } = fileCache(ws);
   const rows = await compileTestFile(testFile, { workspace: workspaceAt(ws) });
   assert.deepEqual(rows.map((r) => r.id), ['p[0]', 'p[1]']);
   for (const row of rows) assert.equal((await run(row, [tap(), done()], { cache: { store, appVersion: '1' } })).status, 'passed');
-  const files = (await readdir(path.join(ws, '.appolo', 'cache'))).sort();
+  const files = (await readdir(path.join(ws, '.apollo', 'cache'))).sort();
   assert.deepEqual(files, [cacheFileName('p[0]', 'android'), cacheFileName('p[1]', 'android')].sort());
   const [a, b] = await Promise.all([readCache(ws, 'p[0]'), readCache(ws, 'p[1]')]);
   assert.equal(a!.testId, 'p[0]');
@@ -351,7 +351,7 @@ test('update mode (--update-cache) drops entries past the last step; record mode
 
 test('a cache that cannot be written never fails the test', async (t) => {
   const root = await tempRoot(t);
-  await writeFile(path.join(root, '.appolo'), 'not a directory');
+  await writeFile(path.join(root, '.apollo'), 'not a directory');
   const { store, warnings } = fileCache(root);
   const res = await run(compiled([step('Tap Next')]), [tap(), done()], { cache: { store, appVersion: '1' } });
   assert.equal(res.status, 'passed', res.message);

@@ -1,4 +1,4 @@
-import type { Driver, DriverAction } from '@appolo/devices';
+import type { Driver, DriverAction } from '@apollo-run/devices';
 
 /** flash: one reactive loop, fast. pro: planner, validator and verifier, thorough. */
 export type Profile = 'flash' | 'pro';

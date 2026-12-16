@@ -1,4 +1,4 @@
-// The `appolo-mcp` process: wires runStdio to the real process and owns how it exits. bin.ts calls
+// The `apollo-mcp` process: wires runStdio to the real process and owns how it exits. bin.ts calls
 // main(); tests run the same main() with extra tools from a fixture bin.
 import { homedir } from 'node:os';
 import { envSecretRedactor } from './redaction.js';
@@ -17,7 +17,7 @@ export const EXIT_CRASH = 1;
 
 /** `main`'s options: the server's, plus where workspace discovery starts. */
 export interface MainOptions extends StdioOptions {
-  /** Where the server looks for the appolo workspace (upward). Default: the process's working directory. */
+  /** Where the server looks for the apollo workspace (upward). Default: the process's working directory. */
   cwd?: string;
 }
 
@@ -41,7 +41,7 @@ export function main({ cwd = process.cwd(), ...options }: MainOptions = {}): voi
     // effort: the exit does not wait for that cleanup. A listener that throws is reported later as
     // an uncaught exception, which the check above ignores.
     try {
-      crashed.abort(new Error(`appolo-mcp crashed (${kind})`));
+      crashed.abort(new Error(`apollo-mcp crashed (${kind})`));
     } catch {
       // Nothing a tool does may keep the process from exiting.
     }
@@ -50,9 +50,9 @@ export function main({ cwd = process.cwd(), ...options }: MainOptions = {}): voi
     exit(EXIT_CRASH);
     let line: string;
     try {
-      line = `appolo-mcp: ${kind}: ${redact(err instanceof Error ? err.message : String(err))}\n`;
+      line = `apollo-mcp: ${kind}: ${redact(err instanceof Error ? err.message : String(err))}\n`;
     } catch {
-      line = `appolo-mcp: ${kind} (its message could not be formatted)\n`;
+      line = `apollo-mcp: ${kind} (its message could not be formatted)\n`;
     }
     stderr.write(line);
   };

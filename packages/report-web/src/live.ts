@@ -7,7 +7,7 @@ import { lstat, type FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { openInside, safeJoin } from '@appolo/security';
+import { openInside, safeJoin } from '@apollo-run/security';
 import { SUMMARY_FILE, addProgress, type LiveEvent, type LiveTest, type ProgressCounts, type RunProgress } from './app/model.js';
 import { MAX_SCAN_ATTEMPTS, READ_FLAGS, UNFINISHED_AFTER_MS, runDirStamp, scanRun, type RunDirStamp, type RunScan } from './runs.js';
 

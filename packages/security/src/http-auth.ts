@@ -109,7 +109,7 @@ export function createLocalAuth(opts: LocalAuthOptions = {}): LocalAuth {
 
   const auth: LocalAuth = {
     token,
-    get cookieName() { return `appolo_session${port ? `_${port}` : ''}`; },
+    get cookieName() { return `apollo_session${port ? `_${port}` : ''}`; },
     setPort(p: number) { port = checkPort(p); },
     urlFor(base: string, pathname = '/') {
       const u = new URL(pathname, base);
@@ -227,7 +227,7 @@ export function assertLoopbackBind(host = '127.0.0.1', opts: BindOptions = {}): 
     throw new Error(`refusing to bind ${host}: local servers bind 127.0.0.1 or ::1 only (pass allowRemote to override)`);
   }
   const msg = `binding ${host} exposes this server beyond this machine; every request still needs the session token`;
-  if (opts.warn) opts.warn(msg); else process.emitWarning(msg, { code: 'APPOLO_REMOTE_BIND' });
+  if (opts.warn) opts.warn(msg); else process.emitWarning(msg, { code: 'APOLLO_REMOTE_BIND' });
   return host;
 }
 

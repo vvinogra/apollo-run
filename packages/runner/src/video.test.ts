@@ -8,12 +8,12 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { DeviceInfo, Driver, DriverAction, Observation, RecordingStop, StableObservation, UiNode } from '@appolo/devices';
-import { DriverActionError } from '@appolo/devices';
-import { CostMeter, LlmClient } from '@appolo/providers';
-import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
-import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply as agentReply } from '@appolo/agent/testing';
-import type { CompiledTest, ResolvedStep } from '@appolo/spec';
+import type { DeviceInfo, Driver, DriverAction, Observation, RecordingStop, StableObservation, UiNode } from '@apollo-run/devices';
+import { DriverActionError } from '@apollo-run/devices';
+import { CostMeter, LlmClient } from '@apollo-run/providers';
+import { fakeFactory, type FakeStep } from '@apollo-run/providers/testing';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply as agentReply } from '@apollo-run/agent/testing';
+import type { CompiledTest, ResolvedStep } from '@apollo-run/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 import { runSuite, type DriverLease } from './run-suite.js';
@@ -155,7 +155,7 @@ interface Harness {
 }
 
 async function harness(planner: FakeStep[], t: CompiledTest = compiled(), opts: { signal?: AbortSignal } = {}): Promise<Harness> {
-  const dir = path.join(await mkdtemp(path.join(tmpdir(), 'appolo-video-')), 'tests', 't');
+  const dir = path.join(await mkdtemp(path.join(tmpdir(), 'apollo-video-')), 'tests', 't');
   const log: string[] = [];
   const clock = new FakeClock();
   const run = new RunBudget({ clock, ...(opts.signal ? { signal: opts.signal } : {}) });
@@ -414,7 +414,7 @@ test('a multi-device test: one video per role, video-<role>.mp4, each with its r
 });
 
 test('runSuite: each attempt records into its own dir, next to its events', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-video-suite-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-video-suite-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths: string[] = [];
   /** A fake app whose startRecording notes the path it is given. */
@@ -449,7 +449,7 @@ test('runSuite: each attempt records into its own dir, next to its events', asyn
 });
 
 test('runSuite: a sink that does not handle videos, or none, gets nothing recorded (a warning): no part file is ever left', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-video-nosink-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-video-nosink-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log: string[] = [];
   for (const sink of ['events only', 'none'] as const) {

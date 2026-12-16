@@ -68,7 +68,7 @@ test('Ctrl-C after the forward exists removes it (iOS: runner stopped)', async (
   await ios.sig.signals.handle('SIGINT');
   await assert.rejects(s2, { reason: 'aborted' });
   assert.ok(ios.host.spawned.every((c) => c.hasExited()));
-  assert.ok(ios.host.simctlCommands().includes('simctl terminate AAAA-BBBB app.appolo.iosUITests.xctrunner'));
+  assert.ok(ios.host.simctlCommands().includes('simctl terminate AAAA-BBBB app.apollo.iosUITests.xctrunner'));
   assert.deepEqual(readdirSync(ios.tempRoot), []);
 });
 
@@ -96,7 +96,7 @@ test('success path: dispose removes forward, stops instrumentation and recording
   assert.equal(host.forwards.size, 1);
   const [fwd] = [...host.forwards];
   assert.match(fwd!, /^emulator-5554 tcp:(\d+) tcp:\1$/, 'same port on both sides (no drift)');
-  await driver.startRecording('/tmp/appolo-test.mp4');
+  await driver.startRecording('/tmp/apollo-test.mp4');
   await driver.dispose();
   await driver.dispose(); // idempotent
   assert.equal(host.forwards.size, 0);

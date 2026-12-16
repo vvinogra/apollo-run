@@ -1,23 +1,23 @@
-# @appolo/spec
+# @apollo-run/spec
 
-The YAML test DSL for appolo-run: schema, loader, env files and secrets, params, sub-flows,
+The YAML test DSL for apollo-run: schema, loader, env files and secrets, params, sub-flows,
 suites, tags and platform filters. Requirements: `openspec/specs/test-dsl/spec.md`. A full
 example workspace lives in [`examples/`](../../examples).
 
 ## Workspace layout
 
 The workspace root is the nearest directory (walking up from the current one) that holds
-`.appolo/` or `appolo.config.yaml`.
+`.apollo/` or `apollo.config.yaml`.
 
 ```
-.appolo/
+.apollo/
   tests/        test files, any depth (*.yaml, *.yml)
   flows/        reusable sub-flows: flows/<name>.yaml, flows/auth/<name>.yaml
   env/          env files: env/<name>.yaml
   suites/       suite files: suites/<name>.yaml
 ```
 
-`appolo.config.yaml` may move these directories (paths are relative to the root and must stay
+`apollo.config.yaml` may move these directories (paths are relative to the root and must stay
 inside it). This package reads only the `paths:` section; other sections belong to other packages.
 An empty `paths:` (or an empty entry) means the defaults. When the tests directory contains the
 other directories (`tests: .`), flow, env and suite files and the config file are not tests.
@@ -170,7 +170,7 @@ YAML note: in a flow-style list (`[...]`) or map (`{...}`), quote values that co
 
 ## Env files
 
-`.appolo/env/<name>.yaml`, chosen with `--env <name>` or `--env path/to/file.yaml`. Without
+`.apollo/env/<name>.yaml`, chosen with `--env <name>` or `--env path/to/file.yaml`. Without
 `--env`: no env files means no env; otherwise `dev` if it exists, else the only file, else an
 error listing the choices.
 
@@ -326,7 +326,7 @@ Called as:
 ## Suites, tags and platforms
 
 ```yaml
-# .appolo/suites/smoke.yaml
+# .apollo/suites/smoke.yaml
 name: Smoke
 tests: ["**/*.yaml"]      # files, folders or globs relative to the tests dir
 tags: [smoke]             # keep tests with any of these tags
@@ -353,7 +353,7 @@ one of the `--tag` values (if any), and none of either exclude list.
 ## API
 
 ```ts
-import { findWorkspace, planRun, SpecError } from '@appolo/spec';
+import { findWorkspace, planRun, SpecError } from '@apollo-run/spec';
 
 const workspace = await findWorkspace();
 const plan = await planRun({

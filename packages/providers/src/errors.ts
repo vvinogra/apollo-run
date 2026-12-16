@@ -13,8 +13,9 @@ export class LlmError extends Error {
   readonly code: LlmErrorCode;
   /**
    * Usage of the requests of the same call that were answered and charged before it failed (a
-   * structured call whose repair retry failed, timed out, was aborted or hit the budget; or every
-   * attempt of an invalid structured output). Undefined when nothing was charged.
+   * structured call whose repair retry failed, timed out, was aborted or hit the budget; an empty
+   * reply asked again; or every attempt of an invalid structured output). Undefined when nothing
+   * was charged.
    */
   usage?: Usage;
   constructor(code: LlmErrorCode, message: string, options?: { cause?: unknown }) {

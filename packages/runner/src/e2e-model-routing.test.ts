@@ -131,8 +131,9 @@ for (const c of ROLE_CASES) {
     const started = Date.now();
     const r = await run({
       steps: ['Tap Next', 'Tap Next again'], profile: c.profile,
-      // A provider that never answers and ignores the abort: only the client's own timer ends the call.
-      script: c.script(['hang-ignoring-signal']),
+      // A provider that never answers and ignores the abort: only the client's own timer ends the
+      // call, after one more try with a fresh timer.
+      script: c.script(['hang-ignoring-signal', 'hang-ignoring-signal']),
       timeouts: { [c.role]: 50 },
     });
     assert.ok(Date.now() - started < 5_000, 'ends after the call timeout, not the test timeout');
@@ -143,9 +144,9 @@ for (const c of ROLE_CASES) {
     assert.match(r.result.message, /^step 1 \(Tap Next\): .*timed out after 50 ms/);
     assert.equal(r.result.deviceSettled, true);
     assert.deepEqual(stepEnds(r.events).map((s) => s.status), ['error'], 'the step-end record says error');
-    // The cut-off request is on the meter, as a timeout with no usage.
+    // Both cut-off requests are on the meter, as timeouts with no usage.
     const hung = r.meter.calls(r.testId).filter((call) => call.modelId === c.model);
-    assert.deepEqual(hung.map((call) => [call.role, call.outcome, call.usage.costUsd]), [[c.role, 'timeout', 0]]);
+    assert.deepEqual(hung.map((call) => [call.role, call.outcome, call.usage.costUsd]), [[c.role, 'timeout', 0], [c.role, 'timeout', 0]]);
   });
 }
 

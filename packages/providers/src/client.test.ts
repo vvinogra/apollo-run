@@ -51,8 +51,8 @@ test('reasoning effort, max tokens and temperature reach the model', async () =>
   assert.equal(o.reasoning, 'high');
 });
 
-test('hung provider: the call fails after the timeout even if the provider ignores the signal', async () => {
-  const fake = fakeFactory({ 'anthropic/m': ['hang-ignoring-signal'] });
+test('hung provider: the call fails after the timeout (and one more try) even if the provider ignores the signal', async () => {
+  const fake = fakeFactory({ 'anthropic/m': ['hang-ignoring-signal', 'hang-ignoring-signal'] });
   const client = new LlmClient({ config: { default: 'anthropic/m', timeoutMs: 50 }, env: {}, modelFactory: fake.factory, runtime: noSleep });
   const t0 = Date.now();
   await assert.rejects(
@@ -62,10 +62,62 @@ test('hung provider: the call fails after the timeout even if the provider ignor
   assert.ok(Date.now() - t0 < 2000);
   // The signal handed to the provider was aborted so the HTTP request is torn down.
   assert.equal(fake.calls[0]!.options.abortSignal?.aborted, true);
+  assert.equal(fake.calls.length, 2, 'a timed-out call gets one more try');
+  assert.equal(fake.calls[1]!.options.abortSignal?.aborted, true);
+});
+
+test('a timeout is retried once with a fresh timeout; a reply on the second try is returned', async () => {
+  const fake = fakeFactory({ 'anthropic/m': ['hang', { text: 'ok', inputTokens: 5, outputTokens: 1 }] });
+  const meter = new CostMeter();
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, meter, modelFactory: fake.factory, runtime: noSleep });
+  const r = await client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 30, testId: 't' });
+  assert.equal(r.text, 'ok');
+  assert.deepEqual(meter.calls('t').map((c) => c.outcome ?? 'ok'), ['timeout', 'ok']);
+});
+
+test('only one timeout retry, whatever maxAttempts says: each try can take the full timeout', async () => {
+  const fake = fakeFactory({ 'anthropic/m': ['hang', 'hang', { text: 'never asked' }] });
+  const client = new LlmClient({ config: { default: 'anthropic/m', retry: { maxAttempts: 5 } }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+  await assert.rejects(client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20 }), LlmTimeoutError);
+  assert.equal(fake.calls.length, 2);
+});
+
+test('no timeout retry with maxAttempts 1', async () => {
+  const fake = fakeFactory({ 'anthropic/m': ['hang'] });
+  const client = new LlmClient({ config: { default: 'anthropic/m', retry: { maxAttempts: 1 } }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+  await assert.rejects(client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20 }), LlmTimeoutError);
+  assert.equal(fake.calls.length, 1);
+});
+
+test('an empty reply is asked again (and paid for); the repair retry is kept for real mistakes', async () => {
+  const fake = fakeFactory({ 'anthropic/m': [{ text: '', inputTokens: 7, outputTokens: 0 }, { text: '{"act":"tap","x":1,"y":2}', inputTokens: 7, outputTokens: 4 }] });
+  const meter = new CostMeter();
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, meter, modelFactory: fake.factory, runtime: noSleep });
+  const r = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal(), testId: 't' });
+  assert.deepEqual(r.value, { act: 'tap', x: 1, y: 2 });
+  assert.equal(r.attempts, 1, 'no repair turn');
+  assert.equal(fake.calls[1]!.options.prompt.length, fake.calls[0]!.options.prompt.length, 'the same request again');
+  assert.equal(meter.calls('t').length, 2);
+  assert.equal(r.usage.inputTokens, 14, 'both tries are charged');
+});
+
+test('generateText: a failure after a paid empty reply still reports that usage', async () => {
+  const fake = fakeFactory({ 'anthropic/m': [{ text: '', inputTokens: 7, outputTokens: 0 }, 'hang', 'hang'] });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+  const err = await client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20 }).catch((e: unknown) => e);
+  assert.ok(err instanceof LlmTimeoutError);
+  assert.equal(err.usage?.inputTokens, 7);
+});
+
+test('a reply cut off at the token limit is not retried as empty', async () => {
+  const fake = fakeFactory({ 'anthropic/m': [{ text: '', finish: 'length' }, { text: '{"act":"tap","x":1,"y":2}' }] });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });
+  const r = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.equal(r.attempts, 2, 'went through the repair turn, which tells the model it was cut off');
 });
 
 test('per-call timeout override and role timeout', async () => {
-  const fake = fakeFactory({ 'anthropic/m': ['hang'] });
+  const fake = fakeFactory({ 'anthropic/m': ['hang', 'hang'] });
   const client = new LlmClient({ config: { default: 'anthropic/m', roles: { verifier: { timeoutMs: 10_000 } } }, env: {}, modelFactory: fake.factory });
   assert.equal(client.model('verifier').timeoutMs, 10_000);
   await assert.rejects(
@@ -244,7 +296,7 @@ test('structured call errors carry the usage of the replies that were paid for',
   }
   {
     // The repair retry times out: the first reply is still reported on the timeout error.
-    const fake = fakeFactory({ 'anthropic/m': [{ text: '{"act":"swipe","x":1,"y":2}', inputTokens: 10, outputTokens: 3 }, 'hang'] });
+    const fake = fakeFactory({ 'anthropic/m': [{ text: '{"act":"swipe","x":1,"y":2}', inputTokens: 10, outputTokens: 3 }, 'hang', 'hang'] });
     const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory, runtime: noSleep });
     const err = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20 }).catch((e: unknown) => e);
     assert.ok(err instanceof LlmTimeoutError);
@@ -351,7 +403,7 @@ test('budget: parallel calls reserve their estimated cost, queue, and cannot all
 });
 
 test('timed-out and aborted requests are recorded with their outcome', async () => {
-  const fake = fakeFactory({ 'anthropic/m': ['hang', 'hang'] });
+  const fake = fakeFactory({ 'anthropic/m': ['hang', 'hang', 'hang'] });
   const meter = new CostMeter();
   const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, meter, modelFactory: fake.factory });
   await assert.rejects(client.generateText({ role: 'planner', messages: [{ role: 'user', content: 'x' }], signal: signal(), timeoutMs: 20, testId: 't', step: 's1' }), LlmTimeoutError);
@@ -360,7 +412,7 @@ test('timed-out and aborted requests are recorded with their outcome', async () 
   setTimeout(() => ac.abort(), 10);
   await assert.rejects(p, LlmAbortedError);
   const calls = meter.calls('t');
-  assert.deepEqual(calls.map((c) => [c.role, c.outcome, c.usage.costUsd]), [['planner', 'timeout', 0], ['grounder', 'aborted', 0]]);
+  assert.deepEqual(calls.map((c) => [c.role, c.outcome, c.usage.costUsd]), [['planner', 'timeout', 0], ['planner', 'timeout', 0], ['grounder', 'aborted', 0]]);
   assert.equal(calls[0]!.step, 's1');
 });
 

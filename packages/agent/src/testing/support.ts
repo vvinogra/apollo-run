@@ -1,6 +1,6 @@
-import { LlmClient, type CostMeter } from '@appolo/providers';
-import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
-import type { Observation, UiNode } from '@appolo/devices';
+import { LlmClient, type CostMeter } from '@apollo-run/providers';
+import { fakeFactory, type FakeStep } from '@apollo-run/providers/testing';
+import type { Observation, UiNode } from '@apollo-run/devices';
 
 export const PLANNER_MODEL = 'anthropic/fake-planner';
 export const GROUNDER_MODEL = 'google/fake-grounder';

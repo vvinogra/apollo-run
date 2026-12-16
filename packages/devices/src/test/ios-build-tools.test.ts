@@ -25,9 +25,9 @@ function build(args: string[], env: Record<string, string> = {}): { code: number
 test('device build refuses to start without a valid team id, before needing any tool', () => {
   const missing = build(['--device']);
   assert.equal(missing.code, 2);
-  assert.match(missing.err, /APPOLO_IOS_TEAM_ID is not set/);
+  assert.match(missing.err, /APOLLO_IOS_TEAM_ID is not set/);
   assert.match(missing.err, /docs\/ios-real-devices\.md/);
-  const bad = build(['--device'], { APPOLO_IOS_TEAM_ID: 'abc; rm -rf /' });
+  const bad = build(['--device'], { APOLLO_IOS_TEAM_ID: 'abc; rm -rf /' });
   assert.equal(bad.code, 2);
   assert.match(bad.err, /10-character team id/);
 });
@@ -35,44 +35,44 @@ test('device build refuses to start without a valid team id, before needing any 
 test('build script option checks', () => {
   assert.match(build(['--unsigned']).err, /--unsigned only applies to --device/);
   assert.match(build(['--bogus']).err, /unknown option: --bogus/);
-  const prefix = build(['--device', '--unsigned'], { APPOLO_IOS_BUNDLE_ID_PREFIX: 'bad prefix' });
+  const prefix = build(['--device', '--unsigned'], { APOLLO_IOS_BUNDLE_ID_PREFIX: 'bad prefix' });
   assert.equal(prefix.code, 2);
-  assert.match(prefix.err, /APPOLO_IOS_BUNDLE_ID_PREFIX must look like/);
+  assert.match(prefix.err, /APOLLO_IOS_BUNDLE_ID_PREFIX must look like/);
   // Valid options get past the checks and stop at the missing tools (no Xcode here).
   const unsigned = build(['--device', '--unsigned']);
   assert.notEqual(unsigned.code, 2);
   assert.match(unsigned.err, /missing tool/);
-  const signed = build(['--device'], { APPOLO_IOS_TEAM_ID: 'ABCDE12345', APPOLO_IOS_BUNDLE_ID_PREFIX: 'com.example.qa' });
+  const signed = build(['--device'], { APOLLO_IOS_TEAM_ID: 'ABCDE12345', APOLLO_IOS_BUNDLE_ID_PREFIX: 'com.example.qa' });
   assert.match(signed.err, /missing tool/);
-  // The bundle prefix only changes device builds; the simulator runner keeps app.appolo.*.
-  const simPrefix = build([], { APPOLO_IOS_BUNDLE_ID_PREFIX: 'com.example.qa' });
+  // The bundle prefix only changes device builds; the simulator runner keeps app.apollo.*.
+  const simPrefix = build([], { APOLLO_IOS_BUNDLE_ID_PREFIX: 'com.example.qa' });
   assert.equal(simPrefix.code, 2);
   assert.match(simPrefix.err, /only applies to --device/);
 });
 
 test('build script: App Store Connect API key options are all-or-nothing and validated', () => {
-  const team = { APPOLO_IOS_TEAM_ID: 'ABCDE12345' };
-  const dir = testTempDir('appolo-asc-');
+  const team = { APOLLO_IOS_TEAM_ID: 'ABCDE12345' };
+  const dir = testTempDir('apollo-asc-');
   const key = join(dir, 'AuthKey.p8');
   writeFileSync(key, 'x');
-  const good = { ...team, APPOLO_IOS_ASC_KEY_PATH: key, APPOLO_IOS_ASC_KEY_ID: 'KEY1234567', APPOLO_IOS_ASC_KEY_ISSUER_ID: '69a6de70-03db-47e3-e053-5b8c7c11a4d1' };
+  const good = { ...team, APOLLO_IOS_ASC_KEY_PATH: key, APOLLO_IOS_ASC_KEY_ID: 'KEY1234567', APOLLO_IOS_ASC_KEY_ISSUER_ID: '69a6de70-03db-47e3-e053-5b8c7c11a4d1' };
   assert.match(build(['--device'], good).err, /missing tool/);
-  const partial = build(['--device'], { ...team, APPOLO_IOS_ASC_KEY_ID: 'KEY1234567' });
+  const partial = build(['--device'], { ...team, APOLLO_IOS_ASC_KEY_ID: 'KEY1234567' });
   assert.equal(partial.code, 2);
   assert.match(partial.err, /or none/);
-  assert.match(build(['--device'], { ...good, APPOLO_IOS_ASC_KEY_ID: '-x' }).err, /10-character key id/);
-  assert.match(build(['--device'], { ...good, APPOLO_IOS_ASC_KEY_ISSUER_ID: 'nope' }).err, /must be a UUID/);
-  assert.match(build(['--device'], { ...good, APPOLO_IOS_ASC_KEY_PATH: join(dir, 'missing.p8') }).err, /is not a file/);
-  const unsigned = build(['--device', '--unsigned'], { APPOLO_IOS_ASC_KEY_ID: 'KEY1234567' });
+  assert.match(build(['--device'], { ...good, APOLLO_IOS_ASC_KEY_ID: '-x' }).err, /10-character key id/);
+  assert.match(build(['--device'], { ...good, APOLLO_IOS_ASC_KEY_ISSUER_ID: 'nope' }).err, /must be a UUID/);
+  assert.match(build(['--device'], { ...good, APOLLO_IOS_ASC_KEY_PATH: join(dir, 'missing.p8') }).err, /is not a file/);
+  const unsigned = build(['--device', '--unsigned'], { APOLLO_IOS_ASC_KEY_ID: 'KEY1234567' });
   assert.equal(unsigned.code, 2);
   assert.match(unsigned.err, /only apply to a signed --device build/);
 });
 
 function checkSigning(files: Record<string, string>, git = false): { code: number | null; out: string } {
-  const dir = testTempDir('appolo-signing-');
+  const dir = testTempDir('apollo-signing-');
   if (git) assert.equal(spawnSync('git', ['init', '-q', dir]).status, 0);
   // Without git the temp dir might still sit inside some work tree: force the walk.
-  const env = git ? process.env : { ...process.env, APPOLO_SIGNING_CHECK_WALK: '1' };
+  const env = git ? process.env : { ...process.env, APOLLO_SIGNING_CHECK_WALK: '1' };
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(join(dir, rel, '..'), { recursive: true });
     writeFileSync(join(dir, rel), body);
@@ -86,7 +86,7 @@ const inGitCheckout = existsSync(join(root, '.git'));
 test('signing-material check: a clean tree and team references pass', () => {
   assert.equal(checkSigning({
     'README.md': 'hi',
-    'a.xcodeproj/project.pbxproj': 'CODE_SIGN_STYLE = Manual;\nDEVELOPMENT_TEAM = "$(APPOLO_TEAM)";\nDevelopmentTeam = "$(APPOLO_TEAM)";\n',
+    'a.xcodeproj/project.pbxproj': 'CODE_SIGN_STYLE = Manual;\nDEVELOPMENT_TEAM = "$(APOLLO_TEAM)";\nDevelopmentTeam = "$(APOLLO_TEAM)";\n',
     'Signing.xcconfig': 'DEVELOPMENT_TEAM = ${MY_TEAM}\n',
   }).code, 0);
 });
@@ -94,13 +94,13 @@ test('signing-material check: a clean tree and team references pass', () => {
 // The committed tree only; `npm run check:signing` in CI checks the same thing.
 test('signing-material check: tracked files of this repo are clean', { skip: !inGitCheckout && 'not a git checkout' }, () => {
   const files = spawnSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
-  const dir = testTempDir('appolo-signing-repo-');
+  const dir = testTempDir('apollo-signing-repo-');
   for (const rel of files) {
     if (!existsSync(join(root, rel)) || !lstatSync(join(root, rel)).isFile()) continue;
     mkdirSync(join(dir, rel, '..'), { recursive: true });
     copyFileSync(join(root, rel), join(dir, rel));
   }
-  const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8', env: { ...process.env, APPOLO_SIGNING_CHECK_WALK: '1' } });
+  const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8', env: { ...process.env, APOLLO_SIGNING_CHECK_WALK: '1' } });
   assert.equal(r.status, 0, r.stderr);
 });
 
@@ -140,7 +140,7 @@ test('signing-material check: in a git work tree, ignored files are skipped and 
 });
 
 test('signing-material check: fails instead of walking when git cannot list a work tree', () => {
-  const dir = testTempDir('appolo-signing-badgit-');
+  const dir = testTempDir('apollo-signing-badgit-');
   mkdirSync(join(dir, '.git'));
   writeFileSync(join(dir, '.git', 'HEAD'), 'not a ref\n');
   const r = spawnSync(process.execPath, [signingCheck, dir], { encoding: 'utf8' });
@@ -156,7 +156,7 @@ test('signed device output is gitignored', { skip: !inGitCheckout && 'not a git 
 });
 
 test('runner bundle id comes from the .xctestrun (custom bundle prefix), else undefined', () => {
-  const dir = testTempDir('appolo-xcrun-');
+  const dir = testTempDir('apollo-xcrun-');
   const file = join(dir, 'a.xctestrun');
   writeFileSync(file, serializeXmlPlist({
     __xctestrun_metadata__: { FormatVersion: 2 },

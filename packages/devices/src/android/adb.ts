@@ -1,25 +1,25 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: every call goes through an injected runner with
+// Modified by apollo-run: every call goes through an injected runner with
 // argument arrays, device-shell arguments are quoted (artemis #55), custom adb
 // server host/port and serial are always passed (artemis #122), forwards are
 // removed one by one instead of `--remove-all`, and command failures are
 // reported, never treated as success (artemis #234). Every `adb shell`
-// command goes through @appolo/security's AdbShellPolicy allowlist, forwards
+// command goes through @apollo-run/security's AdbShellPolicy allowlist, forwards
 // can be created with --no-rebind so a port held by another runner is never
 // stolen.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@appolo/security';
+import { AdbShellPolicy, androidMediaPath, assertPackageName, emuConsoleArgs, type RunOptions, type RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { systemClock, type Clock } from '../core/clock.js';
 import { assertImageFile } from '../core/image.js';
 
 /** The driver app; the instrumentation runs in this package's process. */
-export const ANDROID_DRIVER_PACKAGE = 'app.appolo.android';
+export const ANDROID_DRIVER_PACKAGE = 'app.apollo.android';
 /** The instrumentation (test) APK. */
-export const ANDROID_TEST_PACKAGE = 'app.appolo.android.test';
+export const ANDROID_TEST_PACKAGE = 'app.apollo.android.test';
 /** Our own helpers: always allowed by the shell policy, even when a test locks another app. */
 export const ANDROID_HELPER_PACKAGES: readonly string[] = [ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE];
 
@@ -32,7 +32,7 @@ export interface AdbOptions {
   serverPort?: number;
   run?: Runner;
   env?: NodeJS.ProcessEnv;
-  /** Allowlist for `adb shell`. Default: unlocked, with appolo's helper packages. */
+  /** Allowlist for `adb shell`. Default: unlocked, with apollo's helper packages. */
   policy?: AdbShellPolicy;
 }
 
@@ -131,7 +131,7 @@ export class Adb {
   }
 
   /**
-   * Push a local PNG/JPEG into appolo's photo-library folder; returns the device path. The file is
+   * Push a local PNG/JPEG into apollo's photo-library folder; returns the device path. The file is
    * checked first (absolute, real image bytes, at most 10 MB), so nothing else reaches shared storage.
    */
   async pushMedia(serial: string, localPath: string, fileName: string, signal?: AbortSignal): Promise<string> {
@@ -205,13 +205,13 @@ export class Adb {
   }
 
   /**
-   * Install one of appolo's own helper APKs. A copy signed with another key (each driver build has
+   * Install one of apollo's own helper APKs. A copy signed with another key (each driver build has
    * its own debug key, so another release or a local build) cannot be updated in place
    * (INSTALL_FAILED_UPDATE_INCOMPATIBLE): that helper is uninstalled and the install retried once.
    * Only the helper packages are ever uninstalled; they hold no user data.
    */
   async installHelperApk(serial: string, packageId: string, apkPath: string, signal?: AbortSignal): Promise<void> {
-    if (!ANDROID_HELPER_PACKAGES.includes(packageId)) throw new Error(`not an appolo helper package: ${packageId}`);
+    if (!ANDROID_HELPER_PACKAGES.includes(packageId)) throw new Error(`not an apollo helper package: ${packageId}`);
     try {
       await this.install(serial, apkPath, signal);
     } catch (e) {

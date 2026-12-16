@@ -1,11 +1,11 @@
 import { lstat, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { loadProvidersConfig, type Env, type ProvidersConfig } from '@appolo/providers';
-import { APPOLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@appolo/spec';
+import { loadProvidersConfig, type Env, type ProvidersConfig } from '@apollo-run/providers';
+import { APOLLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@apollo-run/spec';
 
 /**
- * Where `appolo run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
+ * Where `apollo run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
  * "LLM credentials"). Exactly one source is used, the first that applies:
  *
  *   1. `--models <file>`: trusted when the file is outside the workspace; a file inside the
@@ -15,17 +15,17 @@ import { APPOLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type W
  *      git checkout that holds the workspace (its nearest ancestor with a `.git`) counts as the
  *      workspace: a workspace in a subdirectory does not make the rest of the checkout trusted.
  *      Without a workspace (none found, or its config does not load), the directory it would have
- *      been loaded from and the cwd's checkout count instead; a home directory whose `.appolo/`
+ *      been loaded from and the cwd's checkout count instead; a home directory whose `.apollo/`
  *      holds a workspace's directories counts too (insideWorkspace).
- *   2. The user-level config, `$XDG_CONFIG_HOME/appolo/config.yaml` (default
- *      `~/.config/appolo/config.yaml`): trusted. Its `models:` section (or, without one, the
+ *   2. The user-level config, `$XDG_CONFIG_HOME/apollo/config.yaml` (default
+ *      `~/.config/apollo/config.yaml`): trusted. Its `models:` section (or, without one, the
  *      whole file but its `allow:` key, the run's opt-ins: see allow.ts) is the models config.
  *      There is none when neither XDG_CONFIG_HOME nor the home directory is an absolute path,
  *      and one inside the workspace (by the same check as `--models`, e.g. HOME pointing into
  *      the checkout) is untrusted.
- *   3. The `models:` section of the workspace `appolo.config.yaml`: untrusted. It may only name
- *      credential env vars allowlisted in APPOLO_TRUSTED_CREDENTIAL_ENVS, and a non-vendor
- *      `baseUrl` it sets gets no built-in key or ambient credentials (see @appolo/providers).
+ *   3. The `models:` section of the workspace `apollo.config.yaml`: untrusted. It may only name
+ *      credential env vars allowlisted in APOLLO_TRUSTED_CREDENTIAL_ENVS, and a non-vendor
+ *      `baseUrl` it sets gets no built-in key or ambient credentials (see @apollo-run/providers).
  *
  * Sources are not merged: a trust level belongs to a whole config, so mixing a trusted and an
  * untrusted file would either leak trust to the workspace file or take it from the user's.
@@ -48,19 +48,19 @@ export interface LoadModelsConfigOptions {
   env: Env;
   /** Also where the workspace is looked for: without one, trust is judged from here (insideWorkspace). */
   cwd: string;
-  /** The home directory findWorkspace was given (its `.appolo/` alone is no workspace). Default os.homedir(). */
+  /** The home directory findWorkspace was given (its `.apollo/` alone is no workspace). Default os.homedir(). */
   home?: string;
 }
 
 /**
- * `$XDG_CONFIG_HOME/appolo/config.yaml` when XDG_CONFIG_HOME is an absolute path, else
- * `<home>/.config/appolo/config.yaml` when `home` is an absolute path, else undefined: an empty or
+ * `$XDG_CONFIG_HOME/apollo/config.yaml` when XDG_CONFIG_HOME is an absolute path, else
+ * `<home>/.config/apollo/config.yaml` when `home` is an absolute path, else undefined: an empty or
  * relative home would resolve against the cwd, which is usually the workspace.
  */
 export function defaultUserConfigPath(env: Env, home: string | undefined): string | undefined {
   const xdg = env.XDG_CONFIG_HOME;
-  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'appolo', 'config.yaml');
-  if (home && path.isAbsolute(home)) return path.join(home, '.config', 'appolo', 'config.yaml');
+  if (xdg && path.isAbsolute(xdg)) return path.join(xdg, 'apollo', 'config.yaml');
+  if (home && path.isAbsolute(home)) return path.join(home, '.config', 'apollo', 'config.yaml');
   return undefined;
 }
 
@@ -81,21 +81,21 @@ export interface WorkspaceFrom {
   home?: string;
 }
 
-/** The directories of a workspace's default layout in `.appolo/` (workspaceAt); `~/.appolo/` (user-level state) holds none of them. */
+/** The directories of a workspace's default layout in `.apollo/` (workspaceAt); `~/.apollo/` (user-level state) holds none of them. */
 const WORKSPACE_DIRS: readonly string[] = ['tests', 'flows', 'env', 'suites'];
 
 /**
- * The workspace a home directory is part of, if any: `home` itself when its `.appolo/` holds a
+ * The workspace a home directory is part of, if any: `home` itself when its `.apollo/` holds a
  * workspace's directories (tests/, flows/, env/ or suites/), or the root findWorkspaceRoot finds from
- * `home` (`appolo.config.yaml` in it, or either marker in a directory above it). That is a copy of a
+ * `home` (`apollo.config.yaml` in it, or either marker in a directory above it). That is a copy of a
  * checkout whose root is, or holds, the home directory, such as a container image built from the
- * repository without its `.git`. findWorkspaceRoot never takes `~/.appolo/` alone for a workspace (it
+ * repository without its `.git`. findWorkspaceRoot never takes `~/.apollo/` alone for a workspace (it
  * holds user-level state: backups), hence the directory check.
  */
 async function homeWorkspace(home: string | undefined): Promise<string | undefined> {
   if (!home || !path.isAbsolute(home)) return undefined;
   for (const dir of WORKSPACE_DIRS) {
-    if ((await stat(path.join(home, APPOLO_DIR, dir)).catch(() => undefined))?.isDirectory()) return path.resolve(home);
+    if ((await stat(path.join(home, APOLLO_DIR, dir)).catch(() => undefined))?.isDirectory()) return path.resolve(home);
   }
   const found = await findWorkspaceRoot(home, { home });
   return found ? path.resolve(found.root) : undefined;
@@ -114,7 +114,7 @@ async function homeWorkspace(home: string | undefined): Promise<string | undefin
  *
  * With `from` (a workspace or not), the workspace its home directory (`from.home`, default
  * os.homedir()) is part of counts too (homeWorkspace): a home that is, or is inside, a copy of a
- * checkout without `.git` brings its `.config/appolo/config.yaml` with it, whatever the cwd. Returns `'home'` when
+ * checkout without `.git` brings its `.config/apollo/config.yaml` with it, whatever the cwd. Returns `'home'` when
  * only that rule applies (callers word the warning for it), `'workspace'` for the others, false
  * when the file is outside.
  */
@@ -154,7 +154,7 @@ const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === 'ob
 
 /**
  * Top-level sections of the user-level config that belong to other tools, not to the models config:
- * `mcp:` holds the MCP server's run limits (@appolo/mcp).
+ * `mcp:` holds the MCP server's run limits (@apollo-run/mcp).
  */
 export const OTHER_CONFIG_SECTIONS: readonly string[] = ['mcp'];
 

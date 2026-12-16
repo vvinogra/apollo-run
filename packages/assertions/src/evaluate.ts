@@ -3,8 +3,8 @@
  * `Observation` (or polls a driver for one) and nothing else: there is no model
  * client in any signature, so an assertion cannot cost a model call.
  */
-import type { Observation, StableObservation, UiNode } from '@appolo/devices';
-import type { Assertion } from '@appolo/spec';
+import type { Observation, StableObservation, UiNode } from '@apollo-run/devices';
+import type { Assertion } from '@apollo-run/spec';
 import { findNodes, norm, parseSelector } from './selector.js';
 
 export interface AssertionResult {

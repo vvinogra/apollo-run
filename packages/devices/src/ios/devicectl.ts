@@ -11,7 +11,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { RunOptions } from '@appolo/security';
+import type { RunOptions } from '@apollo-run/security';
 import type { DeviceInfo } from '../types.js';
 import { defaultRunner, type Runner } from '../core/process.js';
 import { assertAppId } from '../core/quote.js';
@@ -84,7 +84,7 @@ export class Devicectl {
 
   /** Run `xcrun devicectl <args> --json-output <tmp> --quiet` and return the parsed JSON `result`. */
   async json(args: readonly string[], opts?: RunOptions): Promise<Record<string, unknown>> {
-    const dir = mkdtempSync(join(this.tempRoot, 'appolo-devicectl-'));
+    const dir = mkdtempSync(join(this.tempRoot, 'apollo-devicectl-'));
     const out = join(dir, 'result.json');
     const command = args.slice(0, 3).join(' ');
     try {

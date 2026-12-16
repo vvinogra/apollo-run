@@ -30,7 +30,7 @@ export function testTempDir(prefix: string): string {
 }
 
 export function artifactsDir(): { dir: string; driverApk: string; testApk: string; runnerApp: string } {
-  const dir = testTempDir('appolo-artifacts-');
+  const dir = testTempDir('apollo-artifacts-');
   const driverApk = join(dir, 'driver.apk');
   const testApk = join(dir, 'test.apk');
   const runnerApp = join(dir, 'Runner.app');
@@ -53,7 +53,7 @@ export function makeAndroid(opts: MakeOptions = {}) {
   const rpc = opts.rpc ?? new FakeRpc(ANDROID_HIERARCHY);
   const sig = fakeSignals();
   const art = artifactsDir();
-  const tempRoot = opts.tempRoot ?? testTempDir('appolo-tmproot-');
+  const tempRoot = opts.tempRoot ?? testTempDir('apollo-tmproot-');
   const ports = opts.ports ?? testPorts();
   const device = opts.device ?? androidDevice;
   rpc.deviceId ??= device.id;
@@ -73,7 +73,7 @@ export function makeIos(opts: Omit<MakeOptions, 'artifacts'> & { artifacts?: Ios
   const rpc = opts.rpc ?? new FakeRpc(IOS_HIERARCHY);
   const sig = fakeSignals();
   const art = artifactsDir();
-  const tempRoot = opts.tempRoot ?? testTempDir('appolo-tmproot-');
+  const tempRoot = opts.tempRoot ?? testTempDir('apollo-tmproot-');
   const ports = opts.ports ?? testPorts();
   const device = opts.device ?? iosDevice;
   rpc.deviceId ??= device.id;

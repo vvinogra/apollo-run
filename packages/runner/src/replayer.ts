@@ -12,10 +12,10 @@ import {
   type FlashEvent,
   type ResolvedAction,
   type StepAction,
-} from '@appolo/agent';
-import type { Driver, DriverAction, Observation, Point, StableObservation, UiNode } from '@appolo/devices';
-import { refind, sameScreen, scalePoint, type CachedAction, type CachedStep, type Screen } from '@appolo/replay';
-import { containsSecretPlaceholder } from '@appolo/spec';
+} from '@apollo-run/agent';
+import type { Driver, DriverAction, Observation, Point, StableObservation, UiNode } from '@apollo-run/devices';
+import { refind, sameScreen, scalePoint, type CachedAction, type CachedStep, type Screen } from '@apollo-run/replay';
+import { containsSecretPlaceholder } from '@apollo-run/spec';
 
 /**
  * The replayer (openspec/specs/replay-cache, "Replay without LLM"; task 1.3 of the archived change
@@ -84,7 +84,7 @@ export type ReplayStepOutcome =
   /** The signal fired: `actions` are those performed before it. */
   | { kind: 'aborted'; actions: ResolvedAction[]; used: number };
 
-/** The live planner's limits (see ACTION_VARIANTS in @appolo/agent intents.ts). */
+/** The live planner's limits (see ACTION_VARIANTS in @apollo-run/agent intents.ts). */
 const MAX_TAP_REPEAT = 10;
 const MAX_LONG_PRESS_MS = 10_000;
 const MAX_ERASE_COUNT = 500;

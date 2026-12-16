@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
-import type { StructuredLlm } from '@appolo/agent';
-import { SignalCleanup, createDevicePool, type DevicePool } from '@appolo/devices';
-import type { CostMeter, Env, ProvidersConfig } from '@appolo/providers';
-import { MAX_SHARDS, runFromOptions, type DoctorOptions, type DoctorReport, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@appolo/runner';
-import { MAX_RETRIES, type CompiledTest } from '@appolo/spec';
+import type { StructuredLlm } from '@apollo-run/agent';
+import { SignalCleanup, createDevicePool, type DevicePool } from '@apollo-run/devices';
+import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
+import { MAX_SHARDS, runFromOptions, type DoctorOptions, type DoctorReport, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@apollo-run/runner';
+import { MAX_RETRIES, type CompiledTest } from '@apollo-run/spec';
 import { ALLOW_FLAG_NAMES, parseAllowFlag } from './allow.js';
 
 export const EXIT_USAGE = 2;
@@ -32,7 +32,7 @@ export interface CliDeps {
   env: Env;
   /** Home directory, for the user-level config path and workspace discovery. Empty or relative: no user-level config. */
   home: string;
-  /** The user-level models config. Default: `$XDG_CONFIG_HOME/appolo/config.yaml` or `~/.config/appolo/config.yaml`. */
+  /** The user-level models config. Default: `$XDG_CONFIG_HOME/apollo/config.yaml` or `~/.config/apollo/config.yaml`. */
   userConfigPath?: string;
   stdout: Output;
   stderr: Output;
@@ -55,14 +55,14 @@ export interface CliDeps {
   /** RunNetworkCapture options for `--capture-network` (tests: a fake mitmdump). */
   networkCapture?: RunFromOptionsDeps['networkCapture'];
   /**
-   * `appolo mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
+   * `apollo mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
    * server owns the process from then on and exits it itself, so the default never resolves.
    */
   serveMcp?(cwd: string): Promise<number>;
-  /** For `appolo mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
+  /** For `apollo mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
   platform?: NodeJS.Platform;
   nodePath?: string;
-  /** `appolo doctor`'s checks. Default: runDoctor from @appolo/runner. */
+  /** `apollo doctor`'s checks. Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
 }
 
@@ -77,7 +77,7 @@ function defaultDeps(): CliDeps {
     exit: (code) => process.exit(code),
     createPool: ({ signals, platform }) => createDevicePool({ signals, ...(platform ? { platform } : {}) }),
     serveMcp: async (cwd) => {
-      const { serveMcpProcess } = await import('@appolo/mcp');
+      const { serveMcpProcess } = await import('@apollo-run/mcp');
       serveMcpProcess({ cwd });
       return new Promise<number>(() => {});
     },
@@ -90,17 +90,17 @@ export class UsageError extends Error {
   override readonly name = 'UsageError';
 }
 
-export const USAGE = `Usage: appolo <command> [options]
+export const USAGE = `Usage: apollo <command> [options]
 
 Commands:
   init             Start a workspace here: an env file for your app and a first smoke test
-                   (see "appolo init --help")
+                   (see "apollo init --help")
   doctor           Check this machine (tools, devices, drivers, models, keys) and say how to fix
-                   each problem (see "appolo doctor --help")
+                   each problem (see "apollo doctor --help")
   run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
   mcp serve        Serve the MCP server on stdio (what a coding agent starts)
   mcp install      Add the MCP server to a coding agent's config: --client claude-code, codex,
-                   cursor, vscode, windsurf or gemini (see "appolo mcp --help")
+                   cursor, vscode, windsurf or gemini (see "apollo mcp --help")
   mcp uninstall    Remove it again
   --version        Print the version
 
@@ -109,7 +109,7 @@ Run options:
   --strict                 Flaky tests count as failed
   --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's retries; 0 disables)
   --shards <n>             Run up to n tests at once, each on its own device, 1 to 32 (default 1); one merged report
-  --suite <name|file>      Run a suite: a name in the suites dir (smoke: .appolo/suites/smoke.yaml), or a
+  --suite <name|file>      Run a suite: a name in the suites dir (smoke: .apollo/suites/smoke.yaml), or a
                            suite file path relative to the current directory (with a / or .yaml/.yml:
                            smoke.yaml is ./smoke.yaml); paths, --tag and --exclude-tag narrow it
   --tag <list>             Only tests with one of these tags, comma-separated (repeat to add)
@@ -123,7 +123,7 @@ Run options:
   --platform android|ios   Only use devices of this platform; tests for the other one are skipped
   --device <serial>        Use this device; without --platform, tests for the other platform are skipped
   --models <file>          Models config (trusted unless inside the workspace or its git checkout)
-  --no-cache               Do not read or write the replay cache (.appolo/cache)
+  --no-cache               Do not read or write the replay cache (.apollo/cache)
   --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
                            dropping entries past their last step
   --no-install             Do not install app_file on the leased devices (the app is already installed)
@@ -141,11 +141,11 @@ only written.
 
 App install: when the env file names the build for a platform (app_file.<platform>) and the
 device's driver can install apps (Android emulators and devices, iOS simulators and devices),
-appolo installs it once on each device the run leases (every role's device in a multi-device
+apollo installs it once on each device the run leases (every role's device in a multi-device
 test), before that device's first test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
 the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
-device during the run: another appolo run on this host sharing the device, another job or a person
-breaks it, and appolo does not check again. A failed install makes the tests leased on that device
+device during the run: another apollo run on this host sharing the device, another job or a person
+breaks it, and apollo does not check again. A failed install makes the tests leased on that device
 infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
 go on. A driver that cannot install expects the app installed already.
@@ -155,9 +155,9 @@ clear-state), change device-wide settings (rotate, location, appearance, locale,
 device-settings), answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links),
 set permissions (set-permissions) or leave the app (leave-app); other-apps is for the MCP server's
 host mode only (a session for another app). --allow grants them for the run, and so does an allow:
-list in the user-level config ($XDG_CONFIG_HOME/appolo/config.yaml, default
-~/.config/appolo/config.yaml); the two are merged. That list is also what the MCP server's runs and
-host mode get. The workspace appolo.config.yaml arrives through pull requests and cannot grant
+list in the user-level config ($XDG_CONFIG_HOME/apollo/config.yaml, default
+~/.config/apollo/config.yaml); the two are merged. That list is also what the MCP server's runs and
+host mode get. The workspace apollo.config.yaml arrives through pull requests and cannot grant
 them: an allow: there, or in a user-level config inside the workspace, is ignored with a warning.
 Replayed steps keep the default policy: a cached action that needs an opt-in runs live.
 
@@ -187,7 +187,7 @@ Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error (also a 
 130 interrupted (a second Ctrl-C).
 `;
 
-/** `appolo run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
+/** `apollo run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
 export interface RunOptions extends RunFromOptions {
   paths: string[];
   help: boolean;
@@ -241,7 +241,7 @@ function oneOf<T extends string>(flag: string, raw: string | undefined, allowed:
   return raw as T;
 }
 
-/** Parse `appolo run` arguments. Throws UsageError. */
+/** Parse `apollo run` arguments. Throws UsageError. */
 export function parseRunArgs(args: readonly string[]): RunOptions {
   let values;
   let positionals;
@@ -335,7 +335,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
 
 /**
  * This CLI's version: `../package.json` from `dist/` is packages/cli/package.json in a checkout and
- * the `appolo-run` package's own package.json once published (one bundled `dist/bin.js`).
+ * the `apollo-run` package's own package.json once published (one bundled `dist/bin.js`).
  */
 export function cliVersion(): string {
   try {
@@ -360,7 +360,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     return 0;
   }
   if (command === 'mcp') {
-    // Loaded on demand: `appolo run` does not need the MCP server and its SDK.
+    // Loaded on demand: `apollo run` does not need the MCP server and its SDK.
     const { CLI_BIN, mcpCommand } = await import('./mcp-command.js');
     return mcpCommand(rest, {
       cwd: deps.cwd,
@@ -369,7 +369,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
       platform: deps.platform ?? process.platform,
       stdout: deps.stdout,
       stderr: deps.stderr,
-      serveMcp: deps.serveMcp ?? (() => Promise.reject(new Error('appolo mcp serve: no server'))),
+      serveMcp: deps.serveMcp ?? (() => Promise.reject(new Error('apollo mcp serve: no server'))),
       nodePath: deps.nodePath ?? process.execPath,
       cliBin: CLI_BIN,
     });
@@ -391,7 +391,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     return doctorCommand(rest, { ...common, ...(deps.runDoctor ? { runDoctor: deps.runDoctor } : {}) });
   }
   if (command !== 'run') {
-    deps.stderr.write(`appolo: unknown command "${command}"\n\n${USAGE}`);
+    deps.stderr.write(`apollo: unknown command "${command}"\n\n${USAGE}`);
     return EXIT_USAGE;
   }
   let opts: RunOptions;
@@ -399,7 +399,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     opts = parseRunArgs(rest);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    deps.stderr.write(`appolo run: ${err.message}\nRun "appolo --help" for usage.\n`);
+    deps.stderr.write(`apollo run: ${err.message}\nRun "apollo --help" for usage.\n`);
     return EXIT_USAGE;
   }
   if (opts.help) {
@@ -434,10 +434,10 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
     if (interrupts === 1) {
       // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
       // does not finish, it is cut short as its device stops answering.
-      stderr.write('\nappolo: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
+      stderr.write('\napollo: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
       controller.abort(new Error('cancelled by signal'));
     } else if (interrupts === 2) {
-      stderr.write('\nappolo: exiting now\n');
+      stderr.write('\napollo: exiting now\n');
       // Best effort: give the pool up to RELEASE_ON_EXIT_MS to free its devices, then exit.
       // A further signal exits at once; exitOnce keeps deps.exit to a single call.
       // releaseOnce runs releaseAll on a later tick, so a synchronous throw becomes a rejection.

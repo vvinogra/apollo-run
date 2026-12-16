@@ -476,7 +476,7 @@ class Expander {
     if (d.otp !== undefined) {
       const saveAs = d.otp.save_as;
       const known = this.deviceContext.secrets;
-      if (!known) return issue(['otp'], 'otp needs an environment for its secrets (add .appolo/env/<name>.yaml or pass --env)');
+      if (!known) return issue(['otp'], 'otp needs an environment for its secrets (add .apollo/env/<name>.yaml or pass --env)');
       if (this.deviceContext.env?.secretRefs[saveAs] !== undefined || (known.has(saveAs) && !this.runtime.has(saveAs))) {
         return issue(['otp', 'save_as'], `save_as: ${saveAs} is already a secret of the env file; pick another name`);
       }
@@ -540,7 +540,7 @@ class Expander {
     device: string | undefined,
   ): Promise<ResolvedStep[]> {
     if (!this.flows) {
-      this.#issue(source, [...at, 'flow'], 'flows need a workspace (.appolo/flows/) or a flows directory', stack);
+      this.#issue(source, [...at, 'flow'], 'flows need a workspace (.apollo/flows/) or a flows directory', stack);
       return [];
     }
     const name = this.text(call.flow, [...at, 'flow'], { ...bindings, memory: false }, source, stack).trim().replace(/\.ya?ml$/i, '');

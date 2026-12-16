@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { StructuredOutputError, toProviderJsonSchema } from '@appolo/providers';
+import { StructuredOutputError, toProviderJsonSchema } from '@apollo-run/providers';
 import { DEVICE_SETTINGS_ACTIONS, plan, plannerMessage, plannerSystemPrompt, PlannerDecision, policyViolation, PolicyViolationError } from '../planner.js';
 import { ACTION_VARIANTS, ActionIntent, actionCatalog } from '../intents.js';
 import { fakeLlm, node, observation, PLANNER_MODEL, promptOf, reply, signal } from '../testing/support.js';
@@ -68,7 +68,7 @@ test('one source of truth: the prompt carries the catalog generated from Zod, an
   for (const v of ACTION_VARIANTS) assert.ok(system.includes(`\`${v.shape.type.value}\``), v.shape.type.value);
   // The providers send the JSON schema (natively, or appended for prompt-only models): not repeated here.
   assert.ok(!system.includes(JSON.stringify(toProviderJsonSchema(PlannerDecision))));
-  assert.doesNotMatch(system, /"\$schema"|"anyOf"|\{\{|Modified by appolo-run/);
+  assert.doesNotMatch(system, /"\$schema"|"anyOf"|\{\{|Modified by apollo-run/);
   assert.match(system, /on a real iOS device/);
   // Element lines in planner mode carry no id.
   assert.match(system, /`\[index\] role "text" label="\.\.\." hint="\.\.\." @\(x,y,w,h\) flags`/);

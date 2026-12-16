@@ -1,4 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Based on packages/common/src/repoPlaceholders.ts (secret placeholders and scrubbing, finalrun #175/#178).
 // Changes: one SecretVault object owns the values (private fields, no accidental JSON/inspect leaks),
 // unknown placeholders fail instead of being typed literally, encoded forms of a secret (and of its NFC and NFD forms) are scrubbed too,

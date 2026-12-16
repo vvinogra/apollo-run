@@ -106,14 +106,14 @@ Editing a step's text SHALL invalidate that step's cache entry and the entries a
 - **THEN** no cached entry matches and every step runs live
 
 ### Requirement: Safe cache store
-The cache SHALL store one file per test and platform under `.appolo/cache/`, written atomically and never through a symlink at the file, `.appolo` or `.appolo/cache`. A missing, corrupt or unknown-version file SHALL read as a miss with a warning; a failed write SHALL warn, never an error. A step with a non-replayable action or a resolved secret value SHALL NOT be stored.
+The cache SHALL store one file per test and platform under `.apollo/cache/`, written atomically and never through a symlink at the file, `.apollo` or `.apollo/cache`. A missing, corrupt or unknown-version file SHALL read as a miss with a warning; a failed write SHALL warn, never an error. A step with a non-replayable action or a resolved secret value SHALL NOT be stored.
 
 #### Scenario: Corrupt cache file
 - **WHEN** a cache file is not valid JSON
 - **THEN** its steps run live, a warning is shown, and the next green run rewrites it
 
 #### Scenario: Symlinked cache directory
-- **WHEN** `.appolo` or `.appolo/cache` is a symlink
+- **WHEN** `.apollo` or `.apollo/cache` is a symlink
 - **THEN** every step runs live, one warning is shown, and nothing is written through the link
 
 #### Scenario: Secret typed

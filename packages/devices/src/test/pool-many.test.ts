@@ -42,7 +42,7 @@ function makePool(o: Opts = {}) {
   const log: string[] = [];
   let discovers = 0;
   const pool = new LocalDevicePool({
-    lockDir: testTempDir('appolo-locks-'),
+    lockDir: testTempDir('apollo-locks-'),
     // Waiters wake on a release in this process; polling only matters for other processes.
     pollMs: o.pollMs ?? 60_000,
     ...(o.notReadyTimeoutMs !== undefined ? { notReadyTimeoutMs: o.notReadyTimeoutMs } : {}),

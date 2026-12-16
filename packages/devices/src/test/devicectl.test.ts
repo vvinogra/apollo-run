@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { RunOptions, RunResult } from '@appolo/security';
+import type { RunOptions, RunResult } from '@apollo-run/security';
 import { Devicectl, DevicectlError, assertUdid, deviceStateOf, isDevicectlMissing, notReadyReason, parseDevicectlDevices, type CoreDevice } from '../ios/devicectl.js';
 import { discoverDevices, discoverIosDevices } from '../discovery.js';
 import { Simctl } from '../ios/simctl.js';
 
-const root = mkdtempSync(join(tmpdir(), 'appolo-devicectl-test-'));
+const root = mkdtempSync(join(tmpdir(), 'apollo-devicectl-test-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 interface Call { file: string; args: string[]; opts?: RunOptions }
@@ -150,11 +150,11 @@ test('discoverDevices includes physical iOS devices unless turned off, and survi
 test('apps, processes, install, uninstall and terminate use argument arrays', async () => {
   const { devicectl, calls } = fakeDevicectl((args) => {
     if (args.includes('apps')) return { json: { result: { apps: [
-      { bundleIdentifier: 'app.appolo.iosUITests.xctrunner', name: 'Runner', url: 'file:///private/var/containers/Bundle/Application/X/appolo-ios-test-Runner.app/' },
+      { bundleIdentifier: 'app.apollo.iosUITests.xctrunner', name: 'Runner', url: 'file:///private/var/containers/Bundle/Application/X/apollo-ios-test-Runner.app/' },
       { name: 'no id' },
     ] } } };
     if (args.includes('processes')) return { json: { result: { runningProcesses: [
-      { processIdentifier: 412, executable: 'file:///private/var/containers/Bundle/Application/X/appolo-ios-test-Runner.app/appolo-ios-test-Runner' },
+      { processIdentifier: 412, executable: 'file:///private/var/containers/Bundle/Application/X/apollo-ios-test-Runner.app/apollo-ios-test-Runner' },
       { processIdentifier: -1, executable: 'file:///bad' },
       { processIdentifier: 7 },
     ] } } };
@@ -162,8 +162,8 @@ test('apps, processes, install, uninstall and terminate use argument arrays', as
     return {};
   });
   const u = '00008110-001A2B3C4D5E801E';
-  assert.deepEqual(await devicectl.listApps(u), [{ bundleId: 'app.appolo.iosUITests.xctrunner', name: 'Runner', url: 'file:///private/var/containers/Bundle/Application/X/appolo-ios-test-Runner.app/' }]);
-  assert.deepEqual(await devicectl.listProcesses(u), [{ pid: 412, executable: 'file:///private/var/containers/Bundle/Application/X/appolo-ios-test-Runner.app/appolo-ios-test-Runner' }]);
+  assert.deepEqual(await devicectl.listApps(u), [{ bundleId: 'app.apollo.iosUITests.xctrunner', name: 'Runner', url: 'file:///private/var/containers/Bundle/Application/X/apollo-ios-test-Runner.app/' }]);
+  assert.deepEqual(await devicectl.listProcesses(u), [{ pid: 412, executable: 'file:///private/var/containers/Bundle/Application/X/apollo-ios-test-Runner.app/apollo-ios-test-Runner' }]);
   assert.deepEqual(await devicectl.install(u, '/builds/My App.ipa'), ['com.example.app']);
   await devicectl.uninstall(u, 'com.example.app');
   await devicectl.terminate(u, 412);

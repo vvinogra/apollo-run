@@ -1,0 +1,7 @@
+# The workspace for CI's emulator end-to-end run: `apollo run` against the sample app
+# (app.apollo.sample), driven by the deterministic stub LLM in scripts/e2e/stub-llm.mjs.
+# No models: section here: CI passes --models ../../scripts/e2e/models.yaml (outside the
+# workspace, so trusted).
+paths:
+  tests: tests
+  env: env

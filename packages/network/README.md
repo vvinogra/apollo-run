@@ -1,11 +1,11 @@
-# @appolo/network
+# @apollo-run/network
 
 Per-test network capture through `mitmdump` (mitmproxy 10.1+, for its
 `savehar` addon), redaction of the HAR before it becomes an artifact, and a
 summary for the report's Network tab. OpenSpec change: `add-network-capture`.
 
 ```ts
-import { NetworkCapture, preflightMitmdump, writeRedactedHar, summarizeHar } from '@appolo/network';
+import { NetworkCapture, preflightMitmdump, writeRedactedHar, summarizeHar } from '@apollo-run/network';
 
 await preflightMitmdump({ signal });                    // once per run; throws MitmdumpUnavailableError with the install hint
 const capture = new NetworkCapture({ confdir: runConfdir }); // one confdir (one CA) per run
@@ -36,7 +36,7 @@ hardump=<private tmp>/raw-<n>.har --set confdir=<confdir> --set flow_detail=0` a
 a public interface. Readiness polls a TCP connect on the injected `Clock` (no
 sleeps on a guess); if the process exits first, `start` fails with its stderr.
 Cleanup is registered before the process is spawned and runs on failure, abort
-and SIGINT/SIGTERM (through `@appolo/devices` `SignalCleanup`).
+and SIGINT/SIGTERM (through `@apollo-run/devices` `SignalCleanup`).
 
 The HAR's temp directory and a confdir created by `NetworkCapture` are mode
 0700 and removed by `dispose()`; a `confdir` you pass in is left alone. The
@@ -56,7 +56,7 @@ the raw file (also when redaction fails).
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `secrets: { name, value }[]` | none | every string in the HAR has the value replaced by `${secrets.<name>}`, in plain, URL-encoded, form-encoded, JSON-escaped, HTML-escaped and base64 forms (`secretForms` from `@appolo/security`); values under 3 characters are ignored |
+| `secrets: { name, value }[]` | none | every string in the HAR has the value replaced by `${secrets.<name>}`, in plain, URL-encoded, form-encoded, JSON-escaped, HTML-escaped and base64 forms (`secretForms` from `@apollo-run/security`); values under 3 characters are ignored |
 | `scrub: (text) => string` | none | extra scrubber run on every string after `secrets`, e.g. `createRedactor(...)` |
 | `maskHeaders` | `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key` | header values become `***` (names match in any case) |
 | `maskJsonKeys` | `access_token`, `refresh_token`, `id_token`, `password`, `client_secret`, `otp` | values become `***` in JSON bodies (recursive, any case; a pattern match when the JSON does not parse), form bodies, `postData.params`, `queryString` and the query or fragment of URLs and Location/Referer headers |
@@ -75,7 +75,7 @@ per `host[:port]`.
 
 ## Tests
 
-`npm test -w @appolo/network`. A fake mitmdump (`src/test-support/fake-mitmdump.ts`)
+`npm test -w @apollo-run/network`. A fake mitmdump (`src/test-support/fake-mitmdump.ts`)
 proxies HTTP, writes a HAR on SIGINT and can misbehave on request. When a real
 `mitmdump` is on PATH, one more test captures a request to a local server
 through it; otherwise that test is skipped.

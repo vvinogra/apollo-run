@@ -1,4 +1,4 @@
-// Test fixture, not shipped as a bin: the real appolo-mcp process (main(), every built-in tool) with
+// Test fixture, not shipped as a bin: the real apollo-mcp process (main(), every built-in tool) with
 // fakes where a test machine has nothing real, injected the way the in-process tests inject them
 // (RunServiceOptions): a device pool of FakeApp devices, scripted models instead of a provider, and
 // a host on which no command exists (diagnose finds no adb). e2e.test.ts spawns it with an argument
@@ -6,15 +6,15 @@
 //
 //   node e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>]
 //
-// `--workspace` is where the server looks for the workspace (as `appolo mcp serve --workspace`),
+// `--workspace` is where the server looks for the workspace (as `apollo mcp serve --workspace`),
 // `--home` holds the user-level config (none: the defaults), `--devices` is how many Android
 // emulators the pool has (default 1). Every call the pool gets is appended to `--log` as a JSON
 // line, synchronously: the evidence of what was released once the process is gone.
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceFilter, DeviceInfo, Driver, Runner } from '@appolo/devices';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import type { DeviceFilter, DeviceInfo, Driver, Runner } from '@apollo-run/devices';
 import { main } from '../main.js';
 import type { McpPool } from '../runs.js';
 

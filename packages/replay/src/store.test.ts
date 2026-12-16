@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ResolvedAction } from '@appolo/agent';
+import type { ResolvedAction } from '@apollo-run/agent';
 import { CACHE_SCHEMA_VERSION, baseKey, cacheFileName, stepKeys, type CacheScope } from './key.js';
 import { CacheDirRefused, FileReplayCache, MAX_VARIANTS_PER_INDEX, MemoryReplayCache, STALE_TEMP_MS, openPinnedDir, type RawFile, type ReplayCache } from './store.js';
 import { parseCacheFile, type StepEntryInput } from './schema.js';
@@ -22,7 +22,7 @@ function entries(s: CacheScope, texts: string[]): StepEntryInput[] {
 }
 
 function tempDir(t: { after: (fn: () => void) => void }): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-replay-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-replay-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -318,12 +318,12 @@ test('file: redact is required', () => {
   assert.throws(() => new FileReplayCache('/tmp/x', { warn: () => undefined } as unknown as ConstructorParameters<typeof FileReplayCache>[1]), /redact/);
 });
 
-test('file: lives under <root>/.appolo/cache', async (t) => {
+test('file: lives under <root>/.apollo/cache', async (t) => {
   const root = tempDir(t);
   const cache = new FileReplayCache(root, silent);
-  assert.equal(cache.dir, path.join(root, '.appolo', 'cache'));
+  assert.equal(cache.dir, path.join(root, '.apollo', 'cache'));
   await cache.put(scope, entries(scope, ['a']));
-  assert.deepEqual(readdirSync(path.join(root, '.appolo', 'cache')), [cacheFileName(scope.testId, scope.platform)]);
+  assert.deepEqual(readdirSync(path.join(root, '.apollo', 'cache')), [cacheFileName(scope.testId, scope.platform)]);
 });
 
 test('file: corrupt, unknown version, wrong test and oversized files read as a miss with one warning', async (t) => {
@@ -381,8 +381,8 @@ test('file: odd test ids stay inside the cache dir', async (t) => {
     await cache.put(s, entries(s, ['a']));
     assert.ok(await cache.get(s, stepKeys(s, ['a'])[0]!), testId);
   }
-  assert.deepEqual(readdirSync(root), ['.appolo']);
-  assert.deepEqual(readdirSync(path.join(root, '.appolo')), ['cache']);
+  assert.deepEqual(readdirSync(root), ['.apollo']);
+  assert.deepEqual(readdirSync(path.join(root, '.apollo')), ['cache']);
   assert.equal(readdirSync(cache.dir).length, 4);
 });
 
@@ -404,21 +404,21 @@ test('file: a symlinked cache file is not followed', { skip: process.platform ==
   assert.ok(existsSync(path.join(cache.dir, name)));
 });
 
-for (const which of ['.appolo', '.appolo/cache'] as const) {
+for (const which of ['.apollo', '.apollo/cache'] as const) {
   test(`file: a symlinked ${which} disables the cache, nothing written outside`, { skip: process.platform === 'win32' }, async (t) => {
     const root = tempDir(t);
     const outside = tempDir(t);
-    if (which === '.appolo') {
-      symlinkSync(outside, path.join(root, '.appolo'));
+    if (which === '.apollo') {
+      symlinkSync(outside, path.join(root, '.apollo'));
     } else {
-      mkdirSync(path.join(root, '.appolo'));
-      symlinkSync(outside, path.join(root, '.appolo', 'cache'));
+      mkdirSync(path.join(root, '.apollo'));
+      symlinkSync(outside, path.join(root, '.apollo', 'cache'));
     }
     // Something that would be a hit if the link were followed.
     const good = new FileReplayCache(tempDir(t), silent);
     await good.put(scope, entries(scope, ['a']));
     const name = cacheFileName(scope.testId, scope.platform);
-    const target = which === '.appolo' ? path.join(outside, 'cache') : outside;
+    const target = which === '.apollo' ? path.join(outside, 'cache') : outside;
     mkdirSync(target, { recursive: true });
     writeFileSync(path.join(target, name), readFileSync(path.join(good.dir, name)));
     const before = readdirSync(target);
@@ -436,7 +436,7 @@ for (const which of ['.appolo', '.appolo/cache'] as const) {
     assert.match(warnings[0]!, /disabled.*symlink/);
     assert.deepEqual(readdirSync(target), before);
     assert.equal(readFileSync(path.join(target, name), 'utf8'), readFileSync(path.join(good.dir, name), 'utf8'));
-    if (which === '.appolo') assert.deepEqual(readdirSync(outside), ['cache']);
+    if (which === '.apollo') assert.deepEqual(readdirSync(outside), ['cache']);
   });
 }
 

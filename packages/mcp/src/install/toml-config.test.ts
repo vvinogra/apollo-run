@@ -4,11 +4,11 @@ import { ConfigFileError } from './json-config.js';
 import { removeTomlServer, scanToml, tomlString, upsertTomlServer } from './toml-config.js';
 
 const F = 'config.toml';
-const VALUES = { command: '/usr/bin/node', args: ['/opt/appolo/bin.js', 'mcp', 'serve'] };
-const BLOCK = '[mcp_servers.appolo]\ncommand = "/usr/bin/node"\nargs = ["/opt/appolo/bin.js", "mcp", "serve"]\n';
+const VALUES = { command: '/usr/bin/node', args: ['/opt/apollo/bin.js', 'mcp', 'serve'] };
+const BLOCK = '[mcp_servers.apollo]\ncommand = "/usr/bin/node"\nargs = ["/opt/apollo/bin.js", "mcp", "serve"]\n';
 
-const upsert = (text: string) => upsertTomlServer(text, F, 'mcp_servers', 'appolo', VALUES);
-const remove = (text: string) => removeTomlServer(text, F, 'mcp_servers', 'appolo');
+const upsert = (text: string) => upsertTomlServer(text, F, 'mcp_servers', 'apollo', VALUES);
+const remove = (text: string) => removeTomlServer(text, F, 'mcp_servers', 'apollo');
 
 /** A config that uses most of TOML's syntax, with header-like lines inside strings and arrays. */
 const RICH = `# Codex config
@@ -27,7 +27,7 @@ flags = { a = true, b = [1, 2], c = { d = "x" } }
 command = "codegraph"
 args = ["serve", "--mcp"]
 help = """
-[mcp_servers.appolo]
+[mcp_servers.apollo]
 not a header: this is inside a multi-line string \\
   continued"""
 raw = '''
@@ -123,15 +123,15 @@ test('upsert replaces the transport keys of an existing table and keeps the rest
   const text = [
     'model = "gpt-5"',
     '',
-    '# appolo, set up by hand',
-    '[mcp_servers.appolo]',
+    '# apollo, set up by hand',
+    '[mcp_servers.apollo]',
     'args = ["old.js"]',
     'startup_timeout_sec = 30 # user setting',
     'url = "https://user:secret@example.com/mcp"',
     'command = "old-node"',
     '',
-    '[mcp_servers.appolo.env]',
-    'APPOLO_X = "1"',
+    '[mcp_servers.apollo.env]',
+    'APOLLO_X = "1"',
     '',
     '# the next table',
     '[profiles.x]',
@@ -145,14 +145,14 @@ test('upsert replaces the transport keys of an existing table and keeps the rest
     [
       'model = "gpt-5"',
       '',
-      '# appolo, set up by hand',
-      '[mcp_servers.appolo]',
+      '# apollo, set up by hand',
+      '[mcp_servers.apollo]',
       'command = "/usr/bin/node"',
-      'args = ["/opt/appolo/bin.js", "mcp", "serve"]',
+      'args = ["/opt/apollo/bin.js", "mcp", "serve"]',
       'startup_timeout_sec = 30 # user setting',
       '',
-      '[mcp_servers.appolo.env]',
-      'APPOLO_X = "1"',
+      '[mcp_servers.apollo.env]',
+      'APOLLO_X = "1"',
       '',
       '# the next table',
       '[profiles.x]',
@@ -167,25 +167,25 @@ test('upsert replaces the transport keys of an existing table and keeps the rest
 });
 
 test('upsert keeps the comment at the end of a replaced command or args line', () => {
-  const text = '[mcp_servers.appolo]\ncommand = "old"   # pinned by hand\nargs = [\n  "a.js", # first\n] # the args\nurl = "x" # dropped\n';
+  const text = '[mcp_servers.apollo]\ncommand = "old"   # pinned by hand\nargs = [\n  "a.js", # first\n] # the args\nurl = "x" # dropped\n';
   const edit = upsert(text);
   assert.equal(
     edit.content,
-    '[mcp_servers.appolo]\ncommand = "/usr/bin/node"   # pinned by hand\nargs = ["/opt/appolo/bin.js", "mcp", "serve"] # the args\n',
+    '[mcp_servers.apollo]\ncommand = "/usr/bin/node"   # pinned by hand\nargs = ["/opt/apollo/bin.js", "mcp", "serve"] # the args\n',
   );
-  assert.deepEqual(edit.added, ['command = "/usr/bin/node"   # pinned by hand', 'args = ["/opt/appolo/bin.js", "mcp", "serve"] # the args']);
+  assert.deepEqual(edit.added, ['command = "/usr/bin/node"   # pinned by hand', 'args = ["/opt/apollo/bin.js", "mcp", "serve"] # the args']);
   scanToml(edit.content, F);
   assert.equal(upsert(edit.content).action, 'unchanged');
   assert.deepEqual(scanToml('a = 1 # x\nb = 2\n', F).map((st) => st.comment), [' # x', undefined]);
 });
 
 test('upsert finds a quoted header and adds a line break after a last header', () => {
-  const quoted = upsert('[mcp_servers."appolo"]\ncommand = "x"\n');
-  assert.equal(quoted.content, '[mcp_servers."appolo"]\ncommand = "/usr/bin/node"\nargs = ["/opt/appolo/bin.js", "mcp", "serve"]\n');
-  const bare = upsert('[mcp_servers.appolo]');
+  const quoted = upsert('[mcp_servers."apollo"]\ncommand = "x"\n');
+  assert.equal(quoted.content, '[mcp_servers."apollo"]\ncommand = "/usr/bin/node"\nargs = ["/opt/apollo/bin.js", "mcp", "serve"]\n');
+  const bare = upsert('[mcp_servers.apollo]');
   assert.equal(bare.content, BLOCK.trimEnd());
   assert.equal(upsert(bare.content).action, 'unchanged');
-  assert.equal(upsert('[mcp_servers.appolo]\n').content, BLOCK);
+  assert.equal(upsert('[mcp_servers.apollo]\n').content, BLOCK);
 });
 
 test('upsert keeps CRLF line breaks', () => {
@@ -195,10 +195,10 @@ test('upsert keeps CRLF line breaks', () => {
 
 test('upsert and remove refuse forms a table edit cannot handle safely', () => {
   const forms: [string, RegExp][] = [
-    ['[mcp_servers]\nappolo = { command = "x" }\n', /:2 defines mcp_servers\.appolo as an inline table/],
+    ['[mcp_servers]\napollo = { command = "x" }\n', /:2 defines mcp_servers\.apollo as an inline table/],
     ['mcp_servers = { other = { command = "x" } }\n', /:1 defines mcp_servers as an inline table/],
-    ['mcp_servers.appolo.command = "x"\n', /dotted keys/],
-    ['[mcp_servers]\nappolo.command = "x"\n', /dotted keys/],
+    ['mcp_servers.apollo.command = "x"\n', /dotted keys/],
+    ['[mcp_servers]\napollo.command = "x"\n', /dotted keys/],
     ['[[mcp_servers]]\nname = "x"\n', /an array of tables/],
   ];
   for (const [text, message] of forms) {
@@ -214,10 +214,10 @@ test('remove takes out our table and its sub-tables only', () => {
   const text = [
     'model = "gpt-5"',
     '',
-    '[mcp_servers.appolo]',
+    '[mcp_servers.apollo]',
     'command = "node"',
     '',
-    '[mcp_servers.appolo.env]',
+    '[mcp_servers.apollo.env]',
     'X = "1"',
     '',
     '[mcp_servers.codegraph]',
@@ -227,7 +227,7 @@ test('remove takes out our table and its sub-tables only', () => {
   const edit = remove(text);
   assert.equal(edit.action, 'removed');
   assert.equal(edit.content, 'model = "gpt-5"\n\n[mcp_servers.codegraph]\ncommand = "codegraph"\n');
-  assert.deepEqual(edit.removed, ['[mcp_servers.appolo] (1 keys)', '[mcp_servers.appolo.env] (1 keys)']);
+  assert.deepEqual(edit.removed, ['[mcp_servers.apollo] (1 keys)', '[mcp_servers.apollo.env] (1 keys)']);
   assert.equal(remove(edit.content).action, 'absent');
   // Installed then removed: the file is what it was.
   assert.equal(remove(upsert(RICH).content).content, RICH);

@@ -1,9 +1,9 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/common/src/models/Hierarchy.ts (toPromptElementsForPlanner / toPromptElementsForGrounder).
 // Changes: compact one-line text instead of JSON, keeps each node's own index, size limits, secret scrubbing,
 // hidden and off-screen nodes dropped, screen-edge bars kept when the list is capped.
-import type { MessagePart } from '@appolo/providers';
-import type { Observation, Platform, Point, UiNode } from '@appolo/devices';
+import type { MessagePart } from '@apollo-run/providers';
+import type { Observation, Platform, Point, UiNode } from '@apollo-run/devices';
 
 /** Replaces secret values with their placeholders (e.g. SecretVault.scrub). Identity when absent. */
 export type Scrub = (text: string) => string;

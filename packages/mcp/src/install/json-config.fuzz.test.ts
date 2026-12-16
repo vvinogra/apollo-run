@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ConfigFileError, removeJsonServer, upsertJsonServer } from './json-config.js';
 
 const F = 'fuzz.json';
-const NAME = 'appolo';
+const NAME = 'apollo';
 const CASES = 2000;
 const TRANSPORT = new Set(['type', 'command', 'args', 'url', 'httpUrl', 'serverUrl', 'headers', 'transport']);
 
@@ -233,8 +233,8 @@ function genDoc(container: string): { kind: Kind; text: string } {
 }
 
 const ENTRIES: Record<string, unknown>[] = [
-  { type: 'stdio', command: '/usr/bin/node', args: ['/opt/appolo/bin.js', 'mcp', 'serve'] },
-  { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\Users\\a b\\appolo\\bin.js', 'mcp', 'serve', '--workspace', '${workspaceFolder}'] },
+  { type: 'stdio', command: '/usr/bin/node', args: ['/opt/apollo/bin.js', 'mcp', 'serve'] },
+  { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\Users\\a b\\apollo\\bin.js', 'mcp', 'serve', '--workspace', '${workspaceFolder}'] },
   { type: 'stdio', command: '/h/"q"/é😀/node', args: [] },
 ];
 

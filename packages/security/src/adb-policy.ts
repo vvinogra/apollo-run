@@ -29,15 +29,15 @@ const INT_RE = /^-?\d{1,6}$/;
 const UINT_RE = /^\d{1,6}$/;
 const DECIMAL_RE = /^\d{1,2}(\.\d{1,3})?$/;
 const HTTP_PROXY_RE = /^(127\.0\.0\.1:([1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])|:0)$/;
-/** Images pushed for the photo library live in one appolo-owned folder. */
-export const ANDROID_MEDIA_DIR = '/sdcard/Pictures/appolo';
+/** Images pushed for the photo library live in one apollo-owned folder. */
+export const ANDROID_MEDIA_DIR = '/sdcard/Pictures/apollo';
 const MEDIA_FILE_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}\.(png|jpe?g)$/i;
 /** The media provider package: its own name before API 30, the mainline module after. */
 const MEDIA_PROVIDERS = ['com.android.providers.media', 'com.android.providers.media.module'];
 /** Notification text posted by `cmd notification post`: one line, bounded. */
 const NOTIFICATION_TEXT_MAX = 1024;
-/** The tag every appolo-posted notification carries. */
-export const APPOLO_NOTIFICATION_TAG = 'appolo';
+/** The tag every apollo-posted notification carries. */
+export const APOLLO_NOTIFICATION_TAG = 'apollo';
 const LOCALE_LIST_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}(,[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}){0,7}$/;
 /**
  * Shell metacharacters, quotes and whitespace never appear in a deep link.
@@ -56,9 +56,9 @@ const SCHEME_RE = /^[a-z][a-z0-9+.-]{0,31}$/;
 const TOKEN_RE = /^[0-9a-f]{32,128}$/;
 /** adb serial or simulator udid echoed back by the driver. */
 const SERIAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-/** The only instrumentation appolo-run starts: its own driver, never an arbitrary runner. */
-export const APPOLO_INSTRUMENTATION_CLASS = 'app.appolo.android.AppoloDriverTest#testDriver';
-export const APPOLO_INSTRUMENTATION_RUNNER = 'app.appolo.android.test/androidx.test.runner.AndroidJUnitRunner';
+/** The only instrumentation apollo-run starts: its own driver, never an arbitrary runner. */
+export const APOLLO_INSTRUMENTATION_CLASS = 'app.apollo.android.ApolloDriverTest#testDriver';
+export const APOLLO_INSTRUMENTATION_RUNNER = 'app.apollo.android.test/androidx.test.runner.AndroidJUnitRunner';
 
 export function isPackageName(v: string): boolean {
   return typeof v === 'string' && v.length <= 255 && PACKAGE_NAME_RE.test(v);
@@ -117,7 +117,7 @@ export interface AdbShellPolicyOptions {
    */
   lockedPackage?: string;
   /**
-   * appolo-run's own helper packages (the driver and its test APK). Commands on
+   * apollo-run's own helper packages (the driver and its test APK). Commands on
    * them stay allowed under a lock; they are never the app under test.
    */
   helperPackages?: readonly string[];
@@ -293,9 +293,9 @@ function match(a: readonly string[]): Match | null {
       // The receivers an app-targeted push broadcast would reach (checked before sending it).
       if (sub === 'package' && n === 7 && a[2] === 'query-receivers' && a[3] === '-a' && INTENT_NAME_RE.test(a[4]!)
         && a[5] === '-p' && isPackageName(a[6]!)) return { pkgs: [a[6]!] };
-      // A notification posted by the shell: `cmd notification post -t <title> appolo <text>`.
+      // A notification posted by the shell: `cmd notification post -t <title> apollo <text>`.
       if (sub === 'notification' && n === 7 && a[2] === 'post' && a[3] === '-t' && isNotificationText(a[4]!)
-        && a[5] === APPOLO_NOTIFICATION_TAG && isNotificationText(a[6]!)) return { pkgs: [] };
+        && a[5] === APOLLO_NOTIFICATION_TAG && isNotificationText(a[6]!)) return { pkgs: [] };
       if (sub === 'package' && n === 7 && a[2] === 'resolve-activity' && a[3] === '--brief' && isPackageName(a[4]!)
         && a[5] === '-c' && a[6] === 'android.intent.category.LAUNCHER') return { pkgs: [a[4]!] };
       return null;
@@ -303,7 +303,7 @@ function match(a: readonly string[]): Match | null {
       // MediaProvider rescan of shared storage (API 29+), so pushed images show up in the gallery.
       if (n === 8 && sub === 'call' && a[2] === '--uri' && a[3] === 'content://media' && a[4] === '--method' && a[5] === 'scan_volume'
         && a[6] === '--arg' && a[7] === 'external_primary') return { pkgs: [] };
-      // Did the scan index an image appolo pushed? Only its own content-hash media names.
+      // Did the scan index an image apollo pushed? Only its own content-hash media names.
       if (n === 8 && sub === 'query' && a[2] === '--uri' && a[3] === 'content://media/external/images/media'
         && a[4] === '--projection' && a[5] === '_display_name' && a[6] === '--where') {
         const m = /^_display_name='([^']*)'$/.exec(a[7]!);
@@ -327,7 +327,7 @@ function match(a: readonly string[]): Match | null {
  * `--ei key int`. A start must name a component, a package or a URI.
  */
 /**
- * The one instrumentation shape appolo-run uses:
+ * The one instrumentation shape apollo-run uses:
  * `am instrument -w -e port <n> -e token <hex> -e deviceId <serial> -e class <driver test> <driver runner>`.
  */
 function matchInstrument(a: readonly string[]): Match | null {
@@ -335,8 +335,8 @@ function matchInstrument(a: readonly string[]): Match | null {
     && a[3] === '-e' && a[4] === 'port' && UINT_RE.test(a[5]!) && Number(a[5]) > 0 && Number(a[5]) <= 65535
     && a[6] === '-e' && a[7] === 'token' && TOKEN_RE.test(a[8]!)
     && a[9] === '-e' && a[10] === 'deviceId' && SERIAL_RE.test(a[11]!)
-    && a[12] === '-e' && a[13] === 'class' && a[14] === APPOLO_INSTRUMENTATION_CLASS
-    && a[15] === APPOLO_INSTRUMENTATION_RUNNER;
+    && a[12] === '-e' && a[13] === 'class' && a[14] === APOLLO_INSTRUMENTATION_CLASS
+    && a[15] === APOLLO_INSTRUMENTATION_RUNNER;
   return ok ? { pkgs: [] } : null;
 }
 

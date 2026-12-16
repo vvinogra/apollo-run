@@ -1,4 +1,4 @@
-# ADR 0001: How appolo-run drives real iOS devices
+# ADR 0001: How apollo-run drives real iOS devices
 
 - Status: accepted
 - Date: 2026-12-13
@@ -9,8 +9,8 @@
 
 ## Context
 
-appolo-run drives iOS simulators with its own XCUITest runner (`drivers/ios/appolo-ios-test`), which serves the
-gRPC protocol in `proto/appolo/driver.proto`. The host adapter (`IosSimulatorDriver`) installs the runner with
+apollo-run drives iOS simulators with its own XCUITest runner (`drivers/ios/apollo-ios-test`), which serves the
+gRPC protocol in `proto/apollo/driver.proto`. The host adapter (`IosSimulatorDriver`) installs the runner with
 `simctl install`, starts it with `simctl launch`, and talks to it on `127.0.0.1:<port>` with a per-session token.
 
 A real iPhone or iPad differs from a simulator in four ways that matter here:
@@ -39,7 +39,7 @@ WebDriverAgent (WDA, BSD-3) is the XCUITest runner Appium uses on real devices. 
 
 ### Option B: our own XCUITest runner, started with xcodebuild, managed with devicectl
 
-Build the same `appolo-ios-test` runner for `iphoneos`, sign it with the user's team, and use Apple's tools:
+Build the same `apollo-ios-test` runner for `iphoneos`, sign it with the user's team, and use Apple's tools:
 
 - `xcrun devicectl list devices --json-output <file>`: discover paired devices (Xcode 15+). The hardware UDID, OS
   version, Developer Mode state and connection state are all in the JSON.
@@ -70,7 +70,7 @@ Build the same `appolo-ios-test` runner for `iphoneos`, sign it with the user's 
 
 ## Decision
 
-**Option B.** Real devices use the same `appolo-ios-test` runner as simulators, started with
+**Option B.** Real devices use the same `apollo-ios-test` runner as simulators, started with
 `xcodebuild test-without-building`, reached through an `iproxy` loopback forward, and managed with `devicectl`.
 
 Details that follow from it:
@@ -79,7 +79,7 @@ Details that follow from it:
   reports physical iOS devices with `kind: 'physical'`, and the default pool picks the adapter by `kind`.
 - The device id everywhere is the hardware UDID that devicectl reports (`hardwareProperties.udid`), because that is
   what `iproxy -u`, `xcodebuild -destination id=` and devicectl all accept.
-- The runner reports the device id it was started for (`appoloDeviceId`), and the host checks the session token and
+- The runner reports the device id it was started for (`apolloDeviceId`), and the host checks the session token and
   that id after readiness. The id comes from the host, so this proves which session started the runner, not which
   hardware it runs on; the per-UDID forward ties the port to the device, and the token rejects other sessions.
 - The device port is chosen per session, and runner processes left from earlier sessions are terminated with

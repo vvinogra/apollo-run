@@ -1,10 +1,10 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
-import { run as securityRun, type RunOptions, type RunResult } from '@appolo/security';
+import { run as securityRun, type RunOptions, type RunResult } from '@apollo-run/security';
 
 /**
  * Process seams for the device adapters. Short commands go through
- * `@appolo/security` run() (argument arrays, no shell, capped output).
+ * `@apollo-run/security` run() (argument arrays, no shell, capped output).
  * Long-lived children (instrumentation, recorders, log streams) need live
  * streams, so they use `Spawner`, which also refuses a shell.
  * Tests inject fakes for both.

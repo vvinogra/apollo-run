@@ -7,10 +7,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runFlashStep } from '@appolo/agent';
-import { FakeApp } from '@appolo/agent/testing';
-import { createLlmClient } from '@appolo/providers';
-import { main } from '@appolo/cli';
+import { runFlashStep } from '@apollo-run/agent';
+import { FakeApp } from '@apollo-run/agent/testing';
+import { createLlmClient } from '@apollo-run/providers';
+import { main } from '@apollo-run/cli';
 import { answer, elementsAfter, grounder, parseElementLine, planner, startStubServer, SAMPLE_APP_ID } from './stub-llm.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,7 +25,7 @@ function sampleApp() {
     screens: {
       main: {
         render: (app) => [
-          { key: 'title', className: 'android.widget.TextView', text: 'Appolo Sample', bounds: { x: 0, y: 150, width: W, height: 120 } },
+          { key: 'title', className: 'android.widget.TextView', text: 'Apollo Sample', bounds: { x: 0, y: 150, width: W, height: 120 } },
           { key: 'email', className: 'android.widget.EditText', id: 'email', hint: 'Email', field: 'email', bounds: { x: 60, y: 320, width: 960, height: 140 } },
           { key: 'remember', className: 'android.widget.CheckBox', id: 'remember', text: 'Remember me', bounds: { x: 60, y: 500, width: 960, height: 120 }, onTap: () => {} },
           { key: 'notifications', className: 'android.widget.Switch', id: 'notifications', text: 'Notifications', bounds: { x: 60, y: 640, width: 960, height: 120 }, onTap: () => {} },
@@ -96,7 +96,7 @@ test('planner rules: launch, type, tap, done', () => {
 });
 
 test('grounder picks the described element, or not_found', () => {
-  const els = 'Elements:\n[2] text_view "Appolo Sample" @(0,0,1,1)\n[3] EditText hint="Email" id="email" @(0,0,1,1)\n[9] button "Sign in" id="sign_in" @(0,0,1,1)\n[10] text_view "Need help?" id="help" @(0,0,1,1)';
+  const els = 'Elements:\n[2] text_view "Apollo Sample" @(0,0,1,1)\n[3] EditText hint="Email" id="email" @(0,0,1,1)\n[9] button "Sign in" id="sign_in" @(0,0,1,1)\n[10] text_view "Need help?" id="help" @(0,0,1,1)';
   assert.deepEqual(grounder(`Target: the Email field\nFor action: input_text\n\n${els}`).result, { status: 'index', index: 3 });
   assert.deepEqual(grounder(`Target: the "Sign in" button\n\n${els}`).result, { status: 'index', index: 9 });
   assert.deepEqual(grounder(`Target: the Logout button\n\n${els}`).result, { status: 'not_found' });
@@ -131,7 +131,7 @@ for (const profile of ['flash', 'pro']) {
 
 test('the CLI runs the e2e workspace against a fake device through the stub and exits 0', async () => {
   await withStub(async (port, log) => {
-    const tmp = await mkdtemp(path.join(tmpdir(), 'appolo-stub-e2e-'));
+    const tmp = await mkdtemp(path.join(tmpdir(), 'apollo-stub-e2e-'));
     try {
       const models = path.join(tmp, 'models.yaml');
       const yaml = (await readFile(path.join(here, 'models.yaml'), 'utf8')).replace('127.0.0.1:41234', `127.0.0.1:${port}`);

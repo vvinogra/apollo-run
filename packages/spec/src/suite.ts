@@ -78,7 +78,7 @@ export interface LoadedSuite extends SuiteFile {
   file: string;
 }
 
-/** Load `.appolo/suites/<name>.yaml`, or a suite file path. */
+/** Load `.apollo/suites/<name>.yaml`, or a suite file path. */
 export async function loadSuite(workspace: Workspace, nameOrPath: string, cwd = process.cwd()): Promise<LoadedSuite> {
   const trimmed = nameOrPath.trim();
   let file: string;

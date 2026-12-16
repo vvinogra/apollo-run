@@ -22,8 +22,8 @@
 // (never kept broken). No CI job records a simulator yet, so confirm it on a Mac.
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { Driver } from '@appolo/devices';
-import type { CompiledTest } from '@appolo/spec';
+import type { Driver } from '@apollo-run/devices';
+import type { CompiledTest } from '@apollo-run/spec';
 import type { Clock } from './budget.js';
 
 /** The video of a one-device test, next to its events.jsonl. */

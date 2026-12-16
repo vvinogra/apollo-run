@@ -2,7 +2,7 @@
 // sent and, when it would exceed the budget, made smaller in a fixed order. Older planner turns are summarised
 // deterministically, never by a model.
 import type { z } from 'zod';
-import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@appolo/providers';
+import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@apollo-run/providers';
 import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
 import type { ObservationLimits, Scrub } from './observation.js';
 import { PlannerDecision, plannerMessage, plannerSystemPrompt, type PlanInput } from './planner.js';

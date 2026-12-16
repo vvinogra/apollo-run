@@ -1,7 +1,0 @@
-# The workspace for CI's emulator end-to-end run: `appolo run` against the sample app
-# (app.appolo.sample), driven by the deterministic stub LLM in scripts/e2e/stub-llm.mjs.
-# No models: section here: CI passes --models ../../scripts/e2e/models.yaml (outside the
-# workspace, so trusted).
-paths:
-  tests: tests
-  env: env

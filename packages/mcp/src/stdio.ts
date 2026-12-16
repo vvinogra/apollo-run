@@ -81,7 +81,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
   const redact = deps.redact ?? secretRedactor();
   const log = (line: string): void => {
     try {
-      deps.stderr.write(`appolo-mcp: ${redact(line)}\n`);
+      deps.stderr.write(`apollo-mcp: ${redact(line)}\n`);
     } catch {
       // A log line that cannot be written must not stop the shutdown it reports.
     }
@@ -123,7 +123,7 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
       if (stopping) return;
       stopping = true;
       log(`shutting down: ${reason}`);
-      shutdown.abort(new Error(`appolo-mcp is shutting down: ${reason}`));
+      shutdown.abort(new Error(`apollo-mcp is shutting down: ${reason}`));
       // Not unref'd: it is what ends a shutdown whose tool never settles and holds no handle.
       timer = setTimeout(() => {
         const running = inflight.size > 0 ? `${inflight.size} tool call(s) still running; ` : '';

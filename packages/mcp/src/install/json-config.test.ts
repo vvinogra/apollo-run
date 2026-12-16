@@ -5,16 +5,16 @@ import assert from 'node:assert/strict';
 import { ConfigFileError, parseJsonConfig, removeJsonServer, upsertJsonServer } from './json-config.js';
 
 const F = 'mcp.json';
-const ENTRY = { type: 'stdio', command: '/usr/bin/node', args: ['/opt/appolo/bin.js', 'mcp', 'serve'] };
-const upsert = (text: string, container = 'mcpServers') => upsertJsonServer(text, F, container, 'appolo', ENTRY);
-const remove = (text: string, container = 'mcpServers') => removeJsonServer(text, F, container, 'appolo');
+const ENTRY = { type: 'stdio', command: '/usr/bin/node', args: ['/opt/apollo/bin.js', 'mcp', 'serve'] };
+const upsert = (text: string, container = 'mcpServers') => upsertJsonServer(text, F, container, 'apollo', ENTRY);
+const remove = (text: string, container = 'mcpServers') => removeJsonServer(text, F, container, 'apollo');
 
 /** Installs, checks the entry and that install is idempotent, then removes: the original comes back. */
 function roundTrip(original: string, container = 'mcpServers'): string {
   const installed = upsert(original, container);
   assert.equal(installed.action, 'updated');
   const servers = parseJsonConfig(installed.content, F)[container] as Record<string, unknown>;
-  assert.deepEqual(servers.appolo, ENTRY);
+  assert.deepEqual(servers.apollo, ENTRY);
   assert.equal(upsert(installed.content, container).action, 'unchanged');
   const removed = remove(installed.content, container);
   assert.equal(removed.action, 'removed');
@@ -25,7 +25,7 @@ function roundTrip(original: string, container = 'mcpServers'): string {
 test('numbers JSON.parse would round stay as written: big integers, 1e400, -0.0', () => {
   const original = '{\n  "id": 12345678901234567890123,\n  "huge": 1e400,\n  "z": -0.0,\n  "mcpServers": {\n    "other": { "timeout": 9007199254740993 }\n  }\n}\n';
   const content = roundTrip(original);
-  assert.ok(content.startsWith('{\n  "id": 12345678901234567890123,\n  "huge": 1e400,\n  "z": -0.0,\n  "mcpServers": {\n    "other": { "timeout": 9007199254740993 },\n    "appolo": {\n      "type": "stdio",'));
+  assert.ok(content.startsWith('{\n  "id": 12345678901234567890123,\n  "huge": 1e400,\n  "z": -0.0,\n  "mcpServers": {\n    "other": { "timeout": 9007199254740993 },\n    "apollo": {\n      "type": "stdio",'));
 });
 
 test('duplicate keys elsewhere are kept; duplicates of ours are refused', () => {
@@ -34,8 +34,8 @@ test('duplicate keys elsewhere are kept; duplicates of ours are refused', () => 
   assert.match(content, /"a": 1,\n {2}"a": 2,/);
   assert.match(content, /"env": \{"K": "1", "K": "2"\}/);
   assert.throws(() => upsert('{"mcpServers": {}, "mcpServers": {}}'), /:1: "mcpServers" is defined twice/);
-  assert.throws(() => upsert('{"mcpServers": {"appolo": {}, "appolo": {}}}'), /"mcpServers.appolo" is defined twice/);
-  assert.throws(() => remove('{"mcpServers": {"appolo": {}, "appolo": {}}}'), ConfigFileError);
+  assert.throws(() => upsert('{"mcpServers": {"apollo": {}, "apollo": {}}}'), /"mcpServers.apollo" is defined twice/);
+  assert.throws(() => remove('{"mcpServers": {"apollo": {}, "apollo": {}}}'), ConfigFileError);
 });
 
 test('JSONC: comments and trailing commas are accepted and kept', () => {
@@ -53,7 +53,7 @@ test('JSONC: comments and trailing commas are accepted and kept', () => {
     '',
   ].join('\n');
   const content = roundTrip(original, 'servers');
-  assert.ok(content.includes('    }, // the other one\n    "appolo": {\n'), content);
+  assert.ok(content.includes('    }, // the other one\n    "apollo": {\n'), content);
   assert.ok(content.includes('"inputs": [1, 2, 3,],'));
 });
 
@@ -62,7 +62,7 @@ test('CRLF line breaks, tabs and a file without a final newline are kept', () =>
   // No servers key yet: it is added; uninstall leaves it, empty.
   const { content } = upsert('{\r\n\t"theme": "dark"\r\n}\r\n');
   assert.ok(!/[^\r]\n/.test(content));
-  assert.match(content, /^\{\r\n\t"theme": "dark",\r\n\t"mcpServers": \{\r\n\t\t"appolo": \{\r\n\t\t\t"type"/);
+  assert.match(content, /^\{\r\n\t"theme": "dark",\r\n\t"mcpServers": \{\r\n\t\t"apollo": \{\r\n\t\t\t"type"/);
   assert.ok(content.endsWith('\r\n\t\t}\r\n\t}\r\n}\r\n'));
   assert.equal(remove(content).content, '{\r\n\t"theme": "dark",\r\n\t"mcpServers": {}\r\n}\r\n');
 });
@@ -74,8 +74,8 @@ test('arrays and objects outside our entry keep their layout', () => {
 
 test('a one-line file stays on one line', () => {
   const content = roundTrip('{"theme": "dark", "mcpServers": {"other": {"command": "x"}}}');
-  assert.equal(content, '{"theme": "dark", "mcpServers": {"other": {"command": "x"}, "appolo": {"type": "stdio", "command": "/usr/bin/node", "args": ["/opt/appolo/bin.js", "mcp", "serve"]}}}');
-  assert.equal(upsert('{"theme": "dark"}').content, '{"theme": "dark", "mcpServers": {"appolo": {"type": "stdio", "command": "/usr/bin/node", "args": ["/opt/appolo/bin.js", "mcp", "serve"]}}}');
+  assert.equal(content, '{"theme": "dark", "mcpServers": {"other": {"command": "x"}, "apollo": {"type": "stdio", "command": "/usr/bin/node", "args": ["/opt/apollo/bin.js", "mcp", "serve"]}}}');
+  assert.equal(upsert('{"theme": "dark"}').content, '{"theme": "dark", "mcpServers": {"apollo": {"type": "stdio", "command": "/usr/bin/node", "args": ["/opt/apollo/bin.js", "mcp", "serve"]}}}');
   roundTrip('{"mcpServers": {"x": 1,}}');
   roundTrip('{"mcpServers": {}}');
 });
@@ -99,18 +99,18 @@ test('install then uninstall is exact: empty containers with spaces or line brea
   ];
   for (const text of layouts) roundTrip(text);
   // The inside of an empty container stays before our entry while it is installed.
-  assert.ok(upsert('{\n  "mcpServers": {\n  }\n}\n').content.startsWith('{\n  "mcpServers": {\n  \n    "appolo": {\n'));
+  assert.ok(upsert('{\n  "mcpServers": {\n  }\n}\n').content.startsWith('{\n  "mcpServers": {\n  \n    "apollo": {\n'));
   // A comment that ends the line before `}` is not joined to it on uninstall.
-  assert.equal(remove('{\n  "mcpServers": { // mine\n    "appolo": {}\n  }\n}\n').content, '{\n  "mcpServers": { // mine\n  }\n}\n');
-  assert.equal(remove('{\n  "mcpServers": {\n    "a": 1, // mine\n    "appolo": {}}\n}\n').content, '{\n  "mcpServers": {\n    "a": 1 // mine\n    }\n}\n');
+  assert.equal(remove('{\n  "mcpServers": { // mine\n    "apollo": {}\n  }\n}\n').content, '{\n  "mcpServers": { // mine\n  }\n}\n');
+  assert.equal(remove('{\n  "mcpServers": {\n    "a": 1, // mine\n    "apollo": {}}\n}\n').content, '{\n  "mcpServers": {\n    "a": 1 // mine\n    }\n}\n');
 });
 
 test('empty and missing containers', () => {
-  assert.equal(upsert('').content, `${JSON.stringify({ mcpServers: { appolo: ENTRY } }, null, 2)}\n`);
-  assert.equal(upsert('{}\n').content, `${JSON.stringify({ mcpServers: { appolo: ENTRY } }, null, 2)}\n`);
+  assert.equal(upsert('').content, `${JSON.stringify({ mcpServers: { apollo: ENTRY } }, null, 2)}\n`);
+  assert.equal(upsert('{}\n').content, `${JSON.stringify({ mcpServers: { apollo: ENTRY } }, null, 2)}\n`);
   roundTrip('{\n  "mcpServers": {}\n}\n');
   // Our entry was the only one: the container stays, empty.
-  assert.equal(remove('{\n  "mcpServers": {\n    "appolo": {"command": "x"}\n  }\n}\n').content, '{\n  "mcpServers": {}\n}\n');
+  assert.equal(remove('{\n  "mcpServers": {\n    "apollo": {"command": "x"}\n  }\n}\n').content, '{\n  "mcpServers": {}\n}\n');
   // A file of comments only gets the object below them.
   assert.ok(upsert('// nothing yet\n').content.startsWith('// nothing yet\n{\n  "mcpServers": {'));
 });
@@ -119,7 +119,7 @@ test('an existing entry: transport keys set or dropped in place, every other key
   const text = [
     '{',
     '  "mcpServers": {',
-    '    "appolo": {',
+    '    "apollo": {',
     '      "command": "old", // was here',
     '      "url": "https://user:secret@example.com/mcp",',
     '      "env": {"BIG": 12345678901234567890},',
@@ -138,11 +138,11 @@ test('an existing entry: transport keys set or dropped in place, every other key
     [
       '{',
       '  "mcpServers": {',
-      '    "appolo": {',
+      '    "apollo": {',
       '      "command": "/usr/bin/node", // was here',
       '      "env": {"BIG": 12345678901234567890},',
       '      "args": [',
-      '        "/opt/appolo/bin.js",',
+      '        "/opt/apollo/bin.js",',
       '        "mcp",',
       '        "serve"',
       '      ],',

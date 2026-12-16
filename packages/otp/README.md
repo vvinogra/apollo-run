@@ -1,4 +1,4 @@
-# @appolo/otp
+# @apollo-run/otp
 
 One-time codes for tests: RFC 6238 TOTP and email inboxes (Mailpit, Mailosaur).
 No runtime dependencies (`node:crypto` and global `fetch`). Used by the
@@ -15,7 +15,7 @@ No runtime dependencies (`node:crypto` and global `fetch`). Used by the
 ## TOTP
 
 ```ts
-import { totp, freshTotp } from '@appolo/otp';
+import { totp, freshTotp } from '@apollo-run/otp';
 totp('JBSW Y3DP EHPK 3PXP');                                   // 6 digits, 30 s, SHA1
 totp(seed, { digits: 8, algorithm: 'SHA512', now: () => t });
 await freshTotp(seed, { signal });                              // waits for the next period if < 5 s are left (re-checked after the wait)

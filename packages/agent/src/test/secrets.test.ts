@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SecretVault } from '@appolo/spec';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@appolo/devices';
+import { SecretVault } from '@apollo-run/spec';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@apollo-run/devices';
 import { runFlashStep, SecretRedactor, selectorOf, type FlashEvent, type ShortSecretInfo } from '../flash.js';
 import type { Scrub } from '../observation.js';
 import { scrubEvents, secretsForStep } from '../secrets.js';

@@ -1,4 +1,4 @@
-// Test fixture, not shipped as a bin: the real appolo-mcp process (main()) with two extra tools that
+// Test fixture, not shipped as a bin: the real apollo-mcp process (main()) with two extra tools that
 // stdio.test.ts needs to see shutdown and crash handling end to end. Spawned with an argument array.
 import { writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';

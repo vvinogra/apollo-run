@@ -7,7 +7,7 @@ import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { runSummaryJson } from '@appolo/runner';
+import { runSummaryJson } from '@apollo-run/runner';
 import { parseLiveEvent, parseProgress, parseRunList, type LiveEvent, type TestProgressEvent } from './app/model.js';
 import { EventsTail, MAX_LIVE_LINE_BYTES, RESCAN_EVERY, RunTracker } from './live.js';
 import { MAX_SCAN_ATTEMPTS, RUN_LIST_REUSE_MS, RunListCache, listRuns } from './runs.js';

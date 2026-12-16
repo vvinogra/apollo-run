@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS } from '@appolo/providers';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
+import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS } from '@apollo-run/providers';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
 import {
   checkContextOptions, compactHistory, estimatePrompt, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, shortenTurn,
   DEFAULT_MAX_PROMPT_TOKENS, HISTORY_TEXT_MAX_CHARS, MESSAGE_CHARS_PER_TOKEN, MIN_ELEMENTS, REPAIR_RESERVE, type HistoryTurn,

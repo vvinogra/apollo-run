@@ -1,7 +1,7 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: one generic `call` with per-call deadline and
+// Modified by apollo-run: one generic `call` with per-call deadline and
 // AbortSignal (cancels the RPC), no automatic retries of state-changing RPCs
-// (finalrun #167), ESM proto path resolution for `proto/appolo/driver.proto`.
+// (finalrun #167), ESM proto path resolution for `proto/apollo/driver.proto`.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import * as grpc from '@grpc/grpc-js';
@@ -16,14 +16,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 export function resolveProtoPath(): string {
   const candidates = [
-    process.env['APPOLO_DRIVER_PROTO_PATH'],
-    // The npm package `appolo-run`: dist/bin.js next to proto/.
-    resolve(here, '../proto/appolo/driver.proto'),
-    resolve(here, '../../proto/appolo/driver.proto'),
-    resolve(here, '../../../../proto/appolo/driver.proto'),
+    process.env['APOLLO_DRIVER_PROTO_PATH'],
+    // The npm package `apollo-run`: dist/bin.js next to proto/.
+    resolve(here, '../proto/apollo/driver.proto'),
+    resolve(here, '../../proto/apollo/driver.proto'),
+    resolve(here, '../../../../proto/apollo/driver.proto'),
   ].filter((c): c is string => Boolean(c));
   for (const c of candidates) if (existsSync(c)) return c;
-  throw new Error(`appolo driver.proto not found. Searched: ${candidates.join(', ')}`);
+  throw new Error(`apollo driver.proto not found. Searched: ${candidates.join(', ')}`);
 }
 
 let cachedDefinition: grpc.GrpcObject | undefined;
@@ -36,8 +36,8 @@ export function loadDriverPackage(): grpc.GrpcObject {
 }
 
 export function driverServiceConstructor(): grpc.ServiceClientConstructor {
-  const pkg = loadDriverPackage() as unknown as { appolo: { driver: { DriverService: grpc.ServiceClientConstructor } } };
-  return pkg.appolo.driver.DriverService;
+  const pkg = loadDriverPackage() as unknown as { apollo: { driver: { DriverService: grpc.ServiceClientConstructor } } };
+  return pkg.apollo.driver.DriverService;
 }
 
 type UnaryFn = (req: unknown, md: grpc.Metadata, opts: grpc.CallOptions, cb: (err: grpc.ServiceError | null, res: unknown) => void) => grpc.ClientUnaryCall;

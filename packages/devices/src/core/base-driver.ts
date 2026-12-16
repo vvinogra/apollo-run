@@ -126,7 +126,7 @@ export abstract class GrpcDriverBase implements Driver {
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
     try {
-      this.tempDir = mkdtempSync(join(this.tempRoot, `appolo-${this.device.platform}-`));
+      this.tempDir = mkdtempSync(join(this.tempRoot, `apollo-${this.device.platform}-`));
       const dir = this.tempDir;
       this.cleanup.add('temp-dir', () => rmSync(dir, { recursive: true, force: true }));
       await this.setup(this.lifetime.signal);
@@ -440,7 +440,7 @@ function round(p: { x: number; y: number }): { x: number; y: number } {
   return { x: Math.round(p.x), y: Math.round(p.y) };
 }
 
-/** The driver protocol's permission values: "allow", "deny" or "unset" (proto/appolo/driver.proto). */
+/** The driver protocol's permission values: "allow", "deny" or "unset" (proto/apollo/driver.proto). */
 export function toProtoPermissions(perms: Record<string, PermissionState>): Record<string, string> {
   return Object.fromEntries(Object.entries(perms).map(([k, v]) => [k, v === 'grant' ? 'allow' : v === 'unset' ? 'unset' : 'deny']));
 }

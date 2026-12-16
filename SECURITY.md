@@ -15,7 +15,7 @@ you ask us not to.
 
 ## Supported versions
 
-appolo-run is pre-1.0. Only the latest release and the `main` branch receive
+apollo-run is pre-1.0. Only the latest release and the `main` branch receive
 security fixes. Once 1.0 ships, the latest minor release of the current major
 version will be supported.
 
@@ -27,10 +27,10 @@ version will be supported.
 
 ## Threat model (summary)
 
-appolo-run runs on a developer machine or a CI runner, drives Android and iOS
+apollo-run runs on a developer machine or a CI runner, drives Android and iOS
 devices, and sends screenshots and screen text to an LLM. We treat as
 **untrusted**: everything the model returns, all text and UI on the app under
-test, test specs, env files and the workspace `appolo.config.yaml` from pull requests, device logs, and any
+test, test specs, env files and the workspace `apollo.config.yaml` from pull requests, device logs, and any
 process or web page on the same machine that can reach a local port.
 
 We protect against: shell injection on the host or the device, file access
@@ -46,7 +46,7 @@ reference a secret, the saved screenshots.
 
 ## Secure defaults
 
-These live in `@appolo/security` (see `packages/security/README.md`) and are
+These live in `@apollo-run/security` (see `packages/security/README.md`) and are
 enforced by lint and tests:
 
 - **No shell.** Host processes are spawned with argument arrays only
@@ -55,7 +55,7 @@ enforced by lint and tests:
   artemis adb and notifier injections (#55, #99, #139). A timeout or abort
   kills the child's whole process tree.
 - **Device command allowlist.** Device commands go through `AdbShellPolicy`
-  in `@appolo/devices`: every `adb shell` command must match the policy
+  in `@apollo-run/devices`: every `adb shell` command must match the policy
   (fixed commands, validated package names, deep links and numbers) and is
   quoted for the device shell. The model never gets raw `adb shell`; a run
   can be locked to the app under test (artemis #259). Lint also rejects
@@ -74,30 +74,30 @@ enforced by lint and tests:
   localhost ports (`Sec-Fetch-Site`), and require a matching Origin for
   cookie-authenticated writes.
 - **Helper installs.** Driver helpers are installed only with consent
-  (`APPOLO_ALLOW_HELPER_INSTALL=1` in the environment) and only after their
+  (`APOLLO_ALLOW_HELPER_INSTALL=1` in the environment) and only after their
   SHA-256 matches the pinned value (artemis #119). Hashes compiled into the
   package (or given in the environment) take precedence over the
-  `appolo-checksums.json` next to the artifact, which only detects
+  `apollo-checksums.json` next to the artifact, which only detects
   corruption. The verified bytes are a private copy, which is what gets
-  installed (no swap between check and install). appolo-run never uninstalls
+  installed (no swap between check and install). apollo-run never uninstalls
   another tool's packages.
-- **LLM credentials.** The workspace `appolo.config.yaml` is untrusted (it
+- **LLM credentials.** The workspace `apollo.config.yaml` is untrusted (it
   arrives in pull requests). Its `models:` section may only name credential
   env vars (`apiKeyEnv`, `headersEnv`) that a trusted source allowlists
-  (`APPOLO_TRUSTED_CREDENTIAL_ENVS`, or the CLI), and a `baseUrl` it sets that
+  (`APOLLO_TRUSTED_CREDENTIAL_ENVS`, or the CLI), and a `baseUrl` it sets that
   is not the vendor's own endpoint disables the built-in key fallbacks
   (`OPENAI_API_KEY`, ...) and is refused for Vertex AI and Bedrock (ambient
   credentials). Base URLs from the environment and the user-level config
-  (`~/.config/appolo/config.yaml`, loaded with `trusted: true`) are trusted.
+  (`~/.config/apollo/config.yaml`, loaded with `trusted: true`) are trusted.
   A config file inside the workspace, or anywhere in the git checkout that
   holds it (HOME or XDG_CONFIG_HOME pointing into the checkout, a symlink
   into it), is untrusted wherever it is read from.
   See `packages/providers/README.md`.
 - **Agent opt-ins.** Clearing app data, device-wide settings, biometrics,
   deep links, permissions and leaving the app are refused by the agent's
-  action policy unless the run grants them with `appolo run --allow` or an
+  action policy unless the run grants them with `apollo run --allow` or an
   `allow:` list in the user-level config. An `allow:` in the workspace
-  `appolo.config.yaml`, in a user-level config inside the workspace or its
+  `apollo.config.yaml`, in a user-level config inside the workspace or its
   git checkout, or in a `--models` file is ignored with a warning. The MCP
   server takes no opt-in from tool input: its runs and its host mode
   (`acquire_device`, `act`, including `other-apps`, a session for another
@@ -109,9 +109,9 @@ enforced by lint and tests:
   broken workspace config never makes a config in the checkout trusted.
   A home directory that is part of a workspace (a copy of a checkout without
   `.git`, such as a container whose HOME is, or is inside, the repository:
-  `appolo.config.yaml` in it, its `.appolo/` holding `tests/`, `flows/`,
+  `apollo.config.yaml` in it, its `.apollo/` holding `tests/`, `flows/`,
   `env/` or `suites/`, or either marker in a directory above it) counts as
-  inside too, whatever the cwd, although `~/.appolo/` alone (user-level
+  inside too, whatever the cwd, although `~/.apollo/` alone (user-level
   state) never makes HOME a workspace.
 - **Secrets.** Known secret values are replaced with `***` (plain, URL- and
   form-encoded, JSON- and HTML-escaped, base64) before logging (`redact`).

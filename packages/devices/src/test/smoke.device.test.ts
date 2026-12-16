@@ -6,12 +6,12 @@ import type { Driver } from '../types.js';
 
 /**
  * On-device smoke test. Skipped unless a device is named:
- *   APPOLO_SMOKE_ANDROID=emulator-5554 npm test -w @appolo/devices
- *   APPOLO_SMOKE_IOS=<simulator udid>  npm test -w @appolo/devices
- * Driver artifacts come from APPOLO_ANDROID_DRIVER_APK / APPOLO_ANDROID_TEST_APK
- * / APPOLO_IOS_RUNNER_APP or the default build output paths. Naming a device
+ *   APOLLO_SMOKE_ANDROID=emulator-5554 npm test -w @apollo-run/devices
+ *   APOLLO_SMOKE_IOS=<simulator udid>  npm test -w @apollo-run/devices
+ * Driver artifacts come from APOLLO_ANDROID_DRIVER_APK / APOLLO_ANDROID_TEST_APK
+ * / APOLLO_IOS_RUNNER_APP or the default build output paths. Naming a device
  * here is consent to install the driver helpers on it; a dev build without
- * appolo-checksums.json also needs APPOLO_ALLOW_UNVERIFIED_HELPERS=1.
+ * apollo-checksums.json also needs APOLLO_ALLOW_UNVERIFIED_HELPERS=1.
  */
 async function smoke(driver: Driver): Promise<void> {
   const obs = await driver.observe();
@@ -32,14 +32,14 @@ async function smoke(driver: Driver): Promise<void> {
   assert.equal(typeof stable.stable, 'boolean');
 }
 
-const android = process.env['APPOLO_SMOKE_ANDROID'];
-test('smoke: Android emulator', { skip: !android && 'set APPOLO_SMOKE_ANDROID=<serial>' }, async () => {
+const android = process.env['APOLLO_SMOKE_ANDROID'];
+test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<serial>' }, async () => {
   const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: { consent: true } }).start();
   try { await smoke(driver); } finally { await driver.dispose(); }
 });
 
-const ios = process.env['APPOLO_SMOKE_IOS'];
-test('smoke: iOS simulator', { skip: !ios && 'set APPOLO_SMOKE_IOS=<udid>' }, async (t) => {
+const ios = process.env['APOLLO_SMOKE_IOS'];
+test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, async (t) => {
   const started = Date.now();
   const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: { consent: true } }).start();
   // CI gives the runner a long readiness budget; print the real start time so a slowdown shows.

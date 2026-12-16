@@ -11,8 +11,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-const android = join(root, 'drivers/android/app/src/androidTest/java/app/appolo/android');
-const ios = join(root, 'drivers/ios/appolo-ios-test');
+const android = join(root, 'drivers/android/app/src/androidTest/java/app/apollo/android');
+const ios = join(root, 'drivers/ios/apollo-ios-test');
 const read = (...p: string[]): string => readFileSync(join(...p), 'utf8');
 
 test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
@@ -24,11 +24,11 @@ test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
 test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
-  assert.match(impl, /AppoloActions\.clearFocusedField\(\)\s*\n\s*DeviceActions\.enterText\(request\.value, false, 0\)/);
+  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*DeviceActions\.enterText\(request\.value, false, 0\)/);
 });
 
 test('Android: clearing finds the input-focused text field, never a node in the keyboard window (appolo-gsv)', () => {
-  const actions = read(android, 'action/AppoloActions.kt');
+  const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /findFocus\(AccessibilityNodeInfo\.FOCUS_INPUT\)/);
   assert.match(actions, /it\.window\?\.type != AccessibilityWindowInfo\.TYPE_INPUT_METHOD/);
   assert.match(actions, /window\.type == AccessibilityWindowInfo\.TYPE_INPUT_METHOD\) continue/);
@@ -43,9 +43,9 @@ test('Android: session token interceptor, device id echoed, keyboard check sees 
   assert.match(server, /ServerInterceptors\.intercept\(service, SessionTokenInterceptor\(token\)\)/);
   assert.match(server, /Status\.UNAUTHENTICATED/);
   assert.match(server, /MessageDigest\.isEqual/);
-  assert.match(read(android, 'AppoloDriverTest.kt'), /arguments\.getString\(TOKEN\)/);
+  assert.match(read(android, 'ApolloDriverTest.kt'), /arguments\.getString\(TOKEN\)/);
   assert.match(read(android, 'grpc/DriverServiceImpl.kt'), /\.setDeviceId\(DriverState\.deviceId\)/);
-  const actions = read(android, 'action/AppoloActions.kt');
+  const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /FLAG_RETRIEVE_INTERACTIVE_WINDOWS/);
   assert.match(actions, /state == "unset"/);
   assert.match(actions, /clear-permission-flags/);
@@ -68,15 +68,15 @@ test('iOS: loopback only, session token interceptor, udid reported', () => {
   assert.match(server, /code: \.unauthenticated/);
   assert.match(server, /SIMULATOR_UDID/);
   // Real devices: location through XCUIDevice.location (no simctl on a device).
-  assert.match(server, /AppoloActions\.setLocation\(latitude: latitude, longitude: longitude\)/);
-  assert.match(read(ios, 'AppoloActions.swift'), /XCUIDevice\.shared\.location = XCUILocation\(location: CLLocation\(latitude: latitude, longitude: longitude\)\)/);
+  assert.match(server, /ApolloActions\.setLocation\(latitude: latitude, longitude: longitude\)/);
+  assert.match(read(ios, 'ApolloActions.swift'), /XCUIDevice\.shared\.location = XCUILocation\(location: CLLocation\(latitude: latitude, longitude: longitude\)\)/);
   // Real devices: the runner reports the udid the host started it for.
-  assert.match(server, /env["appoloDeviceId"]/);
-  assert.match(read(ios, 'AppoloDriverTest.swift'), /environment\["appoloToken"\]/);
+  assert.match(server, /env["apolloDeviceId"]/);
+  assert.match(read(ios, 'ApolloDriverTest.swift'), /environment\["apolloToken"\]/);
 });
 
 test('iOS: hideKeyboard never taps Return/Done or drags the app', () => {
-  const actions = read(ios, 'AppoloActions.swift');
+  const actions = read(ios, 'ApolloActions.swift');
   const body = actions.slice(actions.indexOf('static func hideKeyboard'), actions.indexOf('static func openDeepLink'));
   assert.doesNotMatch(body, /"Return"|"return"|"Done"/);
   assert.doesNotMatch(body, /thenDragTo/);
@@ -84,13 +84,13 @@ test('iOS: hideKeyboard never taps Return/Done or drags the app', () => {
 });
 
 test('proto: DriverInfoResponse.device_id and the token contract are documented', () => {
-  const proto = read(root, 'proto/appolo/driver.proto');
+  const proto = read(root, 'proto/apollo/driver.proto');
   assert.match(proto, /string device_id = 8;/);
-  assert.match(proto, /x-appolo-token/);
+  assert.match(proto, /x-apollo-token/);
 });
 
 test('Android: the driver implements every DriverService RPC (Swipe was missing: UNIMPLEMENTED)', () => {
-  const proto = readFileSync(join(root, 'proto/appolo/driver.proto'), 'utf8');
+  const proto = readFileSync(join(root, 'proto/apollo/driver.proto'), 'utf8');
   const service = /service DriverService \{([\s\S]*?)\n\}/.exec(proto)?.[1] ?? '';
   const rpcs = [...service.matchAll(/^\s*rpc (\w+)\(/gm)].map((m) => m[1]!);
   assert.ok(rpcs.includes('Swipe'), 'parsed the service');
@@ -107,7 +107,7 @@ test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed t
 });
 
 test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown tool (long press in Files)', () => {
-  const actions = read(android, 'action/AppoloActions.kt');
+  const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /private fun singleTouch[\s\S]{0,400}toolType = MotionEvent\.TOOL_TYPE_FINGER/);
   assert.doesNotMatch(actions, /MotionEvent\.obtain\(downTime, now\(\), action, x, y, 0\)/);
 });

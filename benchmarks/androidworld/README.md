@@ -1,16 +1,16 @@
-# AndroidWorld with appolo-run
+# AndroidWorld with apollo-run
 
 [AndroidWorld](https://github.com/google-research/android_world) (Google Research, Apache-2.0) is a
 benchmark of 116 tasks in 20 real apps on an Android 13 (API 33) emulator. Each task is set up with
 random parameters, and AndroidWorld checks the device state afterwards to decide whether it was done.
 
-`run_appolo.py` plugs appolo-run in as the agent. For each task it:
+`run_apollo.py` plugs apollo-run in as the agent. For each task it:
 
 1. asks AndroidWorld to set the task up on the emulator;
-2. writes a one-step appolo test whose step is the task's goal, with an action cap of
+2. writes a one-step apollo test whose step is the task's goal, with an action cap of
    `complexity x 10` (AndroidWorld's own step budget);
-3. runs `appolo run` on that emulator (appolo's own agent, `--profile flash` by default);
-4. asks AndroidWorld whether the task succeeded (appolo's own verdict is recorded but not used).
+3. runs `apollo run` on that emulator (apollo's own agent, `--profile flash` by default);
+4. asks AndroidWorld whether the task succeeded (apollo's own verdict is recorded but not used).
 
 Information-retrieval tasks (25 of the 116) expect a typed answer. The goal asks the agent to end
 its `done` reason with `ANSWER: <answer>`; the harness reads that line from the run's artifacts and
@@ -48,8 +48,8 @@ Your API key stays in your shell: the scripts read it from the environment and n
      --tasks=ContactsAddContact,ClockStopWatchRunning,SystemWifiTurnOff,SimpleCalendarEventsOnDate
    ```
 
-   The first run builds appolo and its Android driver (needs JDK 17 and the Android SDK), creates a
-   Python 3.11 venv with AndroidWorld in `~/.cache/appolo-androidworld`, and installs AndroidWorld's
+   The first run builds apollo and its Android driver (needs JDK 17 and the Android SDK), creates a
+   Python 3.11 venv with AndroidWorld in `~/.cache/apollo-androidworld`, and installs AndroidWorld's
    apps on the emulator (several minutes, once per emulator).
 
 5. **Run the whole suite** by leaving out `--tasks`:
@@ -66,11 +66,11 @@ Your API key stays in your shell: the scripts read it from the environment and n
 ## Results
 
 Everything goes to `~/androidworld-results` (change with `--output_dir`; keep it outside this
-checkout, because appolo does not trust a models config inside its own checkout):
+checkout, because apollo does not trust a models config inside its own checkout):
 
 - `summary.md`: the success rate, split into action and information-retrieval tasks, and a row per task;
-- `results.jsonl`: one line per episode (goal, success, appolo's status and message, cost, answer);
-- `episodes/<task>-<n>/`: the generated appolo workspace, `appolo.log` and appolo's artifacts
+- `results.jsonl`: one line per episode (goal, success, apollo's status and message, cost, answer);
+- `episodes/<task>-<n>/`: the generated apollo workspace, `apollo.log` and apollo's artifacts
   (reports, screenshots, `events.jsonl`) for that task.
 
 ## Options
@@ -78,16 +78,16 @@ checkout, because appolo does not trust a models config inside its own checkout)
 | Flag | Default | |
 |---|---|---|
 | `--tasks` | all 116 | Comma-separated task names ([task list](https://google-research.github.io/android_world/task_list.html)) |
-| `--model` | `anthropic/claude-sonnet-5-5` | appolo model for every role |
-| `--models_file` | | A full appolo models config instead (roles, providers, pricing) |
-| `--profile` | `flash` | appolo agent profile (`pro` adds the validator and verifier) |
+| `--model` | `anthropic/claude-sonnet-5-5` | apollo model for every role |
+| `--models_file` | | A full apollo models config instead (roles, providers, pricing) |
+| `--profile` | `flash` | apollo agent profile (`pro` adds the validator and verifier) |
 | `--n_task_combinations` | 1 | Random parameter sets per task |
 | `--seed` | 30 | Seed for task parameters, as AndroidWorld's `run.py --seed` uses it |
 | `--step_factor` | 10 | Action cap = complexity x this |
-| `--max_cost_usd_per_task` | 1 | appolo cost cap per task |
+| `--max_cost_usd_per_task` | 1 | apollo cost cap per task |
 | `--max_total_cost_usd` | 50 | Stop starting tasks past this total, counting what earlier runs into the same `--output_dir` spent |
-| `--agent` | `appolo` | `claude_mcp`: headless Claude Code drives the device through appolo's MCP host tools instead (needs the `claude` CLI signed in) |
+| `--agent` | `apollo` | `claude_mcp`: headless Claude Code drives the device through apollo's MCP host tools instead (needs the `claude` CLI signed in) |
 | `--num_shards`, `--shard_index` | 1, 0 | Split the task list over several emulators (`AW_SERIAL=emulator-5556 ... --grpc_port=8556`, each started with its own `-grpc` port) |
 
 `run-local.sh` takes `AW_SERIAL` (default `emulator-5554`), `AW_HOME`, `AW_PYTHON`, `AW_SETUP=1`
-(redo the app setup) and `AW_REBUILD=1` (rebuild appolo after a pull).
+(redo the app setup) and `AW_REBUILD=1` (rebuild apollo after a pull).

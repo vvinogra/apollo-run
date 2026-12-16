@@ -20,8 +20,8 @@ const devEnv = yaml(
 const processEnv = { APP_EMAIL: 'qa@example.com', APP_PASSWORD: 'hunter2!' };
 
 test('loads app ids, variables and secrets from the process env', async () => {
-  const root = await makeTree({ '.appolo/env/dev.yaml': devEnv });
-  const env = await loadEnvFile(path.join(root, '.appolo/env/dev.yaml'), { processEnv });
+  const root = await makeTree({ '.apollo/env/dev.yaml': devEnv });
+  const env = await loadEnvFile(path.join(root, '.apollo/env/dev.yaml'), { processEnv });
   assert.equal(env.name, 'dev');
   assert.deepEqual(env.app, { android: 'com.example.app', ios: 'com.example.App' });
   assert.deepEqual(env.variables, { base_url: 'https://dev.example.com', retries: '3' });
@@ -112,23 +112,23 @@ test('env variable values cannot hold placeholders; numbers keep their source te
 });
 
 test('resolveEnv: by name, by path, dev default, single default, none', async () => {
-  const root = await makeTree({ '.appolo/env/dev.yaml': devEnv, '.appolo/env/staging.yml': yaml('variables: { a: b }') });
+  const root = await makeTree({ '.apollo/env/dev.yaml': devEnv, '.apollo/env/staging.yml': yaml('variables: { a: b }') });
   const ws = workspaceAt(root);
   assert.equal((await resolveEnv(ws, 'staging', { processEnv })).variables.a, 'b');
   assert.equal((await resolveEnv(ws, undefined, { processEnv })).name, 'dev');
-  const byPath = await resolveEnv(ws, '.appolo/env/staging.yml', { processEnv, cwd: root });
+  const byPath = await resolveEnv(ws, '.apollo/env/staging.yml', { processEnv, cwd: root });
   assert.equal(byPath.name, 'staging');
   assert.deepEqual((await listEnvNames(ws)).map((e) => e.name), ['dev', 'staging']);
 
-  const single = workspaceAt(await makeTree({ '.appolo/env/qa.yaml': yaml('variables: { a: 1 }') }));
+  const single = workspaceAt(await makeTree({ '.apollo/env/qa.yaml': yaml('variables: { a: 1 }') }));
   assert.equal((await resolveEnv(single)).name, 'qa');
 
-  const none = workspaceAt(await makeTree({ '.appolo/tests/x.yaml': 'name: x' }));
+  const none = workspaceAt(await makeTree({ '.apollo/tests/x.yaml': 'name: x' }));
   assert.deepEqual(await resolveEnv(none), emptyEnv());
 });
 
 test('resolveEnv: ambiguous default, unknown and unsafe names are errors', async () => {
-  const ws = workspaceAt(await makeTree({ '.appolo/env/a.yaml': 'variables: {}', '.appolo/env/b.yaml': 'variables: {}' }));
+  const ws = workspaceAt(await makeTree({ '.apollo/env/a.yaml': 'variables: {}', '.apollo/env/b.yaml': 'variables: {}' }));
   await assert.rejects(resolveEnv(ws), /several envs.*Available: a, b/);
   await assert.rejects(resolveEnv(ws, 'prod'), /env "prod" not found.*available: a, b/);
   await assert.rejects(resolveEnv(ws, '..'), /invalid env name/);

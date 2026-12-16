@@ -1,6 +1,6 @@
-# @appolo/providers
+# @apollo-run/providers
 
-Provider-neutral model routing for appolo-run. Every LLM call in the project goes
+Provider-neutral model routing for apollo-run. Every LLM call in the project goes
 through `LlmClient`: it picks the model for a role, bounds the call with a timeout
 and the caller's `AbortSignal`, retries transient errors, validates structured output
 with Zod on every provider, prices the call and charges it to a `CostMeter`.
@@ -28,7 +28,7 @@ Model ids are `provider/model`. The model part may contain slashes.
 
 ## Config
 
-The `models:` section of `appolo.config.yaml` is validated by the exported Zod
+The `models:` section of `apollo.config.yaml` is validated by the exported Zod
 schema `ProvidersConfig`. API keys never go in the file; `apiKeyEnv` names the env
 var that holds one. Credential headers (`Authorization`, `Proxy-Authorization`,
 `api-key`, `x-api-key`) are rejected under `headers`; put them under `headersEnv`,
@@ -50,7 +50,7 @@ models:
       type: openai-compatible
       baseUrl: https://openrouter.ai/api/v1
       apiKeyEnv: OPENROUTER_API_KEY
-      headers: { X-Title: appolo-run }
+      headers: { X-Title: apollo-run }
       headersEnv: { X-Gateway-Token: OPENROUTER_GATEWAY_TOKEN }   # value read from the env
     azure:
       type: openai
@@ -63,12 +63,12 @@ models:
 
 ### Trust: which credentials a config may reach
 
-The workspace `appolo.config.yaml` arrives through pull requests, like test specs,
+The workspace `apollo.config.yaml` arrives through pull requests, like test specs,
 so it is **untrusted** by default. An untrusted `models:` config:
 
 - may name an env var in `apiKeyEnv` or `headersEnv` only if that name is
-  allowlisted by a trusted source: `APPOLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated,
-  e.g. `APPOLO_TRUSTED_CREDENTIAL_ENVS=OPENROUTER_API_KEY,MY_GATEWAY_KEY`) or the
+  allowlisted by a trusted source: `APOLLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated,
+  e.g. `APOLLO_TRUSTED_CREDENTIAL_ENVS=OPENROUTER_API_KEY,MY_GATEWAY_KEY`) or the
   `trustedCredentialEnvs` load option. Anything else is a `ConfigError`, so a PR
   cannot send `GITHUB_TOKEN` or another provider's key to a host it picks;
 - loses the built-in key fallbacks (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
@@ -80,14 +80,14 @@ so it is **untrusted** by default. An untrusted `models:` config:
 
 Base URLs from the environment (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
 `OLLAMA_BASE_URL`, `AWS_ENDPOINT_URL*`) are trusted. A config from a trusted source,
-such as the user's own `~/.config/appolo/config.yaml` or CLI flags, is loaded with
+such as the user's own `~/.config/apollo/config.yaml` or CLI flags, is loaded with
 `loadProvidersConfig(raw, env, { trusted: true })` (or `new LlmClient({ config, trust:
 { trusted: true } })`) and everything it names is honoured. Never load the
 workspace file as trusted.
 
-Env overrides: `APPOLO_MODEL` (default model), `APPOLO_MODEL_PLANNER`,
-`APPOLO_MODEL_GROUNDER`, `APPOLO_MODEL_VERIFIER`, `APPOLO_MODEL_SUMMARIZER`,
-`APPOLO_LLM_TIMEOUT_MS`.
+Env overrides: `APOLLO_MODEL` (default model), `APOLLO_MODEL_PLANNER`,
+`APOLLO_MODEL_GROUNDER`, `APOLLO_MODEL_VERIFIER`, `APOLLO_MODEL_SUMMARIZER`,
+`APOLLO_LLM_TIMEOUT_MS`.
 
 `reasoningEffort` is one of `none | minimal | low | medium | high | xhigh | max` and
 is passed through the AI SDK's portable `reasoning` option; providers that do not
@@ -99,11 +99,11 @@ use `low`), and `temperature` on Claude models from Opus 4.7 on.
 ## Calling a model
 
 ```ts
-import { createLlmClient, CostMeter } from '@appolo/providers';
+import { createLlmClient, CostMeter } from '@apollo-run/providers';
 import { z } from 'zod';
 
 const meter = new CostMeter({ run: { usd: 5 }, perTest: { usd: 0.5 } });
-const llm = createLlmClient({ config: appoloConfig.models, meter });
+const llm = createLlmClient({ config: apolloConfig.models, meter });
 
 const Action = z.object({ act: z.enum(['tap', 'type', 'done']), x: z.number(), y: z.number() });
 const { value, usage } = await llm.generateStructured({

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A deterministic stand-in for an LLM, for end-to-end runs without an API key (CI's emulator job).
 //
-// It speaks the subset of the OpenAI chat completions API that @appolo/providers uses for an
+// It speaks the subset of the OpenAI chat completions API that @apollo-run/providers uses for an
 // `openai-compatible` provider (@ai-sdk/openai-compatible):
 //   POST /v1/chat/completions, non-streaming, `messages` with a system message and user messages
 //   whose content is a string or an array of `text` / `image_url` parts, and `response_format`
@@ -10,7 +10,7 @@
 // It answers with `choices[0].message.content` holding one JSON value and a `usage` block
 // (prompt_tokens, completion_tokens, total_tokens).
 //
-// It is a tiny rule-based agent for the sample app `app.appolo.sample` (one sign-in screen), per role:
+// It is a tiny rule-based agent for the sample app `app.apollo.sample` (one sign-in screen), per role:
 //   planner  (schema with `decision`): launch the app when it is not in the foreground; done when a
 //            "Welcome, ..." text is listed, or once the history shows the "Sign in" tap changed
 //            the screen (the welcome line is plain text, which the planner's element list leaves to
@@ -30,7 +30,7 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_PORT = 41234;
-export const SAMPLE_APP_ID = 'app.appolo.sample';
+export const SAMPLE_APP_ID = 'app.apollo.sample';
 export const DEFAULT_EMAIL = 'qa@example.com';
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 

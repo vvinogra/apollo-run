@@ -1,7 +1,7 @@
-# appolo-run
+# apollo-run
 
-[![ci](https://github.com/vvinogra/appolo-run/actions/workflows/ci.yml/badge.svg)](https://github.com/vvinogra/appolo-run/actions/workflows/ci.yml)
-[![devices](https://github.com/vvinogra/appolo-run/actions/workflows/devices.yml/badge.svg)](https://github.com/vvinogra/appolo-run/actions/workflows/devices.yml)
+[![ci](https://github.com/vvinogra/apollo-run/actions/workflows/ci.yml/badge.svg)](https://github.com/vvinogra/apollo-run/actions/workflows/ci.yml)
+[![devices](https://github.com/vvinogra/apollo-run/actions/workflows/devices.yml/badge.svg)](https://github.com/vvinogra/apollo-run/actions/workflows/devices.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **AI agentic QA testing for Android and iOS apps.** Write tests in plain language. An LLM agent runs them on real devices and simulators, and your CI gets results it can trust.
@@ -21,9 +21,9 @@ steps:
 - **Cheap to run again.** Steps that passed last time replay with no model call (once the env file names your app build).
 - **Made for CI.** It writes JUnit, exits with the right code, retries flaky tests, splits tests across devices, and stops at a cost limit.
 
-[Quickstart](#quickstart) · [Why appolo-run](#why-appolo-run) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
+[Quickstart](#quickstart) · [Why apollo-run](#why-apollo-run) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
 
-## Why appolo-run
+## Why apollo-run
 
 | | |
 | --- | --- |
@@ -44,28 +44,28 @@ You need Node 22.12+ and, for Android, the Android SDK (`adb`). For iOS simulato
 **1. Install** (once per machine):
 
 ```bash
-npm install -g appolo-run     # the `appolo` and `appolo-run` commands; or run `npx appolo-run ...`
+npm install -g apollo-run     # the `apollo` and `apollo-run` commands; or run `npx apollo-run ...`
 ```
 
-The package ships the Android driver and the iOS simulator runner, so there is nothing to build. Real iPhones and iPads need a runner signed with your own Apple team: see [iOS real devices](docs/ios-real-devices.md). To run unreleased code from a checkout instead, see [CONTRIBUTING.md](CONTRIBUTING.md). Only `appolo-run` is ours on npm: never install `@appolo/*` from the registry, that scope belongs to an unrelated project.
+The package ships the Android driver and the iOS simulator runner, so there is nothing to build. Real iPhones and iPads need a runner signed with your own Apple team: see [iOS real devices](docs/ios-real-devices.md). To run unreleased code from a checkout instead, see [CONTRIBUTING.md](CONTRIBUTING.md). Only `apollo-run` is ours on npm: never install `@apollo-run/*` from the registry, that scope is not owned by this project .
 
 **2. Set up your project**, from your app's repository:
 
 ```bash
-appolo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
 export ANTHROPIC_API_KEY=...            # the key for the provider you picked
-export APPOLO_ALLOW_HELPER_INSTALL=1    # lets appolo install its driver on the device
+export APOLLO_ALLOW_HELPER_INSTALL=1    # lets apollo install its driver on the device
 ```
 
-`init` creates `.appolo/env/dev.yaml` (your app) and `.appolo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/appolo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.appolo/cache/` to your `.gitignore`.
+`init` creates `.apollo/env/dev.yaml` (your app) and `.apollo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/apollo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.apollo/cache/` to your `.gitignore`.
 
-Install your app on the device yourself, or set `app_file:` in `dev.yaml` to your APK or app build. appolo then installs it before the first test, and the replay cache starts working.
+Install your app on the device yourself, or set `app_file:` in `dev.yaml` to your APK or app build. apollo then installs it before the first test, and the replay cache starts working.
 
 **3. Check and run:**
 
 ```bash
-appolo doctor     # checks tools, devices, the driver, the model and keys, and says how to fix each problem
-appolo run        # with an emulator, simulator or phone connected
+apollo doctor     # checks tools, devices, the driver, the model and keys, and says how to fix each problem
+apollo run        # with an emulator, simulator or phone connected
 ```
 
 Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). The [report viewer](docs/how-it-works.md#8-reports) has no CLI command yet; a one-line `node` command starts it.
@@ -97,57 +97,57 @@ Plain-language steps go to the agent. `assert:` and `device:` steps are determin
 ## Running
 
 ```bash
-appolo run                                   # every test, default env
-appolo run auth/login.yaml --env staging     # one test, another env
-appolo run --suite smoke --platform ios      # a suite on iOS only
-appolo run --tag smoke --shards 2 --retries 1 --record-video
-appolo run --profile pro                     # validate each action, independent verifier
+apollo run                                   # every test, default env
+apollo run auth/login.yaml --env staging     # one test, another env
+apollo run --suite smoke --platform ios      # a suite on iOS only
+apollo run --tag smoke --shards 2 --retries 1 --record-video
+apollo run --profile pro                     # validate each action, independent verifier
 ```
 
-Exit codes: 0 means passed, 1 means a test failed, 2 means a config or infrastructure error (also a cancelled run, or one where every test was skipped), and 130 means a second Ctrl-C. `appolo --help` lists every flag.
+Exit codes: 0 means passed, 1 means a test failed, 2 means a config or infrastructure error (also a cancelled run, or one where every test was skipped), and 130 means a second Ctrl-C. `apollo --help` lists every flag.
 
 **In CI**, [examples/ci](examples/ci/README.md) has a ready GitHub Actions workflow. It boots an Android emulator, runs the tests, uploads the reports and fails the job when a test fails.
 
 ## Use it from your coding agent (MCP)
 
-appolo-run includes an MCP server, so Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI can test your app while it writes the code.
+apollo-run includes an MCP server, so Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI can test your app while it writes the code.
 
 **Set it up with one command** (after the Quickstart install):
 
 ```bash
-appolo mcp install --client claude-code                # or codex, cursor, vscode, windsurf, gemini
-appolo mcp install --client claude-code --with-skills  # also add skills for writing and fixing tests
-appolo mcp install --client cursor --dry-run           # show the change first
+apollo mcp install --client claude-code                # or codex, cursor, vscode, windsurf, gemini
+apollo mcp install --client claude-code --with-skills  # also add skills for writing and fixing tests
+apollo mcp install --client cursor --dry-run           # show the change first
 ```
 
-This adds an `appolo` entry to your agent's user config and keeps every other entry. It backs the file up first, and running it again changes nothing. Restart the agent afterwards.
+This adds an `apollo` entry to your agent's user config and keeps every other entry. It backs the file up first, and running it again changes nothing. Restart the agent afterwards.
 
-**The environment:** set `APPOLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `appolo mcp install` keeps an `env` you add to the entry.
+**The environment:** set `APOLLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo mcp install` keeps an `env` you add to the entry.
 
-Install appolo globally for this (`npm install -g appolo-run`), not through `npx`: the entry points at the installed copy, and a copy `npx` cached can be removed later.
+Install apollo globally for this (`npm install -g apollo-run`), not through `npx`: the entry points at the installed copy, and a copy `npx` cached can be removed later.
 
 **Or add it by hand.** The entry runs the installed CLI (or a checkout's) with `mcp serve`, using absolute paths, because the agent may not have your `PATH`. For Claude Code, Cursor, Windsurf and Gemini CLI it looks like this:
 
 ```json
 {
   "mcpServers": {
-    "appolo": {
+    "apollo": {
       "command": "/usr/local/bin/node",
-      "args": ["/usr/local/lib/node_modules/appolo-run/dist/bin.js", "mcp", "serve"],
-      "env": { "APPOLO_ALLOW_HELPER_INSTALL": "1" }
+      "args": ["/usr/local/lib/node_modules/apollo-run/dist/bin.js", "mcp", "serve"],
+      "env": { "APOLLO_ALLOW_HELPER_INSTALL": "1" }
     }
   }
 }
 ```
 
-VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_servers.appolo]`). [packages/mcp/README.md](packages/mcp/README.md#install) lists each client's file and format. The server finds the appolo workspace from the directory the agent starts it in. The Cursor entry and VS Code's project entry pass `--workspace ${workspaceFolder}` for you. These paths are specific to your machine, so keep the entry in your user config and out of committed project files.
+VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_servers.apollo]`). [packages/mcp/README.md](packages/mcp/README.md#install) lists each client's file and format. The server finds the apollo workspace from the directory the agent starts it in. The Cursor entry and VS Code's project entry pass `--workspace ${workspaceFolder}` for you. These paths are specific to your machine, so keep the entry in your user config and out of committed project files.
 
 **What your agent can do with it:**
 
 | Mode | Tools | What happens |
 | --- | --- | --- |
-| **1. Run YAML tests** | `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then appolo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
-| **2. Drive the device itself** | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No appolo API key or budget is needed. Every action goes through the same safety checks as a run. |
+| **1. Run YAML tests** | `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then apollo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
+| **2. Drive the device itself** | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No apollo API key or budget is needed. Every action goes through the same safety checks as a run. |
 | Both | `diagnose`, `version` | `diagnose` checks the machine and says how to fix each problem. |
 
 Things to ask your agent: *"write a login test for my app and run it on the emulator"*, *"the checkout test fails, find out why and fix it"*, *"open the app and check the settings screen in dark mode"*.
@@ -156,9 +156,9 @@ Opt-ins such as clearing app data or answering Face ID prompts come only from yo
 
 ## How it compares
 
-appolo-run started from two Apache-2.0 projects, [finalrun-agent](https://github.com/final-run/finalrun-agent) and [google/artemis](https://github.com/google/artemis), and adds what both were missing:
+apollo-run started from two Apache-2.0 projects, [finalrun-agent](https://github.com/final-run/finalrun-agent) and [google/artemis](https://github.com/google/artemis), and adds what both were missing:
 
-| | finalrun-agent | artemis | appolo-run |
+| | finalrun-agent | artemis | apollo-run |
 | --- | :---: | :---: | :---: |
 | YAML tests with env files and secrets | ✓ | | ✓ |
 | Android and iOS simulators | ✓ | Android only | ✓ |
@@ -171,7 +171,7 @@ appolo-run started from two Apache-2.0 projects, [finalrun-agent](https://github
 | Multi-device tests | | | ✓ |
 | MCP server, host-agent mode with no API key | | MCP only | ✓ |
 
-The table compares the two projects as they were in December 2026, when appolo-run started. appolo-run reuses finalrun-agent's test format, its drivers and its report design. From artemis it takes ideas only, rewritten from scratch, with no copied code. [NOTICE](NOTICE) has the attributions.
+The table compares the two projects as they were in December 2026, when apollo-run started. apollo-run reuses finalrun-agent's test format, its drivers and its report design. From artemis it takes ideas only, rewritten from scratch, with no copied code. [NOTICE](NOTICE) has the attributions.
 
 ## Learn more
 

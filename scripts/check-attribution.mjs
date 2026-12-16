@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fails when a file says it was ported from finalrun-agent or artemis but lacks
-// the required "Modified by appolo-run" note, or when anything comes from
+// the required "Modified by apollo-run" note, or when anything comes from
 // artemis third_party/mobile_use (not allowed; see NOTICE). Code files are
 // checked, and the agent skills under skills/ (Markdown: the note goes in an
 // HTML comment right after the frontmatter, within the first 15 lines).
@@ -13,7 +13,7 @@ const errors = [];
 for (const f of files) {
   const head = readFileSync(f, 'utf8').split('\n').slice(0, 15).join('\n');
   const ported = /(finalrun-agent|google\/artemis|Ported from|Derived from)/i.test(head);
-  if (ported && !/Modified by appolo-run/.test(head)) errors.push(`${f}: ported file must say "Modified by appolo-run" in its header`);
+  if (ported && !/Modified by apollo-run/.test(head)) errors.push(`${f}: ported file must say "Modified by apollo-run" in its header`);
   if (/mobile_use|mobile-use/i.test(head)) errors.push(`${f}: code from artemis third_party/mobile_use is not allowed`);
 }
 if (errors.length) { console.error(errors.join('\n')); process.exit(1); }

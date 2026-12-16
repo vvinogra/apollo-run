@@ -4,11 +4,11 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
-import { CostMeter, LlmClient } from '@appolo/providers';
-import { fakeFactory, promptText, type FakeStep } from '@appolo/providers/testing';
-import { MemoryReplayCache } from '@appolo/replay';
-import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
+import { CostMeter, LlmClient } from '@apollo-run/providers';
+import { fakeFactory, promptText, type FakeStep } from '@apollo-run/providers/testing';
+import { MemoryReplayCache } from '@apollo-run/replay';
+import { SecretVault, type CompiledTest, type ResolvedStep } from '@apollo-run/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 import { TestMemory, MemoryError } from './memory.js';
@@ -431,7 +431,7 @@ async function savedEvents(dir: string): Promise<{ raw: string; lines: Line[]; o
 }
 
 async function tempDir(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-saved-events-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-saved-events-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }

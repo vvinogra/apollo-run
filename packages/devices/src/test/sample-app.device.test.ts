@@ -7,14 +7,14 @@ import type { Driver, Observation, UiNode } from '../types.js';
 
 /**
  * On-device tests against the sample app (drivers/android/sample). Skipped unless both are set:
- *   APPOLO_SMOKE_ANDROID=<serial>   the emulator (consent to install the driver helpers)
- *   APPOLO_SAMPLE_APK=<path>        the sample APK, installed on that device by this test
+ *   APOLLO_SMOKE_ANDROID=<serial>   the emulator (consent to install the driver helpers)
+ *   APOLLO_SAMPLE_APK=<path>        the sample APK, installed on that device by this test
  * CI sets both in .github/workflows/devices.yml.
  */
-const SAMPLE = 'app.appolo.sample';
-const serial = process.env['APPOLO_SMOKE_ANDROID'];
-const sampleApk = process.env['APPOLO_SAMPLE_APK'];
-const skip = !(serial && sampleApk) && 'set APPOLO_SMOKE_ANDROID=<serial> and APPOLO_SAMPLE_APK=<path>';
+const SAMPLE = 'app.apollo.sample';
+const serial = process.env['APOLLO_SMOKE_ANDROID'];
+const sampleApk = process.env['APOLLO_SAMPLE_APK'];
+const skip = !(serial && sampleApk) && 'set APOLLO_SMOKE_ANDROID=<serial> and APOLLO_SAMPLE_APK=<path>';
 
 const run = promisify(execFile);
 
@@ -208,8 +208,8 @@ test('sample app on Android: set_permissions grant, deny and unset (appolo-9al.9
     await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { microphone: 'grant' } });
     // A full permission name the system does not define is an error (a typo must not pass silently).
     await assert.rejects(
-      driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { 'android.permission.APPOLO_NOT_DEFINED': 'grant' } }),
-      /APPOLO_NOT_DEFINED/,
+      driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { 'android.permission.APOLLO_NOT_DEFINED': 'grant' } }),
+      /APOLLO_NOT_DEFINED/,
     );
   } finally {
     await driver.dispose();

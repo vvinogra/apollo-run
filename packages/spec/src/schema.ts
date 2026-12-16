@@ -175,7 +175,7 @@ export const TestCase = z.strictObject({
 });
 export type TestCase = z.infer<typeof TestCase>;
 
-/** A reusable flow file (`.appolo/flows/<name>.yaml`). */
+/** A reusable flow file (`.apollo/flows/<name>.yaml`). */
 export const FlowFile = z.strictObject({
   name: z.string().optional(),
   description: z.string().optional(),
@@ -216,7 +216,7 @@ export const EnvFile = z.strictObject({
 });
 export type EnvFile = z.infer<typeof EnvFile>;
 
-/** A suite file (`.appolo/suites/<name>.yaml`). */
+/** A suite file (`.apollo/suites/<name>.yaml`). */
 export const SuiteFile = z.strictObject({
   name: z.string().trim().min(1),
   description: z.string().optional(),
@@ -227,7 +227,7 @@ export const SuiteFile = z.strictObject({
 });
 export type SuiteFile = z.infer<typeof SuiteFile>;
 
-/** The part of `appolo.config.yaml` this package reads. Other sections belong to other packages. */
+/** The part of `apollo.config.yaml` this package reads. Other sections belong to other packages. */
 /** `null` (an empty `tests:` line) means the default, like leaving the key out. */
 export const WorkspacePaths = z.strictObject({
   tests: z.string().min(1).nullish(),

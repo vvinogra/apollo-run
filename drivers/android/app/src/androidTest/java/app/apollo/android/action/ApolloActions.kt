@@ -1,0 +1,471 @@
+// Written for apollo-run (Apache-2.0). Uses the same UiAutomation/UiDevice
+// handles as the finalrun-derived DeviceActions.
+
+package app.apollo.android.action
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Build
+import android.os.LocaleList
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.os.Bundle
+import app.apollo.android.data.DeviceCache
+import app.apollo.android.data.DeviceCache.getScreenHeight
+import app.apollo.android.data.DeviceCache.getScreenWidth
+import app.apollo.android.debugLog
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Gestures and environment actions added by apollo-run: drag with hold,
+ * two-finger pinch, long press, explicit orientation, keyboard, keys, deep
+ * links, appearance, locale and runtime permissions. Gestures are injected
+ * as MotionEvents through UiAutomation so multi-touch works on every API
+ * level the driver supports.
+ */
+object ApolloActions {
+    private const val FRAME_MS = 16L
+
+    private fun now() = SystemClock.uptimeMillis()
+
+    private fun inject(event: MotionEvent) {
+        try {
+            if (!DeviceCache.uiAutomation.injectInputEvent(event, true)) {
+                throw IllegalStateException("UiAutomation refused input event ${MotionEvent.actionToString(event.action)}")
+            }
+        } finally {
+            event.recycle()
+        }
+    }
+
+    // A finger, like `input` sends: the short obtain() leaves TOOL_TYPE_UNKNOWN, and androidx
+    // RecyclerView selection (e.g. the Files app) ignores a long press from an unknown tool.
+    private fun singleTouch(downTime: Long, action: Int, x: Float, y: Float): MotionEvent {
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+        return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+    }
+
+    private fun checkOnScreen(vararg points: Pair<Int, Int>) {
+        val w = getScreenWidth(); val h = getScreenHeight()
+        for ((x, y) in points) {
+            require(x in 0 until w && y in 0 until h) { "point ($x, $y) is outside the screen ${w}x$h" }
+        }
+    }
+
+    fun longPress(x: Int, y: Int, durationMs: Int) {
+        checkOnScreen(x to y)
+        val down = now()
+        inject(singleTouch(down, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat()))
+        SystemClock.sleep(durationMs.toLong())
+        inject(singleTouch(down, MotionEvent.ACTION_UP, x.toFloat(), y.toFloat()))
+    }
+
+    /**
+     * Swipe (scroll / fling): press at start, move to end in frames over durationMs, release at once.
+     * Unlike drag there is no hold, so lists scroll instead of picking an item up.
+     */
+    fun swipe(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) {
+        checkOnScreen(startX to startY, endX to endY)
+        val down = now()
+        inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
+        val steps = max(2, (durationMs / FRAME_MS).toInt())
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps
+            inject(singleTouch(down, MotionEvent.ACTION_MOVE, startX + (endX - startX) * t, startY + (endY - startY) * t))
+            SystemClock.sleep(FRAME_MS)
+        }
+        inject(singleTouch(down, MotionEvent.ACTION_UP, endX.toFloat(), endY.toFloat()))
+    }
+
+    /** Press at start, hold so the target picks the item up, move in frames, release at end. */
+    fun drag(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int, holdMs: Int) {
+        checkOnScreen(startX to startY, endX to endY)
+        val down = now()
+        inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
+        SystemClock.sleep(holdMs.toLong())
+        val steps = max(2, (durationMs / FRAME_MS).toInt())
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps
+            inject(singleTouch(down, MotionEvent.ACTION_MOVE, startX + (endX - startX) * t, startY + (endY - startY) * t))
+            SystemClock.sleep(FRAME_MS)
+        }
+        SystemClock.sleep(150)
+        inject(singleTouch(down, MotionEvent.ACTION_UP, endX.toFloat(), endY.toFloat()))
+    }
+
+    /** Two fingers on a horizontal line through the centre; scale > 1 spreads them (zoom in). */
+    fun pinch(cx: Int, cy: Int, scale: Double, durationMs: Int) {
+        require(scale > 0 && !scale.isNaN()) { "scale must be > 0" }
+        checkOnScreen(cx to cy)
+        val w = getScreenWidth(); val h = getScreenHeight()
+        val maxR = max(20.0, min(min(cx, w - cx - 1), min(cy, h - cy - 1)) * 0.9)
+        val s = scale.coerceIn(0.1, 10.0)
+        val (r0, r1) = if (s >= 1) Pair(maxR / s, maxR) else Pair(maxR, maxR * s)
+        val props = Array(2) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        fun coords(r: Double) = arrayOf(
+            MotionEvent.PointerCoords().apply { x = (cx - r).toFloat(); y = cy.toFloat(); pressure = 1f; size = 1f },
+            MotionEvent.PointerCoords().apply { x = (cx + r).toFloat(); y = cy.toFloat(); pressure = 1f; size = 1f },
+        )
+        fun event(down: Long, action: Int, count: Int, r: Double) = MotionEvent.obtain(
+            down, now(), action, count, props, coords(r), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+        )
+        val pointer1 = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        val down = now()
+        inject(event(down, MotionEvent.ACTION_DOWN, 1, r0))
+        inject(event(down, MotionEvent.ACTION_POINTER_DOWN or pointer1, 2, r0))
+        val steps = max(3, (durationMs / FRAME_MS).toInt())
+        for (i in 1..steps) {
+            inject(event(down, MotionEvent.ACTION_MOVE, 2, r0 + (r1 - r0) * i / steps))
+            SystemClock.sleep(FRAME_MS)
+        }
+        inject(event(down, MotionEvent.ACTION_POINTER_UP or pointer1, 2, r1))
+        inject(event(down, MotionEvent.ACTION_UP, 1, r1))
+    }
+
+    fun setOrientation(landscape: Boolean) {
+        val device = DeviceCache.uiDevice
+        if (landscape) device.setOrientationLeft() else device.setOrientationNatural()
+        device.waitForIdle(2_000)
+    }
+
+    /**
+     * UiAutomation.getWindows() is empty unless the connection has
+     * FLAG_RETRIEVE_INTERACTIVE_WINDOWS; without it the keyboard was never
+     * "shown" and hideKeyboard reported success without doing anything.
+     */
+    private fun ensureInteractiveWindows() {
+        val automation = DeviceCache.uiAutomation
+        val info = automation.serviceInfo ?: return
+        if (info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS == 0) {
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun keyboardShown(): Boolean {
+        val windows = try {
+            ensureInteractiveWindows()
+            DeviceCache.uiAutomation.windows
+        } catch (_: Exception) {
+            emptyList<AccessibilityWindowInfo>()
+        }
+        if (windows.isNotEmpty()) return windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        // No window list at all: ask the input method service instead of assuming "hidden".
+        val ime = DeviceCache.uiDevice.executeShellCommand("dumpsys input_method")
+        return Regex("mInputShown=true").containsMatchIn(ime)
+    }
+
+    fun hideKeyboard() {
+        if (!keyboardShown()) return
+        DeviceCache.uiDevice.pressBack()
+        val deadline = now() + 2_000
+        while (keyboardShown() && now() < deadline) SystemClock.sleep(100)
+        check(!keyboardShown()) { "keyboard is still shown" }
+        // The keyboard's window goes before the app has laid itself out again; without this the
+        // next observation can report positions from mid-animation and a tap on them misses.
+        DeviceCache.uiDevice.waitForIdle(1_000)
+    }
+
+    /**
+     * Waits until typed keys are likely to reach the focused field in order. Right after the tap
+     * that focuses a field the on-screen keyboard is still connecting; keys sent in that window are
+     * delivered partly straight to the view and partly through the keyboard, and arrive out of order
+     * ("qa@example.com" typed as "qxa@eample.com"). Returns once a text field has focus and the
+     * keyboard is up, then lets the app go idle. Never fails: a focused field gets 1s for its
+     * keyboard (a hardware keyboard shows none), and with no focused field it gives up after 2s.
+     * [repairTypedText] is the backstop when the keys still arrive out of order.
+     */
+    fun awaitTextInputReady() {
+        val start = now()
+        while (now() - start < 2_000) {
+            val focused = focusedTextField() != null
+            if (focused && (keyboardShown() || now() - start >= 1_000)) break
+            SystemClock.sleep(100)
+        }
+        DeviceCache.uiDevice.waitForIdle(500)
+    }
+
+    /**
+     * The focused field's text, "" while it shows its hint, or null when it can't be checked: no
+     * focused field, or a password field (its text is masked).
+     */
+    fun focusedFieldText(): String? {
+        val node = focusedTextField() ?: return null
+        if (node.isPassword) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) return ""
+        return node.text?.toString() ?: ""
+    }
+
+    /**
+     * After typing, waits up to 1s for the focused field to read [expected]. If it ends up holding
+     * the same characters in another order (keys delivered out of order), sets [expected] with one
+     * ACTION_SET_TEXT. Any other difference (an input filter, a formatter, a length limit) is the
+     * app's doing and is left alone.
+     */
+    fun repairTypedText(expected: String) {
+        val deadline = now() + 1_000
+        var actual = focusedFieldText() ?: return
+        while (actual != expected && now() < deadline) {
+            SystemClock.sleep(100)
+            actual = focusedFieldText() ?: return
+        }
+        if (actual == expected || actual.length != expected.length) return
+        if (actual.toList().sorted() != expected.toList().sorted()) return
+        debugLog("repairTypedText: keys arrived out of order; setting the text")
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected) }
+        focusedTextField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private val KEYS = mapOf(
+        "enter" to KeyEvent.KEYCODE_ENTER, "return" to KeyEvent.KEYCODE_ENTER, "backspace" to KeyEvent.KEYCODE_DEL,
+        "delete" to KeyEvent.KEYCODE_DEL, "back" to KeyEvent.KEYCODE_BACK, "home" to KeyEvent.KEYCODE_HOME,
+        "tab" to KeyEvent.KEYCODE_TAB, "escape" to KeyEvent.KEYCODE_ESCAPE, "search" to KeyEvent.KEYCODE_SEARCH,
+        "up" to KeyEvent.KEYCODE_DPAD_UP, "down" to KeyEvent.KEYCODE_DPAD_DOWN, "left" to KeyEvent.KEYCODE_DPAD_LEFT,
+        "right" to KeyEvent.KEYCODE_DPAD_RIGHT, "menu" to KeyEvent.KEYCODE_MENU, "power" to KeyEvent.KEYCODE_POWER,
+        "volume_up" to KeyEvent.KEYCODE_VOLUME_UP, "volume_down" to KeyEvent.KEYCODE_VOLUME_DOWN,
+    )
+
+    fun pressKey(key: String) {
+        val code = KEYS[key.lowercase().replace(' ', '_').replace('-', '_')]
+            ?: throw IllegalArgumentException("key not supported: $key")
+        check(DeviceCache.uiDevice.pressKeyCode(code)) { "pressKeyCode($code) returned false" }
+    }
+
+    /**
+     * Empties the text field that has input focus with one ACTION_SET_TEXT. The field is looked up
+     * fresh on each try (it may re-render right after the tap that focused it), for up to 2s. Each
+     * lookup or action can block on the accessibility timeout, so a missing field may take longer
+     * than 2s to report; the host's write timeout allows for that.
+     */
+    fun clearFocusedField() {
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "") }
+        val deadline = now() + 2_000
+        var last: AccessibilityNodeInfo? = null
+        while (true) {
+            val node = focusedTextField()
+            if (node != null) {
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return
+                last = node
+            }
+            if (now() >= deadline) break
+            SystemClock.sleep(100)
+        }
+        if (last == null) throw IllegalStateException("no focused text field: tap the field first")
+        throw IllegalStateException("ACTION_SET_TEXT was refused by the focused field (${last.className})")
+    }
+
+    /**
+     * The text field that has input focus, or null. Asks the system first: it resolves input focus to
+     * the window that has it, which is not the on-screen keyboard's (an answer from the client-side
+     * cache that lies in a keyboard window is ignored). Falls back to scanning the interactive
+     * windows, the focused window first, skipping input-method windows. The keyboard's window sits
+     * above the app's and can hold a focused node of its own (a key), which cannot take
+     * ACTION_SET_TEXT: the first focused node in window order is not the field.
+     */
+    private fun focusedTextField(): AccessibilityNodeInfo? {
+        val automation = DeviceCache.uiAutomation
+        try {
+            ensureInteractiveWindows()
+            automation.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let {
+                if (isTextField(it) && it.window?.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return it
+            }
+        } catch (_: Exception) {
+            // Fall through to the window scan.
+        }
+        val windows = try { automation.windows } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
+        for (window in windows.sortedByDescending { it.isFocused }) {
+            if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+            focusedTextField(window.root)?.let { return it }
+        }
+        return if (windows.isEmpty()) focusedTextField(automation.rootInActiveWindow) else null
+    }
+
+    private fun focusedTextField(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isFocused && isTextField(node)) return node
+        for (i in 0 until node.childCount) focusedTextField(node.getChild(i))?.let { return it }
+        return null
+    }
+
+    /** Editable, or a custom view that offers ACTION_SET_TEXT without reporting itself editable. */
+    private fun isTextField(node: AccessibilityNodeInfo): Boolean =
+        node.isEditable || node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+
+    fun openDeepLink(url: String, packageName: String?) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!packageName.isNullOrEmpty()) intent.setPackage(packageName)
+        DeviceCache.context.startActivity(intent)
+    }
+
+    /** Runs as the shell user through UiAutomation; arguments are split on spaces, never interpreted by a shell. */
+    private fun shell(vararg args: String): String {
+        for (a in args) require(a.isNotEmpty() && a.none { it.isWhitespace() }) { "invalid shell argument: '$a'" }
+        return DeviceCache.uiDevice.executeShellCommand(args.joinToString(" "))
+    }
+
+    fun killApp(packageName: String) {
+        shell("am", "force-stop", packageName)
+    }
+
+    fun setAppearance(dark: Boolean) {
+        val out = shell("cmd", "uimode", "night", if (dark) "yes" else "no")
+        check(!out.contains("Error", ignoreCase = true)) { out.trim() }
+    }
+
+    /**
+     * Change the system locale. Needs CHANGE_CONFIGURATION, which the driver
+     * borrows from the shell identity (API 29+), then updates the persistent
+     * configuration through ActivityManager (a hidden API; on devices that
+     * block it this reports a failure instead of pretending it worked).
+     */
+    fun setLocale(tag: String) {
+        require(Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$").matches(tag)) { "invalid locale: $tag" }
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "set_locale needs Android 10 or newer" }
+        val automation = DeviceCache.uiAutomation
+        automation.adoptShellPermissionIdentity("android.permission.CHANGE_CONFIGURATION")
+        try {
+            val am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)
+                ?: throw IllegalStateException("ActivityManager service unavailable")
+            val config = am.javaClass.getMethod("getConfiguration").invoke(am) as Configuration
+            config.setLocales(LocaleList.forLanguageTags(tag.replace('_', '-')))
+            Configuration::class.java.getField("userSetLocale").setBoolean(config, true)
+            am.javaClass.getMethod("updatePersistentConfiguration", Configuration::class.java).invoke(am, config)
+            debugLog("SetLocale: system locale set to $tag")
+        } finally {
+            automation.dropShellPermissionIdentity()
+        }
+    }
+
+    private val PERMISSIONS = mapOf(
+        "camera" to listOf("android.permission.CAMERA"),
+        "microphone" to listOf("android.permission.RECORD_AUDIO"),
+        "location" to listOf("android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION"),
+        "contacts" to listOf("android.permission.READ_CONTACTS", "android.permission.WRITE_CONTACTS"),
+        "notifications" to listOf("android.permission.POST_NOTIFICATIONS"),
+        "calendar" to listOf("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"),
+    )
+
+    /** Output of a shell command: stdout, and stderr where the platform gives it (API 31+). */
+    private class ShellResult(val out: String, val err: String?)
+
+    /**
+     * Like [shell], but also returns stderr on API 31+ (UiAutomation.executeShellCommandRwe).
+     * `pm` reports failures on stderr, which [shell] never sees. Older devices give stdout only;
+     * callers must then verify the effect another way (see [permissionStates]).
+     */
+    private fun shellRwe(vararg args: String): ShellResult {
+        for (a in args) require(a.isNotEmpty() && a.none { it.isWhitespace() }) { "invalid shell argument: '$a'" }
+        val cmd = args.joinToString(" ")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return ShellResult(DeviceCache.uiDevice.executeShellCommand(cmd), null)
+        val fds = DeviceCache.uiAutomation.executeShellCommandRwe(cmd)
+        fds[1].close() // no stdin
+        var err = ""
+        val errReader = Thread {
+            err = ParcelFileDescriptor.AutoCloseInputStream(fds[2]).bufferedReader().use { it.readText() }
+        }
+        errReader.start()
+        val out = ParcelFileDescriptor.AutoCloseInputStream(fds[0]).bufferedReader().use { it.readText() }
+        errReader.join(10_000)
+        return ShellResult(out, err)
+    }
+
+    private val PM_FAILURE = Regex("Exception|Error|Unknown command|Unknown option|not a changeable permission|SecurityException", RegexOption.IGNORE_CASE)
+    private const val NOT_REQUESTED = "has not requested permission"
+    private const val UNKNOWN_PERMISSION = "Unknown permission"
+
+    /** A failure `pm` reported on stdout or stderr, or null. "has not requested permission" is not one. */
+    private fun pmFailure(r: ShellResult): String? {
+        val text = listOfNotNull(r.out, r.err).joinToString("\n").trim()
+        if (text.contains(NOT_REQUESTED)) return null
+        return if (PM_FAILURE.containsMatchIn(text)) text else null
+    }
+
+    private class PermissionState(val granted: Boolean, val flags: Set<String>)
+
+    /**
+     * Runtime permission state of a package as the system reports it
+     * (`dumpsys package`: `android.permission.CAMERA: granted=false, flags=[ USER_SET|USER_FIXED ]`).
+     * Used to check that a `pm` command took effect, since stderr is not readable before API 31.
+     * Permissions the app never requested are absent.
+     */
+    private fun permissionStates(packageName: String): Map<String, PermissionState> {
+        val dump = shell("dumpsys", "package", packageName)
+        val line = Regex("""^\s*([A-Za-z0-9_.]+): granted=(true|false)(?:, flags=\[\s*([^\]]*)\])?""")
+        val out = mutableMapOf<String, PermissionState>()
+        var inRuntime = false
+        for (l in dump.lineSequence()) {
+            val t = l.trim()
+            if (t.endsWith("permissions:")) { inRuntime = t == "runtime permissions:"; continue }
+            if (!inRuntime) continue
+            val m = line.find(l) ?: continue
+            val name = m.groupValues[1]
+            if (name in out) continue // first user (the current one) wins
+            val flags = m.groupValues[3].split('|').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            out[name] = PermissionState(m.groupValues[2] == "true", flags)
+        }
+        return out
+    }
+
+    /**
+     * `allow` grants, `deny` revokes, `unset` resets the permission to its
+     * default: revoked, with the user-set/user-fixed flags cleared so the app
+     * may ask again. `pm clear-permission-flags` exists from Android 11 (API 30);
+     * on older devices `unset` fails with that reason instead of pretending.
+     * Any other state is an error, not a revoke.
+     *
+     * Failures are detected from `pm`'s stderr (API 31+) and, on every API
+     * level, by reading the permission state back from `dumpsys package`.
+     */
+    fun setPermissions(packageName: String, permissions: Map<String, String>) {
+        val errors = mutableListOf<String>()
+        val expected = mutableMapOf<String, String>()
+        for ((name, state) in permissions) {
+            val targets = PERMISSIONS[name] ?: if (name.startsWith("android.permission.")) listOf(name) else null
+            if (targets == null) { errors.add("unknown permission $name"); continue }
+            if (state != "allow" && state != "deny" && state != "unset") { errors.add("$name: unknown state $state"); continue }
+            if (state == "unset" && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                errors.add("$name: unset needs Android 11 or newer (pm clear-permission-flags); use deny to revoke")
+                continue
+            }
+            // A portable name may expand to permissions this API level does not define
+            // (POST_NOTIFICATIONS before 33): those are skipped. A full name the system does not know is an error.
+            val fromAlias = PERMISSIONS.containsKey(name)
+            for (perm in targets) {
+                val failed = pmFailure(shellRwe("pm", if (state == "allow") "grant" else "revoke", packageName, perm))
+                if (failed != null && fromAlias && failed.contains(UNKNOWN_PERMISSION)) continue
+                if (failed != null) { errors.add("$perm: $failed"); continue }
+                if (state == "unset") {
+                    val flagsFailed = pmFailure(shellRwe("pm", "clear-permission-flags", packageName, perm, "user-set", "user-fixed"))
+                    if (flagsFailed != null) { errors.add("$perm: reset flags: $flagsFailed"); continue }
+                }
+                expected[perm] = state
+            }
+        }
+        // Read back what the system now reports; stdout alone does not show pm failures before API 31.
+        if (expected.isNotEmpty()) {
+            val now = permissionStates(packageName)
+            for ((perm, state) in expected) {
+                val s = now[perm] ?: continue // not requested by the app: nothing to set
+                when (state) {
+                    "allow" -> if (!s.granted) errors.add("$perm: still not granted after pm grant")
+                    "deny" -> if (s.granted) errors.add("$perm: still granted after pm revoke")
+                    "unset" -> {
+                        if (s.granted) errors.add("$perm: still granted after pm revoke")
+                        val left = s.flags.intersect(setOf("USER_SET", "USER_FIXED"))
+                        if (left.isNotEmpty()) errors.add("$perm: flags ${left.joinToString("|")} still set after pm clear-permission-flags")
+                    }
+                }
+            }
+        }
+        check(errors.isEmpty()) { errors.joinToString("; ") }
+    }
+}

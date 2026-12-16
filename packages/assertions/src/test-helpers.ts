@@ -1,4 +1,4 @@
-import type { UiNode } from '@appolo/devices';
+import type { UiNode } from '@apollo-run/devices';
 
 let next = 0;
 /** A visible, enabled 100x40 node at the origin unless overridden. */

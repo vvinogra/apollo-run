@@ -1,21 +1,21 @@
 #!/usr/bin/env node
-// Assemble the publishable npm package `appolo-run` in .npm-package/ (or --out).
+// Assemble the publishable npm package `apollo-run` in .npm-package/ (or --out).
 //
-// The workspace packages (`@appolo/*`) stay private: the `@appolo` scope on npm
-// belongs to an unrelated project, so nothing here may ever install them from
+// The workspace packages (`@apollo-run/*`) stay private: the `@apollo-run` scope on npm
+// is not owned by this project , so nothing here may ever install them from
 // the registry. Instead the CLI and every workspace package it uses are bundled
 // into one file, dist/bin.js. Third-party dependencies stay external and are
 // pinned in the package's own dependencies to the exact versions the lockfile tested.
 // Runtime assets that the code finds relative to its own file sit next to dist/:
 //
-//   dist/bin.js        the CLI (bin `appolo-run` and `appolo`), from packages/cli
+//   dist/bin.js        the CLI (bin `apollo-run` and `apollo`), from packages/cli
 //   dist/app/          the report viewer's browser modules (packages/report-web)
 //   static/            the report viewer's page and CSS
 //   prompts/           the agent prompts (packages/agent)
-//   proto/appolo/      driver.proto (gRPC to the on-device drivers)
-//   skills/            the agent skills `appolo mcp install --skills` copies
-//   drivers/android/   the driver APKs and appolo-checksums.json, with --android-dir
-//   drivers/ios/       the simulator runner app and appolo-checksums.json, with --ios-dir
+//   proto/apollo/      driver.proto (gRPC to the on-device drivers)
+//   skills/            the agent skills `apollo mcp install --skills` copies
+//   drivers/android/   the driver APKs and apollo-checksums.json, with --android-dir
+//   drivers/ios/       the simulator runner app and apollo-checksums.json, with --ios-dir
 //
 // Run after `npm run build` (and, for a release, after the driver build and
 // scripts/pin-helper-checksums.mjs, so the checksums are compiled in).
@@ -49,8 +49,8 @@ if (!existsSync(entry)) fail('packages/cli/dist/bin.js is missing: run `npm run 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(path.join(out, 'dist'), { recursive: true });
 
-// 1. Bundle. `@appolo/*` resolve through the workspace links; every other bare import stays external.
-const isWorkspace = (spec) => spec === '@appolo' || spec.startsWith('@appolo/');
+// 1. Bundle. `@apollo-run/*` resolve through the workspace links; every other bare import stays external.
+const isWorkspace = (spec) => spec === '@apollo-run' || spec.startsWith('@apollo-run/');
 const externals = new Set();
 const result = await build({
   entryPoints: [entry],
@@ -83,8 +83,8 @@ function packageName(spec) {
 const bin = path.join(out, 'dist/bin.js');
 if (!readFileSync(bin, 'utf8').startsWith('#!')) fail('the bundle lost its #! line');
 
-// A workspace package that leaked through as an import would make npm fetch `@appolo/*` from the registry.
-const leaked = [...readFileSync(bin, 'utf8').matchAll(/(?:from\s*|import\s*\(\s*)["'](@appolo\/[^"']+)["']/g)].map((m) => m[1]);
+// A workspace package that leaked through as an import would make npm fetch `@apollo-run/*` from the registry.
+const leaked = [...readFileSync(bin, 'utf8').matchAll(/(?:from\s*|import\s*\(\s*)["'](@apollo-run\/[^"']+)["']/g)].map((m) => m[1]);
 if (leaked.length) fail(`the bundle still imports workspace packages: ${[...new Set(leaked)].join(', ')}`);
 
 // 2. Dependencies: the externals the bundle imports, at the versions installed (and tested) here.
@@ -105,13 +105,13 @@ const copy = (from, to, filter) => {
 copy('packages/report-web/dist/app', 'dist/app', (f) => statSync(f).isDirectory() || (f.endsWith('.js') && !f.endsWith('.test.js')));
 copy('packages/report-web/static', 'static');
 copy('packages/agent/prompts', 'prompts');
-copy('proto/appolo/driver.proto', 'proto/appolo/driver.proto');
+copy('proto/apollo/driver.proto', 'proto/apollo/driver.proto');
 copy('skills', 'skills');
 for (const f of ['LICENSE', 'SECURITY.md']) copy(f, f);
 
 if (args['android-dir']) {
   const dir = path.resolve(args['android-dir']);
-  const files = ['app-debug.apk', 'app-debug-androidTest.apk', 'appolo-checksums.json'];
+  const files = ['app-debug.apk', 'app-debug-androidTest.apk', 'apollo-checksums.json'];
   for (const f of files) if (!existsSync(path.join(dir, f))) fail(`${path.join(dir, f)} is missing: run scripts/build-drivers-android.sh`);
   mkdirSync(path.join(out, 'drivers/android'), { recursive: true });
   for (const f of files) cpSync(path.join(dir, f), path.join(out, 'drivers/android', f));
@@ -119,12 +119,12 @@ if (args['android-dir']) {
 
 if (args['ios-dir']) {
   const dir = path.resolve(args['ios-dir']);
-  const runner = 'appolo-ios-test-Runner.app';
-  for (const f of [runner, 'appolo-checksums.json']) if (!existsSync(path.join(dir, f))) fail(`${path.join(dir, f)} is missing: run scripts/build-drivers-ios.sh --universal`);
+  const runner = 'apollo-ios-test-Runner.app';
+  for (const f of [runner, 'apollo-checksums.json']) if (!existsSync(path.join(dir, f))) fail(`${path.join(dir, f)} is missing: run scripts/build-drivers-ios.sh --universal`);
   mkdirSync(path.join(out, 'drivers/ios'), { recursive: true });
   // npm pack leaves symlinks out; so does the runner's integrity hash, so the shipped bundle still matches.
   cpSync(path.join(dir, runner), path.join(out, 'drivers/ios', runner), { recursive: true, verbatimSymlinks: true });
-  cpSync(path.join(dir, 'appolo-checksums.json'), path.join(out, 'drivers/ios/appolo-checksums.json'));
+  cpSync(path.join(dir, 'apollo-checksums.json'), path.join(out, 'drivers/ios/apollo-checksums.json'));
 }
 
 // 4. NOTICE, plus the original headers of the ported files the bundle includes (the bundler drops comments).
@@ -144,24 +144,24 @@ for (const input of Object.keys(result.metafile.inputs)) {
 const notice = readFileSync(path.join(root, 'NOTICE'), 'utf8').trimEnd();
 writeFileSync(path.join(out, 'NOTICE'), `${notice}
 
-dist/bin.js bundles code from the files below (in the appolo-run repository,
-https://github.com/vvinogra/appolo-run). Their original headers follow.
+dist/bin.js bundles code from the files below (in the apollo-run repository,
+https://github.com/vvinogra/apollo-run). Their original headers follow.
 ${ported.map((p) => `\n--- ${p.file}\n${p.header.join('\n')}`).join('\n')}
 `);
 
 // 5. README and package.json.
 cpSync(path.join(root, 'packages/cli/NPM_README.md'), path.join(out, 'README.md'));
 const pkg = {
-  name: 'appolo-run',
+  name: 'apollo-run',
   version,
   description: rootPkg.description,
   license: rootPkg.license,
   type: 'module',
-  bin: { 'appolo-run': 'dist/bin.js', appolo: 'dist/bin.js' },
+  bin: { 'apollo-run': 'dist/bin.js', apollo: 'dist/bin.js' },
   engines: rootPkg.engines,
-  repository: { type: 'git', url: 'git+https://github.com/vvinogra/appolo-run.git' },
-  homepage: 'https://github.com/vvinogra/appolo-run#readme',
-  bugs: { url: 'https://github.com/vvinogra/appolo-run/issues' },
+  repository: { type: 'git', url: 'git+https://github.com/vvinogra/apollo-run.git' },
+  homepage: 'https://github.com/vvinogra/apollo-run#readme',
+  bugs: { url: 'https://github.com/vvinogra/apollo-run/issues' },
   keywords: ['mobile', 'qa', 'testing', 'e2e', 'android', 'ios', 'llm', 'agent', 'mcp'],
   files: ['dist', 'static', 'prompts', 'proto', 'skills', 'drivers', 'NOTICE', 'SECURITY.md'],
   dependencies,
@@ -187,5 +187,5 @@ function walk(dir) {
     return e.isFile() ? [p] : [];
   });
 }
-console.log(`appolo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
+console.log(`apollo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
 if (!readdirSync(path.join(out, 'skills')).length) fail('no skills copied');

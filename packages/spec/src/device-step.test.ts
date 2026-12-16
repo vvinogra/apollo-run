@@ -25,11 +25,11 @@ const ENV = yaml(
 );
 
 async function compile(testYaml: string, extra: Record<string, string> = {}, opts: { noEnv?: boolean } = {}): Promise<CompiledTest[]> {
-  const root = await makeTree({ '.appolo/env/dev.yaml': ENV, '.appolo/tests/t.yaml': testYaml, ...extra });
-  const env = opts.noEnv ? undefined : await loadEnvFile(path.join(root, '.appolo/env/dev.yaml'), {
+  const root = await makeTree({ '.apollo/env/dev.yaml': ENV, '.apollo/tests/t.yaml': testYaml, ...extra });
+  const env = opts.noEnv ? undefined : await loadEnvFile(path.join(root, '.apollo/env/dev.yaml'), {
     processEnv: { LOGIN_SEED: 'JBSWY3DPEHPK3PXP', MAIL_KEY: 'mailosaur-key-123' },
   });
-  return compileTestFile(path.join(root, '.appolo/tests/t.yaml'), { workspace: workspaceAt(root), ...(env ? { env } : {}) });
+  return compileTestFile(path.join(root, '.apollo/tests/t.yaml'), { workspace: workspaceAt(root), ...(env ? { env } : {}) });
 }
 
 async function compileError(testYaml: string, extra: Record<string, string> = {}, opts: { noEnv?: boolean } = {}): Promise<string> {
@@ -52,7 +52,7 @@ test('device steps compile to device actions; save_as names become runtime secre
     '  - device: { otp: { totp: login_seed, digits: 8, save_as: code } }',
     '  - device: { otp: { email: { inbox: qa, to: user@example.test, subject: Your code }, save_as: mail_code } }',
     '  - type ${secrets.code} and ${secrets.mail_code} into the code field',
-  ), { '.appolo/fixtures/qr.png': PNG });
+  ), { '.apollo/fixtures/qr.png': PNG });
   const actions = tc!.steps.filter((s) => s.kind === 'device').map((s) => s.kind === 'device' && s.action);
   assert.deepEqual(actions.slice(0, 4), [
     { type: 'biometric', result: 'match' },
@@ -104,7 +104,7 @@ test('otp needs known secrets, inboxes and names that do not shadow env secrets'
 
 test('image files must exist inside the project and be PNG or JPEG files', async () => {
   assert.match(await compileError(yaml('name: T', 'steps:', '  - device: { image: { file: missing.png, to: gallery } }')), /image missing\.png not found/);
-  assert.match(await compileError(yaml('name: T', 'steps:', '  - device: { image: { file: notes.txt, to: gallery } }'), { '.appolo/tests/notes.txt': 'x' }), /must be a \.png/);
+  assert.match(await compileError(yaml('name: T', 'steps:', '  - device: { image: { file: notes.txt, to: gallery } }'), { '.apollo/tests/notes.txt': 'x' }), /must be a \.png/);
   const outside = await makeTree({ 'secret.png': PNG });
   assert.match(await compileError(yaml('name: T', 'steps:', `  - device: { image: { file: ${path.join(outside, 'secret.png')}, to: gallery } }`)), /must be inside the project/);
 });
@@ -133,7 +133,7 @@ test('device steps in flows, on roles, with memory and params', async () => {
     '  - on: bob',
     '    device: { push: { title: "${memory.title} ${params.who}", body: hi } }',
     '  - type ${secrets.c1}',
-  ), { '.appolo/flows/otp.yaml': yaml('steps:', '  - device: { otp: { totp: login_seed, save_as: c1 } }', '  - device: { image: { file: qr.png, to: gallery } }'), '.appolo/flows/qr.png': PNG });
+  ), { '.apollo/flows/otp.yaml': yaml('steps:', '  - device: { otp: { totp: login_seed, save_as: c1 } }', '  - device: { image: { file: qr.png, to: gallery } }'), '.apollo/flows/qr.png': PNG });
   for (const tc of [a!, b!]) assert.deepEqual(tc.runtimeSecrets, ['c1']);
   const push = b!.steps.find((s) => s.kind === 'device' && s.action.type === 'push');
   assert.ok(push && push.kind === 'device');
@@ -146,9 +146,9 @@ test('device steps in flows, on roles, with memory and params', async () => {
 test('a symlinked image pointing outside the project is refused', async () => {
   const { symlinkSync } = await import('node:fs');
   const outside = await makeTree({ 'x.png': PNG });
-  const root = await makeTree({ '.appolo/env/dev.yaml': ENV, '.appolo/tests/t.yaml': yaml('name: T', 'steps:', '  - device: { image: { file: link.png, to: gallery } }') });
-  symlinkSync(path.join(outside, 'x.png'), path.join(root, '.appolo/tests/link.png'));
-  const err = await compileTestFile(path.join(root, '.appolo/tests/t.yaml'), { workspace: workspaceAt(root) }).catch((e: unknown) => e);
+  const root = await makeTree({ '.apollo/env/dev.yaml': ENV, '.apollo/tests/t.yaml': yaml('name: T', 'steps:', '  - device: { image: { file: link.png, to: gallery } }') });
+  symlinkSync(path.join(outside, 'x.png'), path.join(root, '.apollo/tests/link.png'));
+  const err = await compileTestFile(path.join(root, '.apollo/tests/t.yaml'), { workspace: workspaceAt(root) }).catch((e: unknown) => e);
   assert.ok(err instanceof SpecError);
   assert.match(err.message, /must be inside the project/);
 });

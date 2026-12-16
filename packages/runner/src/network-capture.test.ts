@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
-import { CostMeter, LlmClient } from '@appolo/providers';
-import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
-import { SecretVault, type CompiledTest, type DeviceStepAction, type ResolvedStep } from '@appolo/spec';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
+import { CostMeter, LlmClient } from '@apollo-run/providers';
+import { fakeFactory, type FakeStep } from '@apollo-run/providers/testing';
+import { SecretVault, type CompiledTest, type DeviceStepAction, type ResolvedStep } from '@apollo-run/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { runSuite } from './run-suite.js';
 import {
@@ -265,7 +265,7 @@ test('a test stopped by its time limit mid-step still finishes its capture after
 });
 
 test('runSuite: the capture gets the sink dir; a problem is a network run problem (exit 2); a hook factory that throws is an infra error', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-net-suite-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-net-suite-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const tests = ['a', 'b', 'c'].map((id) => compiled({ id, name: id, file: `tests/${id}.yaml`, relativePath: `${id}.yaml`, steps: STEPS.steps }));
   const sinkDirs: string[] = [];
@@ -292,7 +292,7 @@ test('runSuite: the capture gets the sink dir; a problem is a network run proble
 });
 
 test('runSuite: a retry captures into its attempt dir and its problem names the attempt', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-net-retry-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-net-retry-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const test1 = compiled({ steps: [act('Tap Next')], retries: 1 });
   const captureDirs: string[] = [];

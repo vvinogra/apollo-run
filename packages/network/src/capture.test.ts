@@ -5,7 +5,7 @@ import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultSpawner, type ChildHandle, type Clock, type Runner, type Spawner } from '@appolo/devices';
+import { defaultSpawner, type ChildHandle, type Clock, type Runner, type Spawner } from '@apollo-run/devices';
 import {
   allocateLoopbackPort,
   MitmdumpStartError,
@@ -51,7 +51,7 @@ function recordingSpawner(): { spawn: Spawner; calls: { file: string; args: stri
 }
 
 function tmpRoot(): string {
-  return mkdtempSync(path.join(tmpdir(), 'appolo-network-test-'));
+  return mkdtempSync(path.join(tmpdir(), 'apollo-network-test-'));
 }
 
 function fake(mode: string, extra: NetworkCaptureOptions = {}): NetworkCapture {
@@ -401,7 +401,7 @@ test('preflight: parses the version from the real process, and a missing binary 
   const v = await preflightMitmdump({ command: process.execPath, commandArgs: [FAKE] });
   assert.deepEqual([v.major, v.minor, v.patch], [10, 1, 5]);
   await assert.rejects(
-    preflightMitmdump({ command: path.join(tmpdir(), 'appolo-no-such-mitmdump') }),
+    preflightMitmdump({ command: path.join(tmpdir(), 'apollo-no-such-mitmdump') }),
     (e: unknown) => e instanceof MitmdumpUnavailableError && /was not found/.test(e.message) && /pipx install mitmproxy/.test(e.message),
   );
 });

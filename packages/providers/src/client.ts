@@ -75,7 +75,7 @@ export interface LlmClientOptions {
   config?: ProvidersConfig | ProvidersConfigInput;
   /**
    * Trust for `config` (see `ConfigTrustOptions` and SECURITY.md). Defaults to untrusted, like a
-   * workspace `appolo.config.yaml`; a config already loaded with `loadProvidersConfig` keeps the
+   * workspace `apollo.config.yaml`; a config already loaded with `loadProvidersConfig` keeps the
    * trust it was given unless this is set.
    */
   trust?: ConfigTrustOptions;
@@ -165,7 +165,7 @@ function toModelMessages(messages: ChatMessage[], style: CacheStyle): ModelMessa
 }
 
 /**
- * The one way appolo-run talks to a model. Every call is routed by role, bounded by a
+ * The one way apollo-run talks to a model. Every call is routed by role, bounded by a
  * timeout and the caller's AbortSignal, retried on transient errors, priced and charged
  * to the cost meter.
  */
@@ -186,7 +186,7 @@ export class LlmClient implements ModelRouter {
       sleep: opts.runtime?.sleep ?? sleep,
       random: opts.runtime?.random ?? Math.random,
       now: opts.runtime?.now ?? Date.now,
-      warn: opts.runtime?.warn ?? ((m: string) => process.emitWarning(m, 'AppoloProviderWarning')),
+      warn: opts.runtime?.warn ?? ((m: string) => process.emitWarning(m, 'ApolloProviderWarning')),
     };
   }
 

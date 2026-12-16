@@ -1,15 +1,15 @@
 // The run tools end to end through an in-process MCP client: a temp workspace, a fake device pool
-// (FakeApp) and scripted fake models (@appolo/agent/testing), so a run is the real runFromOptions.
+// (FakeApp) and scripted fake models (@apollo-run/agent/testing), so a run is the real runFromOptions.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { DeviceInfo, Driver } from '@appolo/devices';
-import { runFromOptions, type RunFromOptionsResult } from '@appolo/runner';
-import { workspaceAt } from '@appolo/spec';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import type { DeviceInfo, Driver } from '@apollo-run/devices';
+import { runFromOptions, type RunFromOptionsResult } from '@apollo-run/runner';
+import { workspaceAt } from '@apollo-run/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -75,10 +75,10 @@ interface WorldOptions {
 }
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string>, opts: WorldOptions = {}): Promise<World> {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-runs-')));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-runs-')));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
   for (const [rel, text] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
@@ -134,7 +134,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  const client = new Client({ name: 'appolo-mcp-runs-test', version: '0.0.0' });
+  const client = new Client({ name: 'apollo-mcp-runs-test', version: '0.0.0' });
   await client.connect(clientSide);
   w.client = client;
   t.after(async () => {
@@ -184,11 +184,11 @@ test('tools/list: the run tools are listed with their hints', async (t) => {
 
 test('list_tests: ids, files, tags, platforms, params rows and suites; a broken file is a problem, and no secret is needed', async (t) => {
   const w = await world(t, {
-    '.appolo/env/dev.yaml': 'variables:\n  who: Ada\nsecrets:\n  password: ${APP_PASSWORD}\n',
-    '.appolo/tests/login.yaml': 'name: Login as ${variables.who}\ntags: [smoke]\nplatforms: [android]\nsteps:\n  - Type ${secrets.password}\n',
-    '.appolo/tests/cart/add.yaml': 'name: Add\ntags: [cart]\nparams:\n  - { item: apple }\n  - { item: pear }\nsteps:\n  - Add ${params.item}\n',
-    '.appolo/tests/broken.yaml': 'name: Broken\nsteps: 3\n',
-    '.appolo/suites/smoke.yaml': 'name: smoke\ntests: [login.yaml]\n',
+    '.apollo/env/dev.yaml': 'variables:\n  who: Ada\nsecrets:\n  password: ${APP_PASSWORD}\n',
+    '.apollo/tests/login.yaml': 'name: Login as ${variables.who}\ntags: [smoke]\nplatforms: [android]\nsteps:\n  - Type ${secrets.password}\n',
+    '.apollo/tests/cart/add.yaml': 'name: Add\ntags: [cart]\nparams:\n  - { item: apple }\n  - { item: pear }\nsteps:\n  - Add ${params.item}\n',
+    '.apollo/tests/broken.yaml': 'name: Broken\nsteps: 3\n',
+    '.apollo/suites/smoke.yaml': 'name: smoke\ntests: [login.yaml]\n',
   });
   const result = await w.client.callTool({ name: 'list_tests', arguments: {} });
   assert.equal(result.isError, undefined, result.isError ? text(result) : '');
@@ -198,16 +198,16 @@ test('list_tests: ids, files, tags, platforms, params rows and suites; a broken 
     suites: string[]; problems: { file: string | null; message: string }[];
   };
   assert.equal(out.workspace, w.root);
-  assert.equal(out.testsDir, '.appolo/tests');
+  assert.equal(out.testsDir, '.apollo/tests');
   assert.equal(out.env, 'dev');
   assert.deepEqual(out.tests.map((x) => [x.id, x.name, x.file, x.tags, x.platforms, x.params]), [
-    ['cart/add[0]', 'Add [item=apple]', '.appolo/tests/cart/add.yaml', ['cart'], null, { item: 'apple' }],
-    ['cart/add[1]', 'Add [item=pear]', '.appolo/tests/cart/add.yaml', ['cart'], null, { item: 'pear' }],
-    ['login', 'Login as Ada', '.appolo/tests/login.yaml', ['smoke'], ['android'], null],
+    ['cart/add[0]', 'Add [item=apple]', '.apollo/tests/cart/add.yaml', ['cart'], null, { item: 'apple' }],
+    ['cart/add[1]', 'Add [item=pear]', '.apollo/tests/cart/add.yaml', ['cart'], null, { item: 'pear' }],
+    ['login', 'Login as Ada', '.apollo/tests/login.yaml', ['smoke'], ['android'], null],
   ]);
   assert.deepEqual(out.suites, ['smoke']);
   assert.equal(out.problems.length, 1);
-  assert.equal(out.problems[0]!.file, '.appolo/tests/broken.yaml');
+  assert.equal(out.problems[0]!.file, '.apollo/tests/broken.yaml');
 
   const filtered = await w.client.callTool({ name: 'list_tests', arguments: { tags: ['smoke'], platform: 'android' } });
   assert.deepEqual((filtered.structuredContent as typeof out).tests.map((x) => x.id), ['login']);
@@ -216,10 +216,10 @@ test('list_tests: ids, files, tags, platforms, params rows and suites; a broken 
 });
 
 test('run_test: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') });
   let open!: () => void;
   w.gate = new Promise((resolve) => (open = resolve));
-  const started = await call(w, 'run_test', { tests: ['a.yaml', '.appolo/tests/b'] });
+  const started = await call(w, 'run_test', { tests: ['a.yaml', '.apollo/tests/b'] });
   assert.match(started.runId, RUN_ID);
   assert.equal(started.state, 'running');
   assert.equal(started.outcome, null);
@@ -242,7 +242,7 @@ test('run_test: returns a run id at once; get_run with waitS sends progress noti
   assert.equal(status.outcome, 'passed');
   assert.equal(status.exitCode, 0);
   assert.deepEqual(status.totals, { tests: 2, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
-  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['a', 'passed', '.appolo/tests/a.yaml'], ['b', 'passed', '.appolo/tests/b.yaml']]);
+  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['a', 'passed', '.apollo/tests/a.yaml'], ['b', 'passed', '.apollo/tests/b.yaml']]);
   // Only the events.jsonl is listed; the screenshots next to it are counted.
   assert.deepEqual(status.tests[0]!.artifacts, [`artifacts/mcp/${status.runId}/tests/a/events.jsonl`]);
   const shots = (await readdir(path.join(w.root, status.artifactsDir, 'tests', 'a'))).filter((f) => f !== 'events.jsonl');
@@ -271,10 +271,10 @@ test('run_suite: runs a suite by name, narrowed by tests; a failing test is outc
   const w = await world(
     t,
     {
-      '.appolo/tests/a.yaml': TEST_YAML('A'),
-      '.appolo/tests/b.yaml': TEST_YAML('B'),
-      '.appolo/tests/c.yaml': TEST_YAML('C'),
-      '.appolo/suites/smoke.yaml': 'name: smoke\ntests: [a.yaml, b.yaml]\n',
+      '.apollo/tests/a.yaml': TEST_YAML('A'),
+      '.apollo/tests/b.yaml': TEST_YAML('B'),
+      '.apollo/tests/c.yaml': TEST_YAML('C'),
+      '.apollo/suites/smoke.yaml': 'name: smoke\ntests: [a.yaml, b.yaml]\n',
     },
     { scripts: { b: [failed('error banner shown')] } },
   );
@@ -295,10 +295,10 @@ test('run_suite: runs a suite by name, narrowed by tests; a failing test is outc
 
 test('run_test and run_suite take tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem', async (t) => {
   const w = await world(t, {
-    '.appolo/tests/a.yaml': 'name: A\ntags: [smoke, fast]\nsteps:\n  - Tap Next\n',
-    '.appolo/tests/b.yaml': 'name: B\ntags: [smoke]\nsteps:\n  - Tap Next\n',
-    '.appolo/tests/c.yaml': 'name: C\ntags: [slow]\nsteps:\n  - Tap Next\n',
-    '.appolo/suites/smoke.yaml': 'name: smoke\ntests: ["**/*.yaml"]\ntags: [smoke]\n',
+    '.apollo/tests/a.yaml': 'name: A\ntags: [smoke, fast]\nsteps:\n  - Tap Next\n',
+    '.apollo/tests/b.yaml': 'name: B\ntags: [smoke]\nsteps:\n  - Tap Next\n',
+    '.apollo/tests/c.yaml': 'name: C\ntags: [slow]\nsteps:\n  - Tap Next\n',
+    '.apollo/suites/smoke.yaml': 'name: smoke\ntests: ["**/*.yaml"]\ntags: [smoke]\n',
   });
   // With a suite, a test must match one of the suite's tags and one of `tags`.
   const fast = await call(w, 'run_suite', { suite: 'smoke', tags: ['fast'], waitS: 30 });
@@ -320,7 +320,7 @@ test('run_test and run_suite take tags and excludeTags, as --tag and --exclude-t
 });
 
 test('stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') }, { scripts: { a: ['hang'] } });
   const started = await call(w, 'run_test', { tests: ['a', 'b'] });
   await until('the planner to be called', () => w.plannerCalls > 0);
   const running = await call(w, 'get_run', { runId: started.runId });
@@ -339,7 +339,7 @@ test('stop_run cancels gracefully: the current step ends, reports are written, o
 });
 
 test('one run at a time: a second run is refused while the first runs, and allowed once it ended', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/b.yaml': TEST_YAML('B') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') }, { scripts: { a: ['hang'] } });
   const first = await call(w, 'run_test', { tests: ['a'] });
   const second = await w.client.callTool({ name: 'run_suite', arguments: {} });
   assert.equal(second.isError, true);
@@ -350,7 +350,7 @@ test('one run at a time: a second run is refused while the first runs, and allow
 });
 
 test('max_concurrent_runs in the user config allows more runs at once', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_concurrent_runs: 2\n');
   const first = await call(w, 'run_test', { tests: ['a'] });
   const second = await call(w, 'run_test', { tests: ['a'] });
@@ -361,7 +361,7 @@ test('max_concurrent_runs in the user config allows more runs at once', async (t
 
 test('run cost limit: always set, capped by the server limit unless the user config raises it, and enforced', async (t) => {
   const files: Record<string, string> = {};
-  for (const id of ['a', 'b', 'c']) files[`.appolo/tests/${id}.yaml`] = TEST_YAML(id.toUpperCase());
+  for (const id of ['a', 'b', 'c']) files[`.apollo/tests/${id}.yaml`] = TEST_YAML(id.toUpperCase());
   // $1 per million input tokens: each planner call costs $0.02.
   const pricey: FakeStep = { text: JSON.stringify(tapDecision), inputTokens: 20_000 };
   const scripts = { a: [pricey, pricey, done()], b: [pricey, pricey, done()], c: [pricey, pricey, done()] };
@@ -389,7 +389,7 @@ test('run cost limit: always set, capped by the server limit unless the user con
 });
 
 test('run limits: the user config mcp: section is validated; one inside the workspace is ignored', async (t) => {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-limits-')));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-limits-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'config.yaml');
   // No workspace: judged from where it is looked for (no workspace and no checkout above `dir`).
@@ -419,22 +419,22 @@ test('run limits: the user config mcp: section is validated; one inside the work
   assert.deepEqual(unknown.limits, DEFAULT_RUN_LIMITS);
   assert.match(unknown.ignored.join('\n'), /no workspace was loaded and where to look for one is unknown, so its mcp: section is not trusted/);
   // A workspace that does not load, around the config: the directory it would be loaded from counts.
-  await writeFile(path.join(dir, 'appolo.config.yaml'), 'paths: 5\n');
+  await writeFile(path.join(dir, 'apollo.config.yaml'), 'paths: 5\n');
   const broken = await loadRunLimits(file, undefined, { cwd: path.join(dir, 'sub'), home: dir });
   assert.deepEqual(broken.limits, DEFAULT_RUN_LIMITS);
   assert.match(broken.ignored.join('\n'), /inside the workspace \(the directory it would be loaded from\) or its git checkout/);
 });
 
 test('server shutdown aborts the run, waits for it, then releases the device pool; new calls are refused', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   const started = await call(w, 'run_test', { tests: ['a'] });
   await until('the planner to be called', () => w.plannerCalls > 0);
   assert.equal(w.inflight.size, 1, 'the run is tracked, so shutdown waits for it');
-  w.shutdown.abort(new Error('appolo-mcp is shutting down: stdin closed'));
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: stdin closed'));
   await w.inflight.settled();
   assert.equal(w.released.length, 1, 'the test released its device');
   assert.equal(w.poolReleased, true, 'the pool was released after the run ended');
-  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId}: appolo-mcp is shutting down: stdin closed`));
+  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId}: apollo-mcp is shutting down: stdin closed`));
   assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
   const refused = await w.client.callTool({ name: 'get_run', arguments: { runId: started.runId } });
   assert.match(text(refused), /the server is shutting down/);
@@ -443,7 +443,7 @@ test('server shutdown aborts the run, waits for it, then releases the device poo
 test('server cost total: max_server_cost_usd caps what all runs of the server spend together', async (t) => {
   // $1 per million input tokens: each tap costs $0.02 and the done call $0.0001, so a run of `a` spends $0.0401.
   const pricey: FakeStep = { text: JSON.stringify(tapDecision), inputTokens: 20_000 };
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: [pricey, pricey, done()] }, pricing: true });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: [pricey, pricey, done()] }, pricing: true });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 0.085\n');
 
   const first = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
@@ -470,7 +470,7 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
 });
 
 test('server cost total: a running run counts with its whole cost limit', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 3\n');
   const first = await call(w, 'run_test', { tests: ['a'] });
   assert.equal(first.cost.limitUsd, DEFAULT_RUN_LIMITS.maxRunCostUsd);
@@ -494,7 +494,7 @@ test('server cost total: a running run counts with its whole cost limit', async 
 test('run directories are reserved: an existing artifacts/mcp/<id> is never reused, a refused run leaves none', async (t) => {
   const ids = ['20261214-093000-aaaaaa', '20261214-093000-bbbbbb', '20261214-093001-cccccc', '20261214-093002-dddddd'];
   const queue = [...ids];
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] }, runs: { runId: () => queue.shift() ?? ids[0]! } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] }, runs: { runId: () => queue.shift() ?? ids[0]! } });
   const taken = path.join(w.root, 'artifacts', 'mcp', ids[0]!);
   await mkdir(taken, { recursive: true });
   await writeFile(path.join(taken, 'summary.json'), '{"earlier": true}');
@@ -519,13 +519,13 @@ test('run directories are reserved: an existing artifacts/mcp/<id> is never reus
 
 test('shutdown releases the device pool before its bound, even while a run is still ending', async (t) => {
   // closeTimeoutMs 200: the release starts at 100 ms (half the bound, as the bound is short).
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { closeTimeoutMs: 200 });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { closeTimeoutMs: 200 });
   let open!: () => void;
   w.gate = new Promise((resolve) => (open = resolve));
   const started = await call(w, 'run_test', { tests: ['a'] });
   await until('the run to wait for a device', () => w.acquiring > 0);
   const t0 = Date.now();
-  w.shutdown.abort(new Error('appolo-mcp is shutting down: SIGTERM'));
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGTERM'));
   await until('the pool to be released', () => w.poolReleased);
   assert.ok(Date.now() - t0 >= 90, `released after ${Date.now() - t0} ms`);
   const log = w.stderr.join('');
@@ -540,12 +540,12 @@ test('shutdown releases the device pool before its bound, even while a run is st
 });
 
 test('status: per test, only the events.jsonl files are listed, the first attempt\'s and the last two; other artifacts are counted', () => {
-  const root = path.join(tmpdir(), 'appolo-mcp-status');
+  const root = path.join(tmpdir(), 'apollo-mcp-status');
   const run = new Run('20261214-093000-a1b2c3', { tool: 'run_test', tests: ['a'] }, workspaceAt(root), 20);
   const dir = 'artifacts/mcp/20261214-093000-a1b2c3';
   const attempts = [`${dir}/tests/a`, ...[2, 3, 4, 5].map((n) => `${dir}/attempts/${n}/a`)];
   const artifacts = attempts.flatMap((d) => [`${d}/events.jsonl`, ...Array.from({ length: 8 }, (_, i) => `${d}/screenshot-000${i + 1}.png`)]);
-  const verdict = { id: 'a', name: 'A', file: '.appolo/tests/a.yaml', status: 'failed', type: 'assertion', message: 'no', durationMs: 1, costUsd: 0, artifacts };
+  const verdict = { id: 'a', name: 'A', file: '.apollo/tests/a.yaml', status: 'failed', type: 'assertion', message: 'no', durationMs: 1, costUsd: 0, artifacts };
   const result = {
     exitCode: 1,
     cancelled: false,
@@ -569,7 +569,7 @@ test('status: per test, only the events.jsonl files are listed, the first attemp
 });
 
 test('server cost total: the amount a refusal suggests is rounded down, so asking for it is accepted', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { runs: { limits: { maxServerCostUsd: 0.966567 } } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: { limits: { maxServerCostUsd: 0.966567 } } });
   const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 1 } });
   assert.equal(over.isError, true);
   const asked = /: ([\d.]+) USD; ask for ([\d.]+) or less, or leave maxRunCostUsd out to get the smaller of this server's run cost limit \(20 USD\) and what is left$/.exec(text(over));
@@ -584,7 +584,7 @@ test('server cost total: the amount a refusal suggests is rounded down, so askin
 });
 
 test('server cost total: used up only by a running run, the refusal says to wait for it, not to restart', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 20\n  max_concurrent_runs: 2\n');
   const first = await call(w, 'run_test', { tests: ['a'] });
   const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
@@ -603,7 +603,7 @@ test('server cost total: used up only by a running run, the refusal says to wait
 
 test('server cost total: a run whose runner throws counts with its whole cost limit, or its spend if higher', async (t) => {
   let calls = 0;
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, {
     runs: {
       limits: { maxServerCostUsd: 30, maxRunCostUsd: 50 },
       runner: async (opts, deps) => {
@@ -611,7 +611,7 @@ test('server cost total: a run whose runner throws counts with its whole cost li
         if (calls === 1) throw new Error('runner bug before any result');
         if (calls === 2) {
           // A test reports $2.5, then the runner throws: its spend is unknown, so the whole limit counts.
-          const test = { id: 'a', name: 'A', file: path.join(w.root, '.appolo', 'tests', 'a.yaml') };
+          const test = { id: 'a', name: 'A', file: path.join(w.root, '.apollo', 'tests', 'a.yaml') };
           deps.observer?.onResult?.(test as never, { status: 'passed', meteredCostUsd: 2.5, message: null, durationMs: 1 } as never);
           throw new Error('runner bug after a result');
         }
@@ -635,7 +635,7 @@ test('server cost total: a run whose runner throws counts with its whole cost li
 
 test('opt-ins: a tool call cannot grant one (allow is an unknown argument); a run gets only the user-level config\'s allow:', async (t) => {
   const seen: Parameters<typeof runFromOptions>[0][] = [];
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, {
     runs: { runner: async (opts, deps) => { seen.push(opts); return runFromOptions(opts, deps); } },
   });
   const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], allow: ['clear-state'] } });
@@ -654,7 +654,7 @@ test('opt-ins: a tool call cannot grant one (allow is an unknown argument); a ru
 test('a run whose first acquire comes after the late pool release is refused; no second pool is created', async (t) => {
   let calls = 0;
   let refused: string | undefined;
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, {
     closeTimeoutMs: 200,
     runs: {
       runner: async (opts, deps) => {
@@ -675,7 +675,7 @@ test('a run whose first acquire comes after the late pool release is refused; no
   assert.equal(first.outcome, 'passed');
   assert.equal(w.poolsCreated.length, 1, 'the first run created the pool');
   const second = await call(w, 'run_test', { tests: ['a'] });
-  w.shutdown.abort(new Error('appolo-mcp is shutting down: SIGTERM'));
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGTERM'));
   await w.inflight.settled();
   assert.equal(refused, 'the device pool was released: the server is shutting down');
   assert.equal(w.poolsCreated.length, 1, 'createPool was called once');
@@ -686,7 +686,7 @@ test('a run whose first acquire comes after the late pool release is refused; no
 
 test('a late shutdown with no device pool says so, and creates none', async (t) => {
   let refused: string | undefined;
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, {
     closeTimeoutMs: 200,
     runs: {
       runner: async (_opts, deps) => {
@@ -701,7 +701,7 @@ test('a late shutdown with no device pool says so, and creates none', async (t) 
     },
   });
   await call(w, 'run_test', { tests: ['a'] });
-  w.shutdown.abort(new Error('appolo-mcp is shutting down: SIGTERM'));
+  w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGTERM'));
   await w.inflight.settled();
   const log = w.stderr.join('');
   assert.match(log, /1 run\(s\) still ending 100 ms after shutdown began; no device pool to release, and none is created from now on/);
@@ -712,7 +712,7 @@ test('a late shutdown with no device pool says so, and creates none', async (t) 
 });
 
 test('calls at once: one run at a time holds when run calls arrive together', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   const results = await Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } })));
   const started = results.filter((r) => !r.isError).map((r) => (r.structuredContent as RunStatus).runId);
   assert.equal(started.length, 1, results.map((r) => (r.isError ? text(r) : 'started')).join('\n'));
@@ -723,7 +723,7 @@ test('calls at once: one run at a time holds when run calls arrive together', as
 });
 
 test('calls at once: the server cost total holds when run calls arrive together', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 4\n');
   const runAll = (args: Record<string, unknown>): Promise<CallResult[]> =>
     Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], ...args } })));
@@ -764,8 +764,8 @@ test('secrets: env secret values never appear in results; the server redacts the
   const w = await world(
     t,
     {
-      '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
-      '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Type ${secrets.password} into the field\n',
+      '.apollo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+      '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Type ${secrets.password} into the field\n',
     },
     { scripts: { a: [failed(`the screen shows ${SECRET} in clear text`)] }, env: { APP_PASSWORD: SECRET }, tools: [...BUILTIN_TOOLS, echo] },
   );
@@ -786,11 +786,11 @@ test('status: a test skipped for the platform is listed once with its reason (sc
   const w = await world(
     t,
     {
-      '.appolo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
-      '.appolo/tests/a.yaml': TEST_YAML('A'),
-      '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+      '.apollo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+      '.apollo/tests/a.yaml': TEST_YAML('A'),
+      '.apollo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
       // The skip reason names this role: a value from the test file that is also a secret.
-      '.appolo/tests/pair.yaml': `name: P\ndevices:\n  alice: {}\n  ${SECRET}: { platform: ios }\nsteps:\n  - Tap Next\n`,
+      '.apollo/tests/pair.yaml': `name: P\ndevices:\n  alice: {}\n  ${SECRET}: { platform: ios }\nsteps:\n  - Tap Next\n`,
     },
     { env: { APP_PASSWORD: SECRET } },
   );
@@ -801,9 +801,9 @@ test('status: a test skipped for the platform is listed once with its reason (sc
   assert.equal(w.acquired, 1, 'only the selected test leased a device');
   assert.deepEqual(status.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type, x.file]), [
-    ['a', 'passed', null, '.appolo/tests/a.yaml'],
-    ['face-id', 'skipped', 'platform', '.appolo/tests/face-id.yaml'],
-    ['pair', 'skipped', 'platform', '.appolo/tests/pair.yaml'],
+    ['a', 'passed', null, '.apollo/tests/a.yaml'],
+    ['face-id', 'skipped', 'platform', '.apollo/tests/face-id.yaml'],
+    ['pair', 'skipped', 'platform', '.apollo/tests/pair.yaml'],
   ]);
   assert.deepEqual(status.tests.slice(1).map((x) => x.message), [
     'test runs on ios only; the device is android',
@@ -814,7 +814,7 @@ test('status: a test skipped for the platform is listed once with its reason (sc
   assert.deepEqual(summary.tests.map((x) => [x.id, x.type]), [['a', null], ['face-id', 'platform'], ['pair', 'platform']]);
   assert.match(await readFile(path.join(w.root, status.reports!.junit), 'utf8'), /<testsuite name="proj" tests="3" failures="0" errors="0" skipped="2"/);
 
-  // Only a skipped test: nothing ran, exit 2 as `appolo run` (no tests), and the test is still listed.
+  // Only a skipped test: nothing ran, exit 2 as `apollo run` (no tests), and the test is still listed.
   const only = await call(w, 'run_test', { tests: ['face-id'], platform: 'android', waitS: 30 });
   assert.deepEqual([only.outcome, only.exitCode], ['error', 2]);
   assert.deepEqual(only.tests.map((x) => [x.id, x.status, x.type, x.message]), [['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android']]);
@@ -837,7 +837,7 @@ test('status: without a platform, a test for a platform the pool lists no device
   };
   const w = await world(
     t,
-    { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
+    { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
     { runs: { createPool: () => pool } },
   );
   const reason = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
@@ -865,7 +865,7 @@ test('status: a device the server\'s pool quarantined after a failed reset is no
   };
   const w = await world(
     t,
-    { '.appolo/tests/a.yaml': TEST_YAML('A'), '.appolo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
+    { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/face-id.yaml': 'name: F\nplatforms: [ios]\nsteps:\n  - Tap Next\n' },
     { runs: { createPool: () => pool } },
   );
   const reason = 'test runs on ios only; no usable ios device (sim-1 is quarantined: its reset failed; check it, then restart the server to use it again); '
@@ -877,7 +877,7 @@ test('status: a device the server\'s pool quarantined after a failed reset is no
 });
 
 test('arguments: paths, names and numbers are validated before anything runs', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   for (const [name, args] of [
     ['run_test', { tests: [] }],
     ['run_test', { tests: ['../outside'] }],
@@ -907,7 +907,7 @@ test('arguments: paths, names and numbers are validated before anything runs', a
 });
 
 test('a spec problem is a finished run with exit code 2 and the problem, not a tool error', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const status = await call(w, 'run_test', { tests: ['nope'], waitS: 30 });
   assert.equal(status.outcome, 'error');
   assert.equal(status.exitCode, 2);
@@ -926,9 +926,9 @@ test('app install: a run installs the env\'s app_file on each leased device, onc
   };
   const pool: McpPool = { list: async () => [device.device], acquire: async () => device, release: async () => {} };
   const w = await world(t, {
-    '.appolo/tests/a.yaml': TEST_YAML('A'),
-    '.appolo/tests/b.yaml': TEST_YAML('B'),
-    '.appolo/env/dev.yaml': `app:\n  ios: ${SHOP_APP}\napp_file:\n  ios: ../../build/Shop.app\n`,
+    '.apollo/tests/a.yaml': TEST_YAML('A'),
+    '.apollo/tests/b.yaml': TEST_YAML('B'),
+    '.apollo/env/dev.yaml': `app:\n  ios: ${SHOP_APP}\napp_file:\n  ios: ../../build/Shop.app\n`,
     'build/Shop.app/Info.plist': 'plist',
   }, { runs: { createPool: () => pool } });
 

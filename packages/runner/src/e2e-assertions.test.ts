@@ -1,12 +1,12 @@
 // End-to-end tests of deterministic assertions deciding test verdicts
 // (openspec/specs/assertions): compiled tests run through runTest and the
-// default assertion runner against a stateful fake app (@appolo/agent/testing) with a scripted fake
+// default assertion runner against a stateful fake app (@apollo-run/agent/testing) with a scripted fake
 // planner. Time is a fake clock, so the assertion's poll interval and timeout are deterministic.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { CostMeter } from '@appolo/providers';
-import { SecretVault, type Assertion, type CompiledTest, type ResolvedStep } from '@appolo/spec';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppHooks, type FakeAppSpec, type FakeCall, type FakeStep } from '@appolo/agent/testing';
+import type { CostMeter } from '@apollo-run/providers';
+import { SecretVault, type Assertion, type CompiledTest, type ResolvedStep } from '@apollo-run/spec';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppHooks, type FakeAppSpec, type FakeCall, type FakeStep } from '@apollo-run/agent/testing';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';
 

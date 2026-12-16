@@ -1,5 +1,5 @@
 {
-  "name": "@appolo/providers",
+  "name": "@apollo-run/providers",
   "version": "0.0.0",
   "private": true,
   "type": "module",

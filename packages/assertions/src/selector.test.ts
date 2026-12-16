@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHierarchy, type UiNode } from '@appolo/devices';
+import { parseHierarchy, type UiNode } from '@apollo-run/devices';
 import { findNodes, isOnScreen, parseSelector, SelectorSyntaxError } from './selector.js';
 import { node } from './test-helpers.js';
 

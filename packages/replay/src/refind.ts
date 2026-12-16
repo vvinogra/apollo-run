@@ -1,5 +1,5 @@
-import { actionable, visibleCentre } from '@appolo/agent';
-import type { Point, UiNode } from '@appolo/devices';
+import { actionable, visibleCentre } from '@apollo-run/agent';
+import type { Point, UiNode } from '@apollo-run/devices';
 import type { CachedSelector } from './schema.js';
 
 /**

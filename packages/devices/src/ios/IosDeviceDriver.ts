@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { driverRoot } from '../core/driver-root.js';
-import { InstallPolicy, assertDeepLink } from '@appolo/security';
+import { InstallPolicy, assertDeepLink } from '@apollo-run/security';
 import type { DriverAction, InstallAppOptions, InstalledApp } from '../types.js';
 import { DriverActionError, DriverNotReadyError } from '../types.js';
 import { GrpcDriverBase, type BaseDriverOptions } from '../core/base-driver.js';
@@ -48,14 +48,14 @@ const CLEANUP_DEVICECTL_MS = 5_000;
 export interface IosDeviceArtifacts {
   /** The `.xctestrun` written by `scripts/build-drivers-ios.sh --device`. */
   xctestrun: string;
-  /** The signed runner bundle (`Debug-iphoneos/appolo-ios-test-Runner.app`) next to it. */
+  /** The signed runner bundle (`Debug-iphoneos/apollo-ios-test-Runner.app`) next to it. */
   runnerApp: string;
-  /** SHA-256 of the runner bundle tree. Default: APPOLO_IOS_DEVICE_RUNNER_SHA256 or the sidecar manifest. */
+  /** SHA-256 of the runner bundle tree. Default: APOLLO_IOS_DEVICE_RUNNER_SHA256 or the sidecar manifest. */
   runnerSha256?: string;
   /**
    * Bundle id of the runner app. Default: `TestHostBundleIdentifier` from the
    * `.xctestrun` (it differs from the simulator's when the build used
-   * APPOLO_IOS_BUNDLE_ID_PREFIX), else `app.appolo.iosUITests.xctrunner`.
+   * APOLLO_IOS_BUNDLE_ID_PREFIX), else `app.apollo.iosUITests.xctrunner`.
    */
   runnerBundleId?: string;
 }
@@ -91,17 +91,17 @@ export interface IosDeviceDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
   pickDevicePort?: () => number;
 }
 
-/** Locate the device build: APPOLO_IOS_DEVICE_XCTESTRUN, else the first `.xctestrun` in the device derived data. */
+/** Locate the device build: APOLLO_IOS_DEVICE_XCTESTRUN, else the first `.xctestrun` in the device derived data. */
 export function resolveIosDeviceArtifacts(env: NodeJS.ProcessEnv = process.env): IosDeviceArtifacts {
   const root = driverRoot(import.meta.url);
   const products = join(root, 'drivers/ios/.derived-data-device/Build/Products');
-  let xctestrun = env['APPOLO_IOS_DEVICE_XCTESTRUN'];
+  let xctestrun = env['APOLLO_IOS_DEVICE_XCTESTRUN'];
   if (!xctestrun) {
     const found = existsSync(products) ? readdirSync(products).filter((f) => f.endsWith('.xctestrun')).sort() : [];
-    xctestrun = join(products, found[0] ?? 'appolo-ios.xctestrun');
+    xctestrun = join(products, found[0] ?? 'apollo-ios.xctestrun');
   }
-  const runnerApp = join(dirname(xctestrun), 'Debug-iphoneos', 'appolo-ios-test-Runner.app');
-  return { xctestrun, runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_DEVICE_RUNNER_SHA256']) };
+  const runnerApp = join(dirname(xctestrun), 'Debug-iphoneos', 'apollo-ios-test-Runner.app');
+  return { xctestrun, runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APOLLO_IOS_DEVICE_RUNNER_SHA256']) };
 }
 
 /** Known xcodebuild failures on devices, mapped to what the user should do. `permanent`: a retry cannot help. */
@@ -115,7 +115,7 @@ const HINTS: { re: RegExp; hint: string; permanent: boolean }[] = [
   { re: /Developer Mode (is )?(disabled|off|not enabled)|enable Developer Mode/i,
     hint: 'turn on Developer Mode: Settings > Privacy & Security > Developer Mode', permanent: true },
   { re: /No signing certificate|requires a development team|provisioning profile|Code ?Sign(ing)? Error|errSecInternalComponent/i,
-    hint: 'signing failed: rebuild the runner with APPOLO_IOS_TEAM_ID set (see docs/ios-real-devices.md)', permanent: true },
+    hint: 'signing failed: rebuild the runner with APOLLO_IOS_TEAM_ID set (see docs/ios-real-devices.md)', permanent: true },
   { re: /Unable to find a destination|\bdevice is busy\b|still preparing|Preparing .* for development/i,
     hint: 'Xcode cannot use the device yet: wait until Xcode has finished preparing it', permanent: false },
 ];
@@ -183,7 +183,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   protected async setup(signal: AbortSignal): Promise<void> {
     const { xctestrun, runnerApp } = this.artifacts;
     if (!existsSync(xctestrun) || !existsSync(runnerApp)) {
-      throw new DriverNotReadyError('install_failed', `iOS device runner not found (${xctestrun}): build it with scripts/build-drivers-ios.sh --device or set APPOLO_IOS_DEVICE_XCTESTRUN`);
+      throw new DriverNotReadyError('install_failed', `iOS device runner not found (${xctestrun}): build it with scripts/build-drivers-ios.sh --device or set APOLLO_IOS_DEVICE_XCTESTRUN`);
     }
     this.runnerBundleId = this.artifacts.runnerBundleId ?? runnerBundleIdFromXctestrun(xctestrun) ?? IOS_DRIVER_RUNNER_BUNDLE_ID;
     try {
@@ -265,7 +265,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     const session = join(dir, `session-${n}.xctestrun`);
     try {
       writeSessionXctestrun(this.artifacts.xctestrun, session, {
-        port: String(this.devicePort), appoloToken: this.sessionToken, appoloDeviceId: this.udid,
+        port: String(this.devicePort), apolloToken: this.sessionToken, apolloDeviceId: this.udid,
       });
     } catch (e) {
       if (e instanceof XctestrunError) throw new DriverNotReadyError('install_failed', e.message, { cause: e });
@@ -471,7 +471,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
   private async clearState(bundleId: string, signal?: AbortSignal): Promise<void> {
     const file = this.installed.get(bundleId);
     if (!file) {
-      throw new DriverActionError('launch_app', `clearState for ${bundleId} on a real iOS device needs the app to be installed by appolo-run from a file in this run (set app_file.ios in the env), so it can be reinstalled`);
+      throw new DriverActionError('launch_app', `clearState for ${bundleId} on a real iOS device needs the app to be installed by apollo-run from a file in this run (set app_file.ios in the env), so it can be reinstalled`);
     }
     try {
       await this.devicectl.uninstall(this.udid, bundleId, signal);

@@ -11,7 +11,7 @@ import type { Env, ProviderSettings } from './config.js';
 import type { ModelRef, ProviderKind } from './types.js';
 
 /**
- * This file is the only place in appolo-run that knows vendor SDKs.
+ * This file is the only place in apollo-run that knows vendor SDKs.
  * Everything else talks to `LlmClient` with a role.
  */
 
@@ -67,7 +67,7 @@ function requireKey(ref: ModelRef, settings: ProviderSettings, env: Env, ...name
 /** Called once per model when a setting is ignored (e.g. GOOGLE_VERTEX_API_KEY). */
 export type AdapterWarn = (message: string) => void;
 
-const defaultWarn: AdapterWarn = (m) => process.emitWarning(m, 'AppoloProviderWarning');
+const defaultWarn: AdapterWarn = (m) => process.emitWarning(m, 'ApolloProviderWarning');
 
 export function capabilitiesFor(kind: ProviderKind, ref: ModelRef, settings: ProviderSettings): ProviderCapabilities {
   const cacheOn = settings.promptCache !== false;
@@ -135,7 +135,7 @@ export const defaultModelFactory: ModelFactory = (ref, settings, env, warn = def
       const location = settings.location ?? env.GOOGLE_VERTEX_LOCATION ?? env.GOOGLE_CLOUD_LOCATION ?? 'global';
       if (!project) throw new ConfigError('google-vertex: set models.providers.google-vertex.project or GOOGLE_VERTEX_PROJECT');
       if (env.GOOGLE_VERTEX_API_KEY) {
-        warn('google-vertex: GOOGLE_VERTEX_API_KEY is ignored; appolo-run uses Application Default Credentials for Vertex AI (express-mode API keys are not supported).');
+        warn('google-vertex: GOOGLE_VERTEX_API_KEY is ignored; apollo-run uses Application Default Credentials for Vertex AI (express-mode API keys are not supported).');
       }
       const keyFilename = env.GOOGLE_APPLICATION_CREDENTIALS;
       const googleAuthOptions = keyFilename ? { keyFilename } : {};

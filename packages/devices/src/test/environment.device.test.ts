@@ -15,12 +15,12 @@ import { DriverActionError } from '../types.js';
  * On-device checks of the environment actions (openspec/specs/environment-actions) and the
  * capture proxy (openspec/specs/network-capture) on a real Android emulator: what each action changes on the
  * device is read back with adb, not taken from the driver's word. Skipped unless a device is named:
- *   APPOLO_SMOKE_ANDROID=emulator-5554 npm test -w @appolo/devices
+ *   APOLLO_SMOKE_ANDROID=emulator-5554 npm test -w @apollo-run/devices
  * CI runs it in .github/workflows/devices.yml. The emulator there has no fingerprint enrolled, so
  * the biometric check expects the driver's enrolment error.
  */
-const serial = process.env['APPOLO_SMOKE_ANDROID'];
-const skip = !serial && 'set APPOLO_SMOKE_ANDROID=<serial>';
+const serial = process.env['APOLLO_SMOKE_ANDROID'];
+const skip = !serial && 'set APOLLO_SMOKE_ANDROID=<serial>';
 const run = promisify(execFile);
 
 /** The same adb as the driver's, so a second adb version never restarts the server under it. */
@@ -81,18 +81,18 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
     helperInstall: { consent: true },
   }).start();
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-env-device-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-env-device-'));
   try {
     await t.test('send_push posts a shell notification the device lists', async () => {
-      const title = `appolo push ${Date.now()}`;
+      const title = `apollo push ${Date.now()}`;
       await driver.perform({ type: 'send_push', appId: 'com.android.settings', title, body: 'from the on-device test' });
       await until(() => shell('dumpsys', 'notification', '--noredact'), (out) => out.includes(title), 'the notification is posted');
     });
 
     await t.test('send_push to an app without a receiver for the action fails with the receiver hint', async () => {
       await assert.rejects(
-        driver.perform({ type: 'send_push', appId: 'com.android.settings', title: 't', body: 'b', androidAction: 'app.appolo.test.NO_SUCH_PUSH' }),
-        (e: unknown) => e instanceof DriverActionError && /has no receiver for app\.appolo\.test\.NO_SUCH_PUSH/.test(e.message),
+        driver.perform({ type: 'send_push', appId: 'com.android.settings', title: 't', body: 'b', androidAction: 'app.apollo.test.NO_SUCH_PUSH' }),
+        (e: unknown) => e instanceof DriverActionError && /has no receiver for app\.apollo\.test\.NO_SUCH_PUSH/.test(e.message),
       );
     });
 
@@ -115,10 +115,10 @@ test('environment actions on an Android emulator', { skip }, async (t) => {
       writeFileSync(file, bytes);
       await driver.perform({ type: 'inject_image', path: file, to: 'gallery' });
       // The driver names the copy after its content (ImageStage): look for exactly this image.
-      const name = `appolo-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.png`;
+      const name = `apollo-${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.png`;
       const listed = await shell('content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name:relative_path', '--where', `"_display_name='${name}'"`);
       assert.match(listed, new RegExp(`_display_name=${name.replace('.', '\\.')}`), `indexed: ${listed}`);
-      assert.match(listed, /relative_path=Pictures\/appolo\//, 'the image sits in Pictures/appolo/');
+      assert.match(listed, /relative_path=Pictures\/apollo\//, 'the image sits in Pictures/apollo/');
     });
 
     await t.test('biometric without an enrolled finger fails with the enrolment hint', async () => {

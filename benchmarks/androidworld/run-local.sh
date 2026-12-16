@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs AndroidWorld with appolo-run on this machine (see benchmarks/androidworld/README.md).
+# Runs AndroidWorld with apollo-run on this machine (see benchmarks/androidworld/README.md).
 #
-# Usage: benchmarks/androidworld/run-local.sh [run_appolo.py flags...]
+# Usage: benchmarks/androidworld/run-local.sh [run_apollo.py flags...]
 #   e.g. benchmarks/androidworld/run-local.sh --tasks=ContactsAddContact,ClockStopWatchRunning
 #
 # Before: an emulator is running, started with -grpc 8554 (README, step 2), and the LLM key for the
@@ -11,13 +11,13 @@
 # The first run on a new emulator installs AndroidWorld's apps (--perform_emulator_setup), which
 # takes several minutes. Later runs skip that unless AW_SETUP=1.
 #
-# Settings (environment): AW_HOME (default ~/.cache/appolo-androidworld) holds the Python venv and
+# Settings (environment): AW_HOME (default ~/.cache/apollo-androidworld) holds the Python venv and
 # the android_world checkout; AW_SERIAL (default emulator-5554) picks the emulator; AW_PYTHON picks
 # the Python 3.11 to build the venv with.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-AW_HOME="${AW_HOME:-$HOME/.cache/appolo-androidworld}"
+AW_HOME="${AW_HOME:-$HOME/.cache/apollo-androidworld}"
 AW_SHA=55ddaf5edc6f6c25673aed343907d5b9dca66f84  # android_world commit the harness was written against
 SERIAL="${AW_SERIAL:-emulator-5554}"
 PORT="${SERIAL#emulator-}"
@@ -45,7 +45,7 @@ if [ "$mcp_agent" = 0 ] && [ "$summarize_only" = 0 ] &&
   die "no LLM key in the environment: export ANTHROPIC_API_KEY (or OPENAI_API_KEY / GEMINI_API_KEY) first"
 fi
 
-# 1. appolo: build once (and again after a pull, with AW_REBUILD=1).
+# 1. apollo: build once (and again after a pull, with AW_REBUILD=1).
 if [ ! -f "$ROOT/packages/cli/dist/bin.js" ] || [ "${AW_REBUILD:-}" = 1 ]; then
   (cd "$ROOT" && npm ci && npm run build)
 fi
@@ -83,8 +83,8 @@ adb -s "$SERIAL" root > /dev/null || die "adb root failed: use a Google APIs sys
 adb -s "$SERIAL" wait-for-device
 
 status=0
-"$AW_HOME/venv/bin/python" "$ROOT/benchmarks/androidworld/run_appolo.py" \
-  --appolo_bin "$ROOT/packages/cli/dist/bin.js" \
+"$AW_HOME/venv/bin/python" "$ROOT/benchmarks/androidworld/run_apollo.py" \
+  --apollo_bin "$ROOT/packages/cli/dist/bin.js" \
   --adb_path "$(command -v adb)" \
   --console_port "$PORT" \
   ${setup[@]+"${setup[@]}"} \

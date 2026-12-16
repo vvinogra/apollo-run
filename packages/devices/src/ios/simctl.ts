@@ -1,10 +1,10 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: injected runner, argument arrays only (finalrun's
+// Modified by apollo-run: injected runner, argument arrays only (finalrun's
 // `bash -c "xcrun simctl listapps <id> | plutil"` is replaced by two runs with
 // stdin), and failures surface as errors.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
-import type { RunOptions, RunResult } from '@appolo/security';
+import type { RunOptions, RunResult } from '@apollo-run/security';
 import { defaultRunner, type Runner } from '../core/process.js';
 
 export interface SimDevice { udid: string; name: string; state: string; runtime: string; osVersion: string; isAvailable: boolean }

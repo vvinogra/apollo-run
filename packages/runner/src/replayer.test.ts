@@ -1,15 +1,15 @@
 // The replay-cache replayer and self-heal (openspec/specs/replay-cache; tasks 1.3 and 1.4 of the
 // archived change openspec/changes/archive/2026-12-13-add-replay-cache): compiled tests run twice
-// through runTest against a stateful fake app (@appolo/agent/testing) with a scripted fake planner;
+// through runTest against a stateful fake app (@apollo-run/agent/testing) with a scripted fake planner;
 // the second run replays cached steps without model calls, re-finding each selector on the live screen.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { CostMeter } from '@appolo/providers';
-import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { CACHE_SCHEMA_VERSION, MemoryReplayCache, parseCacheFile, refind, stepKeys, type CacheScope, type CachedStep, type PutResult, type ReplayCache } from '@appolo/replay';
-import { SecretVault, type CompiledTest, type ResolvedStep } from '@appolo/spec';
-import type { StepAction } from '@appolo/agent';
-import type { Driver, DriverAction, StableObservation, UiNode } from '@appolo/devices';
+import type { CostMeter } from '@apollo-run/providers';
+import { FakeApp, SHOP_APP, fakeLlm, loginApp, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import { CACHE_SCHEMA_VERSION, MemoryReplayCache, parseCacheFile, refind, stepKeys, type CacheScope, type CachedStep, type PutResult, type ReplayCache } from '@apollo-run/replay';
+import { SecretVault, type CompiledTest, type ResolvedStep } from '@apollo-run/spec';
+import type { StepAction } from '@apollo-run/agent';
+import type { Driver, DriverAction, StableObservation, UiNode } from '@apollo-run/devices';
 import { RunBudget, type Clock, type RunBudgetConfig } from './budget.js';
 import { formatBudgetSummary, runBudgetReport, testBudgetReport } from './budget-report.js';
 import { cacheStepText, healEntry, type CacheMode, type RecordedStep } from './recorder.js';

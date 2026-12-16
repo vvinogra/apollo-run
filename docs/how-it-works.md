@@ -1,28 +1,28 @@
-# How appolo-run works
+# How apollo-run works
 
 This page walks through a run from the YAML file to the reports, then covers the two ways a coding
-agent can use appolo-run over MCP. Each section links to the package README that has the details,
+agent can use apollo-run over MCP. Each section links to the package README that has the details,
 and `openspec/specs/` holds the requirements each part implements.
 
 ```
- .appolo/tests/*.yaml ──► @appolo/spec ──► @appolo/runner ──► @appolo/agent ──► @appolo/devices ──► drivers/
+ .apollo/tests/*.yaml ──► @apollo-run/spec ──► @apollo-run/runner ──► @apollo-run/agent ──► @apollo-run/devices ──► drivers/
   tests, flows, env,       load, compile,    plan the run,      observe, plan,     Driver interface,    gRPC servers on
   suites                   secrets vault     lease devices,     ground, act,       device pool          the device or
                                              budgets, replay,   verify                                  simulator
                                              reports
                                                  │                  │
                                                  ▼                  ▼
-                                    junit.xml, summary.json,   @appolo/providers
+                                    junit.xml, summary.json,   @apollo-run/providers
                                     events.jsonl, video, HAR   (any LLM, per role)
 ```
 
 ## 1. The workspace
 
-A workspace is the nearest directory, walking up from where you run `appolo`, that holds `.appolo/`
-or `appolo.config.yaml`:
+A workspace is the nearest directory, walking up from where you run `apollo`, that holds `.apollo/`
+or `apollo.config.yaml`:
 
 ```
-.appolo/
+.apollo/
   tests/    test files (*.yaml), any depth
   flows/    reusable sub-flows
   env/      env files: app ids, app builds, variables, secrets
@@ -30,8 +30,8 @@ or `appolo.config.yaml`:
   cache/    the replay cache (written by runs)
 ```
 
-`appolo.config.yaml` can move the tests, flows, env and suites folders (`paths:`; the cache stays
-in `.appolo/cache`) and hold a `models:` section. The full
+`apollo.config.yaml` can move the tests, flows, env and suites folders (`paths:`; the cache stays
+in `.apollo/cache`) and hold a `models:` section. The full
 example workspace is in [`examples/`](../examples).
 
 ## 2. The test DSL
@@ -47,7 +47,7 @@ timeout_s: 180                # wall-clock limit per attempt
 max_cost_usd: 0.30            # model spend limit per attempt
 retries: 1
 setup:
-  - flow: open-app            # inline .appolo/flows/open-app.yaml
+  - flow: open-app            # inline .apollo/flows/open-app.yaml
 steps:
   - Tap "Sign in"
   - Enter ${secrets.email} in the email field
@@ -122,16 +122,16 @@ report. The replay cache is off for multi-device tests and for tests that use `r
 
 ### Env files and suites
 
-An env file (`.appolo/env/dev.yaml`, chosen with `--env`) holds the app id per platform, the app
+An env file (`.apollo/env/dev.yaml`, chosen with `--env`) holds the app id per platform, the app
 build under test (`app_file`), plain `variables`, `secrets` as `${ENV_VAR}` references and email
-`inboxes`. A suite file (`.appolo/suites/smoke.yaml`) selects tests by path, glob and tag.
+`inboxes`. A suite file (`.apollo/suites/smoke.yaml`) selects tests by path, glob and tag.
 
 Details: [packages/spec/README.md](../packages/spec/README.md).
 
 ## 3. Devices and drivers
 
-`appolo run` finds devices through the device pool in `@appolo/devices`. Each one is driven by a
-small gRPC server that runs on the device and speaks `proto/appolo/driver.proto`:
+`apollo run` finds devices through the device pool in `@apollo-run/devices`. Each one is driven by a
+small gRPC server that runs on the device and speaks `proto/apollo/driver.proto`:
 
 | Device | Driver | Started with | Notes |
 | --- | --- | --- | --- |
@@ -148,28 +148,28 @@ How a device is chosen:
   connected it is skipped, with a reason that says what to connect or boot.
 - `--shards N` runs up to N tests at once, each on its own device, with one merged report.
 
-Leases use lock files, so two `appolo` processes on one machine never drive the same device. A
+Leases use lock files, so two `apollo` processes on one machine never drive the same device. A
 test that stopped part-way (a timeout, a cancel, an error) resets its device when it gives it
 back; a device whose reset fails is not used again in that run.
 
-The driver is installed on the device only with your consent: set `APPOLO_ALLOW_HELPER_INSTALL=1`.
+The driver is installed on the device only with your consent: set `APOLLO_ALLOW_HELPER_INSTALL=1`.
 Its SHA-256 must match the pinned value before it is installed. Build the drivers with
 `scripts/build-drivers-android.sh` and `scripts/build-drivers-ios.sh`
-([drivers/README.md](../drivers/README.md)). When the env file names `app_file`, `appolo run`
+([drivers/README.md](../drivers/README.md)). When the env file names `app_file`, `apollo run`
 installs that build once on each device it leases (skip it with `--no-install`).
 
 Details: [packages/devices/README.md](../packages/devices/README.md).
 
 ## 4. Models
 
-Every model call goes through `@appolo/providers`, which picks a model per role: `planner`,
+Every model call goes through `@apollo-run/providers`, which picks a model per role: `planner`,
 `grounder` and `verifier` (`models.roles` also accepts `summarizer`, which nothing calls yet). There
-is no built-in default: set `models.default` (or `APPOLO_MODEL`), or a run stops with a config error. Model ids are `provider/model`: `anthropic/...`,
+is no built-in default: set `models.default` (or `APOLLO_MODEL`), or a run stops with a config error. Model ids are `provider/model`: `anthropic/...`,
 `openai/...`, `google/...`, `google-vertex/...`, `amazon-bedrock/...`, `ollama/...`, or any
 OpenAI-compatible endpoint you name. API keys come from environment variables, never from a file.
 
 ```yaml
-# ~/.config/appolo/config.yaml (trusted) or the workspace appolo.config.yaml (untrusted)
+# ~/.config/apollo/config.yaml (trusted) or the workspace apollo.config.yaml (untrusted)
 models:
   default: anthropic/claude-sonnet-5-5
   roles:
@@ -183,7 +183,7 @@ opt-ins. Details: [packages/providers/README.md](../packages/providers/README.md
 
 ## 5. The agent loop
 
-Each plain-language step is one goal for the agent (`@appolo/agent`). The loop repeats:
+Each plain-language step is one goal for the agent (`@apollo-run/agent`). The loop repeats:
 
 1. **Observe.** Wait until the screen is stable (screenshot hashes stop changing), then read the
    screenshot, the UI hierarchy and the foreground app. The hierarchy becomes a compact element
@@ -224,7 +224,7 @@ Teardown runs under its own budget. Spend against each limit is in the reports.
 
 ## 7. Replay cache and self-heal
 
-When a test passes, the runner stores each step's resolved actions in `.appolo/cache/`, under a key
+When a test passes, the runner stores each step's resolved actions in `.apollo/cache/`, under a key
 that chains the step texts with the test, platform, screen size and the sha256 of the app build
 (`app_file`). The next run replays those actions with no model call:
 
@@ -241,7 +241,7 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 
 ## 8. Reports
 
-`appolo run` writes to `--artifacts` (default `./artifacts`):
+`apollo run` writes to `--artifacts` (default `./artifacts`):
 
 | File | What |
 | --- | --- |
@@ -256,7 +256,7 @@ Exit codes: `0` passed, `1` a test failed, `2` a config or infrastructure error 
 run, or a run where every test was skipped), `130` a second Ctrl-C. A test that passes on a retry
 is reported as flaky; `--strict` counts it as failed.
 
-**Report viewer.** `@appolo/report-web` serves an artifacts directory on 127.0.0.1 with a random
+**Report viewer.** `@apollo-run/report-web` serves an artifacts directory on 127.0.0.1 with a random
 token: the runs, each test's step timeline with screenshots, the video in step with the steps, the
 Network panel, and live progress of a run still going. There is no CLI command for it yet; start
 it from a built checkout:
@@ -278,47 +278,47 @@ Details: [packages/report-web/README.md](../packages/report-web/README.md),
 ## 9. The CLI
 
 ```bash
-appolo run                                   # every test, default env (dev)
-appolo run auth/login.yaml --env staging     # one test
-appolo run --suite smoke --platform android  # a suite on Android only
-appolo run --tag smoke --exclude-tag slow --shards 2 --retries 1
-appolo run --profile pro --record-video --capture-network
-appolo run --allow biometrics,deep-links     # agent opt-ins for this run
+apollo run                                   # every test, default env (dev)
+apollo run auth/login.yaml --env staging     # one test
+apollo run --suite smoke --platform android  # a suite on Android only
+apollo run --tag smoke --exclude-tag slow --shards 2 --retries 1
+apollo run --profile pro --record-video --capture-network
+apollo run --allow biometrics,deep-links     # agent opt-ins for this run
 ```
 
-`appolo --help` lists every flag. Install it with `npm install -g appolo-run` (or `npx appolo-run`),
+`apollo --help` lists every flag. Install it with `npm install -g apollo-run` (or `npx apollo-run`),
 or build from a checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
-checkout `npm exec --no -- appolo` works once `npm ci` has run again after the first build, which links the
+checkout `npm exec --no -- apollo` works once `npm ci` has run again after the first build, which links the
 bin.
 For CI, see [examples/ci](../examples/ci/README.md).
 
 ## 10. The MCP server
 
-`appolo mcp serve` runs an MCP server on stdio that a coding agent (Claude Code, Codex, Cursor, VS
+`apollo mcp serve` runs an MCP server on stdio that a coding agent (Claude Code, Codex, Cursor, VS
 Code, Windsurf, Gemini CLI) starts. Install it into the agent's config from a built checkout:
 
 ```bash
-appolo mcp install --client claude-code                  # or codex, cursor, vscode, windsurf, gemini
-appolo mcp install --client claude-code --with-skills    # also copy the skills/ for writing and fixing tests
-appolo mcp uninstall --client claude-code
+apollo mcp install --client claude-code                  # or codex, cursor, vscode, windsurf, gemini
+apollo mcp install --client claude-code --with-skills    # also copy the skills/ for writing and fixing tests
+apollo mcp uninstall --client claude-code
 ```
 
 The entry points at this machine's node and checkout, so it goes in your user config by default.
 
 The server has two modes.
 
-**YAML tests, with appolo's own models.** The agent writes or edits tests and runs them:
+**YAML tests, with apollo's own models.** The agent writes or edits tests and runs them:
 
 | Tool | Does |
 | --- | --- |
 | `list_tests` | The workspace's tests, suites, and files that do not compile. |
-| `run_test`, `run_suite` | Start a run, the same run `appolo run` makes; returns a run id at once. |
+| `run_test`, `run_suite` | Start a run, the same run `apollo run` makes; returns a run id at once. |
 | `get_run` | State, progress, verdicts, cost and problems; can wait for the end. |
 | `stop_run` | Cancel a run; its reports are still written. |
 | `inspect_trace` | One attempt step by step: verdicts, actions, cache use, cost and screenshots. |
 
 **Host-agent mode, with the agent's own model.** The coding agent drives the device itself, with no
-appolo model, provider key or budget:
+apollo model, provider key or budget:
 
 | Tool | Does |
 | --- | --- |

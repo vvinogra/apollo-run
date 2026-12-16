@@ -13,7 +13,7 @@ import {
   type Runner,
   type SignalCleanup,
   type Spawner,
-} from '@appolo/devices';
+} from '@apollo-run/devices';
 
 /** mitmproxy 10.1 added the `savehar` addon and its `hardump` option. */
 export const MIN_MITMDUMP_VERSION = { major: 10, minor: 1 } as const;
@@ -418,7 +418,7 @@ export class NetworkCapture {
     if (this.tmpDir) return this.tmpDir;
     const root = this.opts.tmpRoot ?? tmpdir();
     this.cleanup.add('tmp', () => { if (this.tmpDir) rmSync(this.tmpDir, { recursive: true, force: true }); });
-    const dir = mkdtempSync(path.join(root, 'appolo-network-'));
+    const dir = mkdtempSync(path.join(root, 'apollo-network-'));
     chmodSync(dir, 0o700);
     this.tmpDir = dir;
     return dir;
@@ -428,7 +428,7 @@ export class NetworkCapture {
     if (this.confdirPath) return this.confdirPath;
     const root = this.opts.tmpRoot ?? tmpdir();
     this.cleanup.add('confdir', () => { if (this.ownsConfdir && this.confdirPath) rmSync(this.confdirPath, { recursive: true, force: true }); });
-    const dir = mkdtempSync(path.join(root, 'appolo-mitmproxy-'));
+    const dir = mkdtempSync(path.join(root, 'apollo-mitmproxy-'));
     chmodSync(dir, 0o700);
     this.confdirPath = dir;
     return dir;

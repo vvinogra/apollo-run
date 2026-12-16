@@ -1,18 +1,18 @@
 /**
- * `appolo doctor`: what keeps this machine from running tests, each problem with its fix. The
- * checks are `runDoctor` from @appolo/runner, the same ones the MCP server's `diagnose` tool runs.
+ * `apollo doctor`: what keeps this machine from running tests, each problem with its fix. The
+ * checks are `runDoctor` from @apollo-run/runner, the same ones the MCP server's `diagnose` tool runs.
  * Read-only: host commands are version and list calls; key variables are named, never shown.
  */
 import { parseArgs } from 'node:util';
-import type { Platform } from '@appolo/devices';
-import type { Env } from '@appolo/providers';
-import { runDoctor, type DoctorCheck, type DoctorOptions, type DoctorReport, type DoctorStatus } from '@appolo/runner';
+import type { Platform } from '@apollo-run/devices';
+import type { Env } from '@apollo-run/providers';
+import { runDoctor, type DoctorCheck, type DoctorOptions, type DoctorReport, type DoctorStatus } from '@apollo-run/runner';
 
 /** At least one check failed: tests cannot run as things are. */
 export const EXIT_DOCTOR_FAILED = 1;
 const EXIT_USAGE = 2;
 
-export const DOCTOR_USAGE = `Usage: appolo doctor [--platform android|ios] [--json]
+export const DOCTOR_USAGE = `Usage: apollo doctor [--platform android|ios] [--json]
 
 Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
 workspace and its env files, the models config and provider keys (variable names only), driver
@@ -34,7 +34,7 @@ export interface DoctorCommandDeps {
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
   signal?: AbortSignal;
-  /** Default: runDoctor from @appolo/runner. */
+  /** Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
 }
 
@@ -55,7 +55,7 @@ export function formatReport(report: DoctorReport): string {
     ? warn > 0
       ? 'Ready to run tests; the warnings above are optional or partial.'
       : 'Ready to run tests.'
-    : 'Fix the FAIL lines above, then run "appolo doctor" again.';
+    : 'Fix the FAIL lines above, then run "apollo doctor" again.';
   return `${lines}\n${ok} ok, ${warn} warn, ${fail} fail, ${skip} skipped. ${tail}\n`;
 }
 
@@ -69,7 +69,7 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
       strict: true,
     }));
   } catch (err) {
-    deps.stderr.write(`appolo doctor: ${err instanceof Error ? err.message : String(err)}\n\n${DOCTOR_USAGE}`);
+    deps.stderr.write(`apollo doctor: ${err instanceof Error ? err.message : String(err)}\n\n${DOCTOR_USAGE}`);
     return EXIT_USAGE;
   }
   if (values.help) {
@@ -77,12 +77,12 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
     return 0;
   }
   if (values.platform !== undefined && values.platform !== 'android' && values.platform !== 'ios') {
-    deps.stderr.write(`appolo doctor: --platform must be android or ios, got "${values.platform}"\n`);
+    deps.stderr.write(`apollo doctor: --platform must be android or ios, got "${values.platform}"\n`);
     return EXIT_USAGE;
   }
   const platform = values.platform as Platform | undefined;
   const doctor = deps.runDoctor ?? runDoctor;
-  if (!values.json) deps.stderr.write('appolo doctor: checking this machine (up to a minute)...\n');
+  if (!values.json) deps.stderr.write('apollo doctor: checking this machine (up to a minute)...\n');
   let report: DoctorReport;
   try {
     report = await doctor({
@@ -94,7 +94,7 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
       ...(deps.signal ? { signal: deps.signal } : {}),
     });
   } catch (err) {
-    deps.stderr.write(`appolo doctor: the checks could not run: ${err instanceof Error ? err.message : String(err)}\n`);
+    deps.stderr.write(`apollo doctor: the checks could not run: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_USAGE;
   }
   deps.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : formatReport(report));

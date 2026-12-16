@@ -1,6 +1,6 @@
 /**
- * `appolo mcp serve | install | uninstall`. `serve` hands the process to the MCP server (stdio);
- * `install` and `uninstall` edit a coding agent's MCP config through @appolo/mcp's installer.
+ * `apollo mcp serve | install | uninstall`. `serve` hands the process to the MCP server (stdio);
+ * `install` and `uninstall` edit a coding agent's MCP config through @apollo-run/mcp's installer.
  */
 import { statSync } from 'node:fs';
 import path from 'node:path';
@@ -18,41 +18,41 @@ import {
   type InstallReport,
   type InstallScope,
   type ServerCommand,
-} from '@appolo/mcp';
+} from '@apollo-run/mcp';
 
 export const EXIT_MCP_FAILED = 1;
 const EXIT_USAGE = 2;
 
-export const MCP_USAGE = `Usage: appolo mcp <serve|install|uninstall> [options]
+export const MCP_USAGE = `Usage: apollo mcp <serve|install|uninstall> [options]
 
   serve [--workspace <dir>]
-      Serve the appolo MCP server on stdio (what a coding agent starts). It finds the workspace
+      Serve the apollo MCP server on stdio (what a coding agent starts). It finds the workspace
       upward from --workspace, else from the current directory.
 
   install --client <client> [--scope user|project] [--dry-run] [--with-skills]
       Add the server to a coding agent's MCP config, keeping every other entry; the file is backed
-      up to ~/.appolo/backups/ first. Running it again changes nothing. The entry runs this
-      checkout: the absolute paths of this node and of the appolo bin.
+      up to ~/.apollo/backups/ first. Running it again changes nothing. The entry runs this
+      checkout: the absolute paths of this node and of the apollo bin.
   uninstall --client <client> [--scope user|project] [--dry-run] [--with-skills]
-      Remove the server (and, with --with-skills, the unedited appolo skills) again.
+      Remove the server (and, with --with-skills, the unedited apollo skills) again.
 
   --client       ${CLIENT_IDS.join(', ')}
   --scope        user (default; a file in your home) or project (a file in the current directory:
                  it gets this machine's absolute paths, so do not commit it); Windsurf: user only
   --dry-run      Show what would change, write nothing
-  --with-skills  Also copy the appolo skills to the client's skills folder (Claude Code)
+  --with-skills  Also copy the apollo skills to the client's skills folder (Claude Code)
 
-The packages are not published, and the @appolo npm scope is not ours: never install @appolo/*
+The packages are not published, and the @apollo-run npm scope is not ours: never install @apollo-run/*
 from the npm registry.
 
 Config files:
   (user | project)
-  claude-code  ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json) | .mcp.json, mcpServers.appolo
-  codex        ~/.codex/config.toml ($CODEX_HOME) | .codex/config.toml, [mcp_servers.appolo]
-  cursor       ~/.cursor/mcp.json | .cursor/mcp.json, mcpServers.appolo
-  vscode       the user profile's mcp.json | .vscode/mcp.json, servers.appolo
-  windsurf     ~/.codeium/windsurf/mcp_config.json, mcpServers.appolo
-  gemini       ~/.gemini/settings.json | .gemini/settings.json, mcpServers.appolo
+  claude-code  ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json) | .mcp.json, mcpServers.apollo
+  codex        ~/.codex/config.toml ($CODEX_HOME) | .codex/config.toml, [mcp_servers.apollo]
+  cursor       ~/.cursor/mcp.json | .cursor/mcp.json, mcpServers.apollo
+  vscode       the user profile's mcp.json | .vscode/mcp.json, servers.apollo
+  windsurf     ~/.codeium/windsurf/mcp_config.json, mcpServers.apollo
+  gemini       ~/.gemini/settings.json | .gemini/settings.json, mcpServers.apollo
 `;
 
 export interface McpCommandDeps {
@@ -105,7 +105,7 @@ function parse(args: readonly string[], options: NonNullable<ParseArgsConfig['op
 function workspaceDir(raw: string | undefined, deps: McpCommandDeps): string {
   if (raw === undefined) return deps.cwd;
   if (raw.includes('${')) {
-    deps.stderr.write(`appolo mcp serve: --workspace ${raw} was not expanded by the client; looking for the workspace from ${deps.cwd}\n`);
+    deps.stderr.write(`apollo mcp serve: --workspace ${raw} was not expanded by the client; looking for the workspace from ${deps.cwd}\n`);
     return deps.cwd;
   }
   const dir = path.resolve(deps.cwd, raw);
@@ -122,9 +122,9 @@ function workspaceDir(raw: string | undefined, deps: McpCommandDeps): string {
 const VERBS: Record<string, [done: string, dry: string]> = {
   created: ['created', 'would create'],
   updated: ['updated', 'would update'],
-  removed: ['removed the appolo entry from', 'would remove the appolo entry from'],
+  removed: ['removed the apollo entry from', 'would remove the apollo entry from'],
   unchanged: ['unchanged', 'unchanged'],
-  absent: ['no appolo entry in', 'no appolo entry in'],
+  absent: ['no apollo entry in', 'no apollo entry in'],
   kept: ['kept', 'would keep'],
   skipped: ['skipped', 'would skip'],
 };
@@ -144,7 +144,7 @@ function printReport(report: InstallReport, server: ServerCommand | undefined, o
   for (const note of report.notes) out.write(`  note: ${note}\n`);
 }
 
-/** `appolo mcp ...`: returns the exit code. */
+/** `apollo mcp ...`: returns the exit code. */
 export async function mcpCommand(args: readonly string[], deps: McpCommandDeps): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') {
@@ -191,18 +191,18 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
     return 0;
   } catch (err) {
     if (err instanceof McpUsageError) {
-      deps.stderr.write(`appolo mcp${sub === 'serve' || sub === 'install' || sub === 'uninstall' ? ` ${sub}` : ''}: ${err.message}\nRun "appolo mcp --help" for usage.\n`);
+      deps.stderr.write(`apollo mcp${sub === 'serve' || sub === 'install' || sub === 'uninstall' ? ` ${sub}` : ''}: ${err.message}\nRun "apollo mcp --help" for usage.\n`);
       return EXIT_USAGE;
     }
     if (err instanceof InstallError || err instanceof ConfigFileError) {
       const nothing = err instanceof ConfigFileError || err.written.length === 0;
-      deps.stderr.write(`appolo mcp ${sub}: ${err.message}\n${nothing ? 'Nothing was written.\n' : ''}`);
+      deps.stderr.write(`apollo mcp ${sub}: ${err.message}\n${nothing ? 'Nothing was written.\n' : ''}`);
       return EXIT_MCP_FAILED;
     }
     const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
     if (typeof code === 'string') {
       // An I/O error while planning (a file that cannot be read): nothing was written yet.
-      deps.stderr.write(`appolo mcp ${sub}: ${err instanceof Error ? err.message : String(err)}\nNothing was written.\n`);
+      deps.stderr.write(`apollo mcp ${sub}: ${err instanceof Error ? err.message : String(err)}\nNothing was written.\n`);
       return EXIT_MCP_FAILED;
     }
     throw err;

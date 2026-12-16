@@ -6,5 +6,5 @@ android/local.properties
 ios/.derived-data/
 ios/.derived-data-device/
 ios/.derived-data-device-unsigned/
-ios/appolo-ios-test/Generated/
+ios/apollo-ios-test/Generated/
 ios/**/xcuserdata/

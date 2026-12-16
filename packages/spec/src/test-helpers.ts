@@ -13,7 +13,7 @@ after(async () => {
 
 /** Create a temp directory with the given files (path -> content). Returns its absolute path. */
 export async function makeTree(files: Record<string, string>): Promise<string> {
-  const root = await mkdtemp(path.join(tmpdir(), 'appolo-spec-'));
+  const root = await mkdtemp(path.join(tmpdir(), 'apollo-spec-'));
   roots.add(root);
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(root, rel);

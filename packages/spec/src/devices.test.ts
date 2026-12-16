@@ -12,7 +12,7 @@ const show = (s: ResolvedStep): string => `${s.device ?? '-'}: ${s.kind === 'act
 
 async function compile(files: Record<string, string>): Promise<CompiledTest[]> {
   const root = await makeTree(files);
-  return compileTestFile(path.join(root, '.appolo/tests/t.yaml'), { workspace: workspaceAt(root), env: emptyEnv() });
+  return compileTestFile(path.join(root, '.apollo/tests/t.yaml'), { workspace: workspaceAt(root), env: emptyEnv() });
 }
 
 async function compileError(files: Record<string, string>): Promise<string> {
@@ -25,7 +25,7 @@ const TWO = ['devices:', '  alice: { platform: android }', '  bob: {}'];
 
 test('devices: steps without on: run on the first role; on: picks a role', async () => {
   const [tc] = await compile({
-    '.appolo/tests/t.yaml': yaml(
+    '.apollo/tests/t.yaml': yaml(
       'name: Chat',
       ...TWO,
       'setup: [Open the app]',
@@ -53,7 +53,7 @@ test('devices: steps without on: run on the first role; on: picks a role', async
 });
 
 test('a one-device test compiles as before: no devices, no device on steps; {do} is a plain step', async () => {
-  const [tc] = await compile({ '.appolo/tests/t.yaml': yaml('name: One', 'steps: [Tap A, { do: Tap B }, { assert: { visible: B } }]') });
+  const [tc] = await compile({ '.apollo/tests/t.yaml': yaml('name: One', 'steps: [Tap A, { do: Tap B }, { assert: { visible: B } }]') });
   assert.equal(tc!.devices, undefined);
   assert.equal('devices' in tc!, false);
   assert.deepEqual(tc!.steps.map(show), ['-: Tap A', '-: Tap B', '-: {"visible":"B"}']);
@@ -62,55 +62,55 @@ test('a one-device test compiles as before: no devices, no device on steps; {do}
 
 test('a flow called on: a role runs there; a step inside with its own on: keeps it; nested flows inherit', async () => {
   const [tc] = await compile({
-    '.appolo/flows/login.yaml': yaml('steps:', '  - Type the user', '  - { on: alice, do: Approve on Alice }', '  - flow: submit'),
-    '.appolo/flows/submit.yaml': yaml('steps: [Tap Submit]'),
-    '.appolo/tests/t.yaml': yaml('name: Pair', ...TWO, 'steps:', '  - { on: bob, flow: login }', '  - flow: submit'),
+    '.apollo/flows/login.yaml': yaml('steps:', '  - Type the user', '  - { on: alice, do: Approve on Alice }', '  - flow: submit'),
+    '.apollo/flows/submit.yaml': yaml('steps: [Tap Submit]'),
+    '.apollo/tests/t.yaml': yaml('name: Pair', ...TWO, 'steps:', '  - { on: bob, flow: login }', '  - flow: submit'),
   });
   assert.deepEqual(tc!.steps.map(show), ['bob: Type the user', 'alice: Approve on Alice', 'bob: Tap Submit', 'alice: Tap Submit']);
 });
 
 test('on: in a one-device test is an error, also inside a flow', async () => {
-  const msg = await compileError({ '.appolo/tests/t.yaml': yaml('name: One', 'steps: [{ on: bob, do: Tap }]') });
+  const msg = await compileError({ '.apollo/tests/t.yaml': yaml('name: One', 'steps: [{ on: bob, do: Tap }]') });
   assert.match(msg, /on: bob needs the test to declare devices:/);
   const inFlow = await compileError({
-    '.appolo/flows/f.yaml': yaml('steps: [{ on: bob, assert: { visible: x } }]'),
-    '.appolo/tests/t.yaml': yaml('name: One', 'steps: [{ flow: f }]'),
+    '.apollo/flows/f.yaml': yaml('steps: [{ on: bob, assert: { visible: x } }]'),
+    '.apollo/tests/t.yaml': yaml('name: One', 'steps: [{ flow: f }]'),
   });
   assert.match(inFlow, /on: bob needs the test to declare devices:.*flow "f" called at/);
 });
 
 test('an unknown role is an error naming the declared roles', async () => {
-  const msg = await compileError({ '.appolo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: carol, do: Tap }]') });
+  const msg = await compileError({ '.apollo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: carol, do: Tap }]') });
   assert.match(msg, /unknown device role "carol"; the test declares alice, bob/);
-  const viaFlow = await compileError({ '.appolo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: carol, flow: f }]'), '.appolo/flows/f.yaml': yaml('steps: [Tap]') });
+  const viaFlow = await compileError({ '.apollo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: carol, flow: f }]'), '.apollo/flows/f.yaml': yaml('steps: [Tap]') });
   assert.match(viaFlow, /unknown device role "carol"/);
 });
 
 test('schema: role names, empty devices, unknown keys, on: on a text expectation', async () => {
-  assert.match(await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'devices: { Alice: {} }', 'steps: [Tap]') }), /role names start with a lowercase letter/);
-  assert.match(await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'devices: {}', 'steps: [Tap]') }), /at least one role/);
-  assert.match(await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'devices: { a: { model: pixel } }', 'steps: [Tap]') }), /model/);
-  assert.match(await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'devices: { a: {} }', 'steps: [{ on: a, do: "" }]') }), /steps\[0\]\.do: Too small/);
-  assert.match(await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'devices: { a: {} }', 'steps: [Tap]', 'expected_state: [{ on: a, do: Done }]') }), /expected_state entries/);
+  assert.match(await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'devices: { Alice: {} }', 'steps: [Tap]') }), /role names start with a lowercase letter/);
+  assert.match(await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'devices: {}', 'steps: [Tap]') }), /at least one role/);
+  assert.match(await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'devices: { a: { model: pixel } }', 'steps: [Tap]') }), /model/);
+  assert.match(await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'devices: { a: {} }', 'steps: [{ on: a, do: "" }]') }), /steps\[0\]\.do: Too small/);
+  assert.match(await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'devices: { a: {} }', 'steps: [Tap]', 'expected_state: [{ on: a, do: Done }]') }), /expected_state entries/);
 });
 
 test('role platforms must fit the test platforms; several platforms need a platform per role', async () => {
   assert.match(
-    await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'platforms: [android]', 'devices: { a: {}, b: { platform: ios } }', 'steps: [Tap]') }),
+    await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'platforms: [android]', 'devices: { a: {}, b: { platform: ios } }', 'steps: [Tap]') }),
     /role "b" runs on ios, which is not in the test's platforms \(android\)/,
   );
   assert.match(
-    await compileError({ '.appolo/tests/t.yaml': yaml('name: X', 'platforms: [android, ios]', 'devices: { a: { platform: ios }, b: {} }', 'steps: [Tap]') }),
+    await compileError({ '.apollo/tests/t.yaml': yaml('name: X', 'platforms: [android, ios]', 'devices: { a: { platform: ios }, b: {} }', 'steps: [Tap]') }),
     /role "b" must name its platform, since the test runs on android and ios/,
   );
-  const [ok] = await compile({ '.appolo/tests/t.yaml': yaml('name: X', 'platforms: [android, ios]', 'devices: { a: { platform: ios }, b: { platform: android } }', 'steps: [Tap]') });
+  const [ok] = await compile({ '.apollo/tests/t.yaml': yaml('name: X', 'platforms: [android, ios]', 'devices: { a: { platform: ios }, b: { platform: android } }', 'steps: [Tap]') });
   assert.equal(ok!.devices!.length, 2);
-  const [single] = await compile({ '.appolo/tests/t.yaml': yaml('name: X', 'platforms: [android]', 'devices: { a: {}, b: {} }', 'steps: [Tap]') });
+  const [single] = await compile({ '.apollo/tests/t.yaml': yaml('name: X', 'platforms: [android]', 'devices: { a: {}, b: {} }', 'steps: [Tap]') });
   assert.deepEqual(single!.devices, [{ role: 'a' }, { role: 'b' }]);
 });
 
 test('params rows: every case carries the roles', async () => {
-  const cases = await compile({ '.appolo/tests/t.yaml': yaml('name: X ${params.n}', 'params: [{ n: 1 }, { n: 2 }]', ...TWO, 'steps: [{ on: bob, do: "Tap ${params.n}" }]') });
+  const cases = await compile({ '.apollo/tests/t.yaml': yaml('name: X ${params.n}', 'params: [{ n: 1 }, { n: 2 }]', ...TWO, 'steps: [{ on: bob, do: "Tap ${params.n}" }]') });
   assert.deepEqual(cases.map((c) => c.steps.map(show)), [['bob: Tap 1'], ['bob: Tap 2']]);
   assert.ok(cases.every((c) => c.devices?.length === 2));
 });
@@ -126,10 +126,10 @@ test('filterTests and planRun skip a test with a role pinned to another platform
   assert.equal(filterTests([pinned], { platform: 'ios' }).selected.length, 1);
 
   const root = await makeTree({
-    '.appolo/tests/pinned.yaml': yaml('name: Pinned', 'devices: { a: {}, b: { platform: ios } }', 'steps: [Tap]'),
+    '.apollo/tests/pinned.yaml': yaml('name: Pinned', 'devices: { a: {}, b: { platform: ios } }', 'steps: [Tap]'),
     // Does not compile (unknown role), but is skipped first, so the run does not fail.
-    '.appolo/tests/broken.yaml': yaml('name: Broken', 'devices: { a: { platform: ios } }', 'steps: [{ on: zed, do: Tap }]'),
-    '.appolo/tests/plain.yaml': yaml('name: Plain', 'steps: [Tap]'),
+    '.apollo/tests/broken.yaml': yaml('name: Broken', 'devices: { a: { platform: ios } }', 'steps: [{ on: zed, do: Tap }]'),
+    '.apollo/tests/plain.yaml': yaml('name: Plain', 'steps: [Tap]'),
   });
   const plan = await planRun({ workspace: workspaceAt(root), platform: 'android', processEnv: {} });
   assert.deepEqual(plan.selected.map((t) => t.id), ['plain']);
@@ -142,16 +142,16 @@ test('filterTests and planRun skip a test with a role pinned to another platform
 
 test('an unknown role inside a flow called on: a role names the call site and the roles', async () => {
   const msg = await compileError({
-    '.appolo/flows/f.yaml': yaml('steps: [{ on: carol, do: Tap }]'),
-    '.appolo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: bob, flow: f }]'),
+    '.apollo/flows/f.yaml': yaml('steps: [{ on: carol, do: Tap }]'),
+    '.apollo/tests/t.yaml': yaml('name: Two', ...TWO, 'steps: [{ on: bob, flow: f }]'),
   });
   assert.match(msg, /unknown device role "carol"; the test declares alice, bob \(in flow "f" called at .*t\.yaml:\d+\)/);
 });
 
 test('planRun: a role without a platform does not skip; a malformed devices: still lets platforms: skip', async () => {
   const root = await makeTree({
-    '.appolo/tests/open.yaml': yaml('name: Open', 'devices: { a: {}, b: { platform: android } }', 'steps: [Tap]'),
-    '.appolo/tests/bad.yaml': yaml('name: Bad', 'platforms: [ios]', 'devices: { Alice: {} }', 'steps: [Tap]'),
+    '.apollo/tests/open.yaml': yaml('name: Open', 'devices: { a: {}, b: { platform: android } }', 'steps: [Tap]'),
+    '.apollo/tests/bad.yaml': yaml('name: Bad', 'platforms: [ios]', 'devices: { Alice: {} }', 'steps: [Tap]'),
   });
   const plan = await planRun({ workspace: workspaceAt(root), platform: 'android', processEnv: {} });
   assert.deepEqual(plan.selected.map((t) => t.id), ['open']);

@@ -1,6 +1,6 @@
-# Running appolo in CI
+# Running apollo in CI
 
-[`github-actions-android.yml`](github-actions-android.yml) runs `appolo run` on an Android
+[`github-actions-android.yml`](github-actions-android.yml) runs `apollo run` on an Android
 emulator in GitHub Actions, uploads the reports and fails the job on a failed test. Copy it to
 `.github/workflows/` in your app's repository and adjust the lines marked "adjust" (the APK path,
 the API level). Every action in it is pinned to a full commit SHA; `npm run check:actions` checks
@@ -8,20 +8,20 @@ that in this repository.
 
 ## Installing the CLI
 
-The example runs the CLI from a checkout of appolo-run, which also builds the Android driver from
-source. `npm install -g appolo-run@<exact version>` works as well (the npm package ships the driver
+The example runs the CLI from a checkout of apollo-run, which also builds the Android driver from
+source. `npm install -g apollo-run@<exact version>` works as well (the npm package ships the driver
 APKs with their checksums compiled in); pin an exact version and bump it deliberately. The
-example checks out `vvinogra/appolo-run` at a pinned commit into `./appolo`
-(`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: appolo` and
+example checks out `vvinogra/apollo-run` at a pinned commit into `./apollo`
+(`actions/checkout` with `repository:`, `ref:` set to a full commit SHA, `path: apollo` and
 `persist-credentials: false`), runs `npm ci && npm run build` there, and then runs
-`node appolo/packages/cli/dist/bin.js run ...` from your repository's root, where your appolo
+`node apollo/packages/cli/dist/bin.js run ...` from your repository's root, where your apollo
 workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately. Do not install
-`@appolo/cli` (or any `@appolo/*` package) from npm: the `@appolo` scope on the registry
-belongs to an unrelated project, so whatever is published there is not appolo-run.
+`@apollo-run/cli` (or any `@apollo-run/*` package) from npm: the `@apollo-run` scope on the registry
+is not owned by this project , so whatever is published there is not apollo-run.
 
-The job also builds appolo's Android driver (`scripts/build-drivers-android.sh`, with JDK 17) and
-sets `APPOLO_ALLOW_HELPER_INSTALL=1`, your consent for appolo to install that driver on the
-emulator. appolo installs it only when its SHA-256 matches the checksum manifest the build writes.
+The job also builds apollo's Android driver (`scripts/build-drivers-android.sh`, with JDK 17) and
+sets `APOLLO_ALLOW_HELPER_INSTALL=1`, your consent for apollo to install that driver on the
+emulator. apollo installs it only when its SHA-256 matches the checksum manifest the build writes.
 Without the build or the consent, every test fails with `install_failed` (exit 2).
 
 ## Installing the app
@@ -29,16 +29,16 @@ Without the build or the consent, every test fails with `install_failed` (exit 2
 The example installs the APK itself (`adb install -r` in the emulator script) and passes
 `--no-install`. Without that flag, when the env file names the build for a platform
 (`app_file.android` / `app_file.ios`, see [Replay cache](#replay-cache)) and the device's driver can
-install apps (Android emulators and devices, iOS simulators and devices), `appolo run` installs it once on each device it
+install apps (Android emulators and devices, iOS simulators and devices), `apollo run` installs it once on each device it
 leases (every role's device in a multi-device test), before that device's first test and outside
 the test's time and cost limits. "Once" assumes nothing else reinstalls or removes the app on that
-device while the run is going: another `appolo run` on this host sharing the device, another job or
-a person breaks it, and appolo does not check again. The build is refused before any device
+device while the run is going: another `apollo run` on this host sharing the device, another job or
+a person breaks it, and apollo does not check again. The build is refused before any device
 command when it does not fit the device (a device build on a simulator, a minimum OS above the
 device's) or, when the env file sets `app.<platform>`, its app id is not that one. A failed install
 makes the tests leased on that device infrastructure errors (exit 2), with one warning per device.
 The device stays in the pool, so a later test that leases it fails right after the driver starts,
-without a second install; tests on other devices still run. With `--no-install`, appolo expects
+without a second install; tests on other devices still run. With `--no-install`, apollo expects
 the app to be installed already, as the example does.
 
 ## Exit codes
@@ -48,7 +48,7 @@ the app to be installed already, as the example does.
 | 0 | Every test passed (flaky tests count as passed unless `--strict` is set). |
 | 1 | A test failed: a step verdict, a failed assertion, a stuck agent, or the test's own time, cost or action limit. With `--strict`, a flaky test. |
 | 2 | Config or infrastructure error: spec or config problem, no device, a failed app install, an empty selection, the run's cost limit (`--max-run-cost-usd`, default $20), a cancelled run, a report that could not be written. |
-| 130 | Interrupted: a second SIGINT or SIGTERM arrived while appolo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 2. |
+| 130 | Interrupted: a second SIGINT or SIGTERM arrived while apollo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 2. |
 
 When both 1 and 2 apply, the run exits 2. The example records the code and fails the job in its
 last step, after the reports are summarised and uploaded, with a message that says which kind of
@@ -70,7 +70,7 @@ cancelled runs keep their reports.
 
 ## Replay cache
 
-The cache is read by default. A passing test's steps are recorded under `.appolo/cache/` in the
+The cache is read by default. A passing test's steps are recorded under `.apollo/cache/` in the
 workspace, and the next run replays them on the device with no model call. A replayed step whose
 element is gone, renamed, hidden or ambiguous, or whose screen differs, runs live instead.
 Assertions still decide the verdict.
@@ -78,7 +78,7 @@ Assertions still decide the verdict.
 Replay needs the app build. The cache is read only when the env file names the build under
 test (`app_file.android` / `app_file.ios`: the `.apk`, `.ipa` or `.app`, relative to the env file).
 Its sha256 goes into every key, so a new build never replays steps recorded on another one.
-Without it, appolo prints one warning and only records. For example, in `.appolo/env/ci.yaml`:
+Without it, apollo prints one warning and only records. For example, in `.apollo/env/ci.yaml`:
 
 ```yaml
 app:
@@ -87,7 +87,7 @@ app_file:
   android: ../../app/build/outputs/apk/debug/app-debug.apk
 ```
 
-On a fresh CI checkout the cache is empty unless you commit `.appolo/cache/` or restore it with a
+On a fresh CI checkout the cache is empty unless you commit `.apollo/cache/` or restore it with a
 cache action, so a fresh checkout records but does not replay. Pass `--no-cache` to neither read
 nor write it. Pass `--update-cache` to run every step live and rewrite the entries of passing
 tests, for example after a deliberate UI change or when a failure message says the step was
@@ -121,8 +121,8 @@ Actions, start several emulators in the job (or attach devices from a device far
 
 ## Secrets and pull requests
 
-The model key reaches only the step that runs appolo, through `env:`. Pull requests from forks get
+The model key reaches only the step that runs apollo, through `env:`. Pull requests from forks get
 no secrets, so their runs could not call the model; the job's `if:` skips them (it runs on pushes,
 manual runs and pull requests from branches of the same repository). Do not switch to `pull_request_target`: test specs and the
-workspace `appolo.config.yaml` come from the pull request and would run with your secrets. The
+workspace `apollo.config.yaml` come from the pull request and would run with your secrets. The
 workspace config is untrusted anyway (see [SECURITY.md](../../SECURITY.md), "LLM credentials").

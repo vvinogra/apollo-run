@@ -8,13 +8,13 @@
 //
 // It also fails when the root package.json or a workspace package does not say
 // `"private": true`: no workspace package is published (the one published
-// package, `appolo-run`, is a bundle that scripts/pack-npm.mjs assembles outside
-// the workspace), and the `@appolo` npm scope belongs to an unrelated project,
+// package, `apollo-run`, is a bundle that scripts/pack-npm.mjs assembles outside
+// the workspace), and the `@apollo-run` npm scope is not owned by this project ,
 // so a publish (or a tool that installs
-// `@appolo/*` from the registry) must never happen by accident. For the same
-// reason every `@appolo/*` dependency must name a workspace package with a
+// `@apollo-run/*` from the registry) must never happen by accident. For the same
+// reason every `@apollo-run/*` dependency must name a workspace package with a
 // range npm satisfies from the workspace (its exact version, `*` or
-// `workspace:*`), and package-lock.json must resolve every `@appolo/*` to a
+// `workspace:*`), and package-lock.json must resolve every `@apollo-run/*` to a
 // link to a local folder. A workspace pattern that matches no package, or one
 // this script cannot expand (only `dir`, `dir/*` and `dir/**`), fails too.
 //
@@ -102,23 +102,23 @@ if (existsSync(rootManifest)) {
   const versions = new Map(manifests.filter((m) => m.rel !== 'package.json' && typeof m.pkg.name === 'string').map((m) => [m.pkg.name, m.pkg.version]));
   for (const { rel, pkg } of manifests) {
     packages++;
-    if (pkg.private !== true) errors.push(`${rel}: set "private": true (${pkg.name ?? 'this package'} must never be published; the @appolo npm scope is not ours)`);
-    // An @appolo/* dependency npm cannot satisfy from the workspace would be fetched from the registry.
+    if (pkg.private !== true) errors.push(`${rel}: set "private": true (${pkg.name ?? 'this package'} must never be published; the @apollo-run npm scope is not ours)`);
+    // An @apollo-run/* dependency npm cannot satisfy from the workspace would be fetched from the registry.
     for (const field of DEPENDENCY_FIELDS) {
       for (const [dep, range] of Object.entries(pkg[field] ?? {})) {
-        if (!dep.startsWith('@appolo/')) continue;
-        if (!versions.has(dep)) errors.push(`${rel}: ${field} names ${dep}, which is no workspace package (npm would fetch it from the registry, where the @appolo scope is not ours)`);
+        if (!dep.startsWith('@apollo-run/')) continue;
+        if (!versions.has(dep)) errors.push(`${rel}: ${field} names ${dep}, which is no workspace package (npm would fetch it from the registry, where the @apollo-run scope is not ours)`);
         else if (![versions.get(dep), '*', 'workspace:*'].includes(range)) errors.push(`${rel}: ${field} asks for ${dep}@${range}; use the workspace version ${versions.get(dep)} (or "*") so npm links it instead of fetching it from the registry`);
       }
     }
   }
-  // The lockfile: every @appolo/* is a link to a workspace folder, never a registry tarball.
+  // The lockfile: every @apollo-run/* is a link to a workspace folder, never a registry tarball.
   const lockFile = path.join(root, 'package-lock.json');
   if (existsSync(lockFile)) {
     const lock = JSON.parse(readFileSync(lockFile, 'utf8'));
     if (typeof lock.packages !== 'object' || lock.packages === null) errors.push('package-lock.json: no "packages" section (lockfileVersion 2 or later expected); run npm install');
     for (const [key, entry] of Object.entries(lock.packages ?? {})) {
-      const name = /(?:^|\/)node_modules\/(@appolo\/[^/]+)$/.exec(key)?.[1];
+      const name = /(?:^|\/)node_modules\/(@apollo-run\/[^/]+)$/.exec(key)?.[1];
       if (!name) continue;
       const local = entry?.link === true && typeof entry.resolved === 'string' && !/^[a-z][a-z0-9+.-]*:\/\//i.test(entry.resolved);
       if (!local) errors.push(`package-lock.json: ${key} is not a link to a workspace folder (resolved: ${entry?.resolved ?? 'none'}); ${name} must never come from the registry`);
@@ -127,4 +127,4 @@ if (existsSync(rootManifest)) {
 }
 
 if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
-console.log(`actions pinned (${files.length} workflow/action files checked), ${packages} packages private, @appolo/* linked from the workspace`);
+console.log(`actions pinned (${files.length} workflow/action files checked), ${packages} packages private, @apollo-run/* linked from the workspace`);

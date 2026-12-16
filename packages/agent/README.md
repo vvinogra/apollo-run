@@ -1,4 +1,4 @@
-# @appolo/agent
+# @apollo-run/agent
 
 The agent loop: it runs one plain-language test step on a device. Requirements:
 `openspec/specs/agent-loop/spec.md`. The runner calls `runFlashStep` for every action step of a
@@ -38,7 +38,7 @@ cases the planner first gets one verdict-only turn on the final screen.
 `src/context.ts` keeps every prompt under the configured token budget: older planner turns are
 shortened, then folded into a deterministic summary (no model call, so a hostile screen cannot plant
 instructions in it), and the planner, grounder and verifier prompts are each fitted before the call. Every model call takes the step's `AbortSignal` and is charged to the test's budget
-through `@appolo/providers`.
+through `@apollo-run/providers`.
 
 ## Events
 

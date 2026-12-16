@@ -2,7 +2,7 @@
 
 ## Purpose
 
-CI reporting makes a run usable as a CI gate: `appolo run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors.
+CI reporting makes a run usable as a CI gate: `apollo run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors.
 
 ## Requirements
 
@@ -142,7 +142,7 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **THEN** that test is not run: no device, naming why each reset failed, and exit code is 2
 
 ### Requirement: Agent opt-ins with trust rules
-`appolo run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps); MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. The MCP server SHALL NOT take opt-ins from tool input.
+`apollo run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps); MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. The MCP server SHALL NOT take opt-ins from tool input.
 
 #### Scenario: Flag
 - **WHEN** a run uses `--allow clear-state`
@@ -157,16 +157,16 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **THEN** its `allow:` is ignored with a warning and its models config is untrusted
 
 #### Scenario: Workspace config that does not load
-- **WHEN** HOME is in the git checkout and the checkout's `appolo.config.yaml` does not load (`paths: 5`)
+- **WHEN** HOME is in the git checkout and the checkout's `apollo.config.yaml` does not load (`paths: 5`)
 - **THEN** the user config is judged against the directory the workspace would be loaded from and the cwd's checkout: its `allow:` grants nothing in a run, host mode or diagnose, with a warning saying why, and its models config is untrusted; outside any checkout it is trusted as before
 
-#### Scenario: Checkout without appolo files
-- **WHEN** the cwd is in a git checkout with no `.appolo/` or `appolo.config.yaml` and HOME is inside it
+#### Scenario: Checkout without apollo files
+- **WHEN** the cwd is in a git checkout with no `.apollo/` or `apollo.config.yaml` and HOME is inside it
 - **THEN** the user config's `allow:` grants nothing, with a warning saying why, and its models config is untrusted; a user config outside the checkout grants its opt-ins
 
 #### Scenario: Home that is a copy of the checkout
-- **WHEN** HOME is, or is inside, a copy of the repository without `.git` (a container image): `appolo.config.yaml` in it, its `.appolo/` holding `tests/`, `flows/`, `env/` or `suites/`, or either marker above it, whatever the cwd
-- **THEN** a user config under it grants nothing, with a warning, and its models config is untrusted, though `~/.appolo/` alone still makes no workspace; a home whose `.appolo/` holds only user state is trusted
+- **WHEN** HOME is, or is inside, a copy of the repository without `.git` (a container image): `apollo.config.yaml` in it, its `.apollo/` holding `tests/`, `flows/`, `env/` or `suites/`, or either marker above it, whatever the cwd
+- **THEN** a user config under it grants nothing, with a warning, and its models config is untrusted, though `~/.apollo/` alone still makes no workspace; a home whose `.apollo/` holds only user state is trusted
 
 #### Scenario: Legacy mcp.allow
 - **WHEN** the user-level config still has an `allow:` map under `mcp:`
@@ -186,4 +186,4 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 
 #### Scenario: Unknown name in the config
 - **WHEN** the user-level `allow:` names something not in the list
-- **THEN** `appolo run`, an MCP run and acquire_device fail with the same message listing the valid names
+- **THEN** `apollo run`, an MCP run and acquire_device fail with the same message listing the valid names

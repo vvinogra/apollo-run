@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: no logger dependency, configurable range, `release`
+// Modified by apollo-run: no logger dependency, configurable range, `release`
 // is idempotent and every allocation is paired with a cleanup by the caller.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.

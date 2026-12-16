@@ -157,6 +157,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `save_as_test` | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
 | `ui_tree` | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
 | `network` | The requests a `captureNetwork` session's device made (Android, mitmdump): method, URL, status, time, sizes, redacted | read-only, closed-world |
+| `install_app` | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it | destructive, closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
 To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
@@ -422,6 +423,18 @@ it; `release_device { session }` gives it back.
   the proxy and deletes the CA and every HAR. Without `captureNetwork`, `capture` says how to turn
   it on. When mitmdump stops on its own, the next `observe` or `act` resets the device proxy (so
   the device is not left offline), the capture stays stopped and `network` says so.
+- **Install app.** `install_app { session, file?, launch?, clearState? }` installs a build of the
+  session's app with the driver's `installApp` (the same metadata checks as a run's `app_file`:
+  platform, simulator or device build, minimum OS, and `expectedAppId` = the session's app, so
+  another app's build is refused before anything is installed). Only an app a workspace env names
+  (and no system app) is installed, whatever the `other-apps` opt-in allows `act` to drive. `file` is resolved from the
+  workspace root and must stay inside it (real paths; the real path checked is the one installed);
+  without it the session env's `app_file` for the device's platform. Results name the file
+  relative to the workspace (an env `app_file` outside it as `app_file.<platform> of env <name>`),
+  and a driver error has that file's path replaced the same way. `clearState` needs `launch`. The
+  call sends no progress: a client with a 60 s request timeout cancels a long install. Then `launch_app` of the app (unless `launch: false`; `clearState`
+  needs `clear-state`), and a fresh observation. Its time limit is 5 minutes, not 60 s. Restarting
+  without a new build stays `act {type: "launch_app"}`.
 - **Save as test.** Every `act` whose device actions all ran is recorded (at most 500 per session),
   each target described from the screen it was judged on: its text, label or hint, else its id,
   and a kind of element from its role (button, field, switch, ...), all through the session's

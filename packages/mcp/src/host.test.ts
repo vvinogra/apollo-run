@@ -1877,3 +1877,39 @@ test('network: when mitmdump dies, the next act resets the device proxy and netw
   assert.ok(net.problems.some((p) => /mitmdump stopped on its own/.test(p)), net.problems.join('; '));
   await call(w, 'release_device', { session: out.session });
 });
+
+// ---- install_app (appolo-q7y.5) ----
+
+test('install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded', async (t) => {
+  const installs: { file: string; expectedAppId: string | undefined }[] = [];
+  const w = await world(t, { '.appolo/env/dev.yaml': `${APP_ENV}app_file:\n  android: ../../build/app.apk\n`, 'build/app.apk': 'apk', 'build/other.apk': 'apk' }, {
+    driver: (app) => Object.assign(app, {
+      installApp: async (file: string, o: { expectedAppId?: string }) => {
+        installs.push({ file, expectedAppId: o.expectedAppId });
+        if (file.endsWith('other.apk')) throw new Error(`app id com.example.other is not the expected ${o.expectedAppId}`);
+        return { appId: o.expectedAppId!, version: '1.2.3', build: '45' };
+      },
+    }),
+  });
+  const session = await acquire(w);
+  type Installed = { appId: string; version: string | null; file: string; launched: boolean; observation: { foregroundApp: string } };
+  const { out } = await call<Installed>(w, 'install_app', { session, file: 'build/app.apk' });
+  assert.deepEqual([out.appId, out.version, out.file, out.launched], [SHOP_APP, '1.2.3 (45)', path.join('build', 'app.apk'), true]);
+  assert.deepEqual(installs.at(-1), { file: path.join(w.root, 'build', 'app.apk'), expectedAppId: SHOP_APP });
+  assert.equal(out.observation.foregroundApp, SHOP_APP);
+  const { out: fromEnv } = await call<Installed>(w, 'install_app', { session, launch: false });
+  assert.equal(fromEnv.launched, false);
+  assert.equal(installs.at(-1)!.file, path.join(w.root, 'build', 'app.apk'));
+  const other = await w.client.callTool({ name: 'install_app', arguments: { session, file: 'build/other.apk' } });
+  assert.equal(other.isError, true);
+  assert.match(text(other), /not the expected com\.example\.shop/);
+  await refused(w, 'install_app', { session, file: '../outside.apk' }, /must stay inside/);
+  await refused(w, 'install_app', { session, file: 'build/app.apk', clearState: true }, /clear-state opt-in/);
+  await refused(w, 'install_app', { session, file: 'build/missing.apk' }, /does not exist/);
+  await call(w, 'release_device', { session });
+
+  const any = await world(t, { 'build/app.apk': 'apk' }, { userConfig: 'allow: [other-apps]\n', driver: (app) => Object.assign(app, { installApp: async () => ({ appId: OTHER_APP }) }) });
+  const s2 = await acquire(any, { app: OTHER_APP });
+  await refused(any, 'install_app', { session: s2, file: 'build/app.apk' }, /only an app a workspace env names/);
+  await call(any, 'release_device', { session: s2 });
+});

@@ -83,11 +83,15 @@ The host session SHALL record every act whose device actions all ran, describing
 - **THEN** network says capture is off and how to turn it on
 
 ### Requirement: Host app install
-`install_app` SHALL install a build of the session's app, from the session env's `app_file` or from a file inside the workspace root, refusing a file whose app id is not the session's app before any device command, and SHALL relaunch the app unless asked not to.
+`install_app` SHALL install a build of the session's app, only when a workspace env names it and it is no system app, from the session env's `app_file` or from a file inside the workspace root, refusing a file whose app id is not the session's app before anything is installed, and SHALL relaunch the app unless asked not to.
 
 #### Scenario: Another app's build
 - **WHEN** install_app names an APK whose package is not the session's app
 - **THEN** the call is refused and nothing is installed
+
+#### Scenario: App no env names
+- **WHEN** the session is for an app no workspace env names (the other-apps opt-in), or a system app
+- **THEN** install_app is refused
 
 #### Scenario: File outside the workspace
 - **WHEN** install_app names a file outside the workspace root

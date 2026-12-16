@@ -39,7 +39,7 @@ server needs in the entry's `env`:
 
 | Variable | Needed for |
 | --- | --- |
-| `APOLLO_ALLOW_HELPER_INSTALL=1` | Installing apollo's driver on the device the first time. Needed for both modes. |
+| `APOLLO_ALLOW_HELPER_INSTALL=1` | Lets apollo install its driver on the device the first time. Both modes drive the device through that driver. |
 | Your provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) | Mode 1 only: apollo's own agent runs your YAML tests. Mode 2 needs no key. |
 
 A key in `env` is stored in plain text in that config file. If you'd rather not, use mode 2 only.
@@ -79,7 +79,7 @@ then run the test.
 | `list_devices` | Devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Lease a device for this session and start its log capture (and, with `captureNetwork`, its network capture) |
 | `observe` | The screen as a numbered element list, plus the screenshot |
-| `act` | One action: tap, type, swipe, back, deep link, launch, rotate, locale, dark mode, location, network, biometrics, and more. Returns the new screen |
+| `act` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`) |
 | `logs` | The app's own log lines since the last action, with crashes and ANRs pulled out, secrets masked |
 | `ui_tree` | The whole view hierarchy: ids, roles, texts, bounds, hidden nodes and other windows |
 | `network` | The app's HTTP(S) requests: method, URL, status, time, sizes (Android, needs `mitmdump`) |
@@ -111,7 +111,8 @@ With the skills installed, the agent does roughly this:
 
 ```text
 acquire_device { platform: "android", captureNetwork: true }
-  → session "h-7f3a", device emulator-5554, app com.acme.shop
+  → session "hs-7f3a91c2", device emulator-5554, app com.acme.shop
+act { session, action: { type: "launch_app", appId: "com.acme.shop" } }
 observe { session }
   → [3] Button "Add to cart" ... [9] Button "Cart"
 act { session, action: { type: "tap", target: { index: 3 } } }
@@ -159,7 +160,7 @@ time, money or a device:
 | Two agents, or an agent and a CI job, use the same emulator and break each other's state. | A device is leased with a lock file that other apollo processes respect. A run and the host session never share a device, and the session gives it back on release, after 10 idle minutes, or at shutdown. |
 | `adb logcat` is every app's noise, and it may hold tokens and passwords. | `logs` keeps your app's lines, pulls crashes and ANRs out with their stack traces, and masks your env secrets, bearer tokens and JWTs. |
 | Seeing the app's requests means setting up a proxy and a certificate by hand, and cleaning up after. | `acquire_device { captureNetwork: true }` sets up `mitmdump` with a private certificate. `network` lists the requests with tokens redacted. Release resets the proxy and deletes the certificate. |
-| Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones (network capture is Android only for now). |
+| Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones. A few things differ by platform: network capture is Android only, biometrics need an emulator or simulator, and real iPhones can't set permissions. |
 | When the bug is found, the steps live only in the chat. | `save_as_test` turns the session into a YAML test that runs in CI, and `run_test` proves the fix. |
 | Output is unbounded: one dump can fill the agent's context. | Every result has a size limit, and the screenshot is left out when a secret is on screen. |
 
@@ -170,7 +171,8 @@ the same action checks, the same redaction, and its sessions become tests in the
 ## What you control
 
 The agent controls none of these. They are in your user-level config
-(`~/.config/apollo/config.yaml`), and a copy inside the project grants nothing:
+(`$XDG_CONFIG_HOME/apollo/config.yaml`, else `~/.config/apollo/config.yaml`), and a copy inside the
+project grants nothing:
 
 ```yaml
 allow: [clear-state, deep-links]   # what act may do beyond tapping inside the app
@@ -181,8 +183,9 @@ mcp:
 ```
 
 The opt-in names are `clear-state`, `device-settings`, `biometrics`, `deep-links`,
-`set-permissions`, `leave-app` and `other-apps`. They are read when a device is acquired, so after
-you change them, the agent has to release the device and acquire it again.
+`set-permissions`, `leave-app` and `other-apps`. Runs read the file when each run starts. Host mode
+reads `allow:` when a device is acquired, so after you change it, the agent has to release the
+device and acquire it again.
 
 Host mode never types secrets: an action with `${secrets.*}` is refused. Tests that log in with
 secrets run through `run_test`, which keeps the values away from the model.

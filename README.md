@@ -155,7 +155,7 @@ VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_serve
 
 **A typical session.** You ask *"users say the app crashes when they apply a promo code; reproduce it on the emulator, fix it and add a test"*. The agent:
 
-1. `acquire_device` and taps through checkout with `observe` and `act`, until the app crashes.
+1. `acquire_device`, launches the app with `act` and taps through checkout with `observe` and `act`, until the app crashes.
 2. `logs` returns the stack trace, `network` shows the server's reply, and the agent finds the cause in the code.
 3. `save_as_test` writes `.apollo/tests/checkout/promo-code.yaml` from the steps it took.
 4. It fixes the code, rebuilds, `install_app`, repeats the steps and checks the screen and the log.
@@ -169,7 +169,7 @@ The full walkthrough, with the tool calls, is in [docs/mcp.md](docs/mcp.md#examp
 - **It stays inside your app.** Leaving the app, deep links, clearing data, permissions, device settings and biometrics are refused unless you allow them in your own config. There is no device shell: commands go through an allowlist, and on Android they are locked to your app.
 - **No collisions.** Devices are leased with locks, so two agents, or an agent and a test run, never drive the same phone.
 - **Useful, safe output.** `logs` keeps your app's lines and pulls out crashes; `network` lists its requests with no proxy setup. Secrets, tokens and JWTs are masked, and every result has a size limit.
-- **One interface for both platforms**: Android emulators and phones, iOS simulators and iPhones.
+- **One interface for both platforms**: Android emulators and phones, iOS simulators and iPhones (network capture is Android only).
 - **The work is kept.** `save_as_test` turns a debugging session into a regression test that runs in CI.
 
 [docs/mcp.md](docs/mcp.md#why-not-let-the-agent-run-adb-or-simctl-itself) compares the two point by point, and covers setup per client and what you control.

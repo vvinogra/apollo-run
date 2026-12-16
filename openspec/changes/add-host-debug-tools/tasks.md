@@ -10,13 +10,13 @@
 - [x] 2.3 Tests
 
 ## 3. UI tree (appolo-q7y.3)
-- [ ] 3.1 `ui_tree` tool over a fresh observation, masked, with a node limit
-- [ ] 3.2 Tests
+- [x] 3.1 `ui_tree` tool over a fresh observation, masked, with a node limit
+- [x] 3.2 Tests
 
 ## 4. Network (appolo-q7y.4)
-- [ ] 4.1 `acquire_device` `captureNetwork` (Android): proxy attached for the session, detached at release
-- [ ] 4.2 `network` tool: redacted summary of requests since the session began or the last act
-- [ ] 4.3 Tests
+- [x] 4.1 `acquire_device` `captureNetwork` (Android): proxy attached for the session, detached at release
+- [x] 4.2 `network` tool: redacted summary of requests since the session began or the last act
+- [x] 4.3 Tests
 
 ## 5. Install app (appolo-q7y.5)
 - [ ] 5.1 `install_app` tool: env app_file or a workspace file, checked to be the session's app, then relaunched

@@ -68,11 +68,15 @@ The host session SHALL record every act whose device actions all ran, describing
 - **THEN** the tree shows it masked
 
 ### Requirement: Host network capture
-`acquire_device` SHALL capture the session's network traffic only when asked (`captureNetwork`), on Android, with mitmdump; the device's proxy SHALL be undone at release. `network` SHALL return the requests since the session began or since the last act (method, URL, status, time, sizes), with headers, query values and bodies redacted as in a run's HAR.
+`acquire_device` SHALL capture the session's network traffic only when asked (`captureNetwork`), on Android, with mitmdump; the device's proxy SHALL be undone at release. `network` SHALL return the requests since the session began or since the last act (method, URL, status, time, sizes), from a HAR redacted as a run's, with no headers or bodies. When mitmdump stops on its own, the device proxy SHALL be reset at the next observe or act.
 
 #### Scenario: Request after a tap
 - **WHEN** a tap makes the app call its API and the agent calls network since the last act
-- **THEN** the request is listed with its status, and its Authorization header and token query values are masked
+- **THEN** the request is listed with its status, its token query values are masked, and its Authorization value appears nowhere
+
+#### Scenario: mitmdump crash
+- **WHEN** mitmdump exits during a session
+- **THEN** the next observe or act resets the device proxy, and network says the capture stopped
 
 #### Scenario: Capture not asked for
 - **WHEN** the session was acquired without captureNetwork

@@ -68,9 +68,11 @@ import { createRedactor, REDACTED, secretForms } from '@appolo/security';
 import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type LoadedEnv, type Workspace } from '@appolo/spec';
 import { z } from 'zod';
 import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
+import { HostNetworkCapture, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
 import { HostLogCapture, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
+import type { RunNetworkCaptureOptions } from '@appolo/network';
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
 
@@ -314,6 +316,8 @@ export interface HostSessionsDeps {
   callTimeoutMs?: number;
   /** Default HOST_PENDING_WAIT_MS. */
   pendingWaitMs?: number;
+  /** mitmdump for `captureNetwork` sessions (tests: a fake mitmdump). */
+  networkCapture?: RunNetworkCaptureOptions;
 }
 
 export interface SaveAsTestRequest {
@@ -344,6 +348,8 @@ export interface AcquireRequest {
   deviceId?: string;
   app?: string;
   env?: string;
+  /** Capture the device's network traffic for `network` (Android, mitmdump). */
+  captureNetwork?: boolean;
 }
 
 interface LastObservation {
@@ -390,6 +396,8 @@ export class HostSession {
   timer: NodeJS.Timeout | undefined;
   /** The device log capture (`logs`), set once acquire started it. */
   logs: HostLogCapture | undefined;
+  /** The network capture (`network`), when acquire was asked for it. */
+  network: HostNetworkCapture | undefined;
   /** The acts whose device actions all ran, in order (save_as_test); at most MAX_RECORDED_ACTS. */
   readonly recorded: RecordedAct[] = [];
   /** Acts recorded so far, dropped ones included: the next record's `n` is this plus 1. */
@@ -509,6 +517,7 @@ export class HostSessions {
     // The device is leased: whatever goes wrong from here (the call was cancelled meanwhile, the
     // server is closing, a secret value cannot be added to the redactor), it is given back.
     let logs: HostLogCapture | undefined;
+    let network: HostNetworkCapture | undefined;
     try {
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
@@ -538,6 +547,17 @@ export class HostSessions {
       if (logs.unavailable !== undefined) this.#deps.log(`host session ${id}: ${logs.unavailable}`);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      if (req.captureNetwork) {
+        try {
+          network = await HostNetworkCapture.open(driver, this.#deps.networkCapture ?? {}, ctx.signal);
+        } catch (err) {
+          ctx.signal.throwIfAborted();
+          throw new HostRefusal(`captureNetwork: ${messageOf(err).split('\n')[0]}; the device was given back (acquire without captureNetwork to go on without it)`);
+        }
+        session.network = network;
+        ctx.signal.throwIfAborted();
+        if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      }
       if (appIds[0] !== undefined && device.platform === 'android' && driver.setLockedPackage) {
         // adb commands (launch, stop, clear, permissions, deep links) stay inside the app for the lease.
         driver.setLockedPackage(appIds[0]);
@@ -548,6 +568,7 @@ export class HostSessions {
       this.#deps.log(`host session ${id} leased ${device.id} (${device.platform}; apps: ${appIds.join(', ') || 'none'}; opt-ins: ${names.length ? `${names.join(', ')} (allow: in ${allowSource})` : 'none'})`);
       return session;
     } catch (err) {
+      await network?.close(ctx.redact);
       await logs?.stop(driver);
       await pool.release(driver).catch((releaseErr: unknown) => this.#deps.log(`host: giving back ${driver.device.id} failed: ${messageOf(releaseErr)}`));
       throw err;
@@ -680,6 +701,10 @@ export class HostSessions {
   /** Take an observation, with the screenshot unless `includeScreenshot` is false. */
   observe(session: HostSession, includeScreenshot: boolean, ctx: HostCallContext): Promise<{ observation: HostObservation; screenshot: HostScreenshot }> {
     return this.#call(session, ctx, 'observe', async (signal, scrub) => {
+      const network = session.network;
+      if (network && (await this.#device(session, (sig) => network.check(scrub.text, sig), signal))) {
+        this.#deps.log(`host session ${session.id}: mitmdump stopped; network capture off, device proxy reset`);
+      }
       const obs = await this.#stable(session, signal);
       const { observation, masked } = this.#record(session, obs, scrub.text);
       return { observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
@@ -743,6 +768,11 @@ export class HostSessions {
       let error: string | null = null;
       // `logs` since the last act reads from here.
       if (session.logs) session.logs.marks.act = await session.logs.size();
+      if (session.network) {
+        session.network.actMs = Date.now();
+        const network = session.network;
+        if (await this.#device(session, (sig) => network.check(scrub.text, sig), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; network capture off, device proxy reset`);
+      }
       for (const [i, step] of steps.entries()) {
         try {
           signal.throwIfAborted();
@@ -821,6 +851,35 @@ export class HostSessions {
       const result = selectLogLines(read.lines, query, filter, scrub.text, read.cut);
       capture.marks.logs = read.end;
       return { ...result, capture: null, app: app ?? null };
+    });
+  }
+
+  /**
+   * The session's captured requests (host-network.ts): the current capture segment is ended and its
+   * requests kept first, then the next one starts. Off unless acquire had captureNetwork.
+   */
+  network(session: HostSession, query: NetworkQuery, ctx: HostCallContext): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[] }> {
+    return this.#call(session, ctx, 'network', async (signal, scrub) => {
+      const capture = session.network;
+      if (!capture) {
+        return { capture: 'off: network capture was not asked for; release_device, then acquire_device with captureNetwork: true (Android, needs mitmdump)', requests: [], matched: 0, problems: [] };
+      }
+      await this.#device(session, (s) => capture.collect(scrub.text, s), signal);
+      const { requests, matched } = selectRequests(capture.requests, query, capture.actMs);
+      return { capture: capture.running ? null : 'stopped: see problems', requests, matched, problems: [...capture.problems] };
+    });
+  }
+
+  /**
+   * The whole view hierarchy of a fresh, stable observation (uiTreeText), every string through the
+   * call's scrub. It does not become the session's last observation: act's indices still come
+   * from observe. No screenshot.
+   */
+  uiTree(session: HostSession, maxNodes: number, ctx: HostCallContext): Promise<{ foregroundApp: string; nodes: number; shown: number; tree: string }> {
+    return this.#call(session, ctx, 'ui_tree', async (signal, scrub) => {
+      const obs = await this.#stable(session, signal);
+      const { text, shown } = uiTreeText(obs, maxNodes, scrub.text);
+      return { foregroundApp: obs.foregroundApp, nodes: obs.hierarchy.length, shown, tree: text };
     });
   }
 
@@ -1036,6 +1095,7 @@ export class HostSessions {
     session.controller.abort(new Error(`host session ended: ${reason}`));
     await session.busy?.catch(() => undefined);
     await session.logs?.stop(session.driver);
+    await session.network?.close(session.mask);
     try {
       await session.pool.release(session.driver, interrupted ? { reset: true } : undefined);
       this.#deps.log(`host session ${session.id} released ${session.device.id}${interrupted ? ' (reset)' : ''}: ${reason}`);
@@ -1158,6 +1218,57 @@ function groundTargets(
 }
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+
+/** The longest ui_tree text. */
+export const MAX_UI_TREE_CHARS = 200_000;
+
+/**
+ * `obs`'s hierarchy as an indented tree (children under their parent, in order), one node a line:
+ * `[index] Role "text" label="..." hint="..." id="..." @(x,y,w,h) flags pkg=...`, every string
+ * through `scrub` and cut at 200 characters, at most `maxNodes` nodes and MAX_UI_TREE_CHARS.
+ */
+export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: string) => string): { text: string; shown: number } {
+  const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
+  const isChild = new Set(obs.hierarchy.flatMap((n) => n.children));
+  const roots = obs.hierarchy.filter((n) => !isChild.has(n.index));
+  const field = (v: string): string => {
+    const m = scrub(v).replace(/\s+/g, ' ');
+    return JSON.stringify(m.length > 200 ? `${m.slice(0, 199)}…` : m);
+  };
+  const lines: string[] = [];
+  let chars = 0;
+  const seen = new Set<number>();
+  const stack: { node: UiNode; depth: number }[] = roots.reverse().map((node) => ({ node, depth: 0 }));
+  while (stack.length && lines.length < maxNodes) {
+    const { node: n, depth } = stack.pop()!;
+    if (seen.has(n.index)) continue;
+    seen.add(n.index);
+    const b = n.bounds;
+    const flags = [
+      !n.enabled && 'disabled', n.checked && 'checked', n.focused && 'focused', n.selected && 'selected', n.scrollable && 'scrollable',
+      n.editable && 'editable', n.clickable && 'clickable', n.visibleToUser === false && 'hidden',
+    ].filter(Boolean);
+    const line =
+      `${'  '.repeat(Math.min(depth, 40))}[${n.index}] ${scrub(n.role).slice(0, 80)}` +
+      (n.text ? ` ${field(n.text)}` : '') +
+      (n.label ? ` label=${field(n.label)}` : '') +
+      (n.hint ? ` hint=${field(n.hint)}` : '') +
+      (n.id ? ` id=${field(n.id)}` : '') +
+      ` @(${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)})` +
+      (flags.length ? ` ${flags.join(' ')}` : '') +
+      (n.package ? ` pkg=${scrub(n.package).slice(0, 200)}` : '');
+    if (chars + line.length + 1 > MAX_UI_TREE_CHARS) break;
+    lines.push(line);
+    chars += line.length + 1;
+    for (const c of [...n.children].reverse()) {
+      const child = byIndex.get(c);
+      if (child) stack.push({ node: child, depth: depth + 1 });
+    }
+  }
+  const more = obs.hierarchy.length - lines.length;
+  if (more > 0) lines.push(`(${more} more nodes not shown)`);
+  return { text: lines.join('\n'), shown: lines.length - (more > 0 ? 1 : 0) };
+}
 
 /**
  * The element a touch at `p` names: the one it lands on (elementAt, so whatever is drawn on top),

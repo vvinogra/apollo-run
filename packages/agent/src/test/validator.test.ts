@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DriverNotReadyError, type DeviceInfo, type Driver, type DriverAction, type Observation, type StableObservation, type UiNode } from '@appolo/devices';
+import { DriverNotReadyError, type DeviceInfo, type Driver, type DriverAction, type Observation, type StableObservation, type UiNode } from '@apollo-run/devices';
 import { runFlashStep, screenshotHash, UNVERIFIED_MAX_AGE_MS, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { contextSignature, sameBounds, sameElement, validateTarget } from '../validator.js';
 import type { StructuredLlm } from '../planner.js';

@@ -9,7 +9,7 @@ import { makeBinaryPlist, makeXmlPlist, makeZip } from './fixtures-zip-plist.js'
 import { makeIos, testTempDir } from './helpers.js';
 import { DriverActionError } from '../types.js';
 
-const dir = testTempDir('appolo-appmeta-');
+const dir = testTempDir('apollo-appmeta-');
 let n = 0;
 const file = (name: string, data: Buffer | string): string => {
   const p = join(dir, `${n++}-${name}`);

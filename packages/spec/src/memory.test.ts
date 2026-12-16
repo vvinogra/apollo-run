@@ -14,7 +14,7 @@ const show = (s: ResolvedStep): string =>
 async function compile(files: Record<string, string>): Promise<CompiledTest[]> {
   const root = await makeTree(files);
   const env = { ...emptyEnv(), variables: { label: 'Code' } };
-  return compileTestFile(path.join(root, '.appolo/tests/t.yaml'), { workspace: workspaceAt(root), env });
+  return compileTestFile(path.join(root, '.apollo/tests/t.yaml'), { workspace: workspaceAt(root), env });
 }
 
 async function compileError(files: Record<string, string>): Promise<string> {
@@ -23,7 +23,7 @@ async function compileError(files: Record<string, string>): Promise<string> {
   return err.message;
 }
 
-const t = (...lines: string[]) => ({ '.appolo/tests/t.yaml': yaml(...lines) });
+const t = (...lines: string[]) => ({ '.apollo/tests/t.yaml': yaml(...lines) });
 
 test('remember stores a value that later steps, asserts and other devices use as a placeholder', async () => {
   const [tc] = await compile(t(
@@ -64,7 +64,7 @@ test('a use before the value is stored is an error, also through a flow and in t
   );
   assert.match(
     await compileError({
-      '.appolo/flows/enter.yaml': yaml('params: [field]', 'steps: ["Type ${memory.otp} into ${params.field}"]'),
+      '.apollo/flows/enter.yaml': yaml('params: [field]', 'steps: ["Type ${memory.otp} into ${params.field}"]'),
       ...t('name: X', 'steps:', '  - flow: enter', '    with: { field: OTP }'),
     }),
     /enter\.yaml:2.*\$\{memory\.otp\} is used before any remember step stores "otp" \(in flow "enter"\)/,
@@ -77,7 +77,7 @@ test('a use before the value is stored is an error, also through a flow and in t
 
 test('setup can store values for steps; remember in a flow stores for the caller', async () => {
   const [tc] = await compile({
-    '.appolo/flows/grab.yaml': yaml('steps: [{ remember: { as: user, text_of: "id:user" } }]'),
+    '.apollo/flows/grab.yaml': yaml('steps: [{ remember: { as: user, text_of: "id:user" } }]'),
     ...t('name: X', 'setup: [{ flow: grab }]', 'steps: ["Greet ${memory.user}"]'),
   });
   assert.deepEqual(tc!.memory, ['user']);
@@ -110,7 +110,7 @@ test('memory where nothing fills it in is an error: name, description, flow name
   assert.match(await compileError(t('name: X', 'steps: [{ remember: { as: a, text_of: "id:a" } }, { flow: "${memory.a}" }]')), msg(''));
   assert.match(
     await compileError({
-      '.appolo/flows/f.yaml': yaml('params: { p: "${memory.a}" }', 'steps: ["Use ${params.p}"]'),
+      '.apollo/flows/f.yaml': yaml('params: { p: "${memory.a}" }', 'steps: ["Use ${params.p}"]'),
       ...t('name: X', 'steps: [{ remember: { as: a, text_of: "id:a" } }, { flow: f }]'),
     }),
     msg(''),
@@ -124,7 +124,7 @@ test('memory where nothing fills it in is an error: name, description, flow name
 
 test('memory in with: values and params rows stays a placeholder and is checked where it lands', async () => {
   const [tc] = await compile({
-    '.appolo/flows/type.yaml': yaml('params: [v]', 'steps: ["Type ${params.v}"]'),
+    '.apollo/flows/type.yaml': yaml('params: [v]', 'steps: ["Type ${params.v}"]'),
     ...t('name: X', 'params: [{ p: "${memory.a}!" }]', 'steps:', '  - remember: { as: a, text_of: "id:a" }', '  - flow: type', '    with: { v: "${memory.a}" }', '  - "Say ${params.p}"'),
   });
   assert.deepEqual(tc!.steps.map(show), ['-: remember a = id:a', '-: Type ${memory.a}', '-: Say ${memory.a}!']);

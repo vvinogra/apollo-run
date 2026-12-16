@@ -1,10 +1,10 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/goal-executor/src/ai/AIAgent.ts (grounder and visual grounder calls) and src/ai/schemas.ts.
 // Changes: one call returns either an element index or a normalised 0-1000 point (google/artemis style),
 // validated by one Zod schema whose JSON schema the providers send; LlmClient role `grounder`.
 import { z } from 'zod';
-import type { MessagePart, Usage } from '@appolo/providers';
-import type { Observation, Platform, Point, UiNode } from '@appolo/devices';
+import type { MessagePart, Usage } from '@apollo-run/providers';
+import type { Observation, Platform, Point, UiNode } from '@apollo-run/devices';
 import type { ActionIntentType, TargetRef } from './intents.js';
 import { formatObservation, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize, type ObservationLimits, type Scrub } from './observation.js';
 import { centerOf, GroundingError, NORMALIZED_MAX, normalizedToPoint, resolveIndex } from './grounding-converter.js';

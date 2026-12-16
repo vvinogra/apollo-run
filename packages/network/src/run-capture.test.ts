@@ -19,7 +19,7 @@ const SECRET = 'sk-live-0123456789';
 const scrub = (s: string): string => s.split(SECRET).join('${secrets.api_key}');
 
 async function tmp(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-runcap-test-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-runcap-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -29,7 +29,7 @@ function options(root: string, mode = '', extra: Partial<RunNetworkCaptureOption
 }
 
 /** Temp entries this code creates under `root` (raw HAR dirs, the run's confdir). */
-const leftovers = async (root: string): Promise<string[]> => (await readdir(root)).filter((f) => f.startsWith('appolo-'));
+const leftovers = async (root: string): Promise<string[]> => (await readdir(root)).filter((f) => f.startsWith('apollo-'));
 
 async function upstream(t: { after(fn: () => Promise<void>): void }): Promise<number> {
   const server = http.createServer((req, res) => {
@@ -118,7 +118,7 @@ test('a device that cannot route through the proxy (iOS) is refused; nothing is 
   const d = device('ios');
   await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /Android only/);
   assert.deepEqual(d.log, []);
-  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('appolo-network-')), []);
+  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('apollo-network-')), []);
 });
 
 test('an attach that fails stops mitmdump and leaves no raw HAR dir', async (t) => {
@@ -127,7 +127,7 @@ test('an attach that fails stops mitmdump and leaves no raw HAR dir', async (t) 
   t.after(() => run.dispose());
   const d = device('android', async () => { throw new Error('adb reverse refused'); });
   await assert.rejects(run.hook(path.join(root, 'a')).start(d, signal()), /adb reverse refused/);
-  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('appolo-network-')), []);
+  assert.deepEqual((await leftovers(root)).filter((f) => f.startsWith('apollo-network-')), []);
 });
 
 test('a mitmdump that crashes mid-test: a problem without its stderr, no HAR', async (t) => {
@@ -180,7 +180,7 @@ test('abort kills the capture and a late finish writes nothing', async (t) => {
   const run = await RunNetworkCapture.open(options(root));
   const dir = path.join(root, 'tests', 'a');
   const session = await run.hook(dir).start(device(), signal());
-  assert.ok((await leftovers(root)).some((f) => f.startsWith('appolo-network-')), 'the raw HAR dir exists while it runs');
+  assert.ok((await leftovers(root)).some((f) => f.startsWith('apollo-network-')), 'the raw HAR dir exists while it runs');
   await session.abort();
   const late = await session.finish(scrub);
   // An abort that lands after finish wrote the HAR removes it too.

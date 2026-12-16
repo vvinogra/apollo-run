@@ -1,7 +1,7 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/report-web/src/ui/format.ts (formatLongDuration, formatStepDuration),
 // src/ui/routes.ts (buildArtifactRoute) and src/ui/viewModel.ts (resolveStepReasoning, status labels).
-// Changes: reads appolo's artifacts (summary.json from @appolo/runner, events.jsonl from the CLI sink)
+// Changes: reads apollo's artifacts (summary.json from @apollo-run/runner, events.jsonl from the CLI sink)
 // instead of finalrun's run.json manifest; every field of those files is treated as untrusted input
 // and checked before use; routes are hash routes and file URLs reject `.`/`..`/dot-file segments.
 //
@@ -556,7 +556,7 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /**
  * The most attempts runSuite makes of a test: the first run and up to MAX_RETRIES retries
  * (packages/spec/src/schema.ts). A copy, because the browser loads this module as is, with no
- * bundler to resolve `@appolo/spec`; model.test.ts checks that the two agree.
+ * bundler to resolve `@apollo-run/spec`; model.test.ts checks that the two agree.
  */
 export const MAX_ATTEMPTS = 11;
 
@@ -939,7 +939,7 @@ export interface TimelineResult {
   costByRole: { role: string; usd: number }[];
   /** `healed` is null: the cache write runs after this line. */
   cache: CacheCounts | null;
-  /** The attempt's network capture (`appolo run --capture-network`); null without one. */
+  /** The attempt's network capture (`apollo run --capture-network`); null without one. */
   network: NetworkInfo | null;
 }
 

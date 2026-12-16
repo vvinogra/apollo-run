@@ -1,5 +1,5 @@
-import { CostMeter, usdReached } from '@appolo/providers';
-import type { TestCase } from '@appolo/spec';
+import { CostMeter, usdReached } from '@apollo-run/providers';
+import type { TestCase } from '@apollo-run/spec';
 
 /**
  * Budget model for a run and the tests in it: how long a test may run, how much it may spend and
@@ -10,7 +10,7 @@ import type { TestCase } from '@appolo/spec';
  * Precedence for each per-test value (`resolveTestBudget`):
  *
  *   1. the test file (`timeout_s`, `max_cost_usd`, `max_actions` for the per-test action total), else
- *   2. the run's defaults (`RunBudgetConfig.defaults`, from `appolo.config.yaml`), else
+ *   2. the run's defaults (`RunBudgetConfig.defaults`, from `apollo.config.yaml`), else
  *   3. the built-in `DEFAULT_BUDGETS`;
  *
  * then clamped down to the run's caps (`RunBudgetConfig.caps`, from CLI flags), so a cap can only

@@ -1,9 +1,9 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Source: packages/goal-executor/src/GrounderResponseConverter.ts.
 // Changes: visual answers are normalised 0-1000 coordinates (google/artemis style, Apache-2.0) converted with a
 // single division by 1000; indices resolve by each node's own index, not by list position; errors are thrown.
-import type { Usage } from '@appolo/providers';
-import type { Point, UiNode } from '@appolo/devices';
+import type { Usage } from '@apollo-run/providers';
+import type { Point, UiNode } from '@apollo-run/devices';
 
 /** Normalised coordinate range of visual answers: (0,0) top-left, (1000,1000) bottom-right. */
 export const NORMALIZED_MAX = 1000;

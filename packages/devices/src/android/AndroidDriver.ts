@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: AndroidDeviceSetup + AndroidDevice folded into one
+// Modified by apollo-run: AndroidDeviceSetup + AndroidDevice folded into one
 // `Driver` adapter. Fixes: same port on both sides of the forward and the
 // forward verified after creation (#14/#52), cleanup registered before each
 // resource exists and run on success, failure and SIGINT (#76/#142/#155),
@@ -8,7 +8,7 @@
 // Since review: forwards with --no-rebind and a per-session token checked by
 // the driver, driver identity verified after readiness, one shared readiness
 // deadline, helper installs need consent and a pinned SHA-256, and every
-// device command goes through the @appolo/security shell allowlist.
+// device command goes through the @apollo-run/security shell allowlist.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync } from 'node:fs';
@@ -16,9 +16,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { driverRoot } from '../core/driver-root.js';
 import {
-  APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
+  APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER, AdbShellPolicy, InstallPolicy,
   EMULATOR_DELAY_PRESETS, EMULATOR_SPEED_PRESETS, assertDeepLink, assertPackageName, assertVirtualSceneImagePath, isEmulatorSerial,
-} from '@appolo/security';
+} from '@apollo-run/security';
 import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { validateAndroidApp } from './app-metadata.js';
 import { AppMetadataError } from '../ios/app-metadata.js';
@@ -48,7 +48,7 @@ const ANDROID_PERMISSION_NAME = /^android\.permission\.[A-Z][A-Z0-9_]*$/;
 export interface AndroidDriverArtifacts {
   driverApk: string;
   testApk: string;
-  /** Pinned SHA-256 of each APK. Default: `appolo-checksums.json` next to the APK, or APPOLO_ANDROID_*_SHA256. */
+  /** Pinned SHA-256 of each APK. Default: `apollo-checksums.json` next to the APK, or APOLLO_ANDROID_*_SHA256. */
   driverSha256?: string;
   testSha256?: string;
 }
@@ -71,17 +71,17 @@ export interface AndroidDriverOptions extends Omit<BaseDriverOptions, 'rpc'> {
 
 export function resolveAndroidArtifacts(env: NodeJS.ProcessEnv = process.env): AndroidDriverArtifacts {
   const here = dirname(fileURLToPath(import.meta.url));
-  // The npm package `appolo-run` ships the APKs in drivers/android/, next to its bundled dist/bin.js.
+  // The npm package `apollo-run` ships the APKs in drivers/android/, next to its bundled dist/bin.js.
   const packaged = resolve(here, '../drivers/android');
   const shipped = existsSync(join(packaged, 'app-debug.apk'));
   const out = join(driverRoot(import.meta.url), 'drivers/android/app/build/outputs/apk');
-  const driverApk = env['APPOLO_ANDROID_DRIVER_APK'] ?? (shipped ? join(packaged, 'app-debug.apk') : join(out, 'debug/app-debug.apk'));
-  const testApk = env['APPOLO_ANDROID_TEST_APK'] ?? (shipped ? join(packaged, 'app-debug-androidTest.apk') : join(out, 'androidTest/debug/app-debug-androidTest.apk'));
+  const driverApk = env['APOLLO_ANDROID_DRIVER_APK'] ?? (shipped ? join(packaged, 'app-debug.apk') : join(out, 'debug/app-debug.apk'));
+  const testApk = env['APOLLO_ANDROID_TEST_APK'] ?? (shipped ? join(packaged, 'app-debug-androidTest.apk') : join(out, 'androidTest/debug/app-debug-androidTest.apk'));
   return {
     driverApk,
     testApk,
-    driverSha256: expectedChecksum(driverApk, env['APPOLO_ANDROID_DRIVER_SHA256'], { key: 'android-driver' }),
-    testSha256: expectedChecksum(testApk, env['APPOLO_ANDROID_TEST_SHA256'], { key: 'android-test' }),
+    driverSha256: expectedChecksum(driverApk, env['APOLLO_ANDROID_DRIVER_SHA256'], { key: 'android-driver' }),
+    testSha256: expectedChecksum(testApk, env['APOLLO_ANDROID_TEST_SHA256'], { key: 'android-test' }),
   };
 }
 
@@ -188,7 +188,7 @@ export class AndroidDriver extends GrpcDriverBase {
 
   protected async setup(signal: AbortSignal): Promise<void> {
     for (const apk of [this.artifacts.driverApk, this.artifacts.testApk]) {
-      if (!existsSync(apk)) throw new DriverNotReadyError('install_failed', `driver APK not found: ${apk} (run scripts/build-drivers-android.sh or set APPOLO_ANDROID_DRIVER_APK/APPOLO_ANDROID_TEST_APK)`);
+      if (!existsSync(apk)) throw new DriverNotReadyError('install_failed', `driver APK not found: ${apk} (run scripts/build-drivers-android.sh or set APOLLO_ANDROID_DRIVER_APK/APOLLO_ANDROID_TEST_APK)`);
     }
     await this.stopStaleDriver(5_000, signal);
     const installs = new InstallPolicy({ ownPackages: ANDROID_HELPER_PACKAGES, cliFlag: this.helperInstall.consent });
@@ -311,7 +311,7 @@ export class AndroidDriver extends GrpcDriverBase {
       '-e', 'port', String(this.port),
       '-e', 'token', this.sessionToken,
       '-e', 'deviceId', this.serial,
-      '-e', 'class', APPOLO_INSTRUMENTATION_CLASS, APPOLO_INSTRUMENTATION_RUNNER,
+      '-e', 'class', APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER,
     ]);
     this.assertAlive(); // never start a process once dispose began
     this.instrumentationLog = new LineRing(20);
@@ -333,7 +333,7 @@ export class AndroidDriver extends GrpcDriverBase {
     await this.adb.forceStop(this.serial, ANDROID_DRIVER_PACKAGE, signal).catch(() => undefined);
     // Clearing the test package drops an AccessibilityManager binding held by its UID (stale UiAutomation, #86).
     await this.adb.clearData(this.serial, ANDROID_TEST_PACKAGE, signal).catch(() => undefined);
-    // The instrumentation runs in the target package's process (app.appolo.android), not in the test package's.
+    // The instrumentation runs in the target package's process (app.apollo.android), not in the test package's.
     return this.adb.waitForProcessGone(this.serial, ANDROID_DRIVER_PACKAGE, Math.min(5_000, capMs), 250, signal, this.clock);
   }
 
@@ -440,7 +440,7 @@ export class AndroidDriver extends GrpcDriverBase {
   /**
    * `camera`: `adb emu virtualscene-image wall <path>` (emulator only; the emulator reads the path
    * on the adb server's host, so a remote adb server is refused). `gallery`: push the image to
-   * `/sdcard/Pictures/appolo/` under a content-hash name and have the media provider scan it.
+   * `/sdcard/Pictures/apollo/` under a content-hash name and have the media provider scan it.
    */
   private async injectImage(a: Extract<DriverAction, { type: 'inject_image' }>, signal?: AbortSignal): Promise<void> {
     const s = this.serial;
@@ -713,7 +713,7 @@ export class AndroidDriver extends GrpcDriverBase {
   /**
    * With `androidAction`: `am broadcast -p <app> -a <action> --es title .. --es body .. --es k v`
    * to the app's exported receiver (the policy keeps it inside the locked app). Without it: a
-   * notification posted by the shell, `cmd notification post -t <title> appolo <body>`.
+   * notification posted by the shell, `cmd notification post -t <title> apollo <body>`.
    */
   private async sendPush(p: Extract<DriverAction, { type: 'send_push' }>, signal?: AbortSignal): Promise<void> {
     assertPackageName(p.appId);
@@ -739,7 +739,7 @@ export class AndroidDriver extends GrpcDriverBase {
       if (p.title.startsWith('-') || p.body.startsWith('-')) {
         throw new DriverActionError('send_push', 'a shell-posted notification cannot start its title or body with "-" (cmd would read it as an option); use android_action');
       }
-      r = await this.adb.shell(this.serial, ['cmd', 'notification', 'post', '-t', p.title, 'appolo', p.body], { signal });
+      r = await this.adb.shell(this.serial, ['cmd', 'notification', 'post', '-t', p.title, 'apollo', p.body], { signal });
     }
     // The `Broadcasting: Intent { act=... }` echo names the action, which may itself contain "Error".
     const out = (r.stdout + r.stderr).split('\n').filter((l) => !l.startsWith('Broadcasting:')).join('\n').trim();

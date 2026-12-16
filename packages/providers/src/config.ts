@@ -95,7 +95,7 @@ export const RetryConfig = z.object({
 export type RetryConfig = z.infer<typeof RetryConfig>;
 
 /**
- * The `models:` section of `appolo.config.yaml`.
+ * The `models:` section of `apollo.config.yaml`.
  *
  * ```yaml
  * models:
@@ -125,20 +125,20 @@ export type Env = Record<string, string | undefined>;
 /**
  * Where a `models:` config came from, which decides which credentials it may reach.
  *
- * The workspace `appolo.config.yaml` arrives through pull requests like test specs do, so by
+ * The workspace `apollo.config.yaml` arrives through pull requests like test specs do, so by
  * default it is untrusted: it may not name arbitrary env vars as credentials (`apiKeyEnv`,
  * `headersEnv`), and a `baseUrl` it sets turns off the built-in key fallbacks
  * (`OPENAI_API_KEY`, ...) and ambient credentials (Vertex ADC, AWS keys). See SECURITY.md.
  */
 export interface ConfigTrustOptions {
   /**
-   * The config comes from a trusted source (the user's own `~/.config/appolo/config.yaml`,
+   * The config comes from a trusted source (the user's own `~/.config/apollo/config.yaml`,
    * CLI flags), not the workspace. Everything it names is honoured.
    */
   trusted?: boolean;
   /**
    * Env var names an untrusted config may use in `apiKeyEnv` / `headersEnv`, on top of
-   * `APPOLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated) from the environment.
+   * `APOLLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated) from the environment.
    */
   trustedCredentialEnvs?: readonly string[];
 }
@@ -152,7 +152,7 @@ export interface ConfigTrust {
 const trustOf = new WeakMap<ProvidersConfig, ConfigTrust>();
 
 /** Env var that lists the credential env vars an untrusted (workspace) config may name. */
-export const TRUSTED_CREDENTIAL_ENVS_VAR = 'APPOLO_TRUSTED_CREDENTIAL_ENVS';
+export const TRUSTED_CREDENTIAL_ENVS_VAR = 'APOLLO_TRUSTED_CREDENTIAL_ENVS';
 
 function buildTrust(env: Env, opts: ConfigTrustOptions): ConfigTrust {
   const names = new Set<string>(opts.trustedCredentialEnvs ?? []);
@@ -172,8 +172,8 @@ export function configTrust(cfg: ProvidersConfig, env: Env = process.env): Confi
 }
 
 /**
- * Parse the `models:` section, then apply env overrides (`APPOLO_MODEL`, `APPOLO_MODEL_<ROLE>`,
- * `APPOLO_LLM_TIMEOUT_MS`). The config is untrusted unless `trust.trusted` is set; see
+ * Parse the `models:` section, then apply env overrides (`APOLLO_MODEL`, `APOLLO_MODEL_<ROLE>`,
+ * `APOLLO_LLM_TIMEOUT_MS`). The config is untrusted unless `trust.trusted` is set; see
  * `ConfigTrustOptions`.
  */
 export function loadProvidersConfig(raw: unknown, env: Env = process.env, trust: ConfigTrustOptions = {}): ProvidersConfig {
@@ -186,17 +186,17 @@ export function loadProvidersConfig(raw: unknown, env: Env = process.env, trust:
   trustOf.set(cfg, t);
   // Fail early for credential names an untrusted config may not use.
   for (const [name, settings] of Object.entries(cfg.providers)) checkCredentialNames(name, settings, t);
-  if (env.APPOLO_MODEL) cfg.default = checkId(env.APPOLO_MODEL, 'APPOLO_MODEL');
-  if (env.APPOLO_LLM_TIMEOUT_MS) {
-    const n = Number(env.APPOLO_LLM_TIMEOUT_MS);
+  if (env.APOLLO_MODEL) cfg.default = checkId(env.APOLLO_MODEL, 'APOLLO_MODEL');
+  if (env.APOLLO_LLM_TIMEOUT_MS) {
+    const n = Number(env.APOLLO_LLM_TIMEOUT_MS);
     if (!Number.isInteger(n) || n <= 0 || n > MAX_TIMEOUT_MS) {
-      throw new ConfigError(`APPOLO_LLM_TIMEOUT_MS must be a positive integer of at most ${MAX_TIMEOUT_MS} ms (30 min), got "${env.APPOLO_LLM_TIMEOUT_MS}"`);
+      throw new ConfigError(`APOLLO_LLM_TIMEOUT_MS must be a positive integer of at most ${MAX_TIMEOUT_MS} ms (30 min), got "${env.APOLLO_LLM_TIMEOUT_MS}"`);
     }
     cfg.timeoutMs = n;
   }
   for (const role of ROLES) {
-    const v = env[`APPOLO_MODEL_${role.toUpperCase()}`];
-    if (v) cfg.roles[role] = { ...cfg.roles[role], model: checkId(v, `APPOLO_MODEL_${role.toUpperCase()}`) };
+    const v = env[`APOLLO_MODEL_${role.toUpperCase()}`];
+    if (v) cfg.roles[role] = { ...cfg.roles[role], model: checkId(v, `APOLLO_MODEL_${role.toUpperCase()}`) };
   }
   return cfg;
 }
@@ -249,7 +249,7 @@ function checkCredentialNames(provider: string, settings: ProviderSettings, trus
       throw new ConfigError(
         `${where} names env var ${varName}, but the workspace config is untrusted and may only name credential env vars ` +
         `you allow: set ${TRUSTED_CREDENTIAL_ENVS_VAR}=${varName} (comma-separated), or move this provider to your user config ` +
-        '(~/.config/appolo/config.yaml). See SECURITY.md.',
+        '(~/.config/apollo/config.yaml). See SECURITY.md.',
       );
     }
   }
@@ -289,7 +289,7 @@ export function resolveProvider(name: string, cfg: ProvidersConfig, env: Env): R
   if (!ambientCredentials && (kind === 'google-vertex' || kind === 'amazon-bedrock')) {
     throw new ConfigError(
       `models.providers.${name}.baseUrl: the workspace config is untrusted and may not send ${kind} credentials to ${fileUrl}; ` +
-      'set the endpoint in your user config (~/.config/appolo/config.yaml) or the environment instead. See SECURITY.md.',
+      'set the endpoint in your user config (~/.config/apollo/config.yaml) or the environment instead. See SECURITY.md.',
     );
   }
   return { kind, settings: { ...settings, ...(baseUrl ? { baseUrl } : {}) }, ambientCredentials };
@@ -315,7 +315,7 @@ function envBaseUrl(kind: ProviderKind, name: string, env: Env): string | undefi
 export function resolveRoleModel(role: Role, cfg: ProvidersConfig, env: Env = process.env): ModelRef {
   const rc = cfg.roles[role] ?? {};
   const id = rc.model ?? cfg.default;
-  if (!id) throw new ConfigError(`No model for role "${role}": set models.roles.${role}.model or models.default (or APPOLO_MODEL).`);
+  if (!id) throw new ConfigError(`No model for role "${role}": set models.roles.${role}.model or models.default (or APOLLO_MODEL).`);
   const { provider, model } = parseModelId(id);
   const { kind, settings, ambientCredentials } = resolveProvider(provider, cfg, env);
   const headers = resolveHeaders(provider, settings, env);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
 import { flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
 import { ActionIntent } from '../intents.js';
 import { GroundingError } from '../grounding-converter.js';

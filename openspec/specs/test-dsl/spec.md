@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The test DSL is the YAML format of appolo tests: one schema-checked file per test with tags, platforms, params rows, budgets, retries and setup, steps, expected state and teardown made of natural-language steps, `assert:` blocks and reusable `flow:` calls. Env files supply app ids, variables and secrets, which reach the device only when typed and appear everywhere else as placeholders; suites, tags and platforms select what a run executes.
+The test DSL is the YAML format of apollo tests: one schema-checked file per test with tags, platforms, params rows, budgets, retries and setup, steps, expected state and teardown made of natural-language steps, `assert:` blocks and reusable `flow:` calls. Env files supply app ids, variables and secrets, which reach the device only when typed and appear everywhere else as placeholders; suites, tags and platforms select what a run executes.
 
 ## Requirements
 

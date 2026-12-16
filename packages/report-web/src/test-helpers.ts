@@ -1,4 +1,4 @@
-// Test fixture: a run as `appolo run` writes it. summary.json comes from the runner's own
+// Test fixture: a run as `apollo run` writes it. summary.json comes from the runner's own
 // runSummaryJson, with the budget report from its testBudgetReport and runBudgetReport over the
 // tests' results (as runSuite does), so a change to its shape shows up here; events.jsonl lines
 // have the shape the CLI sink (packages/runner/src/sink.ts) writes, screenshots replaced by
@@ -17,7 +17,7 @@ import {
   type StepRecord,
   type TestEvent,
   type TestResult,
-} from '@appolo/runner';
+} from '@apollo-run/runner';
 
 /** Screen text that is also HTML: it must stay text in the report. */
 export const HOSTILE = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
@@ -199,7 +199,7 @@ export const PAIRING_RUN: ReportRun = {
 
 const jsonl = (records: unknown[]): string => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
 
-/** Write the fixture run into `dir` (summary.json at the top, as `appolo run --artifacts dir` does). */
+/** Write the fixture run into `dir` (summary.json at the top, as `apollo run --artifacts dir` does). */
 export async function writeRun(dir: string, run: ReportRun & { budget?: RunBudgetReport } = RUN): Promise<void> {
   const signup1 = path.join(dir, 'tests', 'auth', 'signup[0]');
   const signup2 = path.join(dir, 'attempts', '2', 'auth', 'signup[0]');

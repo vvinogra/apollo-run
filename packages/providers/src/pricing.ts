@@ -3,7 +3,7 @@ import type { Usage } from './types.js';
 
 /**
  * Built-in list prices, USD per 1M tokens, keyed by model name (without the provider prefix).
- * Prices change: override any entry under `models.pricing` in appolo.config.yaml.
+ * Prices change: override any entry under `models.pricing` in apollo.config.yaml.
  * Anthropic prices checked 2026-11; OpenAI and Google entries are best-known list prices — verify for billing.
  * cacheWrite defaults to input * 1.25 for Anthropic-style caching, else input.
  */

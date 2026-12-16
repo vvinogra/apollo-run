@@ -21,11 +21,11 @@ const CALLERS = [`CallExpression[callee.name=${SPAWNERS}]`, `CallExpression[call
 const securitySyntax = [
   { selector: "Property[key.name='shell']:not([value.value=false])", message: 'shell must be false: spawn with an argument array (artemis #55/#99/#139).' },
   { selector: "Property[key.value='shell']:not([value.value=false])", message: 'shell must be false: spawn with an argument array (artemis #55/#99/#139).' },
-  { selector: 'CallExpression[callee.name=/^exec(Sync)?$/]', message: 'exec/execSync run a shell string. Use run() from @appolo/security.' },
-  { selector: 'CallExpression[callee.property.name=/^execSync$/]', message: 'execSync runs a shell string. Use run() from @appolo/security.' },
-  { selector: 'CallExpression[callee.property.name=/^exec$/][callee.object.name=/^(cp|child_?process|childProcess|proc)$/i]', message: 'child_process.exec runs a shell string. Use run() from @appolo/security.' },
-  { selector: "MemberExpression[object.callee.name='require'][object.arguments.0.value=/^(node:)?child_process$/][property.name=/^exec(Sync)?$/]", message: 'child_process.exec runs a shell string. Use run() from @appolo/security.' },
-  { selector: "CallExpression[callee.property.value=/^exec(Sync)?$/]", message: 'exec/execSync run a shell string. Use run() from @appolo/security.' },
+  { selector: 'CallExpression[callee.name=/^exec(Sync)?$/]', message: 'exec/execSync run a shell string. Use run() from @apollo-run/security.' },
+  { selector: 'CallExpression[callee.property.name=/^execSync$/]', message: 'execSync runs a shell string. Use run() from @apollo-run/security.' },
+  { selector: 'CallExpression[callee.property.name=/^exec$/][callee.object.name=/^(cp|child_?process|childProcess|proc)$/i]', message: 'child_process.exec runs a shell string. Use run() from @apollo-run/security.' },
+  { selector: "MemberExpression[object.callee.name='require'][object.arguments.0.value=/^(node:)?child_process$/][property.name=/^exec(Sync)?$/]", message: 'child_process.exec runs a shell string. Use run() from @apollo-run/security.' },
+  { selector: "CallExpression[callee.property.value=/^exec(Sync)?$/]", message: 'exec/execSync run a shell string. Use run() from @apollo-run/security.' },
   ...CALLERS.flatMap((c) => [
     // spawn('sh'), spawn('/bin/sh'), spawn(`sh`)
     { selector: `${c}[arguments.0.value=${SHELLS}]`, message: SHELL_MSG },
@@ -53,7 +53,7 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.node } },
     rules: {
       // Security baseline: never build shell strings. Use spawn/execFile with argument arrays.
-      'no-restricted-imports': ['error', { paths: [{ name: 'child_process', importNames: ['exec', 'execSync'], message: 'Use spawn/execFile with an argument array (see @appolo/security run()).' }, { name: 'node:child_process', importNames: ['exec', 'execSync'], message: 'Use spawn/execFile with an argument array.' }] }],
+      'no-restricted-imports': ['error', { paths: [{ name: 'child_process', importNames: ['exec', 'execSync'], message: 'Use spawn/execFile with an argument array (see @apollo-run/security run()).' }, { name: 'node:child_process', importNames: ['exec', 'execSync'], message: 'Use spawn/execFile with an argument array.' }] }],
       'no-restricted-properties': ['error', { property: 'dangerouslySetInnerHTML', message: 'Render text, not HTML (finalrun #129).' }],
       'no-restricted-syntax': ['error', ...securitySyntax],
       'no-eval': 'error',

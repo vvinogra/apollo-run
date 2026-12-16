@@ -1,6 +1,6 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Based on packages/common/src/workspace.ts (workspace root lookup, path containment, ids).
-// Changes: `.appolo/` or `appolo.config.yaml` marks the root, directory layout is configurable,
+// Changes: `.apollo/` or `apollo.config.yaml` marks the root, directory layout is configurable,
 // no global registry or interactive picker, and path containment is applied to every lookup (finalrun #129),
 // on real paths (symlinks resolved). Test ids keep the relative path so they stay unique and reversible.
 import { readdir, realpath, stat } from 'node:fs/promises';
@@ -10,13 +10,13 @@ import { SpecError } from './errors.js';
 import { WorkspacePaths } from './schema.js';
 import { YamlSource } from './yamlSource.js';
 
-export const APPOLO_DIR = '.appolo';
-export const CONFIG_FILE = 'appolo.config.yaml';
+export const APOLLO_DIR = '.apollo';
+export const CONFIG_FILE = 'apollo.config.yaml';
 
 export interface Workspace {
-  /** Project root: the directory holding `.appolo/` or `appolo.config.yaml`. */
+  /** Project root: the directory holding `.apollo/` or `apollo.config.yaml`. */
   root: string;
-  appoloDir: string;
+  apolloDir: string;
   configPath?: string;
   testsDir: string;
   flowsDir: string;
@@ -27,15 +27,15 @@ export interface Workspace {
 /** Build a workspace for a known root without touching the file system. */
 export function workspaceAt(root: string, paths: WorkspacePaths = {}, configPath?: string): Workspace {
   const absRoot = path.resolve(root);
-  const appoloDir = path.join(absRoot, APPOLO_DIR);
+  const apolloDir = path.join(absRoot, APOLLO_DIR);
   const dir = (configured: string | null | undefined, fallback: string): string => {
-    const resolved = configured ? path.resolve(absRoot, configured) : path.join(appoloDir, fallback);
+    const resolved = configured ? path.resolve(absRoot, configured) : path.join(apolloDir, fallback);
     assertWithin(absRoot, resolved, `workspace path "${configured ?? fallback}"`);
     return resolved;
   };
   return {
     root: absRoot,
-    appoloDir,
+    apolloDir,
     configPath,
     testsDir: dir(paths.tests, 'tests'),
     flowsDir: dir(paths.flows, 'flows'),
@@ -45,15 +45,15 @@ export function workspaceAt(root: string, paths: WorkspacePaths = {}, configPath
 }
 
 /**
- * Walk up from `start` to the first directory holding `.appolo/` or `appolo.config.yaml`.
- * `~/.appolo` alone does not make the home directory a workspace (it holds user-level state).
+ * Walk up from `start` to the first directory holding `.apollo/` or `apollo.config.yaml`.
+ * `~/.apollo` alone does not make the home directory a workspace (it holds user-level state).
  * `opts.home` overrides the home directory (tests, the CLI's injected deps).
  */
 export async function findWorkspace(start: string = process.cwd(), opts: { home?: string } = {}): Promise<Workspace> {
   const found = await findWorkspaceRoot(start, opts);
   if (!found) {
     throw new Error(
-      `No appolo workspace found from ${path.resolve(start)}: create ${APPOLO_DIR}/ or ${CONFIG_FILE} in the project root.`,
+      `No apollo workspace found from ${path.resolve(start)}: create ${APOLLO_DIR}/ or ${CONFIG_FILE} in the project root.`,
     );
   }
   return found.configPath !== undefined
@@ -63,7 +63,7 @@ export async function findWorkspace(start: string = process.cwd(), opts: { home?
 
 /**
  * The directory findWorkspace loads the workspace from (the first at or above `start` holding
- * `appolo.config.yaml` or `.appolo/`, not `.appolo/` alone in the home directory), without reading
+ * `apollo.config.yaml` or `.apollo/`, not `.apollo/` alone in the home directory), without reading
  * its config: also known when that config does not load. Undefined when there is none.
  */
 export async function findWorkspaceRoot(start: string = process.cwd(), opts: { home?: string } = {}): Promise<{ root: string; configPath?: string } | undefined> {
@@ -74,19 +74,19 @@ export async function findWorkspaceRoot(start: string = process.cwd(), opts: { h
   for (;;) {
     const configPath = path.join(dir, CONFIG_FILE);
     if (await isFile(configPath)) return { root: dir, configPath };
-    if (dir !== home && (await isDirectory(path.join(dir, APPOLO_DIR)))) return { root: dir };
+    if (dir !== home && (await isDirectory(path.join(dir, APOLLO_DIR)))) return { root: dir };
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
   }
 }
 
-/** Read the `paths:` section of appolo.config.yaml; other sections belong to other packages. */
+/** Read the `paths:` section of apollo.config.yaml; other sections belong to other packages. */
 async function readWorkspacePaths(configPath: string): Promise<WorkspacePaths> {
   const source = await YamlSource.read(configPath);
   if (source.data === null || source.data === undefined) return {};
   if (typeof source.data !== 'object' || Array.isArray(source.data)) {
-    throw source.error([], 'appolo.config.yaml must be a mapping');
+    throw source.error([], 'apollo.config.yaml must be a mapping');
   }
   if (!('paths' in source.data)) return {};
   return source.validate(WorkspacePaths.nullish(), ['paths']) ?? {};
@@ -104,7 +104,7 @@ export async function listTestFiles(workspace: Workspace): Promise<string[]> {
 
 /** Configured directories and files that are not tests, even when they sit under the tests dir. */
 export function nonTestPaths(workspace: Workspace): string[] {
-  const out = [workspace.flowsDir, workspace.envDir, workspace.suitesDir, workspace.appoloDir];
+  const out = [workspace.flowsDir, workspace.envDir, workspace.suitesDir, workspace.apolloDir];
   if (workspace.configPath) out.push(workspace.configPath);
   return out.filter((p) => p !== workspace.testsDir && !isWithin(p, workspace.testsDir));
 }
@@ -208,7 +208,7 @@ export function testIdFromPath(relativePath: string): string {
 /**
  * Path-safe, reversible file name for a test id. Ids keep `/`, spaces and brackets
  * (`auth/login flow[0]`), so never use an id as a path directly: write artifacts to
- * `safeJoin(artifactsRoot, testIdToFileName(id), ...)` (`safeJoin` from `@appolo/security`).
+ * `safeJoin(artifactsRoot, testIdToFileName(id), ...)` (`safeJoin` from `@apollo-run/security`).
  *
  * Every byte outside `[A-Za-z0-9._-]` (and `%` itself) becomes `%XX` (UTF-8, upper-case hex),
  * so the name holds no separator, never is `.` or `..`, and has no leading or trailing dot;

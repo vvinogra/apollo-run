@@ -8,9 +8,9 @@ import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { DeviceResetError, parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@appolo/devices';
-import { findWorkspace } from '@appolo/spec';
+import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import { DeviceResetError, parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@apollo-run/devices';
+import { findWorkspace } from '@apollo-run/spec';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import {
@@ -65,7 +65,7 @@ interface WorldOptions {
   /** Planner scripts of runs, per test id. */
   scripts?: Record<string, FakeStep[]>;
   devices?: DeviceInfo[];
-  /** No env file (by default the workspace has `.appolo/env/dev.yaml` naming the shop app). */
+  /** No env file (by default the workspace has `.apollo/env/dev.yaml` naming the shop app). */
   noEnv?: boolean;
   /** Write the user config inside the workspace (a checkout's HOME): its mcp: section is not trusted. */
   userConfigInWorkspace?: boolean;
@@ -88,13 +88,13 @@ const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_
 const APP_ENV = 'app:\n  android: com.example.shop\n';
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string> = {}, opts: WorldOptions = {}): Promise<World> {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-host-')));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-host-')));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
   if (opts.checkout) await mkdir(path.join(dir, '.git'));
-  for (const [rel, body] of Object.entries({ ...(opts.noEnv ? {} : { '.appolo/env/dev.yaml': APP_ENV }), ...files })) {
+  for (const [rel, body] of Object.entries({ ...(opts.noEnv ? {} : { '.apollo/env/dev.yaml': APP_ENV }), ...files })) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
     await writeFile(path.join(root, rel), body);
   }
@@ -156,7 +156,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  const client = new Client({ name: 'appolo-mcp-host-test', version: '0.0.0' });
+  const client = new Client({ name: 'apollo-mcp-host-test', version: '0.0.0' });
   await client.connect(clientSide);
   w.client = client;
   t.after(async () => {
@@ -376,7 +376,7 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   const step = { plan: '[→ step]', think: 'thinking' };
   const relaunchFresh = (): FakeStep => reply({ ...step, decision: { status: 'act', action: { type: 'launch_app', appId: SHOP_APP, clearState: true } } });
   const done = (): FakeStep => reply({ ...step, decision: { status: 'done', reason: 'relaunched' } });
-  const files = { '.appolo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n' };
+  const files = { '.apollo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n' };
   const clearStateLaunches = (w: World): number =>
     w.drivers.flatMap((d) => d.performed).filter((a) => a.type === 'launch_app' && a.clearState === true).length;
   const runFresh = async (w: World): Promise<void> => {
@@ -395,7 +395,7 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   assert.equal(clearStateLaunches(granted), 2, 'host mode\'s and the run\'s clearState launch both reached a device');
 
   // The workspace config's allow: grants neither.
-  const ws = await world(t, { ...files, 'appolo.config.yaml': 'allow: [clear-state, other-apps]\n' }, { scripts: { fresh: [relaunchFresh(), done()] } });
+  const ws = await world(t, { ...files, 'apollo.config.yaml': 'allow: [clear-state, other-apps]\n' }, { scripts: { fresh: [relaunchFresh(), done()] } });
   await refused(ws, 'acquire_device', { app: 'com.example.notes' }, /allow: other-apps in the user-level config/);
   const plain = await call<{ session: string; allowed: Record<string, boolean> }>(ws, 'acquire_device', {});
   assert.ok(Object.values(plain.out.allowed).every((v) => v === false), JSON.stringify(plain.out.allowed));
@@ -404,7 +404,7 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   await runFresh(ws);
   assert.equal(clearStateLaunches(ws), 0, 'neither host mode nor the run cleared the app');
   const limits = await loadRunLimits(path.join(ws.home, 'config.yaml'), await findWorkspace(ws.root, { home: ws.home }));
-  assert.deepEqual(limits.ignored, [`${path.join(ws.root, 'appolo.config.yaml')}: allow: is ignored: the workspace config is untrusted; use the user-level config (appolo run also takes --allow)`]);
+  assert.deepEqual(limits.ignored, [`${path.join(ws.root, 'apollo.config.yaml')}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo run also takes --allow)`]);
 
   // The names are validated once, by the runner: an unknown one stops the run and the session alike, with the same message.
   const bad = await world(t, files, { scripts: { fresh: [done()] }, userConfig: 'allow: [clear-state, wipe]\n' });
@@ -428,7 +428,7 @@ test('host-agent: an invalid allow: is an error, not a silent default; mcp.allow
 
 test('host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} placeholder anywhere in an action is refused and nothing is performed', async (t) => {
   const userConfig = 'allow: [deep-links, set-permissions]\n';
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig });
+  const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, userConfig });
   const { out } = await call<Record<string, unknown> & { session: string; env: string | null }>(w, 'acquire_device', {});
   const session = out.session;
   assert.equal(out.env, 'dev');
@@ -500,7 +500,7 @@ test('host-agent: shutdown releases the session\'s device before the pool, and r
 });
 
 test('host-agent: a device a run is using is refused; another one is leased', async (t) => {
-  const files = { '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' };
+  const files = { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' };
   const devices: DeviceInfo[] = [
     { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
     { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'Pixel 2', osVersion: '14', state: 'ready' },
@@ -576,9 +576,9 @@ test('host-agent: a session is for a workspace env\'s app only; another app need
 });
 
 test('host-agent: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
-  // HOME in the git checkout, and the checkout's appolo.config.yaml does not load: no workspace,
+  // HOME in the git checkout, and the checkout's apollo.config.yaml does not load: no workspace,
   // but the user config is still judged against the checkout it would be loaded from.
-  const broken = { 'appolo.config.yaml': 'paths: 5\n' };
+  const broken = { 'apollo.config.yaml': 'paths: 5\n' };
   const allow = 'allow: [other-apps, leave-app, clear-state]\n';
   const inCheckout = await world(t, broken, { userConfig: allow, checkout: true });
   await refused(inCheckout, 'acquire_device', { app: 'com.android.chrome' }, /allow: other-apps/);
@@ -747,7 +747,7 @@ test('host-agent: an acquire cancelled while the device is being leased gives th
 });
 
 test('host-agent: a run is refused when the host session holds every device it could use', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
   const session = await acquire(w);
   await refused(w, 'run_test', { tests: ['a.yaml'] }, new RegExp(`the only android device \\(the env's app is android only\\), emulator-5554, is held by host session ${session} \\(acquire_device\\).*release_device with session "${session}"`));
   await refused(w, 'run_test', { tests: ['a.yaml'], platform: 'android' }, /the only android device, emulator-5554, is held by host session/);
@@ -759,11 +759,11 @@ test('host-agent: a run is refused when the host session holds every device it c
 });
 
 test('host-agent: the env\'s secret values go to the redactor at acquire; a failed acquire gives the device back', async (t) => {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-host-unit-')));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-host-unit-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
-  await mkdir(path.join(root, '.appolo', 'env'), { recursive: true });
-  await writeFile(path.join(root, '.appolo', 'env', 'dev.yaml'), DEV_ENV);
+  await mkdir(path.join(root, '.apollo', 'env'), { recursive: true });
+  await writeFile(path.join(root, '.apollo', 'env', 'dev.yaml'), DEV_ENV);
   const workspace = await findWorkspace(root, { home: path.join(dir, 'home') });
   const device: DeviceInfo = { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' };
   const released: Driver[] = [];
@@ -803,18 +803,18 @@ test('host-agent: the env\'s secret values go to the redactor at acquire; a fail
 });
 
 test('host-agent: a session needs an app: an env with only an ios app on an Android device is refused, and so is a system app an env names', async (t) => {
-  const w = await world(t, { '.appolo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' });
+  const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' });
   await refused(w, 'acquire_device', {}, /the session's env names only an ios app \(its app:\), and no ios device is connected/);
   await refused(w, 'acquire_device', { platform: 'android' }, /needs the app the session is for, and env dev names no android app.*allow: other-apps or leave-app/);
   await refused(w, 'acquire_device', { deviceId: 'emulator-5554' }, /names only an ios app.*device emulator-5554 is android/);
   assert.equal(w.drivers.length, 0, 'nothing was leased');
 
   // Env files come with the workspace: a system app or browser they name is still refused as the session's app.
-  const sys = await world(t, { '.appolo/env/dev.yaml': 'app:\n  android: com.android.settings\n' });
+  const sys = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.android.settings\n' });
   await refused(sys, 'acquire_device', {}, /app "com\.android\.settings" is a system app or browser.*even when a workspace env names it/);
   await refused(sys, 'acquire_device', { app: 'com.android.settings' }, /is a system app or browser/);
   assert.equal(sys.drivers.length, 0);
-  const allowed = await world(t, { '.appolo/env/dev.yaml': 'app:\n  android: com.android.settings\n' }, { userConfig: 'allow: [other-apps]\n' });
+  const allowed = await world(t, { '.apollo/env/dev.yaml': 'app:\n  android: com.android.settings\n' }, { userConfig: 'allow: [other-apps]\n' });
   const { out } = await call<{ appIds: string[] }>(allowed, 'acquire_device', {});
   assert.deepEqual(out.appIds, ['com.android.settings'], 'the user\'s other-apps opt-in allows it');
 });
@@ -1029,7 +1029,7 @@ test('host-agent: a run without a platform is refused when the host session hold
     { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
     { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
   ];
-  const files = { '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n', '.appolo/env/both.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' };
+  const files = { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n', '.apollo/env/both.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n' };
   const w = await world(t, files, { devices, scripts: { a: ['hang'] } });
   const session = await acquire(w, { app: SHOP_APP, platform: 'android' });
   // The dev env names only an Android app: the free simulator is no device for it.
@@ -1047,11 +1047,11 @@ test('host-agent: a run is refused when the host session holds the only device o
     { id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' },
   ];
   const files = {
-    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
-    '.appolo/suites/all.yaml': 'name: all\ntests: ["**/*.yaml"]\n',
-    '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n',
-    '.appolo/tests/b.yaml': 'name: B\ntags: [ios]\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
-    '.appolo/tests/pair.yaml': 'name: P\ntags: [pair]\ndevices:\n  alice: {}\n  bob: { platform: ios }\nsteps:\n  - Tap Next\n',
+    '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.apollo/suites/all.yaml': 'name: all\ntests: ["**/*.yaml"]\n',
+    '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n',
+    '.apollo/tests/b.yaml': 'name: B\ntags: [ios]\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.apollo/tests/pair.yaml': 'name: P\ntags: [pair]\ndevices:\n  alice: {}\n  bob: { platform: ios }\nsteps:\n  - Tap Next\n',
   };
   const w = await world(t, files, { devices, scripts: { a: ['hang'] } });
   const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
@@ -1080,8 +1080,8 @@ test('host-agent: a shut-down simulator or an unauthorized phone is no alternati
     { id: 'phone-1', platform: 'ios', kind: 'physical', name: 'iPhone', osVersion: '18.1', state: 'unauthorized', stateReason: 'unlock the device and tap Trust' },
   ];
   const files = {
-    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
-    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.apollo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
   };
   const w = await world(t, files, { devices });
   const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
@@ -1110,8 +1110,8 @@ test('host-agent: a device the pool quarantined after a failed reset is no usabl
 
   // A run whose only other device of the platform is quarantined would queue behind the session: refused.
   const files = {
-    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
-    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.apollo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
   };
   const ios: DeviceInfo[] = [
     { id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' },
@@ -1133,8 +1133,8 @@ test('host-agent: acquire_device is refused when a run uses the only usable devi
     { id: 'sim-2', platform: 'ios', kind: 'simulator', name: 'iPhone SE', osVersion: '17.5', state: 'shutdown' },
   ];
   const files = {
-    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
-    '.appolo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
+    '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\n',
+    '.apollo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
   };
   const w = await world(t, files, { devices, scripts: { b: ['hang'] } });
   const { out: run } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
@@ -1173,7 +1173,7 @@ function iosScreen(opts: { springboard?: boolean; appAlert?: boolean }): Observa
 
 test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is performed on it without set-permissions, with it only a tap on it', async (t) => {
   const devices: DeviceInfo[] = [{ id: 'sim-1', platform: 'ios', kind: 'simulator', name: 'iPhone 16', osVersion: '18.2', state: 'ready' }];
-  const files = { '.appolo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' };
+  const files = { '.apollo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' };
   const w = await world(t, files, { devices });
   const session = await acquire(w);
   const app = w.drivers[0]!;
@@ -1220,8 +1220,8 @@ test('host-agent: the secret values of every env, from 3 characters, are masked 
   const PIN = '482913';
   const TOKEN = 'stg-9f2c1e';
   const files = {
-    '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${APP_PIN}\n',
-    '.appolo/env/staging.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  token: ${STAGING_TOKEN}\n  tiny: ${TINY}\n',
+    '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${APP_PIN}\n',
+    '.apollo/env/staging.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  token: ${STAGING_TOKEN}\n  tiny: ${TINY}\n',
   };
   const w = await world(t, files, { env: { APP_PIN: PIN, STAGING_TOKEN: TOKEN, TINY: 'ab' } });
   const session = await acquire(w, { env: 'dev' });
@@ -1287,7 +1287,7 @@ test('host-agent: a secret on an element the list leaves out (node 211 of 211) s
       },
     },
   });
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, app: rows });
+  const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, app: rows });
   const session = await acquire(w);
   const hierarchy = w.drivers[0]!.snapshot().hierarchy;
   assert.equal(hierarchy.length, 211);
@@ -1397,7 +1397,7 @@ function fragments(secret: string): string[] {
 test('host-agent: a refusal that quotes an element masks a secret before the 80-character cut, in every refusal path: no part of it is left', async (t) => {
   const SHORT = 'Zq7xWv';
   const LONG = 'Kp4mRt9wLx2nQ';
-  const files = { '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\nsecrets:\n  short: ${SHORT_SECRET}\n  long: ${LONG_SECRET}\n' };
+  const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\n  ios: com.example.shop\nsecrets:\n  short: ${SHORT_SECRET}\n  long: ${LONG_SECRET}\n' };
   const env = { SHORT_SECRET: SHORT, LONG_SECRET: LONG };
   // The secret starts at character 75 of the element's text: the list cuts a field to 79 characters and `…`.
   const crossing = (secret: string): string => `${'Verify this phone'.padEnd(74, '.')} ${secret} now`;
@@ -1474,7 +1474,7 @@ test('host-agent: a secret value under 8 characters is masked only as a whole wo
   assert.equal(mask('le café noir'), 'le *** noir', 'its NFD form');
   assert.equal(mask('xxLongSecretValueyy'), 'xx***yy', '8 characters or more: anywhere');
 
-  const files = { '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${PIN}\n  word: ${WORD}\n' };
+  const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${PIN}\n  word: ${WORD}\n' };
   const w = await world(t, files, { env: { PIN: '1234', WORD: 'shop' } });
   const session = await acquire(w);
   const app = w.drivers[0]!;
@@ -1600,7 +1600,7 @@ function fakeLogs(initial = ''): { decorate: (app: FakeApp) => void; append: (te
 
 test('logs: the app\'s lines since the last act, its crash, masked; other processes left out; the capture ends with the session', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'before the act'));
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });
+  const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });
   const session = await acquire(w);
   const { out: first } = await call<{ lines: string[]; capture: string | null; app: string }>(w, 'logs', { session });
   assert.equal(first.capture, null);
@@ -1673,7 +1673,7 @@ test('logs: every app\'s lines with the leave-app opt-in; a driver without log c
 // ---- save_as_test (appolo-q7y.2) ----
 
 test('save_as_test: the session\'s steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded', async (t) => {
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+  const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
   const session = await acquire(w);
   await refused(w, 'save_as_test', { session, name: 'x', file: 'x.yaml' }, /nothing recorded yet/);
   const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
@@ -1690,7 +1690,7 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
     w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', visible: [`Welcome, ${EMAIL}`], tags: ['bug'], dryRun: true },
   );
   assert.equal(dry.written, false);
-  assert.equal(dry.file, path.join('.appolo', 'tests', 'bugs', 'sign-in.yaml'));
+  assert.equal(dry.file, path.join('.apollo', 'tests', 'bugs', 'sign-in.yaml'));
   assert.equal(dry.recorded.length, 4);
   assert.match(dry.recorded[0]!, /^1\. Type "ada@example\.com" in the "Email" field$/);
   assert.match(dry.recorded[2]!, /^3\. Tap the "Log in" button$/);
@@ -1721,7 +1721,7 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
   await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/sign-in.YAML' }, /same test id/);
   await refused(w, 'save_as_test', { session, name: 'x', file: '.hidden/a.yaml' }, /not where tests are listed/);
   await refused(w, 'save_as_test', { session, name: 'x', file: 'node_modules/p/a.yaml' }, /not where tests are listed/);
-  await writeFile(path.join(w.root, '.appolo', 'tests', 'compose.yml'), 'services: {}\n');
+  await writeFile(path.join(w.root, '.apollo', 'tests', 'compose.yml'), 'services: {}\n');
   await refused(w, 'save_as_test', { session, name: 'x', file: 'compose.yml', overwrite: true }, /is not a test; overwrite replaces only a test/);
   // A literal `${` would be read as a placeholder: the step is left out, with a warning.
   const { out: o2 } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
@@ -1742,16 +1742,16 @@ test('save_as_test: device steps for network and biometrics, and a symlink out o
   const { out } = await call<{ yaml: string; recorded: string[] }>(w, 'save_as_test', { session, name: 'n', file: 'n.yaml', dryRun: true });
   assert.ok(out.recorded.length >= 1);
   assert.match(out.yaml, /- Go back/);
-  await symlink(tmpdir(), path.join(w.root, '.appolo', 'tests', 'out'));
+  await symlink(tmpdir(), path.join(w.root, '.apollo', 'tests', 'out'));
   await refused(w, 'save_as_test', { session, name: 'n', file: 'out/n.yaml' }, /symlink|inside/);
   await call(w, 'release_device', { session });
 });
 
 test('save_as_test: with tests: . the env, config and flows are not test paths', async (t) => {
-  const w = await world(t, { 'appolo.config.yaml': 'paths:\n  tests: .\n  flows: flows\n', 'flows/open.yaml': 'name: open\nsteps:\n  - Launch the app\n' }, {});
+  const w = await world(t, { 'apollo.config.yaml': 'paths:\n  tests: .\n  flows: flows\n', 'flows/open.yaml': 'name: open\nsteps:\n  - Launch the app\n' }, {});
   const session = await acquire(w);
   await call(w, 'act', { session, action: { type: 'back' } });
-  for (const file of ['appolo.config.yaml', 'APPOLO.CONFIG.YAML', 'Flows/open.yaml', '.appolo/env/dev.yaml', '.github/workflows/ci.yml']) {
+  for (const file of ['apollo.config.yaml', 'APOLLO.CONFIG.YAML', 'Flows/open.yaml', '.apollo/env/dev.yaml', '.github/workflows/ci.yml']) {
     await refused(w, 'save_as_test', { session, name: 'x', file, overwrite: true }, /not where tests are listed|relative \.yaml or \.yml path/);
   }
   const { out } = await call<{ file: string }>(w, 'save_as_test', { session, name: 'x', file: 'checks/back.yaml' });
@@ -1762,7 +1762,7 @@ test('save_as_test: with tests: . the env, config and flows are not test paths',
 // ---- ui_tree (appolo-q7y.3) ----
 
 test('ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited', async (t) => {
-  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
+  const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
   const session = await acquire(w);
   const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   // The secret typed into the (not secure) Email field is on screen.
@@ -1783,7 +1783,7 @@ test('ui_tree: every node as an indented tree with ids and flags, secrets masked
 
 // ---- network (appolo-q7y.4) ----
 
-const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@appolo/network'))), 'test-support', 'fake-mitmdump.js');
+const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@apollo-run/network'))), 'test-support', 'fake-mitmdump.js');
 
 test('network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it', async (t) => {
   const server = http.createServer((req, res) => {

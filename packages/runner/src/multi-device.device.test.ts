@@ -1,15 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDevicePool, type Driver } from '@appolo/devices';
-import { CostMeter, LlmClient } from '@appolo/providers';
-import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
-import { YamlSource, compileTestSource } from '@appolo/spec';
+import { createDevicePool, type Driver } from '@apollo-run/devices';
+import { CostMeter, LlmClient } from '@apollo-run/providers';
+import { fakeFactory, type FakeStep } from '@apollo-run/providers/testing';
+import { YamlSource, compileTestSource } from '@apollo-run/spec';
 import { RunBudget } from './budget.js';
 import { runTest, type ArtifactSink, type RoleDevice, type TestEvent } from './run-test.js';
 
 /**
  * On-device multi-device test (appolo-ins.4). Skipped unless two Android devices are named:
- *   APPOLO_MULTI_ANDROID=emulator-5554,emulator-5556 npm test -w @appolo/runner
+ *   APOLLO_MULTI_ANDROID=emulator-5554,emulator-5556 npm test -w @apollo-run/runner
  * Naming the devices is consent to install the driver helpers on them (see the devices smoke test).
  *
  * The real device pool leases both emulators at once, and the lockstep runner drives each role's
@@ -20,7 +20,7 @@ import { runTest, type ArtifactSink, type RoleDevice, type TestEvent } from './r
  * cross-device assertion, not that the value differs per device (unit tests cover that with fakes).
  * A step cannot pass outside the app under test, so closing Settings is the test's own cleanup.
  */
-const serials = (process.env['APPOLO_MULTI_ANDROID'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+const serials = (process.env['APOLLO_MULTI_ANDROID'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const SETTINGS = 'com.android.settings';
 
 const PLANNER = 'anthropic/fake-planner';
@@ -47,7 +47,7 @@ teardown:
 `;
 
 test('multi-device: lockstep run with shared memory on two Android emulators', {
-  skip: serials.length < 2 && 'set APPOLO_MULTI_ANDROID=<serial>,<serial>',
+  skip: serials.length < 2 && 'set APOLLO_MULTI_ANDROID=<serial>,<serial>',
   timeout: 600_000,
 }, async () => {
   const [compiled] = await compileTestSource(YamlSource.parse(YAML, 'tests/multi.yaml'), { testsDir: 'tests' });

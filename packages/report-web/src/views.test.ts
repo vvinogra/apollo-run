@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runSummaryJson } from '@appolo/runner';
-import { SecretVault } from '@appolo/spec';
+import { runSummaryJson } from '@apollo-run/runner';
+import { SecretVault } from '@apollo-run/spec';
 import { buildTimeline, formatUsd, liveAttempts, liveSummaryTest, parseJsonl, parseSummary, testAttempts, toRunListEntry, type RunListEntry, type RunProgress } from './app/model.js';
 import { renderLiveRun, renderMessage, renderRun, renderRunList, renderTest, type Doc } from './app/views.js';
 import { HOSTILE, LOGIN_EVENTS, PAIRING_EVENTS, PAIRING_RUN, REMEMBERED, RUN, SIGNUP_ATTEMPT_2_EVENTS } from './test-helpers.js';

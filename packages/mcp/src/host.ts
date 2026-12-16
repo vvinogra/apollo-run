@@ -60,19 +60,19 @@ import {
   type FormattedObservation,
   type StepAction,
   type TargetGrounding,
-} from '@appolo/agent';
-import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@appolo/devices';
-import type { Env } from '@appolo/providers';
-import { ALLOW_NAMES } from '@appolo/runner';
-import { createRedactor, REDACTED, secretForms } from '@appolo/security';
-import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type LoadedEnv, type Workspace } from '@appolo/spec';
+} from '@apollo-run/agent';
+import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
+import type { Env } from '@apollo-run/providers';
+import { ALLOW_NAMES } from '@apollo-run/runner';
+import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
+import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type LoadedEnv, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
 import { HostNetworkCapture, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
 import { HostLogCapture, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import { MIN_SECRET_VALUE_LENGTH } from './redaction.js';
 import type { InflightCalls, ToolImage } from './registry.js';
-import type { RunNetworkCaptureOptions } from '@appolo/network';
+import type { RunNetworkCaptureOptions } from '@apollo-run/network';
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
 
@@ -1502,7 +1502,7 @@ function secretValues(envs: readonly (LoadedEnv | undefined)[]): Set<string> {
 }
 
 /**
- * HostSession.mask for `secrets`: each value of 3 characters or more (`@appolo/security`'s
+ * HostSession.mask for `secrets`: each value of 3 characters or more (`@apollo-run/security`'s
  * minimum, the env loader's too), in its NFC and NFD forms and the encodings the redactor knows
  * (URL, JSON, HTML, base64), replaced by `***`. A value under 8 characters (MIN_SECRET_VALUE_LENGTH,
  * below which the server's redactor masks nothing) is masked only as a whole word, where none of

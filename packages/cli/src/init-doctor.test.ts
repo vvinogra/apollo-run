@@ -1,12 +1,12 @@
-// `appolo init` and `appolo doctor` through main(): files written, flags, output and exit codes.
+// `apollo init` and `apollo doctor` through main(): files written, flags, output and exit codes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { DoctorOptions, DoctorReport } from '@appolo/runner';
-import { loadModelsConfig } from '@appolo/runner';
-import { compileTestFile, findWorkspace, loadEnvFile } from '@appolo/spec';
+import type { DoctorOptions, DoctorReport } from '@apollo-run/runner';
+import { loadModelsConfig } from '@apollo-run/runner';
+import { compileTestFile, findWorkspace, loadEnvFile } from '@apollo-run/spec';
 import { USAGE, main, type CliDeps } from './main.js';
 
 class Capture {
@@ -17,7 +17,7 @@ class Capture {
 }
 
 function box(t: { after(fn: () => void): void }) {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'appolo-cli-init-')));
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'apollo-cli-init-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const proj = path.join(root, 'proj');
   const home = path.join(root, 'home');
@@ -25,7 +25,7 @@ function box(t: { after(fn: () => void): void }) {
   mkdirSync(home);
   const stdout = new Capture();
   const stderr = new Capture();
-  const userConfigPath = path.join(home, '.config', 'appolo', 'config.yaml');
+  const userConfigPath = path.join(home, '.config', 'apollo', 'config.yaml');
   const deps = (over: Partial<CliDeps> = {}): Partial<CliDeps> => ({
     cwd: proj,
     home,
@@ -38,7 +38,7 @@ function box(t: { after(fn: () => void): void }) {
   return { root, proj, home, stdout, stderr, userConfigPath, deps };
 }
 
-test('appolo --help lists init and doctor', async () => {
+test('apollo --help lists init and doctor', async () => {
   assert.match(USAGE, /^ {2}init /m);
   assert.match(USAGE, /^ {2}doctor /m);
 });
@@ -46,11 +46,11 @@ test('appolo --help lists init and doctor', async () => {
 test('init writes an env file and a smoke test that load and compile', async (t) => {
   const b = box(t);
   assert.equal(await main(['init', '--android', 'com.acme.shop'], b.deps()), 0, b.stderr.text);
-  const envPath = path.join(b.proj, '.appolo', 'env', 'dev.yaml');
-  const testPath = path.join(b.proj, '.appolo', 'tests', 'smoke', 'app-opens.yaml');
-  assert.match(b.stdout.text, /created \.appolo\/env\/dev\.yaml/);
-  assert.match(b.stdout.text, /created \.appolo\/tests\/smoke\/app-opens\.yaml/);
-  assert.match(b.stdout.text, /appolo doctor/);
+  const envPath = path.join(b.proj, '.apollo', 'env', 'dev.yaml');
+  const testPath = path.join(b.proj, '.apollo', 'tests', 'smoke', 'app-opens.yaml');
+  assert.match(b.stdout.text, /created \.apollo\/env\/dev\.yaml/);
+  assert.match(b.stdout.text, /created \.apollo\/tests\/smoke\/app-opens\.yaml/);
+  assert.match(b.stdout.text, /apollo doctor/);
   assert.match(b.stdout.text, /Name a model/);
   assert.doesNotMatch(b.stdout.text, /com\.example\.app/);
 
@@ -66,21 +66,21 @@ test('init writes an env file and a smoke test that load and compile', async (t)
 test('init without app ids writes the placeholder and says to replace it', async (t) => {
   const b = box(t);
   assert.equal(await main(['init'], b.deps()), 0, b.stderr.text);
-  const env = await loadEnvFile(path.join(b.proj, '.appolo', 'env', 'dev.yaml'), { processEnv: {} });
+  const env = await loadEnvFile(path.join(b.proj, '.apollo', 'env', 'dev.yaml'), { processEnv: {} });
   assert.deepEqual(env.app, { android: 'com.example.app', ios: 'com.example.app' });
-  assert.match(b.stdout.text, /Put your app's id in \.appolo\/env\/dev\.yaml/);
+  assert.match(b.stdout.text, /Put your app's id in \.apollo\/env\/dev\.yaml/);
 });
 
 test('init again keeps every file, never overwriting', async (t) => {
   const b = box(t);
   assert.equal(await main(['init', '--ios', 'com.acme.shop'], b.deps()), 0);
-  const envPath = path.join(b.proj, '.appolo', 'env', 'dev.yaml');
+  const envPath = path.join(b.proj, '.apollo', 'env', 'dev.yaml');
   writeFileSync(envPath, 'app:\n  ios: com.mine.edited\n');
   const out = new Capture();
   assert.equal(await main(['init', '--android', 'com.other'], b.deps({ stdout: out })), 0);
   assert.equal(readFileSync(envPath, 'utf8'), 'app:\n  ios: com.mine.edited\n');
-  assert.match(out.text, /kept {4}\.appolo\/env\/dev\.yaml/);
-  assert.match(out.text, /kept {4}\.appolo\/tests\/smoke\/app-opens\.yaml/);
+  assert.match(out.text, /kept {4}\.apollo\/env\/dev\.yaml/);
+  assert.match(out.text, /kept {4}\.apollo\/tests\/smoke\/app-opens\.yaml/);
 });
 
 test('init --model writes the user config when there is none, and keeps one that exists', async (t) => {
@@ -99,18 +99,18 @@ test('init --model writes the user config when there is none, and keeps one that
   assert.match(out.text, /set models\.default: openai\/gpt-5 in it yourself/);
 });
 
-test('init follows the paths: of an appolo.config.yaml already here', async (t) => {
+test('init follows the paths: of an apollo.config.yaml already here', async (t) => {
   const b = box(t);
-  writeFileSync(path.join(b.proj, 'appolo.config.yaml'), 'paths:\n  tests: e2e\n  env: e2e/env\n');
+  writeFileSync(path.join(b.proj, 'apollo.config.yaml'), 'paths:\n  tests: e2e\n  env: e2e/env\n');
   assert.equal(await main(['init', '--android', 'com.acme.shop'], b.deps()), 0, b.stderr.text);
   assert.ok(existsSync(path.join(b.proj, 'e2e', 'env', 'dev.yaml')));
   assert.ok(existsSync(path.join(b.proj, 'e2e', 'smoke', 'app-opens.yaml')));
-  assert.ok(!existsSync(path.join(b.proj, '.appolo', 'tests')));
+  assert.ok(!existsSync(path.join(b.proj, '.apollo', 'tests')));
 });
 
 test('init refuses bad flags, a directory inside another workspace and the home directory', async (t) => {
   const b = box(t);
-  const write = (): boolean => existsSync(path.join(b.proj, '.appolo'));
+  const write = (): boolean => existsSync(path.join(b.proj, '.apollo'));
   assert.equal(await main(['init', '--android', 'not an id'], b.deps()), 2);
   assert.match(b.stderr.text, /--android must be an app id/);
   assert.equal(await main(['init', '--model', 'sonnet'], b.deps()), 2);
@@ -118,16 +118,16 @@ test('init refuses bad flags, a directory inside another workspace and the home 
   assert.equal(await main(['init', 'extra'], b.deps()), 2);
   assert.equal(write(), false);
 
-  mkdirSync(path.join(b.proj, '.appolo'));
+  mkdirSync(path.join(b.proj, '.apollo'));
   const sub = path.join(b.proj, 'app');
   mkdirSync(sub);
   assert.equal(await main(['init'], b.deps({ cwd: sub })), 2);
   assert.match(b.stderr.text, /is inside the workspace at/);
-  assert.ok(!existsSync(path.join(sub, '.appolo')));
+  assert.ok(!existsSync(path.join(sub, '.apollo')));
 
   assert.equal(await main(['init'], b.deps({ cwd: b.home })), 2);
   assert.match(b.stderr.text, /not your home directory/);
-  assert.ok(!existsSync(path.join(b.home, '.appolo')));
+  assert.ok(!existsSync(path.join(b.home, '.apollo')));
 });
 
 function report(status: 'ok' | 'fail'): DoctorReport {
@@ -178,32 +178,32 @@ test('init in a symlink to the home directory is refused', async (t) => {
   symlinkSync(b.home, link);
   assert.equal(await main(['init'], b.deps({ cwd: link })), 2);
   assert.match(b.stderr.text, /not your home directory/);
-  assert.ok(!existsSync(path.join(b.home, '.appolo')));
+  assert.ok(!existsSync(path.join(b.home, '.apollo')));
 });
 
 test('init does not write through a symlinked folder that leads out of the workspace', async (t) => {
   const b = box(t);
   const outside = path.join(b.root, 'outside');
   mkdirSync(outside);
-  mkdirSync(path.join(b.proj, '.appolo'));
-  symlinkSync(outside, path.join(b.proj, '.appolo', 'env'));
+  mkdirSync(path.join(b.proj, '.apollo'));
+  symlinkSync(outside, path.join(b.proj, '.apollo', 'env'));
   assert.equal(await main(['init', '--android', 'com.acme.shop'], b.deps()), 1);
   assert.match(b.stderr.text, /outside the workspace/);
   assert.ok(!existsSync(path.join(outside, 'dev.yaml')));
 });
 
-test('init where .appolo/ exists already fills in what is missing; -h prints usage', async (t) => {
+test('init where .apollo/ exists already fills in what is missing; -h prints usage', async (t) => {
   const b = box(t);
-  mkdirSync(path.join(b.proj, '.appolo', 'tests'), { recursive: true });
+  mkdirSync(path.join(b.proj, '.apollo', 'tests'), { recursive: true });
   assert.equal(await main(['init', '--ios', 'com.acme.shop'], b.deps()), 0, b.stderr.text);
-  assert.ok(existsSync(path.join(b.proj, '.appolo', 'env', 'dev.yaml')));
-  assert.ok(existsSync(path.join(b.proj, '.appolo', 'tests', 'smoke', 'app-opens.yaml')));
+  assert.ok(existsSync(path.join(b.proj, '.apollo', 'env', 'dev.yaml')));
+  assert.ok(existsSync(path.join(b.proj, '.apollo', 'tests', 'smoke', 'app-opens.yaml')));
   assert.match(b.stdout.text, /\.gitignore/);
   const out = new Capture();
   assert.equal(await main(['init', '-h'], b.deps({ stdout: out })), 0);
-  assert.match(out.text, /^Usage: appolo init/);
+  assert.match(out.text, /^Usage: apollo init/);
   assert.equal(await main(['doctor', '-h'], b.deps({ stdout: out })), 0);
-  assert.match(out.text, /Usage: appolo doctor/);
+  assert.match(out.text, /Usage: apollo doctor/);
 });
 
 test('init --model rejects a model id that ends in : or /', async (t) => {

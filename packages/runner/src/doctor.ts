@@ -1,8 +1,8 @@
 /**
  * Readiness checks for this machine: host tools, devices, drivers, models and the workspace, each
- * with a status and a concrete fix. The MCP server's `diagnose` tool and `appolo doctor` call
+ * with a status and a concrete fix. The MCP server's `diagnose` tool and `apollo doctor` call
  * `runDoctor`. Nothing here changes the machine or a device: every host command is a
- * version or list call, run through the injected Runner (`@appolo/security` run by default:
+ * version or list call, run through the injected Runner (`@apollo-run/security` run by default:
  * argument arrays, no shell) with a timeout and the caller's signal; adb shell commands go through
  * the Adb class and its shell allowlist. Results name environment variables, never their values.
  */
@@ -25,11 +25,11 @@ import {
   type HelperInstallOptions,
   type Platform,
   type Runner,
-} from '@appolo/devices';
-import { MITMDUMP_INSTALL_HINT, preflightMitmdump } from '@appolo/network';
-import { createLlmClient, type Env } from '@appolo/providers';
-import type { RunResult } from '@appolo/security';
-import { findWorkspace, listEnvNames, loadEnvFile, type Workspace } from '@appolo/spec';
+} from '@apollo-run/devices';
+import { MITMDUMP_INSTALL_HINT, preflightMitmdump } from '@apollo-run/network';
+import { createLlmClient, type Env } from '@apollo-run/providers';
+import type { RunResult } from '@apollo-run/security';
+import { findWorkspace, listEnvNames, loadEnvFile, type Workspace } from '@apollo-run/spec';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'skip';
@@ -61,11 +61,11 @@ export interface DoctorOptions {
   /** Where the workspace is searched from. */
   cwd: string;
   home?: string;
-  /** The environment appolo runs in (keys, SDK paths, consent). Only names are reported. */
+  /** The environment apollo runs in (keys, SDK paths, consent). Only names are reported. */
   env: Env;
-  /** The user-level config (models). Default: as `appolo run` finds it. */
+  /** The user-level config (models). Default: as `apollo run` finds it. */
   userConfigPath?: string;
-  /** Runs every host command. Default: `@appolo/security` run. */
+  /** Runs every host command. Default: `@apollo-run/security` run. */
   run?: Runner;
   /** Default: `process.platform`. iOS checks need macOS. */
   hostPlatform?: NodeJS.Platform;
@@ -87,7 +87,7 @@ export interface DoctorOptions {
 export const DOCTOR_COMMAND_TIMEOUT_MS = 15_000;
 /** Time limit of a whole diagnosis: what has finished by then is returned, the rest is reported as timed out. */
 export const DOCTOR_DEADLINE_MS = 60_000;
-/** The oldest Node.js appolo-run supports (package.json `engines`). */
+/** The oldest Node.js apollo-run supports (package.json `engines`). */
 export const MIN_NODE_VERSION = { major: 22, minor: 12 } as const;
 /** The oldest Xcode the iOS driver builds with (scripts/build-drivers-ios.sh). */
 export const MIN_XCODE_MAJOR = 16;
@@ -276,7 +276,7 @@ class Doctor {
       title: 'Node.js',
       platform: null,
       status: ok ? 'ok' : 'fail',
-      summary: ok ? `Node.js ${raw}` : `Node.js ${raw} is older than ${want}, the oldest appolo-run supports`,
+      summary: ok ? `Node.js ${raw}` : `Node.js ${raw} is older than ${want}, the oldest apollo-run supports`,
       fix: ok ? null : `Install Node.js ${want} or newer (https://nodejs.org, or \`nvm install 22\`), then reinstall (\`npm ci\`).`,
     };
   }
@@ -289,11 +289,11 @@ class Doctor {
       ws = await findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {});
     } catch (err) {
       const message = messageOf(err);
-      if (/No appolo workspace found/.test(message)) {
-        checks.push({ ...base, status: 'warn', summary: message, fix: 'Create .appolo/ (tests go in .appolo/tests/) or appolo.config.yaml in the project root, or start appolo there.' });
+      if (/No apollo workspace found/.test(message)) {
+        checks.push({ ...base, status: 'warn', summary: message, fix: 'Create .apollo/ (tests go in .apollo/tests/) or apollo.config.yaml in the project root, or start apollo there.' });
         return checks;
       }
-      checks.push({ ...base, status: 'fail', summary: `the workspace config does not parse: ${message}`, fix: 'Fix appolo.config.yaml as the message says (its `paths:` section).' });
+      checks.push({ ...base, status: 'fail', summary: `the workspace config does not parse: ${message}`, fix: 'Fix apollo.config.yaml as the message says (its `paths:` section).' });
       return checks;
     }
     checks.push({ ...base, status: 'ok', summary: `workspace at ${ws.root}`, fix: null });
@@ -326,7 +326,7 @@ class Doctor {
         platform: null,
         status: 'warn',
         summary: `secrets whose environment variable is not set (tests that use them fail): ${missing.join('; ')}`,
-        fix: 'Export those environment variables where appolo runs (for the MCP server: its env in the host\'s MCP config).',
+        fix: 'Export those environment variables where apollo runs (for the MCP server: its env in the host\'s MCP config).',
       });
     } else {
       checks.push({ id: 'env-files', title: 'Env files', platform: null, status: 'ok', summary: `${plural(envs.length, 'env')} load: ${envs.map((e) => e.name).join(', ')}`, fix: null });
@@ -346,7 +346,7 @@ class Doctor {
     const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
     let loaded: Awaited<ReturnType<typeof loadModelsConfig>>;
     try {
-      // Without a workspace (none, or its config does not load), trust is judged from the cwd, as `appolo run` judges it.
+      // Without a workspace (none, or its config does not load), trust is judged from the cwd, as `apollo run` judges it.
       loaded = await loadModelsConfig({
         ...(userConfigPath !== undefined ? { userConfigPath } : {}),
         ...(workspace ? { workspace } : {}),
@@ -375,8 +375,8 @@ class Doctor {
       return {
         ...base,
         status: 'warn',
-        summary: `no model is configured (${where}): runs (run_test, appolo run) need one; host-agent observe and act do not`,
-        fix: 'Set models.default to provider/model in ~/.config/appolo/config.yaml (or APPOLO_MODEL) and export that provider\'s key, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY.',
+        summary: `no model is configured (${where}): runs (run_test, apollo run) need one; host-agent observe and act do not`,
+        fix: 'Set models.default to provider/model in ~/.config/apollo/config.yaml (or APOLLO_MODEL) and export that provider\'s key, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY.',
       };
     }
     if (problems.length) {
@@ -384,7 +384,7 @@ class Doctor {
         ...base,
         status: 'fail',
         summary: `models from ${where}: ${problems.join('; ')}`,
-        fix: 'Export the named key variables where appolo runs (for the MCP server: its env in the host\'s MCP config), or change the models config.',
+        fix: 'Export the named key variables where apollo runs (for the MCP server: its env in the host\'s MCP config), or change the models config.',
       };
     }
     return { ...base, status: warnings.length ? 'warn' : 'ok', summary: `models from ${where}: ${roles.join(', ')}; credentials found${warnings.length ? `; ${warnings.join('; ')}` : ''}`, fix: warnings.length ? 'See the warnings.' : null };
@@ -393,12 +393,12 @@ class Doctor {
   /** Drivers are installed on each leased device, which needs the user's consent. */
   consent(): DoctorCheck {
     const base = { id: 'helper-consent', title: 'Driver install consent', platform: null };
-    if (this.helperInstall.consent) return { ...base, status: 'ok', summary: 'the on-device driver may be installed (APPOLO_ALLOW_HELPER_INSTALL)', fix: null };
+    if (this.helperInstall.consent) return { ...base, status: 'ok', summary: 'the on-device driver may be installed (APOLLO_ALLOW_HELPER_INSTALL)', fix: null };
     return {
       ...base,
       status: 'fail',
       summary: 'the on-device driver is installed on every leased device, and no consent was given: no device can be driven',
-      fix: 'Set APPOLO_ALLOW_HELPER_INSTALL=1 in the environment appolo runs in (for the MCP server: its env in the host\'s MCP config).',
+      fix: 'Set APOLLO_ALLOW_HELPER_INSTALL=1 in the environment apollo runs in (for the MCP server: its env in the host\'s MCP config).',
     };
   }
 
@@ -510,23 +510,23 @@ class Doctor {
         ...base,
         status: this.severity('android'),
         summary: `driver APK not built: ${absent.map((f) => path.basename(f)).join(', ')} missing (${path.dirname(absent[0]!)})`,
-        fix: 'Build it: `scripts/build-drivers-android.sh` in the appolo-run checkout (needs JDK 17 and the Android SDK), or set APPOLO_ANDROID_DRIVER_APK and APPOLO_ANDROID_TEST_APK.',
+        fix: 'Build it: `scripts/build-drivers-android.sh` in the apollo-run checkout (needs JDK 17 and the Android SDK), or set APOLLO_ANDROID_DRIVER_APK and APOLLO_ANDROID_TEST_APK.',
       });
     }
-    return this.checksumCheck(base, [a.driverSha256, a.testSha256], 'scripts/build-drivers-android.sh', 'APPOLO_ANDROID_DRIVER_SHA256 and APPOLO_ANDROID_TEST_SHA256', `driver APKs built (${path.dirname(a.driverApk)})`);
+    return this.checksumCheck(base, [a.driverSha256, a.testSha256], 'scripts/build-drivers-android.sh', 'APOLLO_ANDROID_DRIVER_SHA256 and APOLLO_ANDROID_TEST_SHA256', `driver APKs built (${path.dirname(a.driverApk)})`);
   }
 
   /** A built helper is installable when its checksum is pinned, or unverified helpers are allowed. */
   checksumCheck(base: { id: string; title: string; platform: Platform }, sums: (string | undefined)[], script: string, vars: string, built: string, target?: IosTarget): DoctorCheck {
     if (sums.every((s) => !!s)) return { ...base, status: 'ok', summary: `${built}, checksums pinned`, fix: null };
     if (this.helperInstall.allowUnverified) {
-      return { ...base, status: 'warn', summary: `${built}, no checksum pinned; installed unverified (APPOLO_ALLOW_UNVERIFIED_HELPERS)`, fix: `Rebuild with \`${script}\`, which writes the checksum manifest, to verify what is installed.` };
+      return { ...base, status: 'warn', summary: `${built}, no checksum pinned; installed unverified (APOLLO_ALLOW_UNVERIFIED_HELPERS)`, fix: `Rebuild with \`${script}\`, which writes the checksum manifest, to verify what is installed.` };
     }
     return this.blocker({
       ...base,
       status: this.severity(base.platform),
-      summary: `${built}, but no checksum is pinned (appolo-checksums.json missing), so it is not installed`,
-      fix: `Rebuild with \`${script}\` (it writes the manifest), set ${vars}, or allow unverified helpers with APPOLO_ALLOW_UNVERIFIED_HELPERS=1.`,
+      summary: `${built}, but no checksum is pinned (apollo-checksums.json missing), so it is not installed`,
+      fix: `Rebuild with \`${script}\` (it writes the manifest), set ${vars}, or allow unverified helpers with APOLLO_ALLOW_UNVERIFIED_HELPERS=1.`,
     }, target);
   }
 
@@ -558,7 +558,7 @@ class Doctor {
         platform: 'ios' as const,
         status: asked && i === 0 ? ('fail' as const) : ('skip' as const),
         summary: i === 0 ? 'iOS testing needs macOS with Xcode; this host is not a Mac' : 'needs macOS',
-        fix: asked && i === 0 ? 'Run appolo on a Mac with Xcode for iOS simulators and devices; Android works here.' : null,
+        fix: asked && i === 0 ? 'Run apollo on a Mac with Xcode for iOS simulators and devices; Android works here.' : null,
       })));
       return checks;
     }
@@ -665,10 +665,10 @@ class Doctor {
         ...base,
         status: this.severity('ios'),
         summary: `the XCUITest runner is not built (${path.basename(a.runnerApp)} missing)`,
-        fix: 'Build it on this Mac: `scripts/build-drivers-ios.sh` in the appolo-run checkout (Xcode 16+, protoc and the Swift gRPC plugins; see the script), or set APPOLO_IOS_RUNNER_APP.',
+        fix: 'Build it on this Mac: `scripts/build-drivers-ios.sh` in the apollo-run checkout (Xcode 16+, protoc and the Swift gRPC plugins; see the script), or set APOLLO_IOS_RUNNER_APP.',
       }, 'simulator');
     }
-    return this.checksumCheck(base, [a.runnerSha256], 'scripts/build-drivers-ios.sh', 'APPOLO_IOS_RUNNER_SHA256', 'runner built', 'simulator');
+    return this.checksumCheck(base, [a.runnerSha256], 'scripts/build-drivers-ios.sh', 'APOLLO_IOS_RUNNER_SHA256', 'runner built', 'simulator');
   }
 
   iosDeviceRunner(): DoctorCheck {
@@ -678,14 +678,14 @@ class Doctor {
       this.deviceRunnerBuilt = true;
       return { ...base, status: 'ok', summary: `signed runner built (${path.basename(a.xctestrun)})`, fix: null };
     }
-    const team = this.env.APPOLO_IOS_TEAM_ID
-      ? 'APPOLO_IOS_TEAM_ID is set'
-      : 'APPOLO_IOS_TEAM_ID is not set (your 10-character Apple team id, see docs/ios-real-devices.md)';
+    const team = this.env.APOLLO_IOS_TEAM_ID
+      ? 'APOLLO_IOS_TEAM_ID is set'
+      : 'APOLLO_IOS_TEAM_ID is not set (your 10-character Apple team id, see docs/ios-real-devices.md)';
     return {
       ...base,
       status: 'warn',
       summary: `no signed runner for real devices (optional; simulators do not need it); ${team}`,
-      fix: 'For real devices: `APPOLO_IOS_TEAM_ID=<team id> scripts/build-drivers-ios.sh --device` (signing stays with you; nothing is stored in the repo).',
+      fix: 'For real devices: `APOLLO_IOS_TEAM_ID=<team id> scripts/build-drivers-ios.sh --device` (signing stays with you; nothing is stored in the repo).',
     };
   }
 

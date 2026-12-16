@@ -4,7 +4,7 @@
  * that match it. Pure and synchronous; no model is involved. The grammar is in
  * this package's README.
  */
-import type { UiNode } from '@appolo/devices';
+import type { UiNode } from '@apollo-run/devices';
 
 /** Parsed form of a selector. Every field that is set must match. */
 export interface Selector {

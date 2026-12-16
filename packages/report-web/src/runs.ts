@@ -1,7 +1,7 @@
 import { constants as fsConstants, type Dirent } from 'node:fs';
 import { lstat, readdir, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { assertRunId, openInside, safeJoin } from '@appolo/security';
+import { assertRunId, openInside, safeJoin } from '@apollo-run/security';
 import {
   EVENTS_FILE,
   MAX_ATTEMPTS,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { parseHierarchy, type DeviceInfo, type Driver, type DriverAction, type Observation, type Point, type StableObservation, type UiNode } from '@appolo/devices';
+import { parseHierarchy, type DeviceInfo, type Driver, type DriverAction, type Observation, type Point, type StableObservation, type UiNode } from '@apollo-run/devices';
 
 /**
  * A stateful fake app behind the Driver interface, for end-to-end tests of the agent loop. Each

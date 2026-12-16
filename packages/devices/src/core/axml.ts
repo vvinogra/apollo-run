@@ -1,6 +1,6 @@
 /**
  * A small reader for Android's compiled binary XML (the `AndroidManifest.xml`
- * inside an APK), written for appolo-run without dependencies. It reads the
+ * inside an APK), written for apollo-run without dependencies. It reads the
  * element tree with each attribute's name, namespace, framework resource id
  * and value; it does not resolve resource references.
  *

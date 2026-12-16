@@ -1,7 +1,7 @@
-import type { ResolvedAction } from '@appolo/agent';
-import type { Platform } from '@appolo/devices';
-import { UNKNOWN_APP_VERSION, stepKeys, toCachedStep, type CacheScope, type PutResult, type ReplayCache, type StepEntryInput } from '@appolo/replay';
-import type { ResolvedStep } from '@appolo/spec';
+import type { ResolvedAction } from '@apollo-run/agent';
+import type { Platform } from '@apollo-run/devices';
+import { UNKNOWN_APP_VERSION, stepKeys, toCachedStep, type CacheScope, type PutResult, type ReplayCache, type StepEntryInput } from '@apollo-run/replay';
+import type { ResolvedStep } from '@apollo-run/spec';
 
 /**
  * Recorder for the replay cache (openspec/specs/replay-cache, "Record on green"; task 1.2 of the
@@ -137,7 +137,7 @@ export function recordScope(input: Pick<RecordInput, 'cache' | 'testId' | 'platf
 /** Stores already warned that the screen size was unknown (one warning per store). */
 const warnedNoScreen = new WeakSet<ReplayCache>();
 
-const warnerOf = (cache: TestCacheOptions) => cache.warn ?? ((m: string) => process.emitWarning(m, 'AppoloReplayCache'));
+const warnerOf = (cache: TestCacheOptions) => cache.warn ?? ((m: string) => process.emitWarning(m, 'ApolloReplayCache'));
 
 /**
  * Keys over a test's steps in order, where a step with empty text (a `device:` step, see

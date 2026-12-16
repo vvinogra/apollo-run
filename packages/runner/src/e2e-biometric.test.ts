@@ -2,13 +2,13 @@
 // change): a fake app's fingerprint prompt
 // answered by a deterministic `device: {biometric}` step, and by the agent's `biometric` intent only
 // when the run opts in (allowBiometrics). Compiled tests run through runTest against a stateful fake
-// app (@appolo/agent/testing) with a scripted fake planner, on a fake clock.
+// app (@apollo-run/agent/testing) with a scripted fake planner, on a fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { CostMeter } from '@appolo/providers';
-import type { DriverAction } from '@appolo/devices';
-import type { Assertion, CompiledTest, ResolvedStep } from '@appolo/spec';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeCall, type FakeStep } from '@appolo/agent/testing';
+import type { CostMeter } from '@apollo-run/providers';
+import type { DriverAction } from '@apollo-run/devices';
+import type { Assertion, CompiledTest, ResolvedStep } from '@apollo-run/spec';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeCall, type FakeStep } from '@apollo-run/agent/testing';
 import { RunBudget, type Clock } from './budget.js';
 import { runTest, type RunTestInput, type TestResult } from './run-test.js';
 

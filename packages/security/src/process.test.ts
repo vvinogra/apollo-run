@@ -99,7 +99,7 @@ test('a child that ignores SIGTERM is SIGKILLed after killGraceMs', posix, async
 });
 
 test('abort kills grandchildren and rejects promptly', posix, async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-run-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-run-'));
   try {
     const pidFile = path.join(dir, 'pid');
     const ac = new AbortController();
@@ -141,7 +141,7 @@ const PROCESS_URL = new URL('./process.js', import.meta.url).href;
  * run first (e.g. the app's own signal listener).
  */
 async function signalParent(sig: NodeJS.Signals, appHandler = ''): Promise<{ code: number | null; signal: NodeJS.Signals | null; child: number; grandchild: number; out: string }> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-sig-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-sig-'));
   try {
     const pidFile = path.join(dir, 'gpid');
     const code = `

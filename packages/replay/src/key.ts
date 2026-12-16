@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Platform } from '@appolo/devices';
+import type { Platform } from '@apollo-run/devices';
 
 /**
  * Bumped when the entry format, the key derivation or what drivers report changes; other versions

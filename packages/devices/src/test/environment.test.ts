@@ -187,7 +187,7 @@ test('android push: a shell notification, or a broadcast with extras to the app 
     await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Sale', body: '50% off; $(reboot)' });
     await driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'Order', body: 'Shipped', data: { order_id: '42' }, androidAction: 'com.example.app.DEBUG_PUSH' });
     const cmds = host.adbCommands();
-    assert.ok(cmds.includes("shell cmd notification post -t Sale appolo '50% off; $(reboot)'"), cmds.join('\n'));
+    assert.ok(cmds.includes("shell cmd notification post -t Sale apollo '50% off; $(reboot)'"), cmds.join('\n'));
     assert.ok(cmds.includes('shell cmd package query-receivers -a com.example.app.DEBUG_PUSH -p com.example.app'));
     await assert.rejects(driver.perform({ type: 'send_push', appId: 'com.example.app', title: 'T', body: 'B', androidAction: 'com.example.app.PRIVATE' }), /is not exported/);
     assert.ok(cmds.includes('shell am broadcast -p com.example.app -a com.example.app.DEBUG_PUSH --es title Order --es body Shipped --es order_id 42'));
@@ -275,7 +275,7 @@ test('android network: offline parks the capture proxy, online restores it; pres
     ]);
     proxy = 'corp-proxy:3128';
     await driver.perform({ type: 'set_network', mode: 'offline' });
-    assert.equal(proxy, 'corp-proxy:3128', 'only appolo\'s loopback proxy is touched');
+    assert.equal(proxy, 'corp-proxy:3128', 'only apollo\'s loopback proxy is touched');
     await assert.rejects(driver.perform({ type: 'set_network' }), /nothing to change/);
     await assert.rejects(driver.perform({ type: 'set_network', speed: 'warp' as never }), /unknown speed preset/);
   } finally {
@@ -441,7 +441,7 @@ test('android network: a failed proxy restore on dispose still turns the radios 
 });
 
 function imageDir(): { dir: string; png: string; jpg: string; text: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-inject-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apollo-inject-'));
   const png = join(dir, 'qr.png');
   writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]));
   const jpg = join(dir, 'photo.jpg');
@@ -457,7 +457,7 @@ test('android camera: the emulator virtual scene shows the image; physical devic
   await driver.start();
   try {
     await driver.perform({ type: 'inject_image', path: img.png, to: 'camera' });
-    assert.ok(host.adbCommands().some((c) => /^emu virtualscene-image wall \/\S+\/appolo-images-[^/]+\/appolo-[0-9a-f]{16}\.png$/.test(c)), 'the private copy, not the caller\'s file');
+    assert.ok(host.adbCommands().some((c) => /^emu virtualscene-image wall \/\S+\/apollo-images-[^/]+\/apollo-[0-9a-f]{16}\.png$/.test(c)), 'the private copy, not the caller\'s file');
     await assert.rejects(driver.perform({ type: 'inject_image', path: img.text, to: 'camera' }), /not a PNG or JPEG/);
     await assert.rejects(driver.perform({ type: 'inject_image', path: 'qr.png', to: 'camera' }), /must be absolute/);
   } finally {
@@ -488,7 +488,7 @@ function galleryHost(opts: { sdk?: string; scan?: { code: number; stdout: string
     const cmd = c.args.join(' ');
     if (cmd.endsWith('getprop ro.build.version.sdk')) return { code: 0, stdout: `${opts.sdk ?? '34'}\n`, stderr: '' };
     if (cmd.includes('scan_volume') && opts.scan) return { ...opts.scan, stderr: '' };
-    const q = /(appolo-[0-9a-f]{16}\.(?:png|jpg))/.exec(cmd);
+    const q = /(apollo-[0-9a-f]{16}\.(?:png|jpg))/.exec(cmd);
     if (q && cmd.includes('content query')) {
       queries++;
       const found = opts.indexAfter !== undefined && queries > opts.indexAfter;
@@ -508,7 +508,7 @@ test('android gallery: a private copy is pushed under a content-hash name, scann
     const n = host.calls.length;
     await driver.perform({ type: 'inject_image', path: img.jpg, to: 'gallery' });
     const cmds = host.calls.slice(n).map((c) => c.args.slice(2).join(' '));
-    const push = /^push (\S+\/(appolo-[0-9a-f]{16}\.jpg)) \/sdcard\/Pictures\/appolo\/(appolo-[0-9a-f]{16}\.jpg)$/.exec(cmds[0]!);
+    const push = /^push (\S+\/(apollo-[0-9a-f]{16}\.jpg)) \/sdcard\/Pictures\/apollo\/(apollo-[0-9a-f]{16}\.jpg)$/.exec(cmds[0]!);
     assert.ok(push, cmds[0]);
     assert.notEqual(push[1], img.jpg, 'the private copy is pushed, never the caller\'s file');
     assert.equal(push[2], push[3]);
@@ -528,7 +528,7 @@ test('android gallery: below API 29 the scan broadcast goes to the media provide
   try {
     await driver.perform({ type: 'inject_image', path: img.png, to: 'gallery' });
     const cmds = host.adbCommands();
-    assert.ok(cmds.some((c) => /^shell am broadcast -a android\.intent\.action\.MEDIA_SCANNER_SCAN_FILE -d file:\/\/\/sdcard\/Pictures\/appolo\/appolo-[0-9a-f]{16}\.png -p com\.android\.providers\.media$/.test(c)));
+    assert.ok(cmds.some((c) => /^shell am broadcast -a android\.intent\.action\.MEDIA_SCANNER_SCAN_FILE -d file:\/\/\/sdcard\/Pictures\/apollo\/apollo-[0-9a-f]{16}\.png -p com\.android\.providers\.media$/.test(c)));
     assert.ok(!cmds.some((c) => c.includes('scan_volume')));
   } finally {
     await driver.dispose();
@@ -564,7 +564,7 @@ test('ios images: gallery through simctl addmedia; the simulator has no camera',
   await driver.start();
   try {
     await driver.perform({ type: 'inject_image', path: img.png, to: 'gallery' });
-    assert.ok(host.simctlCommands().some((c) => /^simctl addmedia AAAA-BBBB \/\S+\/appolo-[0-9a-f]{16}\.png$/.test(c)));
+    assert.ok(host.simctlCommands().some((c) => /^simctl addmedia AAAA-BBBB \/\S+\/apollo-[0-9a-f]{16}\.png$/.test(c)));
     await assert.rejects(driver.perform({ type: 'inject_image', path: img.png, to: 'camera' }), /no camera: use to: gallery/);
     await assert.rejects(driver.perform({ type: 'inject_image', path: img.text, to: 'gallery' }), /not a PNG or JPEG/);
   } finally {
@@ -618,7 +618,7 @@ test('android capture proxy: dispose resets it; detaching while offline keeps th
 });
 
 test('ios simulator capture: the CA becomes a trusted root; nothing else changes', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'appolo-ca-'));
+  const dir = mkdtempSync(join(tmpdir(), 'apollo-ca-'));
   const cert = join(dir, 'mitmproxy-ca-cert.pem');
   writeFileSync(cert, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
   const keyed = join(dir, 'mitmproxy-ca.pem');

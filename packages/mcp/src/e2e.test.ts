@@ -1,5 +1,5 @@
 // End to end over stdio, as a coding agent runs the server: the official MCP client
-// (@modelcontextprotocol/client) talks to a spawned appolo-mcp process (main(), argument array, no
+// (@modelcontextprotocol/client) talks to a spawned apollo-mcp process (main(), argument array, no
 // shell) in a temp workspace of four tests. The process is fixtures/e2e-bin.js: the real server with
 // a fake device pool (FakeApp), scripted models and a host with no adb, injected as RunServiceOptions
 // (what stdio.test.ts's fixture does for tools). No real device, model or network. Each test starts
@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHOP_APP } from '@appolo/agent/testing';
+import { SHOP_APP } from '@apollo-run/agent/testing';
 import { Client, deserializeMessage, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 import { PACKAGE_INFO } from './package-info.js';
 import { RUN_ID, type RunStatus } from './runs.js';
@@ -34,12 +34,12 @@ const EXPECTED_TOOLS = [
 ];
 
 const FILES: Record<string, string> = {
-  '.appolo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${APP_PIN}\n',
-  '.appolo/tests/pass.yaml': 'name: Pass\ntags: [smoke]\nsteps:\n  - Tap Next\n',
-  '.appolo/tests/fail.yaml': 'name: Fail\ntags: [smoke]\nsteps:\n  - Tap Next\n  - Tap Next again\n',
-  '.appolo/tests/secret.yaml': 'name: Secret\nsteps:\n  - Type ${secrets.pin} in the PIN field\n',
-  '.appolo/tests/slow.yaml': 'name: Slow\nsteps:\n  - Wait for the slow screen\n',
-  '.appolo/suites/smoke.yaml': 'name: smoke\ntests: [pass.yaml, fail.yaml]\n',
+  '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${APP_PIN}\n',
+  '.apollo/tests/pass.yaml': 'name: Pass\ntags: [smoke]\nsteps:\n  - Tap Next\n',
+  '.apollo/tests/fail.yaml': 'name: Fail\ntags: [smoke]\nsteps:\n  - Tap Next\n  - Tap Next again\n',
+  '.apollo/tests/secret.yaml': 'name: Secret\nsteps:\n  - Type ${secrets.pin} in the PIN field\n',
+  '.apollo/tests/slow.yaml': 'name: Slow\nsteps:\n  - Wait for the slow screen\n',
+  '.apollo/suites/smoke.yaml': 'name: smoke\ntests: [pass.yaml, fail.yaml]\n',
 };
 
 interface Workspace {
@@ -49,7 +49,7 @@ interface Workspace {
 }
 
 function workspace(t: TestContext): Workspace {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'appolo-mcp-e2e-')));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'apollo-mcp-e2e-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
@@ -144,7 +144,7 @@ async function serve(t: TestContext, ws: Workspace, devices = 1): Promise<Server
   proc.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => proc.on('close', (code, signal) => resolve({ code, signal })));
   const transport = new ChildTransport(proc);
-  const client = new Client({ name: 'appolo-mcp-e2e', version: '0.0.0' });
+  const client = new Client({ name: 'apollo-mcp-e2e', version: '0.0.0' });
   await client.connect(transport);
   const pool = (): PoolEntry[] =>
     existsSync(ws.log) ? readFileSync(ws.log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as PoolEntry) : [];
@@ -204,7 +204,7 @@ function assertNoSecret(s: Server): void {
 test('stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  assert.deepEqual(s.client.getServerVersion(), { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'appolo-run' });
+  assert.deepEqual(s.client.getServerVersion(), { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' });
   assert.ok(s.client.getServerCapabilities()?.tools, 'the server has tools');
   assert.match(s.client.getInstructions() ?? '', /inspect_trace/);
 
@@ -256,7 +256,7 @@ test('stdio e2e: run_suite returns a run id at once, get_run polls it to done, i
   const status = await untilDone(s, started.runId);
   assert.equal(status.outcome, 'failed');
   assert.equal(status.exitCode, 1);
-  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['pass', 'passed', '.appolo/tests/pass.yaml'], ['fail', 'failed', '.appolo/tests/fail.yaml']]);
+  assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.file]), [['pass', 'passed', '.apollo/tests/pass.yaml'], ['fail', 'failed', '.apollo/tests/fail.yaml']]);
   assert.match(status.tests[1]!.message ?? '', /an error banner is shown/);
   assert.deepEqual(status.totals, { tests: 2, passed: 1, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
   assert.ok(status.cost.limitUsd > 0, 'every run has a cost limit');

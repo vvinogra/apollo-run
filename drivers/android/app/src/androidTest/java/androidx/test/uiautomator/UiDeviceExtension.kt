@@ -1,5 +1,5 @@
 // Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
-// Modified by appolo-run: renamed from finalrun to appolo; see drivers/README.md for changes.
+// Modified by apollo-run: renamed from finalrun to apollo; see drivers/README.md for changes.
 
 package androidx.test.uiautomator
 

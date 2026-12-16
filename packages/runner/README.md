@@ -1,10 +1,10 @@
-# @appolo/runner
+# @apollo-run/runner
 
 Runs tests and suites: budgets, retries and flake tagging, sharding across devices, artifacts, JUnit XML and exit codes.
 
 See `openspec/specs/` for the requirements this package implements.
 
-`runFromOptions` (`src/run-from-options.ts`) is one whole `appolo run`: find the workspace, plan the
+`runFromOptions` (`src/run-from-options.ts`) is one whole `apollo run`: find the workspace, plan the
 run, load the models config, wire the replay cache, lease devices from the caller's pool (one per
 role for a multi-device test), install the env's app build on them, run the suite and write the
 reports. The CLI and the MCP server both call it, so a run started by an agent is the same run as

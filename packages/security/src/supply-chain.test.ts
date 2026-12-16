@@ -14,7 +14,7 @@ const SHA = 'a'.repeat(40);
 const DIGEST = 'b'.repeat(64);
 
 async function check(files: Record<string, string>): Promise<{ code: number; out: string }> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'appolo-actions-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'apollo-actions-'));
   try {
     for (const [rel, body] of Object.entries(files)) {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -56,8 +56,8 @@ test('check-pinned-actions: every workspace package (and the root) must be priva
   const pkg = (name: string, extra: object = {}): string => JSON.stringify({ name, version: '0.0.0', ...extra });
   const ok = await check({
     'package.json': pkg('root', { private: true, workspaces: ['packages/*', 'tools/one'] }),
-    'packages/a/package.json': pkg('@appolo/a', { private: true }),
-    'packages/b/package.json': pkg('@appolo/b', { private: true }),
+    'packages/a/package.json': pkg('@apollo-run/a', { private: true }),
+    'packages/b/package.json': pkg('@apollo-run/b', { private: true }),
     'packages/notes/README.md': 'not a package',
     'tools/one/package.json': pkg('one', { private: true }),
   });
@@ -65,12 +65,12 @@ test('check-pinned-actions: every workspace package (and the root) must be priva
   assert.match(ok.out, /4 packages private/);
   const bad = await check({
     'package.json': pkg('root', { private: true, workspaces: ['packages/*', 'tools/one'] }),
-    'packages/a/package.json': pkg('@appolo/a', { private: true }),
-    'packages/b/package.json': pkg('@appolo/b', { private: 'true' }),
+    'packages/a/package.json': pkg('@apollo-run/a', { private: true }),
+    'packages/b/package.json': pkg('@apollo-run/b', { private: 'true' }),
     'tools/one/package.json': pkg('one'),
   });
   assert.equal(bad.code, 1, bad.out);
-  assert.match(bad.out, /packages\/b\/package\.json: set "private": true \(@appolo\/b must never be published/);
+  assert.match(bad.out, /packages\/b\/package\.json: set "private": true \(@apollo-run\/b must never be published/);
   assert.match(bad.out, /tools\/one\/package\.json: set "private": true/);
   assert.doesNotMatch(bad.out, /packages\/a\//);
   const root = await check({ 'package.json': pkg('root', { workspaces: { packages: [] } }) });
@@ -82,8 +82,8 @@ test('check-pinned-actions: workspace patterns must match packages; dir/** is ex
   const pkg = (name: string, extra: object = {}): string => JSON.stringify({ name, version: '0.0.0', private: true, ...extra });
   const deep = await check({
     'package.json': pkg('root', { workspaces: ['packages/**', './tools/one/'] }),
-    'packages/a/package.json': pkg('@appolo/a'),
-    'packages/group/b/package.json': pkg('@appolo/b'),
+    'packages/a/package.json': pkg('@apollo-run/a'),
+    'packages/group/b/package.json': pkg('@apollo-run/b'),
     'packages/group/b/node_modules/x/package.json': pkg('x', { private: false }),
     'tools/one/package.json': pkg('one'),
   });
@@ -91,7 +91,7 @@ test('check-pinned-actions: workspace patterns must match packages; dir/** is ex
   assert.match(deep.out, /4 packages private/);
   const empty = await check({
     'package.json': pkg('root', { workspaces: ['packages/*', 'tools/missing', 'apps/**'] }),
-    'packages/a/package.json': pkg('@appolo/a'),
+    'packages/a/package.json': pkg('@apollo-run/a'),
     'tools/missing/README.md': 'no package here',
   });
   assert.equal(empty.code, 1, empty.out);
@@ -99,46 +99,46 @@ test('check-pinned-actions: workspace patterns must match packages; dir/** is ex
   assert.match(empty.out, /workspaces pattern "apps\/\*\*" matches no package/);
   assert.doesNotMatch(empty.out, /"packages\/\*"/);
   for (const pattern of ['packages/a*', 'packages/{a,b}', '!packages/x', 'packages/*/sub']) {
-    const r = await check({ 'package.json': pkg('root', { workspaces: [pattern] }), 'packages/a/package.json': pkg('@appolo/a') });
+    const r = await check({ 'package.json': pkg('root', { workspaces: [pattern] }), 'packages/a/package.json': pkg('@apollo-run/a') });
     assert.equal(r.code, 1, pattern);
     assert.match(r.out, /is not one this check can expand \(use dir, dir\/\* or dir\/\*\*\)/, pattern);
   }
 });
 
-test('check-pinned-actions: @appolo/* dependencies must be satisfied from the workspace, and locked as links', async () => {
+test('check-pinned-actions: @apollo-run/* dependencies must be satisfied from the workspace, and locked as links', async () => {
   const pkg = (name: string, extra: object = {}): string => JSON.stringify({ name, version: '1.2.3', private: true, ...extra });
   const files = (deps: Record<string, string>, lock?: object): Record<string, string> => ({
     'package.json': pkg('root', { workspaces: ['packages/*'] }),
-    'packages/a/package.json': pkg('@appolo/a'),
-    'packages/b/package.json': pkg('@appolo/b', { dependencies: deps }),
+    'packages/a/package.json': pkg('@apollo-run/a'),
+    'packages/b/package.json': pkg('@apollo-run/b', { dependencies: deps }),
     ...(lock ? { 'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: lock }) } : {}),
   });
-  const linked = { 'node_modules/@appolo/a': { resolved: 'packages/a', link: true }, 'node_modules/@appolo/b': { resolved: 'packages/b', link: true }, 'packages/a': { name: '@appolo/a', version: '1.2.3' } };
+  const linked = { 'node_modules/@apollo-run/a': { resolved: 'packages/a', link: true }, 'node_modules/@apollo-run/b': { resolved: 'packages/b', link: true }, 'packages/a': { name: '@apollo-run/a', version: '1.2.3' } };
   for (const range of ['1.2.3', '*', 'workspace:*']) {
-    const r = await check(files({ '@appolo/a': range, lodash: '^4.0.0' }, linked));
+    const r = await check(files({ '@apollo-run/a': range, lodash: '^4.0.0' }, linked));
     assert.equal(r.code, 0, `${range}: ${r.out}`);
   }
-  for (const range of ['^1.2.3', '1.2.4', 'latest', 'npm:@appolo/a@1.2.3']) {
-    const r = await check(files({ '@appolo/a': range }));
+  for (const range of ['^1.2.3', '1.2.4', 'latest', 'npm:@apollo-run/a@1.2.3']) {
+    const r = await check(files({ '@apollo-run/a': range }));
     assert.equal(r.code, 1, range);
-    assert.match(r.out, new RegExp(`packages/b/package\\.json: dependencies asks for @appolo/a@${range.replace(/[.*+^$]/g, '\\$&')}; use the workspace version 1\\.2\\.3`), range);
+    assert.match(r.out, new RegExp(`packages/b/package\\.json: dependencies asks for @apollo-run/a@${range.replace(/[.*+^$]/g, '\\$&')}; use the workspace version 1\\.2\\.3`), range);
   }
-  const unknown = await check({ ...files({}), 'packages/a/package.json': pkg('@appolo/a', { devDependencies: { '@appolo/other': '1.2.3' } }) });
+  const unknown = await check({ ...files({}), 'packages/a/package.json': pkg('@apollo-run/a', { devDependencies: { '@apollo-run/other': '1.2.3' } }) });
   assert.equal(unknown.code, 1);
-  assert.match(unknown.out, /packages\/a\/package\.json: devDependencies names @appolo\/other, which is no workspace package/);
+  assert.match(unknown.out, /packages\/a\/package\.json: devDependencies names @apollo-run\/other, which is no workspace package/);
 
   // The lockfile: a registry tarball, a link without a local path, or a nested copy are refused.
   const registry = await check(
-    files({ '@appolo/a': '1.2.3' }, {
+    files({ '@apollo-run/a': '1.2.3' }, {
       ...linked,
-      'node_modules/@appolo/a': { version: '1.2.3', resolved: 'https://registry.npmjs.org/@appolo/a/-/a-1.2.3.tgz', integrity: 'sha512-x' },
-      'packages/b/node_modules/@appolo/c': { version: '9.0.0' },
+      'node_modules/@apollo-run/a': { version: '1.2.3', resolved: 'https://registry.npmjs.org/@apollo-run/a/-/a-1.2.3.tgz', integrity: 'sha512-x' },
+      'packages/b/node_modules/@apollo-run/c': { version: '9.0.0' },
     }),
   );
   assert.equal(registry.code, 1, registry.out);
-  assert.match(registry.out, /package-lock\.json: node_modules\/@appolo\/a is not a link to a workspace folder \(resolved: https:\/\/registry\.npmjs\.org/);
-  assert.match(registry.out, /package-lock\.json: packages\/b\/node_modules\/@appolo\/c is not a link to a workspace folder \(resolved: none\)/);
-  assert.doesNotMatch(registry.out, /node_modules\/@appolo\/b /);
+  assert.match(registry.out, /package-lock\.json: node_modules\/@apollo-run\/a is not a link to a workspace folder \(resolved: https:\/\/registry\.npmjs\.org/);
+  assert.match(registry.out, /package-lock\.json: packages\/b\/node_modules\/@apollo-run\/c is not a link to a workspace folder \(resolved: none\)/);
+  assert.doesNotMatch(registry.out, /node_modules\/@apollo-run\/b /);
   const old = await check({ ...files({}), 'package-lock.json': JSON.stringify({ lockfileVersion: 1, dependencies: {} }) });
   assert.equal(old.code, 1);
   assert.match(old.out, /no "packages" section/);
@@ -147,7 +147,7 @@ test('check-pinned-actions: @appolo/* dependencies must be satisfied from the wo
 test('this repository: every workspace package is private', async () => {
   const r = await run(process.execPath, [script, repoRoot]);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /\d+ packages private, @appolo\/\* linked from the workspace/);
+  assert.match(r.stdout, /\d+ packages private, @apollo-run\/\* linked from the workspace/);
 });
 
 test('CI runs the pinned openspec devDependency, never an unpinned npx download', () => {

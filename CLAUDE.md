@@ -93,11 +93,11 @@ npm run spec:validate
 - `packages/replay`: action and selector cache
 - `packages/runner`: budgets, retries, sharding, JUnit, exit codes
 - `packages/cli`, `packages/mcp`, `packages/report-web`: user and agent surfaces
-- `drivers/android`, `drivers/ios`, `proto/appolo`: native gRPC drivers
+- `drivers/android`, `drivers/ios`, `proto/apollo`: native gRPC drivers
 
 ## Conventions
 
 - Every LLM call takes an `AbortSignal` and is charged to a budget.
 - Never build shell strings. Spawn processes with argument arrays; device commands go through the allowlist.
-- Code copied from finalrun-agent or google/artemis (both Apache-2.0) keeps its copyright header and adds `Modified by appolo-run`. Do not copy from artemis `third_party/mobile_use`.
+- Code copied from finalrun-agent or google/artemis (both Apache-2.0) keeps its copyright header and adds `Modified by apollo-run`. Do not copy from artemis `third_party/mobile_use`.
 - Assertions beat model verdicts: if an `assert:` fails, the test fails.

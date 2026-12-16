@@ -4,7 +4,7 @@ app:
   android: com.example.app
   ios: com.example.app
 # Optional: the app build under test, relative to this file. Its sha256 pins the replay cache to
-# that build; without it the cache is written but not read. appolo installs it on each leased
+# that build; without it the cache is written but not read. apollo installs it on each leased
 # device once per run (Android emulators and devices, iOS simulators and devices), unless
 # `--no-install` is given.
 # app_file:

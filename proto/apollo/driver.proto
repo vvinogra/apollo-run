@@ -1,0 +1,421 @@
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0.
+// Modified by apollo-run: package renamed to apollo.driver; added drag, pinch,
+// long press, erase count, appearance, locale, runtime permissions, orientation,
+// deep link and driver-info RPCs; driver identity (device_id) and a
+// per-session token in the `x-apollo-token` request metadata.
+//
+// Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
+
+syntax = "proto3";
+
+package apollo.driver;
+
+option java_package = "app.apollo.android.grpc";
+option java_outer_classname = "DriverProto";
+option java_multiple_files = true;
+option swift_prefix = "AP";
+
+// ============================================================================
+// Common Types
+// ============================================================================
+
+message Point {
+  int32 x = 1;
+  int32 y = 2;
+}
+
+// A point expressed as a FRACTION of the screen in the range 0.0–1.0 — NOT a
+// 0–100 percentage, despite the field names. The screen centre is
+// {0.5, 0.5} and the top-left corner is {0.0, 0.0}, which is a valid point.
+// A driver converts with `x_percent * screen_width`, never `/ 100`.
+//
+// The range was undocumented here for as long as the two drivers disagreed
+// about it, which is exactly how they came to disagree: the TypeScript client
+// has always sent fractions (see PointPercent.fromJson's fixtures in
+// packages/common/src/models/test/DeviceAction.test.ts) and iOS has always
+// multiplied, while Android also divided by 100 and so tapped the top-left
+// corner for every input (finalrun #167). Both drivers reject values outside
+// 0.0-1.0 instead of tapping.
+message PointPercent {
+  double x_percent = 1;
+  double y_percent = 2;
+}
+
+message AppUpload {
+  string package_name = 1;
+}
+
+message SingleArgument {
+  string type = 1;
+  string value = 2;
+}
+
+message DeviceAppInfo {
+  string package_name = 1;
+  string name = 2;
+  optional string version = 3;
+}
+
+// ============================================================================
+// Request Messages
+// ============================================================================
+
+message TapRequest {
+  Point point = 1;
+  optional int32 repeat = 2;
+  optional int32 delay = 3;
+}
+
+message TapPercentRequest {
+  PointPercent point = 1;
+  optional int32 repeat = 2;
+  optional int32 delay = 3;
+}
+
+message EnterTextRequest {
+  string value = 1;
+  bool should_erase_text = 2;
+  optional int32 erase_count = 3;
+}
+
+message EraseTextRequest {
+  // Number of characters to delete. 0 or unset clears the whole field.
+  optional int32 count = 1;
+}
+
+message CopyTextRequest {
+  // No additional fields needed
+}
+
+message PasteTextRequest {
+  // No additional fields needed
+}
+
+message BackRequest {
+  // No additional fields needed
+}
+
+message HomeRequest {
+  // No additional fields needed
+}
+
+message RotateRequest {
+  // No additional fields needed
+}
+
+message HideKeyboardRequest {
+  // No additional fields needed
+}
+
+message KillAppRequest {
+  string package_name = 1;
+}
+
+message LaunchAppRequest {
+  AppUpload app_upload = 1;
+  bool allow_all_permissions = 2;
+  map<string, SingleArgument> arguments = 3;
+  // Tag 4 held `deep_link`. `reserved` — not a comment — is what stops it
+  // being reused: the schema is resolved at RUNTIME by @grpc/proto-loader, so
+  // a reused tag 4 would silently misdeserialise old wire bytes with no error
+  // anywhere, while `reserved` makes the reuse a parse failure.
+  reserved 4;
+  map<string, string> permissions = 5;
+  bool should_uninstall_before_launch = 6;
+}
+
+message SwitchToPrimaryAppRequest {
+  string package_name = 1;
+}
+
+message PressKeyRequest {
+  string key = 1;
+}
+
+message SetLocationRequest {
+  double latitude = 1;
+  double longitude = 2;
+}
+
+message CheckAppInForegroundRequest {
+  string package_name = 1;
+  int32 timeout_seconds = 2;
+}
+
+message GetAppListRequest {
+  // No additional fields needed
+}
+
+message GetDeviceScaleRequest {
+  // No additional fields needed
+}
+
+message GetScreenshotRequest {
+  optional int32 quality = 1; // Default: 5
+}
+
+// ============================================================================
+// Raw Screenshot - Optimized for comparison (stability checking)
+// ============================================================================
+
+// Request for raw screenshot bytes (no base64 encoding)
+// Use this for comparison-only scenarios where base64 overhead is wasteful
+message GetRawScreenshotRequest {
+  optional int32 quality = 1; // JPEG quality 0-100, Default: 5
+}
+
+message GetHierarchyRequest {
+  // No additional fields needed
+}
+
+message GetScreenshotAndHierarchyRequest {
+  optional int32 quality = 1; // Default: 5
+}
+
+message GetScreenDimensionRequest {
+  // No additional fields needed
+}
+
+message StartStreamingRequest {
+  optional int32 fps = 1;     // Default: 24
+  optional int32 quality = 2; // Default: 5
+}
+
+message StopStreamingRequest {
+  // No additional fields needed
+}
+
+message StopExecutionRequest {
+  // No additional fields needed
+}
+
+message UpdateAppIdsRequest {
+  repeated string app_ids = 1;
+}
+
+// Press, hold, move, release. Unlike a swipe, the finger rests at `start`
+// for `hold_ms` first so drag-and-drop targets pick the item up.
+message DragRequest {
+  int32 start_x = 1;
+  int32 start_y = 2;
+  int32 end_x = 3;
+  int32 end_y = 4;
+  int32 duration_ms = 5;
+  int32 hold_ms = 6;  // Default: 600
+}
+
+// Two-finger pinch around `center`. scale > 1 zooms in (fingers spread),
+// scale < 1 zooms out (fingers close).
+message PinchRequest {
+  Point center = 1;
+  double scale = 2;
+  int32 duration_ms = 3;  // Default: 400
+}
+
+message LongPressRequest {
+  Point point = 1;
+  int32 duration_ms = 2;  // Default: 1000
+}
+
+enum Appearance {
+  APPEARANCE_UNSPECIFIED = 0;
+  APPEARANCE_LIGHT = 1;
+  APPEARANCE_DARK = 2;
+}
+
+message SetAppearanceRequest {
+  Appearance appearance = 1;
+}
+
+// BCP-47 tag such as "en-US" or "de-DE".
+message SetLocaleRequest {
+  string locale = 1;
+}
+
+// Runtime permissions for one app. Keys are portable names (camera,
+// location, notifications, ...); values are "allow", "deny" or "unset".
+message SetPermissionsRequest {
+  string package_name = 1;
+  map<string, string> permissions = 2;
+}
+
+enum Orientation {
+  ORIENTATION_UNSPECIFIED = 0;
+  ORIENTATION_PORTRAIT = 1;
+  ORIENTATION_LANDSCAPE = 2;
+}
+
+message SetOrientationRequest {
+  Orientation orientation = 1;
+}
+
+message OpenDeepLinkRequest {
+  string url = 1;
+  // Optional app that should handle the link (iOS uses it to activate the app).
+  optional string package_name = 2;
+}
+
+message GetDriverInfoRequest {
+  // No additional fields needed
+}
+
+message SwipeRequest {
+  int32 start_x = 1;
+  int32 start_y = 2;
+  int32 end_x = 3;
+  int32 end_y = 4;
+  int32 duration_ms = 5;  // Duration in milliseconds
+}
+
+// ============================================================================
+// Response Messages
+// ============================================================================
+
+message ActionResponse {
+  bool success = 1;
+  optional string message = 2;
+}
+
+message TapResponse {
+  bool success = 1;
+  optional string message = 2;
+  int32 x = 3;
+  int32 y = 4;
+}
+
+message RotateResponse {
+  bool success = 1;
+  optional string message = 2;
+  string orientation = 3;
+}
+
+message ScreenshotResponse {
+  bool success = 1;
+  optional string message = 2;
+  optional string screenshot = 3;  // Base64 encoded
+  int32 screen_width = 4;
+  int32 screen_height = 5;
+  optional string hierarchy = 6;
+  optional string device_time = 7;
+  optional string timezone = 8;
+  // Bundle id / package of the app in the foreground, when the driver knows it.
+  optional string foreground_app = 9;
+}
+
+message ScreenDimensionResponse {
+  bool success = 1;
+  optional string message = 2;
+  int32 screen_width = 3;
+  int32 screen_height = 4;
+}
+
+message AppListResponse {
+  bool success = 1;
+  optional string message = 2;
+  repeated DeviceAppInfo apps = 3;
+}
+
+message DeviceScaleResponse {
+  bool success = 1;
+  optional string message = 2;
+  float scale = 3;
+}
+
+message DriverInfoResponse {
+  bool success = 1;
+  optional string message = 2;
+  string protocol_version = 3;   // e.g. "apollo.driver/1"
+  string platform = 4;           // "android" | "ios"
+  string os_version = 5;
+  // True only after the driver has read a real accessibility hierarchy since
+  // it started. The host uses GetHierarchy for readiness, this is a hint.
+  bool hierarchy_ready = 6;
+  repeated string capabilities = 7;  // e.g. "drag", "pinch", "set_locale"
+  // The device this driver serves: the adb serial passed at launch (Android)
+  // or SIMULATOR_UDID (iOS). The host checks it after readiness, so a port
+  // that reaches another device's driver is detected instead of driven.
+  string device_id = 8;
+}
+
+// Every RPC must carry the session token the host passed to the driver at
+// launch (Android: instrumentation argument `token`; iOS: environment
+// `apolloToken`) as request metadata `x-apollo-token`. The drivers reject a
+// missing or wrong token with UNAUTHENTICATED, so another local process cannot
+// drive the device through the forwarded or loopback port.
+
+message StreamFrame {
+  bytes image_data = 1;
+  optional string hierarchy = 2;
+  int32 screen_width = 3;
+  int32 screen_height = 4;
+}
+
+// Response with raw screenshot bytes (no base64 encoding)
+// Saves ~33% transfer size and eliminates encode/decode overhead
+// ~140-245ms savings per stability check (4 screenshots)
+message RawScreenshotResponse {
+  bool success = 1;
+  optional string message = 2;
+  bytes screenshot = 3;       // Raw JPEG bytes (NOT base64)
+  int32 screen_width = 4;
+  int32 screen_height = 5;
+}
+
+// ============================================================================
+// gRPC Service Definition
+// ============================================================================
+
+service DriverService {
+  // Device interaction actions
+  rpc Tap(TapRequest) returns (TapResponse);
+  rpc TapPercent(TapPercentRequest) returns (TapResponse);
+  rpc EnterText(EnterTextRequest) returns (ActionResponse);
+  rpc EraseText(EraseTextRequest) returns (ActionResponse);
+  rpc CopyText(CopyTextRequest) returns (ActionResponse);
+  rpc PasteText(PasteTextRequest) returns (ActionResponse);
+  rpc Back(BackRequest) returns (ActionResponse);
+  rpc Home(HomeRequest) returns (ActionResponse);
+  rpc Rotate(RotateRequest) returns (RotateResponse);
+  rpc HideKeyboard(HideKeyboardRequest) returns (ActionResponse);
+  rpc PressKey(PressKeyRequest) returns (ActionResponse);
+  rpc Swipe(SwipeRequest) returns (ActionResponse);
+  rpc Drag(DragRequest) returns (ActionResponse);
+  rpc Pinch(PinchRequest) returns (ActionResponse);
+  rpc LongPress(LongPressRequest) returns (TapResponse);
+  rpc SetOrientation(SetOrientationRequest) returns (RotateResponse);
+  rpc OpenDeepLink(OpenDeepLinkRequest) returns (ActionResponse);
+
+  // Device environment
+  rpc SetAppearance(SetAppearanceRequest) returns (ActionResponse);
+  rpc SetLocale(SetLocaleRequest) returns (ActionResponse);
+  rpc SetPermissions(SetPermissionsRequest) returns (ActionResponse);
+  rpc GetDriverInfo(GetDriverInfoRequest) returns (DriverInfoResponse);
+
+  // App management
+  rpc LaunchApp(LaunchAppRequest) returns (ActionResponse);
+  rpc KillApp(KillAppRequest) returns (ActionResponse);
+  rpc SwitchToPrimaryApp(SwitchToPrimaryAppRequest) returns (ActionResponse);
+  rpc CheckAppInForeground(CheckAppInForegroundRequest) returns (ActionResponse);
+  rpc GetAppList(GetAppListRequest) returns (AppListResponse);
+  rpc UpdateAppIds(UpdateAppIdsRequest) returns (ActionResponse);
+  
+  // Device info
+  rpc GetDeviceScale(GetDeviceScaleRequest) returns (DeviceScaleResponse);
+  rpc GetScreenDimension(GetScreenDimensionRequest) returns (ScreenDimensionResponse);
+  rpc SetLocation(SetLocationRequest) returns (ActionResponse);
+  
+  // Screenshot and hierarchy
+  rpc GetScreenshot(GetScreenshotRequest) returns (ScreenshotResponse);
+  rpc GetHierarchy(GetHierarchyRequest) returns (ScreenshotResponse);
+  rpc GetScreenshotAndHierarchy(GetScreenshotAndHierarchyRequest) returns (ScreenshotResponse);
+  
+  // Raw screenshot for comparison (stability checking) - faster than base64
+  rpc GetRawScreenshot(GetRawScreenshotRequest) returns (RawScreenshotResponse);
+  
+  // Streaming - Server streaming RPC
+  rpc StartStreaming(StartStreamingRequest) returns (stream StreamFrame);
+  
+  // Execution control
+  rpc StopStreaming(StopStreamingRequest) returns (ActionResponse);
+  rpc StopExecution(StopExecutionRequest) returns (ActionResponse);
+}

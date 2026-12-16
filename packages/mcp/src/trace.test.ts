@@ -9,8 +9,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import { runSummaryJson, type ReportRun } from '@appolo/runner';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import { runSummaryJson, type ReportRun } from '@apollo-run/runner';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { z } from 'zod';
@@ -77,10 +77,10 @@ interface WorldOptions {
 }
 
 async function world(t: { after(fn: () => Promise<void>): void }, files: Record<string, string> = {}, opts: WorldOptions = {}): Promise<World> {
-  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'appolo-mcp-trace-')));
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-trace-')));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
   for (const [rel, text] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(root, rel)), { recursive: true });
@@ -121,7 +121,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  const client = new Client({ name: 'appolo-mcp-trace-test', version: '0.0.0' });
+  const client = new Client({ name: 'apollo-mcp-trace-test', version: '0.0.0' });
   await client.connect(clientSide);
   t.after(async () => {
     shutdown.abort(new Error('test over'));
@@ -244,7 +244,7 @@ test('tools/list: inspect_trace is read-only, idempotent and closed-world, with 
 });
 
 test('a finished passing run: verdict, steps, the screen of the last step; includeScreenshot sends it inline', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
   const status = await run(w, { tests: ['a'], waitS: 30 });
   assert.equal(status.outcome, 'passed');
 
@@ -255,7 +255,7 @@ test('a finished passing run: verdict, steps, the screen of the last step; inclu
   assert.equal(out.artifactsDir, `artifacts/mcp/${status.runId}`);
   assert.deepEqual(
     { id: out.test.id, status: out.test.status, verdict: out.test.verdict, attempts: out.test.attempts, file: out.test.file },
-    { id: 'a', status: 'passed', verdict: { source: 'step', cause: null }, attempts: 1, file: '.appolo/tests/a.yaml' },
+    { id: 'a', status: 'passed', verdict: { source: 'step', cause: null }, attempts: 1, file: '.apollo/tests/a.yaml' },
   );
   assert.equal(out.attempt?.n, 1);
   assert.equal(out.attempt?.status, 'passed');
@@ -293,7 +293,7 @@ test('a finished passing run: verdict, steps, the screen of the last step; inclu
 test('a failing run: the first step that did not pass is shown; step picks another; an unknown step is an error', async (t) => {
   const w = await world(
     t,
-    { '.appolo/tests/b.yaml': 'name: B\nsteps:\n  - Tap Next\n  - Tap Next again\n' },
+    { '.apollo/tests/b.yaml': 'name: B\nsteps:\n  - Tap Next\n  - Tap Next again\n' },
     { script: () => [tap(), done(), failed('error banner shown')] },
   );
   const status = await run(w, { tests: ['b'], waitS: 30 });
@@ -323,7 +323,7 @@ test('a failing run: the first step that did not pass is shown; step picks anoth
 test('a retried test: the reported (here the last) attempt by default, attempt picks an earlier one', async (t) => {
   const w = await world(
     t,
-    { '.appolo/tests/c.yaml': 'name: C\nsteps:\n  - Tap Next\n' },
+    { '.apollo/tests/c.yaml': 'name: C\nsteps:\n  - Tap Next\n' },
     { script: (_id, n) => (n === 1 ? [failed('first try failed')] : [tap(), done()]) },
   );
   const status = await run(w, { tests: ['c'], retries: 1, waitS: 30 });
@@ -347,7 +347,7 @@ test('a retried test: the reported (here the last) attempt by default, attempt p
 });
 
 test('a running run: the partial trace so far, marked running', async (t) => {
-  const w = await world(t, { '.appolo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' }, { script: () => [tap(), 'hang'] });
+  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' }, { script: () => [tap(), 'hang'] });
   const started = await run(w, { tests: ['a'] });
   const deadline = Date.now() + 5_000;
   let out: TraceResult | undefined;
@@ -428,7 +428,7 @@ test('a test skipped for the platform: decided by the platform filter, its reaso
   assert.match(out.next, /The test was skipped for its platform \(its message says why\), so it has no trace\./);
 });
 
-test('runId "cli": the last appolo run under artifacts/ in the workspace', async (t) => {
+test('runId "cli": the last apollo run under artifacts/ in the workspace', async (t) => {
   const w = await world(t);
   await refused(w, { runId: 'cli', testId: 'login' }, /no artifacts\/ directory in this workspace/);
   await writeRun(w.root, 'artifacts', { 'tests/login/events.jsonl': jsonl(LOGIN_EVENTS), 'tests/login/screenshot-0002.png': PNG });
@@ -814,7 +814,7 @@ test('remembered values: taken from a later selector that fills them in; later s
   assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: step 1 on this device held a secret or remembered value/);
 });
 
-test('runId "cli" while a newer appolo run writes artifacts/: the older summary is ignored and only the new attempts shown', async (t) => {
+test('runId "cli" while a newer apollo run writes artifacts/: the older summary is ignored and only the new attempts shown', async (t) => {
   const w = await world(t);
   const dir = await writeRun(w.root, 'artifacts', {
     'tests/login/events.jsonl': jsonl(LOGIN_EVENTS),
@@ -1295,7 +1295,7 @@ test('a real run with a remember step: the runner\'s messages as they are today,
   const field = pairing.find('field').index;
   const act = (think: string, action: Record<string, unknown>): FakeStep => reply({ plan: '[→ step]', think, decision: { status: 'act', action } });
   const w = await world(t, {
-    '.appolo/tests/pair.yaml': [
+    '.apollo/tests/pair.yaml': [
       'name: Pair',
       'steps:',
       '  - Look at the home screen',
@@ -1347,7 +1347,7 @@ test('a real run with a retry: the attempt that failed while the code was on scr
   const home = pairing.find('next').index;
   const act = (think: string, action: Record<string, unknown>): FakeStep => reply({ plan: '[→ step]', think, decision: { status: 'act', action } });
   const w = await world(t, {
-    '.appolo/tests/pair.yaml': [
+    '.apollo/tests/pair.yaml': [
       'name: Pair',
       'retries: 1',
       'steps:',

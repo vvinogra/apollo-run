@@ -1,4 +1,4 @@
-// The replay cache through `appolo run` end to end (openspec/specs/replay-cache/spec.md; the scenario
+// The replay cache through `apollo run` end to end (openspec/specs/replay-cache/spec.md; the scenario
 // map is in runner/src/replay-spec.test.ts): a temp workspace whose env file sets app_file, so the
 // build is hashed and the cache is read; fake devices; a scripted fake planner whose calls are counted.
 import { test } from 'node:test';
@@ -7,8 +7,8 @@ import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { CacheFile } from '@appolo/replay';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import type { CacheFile } from '@apollo-run/replay';
 import { main, type CliDeps } from './main.js';
 
 /** A counter with Next (+1) and a +10 button whose text can change. */
@@ -48,18 +48,18 @@ class Capture {
 const testYaml = (second: string): string => `name: Counter\nsteps:\n  - Tap Next\n  - ${second}\n  - Tap Next again\n`;
 
 test('CLI round trip: record, replay with no model call, edit a step, rename a button and heal, then replay everything', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-cli-replay-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-cli-replay-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
-  await mkdir(path.join(root, '.appolo', 'env'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'env'), { recursive: true });
   await mkdir(path.join(root, 'build'), { recursive: true });
   await mkdir(home);
-  const testFile = path.join(root, '.appolo', 'tests', 'counter.yaml');
+  const testFile = path.join(root, '.apollo', 'tests', 'counter.yaml');
   await writeFile(testFile, testYaml('Tap Add ten'));
   // app_file pins the build (its sha256 is in every key), so the CLI reads the cache.
-  await writeFile(path.join(root, '.appolo', 'env', 'dev.yaml'), 'app:\n  android: com.example.shop\napp_file:\n  android: ../../build/app.apk\n');
+  await writeFile(path.join(root, '.apollo', 'env', 'dev.yaml'), 'app:\n  android: com.example.shop\napp_file:\n  android: ../../build/app.apk\n');
   await writeFile(path.join(root, 'build', 'app.apk'), 'apk build 1');
 
   let tenText = 'Add ten';
@@ -88,7 +88,7 @@ test('CLI round trip: record, replay with no model call, edit a step, rename a b
     },
     testOptions: { graceMs: 50 },
   };
-  /** One `appolo run`: exit code 0, and the test's cache line (replayed, live, healed) and model calls. */
+  /** One `apollo run`: exit code 0, and the test's cache line (replayed, live, healed) and model calls. */
   const runOnce = async (planner: FakeStep[]): Promise<{ counts: string; calls: number; count: unknown }> => {
     script = planner;
     calls = 0;
@@ -99,7 +99,7 @@ test('CLI round trip: record, replay with no model call, edit a step, rename a b
     assert.ok(line, stdout.text);
     return { counts: line.slice(1).join(' '), calls, count: apps.at(-1)!.data.count };
   };
-  const cacheDir = path.join(root, '.appolo', 'cache');
+  const cacheDir = path.join(root, '.apollo', 'cache');
   const entries = async (): Promise<CacheFile['steps']> => {
     const files = await readdir(cacheDir);
     assert.deepEqual(files.length, 1, files.join(', '));

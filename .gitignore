@@ -5,7 +5,7 @@ dist/
 .env.*
 !.env.example
 artifacts/
-.appolo/cache/
+.apollo/cache/
 .codegraph/
 .DS_Store
 
@@ -22,7 +22,7 @@ drivers/android/.gradle/
 drivers/android/**/build/
 drivers/android/local.properties
 drivers/ios/.derived-data/
-drivers/ios/appolo-ios-test/Generated/
+drivers/ios/apollo-ios-test/Generated/
 
 # npm package assembled by scripts/pack-npm.mjs
 /.npm-package/

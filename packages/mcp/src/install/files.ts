@@ -1,7 +1,7 @@
 /**
  * File handling for the installer: where a path really leads, refusing symlinks that leave the
  * user's home and the project, and atomic writes that keep the file's mode and owner, with a backup
- * of what was there in the user's state dir (`~/.appolo/backups/`), never next to the file.
+ * of what was there in the user's state dir (`~/.apollo/backups/`), never next to the file.
  */
 import { randomBytes } from 'node:crypto';
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
@@ -159,7 +159,7 @@ export async function readTarget(target: Target): Promise<string | undefined> {
  * gets `mode` and, when running as root, the owner the file had, so the rename keeps both.
  */
 async function writeAtomic(dest: string, content: string, mode: number, owner?: { uid: number; gid: number }): Promise<void> {
-  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.appolo-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+  const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.apollo-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
   const handle = await open(tmp, 'wx', 0o600);
   try {
     try {
@@ -182,11 +182,11 @@ async function writeAtomic(dest: string, content: string, mode: number, owner?: 
   }
 }
 
-/** `~/.appolo/backups`: where the installer keeps what it replaced. */
-export const backupDirOf = (home: string): string => path.join(home, '.appolo', 'backups');
+/** `~/.apollo/backups`: where the installer keeps what it replaced. */
+export const backupDirOf = (home: string): string => path.join(home, '.apollo', 'backups');
 
 /**
- * Makes the backup directory and the one above it (`~/.appolo`) private: created 0700 when
+ * Makes the backup directory and the one above it (`~/.apollo`) private: created 0700 when
  * missing; an existing one that group or others can use is narrowed to 0700. A symlink, something
  * that is not a directory, or a directory another user owns (not checked on Windows) is refused:
  * backups hold config files, which may hold credentials.
@@ -280,10 +280,10 @@ export async function writeTarget(target: Target, content: string, previous: str
     } catch {
       now = undefined;
     }
-    if (bytes === undefined || now !== previous) throw new InstallError(`${target.path} changed while appolo was editing it; nothing was written, run the command again`);
+    if (bytes === undefined || now !== previous) throw new InstallError(`${target.path} changed while apollo was editing it; nothing was written, run the command again`);
     backup = await backUp(bytes, target.real, backupDir);
   } else if (await lstat(target.real).then(() => true, () => false)) {
-    throw new InstallError(`${target.path} was created while appolo was writing it; nothing was written, run the command again`);
+    throw new InstallError(`${target.path} was created while apollo was writing it; nothing was written, run the command again`);
   }
   try {
     await writeAtomic(target.real, content, mode, owner);

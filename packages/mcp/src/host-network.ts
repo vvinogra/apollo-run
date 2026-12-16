@@ -1,6 +1,6 @@
 /**
  * Network capture for a host session (`acquire_device` `captureNetwork`, the `network` tool), on
- * Android: the run capture's mitmdump (@appolo/network RunNetworkCapture: a private CA, one
+ * Android: the run capture's mitmdump (@apollo-run/network RunNetworkCapture: a private CA, one
  * mitmdump per segment) with the device's proxy pointed at it. mitmdump writes its HAR only when it
  * stops, so `collect` ends the current segment (device proxy reset, mitmdump stopped, its HAR
  * redacted as a run's), keeps the requests, and starts the next one. The session's requests live
@@ -10,8 +10,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Driver } from '@appolo/devices';
-import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type CaptureSession, type Har, type RunNetworkCaptureOptions } from '@appolo/network';
+import type { Driver } from '@apollo-run/devices';
+import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type CaptureSession, type Har, type RunNetworkCaptureOptions } from '@apollo-run/network';
 import { maskTokens } from './host-logs.js';
 
 /** Requests a session keeps; older ones are dropped. */
@@ -122,7 +122,7 @@ export class HostNetworkCapture {
     const run = await RunNetworkCapture.open({ ...opts, signalCleanup: null, signal });
     let dir: string | undefined;
     try {
-      dir = await mkdtemp(path.join(opts.tmpRoot ?? tmpdir(), 'appolo-host-net-'));
+      dir = await mkdtemp(path.join(opts.tmpRoot ?? tmpdir(), 'apollo-host-net-'));
       const capture = new HostNetworkCapture(run, dir, driver);
       capture.#segment = await run.hook(dir).start(capture.#proxyDriver, signal);
       return capture;

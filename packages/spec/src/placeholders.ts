@@ -59,7 +59,7 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
   };
   const secret = (match: string, key: string, via?: string): void => {
     const where = via ? ` (inside the value of ${via})` : '';
-    if (!bindings.secrets) problems.push(`${match}${where} needs an environment, but none is selected (add .appolo/env/<name>.yaml or pass --env)`);
+    if (!bindings.secrets) problems.push(`${match}${where} needs an environment, but none is selected (add .apollo/env/<name>.yaml or pass --env)`);
     else if (!bindings.secrets.has(key)) problems.push(`unknown secret ${match}${where}${available(bindings.secrets)}`);
     else secrets.push(key);
   };
@@ -114,7 +114,7 @@ export function substitute(text: string, bindings: Bindings): SubstitutionResult
       return inserted(value, match);
     }
     if (!bindings.variables) {
-      problems.push(`${match} needs an environment, but none is selected (add .appolo/env/<name>.yaml or pass --env)`);
+      problems.push(`${match} needs an environment, but none is selected (add .apollo/env/<name>.yaml or pass --env)`);
       return match;
     }
     const value = Object.hasOwn(bindings.variables, key) ? bindings.variables[key] : undefined;

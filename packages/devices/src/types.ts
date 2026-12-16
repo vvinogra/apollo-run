@@ -1,6 +1,6 @@
 /**
  * One driver contract for every platform. Android and iOS adapters implement it
- * over the gRPC protocol in `proto/appolo/driver.proto`. The agent imports only
+ * over the gRPC protocol in `proto/apollo/driver.proto`. The agent imports only
  * these types, never platform code.
  */
 export type Platform = 'android' | 'ios';

@@ -26,7 +26,7 @@ export interface DeviceLockOptions {
 /**
  * Locks this process holds; removed synchronously on process exit. Signals
  * only reach `exit` if something calls `process.exit` (the CLI's SIGINT
- * handler does; `@appolo/security` re-raises signals after killing tracked
+ * handler does; `@apollo-run/security` re-raises signals after killing tracked
  * process groups, which skips `exit`). A lock left by a process that died on a
  * signal is detected as stale (dead pid) and taken over by the next runner.
  */
@@ -328,7 +328,7 @@ export function processStartTime(pid: number): string | undefined {
 }
 
 export function defaultLockDir(): string {
-  return join(tmpdir(), 'appolo-device-locks');
+  return join(tmpdir(), 'apollo-device-locks');
 }
 
 export interface LocalDevicePoolOptions {

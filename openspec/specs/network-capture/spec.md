@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Network capture (`appolo run --capture-network`) records each Android test attempt's HTTP(S) traffic through a per-test mitmdump into a redacted `network.har` artifact, summarised in the report's Network panel. It checks mitmdump before any device is leased, never leaks the run's CA key or unredacted traffic, resets the device proxy however the test ends, and reports an incomplete capture as a `network` problem without changing the test's status.
+Network capture (`apollo run --capture-network`) records each Android test attempt's HTTP(S) traffic through a per-test mitmdump into a redacted `network.har` artifact, summarised in the report's Network panel. It checks mitmdump before any device is leased, never leaks the run's CA key or unredacted traffic, resets the device proxy however the test ends, and reports an incomplete capture as a `network` problem without changing the test's status.
 
 ## Requirements
 

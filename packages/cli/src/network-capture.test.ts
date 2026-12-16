@@ -1,4 +1,4 @@
-// `appolo run --capture-network` end to end with injected deps: a fake mitmdump (@appolo/network's
+// `apollo run --capture-network` end to end with injected deps: a fake mitmdump (@apollo-run/network's
 // test support), a FakeApp that makes a request through the proxy it is pointed at, and a scripted
 // fake planner (add-network-capture, task 4.3).
 import { test } from 'node:test';
@@ -9,11 +9,11 @@ import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec } from '@appolo/agent/testing';
-import type { Driver } from '@appolo/devices';
+import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec } from '@apollo-run/agent/testing';
+import type { Driver } from '@apollo-run/devices';
 import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
 
-const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@appolo/network'))), 'test-support', 'fake-mitmdump.js');
+const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@apollo-run/network'))), 'test-support', 'fake-mitmdump.js');
 
 const spec: FakeAppSpec = {
   appId: SHOP_APP,
@@ -63,15 +63,15 @@ async function upstream(t: { after(fn: () => Promise<void>): void }): Promise<st
 interface World { root: string; tmpRoot: string; app: ProxiedApp; signals: EventEmitter; acquired: () => number; deps: Partial<CliDeps>; stdout: { text: string }; stderr: { text: string } }
 
 async function world(t: { after(fn: () => Promise<void>): void }, command = process.execPath, mode = ''): Promise<World> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-cli-net-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-cli-net-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = path.join(dir, 'proj');
   const home = path.join(dir, 'home');
   const tmpRoot = path.join(dir, 'tmp');
-  await mkdir(path.join(root, '.appolo', 'tests'), { recursive: true });
+  await mkdir(path.join(root, '.apollo', 'tests'), { recursive: true });
   await mkdir(home, { recursive: true });
   await mkdir(tmpRoot, { recursive: true });
-  await writeFile(path.join(root, '.appolo', 'tests', 'a.yaml'), 'name: a\nsteps:\n  - Look at the screen\n');
+  await writeFile(path.join(root, '.apollo', 'tests', 'a.yaml'), 'name: a\nsteps:\n  - Look at the screen\n');
   const app = new ProxiedApp(await upstream(t));
   let acquired = 0;
   const pool: CliPool = {

@@ -14,11 +14,11 @@ export const DEFAULT_READINESS_TIMEOUT_MS = 60_000;
 export const READINESS_CALL_CAP_MS = 15_000;
 
 /**
- * The readiness budget: `APPOLO_READINESS_TIMEOUT_MS` when it is a positive whole number of
+ * The readiness budget: `APOLLO_READINESS_TIMEOUT_MS` when it is a positive whole number of
  * milliseconds (a slow machine may need more, a fast one may want to fail sooner), else 60 s.
  */
 export function readinessTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env['APPOLO_READINESS_TIMEOUT_MS']?.trim();
+  const raw = env['APOLLO_READINESS_TIMEOUT_MS']?.trim();
   if (!raw || !/^\d+$/.test(raw)) return DEFAULT_READINESS_TIMEOUT_MS;
   const ms = Number(raw);
   return ms > 0 && Number.isSafeInteger(ms) ? ms : DEFAULT_READINESS_TIMEOUT_MS;

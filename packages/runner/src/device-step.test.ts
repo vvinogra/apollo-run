@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@appolo/devices';
-import { CostMeter, LlmClient } from '@appolo/providers';
-import { fakeFactory, type FakeStep } from '@appolo/providers/testing';
-import { DriverActionError } from '@appolo/devices';
-import { totp } from '@appolo/otp';
-import { SecretVault, type CompiledTest, type DeviceStepAction, type ResolvedStep } from '@appolo/spec';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
+import { CostMeter, LlmClient } from '@apollo-run/providers';
+import { fakeFactory, type FakeStep } from '@apollo-run/providers/testing';
+import { DriverActionError } from '@apollo-run/devices';
+import { totp } from '@apollo-run/otp';
+import { SecretVault, type CompiledTest, type DeviceStepAction, type ResolvedStep } from '@apollo-run/spec';
 import { RunBudget, type Clock } from './budget.js';
 import { cacheStepText, chainKeys } from './recorder.js';
 import { runTest, type ArtifactSink, type RunTestInput, type TestEvent, type TestResult } from './run-test.js';

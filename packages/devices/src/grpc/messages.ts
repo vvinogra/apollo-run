@@ -1,7 +1,7 @@
 /**
- * TypeScript shapes of the `appolo.driver` messages as delivered by
+ * TypeScript shapes of the `apollo.driver` messages as delivered by
  * @grpc/proto-loader (camelCase, defaults on, enums as strings, bytes as
- * Buffer). Kept by hand next to `proto/appolo/driver.proto`; the proto-shape
+ * Buffer). Kept by hand next to `proto/apollo/driver.proto`; the proto-shape
  * test loads the real proto and checks every method below exists.
  */
 export interface Ack { success: boolean; message?: string }
@@ -79,12 +79,12 @@ export interface CallOptions {
 
 /** What the adapters need from a driver connection. Real: GrpcDriverClient. Tests: a fake. */
 export interface DriverConnectOptions {
-  /** Session token sent as `x-appolo-token` metadata on every call. */
+  /** Session token sent as `x-apollo-token` metadata on every call. */
   token?: string;
 }
 
 /** Metadata key the on-device drivers check. */
-export const SESSION_TOKEN_METADATA_KEY = 'x-appolo-token';
+export const SESSION_TOKEN_METADATA_KEY = 'x-apollo-token';
 
 export interface DriverRpc {
   connect(host: string, port: number, opts?: DriverConnectOptions): void;

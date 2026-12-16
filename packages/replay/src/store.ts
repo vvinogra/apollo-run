@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { constants as fsConstants, type BigIntStats, type Stats } from 'node:fs';
 import { lstat, mkdir, open, readdir, rename, rm, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { PathEscapeError, openInside } from '@appolo/security';
+import { PathEscapeError, openInside } from '@apollo-run/security';
 import { CACHE_SCHEMA_VERSION, cacheFileName, isUnversioned, type CacheScope } from './key.js';
 import { CachedStepSchema, parseCacheFile, type CacheFile, type CachedStep, type StepEntryInput } from './schema.js';
 
@@ -134,7 +134,7 @@ abstract class BaseCache implements ReplayCache {
   protected warnOnce(id: string, message: string): void {
     if (this.#warned.has(id)) return;
     this.#warned.add(id);
-    const warn = this.options.warn ?? ((m: string) => process.emitWarning(m, 'AppoloReplayCache'));
+    const warn = this.options.warn ?? ((m: string) => process.emitWarning(m, 'ApolloReplayCache'));
     warn(message);
   }
 
@@ -295,7 +295,7 @@ abstract class BaseCache implements ReplayCache {
 export const MAX_CACHE_FILE_BYTES = 8 * 1024 * 1024;
 
 /** Where the cache lives under the workspace. */
-export const CACHE_DIR_PARTS: readonly string[] = ['.appolo', 'cache'];
+export const CACHE_DIR_PARTS: readonly string[] = ['.apollo', 'cache'];
 
 const IGNORED_DIR_SYNC = new Set(['EINVAL', 'EISDIR', 'EPERM', 'EBADF', 'ENOTSUP']);
 
@@ -357,12 +357,12 @@ export async function openPinnedDir(dir: string, expected: DirIdentity): Promise
 export interface FileCacheOptions extends CacheOptions {
   /** Required for the file store: the run's secret redactor. */
   redact: (text: string) => string;
-  /** Directories under the root that hold the cache. Default `CACHE_DIR_PARTS` (`.appolo/cache`). */
+  /** Directories under the root that hold the cache. Default `CACHE_DIR_PARTS` (`.apollo/cache`). */
   dirParts?: readonly string[];
 }
 
 /**
- * File-backed cache: one JSON file per test and platform under `<root>/.appolo/cache` (`root` is the
+ * File-backed cache: one JSON file per test and platform under `<root>/.apollo/cache` (`root` is the
  * workspace, trusted). The directories below the root are checked (and created) one level at a time
  * with `lstat`: a symlink or non-directory there disables the cache (one warning; reads miss, writes
  * are skipped). The cache file is opened with `O_NOFOLLOW`. Writes are atomic (temp file, fsync,

@@ -1,19 +1,19 @@
-# @appolo/mcp
+# @apollo-run/mcp
 
-The appolo-run MCP server. A coding agent (Claude Code, Codex, Cursor, ...) starts it over stdio
+The apollo-run MCP server. A coding agent (Claude Code, Codex, Cursor, ...) starts it over stdio
 and calls its tools to run, inspect and fix mobile tests. Requirements:
 `openspec/specs/mcp-server/spec.md`.
 
 ## Run
 
-The host starts `appolo-mcp` (`dist/bin.js`) in the project directory. The server finds the appolo
-workspace upward from there, as `appolo run` does (the nearest `.appolo/` or `appolo.config.yaml`).
+The host starts `apollo-mcp` (`dist/bin.js`) in the project directory. The server finds the apollo
+workspace upward from there, as `apollo run` does (the nearest `.apollo/` or `apollo.config.yaml`).
 
 ```json
-{ "mcpServers": { "appolo": { "command": "appolo-mcp" } } }
+{ "mcpServers": { "apollo": { "command": "apollo-mcp" } } }
 ```
 
-`appolo mcp serve` (the CLI, the workspace package `@appolo/cli`) runs the same server; `--workspace <dir>` makes it look
+`apollo mcp serve` (the CLI, the workspace package `@apollo-run/cli`) runs the same server; `--workspace <dir>` makes it look
 for the workspace from `<dir>` instead of its working directory (a `${...}` the host did not expand
 is ignored with a warning).
 
@@ -29,33 +29,33 @@ their abort listeners run, but does not wait for their cleanup.
 
 ## Install
 
-`appolo mcp install --client <client>` adds the server to a coding agent's MCP config;
-`appolo mcp uninstall --client <client>` takes it out again. Run it from a global install
-(`npm install -g appolo-run`) or from a checkout of this repository after `npm run build`; not
+`apollo mcp install --client <client>` adds the server to a coding agent's MCP config;
+`apollo mcp uninstall --client <client>` takes it out again. Run it from a global install
+(`npm install -g apollo-run`) or from a checkout of this repository after `npm run build`; not
 through `npx`, whose cached copy can be removed under the entry.
 
-> **Only `appolo-run` is ours on npm.** The workspace packages (`@appolo/*`) are not published:
-> the npm package `appolo-run` bundles them. The `@appolo` scope on the npm registry belongs to an
-> unrelated project. Never install `@appolo/*` (or run `npx @appolo/...`) from the registry: you
+> **Only `apollo-run` is ours on npm.** The workspace packages (`@apollo-run/*`) are not published:
+> the npm package `apollo-run` bundles them. The `@apollo-run` scope on the npm registry is not owned by this
+> project . Never install `@apollo-run/*` (or run `npx @apollo-run/...`) from the registry: you
 > would get someone else's code, run with your environment and keys. Every workspace package is
 > `"private": true`, and `npm run check:actions` fails CI if one is not.
 
 ```sh
-appolo mcp install --client claude-code                     # ~/.claude.json (user scope, the default)
-appolo mcp install --client codex --dry-run                 # show the change to ~/.codex/config.toml
-appolo mcp install --client claude-code --with-skills       # also copy skills/appolo-* to ~/.claude/skills
-appolo mcp install --client cursor --scope project          # .cursor/mcp.json in the current directory
-appolo mcp uninstall --client cursor --scope project
+apollo mcp install --client claude-code                     # ~/.claude.json (user scope, the default)
+apollo mcp install --client codex --dry-run                 # show the change to ~/.codex/config.toml
+apollo mcp install --client claude-code --with-skills       # also copy skills/apollo-* to ~/.claude/skills
+apollo mcp install --client cursor --scope project          # .cursor/mcp.json in the current directory
+apollo mcp uninstall --client cursor --scope project
 ```
 
 | `--client` | `--scope user` (default) | `--scope project` | Entry |
 | --- | --- | --- | --- |
-| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) | `.mcp.json` | `mcpServers.appolo`: `type: stdio`, `command`, `args` |
-| `codex` | `~/.codex/config.toml` (`$CODEX_HOME`) | `.codex/config.toml` (trusted projects) | `[mcp_servers.appolo]`: `command`, `args` |
-| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers.appolo`: `command`, `args` + `--workspace ${workspaceFolder}` |
-| `vscode` | the default profile's `mcp.json` (`~/.config/Code/User`, `$XDG_CONFIG_HOME`; macOS `~/Library/Application Support/Code/User`; Windows `%APPDATA%\Code\User`) | `.vscode/mcp.json` | `servers.appolo`: `type: stdio`, `command`, `args` (project: + `--workspace ${workspaceFolder}`) |
-| `windsurf` | `~/.codeium/windsurf/mcp_config.json` (the default) | none | `mcpServers.appolo`: `command`, `args` |
-| `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers.appolo`: `command`, `args` |
+| `claude-code` | `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) | `.mcp.json` | `mcpServers.apollo`: `type: stdio`, `command`, `args` |
+| `codex` | `~/.codex/config.toml` (`$CODEX_HOME`) | `.codex/config.toml` (trusted projects) | `[mcp_servers.apollo]`: `command`, `args` |
+| `cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` | `mcpServers.apollo`: `command`, `args` + `--workspace ${workspaceFolder}` |
+| `vscode` | the default profile's `mcp.json` (`~/.config/Code/User`, `$XDG_CONFIG_HOME`; macOS `~/Library/Application Support/Code/User`; Windows `%APPDATA%\Code\User`) | `.vscode/mcp.json` | `servers.apollo`: `type: stdio`, `command`, `args` (project: + `--workspace ${workspaceFolder}`) |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` (the default) | none | `mcpServers.apollo`: `command`, `args` |
+| `gemini` | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers.apollo`: `command`, `args` |
 
 The paths and formats match what `claude mcp add` writes and what the clients document (checked
 against the CodeGraph installer's targets). Cursor may start a stdio server outside the project, so
@@ -70,7 +70,7 @@ with `--scope project` instead. Windsurf has no project config and no such varia
 `version` finds no workspace, add `"--workspace", "<project dir>"` to the entry's `args`.
 
 **User scope is the default.** The entry runs this checkout: the absolute path of the node binary
-that ran `appolo` (`process.execPath`) and of `packages/cli/dist/bin.js`, with `mcp serve`. Those
+that ran `apollo` (`process.execPath`) and of `packages/cli/dist/bin.js`, with `mcp serve`. Those
 paths exist only on this machine, so they belong in your user config. `--scope project` writes them
 into a file in the project, which is often committed (`.mcp.json`, `.vscode/mcp.json`, ...). The
 install then prints a note: do not commit that change; everyone runs the install on their own
@@ -84,17 +84,17 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 - Only our entry changes, in place: the installer edits the file's text, not a parsed copy. Other
   servers and settings stay byte for byte, including numbers JSON.parse would round (big integers,
   `1e400`), duplicate keys, comments, trailing commas and the layout of arrays. An existing
-  `appolo` entry keeps the keys you added (`env`, `disabled`, `alwaysAllow`, ...); only its
+  `apollo` entry keeps the keys you added (`env`, `disabled`, `alwaysAllow`, ...); only its
   transport keys (`type`, `command`, `args`, `url`, headers) are set, or dropped when not ours.
   New text follows the file's indentation and line breaks (CRLF stays CRLF; a one-line file stays
-  on one line). Uninstall after install gives back the file byte for byte when it had no `appolo`
+  on one line). Uninstall after install gives back the file byte for byte when it had no `apollo`
   entry (a JSON file: and already had the servers key, which uninstall leaves). What an empty
   `{ }` held stays inside it while installed; a TOML file keeps its blank lines at the end and a
   missing final line break.
 - JSON files may be JSONC: `//` and `/* */` comments and trailing commas are accepted (VS Code,
   Cursor and Gemini CLI read them). A UTF-8 byte order mark is set aside and written back; a file
   that is not UTF-8 is refused.
-- In TOML, the `command` and `args` lines of `[mcp_servers.appolo]` are replaced (and `url` and
+- In TOML, the `command` and `args` lines of `[mcp_servers.apollo]` are replaced (and `url` and
   its header keys dropped) or the table is appended. Every other byte stays, comments included. A
   comment at the end of a replaced `command` or `args` line moves to the new line. Comments inside
   a replaced multi-line `args` array, and on a dropped `url` or header line, are lost (the backup
@@ -105,10 +105,10 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   a JSON file whose servers key is not an object, or that defines the servers key or our entry
   twice.
 - Running it again changes nothing when the entry is already there (no write, no backup).
-- Before a file is rewritten it is copied, byte for byte, to a new file in `~/.appolo/backups/`
-  (`<time>-<dir>-<file>.bak`, private: `~/.appolo` and `backups` are `0700`, an existing one that
+- Before a file is rewritten it is copied, byte for byte, to a new file in `~/.apollo/backups/`
+  (`<time>-<dir>-<file>.bak`, private: `~/.apollo` and `backups` are `0700`, an existing one that
   others could read is narrowed to `0700`, and the copy is created `0600`). A symlinked
-  `~/.appolo` or `backups`, or one another user owns, is refused before anything is written. A
+  `~/.apollo` or `backups`, or one another user owns, is refused before anything is written. A
   backup never replaces a file, and none is left next to the config. A `<file>.bak` of your own stays as it is,
   and the project gets no stray files. Writes are atomic (a temp file in the same directory, then a
   rename) and keep the file's mode; when root rewrites another user's file, its owner is kept too
@@ -123,16 +123,16 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 - Everything is planned before anything is written: a malformed file or a refused path stops the
   command with nothing changed. `--dry-run` stops there and prints what would change: our entry
   before and after, with the values of keys you added shown as `(kept)`, never their content.
-- `--with-skills` copies `skills/appolo-generate-test`, `appolo-test-and-fix` and `appolo-use-cli`
+- `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
   (ported from finalrun's skills) to Claude Code's skills folder: `~/.claude/skills/`
   (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up
-  before it is replaced. Nothing is written into the appolo-run checkout the skills come from,
+  before it is replaced. Nothing is written into the apollo-run checkout the skills come from,
   whether the path leads there through a symlink or the project is the checkout; those skills are
   skipped with a note. Other clients are skipped with a note: copy the folders yourself.
   `uninstall --with-skills` removes copies identical to the bundled ones and leaves edited copies.
   Symlinks are treated alike both ways: a link that leads inside your home directory or the project
   (`~/.claude` linked to a dotfiles folder) is followed by install and uninstall, one that leads
-  elsewhere is refused by both, and a copy in the appolo-run checkout is never written or removed,
+  elsewhere is refused by both, and a copy in the apollo-run checkout is never written or removed,
   so the bundled skill is never deleted through a linked folder. A file symlink whose target
   uninstall removes goes too; a linked folder stays.
 - Exit codes: 0 done (or nothing to do), 1 refused or failed, 2 usage error.
@@ -159,12 +159,12 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `network` | The requests a `captureNetwork` session's device made (Android, mitmdump): method, URL, status, time, sizes, redacted | read-only, closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
-To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
+To write a test, the agent uses the `apollo-generate-test` skill (`--with-skills`), then
 `list_tests` and `run_test` to check it.
 
 ### Runs
 
-A run is the run `appolo run` makes: `runFromOptions` in `@appolo/runner`, which the CLI calls too,
+A run is the run `apollo run` makes: `runFromOptions` in `@apollo-run/runner`, which the CLI calls too,
 with the same options (tags and excludeTags, profile, platform, device, env, retries, shards, strict, per-test caps, run
 cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
 schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
@@ -173,7 +173,7 @@ tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in t
 created before the run starts and never reused: an id whose directory exists, from an earlier
 server say, is replaced by a new one, so runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
 with the user's credentials, so only the user chooses it; runs use the user-level or workspace
-models config, as `appolo run` does without the flag). Envs and suites are taken by name only,
+models config, as `apollo run` does without the flag). Envs and suites are taken by name only,
 tests by paths that stay inside the tests directory.
 
 - **Asynchronous.** `run_test` / `run_suite` return a run id (`20261214-093000-a1b2c3`) as soon as
@@ -182,7 +182,7 @@ tests by paths that stay inside the tests directory.
   MCP progress notifications if the client gave a `progressToken`: an increasing counter and a line
   such as `1/2 tests finished; running login (step 3: Tap Login)`. Notifications stop when the
   call returns, as the protocol requires; after that, poll.
-- **Results.** State (`running`, `stopping`, `done`), outcome and `appolo run`'s exit code (0
+- **Results.** State (`running`, `stopping`, `done`), outcome and `apollo run`'s exit code (0
   passed, 1 failed, 2 error or cancelled), per-test verdicts as in `summary.json` (status, failure
   type, message, time, cost), totals, the run's spend against its cost limit, problems, report
   paths and the last 100 output lines. A test's artifacts are listed compactly: its `events.jsonl`
@@ -207,34 +207,34 @@ tests by paths that stay inside the tests directory.
   still charged, so a run can end somewhat over its limit, and the server's total can be overshot
   by as much. One run at a time: a second `run_*` call is refused while a run is
   running. Only the user changes these, in the `mcp:`
-  section of the user-level config (`$XDG_CONFIG_HOME/appolo/config.yaml`, else
-  `~/.config/appolo/config.yaml`, the file `appolo run` reads its trusted models config from):
+  section of the user-level config (`$XDG_CONFIG_HOME/apollo/config.yaml`, else
+  `~/.config/apollo/config.yaml`, the file `apollo run` reads its trusted models config from):
 
   ```yaml
   mcp:
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
-  allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `appolo run` reads)
+  allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `apollo run` reads)
   ```
 
   The section is validated strictly (a typo is an error); a leftover `mcp.allow` from before the
   one list is an error that says the opt-ins moved to the top-level `allow:` with kebab-case names.
   A user config inside the workspace (HOME in the checkout) is not trusted and its section is
   ignored, also when the workspace config does not load (see Opt-ins); the workspace's
-  `appolo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
+  `apollo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
   apply without a restart.
 - **Opt-ins.** One list, the top-level `allow:` of the same user-level config, grants what the
   agent may not do by default, for this server's runs and its host mode (`acquire_device`, `act`)
-  alike, with the names, validation and trust rule of `appolo run` (`ALLOW_NAMES`,
-  `loadAllowConfig` in `@appolo/runner`; see packages/cli/README.md): `clear-state`,
+  alike, with the names, validation and trust rule of `apollo run` (`ALLOW_NAMES`,
+  `loadAllowConfig` in `@apollo-run/runner`; see packages/cli/README.md): `clear-state`,
   `device-settings`, `biometrics`, `deep-links`, `set-permissions` (in host mode also more than back
   on a permission prompt), `leave-app` (in host mode also touches in the system bars, staying
   outside the app, a session with no app) and `other-apps` (host mode only: a session for an app no
   workspace env names, a system app or browser, or with no app). An unknown name is an error for
   runs and sessions alike. An `allow:` in the workspace config or in a user config inside the
   workspace or its git checkout grants nothing (`diagnose` warns). When no workspace loads (its
-  `appolo.config.yaml` is invalid, or there is none), the user config is judged against the
+  `apollo.config.yaml` is invalid, or there is none), the user config is judged against the
   directory the workspace would be loaded from and the git checkout of the server's cwd instead,
   so a broken workspace config never makes a config in the checkout trusted; `diagnose` and the
   server's log say why an `allow:` grants nothing. Each host session's log line names the opt-ins
@@ -252,7 +252,7 @@ tests by paths that stay inside the tests directory.
   whose reset failed in an earlier run (the server's pool never leases it again) is no alternative
   to the held device, and `acquire_device` neither counts it as a free device beside one a run uses
   nor picks it. A test for a platform with no usable device at all is not refused: the run skips
-  it, as `appolo run` does, with a reason that says what to do (a quarantined device: check it,
+  it, as `apollo run` does, with a reason that says what to do (a quarantined device: check it,
   then restart the server).
   `stop_run` also cancels the run while it lists the devices before its first lease.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
@@ -275,17 +275,17 @@ tests by paths that stay inside the tests directory.
 ### Traces
 
 `inspect_trace { runId, testId, attempt?, step?, includeScreenshot? }` reads what a run left on disk
-and answers in compact JSON. It reuses the report viewer's model (`@appolo/report-web`:
+and answers in compact JSON. It reuses the report viewer's model (`@apollo-run/report-web`:
 `parseSummary`, `testAttempts`, `findReportedAttempt`, `buildTimeline`, `testVerdict`), so the
 agent sees what the viewer shows: the same verdict sources (`assertion`, `verifier`, `step`,
 `replay`, `budget`, `infra`, `platform`), replay-cache and cost fields, and remember steps' values hidden the
 same way.
 
 - **Which run.** `runId` is an MCP run's id (`artifacts/mcp/<run id>/`, from this server or an
-  earlier one) or `cli`: the last `appolo run` started from the workspace root with the default
+  earlier one) or `cli`: the last `apollo run` started from the workspace root with the default
   `--artifacts` (`artifacts/summary.json`). CLI runs written elsewhere (`--artifacts out/`, or from
   another directory) have no id the server can name safely and are not read; open them with the
-  report viewer. `appolo run` does not clear `artifacts/`, so while a newer run writes it,
+  report viewer. `apollo run` does not clear `artifacts/`, so while a newer run writes it,
   `summary.json` is still the last finished run's: when an events.jsonl of the test written after
   `summary.json` (or as it was) does not agree with it (an attempt the summary does not list, no
   result line, or for the attempt the summary reports another status, via `reportedResultStatus`,
@@ -335,7 +335,7 @@ same way.
   names, none empty or starting with `.`, no backslash or control character, at most 256
   characters; `attempt` 1-11). The run's directory must be a real directory that stays inside the
   workspace once symlinks are resolved; every file below it is opened with `openInside`
-  (`@appolo/security`: no `..`, no symlink that leaves the run directory, `O_NOFOLLOW` on the last
+  (`@apollo-run/security`: no `..`, no symlink that leaves the run directory, `O_NOFOLLOW` on the last
   component) and non-blocking, so a symlink or FIFO is refused, not followed or waited on; finding
   the attempts before summary.json is written opens each candidate the same way. A file that
   cannot be read is named by its run-relative path and a fixed reason or errno code, never an
@@ -370,7 +370,7 @@ same way.
 
 ### Host-agent mode
 
-The host's own model drives a device: no appolo model, provider key or budget is involved, so it
+The host's own model drives a device: no apollo model, provider key or budget is involved, so it
 works with no models config at all (artemis's host-agent idea, written from scratch here).
 `acquire_device { platform?, deviceId?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
@@ -448,7 +448,7 @@ it; `release_device { session }` gives it back.
   the foreground is outside the session's app, and `systemDialog` when a system dialog is in front
   (Android: the permission, install or system dialog package in the foreground; iOS:
   `com.apple.springboard` while a SpringBoard alert, sheet or popover is shown).
-- **Act.** `action` is the planner's action schema (`ACTION_VARIANTS` in `@appolo/agent`: tap,
+- **Act.** `action` is the planner's action schema (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
   long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
   home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
   set_appearance, set_locale, set_permissions, set_network, biometric, wait), strict, with each
@@ -569,21 +569,21 @@ it; `release_device { session }` gives it back.
 working directory, HOME, environment and user config) and returns `checks` in a fixed order, each
 `{ id, title, platform, status, summary, fix }`, plus `ok` (no check failed), `counts` and `next`.
 `platform` keeps that platform's checks and the common ones. The checks are `runDoctor` from
-`@appolo/runner` (`src/doctor.ts`); this tool adds `mcp-config`. The CLI has no `doctor` command
+`@apollo-run/runner` (`src/doctor.ts`); this tool adds `mcp-config`. The CLI has no `doctor` command
 yet: ask the agent to call `diagnose`.
 
 | Check | Fails or warns when, and the fix names |
 | --- | --- |
 | `node` | Node.js older than 22.12 (fail) |
-| `workspace`, `env-files` | No workspace (warn), `appolo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
+| `workspace`, `env-files` | No workspace (warn), `apollo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
 | `models` | No model configured (warn: runs need one, observe and act do not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
-| `helper-consent` | `APPOLO_ALLOW_HELPER_INSTALL` is not set, so no driver can be installed (fail) |
+| `helper-consent` | `APOLLO_ALLOW_HELPER_INSTALL` is not set, so no driver can be installed (fail) |
 | `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
 | `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
 | `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
 | `scrcpy` | Missing or failing (warn: no video) |
 | `xcode`, `ios-simulators`, `ios-devices` | macOS only (`skip` elsewhere, `fail` for `xcode` when `platform: ios`): Xcode missing, older than 16, pointed at the Command Line Tools or its license not accepted; no simulator installed or booted (`xcrun simctl boot <udid>`); devicectl missing or a real device not ready (warn) |
-| `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APPOLO_IOS_TEAM_ID` is set) |
+| `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APOLLO_IOS_TEAM_ID` is set) |
 | `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
 | `mcp-config` | The user config's `mcp:` section or `allow:` list is invalid (fail), or ignored, or the workspace config has an `allow:` (warn); else the limits and the `allow:` grants in force |
 
@@ -595,7 +595,7 @@ kind of target is: a booted simulator with the simulator runner, or a ready real
 signed device runner. Then what blocks only the other kind (no booted simulator, no simulator
 runner) is a warning, also when iOS was asked for: a real iPhone with its runner needs no
 simulator. Every host command is
-a version or list call through the devices package's Runner (`@appolo/security` `run`: argument
+a version or list call through the devices package's Runner (`@apollo-run/security` `run`: argument
 arrays, no shell), with a timeout (15 s, the device listing's getprop calls at most 10 s) and the
 call's signal; adb runs through `Adb` and its shell allowlist, and devices are listed the way the
 pool lists them. The whole diagnosis has a 60 s deadline: then the commands still running are
@@ -648,7 +648,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   paths confine them to the workspace (`safeJoin`; `inspect_trace` reads only below the run's
   directory, through `openInside`); processes are spawned with argument
   arrays, never shell strings, and device commands go through the adb allowlist
-  (`@appolo/security`).
+  (`@apollo-run/security`).
 - **Gating.** `run_test` and `run_suite` drive a real device (launch the app under test, tap,
   type, change its state) and spend model money, so they declare `destructiveHint: true` and `openWorldHint: true`:
   hosts ask the user before calling them unless the user allowed the tool. That permission is the
@@ -656,7 +656,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   nothing. What the server enforces itself, whatever the host does: every run has a cost limit no
   higher than the user's (default 20 USD), the runs of one server spend no more than the user's
   `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, no
-  agent opt-ins (`appolo run --allow`: a run gets only the user-level config's `allow:`, under the
+  agent opt-ins (`apollo run --allow`: a run gets only the user-level config's `allow:`, under the
   CLI's trust rule), and env, suite and test arguments that cannot name a file outside the
   workspace. `act` taps and types in the app, so it is destructive and open-world too (the app may
   reach the network); it spends nothing, and the planner's policy, widened only by the user-level
@@ -680,7 +680,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
 
 ## Tests
 
-`npm test` (or `npm test -w @appolo/mcp` after `npm run build`) runs them all; none needs a
+`npm test` (or `npm test -w @apollo-run/mcp` after `npm run build`) runs them all; none needs a
 device, a model key or the network.
 
 - Per tool, in process: the official client over an in-memory transport, a temp workspace, a fake

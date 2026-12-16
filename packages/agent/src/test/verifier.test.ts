@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@appolo/devices';
-import { LlmError } from '@appolo/providers';
+import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation } from '@apollo-run/devices';
+import { LlmError } from '@apollo-run/providers';
 import { runFlashStep, type FlashEvent, type FlashStepInput } from '../flash.js';
 import { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VERIFIER_HISTORY_LINES, type VerifierAction } from '../verifier.js';
 import { fakeLlm, node, observation, promptOf, reply, signal, VERIFIER_MODEL } from '../testing/support.js';

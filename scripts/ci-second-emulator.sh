@@ -15,11 +15,11 @@ serial="emulator-${port}"
 image="system-images;android-${api};${target};x86_64"
 sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
 avdmanager="$(command -v avdmanager || echo "${sdk}/cmdline-tools/latest/bin/avdmanager")"
-logs="${APPOLO_DEVICE_ARTIFACTS:-device-artifacts}"
+logs="${APOLLO_DEVICE_ARTIFACTS:-device-artifacts}"
 mkdir -p "$logs"
 
-echo no | "$avdmanager" create avd --force -n appolo-second -k "$image" >/dev/null
-nohup "${sdk}/emulator/emulator" -avd appolo-second -port "$port" \
+echo no | "$avdmanager" create avd --force -n apollo-second -k "$image" >/dev/null
+nohup "${sdk}/emulator/emulator" -avd apollo-second -port "$port" \
   -no-window -memory 3072 -cores 2 -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim \
   >"${logs}/second-emulator.log" 2>&1 &
 

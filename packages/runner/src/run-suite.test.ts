@@ -1,4 +1,4 @@
-// runSuite end to end: compiled tests run (sequentially, or in shards) on fake devices (@appolo/agent/testing) with
+// runSuite end to end: compiled tests run (sequentially, or in shards) on fake devices (@apollo-run/agent/testing) with
 // a scripted fake planner, reports are written to a temp dir, and the exit code follows the table
 // in exit-codes.ts (openspec/specs/ci-reporting, "Exit codes").
 import { test } from 'node:test';
@@ -7,13 +7,13 @@ import { getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SecretVault, type CompiledTest } from '@appolo/spec';
-import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
+import { SecretVault, type CompiledTest } from '@apollo-run/spec';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import { DeviceSetupError, needsDeviceReset, runSuite, type DriverLease, type RunSuiteInput, type RunSuiteResult } from './run-suite.js';
 import type { ArtifactSink, TeardownResult, TestResult } from './run-test.js';
-import type { DriverAction } from '@appolo/devices';
+import type { DriverAction } from '@apollo-run/devices';
 import type { RunSummaryJson } from './reports.js';
-import { MemoryReplayCache, stepKeys, type CacheScope } from '@appolo/replay';
+import { MemoryReplayCache, stepKeys, type CacheScope } from '@apollo-run/replay';
 import { cacheStepText } from './recorder.js';
 import { formatUsd } from './budget-report.js';
 
@@ -65,7 +65,7 @@ interface Harness {
  * (default: tap, then done).
  */
 async function harness(ids: string[], scripts: Record<string, FakeStep[]> = {}, extra: Partial<RunSuiteInput> = {}): Promise<Harness> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-suite-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-suite-'));
   const acquired: string[] = [];
   const released: { testId: string; reset: boolean }[] = [];
   const finished: TestResult[] = [];

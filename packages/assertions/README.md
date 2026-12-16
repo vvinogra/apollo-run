@@ -1,4 +1,4 @@
-# @appolo/assertions
+# @apollo-run/assertions
 
 Deterministic `assert:` steps. A selector engine finds nodes in the live UI hierarchy and
 evaluators decide pass or fail from an `Observation` alone. Nothing here takes a model client,
@@ -6,7 +6,7 @@ so an assertion never makes a model call. Requirements:
 `openspec/specs/assertions/`.
 
 ```ts
-import { waitForAssertion } from '@appolo/assertions';
+import { waitForAssertion } from '@apollo-run/assertions';
 
 const r = await waitForAssertion(driver, { visible: 'role:button "Sign in"' }, { timeoutMs: 5000, signal });
 // { passed, reason, attempts, elapsedMs }

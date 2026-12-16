@@ -76,7 +76,7 @@ export const saveAsTestTool = defineTool({
   name: 'save_as_test',
   title: 'Save the host session\'s steps as a test',
   description:
-    'Write what this host session did as an appolo YAML test, to keep a reproduced bug or a checked flow as a regression test. ' +
+    'Write what this host session did as an apollo YAML test, to keep a reproduced bug or a checked flow as a regression test. ' +
     'Every act whose device actions all ran is recorded, with its target described from the screen (text, label or id, and a kind ' +
     'of element): it becomes a natural-language step ("Tap the \\"Sign in\\" button", "Type \\"ada@example.com\\" in the \\"Email\\" field"); ' +
     'set_network and biometric become deterministic device: steps; a step holding a ${variables|secrets|params|memory.*} reference is left out (a test would replace it); name and the visible/notVisible texts may use such references on purpose. `steps` picks recorded steps by number (dryRun lists them), ' +

@@ -81,7 +81,7 @@ export const acquireDeviceTool = defineTool({
   title: 'Acquire a device for observe and act',
   description:
     'Lease a device and start its driver, for driving it yourself with observe and act (host-agent mode: no model or API key ' +
-    'is needed on the appolo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
+    'is needed on the apollo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
     '`app` is the app the session is for (it may launch, stop and grant permissions to it, and must stay in it): one of the workspace ' +
     'envs\' app: ids (default: the env\'s app for the device\'s platform). A session needs an app: with none known it is refused unless ' +
     'the user allowed other-apps or leave-app; any other app, and system apps and browsers even when an env names them, are refused ' +
@@ -205,7 +205,7 @@ export const actTool = defineTool({
   name: 'act',
   title: 'Perform one action on the device',
   description:
-    'Perform one action on the session\'s device: the appolo planner\'s actions (tap, long_press, input_text, erase_text, swipe to ' +
+    'Perform one action on the session\'s device: the apollo planner\'s actions (tap, long_press, input_text, erase_text, swipe to ' +
     'scroll, drag, pinch, back, home, hide_keyboard, press_key, launch_app, kill_app, deep_link, set_permissions, wait, ...), with ' +
     'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
     'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +

@@ -23,5 +23,5 @@
 - [ ] 5.2 Tests
 
 ## 6. Skills (appolo-q7y.6)
-- [ ] 6.1 `appolo-reproduce-bug` and `appolo-fix-app` skills, installed with the others
+- [ ] 6.1 `apollo-reproduce-bug` and `apollo-fix-app` skills, installed with the others
 - [ ] 6.2 README/docs pointers (coordinated with the README thread)

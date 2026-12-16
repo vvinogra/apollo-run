@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { CleanupStack, sharedSignalCleanup, type DeviceInfo, type SignalCleanup } from '@appolo/devices';
+import { CleanupStack, sharedSignalCleanup, type DeviceInfo, type SignalCleanup } from '@apollo-run/devices';
 import { NetworkCapture, preflightMitmdump, type MitmdumpCommand, type NetworkCaptureOptions } from './capture.js';
 import { writeRedactedHar } from './redact.js';
 import { summarizeHar, type SlowRequest } from './summary.js';
@@ -69,7 +69,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
 
 /**
- * Network capture for a whole run (`appolo run --capture-network`): one mitmproxy CA per run, one
+ * Network capture for a whole run (`apollo run --capture-network`): one mitmproxy CA per run, one
  * mitmdump per test attempt.
  *
  * `open` checks that mitmdump is installed and new enough, then starts and stops it once in a
@@ -115,7 +115,7 @@ export class RunNetworkCapture {
     cleanup.add('confdir', () => { if (confdir) rmSync(confdir, { recursive: true, force: true }); });
     let run: RunNetworkCapture;
     try {
-      confdir = mkdtempSync(path.join(opts.tmpRoot ?? tmpdir(), 'appolo-mitmproxy-run-'));
+      confdir = mkdtempSync(path.join(opts.tmpRoot ?? tmpdir(), 'apollo-mitmproxy-run-'));
       chmodSync(confdir, 0o700);
       run = new RunNetworkCapture(confdir, opts, cleanup, unregister);
     } catch (err) {

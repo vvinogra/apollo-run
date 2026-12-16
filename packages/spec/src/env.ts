@@ -1,4 +1,4 @@
-// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by appolo-run.
+// Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 // Based on packages/common/src/testLoader.ts (loadEnvironmentConfig) and workspace.ts (resolveEnvironmentFile).
 // Changes: Zod schema with line-numbered errors, all missing env vars reported at once, env names are
 // validated before they touch the file system (finalrun #129), secrets live in a SecretVault, unset
@@ -35,7 +35,7 @@ export interface LoadedEnv {
   missingSecrets: Record<string, SpecIssue>;
   /**
    * Email inboxes for one-time codes, by name, as written (`api_key`/`password` are still
-   * `${secrets.x}` references; `@appolo/otp`'s createInbox resolves them through the test's vault).
+   * `${secrets.x}` references; `@apollo-run/otp`'s createInbox resolves them through the test's vault).
    */
   inboxes?: Record<string, EnvInbox>;
   warnings: string[];
@@ -169,7 +169,7 @@ export async function listEnvNames(workspace: Workspace): Promise<{ name: string
 /**
  * Pick and load the env for a run.
  * - A value with a path separator or a .yaml/.yml extension is a file path (relative to `cwd`).
- * - Otherwise it is a name looked up in the workspace env dir (`.appolo/env/<name>.yaml`).
+ * - Otherwise it is a name looked up in the workspace env dir (`.apollo/env/<name>.yaml`).
  * - With no value: no env files -> empty env; `dev` if present; the only file if there is one;
  *   otherwise an error listing the choices.
  */

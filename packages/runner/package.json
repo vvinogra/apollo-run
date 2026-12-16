@@ -1,5 +1,5 @@
 {
-  "name": "@appolo/runner",
+  "name": "@apollo-run/runner",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -13,14 +13,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@appolo/agent": "0.0.0",
-    "@appolo/assertions": "0.0.0",
-    "@appolo/replay": "0.0.0",
-    "@appolo/devices": "0.0.0",
-    "@appolo/network": "0.0.0",
-    "@appolo/spec": "0.0.0",
-    "@appolo/providers": "0.0.0",
-    "@appolo/security": "0.0.0",
-    "@appolo/otp": "0.0.0"
+    "@apollo-run/agent": "0.0.0",
+    "@apollo-run/assertions": "0.0.0",
+    "@apollo-run/replay": "0.0.0",
+    "@apollo-run/devices": "0.0.0",
+    "@apollo-run/network": "0.0.0",
+    "@apollo-run/spec": "0.0.0",
+    "@apollo-run/providers": "0.0.0",
+    "@apollo-run/security": "0.0.0",
+    "@apollo-run/otp": "0.0.0"
   }
 }

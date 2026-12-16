@@ -5,7 +5,7 @@
  * artemis auto-installed a helper APK signed with a committed debug key on
  * every device (#119 asks for a checksum), and its vendored client silently
  * uninstalled Maestro from the device. Here installing needs consent
- * (the appolo CLI and MCP server pass `APPOLO_ALLOW_HELPER_INSTALL=1` as `cliFlag`), and the
+ * (the apollo CLI and MCP server pass `APOLLO_ALLOW_HELPER_INSTALL=1` as `cliFlag`), and the
  * policy refuses to uninstall any package that is not one of our own helpers.
  */
 import { createHash } from 'node:crypto';
@@ -43,7 +43,7 @@ export async function verifySha256(file: string, expected: string, signal?: Abor
 }
 
 export interface HelperArtifact {
-  /** Device package id of the helper, e.g. `dev.appolo.driver`. */
+  /** Device package id of the helper, e.g. `dev.apollo.driver`. */
   packageId: string;
   /** Path to the artifact on the host. */
   file: string;
@@ -52,9 +52,9 @@ export interface HelperArtifact {
 }
 
 export interface InstallConsentSources {
-  /** `allowHelperInstall` from appolo config. */
+  /** `allowHelperInstall` from apollo config. */
   config?: { allowHelperInstall?: boolean };
-  /** Explicit consent from the caller (the appolo CLI and MCP server: `APPOLO_ALLOW_HELPER_INSTALL=1`). */
+  /** Explicit consent from the caller (the apollo CLI and MCP server: `APOLLO_ALLOW_HELPER_INSTALL=1`). */
   cliFlag?: boolean;
 }
 
@@ -79,15 +79,15 @@ export class InstallPolicy {
 
   /** Throws ConsentRequired unless the user opted in. */
   assertMayInstall(artifact: HelperArtifact): void {
-    if (!this.own.has(artifact.packageId)) throw new ConsentRequired(`${artifact.packageId} is not an appolo-run helper`);
+    if (!this.own.has(artifact.packageId)) throw new ConsentRequired(`${artifact.packageId} is not an apollo-run helper`);
     if (!this.consent) {
-      throw new ConsentRequired(`installing ${artifact.packageId} on the device needs consent: set APPOLO_ALLOW_HELPER_INSTALL=1 in the environment appolo runs in`);
+      throw new ConsentRequired(`installing ${artifact.packageId} on the device needs consent: set APOLLO_ALLOW_HELPER_INSTALL=1 in the environment apollo runs in`);
     }
   }
 
   /** Only our own helpers may be removed; never another tool (artemis removed Maestro). */
   assertMayUninstall(packageId: string): void {
-    if (!this.own.has(packageId)) throw new ConsentRequired(`refusing to uninstall ${packageId}: appolo-run only removes its own helpers`);
+    if (!this.own.has(packageId)) throw new ConsentRequired(`refusing to uninstall ${packageId}: apollo-run only removes its own helpers`);
   }
 
   /**

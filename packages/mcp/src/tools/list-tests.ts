@@ -10,7 +10,7 @@ import {
   toPosix,
   type CompiledTest,
   type LoadedEnv,
-} from '@appolo/spec';
+} from '@apollo-run/spec';
 import { z } from 'zod';
 import { defineTool } from '../registry.js';
 import { EnvName, PlatformArg, Selector, TagArg } from './args.js';
@@ -21,15 +21,15 @@ export const MAX_TESTS_LISTED = 1_000;
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
- * Lists the workspace's tests as `appolo run` would compile them, without reading any secret: the
+ * Lists the workspace's tests as `apollo run` would compile them, without reading any secret: the
  * env file is loaded against an empty environment, so its secrets stay unset placeholders. A file
  * that does not compile is listed in `problems`, not a failure of the call.
  */
 export const listTestsTool = defineTool({
   name: 'list_tests',
-  title: 'List appolo tests',
+  title: 'List apollo tests',
   description:
-    'List the tests of the appolo workspace: id, name, file, tags, platforms, device roles and params rows, plus the suite names ' +
+    'List the tests of the apollo workspace: id, name, file, tags, platforms, device roles and params rows, plus the suite names ' +
     'and any file that does not compile (with the error). Read-only; runs nothing and reads no secret. ' +
     'Pass a test\'s `file` (or a directory or glob) to run_test, a suite name to run_suite.',
   input: z.object({

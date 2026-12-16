@@ -31,22 +31,22 @@ jobs:
       - run: npm run check:attribution
       - run: npm run check:signing
       - run: npm run build
-      # Tests run with a private TMPDIR, and fail CI when they leave appolo-* temp dirs behind (appolo-gmd.5).
+      # Tests run with a private TMPDIR, and fail CI when they leave apollo-* temp dirs behind (appolo-gmd.5).
       - name: npm test (and check for leaked temp dirs)
         run: |
-          export TMPDIR="$RUNNER_TEMP/appolo-tests"
+          export TMPDIR="$RUNNER_TEMP/apollo-tests"
           mkdir -p "$TMPDIR"
           npm test
-          leaked=$(find "$TMPDIR" -mindepth 1 -maxdepth 1 -name 'appolo*' | head -20)
+          leaked=$(find "$TMPDIR" -mindepth 1 -maxdepth 1 -name 'apollo*' | head -20)
           if [ -n "$leaked" ]; then
             echo "::error::tests left temp dirs behind (clean them up in after() hooks):"
             echo "$leaked"
             exit 1
           fi
-      # The npm package `appolo-run`: packed, installed into an empty project, its bins run (no Android driver here).
+      # The npm package `apollo-run`: packed, installed into an empty project, its bins run (no Android driver here).
       - name: npm package smoke test
         run: |
-          export TMPDIR="$RUNNER_TEMP/appolo-tests"
+          export TMPDIR="$RUNNER_TEMP/apollo-tests"
           npm run test:npm-package
       # openspec is a pinned devDependency (package-lock.json), not fetched with npx.
       - run: npm run spec:validate

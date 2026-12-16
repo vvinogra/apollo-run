@@ -1,4 +1,4 @@
-import { REDACTED, redactForms, secretForms } from '@appolo/security';
+import { REDACTED, redactForms, secretForms } from '@apollo-run/security';
 
 /**
  * Env var names that hold credentials: API keys, tokens, secrets, passwords and passphrases
@@ -46,7 +46,7 @@ export interface Redactor {
 
 /**
  * A redactor for the given secret values (8 characters or more), their encoded forms
- * (`@appolo/security` `secretForms`) and, in any text, the password of a `scheme://user:password@host`
+ * (`@apollo-run/security` `secretForms`) and, in any text, the password of a `scheme://user:password@host`
  * URL. The encoded forms are computed when a secret is added, not for every text.
  */
 export function secretRedactor(secrets: Iterable<string> = []): Redactor {

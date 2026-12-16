@@ -11,9 +11,9 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
-import type { UiNode } from '@appolo/devices';
-import type { CompiledTest, ResolvedStep } from '@appolo/spec';
+import { FakeApp, PLANNER_MODEL, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
+import type { UiNode } from '@apollo-run/devices';
+import type { CompiledTest, ResolvedStep } from '@apollo-run/spec';
 import { RunBudget } from './budget.js';
 import { TestMemory } from './memory.js';
 import { runSuite, type RunSuiteInput } from './run-suite.js';
@@ -62,7 +62,7 @@ function pairTest(retries: number): CompiledTest {
 }
 
 async function tempDir(t: { after(fn: () => Promise<void>): void }): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'appolo-saved-memory-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-saved-memory-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -74,7 +74,7 @@ async function lines(file: string): Promise<{ raw: string; lines: Line[] }> {
   return { raw, lines: raw.trim().split('\n').map((l) => JSON.parse(l) as Line) };
 }
 
-/** A capture that writes a HAR holding a request for the code, through the test's scrub (as @appolo/network does). */
+/** A capture that writes a HAR holding a request for the code, through the test's scrub (as @apollo-run/network does). */
 function harCapture(dir: string): NetworkCaptureHook {
   return {
     start: async () => ({

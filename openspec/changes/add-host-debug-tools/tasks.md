@@ -19,8 +19,8 @@
 - [x] 4.3 Tests
 
 ## 5. Install app (appolo-q7y.5)
-- [ ] 5.1 `install_app` tool: env app_file or a workspace file, checked to be the session's app, then relaunched
-- [ ] 5.2 Tests
+- [x] 5.1 `install_app` tool: env app_file or a workspace file, checked to be the session's app, then relaunched
+- [x] 5.2 Tests
 
 ## 6. Skills (appolo-q7y.6)
 - [ ] 6.1 `apollo-reproduce-bug` and `apollo-fix-app` skills, installed with the others

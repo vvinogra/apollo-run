@@ -182,29 +182,42 @@ const AUTH_SCHEME = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 // Starts only at the start of a run of token characters, so a line of `-eyJ-eyJ...` is one attempt, not one per `eyJ`.
 const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{0,4096}/g;
 const SECRET_KEY = /token|secret|passw(?:or)?d|pwd|api[-_]?key|private[-_]?key|session[-_]?id|sessionid|(?<![a-z])otp(?![a-z])|authorization|auth[-_]?code|bearer|jwt|credential|cookie/i;
-// A key (at most 64 characters, optionally quoted), a `:` or `=`, and its value: quoted (to the
-// closing quote, at most 512 characters) or bare. Bounded quantifiers only: lines are untrusted.
-const KEY_VALUE = /(["']?)([A-Za-z0-9_.-]{1,64})\1([ \t]{0,4}[:=][ \t]{0,4})("(?:[^"\\\n]|\\.){0,512}"|'(?:[^'\\\n]|\\.){0,512}'|[^\s"'&,;}\]]{1,512})/g;
+// A separator (`:` or `=`) after a key of at most 64 characters, optionally quoted, and up to 4
+// blanks on each side. The pattern starts at the separator and looks back for the key, so the
+// engine tries it only at `:` and `=`, not at every character of a long run of key characters.
+// Bounded quantifiers only: lines are untrusted.
+const KEY_SEP = /[:=](?<=(?:"([A-Za-z0-9_.-]{1,64})"|'([A-Za-z0-9_.-]{1,64})'|([A-Za-z0-9_.-]{1,64}))[ \t]{0,4}[:=])[ \t]{0,4}/g;
+// The value after a separator: quoted (to the closing quote, at most 512 characters) or bare.
+const VALUE = /"(?:[^"\\\n]|\\.){0,512}"|'(?:[^'\\\n]|\\.){0,512}'|[^\s"'&,;}\]]{1,512}/y;
 
 /** The longest line the patterns run on; the rest is dropped before masking. */
 export const MAX_RAW_LINE_CHARS = 8 * 1024;
 
 /** Mask token-like values: auth scheme values, JWTs, and values of keys that name a secret (`password=`, `"access_token": "..."`). */
 export function maskTokens(text: string): string {
-  return text
-    .replace(AUTH_SCHEME, (_m, scheme: string) => `${scheme} ${REDACTED}`)
-    .replace(JWT, REDACTED)
-    .replace(KEY_VALUE, (m, q: string, key: string, sep: string, value: string) => maskKeyValue(m, q, key, sep, value, true));
+  return maskKeyValues(text.replace(AUTH_SCHEME, (_m, scheme: string) => `${scheme} ${REDACTED}`).replace(JWT, REDACTED));
 }
 
-function maskKeyValue(m: string, q: string, key: string, sep: string, value: string, again: boolean): string {
-  if (value === REDACTED) return m;
-  if (!SECRET_KEY.test(key)) {
-    // `user=password=hunter2`: the value may hold a key=value of its own (looked at once more).
-    return again && /[:=]/.test(value) ? `${q}${key}${q}${sep}${value.replace(KEY_VALUE, (m2, q2: string, k2: string, s2: string, v2: string) => maskKeyValue(m2, q2, k2, s2, v2, false))}` : m;
+/**
+ * Masks the value of every key that names a secret. A key that does not is passed over and the
+ * scan goes on from its separator, so `user=password=hunter2` still masks `hunter2`.
+ */
+function maskKeyValues(text: string): string {
+  let out = '';
+  let last = 0;
+  KEY_SEP.lastIndex = 0;
+  for (let m = KEY_SEP.exec(text); m; m = KEY_SEP.exec(text)) {
+    const end = m.index + m[0].length;
+    if (!SECRET_KEY.test(m[1] ?? m[2] ?? m[3] ?? '')) continue;
+    VALUE.lastIndex = end;
+    const value = VALUE.exec(text)?.[0];
+    if (!value || value === REDACTED) continue;
+    const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
+    out += `${text.slice(last, end)}${quote}${REDACTED}${quote}`;
+    last = end + value.length;
+    KEY_SEP.lastIndex = last;
   }
-  const quote = value[0] === '"' || value[0] === "'" ? value[0] : '';
-  return `${q}${key}${q}${sep}${quote}${REDACTED}${quote}`;
+  return out + text.slice(last);
 }
 
 /**

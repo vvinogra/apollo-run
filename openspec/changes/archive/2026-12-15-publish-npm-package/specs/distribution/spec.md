@@ -1,0 +1,30 @@
+## ADDED Requirements
+
+### Requirement: One published npm package
+The project SHALL publish exactly one npm package, `appolo-run`, whose bins `appolo-run` and `appolo` run the CLI. The package SHALL NOT depend on any `@appolo/*` package: the workspace packages SHALL stay private and be bundled into the package's own code, and its third-party dependencies SHALL be those the bundle imports, at the versions the lockfile installed.
+
+#### Scenario: Installing the package
+- **WHEN** a user runs `npm install appolo-run` in an empty project
+- **THEN** no `@appolo/*` package is installed, and `appolo-run --help` and `appolo-run --version` work
+
+#### Scenario: A workspace import left in the bundle
+- **WHEN** the assembled bundle still imports an `@appolo/*` package
+- **THEN** packing fails
+
+### Requirement: Packaged runtime assets
+The package SHALL ship the agent prompts, the report viewer's page and browser modules, the driver protocol, the agent skills and, in a release, the Android driver APKs with their checksum manifest, at paths the bundled code finds relative to itself; the code SHALL keep finding them in a checkout. A release SHALL compile the Android driver checksums into the bundle.
+
+#### Scenario: Skills from the installed package
+- **WHEN** `appolo mcp install --client claude-code --with-skills` runs from an installed package
+- **THEN** it copies the skills shipped in the package, and the entry points at the installed `dist/bin.js`
+
+#### Scenario: Android driver from the package
+- **WHEN** a released package runs on Android with no `APPOLO_ANDROID_DRIVER_APK` set
+- **THEN** it installs the driver APKs shipped in the package, checked against the compiled-in checksums
+
+### Requirement: Releases from version tags
+A pushed tag `v<semver>` SHALL publish that version with npm provenance, under the `latest` dist-tag, or `next` for a prerelease, after the tests pass. A manual run SHALL do everything except the upload.
+
+#### Scenario: Prerelease tag
+- **WHEN** `v0.2.0-rc.1` is pushed
+- **THEN** `appolo-run@0.2.0-rc.1` is published under the `next` dist-tag

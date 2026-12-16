@@ -43,5 +43,10 @@ jobs:
             echo "$leaked"
             exit 1
           fi
+      # The npm package `appolo-run`: packed, installed into an empty project, its bins run (no Android driver here).
+      - name: npm package smoke test
+        run: |
+          export TMPDIR="$RUNNER_TEMP/appolo-tests"
+          npm run test:npm-package
       # openspec is a pinned devDependency (package-lock.json), not fetched with npx.
       - run: npm run spec:validate

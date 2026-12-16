@@ -39,18 +39,15 @@ steps:
 
 ## Quickstart
 
-You need Node 22.12+ and, for Android, the Android SDK (adb) and JDK 17. For iOS you need a Mac with Xcode 16+ ([drivers/README.md](drivers/README.md) lists the extra tools).
-
-> **Not on npm yet.** A one-command install is on its way. Until then, run appolo from a checkout as shown below. Never install `@appolo/*` from the npm registry: that scope belongs to an unrelated project.
+You need Node 22.12+ and, for Android, the Android SDK (`adb`). For iOS simulators you need a Mac with Xcode 16+.
 
 **1. Install** (once per machine):
 
 ```bash
-git clone https://github.com/vvinogra/appolo-run && cd appolo-run
-npm ci && npm run build
-scripts/build-drivers-android.sh       # and/or scripts/build-drivers-ios.sh on a Mac
-alias appolo="node '$PWD/packages/cli/dist/bin.js'"   # or run that node command directly
+npm install -g appolo-run     # the `appolo` and `appolo-run` commands; or run `npx appolo-run ...`
 ```
+
+The package ships the Android driver and the iOS simulator runner, so there is nothing to build. Real iPhones and iPads need a runner signed with your own Apple team: see [iOS real devices](docs/ios-real-devices.md). To run unreleased code from a checkout instead, see [CONTRIBUTING.md](CONTRIBUTING.md). Only `appolo-run` is ours on npm: never install `@appolo/*` from the registry, that scope belongs to an unrelated project.
 
 **2. Set up your project**, from your app's repository:
 
@@ -127,14 +124,16 @@ This adds an `appolo` entry to your agent's user config and keeps every other en
 
 **The environment:** set `APPOLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `appolo mcp install` keeps an `env` you add to the entry.
 
-**Or add it by hand.** The entry runs this checkout's CLI with `mcp serve`, using absolute paths, because the agent may not have your `PATH`. For Claude Code, Cursor, Windsurf and Gemini CLI it looks like this:
+Install appolo globally for this (`npm install -g appolo-run`), not through `npx`: the entry points at the installed copy, and a copy `npx` cached can be removed later.
+
+**Or add it by hand.** The entry runs the installed CLI (or a checkout's) with `mcp serve`, using absolute paths, because the agent may not have your `PATH`. For Claude Code, Cursor, Windsurf and Gemini CLI it looks like this:
 
 ```json
 {
   "mcpServers": {
     "appolo": {
       "command": "/usr/local/bin/node",
-      "args": ["/path/to/appolo-run/packages/cli/dist/bin.js", "mcp", "serve"],
+      "args": ["/usr/local/lib/node_modules/appolo-run/dist/bin.js", "mcp", "serve"],
       "env": { "APPOLO_ALLOW_HELPER_INSTALL": "1" }
     }
   }
@@ -178,6 +177,7 @@ The table compares the two projects as they were in December 2026, when appolo-r
 
 - [How it works](docs/how-it-works.md): from a YAML test to the reports, part by part.
 - [iOS real devices](docs/ios-real-devices.md): signing the runner for an iPhone or iPad.
+- [Releasing](docs/releasing.md): how the npm package is built and published.
 - [CLI reference](packages/cli/README.md), [MCP server](packages/mcp/README.md), [drivers](drivers/README.md).
 - [CONTRIBUTING.md](CONTRIBUTING.md): building, testing, the repository layout and the project tooling.
 - [SECURITY.md](SECURITY.md): the threat model.

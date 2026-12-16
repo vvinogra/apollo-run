@@ -21,7 +21,6 @@
     "@appolo/spec": "0.0.0",
     "@appolo/providers": "0.0.0",
     "@appolo/security": "0.0.0",
-    "@appolo/otp": "0.0.0",
-    "@appolo/network": "0.0.0"
+    "@appolo/otp": "0.0.0"
   }
 }

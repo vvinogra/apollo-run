@@ -205,6 +205,26 @@ export class Adb {
   }
 
   /**
+   * Install one of appolo's own helper APKs. A copy signed with another key (each driver build has
+   * its own debug key, so another release or a local build) cannot be updated in place
+   * (INSTALL_FAILED_UPDATE_INCOMPATIBLE): that helper is uninstalled and the install retried once.
+   * Only the helper packages are ever uninstalled; they hold no user data.
+   */
+  async installHelperApk(serial: string, packageId: string, apkPath: string, signal?: AbortSignal): Promise<void> {
+    if (!ANDROID_HELPER_PACKAGES.includes(packageId)) throw new Error(`not an appolo helper package: ${packageId}`);
+    try {
+      await this.install(serial, apkPath, signal);
+    } catch (e) {
+      if (signal?.aborted || !(e instanceof Error) || !/INSTALL_FAILED_UPDATE_INCOMPATIBLE/.test(e.message)) throw e;
+      const r = await this.run(serial, ['uninstall', packageId], { signal, timeoutMs: 60_000 });
+      if (r.code !== 0 || /Failure/.test(r.stdout)) {
+        throw new Error(`${e.message}; uninstalling the old ${packageId} (signed with another key) failed: ${(r.stdout + r.stderr).trim().slice(0, 300)}`, { cause: e });
+      }
+      await this.install(serial, apkPath, signal);
+    }
+  }
+
+  /**
    * Install the app under test: `-r` keeps its data on reinstall; `-t` only for a `testOnly` build.
    * No `-g`: runtime permissions stay as the app would get them, so tests can exercise the prompts.
    */

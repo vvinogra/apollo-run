@@ -23,8 +23,10 @@ that to **appolo-generate-test**.
   `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
   there is the same run `appolo run` makes, with the same options, and its results come back as
   structured data. Set it up with `appolo mcp install --client <your client>` (see below).
-- **The `appolo` CLI**: `appolo run [paths...] [options]`. From a checkout of appolo-run, after
-  `npm ci && npm run build`, the command is `appolo` (or `node <checkout>/packages/cli/dist/bin.js`).
+- **The `appolo` CLI**: `appolo run [paths...] [options]`. Installed from npm
+  (`npm install -g appolo-run`) the command is `appolo` or `appolo-run` (`npx appolo-run` without
+  installing); from a checkout of appolo-run, after `npm ci && npm run build`, it is
+  `node <checkout>/packages/cli/dist/bin.js`.
 
 Some servers also offer host-agent tools (`observe` / `act`, to drive a device yourself without an
 API key) and `diagnose` (host tools, devices, drivers). Use them if they are available; do not
@@ -218,8 +220,9 @@ appolo mcp uninstall --client cursor
 The install adds one `appolo` entry to the client's MCP config (user scope by default; `--scope
 project` writes a file in the project, which then holds this machine's absolute paths: do not
 commit it), keeps every other byte of the file and backs it up to `~/.appolo/backups/`. Run it from
-a checkout of appolo-run: the packages are not on npm, and `@appolo/*` on the npm registry is an
-unrelated project, so never install it from there.
+a global install (`npm install -g appolo-run`) or a checkout, not through `npx`. The only package
+appolo publishes is `appolo-run`: `@appolo/*` on the npm registry is an unrelated project, so never
+install it from there.
 
 ## Coordination
 

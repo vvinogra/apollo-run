@@ -7,8 +7,10 @@
 // from examples/ci/.
 //
 // It also fails when the root package.json or a workspace package does not say
-// `"private": true`: nothing here is published, and the `@appolo` npm scope
-// belongs to an unrelated project, so a publish (or a tool that installs
+// `"private": true`: no workspace package is published (the one published
+// package, `appolo-run`, is a bundle that scripts/pack-npm.mjs assembles outside
+// the workspace), and the `@appolo` npm scope belongs to an unrelated project,
+// so a publish (or a tool that installs
 // `@appolo/*` from the registry) must never happen by accident. For the same
 // reason every `@appolo/*` dependency must name a workspace package with a
 // range npm satisfies from the workspace (its exact version, `*` or

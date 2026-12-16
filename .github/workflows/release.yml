@@ -1,0 +1,242 @@
+name: release
+# Publishes the npm package `appolo-run` when a version tag is pushed:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# The tag is the version (v1.2.3, or v1.2.3-rc.1 for a prerelease, published
+# under the `next` dist-tag). The workspace packages (`@appolo/*`) stay private
+# and are never published: scripts/pack-npm.mjs bundles them into the one
+# package, together with the Android driver APKs and the iOS simulator runner
+# built here, whose SHA-256 is compiled into the bundle
+# (scripts/pin-helper-checksums.mjs). The iOS runner for real devices is not
+# shipped: it must be signed with the user's own Apple team.
+#
+# Auth: npm trusted publishing (OIDC, `id-token: write`) once it is set up for
+# the package on npmjs.com; until then the NPM_TOKEN secret of the `npm`
+# environment (a granular npm token that may publish `appolo-run`). npm uses OIDC when it can
+# and falls back to the token. Either way the package gets a provenance
+# statement linking it to this workflow run.
+#
+# The workflow's parts: `version` checks the version and that a tag points at
+# a commit on main; `ios-runner` (macOS) and `build` have no secrets and no
+# OIDC token: they build the drivers, test and pack, and on a manual run
+# (workflow_dispatch) `build` stops there with `npm publish --dry-run`. Only
+# `publish`, for a pushed tag, runs in the `npm` environment (restrict it to
+# `v*` tags in the repository settings) with `id-token: write` and NPM_TOKEN,
+# and only uploads the tarball `build` made.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to dry-run (no upload), e.g. 0.1.0
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      dist-tag: ${{ steps.version.outputs.dist-tag }}
+    steps:
+      # Actions are pinned to full commit SHAs; the comment names the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Version from the tag
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then v="${INPUT_VERSION#v}"; else v="${REF_NAME#v}"; fi
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::not a release version: $v (tag v1.2.3 or v1.2.3-rc.1)"
+            exit 1
+          fi
+          case "$v" in *-*) tag=next ;; *) tag=latest ;; esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: The tag points at a commit on main
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::release tags must point at a commit on main"
+            exit 1
+          fi
+
+  ios-runner:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      # Versions of the Swift code generators; they must match the swift-protobuf and
+      # grpc-swift-protobuf pins in drivers/ios/.../Package.resolved (as in devices.yml).
+      SWIFT_PROTOBUF_VERSION: 1.33.3
+      SWIFT_PROTOBUF_SHA: c169a5744230951031770e27e475ff6eefe51f9d
+      GRPC_SWIFT_PROTOBUF_VERSION: 2.1.2
+      GRPC_SWIFT_PROTOBUF_SHA: a1aa982cb2a276c72b478433eb75a4ec6508a277
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Select Xcode 16
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Install protoc
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install protobuf
+      # Built from the reviewed commits, never restored from a cache, for a release.
+      - name: Build protoc-gen-swift and protoc-gen-grpc-swift-2
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.appolo-swift-gen/bin
+          src=$(mktemp -d)
+          git clone --depth 1 --recurse-submodules --shallow-submodules --branch "$SWIFT_PROTOBUF_VERSION" https://github.com/apple/swift-protobuf.git "$src/swift-protobuf"
+          test "$(git -C "$src/swift-protobuf" rev-parse HEAD)" = "$SWIFT_PROTOBUF_SHA"
+          swift build -c release --package-path "$src/swift-protobuf" --product protoc-gen-swift
+          cp "$src/swift-protobuf/.build/release/protoc-gen-swift" ~/.appolo-swift-gen/bin/
+          git clone --depth 1 --branch "$GRPC_SWIFT_PROTOBUF_VERSION" https://github.com/grpc/grpc-swift-protobuf.git "$src/grpc-swift-protobuf"
+          test "$(git -C "$src/grpc-swift-protobuf" rev-parse HEAD)" = "$GRPC_SWIFT_PROTOBUF_SHA"
+          cp drivers/ios/appolo-ios.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved "$src/grpc-swift-protobuf/Package.resolved"
+          swift build -c release --package-path "$src/grpc-swift-protobuf" --product protoc-gen-grpc-swift-2
+          cp "$src/grpc-swift-protobuf/.build/release/protoc-gen-grpc-swift-2" ~/.appolo-swift-gen/bin/
+          echo "$HOME/.appolo-swift-gen/bin" >> "$GITHUB_PATH"
+      - name: Build the iOS simulator runner (Apple silicon and Intel)
+        run: |
+          set -euo pipefail
+          scripts/build-drivers-ios.sh --universal
+          # Every Mach-O in the bundle (the runner host is Apple's universal XCTRunner, so it alone
+          # proves nothing: our test bundle and any frameworks must have both slices too).
+          app=resources/ios/appolo-ios-test-Runner.app
+          count=0
+          while IFS= read -r -d '' f; do
+            file -b "$f" | grep -q 'Mach-O' || continue
+            archs=$(lipo -archs "$f")
+            echo "$archs  ${f#"$app"/}"
+            case " $archs " in *" arm64 "*) ;; *) echo "::error::no arm64 slice in $f"; exit 1 ;; esac
+            case " $archs " in *" x86_64 "*) ;; *) echo "::error::no x86_64 slice in $f"; exit 1 ;; esac
+            count=$((count + 1))
+          done < <(find "$app" -type f -print0)
+          test -f "$app/PlugIns/appolo-ios-test.xctest/appolo-ios-test" || { echo "::error::test bundle binary not found"; exit 1; }
+          echo "$count Mach-O files, all arm64 + x86_64"
+      # A tarball keeps the bundle's file modes, which the artifact upload would drop. No extended
+      # attributes: macOS tar would store them as ._* files, which npm pack leaves out.
+      - name: Archive the runner
+        run: |
+          xattr -cr resources/ios/appolo-ios-test-Runner.app
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf "$RUNNER_TEMP/ios-runner.tgz" -C resources/ios appolo-ios-test-Runner.app appolo-checksums.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-runner
+          path: ${{ runner.temp }}/ios-runner.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: [version, ios-runner]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      # ubuntu-latest ships the Android SDK in ANDROID_HOME.
+      - name: Build the Android driver APKs
+        run: scripts/build-drivers-android.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-runner
+          path: ${{ runner.temp }}/ios
+      - name: Unpack the iOS runner
+        run: |
+          mkdir -p resources/ios
+          tar -xzf "$RUNNER_TEMP/ios/ios-runner.tgz" -C resources/ios
+      - name: Pin the driver checksums into the build
+        run: |
+          npm run build
+          node scripts/pin-helper-checksums.mjs \
+            --android-driver resources/android/app-debug.apk \
+            --android-test resources/android/app-debug-androidTest.apk \
+            --ios-runner resources/ios/appolo-ios-test-Runner.app
+          npm run build
+      - name: npm test
+        run: |
+          export TMPDIR="$RUNNER_TEMP/appolo-tests"
+          mkdir -p "$TMPDIR"
+          npm test
+      - name: Assemble and pack
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          node scripts/pack-npm.mjs --version "$VERSION" --android-dir resources/android --ios-dir resources/ios
+          mkdir -p "$RUNNER_TEMP/tarball"
+          (cd .npm-package && npm pack --pack-destination "$RUNNER_TEMP/tarball")
+      - name: Dry run
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DIST_TAG: ${{ needs.version.outputs.dist-tag }}
+        working-directory: .npm-package
+        run: npm publish --dry-run --access public --tag "$DIST_TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/tarball/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [version, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Node 24 ships an npm new enough for trusted publishing (11.5.1+); users need Node 22.12+.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: tarball
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST_TAG: ${{ needs.version.outputs.dist-tag }}
+        run: |
+          npm --version
+          npm publish tarball/appolo-run-*.tgz --provenance --access public --tag "$DIST_TAG"

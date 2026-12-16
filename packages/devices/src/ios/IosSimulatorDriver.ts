@@ -11,9 +11,9 @@
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { driverRoot } from '../core/driver-root.js';
 import { InstallPolicy, assertDeepLink } from '@appolo/security';
 import type { BiometricResult, DriverAction, InstallAppOptions, InstalledApp, PermissionState, RecordingStop } from '../types.js';
 import { DriverActionError, DriverNotReadyError, DriverStopError } from '../types.js';
@@ -57,8 +57,11 @@ export interface IosSimulatorDriverOptions extends Omit<BaseDriverOptions, 'rpc'
 }
 
 export function resolveIosArtifacts(env: NodeJS.ProcessEnv = process.env): IosDriverArtifacts {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-  const runnerApp = env['APPOLO_IOS_RUNNER_APP'] ?? join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/appolo-ios-test-Runner.app');
+  const root = driverRoot(import.meta.url);
+  // The npm package `appolo-run` ships the simulator runner in drivers/ios/; a checkout builds it into derived data.
+  const shipped = join(root, 'drivers/ios/appolo-ios-test-Runner.app');
+  const runnerApp = env['APPOLO_IOS_RUNNER_APP']
+    ?? (existsSync(shipped) ? shipped : join(root, 'drivers/ios/.derived-data/Build/Products/Debug-iphonesimulator/appolo-ios-test-Runner.app'));
   return { runnerApp, runnerSha256: expectedChecksum(runnerApp, env['APPOLO_IOS_RUNNER_SHA256'], { key: 'ios-runner' }) };
 }
 

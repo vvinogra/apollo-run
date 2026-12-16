@@ -274,8 +274,9 @@ jobs:
           swift build -c release --package-path "$src/grpc-swift-protobuf" --product protoc-gen-grpc-swift-2
           cp "$src/grpc-swift-protobuf/.build/release/protoc-gen-grpc-swift-2" ~/.apollo-swift-gen/bin/
       - run: echo "$HOME/.apollo-swift-gen/bin" >> "$GITHUB_PATH"
+      # The same build the npm package ships (universal, optimized, stripped), so these tests cover it.
       - name: Build the iOS driver
-        run: scripts/build-drivers-ios.sh
+        run: scripts/build-drivers-ios.sh --universal
       - run: npm ci
       - run: npm run build
       # A simulator on the runtime that matches the selected Xcode's SDK, so the runner's XCTest

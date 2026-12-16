@@ -169,6 +169,14 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      # The full suite runs on a clean checkout, as in CI, before any driver is built or unpacked
+      # into the tree.
+      - name: npm test
+        run: |
+          npm run build
+          export TMPDIR="$RUNNER_TEMP/apollo-tests"
+          mkdir -p "$TMPDIR"
+          npm test
       # ubuntu-latest ships the Android SDK in ANDROID_HOME.
       - name: Build the Android driver APKs
         run: scripts/build-drivers-android.sh
@@ -182,17 +190,16 @@ jobs:
           tar -xzf "$RUNNER_TEMP/ios/ios-runner.tgz" -C resources/ios
       - name: Pin the driver checksums into the build
         run: |
-          npm run build
           node scripts/pin-helper-checksums.mjs \
             --android-driver resources/android/app-debug.apk \
             --android-test resources/android/app-debug-androidTest.apk \
             --ios-runner resources/ios/apollo-ios-test-Runner.app
           npm run build
-      - name: npm test
+      # Pinning changes only @apollo-run/devices: its tests run again with the release checksums.
+      - name: Device tests with the pinned checksums
         run: |
           export TMPDIR="$RUNNER_TEMP/apollo-tests"
-          mkdir -p "$TMPDIR"
-          npm test
+          npm test --workspace packages/devices
       - name: Assemble and pack
         env:
           VERSION: ${{ needs.version.outputs.version }}

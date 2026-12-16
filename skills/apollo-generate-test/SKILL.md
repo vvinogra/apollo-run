@@ -157,6 +157,8 @@ new variables or secrets.
   everything is valid, so ask first (see apollo-use-cli).
 - Then hand over to **apollo-use-cli** to run the tests, or to **apollo-test-and-fix** for the full
   run-and-fix loop.
+- To turn a bug you reproduced by driving the device yourself into a test, `save_as_test` writes
+  the steps for you: see **apollo-reproduce-bug**.
 
 ## Reference: test files
 

@@ -181,6 +181,68 @@
 // Scenario: Real iPhone only
 //   packages/runner/src/doctor.test.ts > doctor: a real iPhone with the signed runner built is enough for iOS: no booted simulator or simulator runner then only warns
 //
+// Requirement: Host session logs
+// Scenario: App crash
+//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host-logs.test.ts > findCrashes collects a report across interleaved lines and stops at the next report
+//
+// Requirement: Host logs are masked
+// Scenario: Token in a log line
+//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host-logs.test.ts > maskTokens masks auth values, JWTs and secret-named keys, and leaves ordinary text
+// Scenario: Hostile log line
+//   packages/mcp/src/host-logs.test.ts > maskTokens masks a quoted value whole and stays fast on hostile lines
+//   packages/mcp/src/host-logs.test.ts > selectLogLines on a 4 MiB window of hostile lines returns in well under a second per MiB
+//   packages/mcp/src/host-logs.test.ts > learning stays linear on long lines, forgets a reused pid, and skips a line longer than a chunk
+// Scenario: App process started before the window
+//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host-logs.test.ts > HostLogCapture.readRange leaves out a line the offset falls inside and one still being written; learn scans in chunks
+// Scenario: All apps without opt-in
+//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+// Scenario: No log capture
+//   packages/mcp/src/host.test.ts > logs: every app's lines with the leave-app opt-in; a driver without log capture says so
+//   packages/mcp/src/host-logs.test.ts > HostLogCapture.start never rejects when the driver throws at once
+//
+// Requirement: Save a host session as a test
+// Scenario: Reproduction kept as a test
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+//   packages/mcp/src/host-record.test.ts > stepOf words each action and makes device steps for network and biometrics
+//
+// Requirement: Saved tests stay in the tests directory
+// Scenario: Path outside the tests directory
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+//   packages/mcp/src/host.test.ts > save_as_test: device steps for network and biometrics, and a symlink out of the tests dir is refused
+//   packages/mcp/src/host.test.ts > save_as_test: with tests: . the env, config and flows are not test paths
+// Scenario: Overwrite of a non-test file
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+// Scenario: Existing test
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+// Scenario: Dry run
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+// Scenario: Refused action
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+//
+// Requirement: Host UI tree
+// Scenario: Secret in the tree
+//   packages/mcp/src/host.test.ts > ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited
+//
+// Requirement: Host network capture
+// Scenario: Request after a tap
+//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+// Scenario: mitmdump crash
+//   packages/mcp/src/host.test.ts > network: when mitmdump dies, the next act resets the device proxy and network says the capture stopped
+// Scenario: Capture not asked for
+//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+//
+// Requirement: Host app install
+// Scenario: Another app's build
+//   packages/mcp/src/host.test.ts > install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded
+//   packages/devices/src/test/android-install.test.ts > installApp: a preview build installs on that preview; a locked lease installs only its app; adb failures are named
+// Scenario: App no env names
+//   packages/mcp/src/host.test.ts > install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded
+// Scenario: File outside the workspace
+//   packages/mcp/src/host.test.ts > install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded
+//
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never
 // appear in results; ...), the output cap (trace.test.ts > output cap: ...) and `uninstall`

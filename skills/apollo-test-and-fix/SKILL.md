@@ -123,5 +123,7 @@ re-run the same tests that failed (not the whole suite unless asked). Go back to
 - Write tests, choose folders or change env files: **apollo-generate-test**.
 - Explain flags, models config, artifacts or troubleshooting of the CLI and MCP tools:
   **apollo-use-cli**.
+- Reproduce a reported bug by driving the device yourself (host mode): **apollo-reproduce-bug**,
+  then **apollo-fix-app**.
 - Invent credentials, relax checks to get green, or call a task done without a green run (unless
   blocked).

@@ -124,7 +124,9 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   command with nothing changed. `--dry-run` stops there and prints what would change: our entry
   before and after, with the values of keys you added shown as `(kept)`, never their content.
 - `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
-  (ported from finalrun's skills) to Claude Code's skills folder: `~/.claude/skills/`
+  (ported from finalrun's skills), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
+  workflows: reproduce with observe, act, logs, network and ui_tree, save it with save_as_test,
+  then fix, install_app and re-check) to Claude Code's skills folder: `~/.claude/skills/`
   (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up
   before it is replaced. Nothing is written into the apollo-run checkout the skills come from,
   whether the path leads there through a symlink or the project is the checkout; those skills are

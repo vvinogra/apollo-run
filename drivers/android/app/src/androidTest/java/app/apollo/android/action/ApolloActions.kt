@@ -46,8 +46,13 @@ object ApolloActions {
         }
     }
 
-    private fun singleTouch(downTime: Long, action: Int, x: Float, y: Float): MotionEvent =
-        MotionEvent.obtain(downTime, now(), action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+    // A finger, like `input` sends: the short obtain() leaves TOOL_TYPE_UNKNOWN, and androidx
+    // RecyclerView selection (e.g. the Files app) ignores a long press from an unknown tool.
+    private fun singleTouch(downTime: Long, action: Int, x: Float, y: Float): MotionEvent {
+        val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 1f; size = 1f })
+        return MotionEvent.obtain(downTime, now(), action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+    }
 
     private fun checkOnScreen(vararg points: Pair<Int, Int>) {
         val w = getScreenWidth(); val h = getScreenHeight()
@@ -62,6 +67,23 @@ object ApolloActions {
         inject(singleTouch(down, MotionEvent.ACTION_DOWN, x.toFloat(), y.toFloat()))
         SystemClock.sleep(durationMs.toLong())
         inject(singleTouch(down, MotionEvent.ACTION_UP, x.toFloat(), y.toFloat()))
+    }
+
+    /**
+     * Swipe (scroll / fling): press at start, move to end in frames over durationMs, release at once.
+     * Unlike drag there is no hold, so lists scroll instead of picking an item up.
+     */
+    fun swipe(startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int) {
+        checkOnScreen(startX to startY, endX to endY)
+        val down = now()
+        inject(singleTouch(down, MotionEvent.ACTION_DOWN, startX.toFloat(), startY.toFloat()))
+        val steps = max(2, (durationMs / FRAME_MS).toInt())
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps
+            inject(singleTouch(down, MotionEvent.ACTION_MOVE, startX + (endX - startX) * t, startY + (endY - startY) * t))
+            SystemClock.sleep(FRAME_MS)
+        }
+        inject(singleTouch(down, MotionEvent.ACTION_UP, endX.toFloat(), endY.toFloat()))
     }
 
     /** Press at start, hold so the target picks the item up, move in frames, release at end. */

@@ -228,3 +228,5 @@ install it from there.
 
 - Writing or changing tests, flows, suites or env files: **apollo-generate-test**.
 - A failing feature to make pass (run, diagnose, fix, re-run): **apollo-test-and-fix**.
+- A reported app bug to reproduce on a device yourself (host mode): **apollo-reproduce-bug**; to fix
+  and re-check it on the device: **apollo-fix-app**.

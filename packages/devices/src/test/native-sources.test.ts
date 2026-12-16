@@ -88,3 +88,26 @@ test('proto: DriverInfoResponse.device_id and the token contract are documented'
   assert.match(proto, /string device_id = 8;/);
   assert.match(proto, /x-apollo-token/);
 });
+
+test('Android: the driver implements every DriverService RPC (Swipe was missing: UNIMPLEMENTED)', () => {
+  const proto = readFileSync(join(root, 'proto/apollo/driver.proto'), 'utf8');
+  const service = /service DriverService \{([\s\S]*?)\n\}/.exec(proto)?.[1] ?? '';
+  const rpcs = [...service.matchAll(/^\s*rpc (\w+)\(/gm)].map((m) => m[1]!);
+  assert.ok(rpcs.includes('Swipe'), 'parsed the service');
+  const impl = read(android, 'grpc/DriverServiceImpl.kt');
+  const lower = (name: string) => name[0]!.toLowerCase() + name.slice(1);
+  const missing = rpcs.filter((rpc) => !new RegExp(`override fun ${lower(rpc)}\\(`).test(impl));
+  assert.deepEqual(missing, []);
+});
+
+test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed to capture screenshot")', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  assert.match(actions, /private fun takeScreenshotWithRetry\(\): Bitmap\?/);
+  assert.doesNotMatch(actions, /uiAutomation\.takeScreenshot\(\) \?: return null/);
+});
+
+test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown tool (long press in Files)', () => {
+  const actions = read(android, 'action/ApolloActions.kt');
+  assert.match(actions, /private fun singleTouch[\s\S]{0,400}toolType = MotionEvent\.TOOL_TYPE_FINGER/);
+  assert.doesNotMatch(actions, /MotionEvent\.obtain\(downTime, now\(\), action, x, y, 0\)/);
+});

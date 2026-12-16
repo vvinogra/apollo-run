@@ -339,6 +339,7 @@ export class LlmClient implements ModelRouter {
           const raw: RawOutcome = await deadline.run(async (signal) => {
             requested = true;
             try {
+              const sendOutput = structured !== undefined && (capabilities.structuredOutputs || ref.kind !== 'anthropic');
               const res = await sdkGenerateText({
                 model: model.model,
                 ...(instructions ? { instructions } : {}),
@@ -349,10 +350,14 @@ export class LlmClient implements ModelRouter {
                 ...(maxOutputTokens ? { maxOutputTokens } : {}),
                 ...(send.temperature !== undefined ? { temperature: send.temperature } : {}),
                 ...(Object.keys(providerOptions).length ? { providerOptions: providerOptions as never } : {}),
-                ...(structured ? { output: structured.output } : {}),
+                // @ai-sdk/anthropic always sends `output` as a native output_format grammar, which the
+                // API rejects for large schemas. With structuredOutputs off, leave it out there: the
+                // schema is in the system prompt (above) and the reply is validated with Zod.
+                ...(sendOutput ? { output: structured.output } : {}),
               });
               let structuredText: string | undefined;
-              if (structured) {
+              // Without an output spec, res.output is the reply text itself: validate res.text instead.
+              if (sendOutput) {
                 // ai@7 parses `output` from the provider's structured output text when there is one,
                 // falling back to the concatenated text. Use what it parsed.
                 try {

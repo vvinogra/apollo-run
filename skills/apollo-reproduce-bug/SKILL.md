@@ -1,0 +1,148 @@
+---
+name: apollo-reproduce-bug
+description: Reproduce a mobile app bug yourself on a real device, emulator or simulator through the apollo MCP server's host-mode tools (acquire_device, observe, act, logs, ui_tree, network), find where it comes from, and keep it as a regression test with save_as_test. Use for "reproduce this bug report", "why does the app crash when ...", "find out what the app does on this screen", or to turn a bug report into a failing apollo test before fixing it.
+license: Apache-2.0
+---
+
+# Reproduce a bug with apollo host mode
+
+In host mode **you** drive the device: the apollo MCP server leases it, shows you the screen and
+performs one action at a time. It calls no model and needs no API key. You read the screen, the
+app's log, its network requests and its view tree, so you can tell what the app did and why, then
+save what you did as a test that fails until the bug is fixed.
+
+Use this skill to go from a bug report to evidence and a failing test. To change the app and check
+the fix, continue with **apollo-fix-app**. To write tests by hand, use **apollo-generate-test**; to
+run them, **apollo-use-cli**.
+
+## Principles
+
+- **The device is the truth.** Read the screen (`observe`), the log (`logs`) and the requests
+  (`network`) before you say what the bug is. A guess from the source code is a hypothesis until
+  the device shows it.
+- **One action, then look.** Every `act` returns a fresh observation. Check it before the next
+  action; element indices are only valid for the latest observation.
+- **Stay inside what the user allowed.** The session's policy (in `acquire_device`'s result) says
+  what `act` may do beyond the app: leaving it, deep links, clearing data, permissions, device
+  settings, biometrics, other apps. A refused action is an answer, not an obstacle: do not look for
+  a way around it. If the bug needs more, tell the user which `allow:` opt-in it needs; never edit
+  their config yourself. Opt-ins are read when the device is acquired, so after the user adds one,
+  `release_device` and `acquire_device` again.
+- **No secrets in host mode.** `act` refuses `${secrets.*}` and `${memory.*}`. Type only values you
+  already know (a test account the user gave you, sample data). Masked values (`***`) in logs,
+  trees and requests stay masked; do not try to recover them.
+- **Release the device** with `release_device` when you are done, even when you stop early.
+
+## Workflow
+
+### 1. Prepare
+
+1. Read the bug report: the steps, the expected and the actual result, the platform and build.
+2. `list_devices` to see what is free. Pick the platform the report names.
+3. `acquire_device { env, platform | deviceId, app, captureNetwork }` (`app` only when the env names
+   several apps). Its result's `allowed` lists the user's opt-ins for this session. Pass `captureNetwork: true` (Android
+   only) when the bug may involve the backend: a wrong value, an error banner, a spinner that never
+   ends, an empty list. It routes the device through a local proxy for the session.
+4. If the report names a build you do not have on the device, `install_app { file }` (an .apk,
+   .app or .ipa inside the workspace; without `file`, the session env's `app_file` for the device's
+   platform, refused when there is none). It refuses a build of another app or one that does not
+   fit the device, and works only for a session app that a workspace env names (not a system app).
+
+### 2. Set the scene
+
+Put the device in the state the report describes, with `act`. Most of these need an opt-in the user
+gives in their user-level config's `allow:` (the server takes none from tool input); without it the
+action is refused. Tell the user which one the bug needs rather than reaching the state another way.
+
+| Report says | Action | Opt-in |
+| --- | --- | --- |
+| A fresh install, a first launch | `launch_app { appId, clearState: true }`, or `install_app { clearState: true }` | `clear-state` |
+| Opened from a link or notification | `deep_link { url }` | `deep-links` |
+| Permission granted, denied or never asked | `set_permissions { appId, permissions: [{ permission, state: grant / deny / unset }] }` | `set-permissions` |
+| Language, region | `set_locale { locale: "es-ES" }` | `device-settings` |
+| Dark mode | `set_appearance { mode: dark }` | `device-settings` |
+| A location | `set_location { lat, lon }` | `device-settings` |
+| Offline, flaky network | `set_network { mode: offline }`, later `{ mode: online }` | `device-settings` |
+| Fingerprint / Face ID | `biometric { result: match / no_match }` | `biometrics` |
+| Landscape | `rotate { orientation: landscape }` | `device-settings` |
+
+### 3. Reproduce
+
+Every host tool takes the `session` id from `acquire_device`. An action is
+`act { session, action: { type: "tap", target: { index: 12 } } }`; the tables here show only the
+action's `type` and fields. Follow the report's steps with `observe` and `act`. After each step that matters, read what
+happened:
+
+- `logs` (default: the app's lines since the last act). Look at `crashes` first: it lists crash and
+  app-not-responding reports with their stack traces. Use `minLevel: "warn"` or `match` to cut noise,
+  `since: "session"` to see everything since the start.
+- `network { failedOnly: true }` for requests that failed (status 400 and above, or no response);
+  without `failedOnly` for what the app asked for and got: method, URL, status, time, sizes and
+  response type (no headers or bodies; secret and token-like values in URLs are redacted).
+- `ui_tree` when the observation does not explain the screen: hidden, off-screen or disabled
+  elements, another window on top, the exact resource id or accessibility identifier to search
+  the source for.
+- The screenshot when what you see matters (layout, clipped text, colours): `observe` sends it by
+  default, `act` only with `includeScreenshot: true`. Pass `includeScreenshot: false` to `observe`
+  when the element list is enough.
+
+If the bug does not show up, vary one thing at a time (data, timing with `wait`, a device setting,
+the other platform) and say what you tried. After a few honest attempts, report that it does not
+reproduce here and what you ruled out; do not keep going in circles.
+
+### 4. Keep it as a test
+
+Save the test as soon as the bug reproduces, before you dig into the code: the recorded steps
+belong to the host session, which ends after 10 minutes without a host tool call, and then they are
+gone. Save the session as a test that checks the **expected** behaviour, so it
+fails now and passes once the bug is fixed:
+
+1. `save_as_test { name, file, dryRun: true }` lists the recorded steps with their numbers.
+2. Pick the steps that reproduce the bug (`steps: [...]`, leave out exploration and dead ends) and
+   add `visible` / `notVisible` texts for the expected end state, for example `notVisible:
+   ["Something went wrong"]` or `visible: ["Order placed"]`.
+   Read the dryRun YAML before writing: only env secrets are masked, so a password, token or
+   personal value you typed (a test account from the chat) is still there as a literal. Leave those
+   steps out with `steps: [...]`; never write a typed credential to a file, not even to edit it
+   afterwards. Once saved, add the typing step by hand with a `${secrets.<name>}` placeholder, after
+   the user agrees to add that secret to the env (`${variables.*}` only for values that are not
+   secret).
+3. Save it without `dryRun`, under the tests directory, for example `bugs/<short-name>.yaml`. It
+   never overwrites an existing file unless you pass `overwrite`.
+4. Read the warnings: masked values stay `***` (replace them with `${secrets.*}` placeholders in the
+   file), and steps that held placeholders were left out of it (add them back by hand). See
+   **apollo-generate-test** for placeholders.
+5. Optionally run the new file to confirm it fails for the right reason (see **apollo-use-cli**).
+   Ask the user first: unlike host mode, a test run calls a model (API key, spend) and leases a
+   device, so `release_device` before it.
+
+### 5. Find the cause
+
+Connect the evidence to code:
+
+- A stack trace names the file and line: start there.
+- A failed request names the endpoint: find the client code that calls it and what it does with
+  the error.
+- An id in `ui_tree` (`id="checkout_button"`) is what to search the source for.
+- A log line's tag tells you which component wrote it.
+
+Write down the cause as **evidence, then code**: "Tapping Pay with an empty cart throws a
+NullPointerException in CartViewModel.total (CartViewModel.kt:88), see the log", not "probably a
+null check".
+
+### 6. Report
+
+Tell the user, briefly:
+
+- whether it reproduced, on which device and build;
+- the steps, and the evidence (crash trace, failed request, log lines) with the cause in code;
+- the saved test's path and that it fails until the bug is fixed;
+- what you could not do (an opt-in you did not have, a platform without a device).
+
+Then `release_device`. To fix the bug, continue with **apollo-fix-app**.
+
+## What this skill does not do
+
+- Change app code or rebuild: **apollo-fix-app**.
+- Run suites or read run reports: **apollo-use-cli**.
+- Go around the session's policy, type secrets, or unmask redacted values.

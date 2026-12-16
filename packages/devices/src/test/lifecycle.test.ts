@@ -50,6 +50,38 @@ test('concurrent reads that both see the driver die share one restart', async ()
   await a.driver.dispose();
 });
 
+test('a restart whose device port is taken moves to another port; a later restart keeps the new one', async () => {
+  const a = makeAndroid();
+  await a.driver.start();
+  const portOf = (c: { args: readonly string[] }) => c.args[c.args.indexOf('port') + 1];
+  const first = portOf(instrumentations(a.host)[0]!);
+  a.rpc.on('getHierarchy', () => {
+    const all = instrumentations(a.host);
+    const latest = all[all.length - 1]!;
+    if (all.length === 2 && !latest.hasExited()) {
+      latest.stdout.write('java.net.BindException: bind failed: EADDRINUSE (Address already in use)\n');
+      setTimeout(() => latest.exit(1), 5);
+    }
+    if (all.length === 2) return { success: false, message: 'not ready', screenWidth: 0, screenHeight: 0 };
+    return { success: true, hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 };
+  });
+  let failures = 1;
+  a.rpc.on('getScreenshotAndHierarchy', () => {
+    if (failures-- > 0) throw gone();
+    return { success: true, screenshot: 'AQID', hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 };
+  });
+  await a.driver.observe();
+  const [, onTaken, moved] = instrumentations(a.host);
+  assert.equal(portOf(onTaken!), first, 'the restart tried the same port first');
+  assert.notEqual(portOf(moved!), first, 'then moved');
+  assert.deepEqual([...a.host.forwards], [`emulator-5554 tcp:${portOf(moved!)} tcp:${portOf(moved!)}`], 'only the new port is forwarded');
+  failures = 1;
+  await a.driver.observe();
+  assert.equal(portOf(instrumentations(a.host)[3]!), portOf(moved!), 'a later restart keeps the port that works');
+  await a.driver.dispose();
+  assert.equal(a.host.forwards.size, 0);
+});
+
 test('a call that started before a completed restart and fails late does not restart the new driver', async () => {
   const a = makeAndroid();
   await a.driver.start();

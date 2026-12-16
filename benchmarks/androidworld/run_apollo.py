@@ -44,6 +44,11 @@ from collections.abc import Iterator, Sequence
 from absl import app
 from absl import flags
 
+# grpc (android_env) logs at INFO level in a forked child before exec, e.g. "FD from fork parent
+# still in poll list", into the output AndroidWorld parses from adb ("invalid literal for int()" in
+# SimpleSmsResend's setup). Set before grpc is first imported, so its core reads it.
+os.environ.setdefault('GRPC_VERBOSITY', 'ERROR')
+
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 _ADB_PATH = flags.DEFINE_string('adb_path', shutil.which('adb') or 'adb', 'Path to adb.')

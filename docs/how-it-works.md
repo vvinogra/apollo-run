@@ -218,7 +218,9 @@ short summary (with no model call), and each step has an action limit.
 | Device actions | `max_actions` | `--max-actions` | the test stops with reason `budget`, scope `actions` (exit 1) |
 | Run cost | | `--max-run-cost-usd` (default $20) | running tests stop and no new test starts (exit 2) |
 
-A CLI cap only lowers a test's own limit, never raises it.
+A CLI cap only lowers a test's own limit, never raises it. Each step also has its own limit of 25
+actions; in a test with a single step and a larger `max_actions`, that step may use the test's
+whole total, so a long task written as one goal is not cut off at 25.
 
 Teardown runs under its own budget. Spend against each limit is in the reports.
 

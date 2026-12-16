@@ -334,6 +334,46 @@ test('the per-step cap resets for each step (P7: 26 one-tap steps pass under the
   assert.equal(s.budget.limits.maxActionsPerTest, 200);
 });
 
+/** The fake driver, with a new page (element text) after each action, so the no-progress guard never trips. */
+function changingPages(driver: FakeDriver): FakeDriver {
+  let page = 0;
+  return Object.assign(Object.create(driver) as FakeDriver, {
+    async observe(): Promise<Observation> {
+      const o = await driver.observe();
+      return { ...o, hierarchy: [{ ...button, text: `Page ${page}` }] };
+    },
+    async waitForStable(): Promise<StableObservation> {
+      return { ...(await this.observe()), stable: true, waitedMs: 0, polls: 1 };
+    },
+    async perform(action: DriverAction): Promise<void> {
+      await driver.perform(action);
+      page++;
+    },
+  });
+}
+
+test('a one-step test with max_actions above 25 may use them all in its step', async () => {
+  // AndroidWorld: a long task is one step; the hidden per-step limit of 25 used to end it early.
+  const script: FakeStep[] = [];
+  for (let i = 0; i < 30; i++) script.push(tap());
+  script.push(done());
+  const s = setup(script, { test: compiled(['one'], { max_actions: 40 }) });
+  const res = await runTest({ test: s.t, driver: changingPages(s.driver), llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'passed', res.message);
+  assert.equal(res.actionsUsed, 30);
+  assert.equal(s.budget.limits.maxActionsPerStep, 40);
+});
+
+test('with several steps, each keeps the 25-action limit: one stuck step cannot use up the test', async () => {
+  const script: FakeStep[] = [];
+  for (let i = 0; i < 30; i++) script.push(tap());
+  const s = setup(script, { test: compiled(['one', 'two'], { max_actions: 60 }) });
+  const res = await runTest({ test: s.t, driver: changingPages(s.driver), llm: s.factory, budget: s.budget, sink: s.sink });
+  assert.equal(res.status, 'failed');
+  assert.equal(res.reason, undefined, 'a step failure, not the test budget');
+  assert.equal(res.actionsUsed, 25);
+});
+
 test('the per-test total binding inside a step is error/budget/actions', async () => {
   // Total 3, per step 25: step one uses 2, step two gets 1 and Flash stops it at max-actions.
   const s = setup([tap(), tap(), done(), tap(), tap()], { test: compiled(['one', 'two'], { max_actions: 3 }) });

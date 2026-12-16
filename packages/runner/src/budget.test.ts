@@ -71,6 +71,19 @@ test('precedence: test beats run defaults beats built-ins; caps clamp all', () =
   );
 });
 
+test("a one-step test's max_actions above the built-in per-step limit raises it; run defaults and caps still win", () => {
+  const one = { steps: [{ kind: 'action' }, { kind: 'assert' }] };
+  const two = { setup: [{ kind: 'action' }], steps: [{ kind: 'action' }] };
+  assert.equal(resolveTestBudget({ max_actions: 60, ...one }).maxActionsPerStep, 60, 'its one step may use what the test asked for');
+  assert.equal(resolveTestBudget({ max_actions: 60, ...two }).maxActionsPerStep, 25, 'with two agent steps (setup counts), each keeps 25');
+  assert.equal(resolveTestBudget({ max_actions: 60 }).maxActionsPerStep, 25, 'steps unknown: unchanged');
+  assert.equal(resolveTestBudget({ ...one }).maxActionsPerStep, 25, 'no max_actions of its own: unchanged');
+  assert.equal(resolveTestBudget({ max_actions: 10, ...one }).maxActionsPerStep, 25, 'never lowered: the test total binds first anyway');
+  assert.equal(resolveTestBudget({ max_actions: 60, ...one }, { defaults: { maxActionsPerStep: 10 } }).maxActionsPerStep, 10, 'an explicit run default wins');
+  assert.equal(resolveTestBudget({ max_actions: 60, ...one }, { caps: { maxActionsPerStep: 30 } }).maxActionsPerStep, 30, 'a per-step cap clamps it');
+  assert.equal(resolveTestBudget({ max_actions: 60, ...one }, { caps: { maxActionsPerTest: 40 } }).maxActionsPerStep, 40, 'raised to the capped total, not past it');
+});
+
 test('invalid config and test values are rejected, listing every issue', () => {
   assert.throws(() => resolveTestBudget({ timeout_s: -1 }), BudgetConfigError);
   assert.throws(() => resolveTestBudget({ max_cost_usd: Number.NaN }), BudgetConfigError);

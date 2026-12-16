@@ -246,4 +246,4 @@ jobs:
           DIST_TAG: ${{ needs.version.outputs.dist-tag }}
         run: |
           npm --version
-          npm publish tarball/apollo-run-*.tgz --provenance --access public --tag "$DIST_TAG"
+          npm publish ./tarball/apollo-run-*.tgz --provenance --access public --tag "$DIST_TAG"

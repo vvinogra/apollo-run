@@ -1,11 +1,13 @@
 /**
  * Host-agent debugging tools, next to observe and act (./host.ts): `logs` reads the session
  * device's log, filtered to the session's app and masked (`../host-logs.ts`); `save_as_test`
- * writes the session's recorded acts as a YAML test (`../host-record.ts`).
+ * writes the session's recorded acts as a YAML test (`../host-record.ts`); `ui_tree` shows the
+ * whole view hierarchy; `network` lists the requests a captureNetwork session saw (`../host-network.ts`).
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
 import { DEFAULT_LOG_LINES, LOG_LEVELS, MAX_LOG_LINES } from '../host-logs.js';
+import { DEFAULT_NETWORK_REQUESTS, MAX_NETWORK_REQUESTS } from '../host-network.js';
 import { defineTool, type ToolContext } from '../registry.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
@@ -117,6 +119,81 @@ export const saveAsTestTool = defineTool({
         ...(input.tags ? { tags: input.tags } : {}),
         ...(input.overwrite ? { overwrite: true } : {}),
         ...(input.dryRun ? { dryRun: true } : {}),
+      },
+      hostContext(ctx),
+    );
+    return { session: session.id, ...result };
+  },
+});
+
+export const uiTreeTool = defineTool({
+  name: 'ui_tree',
+  title: 'The full view hierarchy of the device screen',
+  description:
+    'Every node of the session device\'s screen once it is stable, as an indented tree: `[index] Role "text" label="..." hint="..." ' +
+    'id="..." @(x,y,width,height) flags pkg=...` (the Android resource id or iOS accessibility identifier is what to search the ' +
+    'source for). Unlike observe it leaves nothing out (containers, hidden and off-screen nodes, other windows), up to maxNodes, ' +
+    'and sends no screenshot. Known secret values are masked. It is not an observation for act: act takes indices from the latest ' +
+    'observe. Read-only; needs no model or API key.',
+  input: z.object({
+    session: SessionArg,
+    maxNodes: z.number().int().min(1).max(3000).optional().describe('At most this many nodes (default 500)'),
+  }),
+  output: z.object({ session: z.string(), foregroundApp: z.string(), nodes: z.number(), shown: z.number(), tree: z.string() }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.uiTree(session, input.maxNodes ?? 500, hostContext(ctx));
+    return { session: session.id, ...result };
+  },
+});
+
+export const networkTool = defineTool({
+  name: 'network',
+  title: 'The HTTP(S) requests the host session\'s app made',
+  description:
+    'The requests the session device made, captured through mitmdump when acquire_device had captureNetwork: true (Android only): ' +
+    'method, URL, status (0: no response), time, sizes and response type, since the last act (default) or the session began. ' +
+    'Header, query and body values are redacted as in a run\'s HAR (env secrets, token-like keys), and URLs through token patterns. ' +
+    'Each call briefly restarts the capture to read what it holds (the device proxy is reset and set again); the app is not changed. Needs no model.',
+  input: z.object({
+    session: SessionArg,
+    since: z.enum(['session', 'last_act']).optional().describe('Requests since the last act (default) or the session began'),
+    match: z.string().min(1).max(200).optional().describe('Only requests whose method or URL holds this text (case-insensitive)'),
+    failedOnly: z.boolean().optional().describe('Only status 400 and above, or no response'),
+    max: z.number().int().min(1).max(MAX_NETWORK_REQUESTS).optional().describe(`The last this many matching requests (default ${DEFAULT_NETWORK_REQUESTS})`),
+  }),
+  output: z.object({
+    session: z.string(),
+    /** Why there is no capture (off, or stopped), else null. */
+    capture: z.string().nullable(),
+    requests: z.array(
+      z.object({
+        startedMs: z.number(),
+        method: z.string(),
+        url: z.string(),
+        status: z.number(),
+        timeMs: z.number(),
+        requestBytes: z.number().nullable(),
+        responseBytes: z.number().nullable(),
+        mimeType: z.string().nullable(),
+      }),
+    ),
+    matched: z.number(),
+    problems: z.array(z.string()),
+  }),
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  async run(input, ctx) {
+    const host = ctx.runs.host;
+    const session = host.get(input.session);
+    const result = await host.network(
+      session,
+      {
+        since: input.since ?? 'last_act',
+        ...(input.match ? { match: input.match } : {}),
+        ...(input.failedOnly ? { failedOnly: true } : {}),
+        max: input.max ?? DEFAULT_NETWORK_REQUESTS,
       },
       hostContext(ctx),
     );

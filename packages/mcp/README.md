@@ -155,6 +155,8 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
 | `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own, masked | read-only, closed-world |
 | `save_as_test` | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
+| `ui_tree` | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
+| `network` | The requests a `captureNetwork` session's device made (Android, mitmdump): method, URL, status, time, sizes, redacted | read-only, closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
 To write a test, the agent uses the `appolo-generate-test` skill (`--with-skills`), then
@@ -370,7 +372,7 @@ same way.
 
 The host's own model drives a device: no appolo model, provider key or budget is involved, so it
 works with no models config at all (artemis's host-agent idea, written from scratch here).
-`acquire_device { platform?, deviceId?, app?, env? }` leases a device and starts its driver;
+`acquire_device { platform?, deviceId?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
 
@@ -402,6 +404,24 @@ it; `release_device { session }` gives it back.
   values, JWTs, values of keys naming a secret), and is cut at 1,000 characters. A driver that
   cannot capture logs, or a capture that fails to start, leaves `capture` saying why; the other
   tools still work.
+- **UI tree.** `ui_tree { session, maxNodes? }` waits for a stable screen and returns every node of
+  it, children indented under their parent: `[index] role "text" label=".." hint=".." id=".."
+  @(x,y,w,h) flags pkg=..`, nothing filtered out (containers, hidden or off-screen nodes, other
+  windows), at most `maxNodes` (default 500, at most 3,000) and 200,000 characters, every string
+  through the session's scrub and cut at 200 characters, and no screenshot. It is not an
+  observation for `act`, whose indices come from the latest `observe`.
+- **Network.** `acquire_device { ..., captureNetwork: true }` (Android only; needs mitmdump 10.1+)
+  starts the run capture's mitmdump with its own private CA and points the device's proxy at it;
+  without mitmdump, or on iOS, the acquire is refused and the device given back. mitmdump writes
+  its HAR only when it stops, so `network { session, since?, match?, failedOnly?, max? }` ends the
+  current capture segment (device proxy reset, HAR redacted as a run's: env secrets, token-like
+  header, query and body keys), keeps its requests (at most 2,000 per session) and starts the next
+  segment; a request made during that brief switch goes direct and is not seen. It returns method,
+  URL (also through the token patterns), status (0: no response), time, sizes and response type,
+  since the last act (default) or the session began. `release_device` stops the capture, resets
+  the proxy and deletes the CA and every HAR. Without `captureNetwork`, `capture` says how to turn
+  it on. When mitmdump stops on its own, the next `observe` or `act` resets the device proxy (so
+  the device is not left offline), the capture stays stopped and `network` says so.
 - **Save as test.** Every `act` whose device actions all ran is recorded (at most 500 per session),
   each target described from the screen it was judged on: its text, label or hint, else its id,
   and a kind of element from its role (button, field, switch, ...), all through the session's

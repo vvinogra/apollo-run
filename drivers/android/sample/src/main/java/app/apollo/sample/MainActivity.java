@@ -3,6 +3,7 @@ package app.apollo.sample;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
@@ -50,6 +51,13 @@ public class MainActivity extends Activity {
         help.setText("Need help?");
         help.setPadding(0, pad / 2, 0, pad / 2);
 
+        // A field that keeps at most 6 characters: typing more is reported, not silently cut.
+        EditText code = new EditText(this);
+        code.setId(R.id.code);
+        code.setHint("Code");
+        code.setInputType(InputType.TYPE_CLASS_TEXT);
+        code.setFilters(new InputFilter[] { new InputFilter.LengthFilter(6) });
+
         final TextView status = new TextView(this);
         status.setId(R.id.status);
         status.setText("Signed out");
@@ -76,6 +84,7 @@ public class MainActivity extends Activity {
         root.addView(remember);
         root.addView(notifications);
         root.addView(help);
+        root.addView(code);
         setContentView(root);
     }
 }

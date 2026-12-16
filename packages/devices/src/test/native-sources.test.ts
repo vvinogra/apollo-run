@@ -24,7 +24,8 @@ test('Android: no java.time (API 26+) in a driver with minSdk 23', () => {
 test('Android: clearing a field without a count uses ACTION_SET_TEXT, not 100 key events', () => {
   const impl = read(android, 'grpc/DriverServiceImpl.kt');
   assert.doesNotMatch(impl, /request\.eraseCount else 100/);
-  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*DeviceActions\.enterText\(request\.value, false, 0\)/);
+  assert.match(impl, /ApolloActions\.clearFocusedField\(\)\s*\n\s*typeIntoEmptyField\(request\.value\)/);
+  assert.match(impl, /\} else \{\s*\n\s*DeviceActions\.enterText\(value, false, 0\)/);
 });
 
 test('Android: clearing finds the input-focused text field, never a node in the keyboard window (appolo-gsv)', () => {
@@ -36,6 +37,23 @@ test('Android: clearing finds the input-focused text field, never a node in the 
   assert.match(actions, /node\.isEditable \|\| node\.actionList\.contains\(AccessibilityNodeInfo\.AccessibilityAction\.ACTION_SET_TEXT\)/);
   // The old lookup took the first focused node in window order, the keyboard's included.
   assert.doesNotMatch(actions, /getStableFocusedNode/);
+});
+
+test('Android: long text goes in whole, and a cut-off text is put right or reported (AndroidWorld)', () => {
+  const device = read(android, 'action/DeviceActions.kt');
+  assert.match(device, /const val INPUT_TEXT_MAX_CHARS = 40/);
+  assert.match(device, /val pasteLong = text\.length > INPUT_TEXT_MAX_CHARS && Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.N/);
+  const impl = read(android, 'grpc/DriverServiceImpl.kt');
+  // An empty field gets a long text with ACTION_SET_TEXT, and the field focused before typing is checked.
+  assert.match(impl, /val field = ApolloActions\.focusedField\(\)\s*\n\s*if \(field != null && value\.length > DeviceActions\.INPUT_TEXT_MAX_CHARS\)/);
+  assert.match(impl, /ApolloActions\.repairTypedText\(field, value\)/);
+  assert.doesNotMatch(impl, /debugLog\([^)]*request\.value\}/, 'the typed text is not logged');
+  const actions = read(android, 'action/ApolloActions.kt');
+  assert.match(actions, /if \(node != field \|\| node\.isPassword\) return null/, 'focus moved: not checked');
+  assert.match(actions, /prefix && limit in 0 until expected\.length && actual\.length >= limit/, 'reported only for a declared length limit');
+  assert.match(actions, /val cutOff = prefix && actual\.isNotEmpty\(\)/);
+  // Counts only: the typed text may be a secret.
+  assert.doesNotMatch(actions, /(IllegalStateException|debugLog)\([^)]*\$\{?expected(?!\.length)/);
 });
 
 test('Android: session token interceptor, device id echoed, keyboard check sees windows, unset permission', () => {

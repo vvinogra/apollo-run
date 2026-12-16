@@ -205,24 +205,63 @@ object ApolloActions {
         return node.text?.toString() ?: ""
     }
 
+    /** The text field that has input focus now, or null. */
+    fun focusedField(): AccessibilityNodeInfo? = focusedTextField()
+
     /**
-     * After typing, waits up to 1s for the focused field to read [expected]. If it ends up holding
-     * the same characters in another order (keys delivered out of order), sets [expected] with one
-     * ACTION_SET_TEXT. Any other difference (an input filter, a formatter, a length limit) is the
-     * app's doing and is left alone.
+     * Puts [text] into [field] in one go with ACTION_SET_TEXT: no keyboard, no clipboard. For a long
+     * text in an empty field, where `input text` (key by key) lost the end of the text and the
+     * clipboard path would leave the user's clipboard empty.
      */
-    fun repairTypedText(expected: String) {
-        val deadline = now() + 1_000
-        var actual = focusedFieldText() ?: return
-        while (actual != expected && now() < deadline) {
-            SystemClock.sleep(100)
-            actual = focusedFieldText() ?: return
+    fun setFieldText(field: AccessibilityNodeInfo, text: String) {
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            "ACTION_SET_TEXT was refused by the focused field (${field.className})"
         }
-        if (actual == expected || actual.length != expected.length) return
-        if (actual.toList().sorted() != expected.toList().sorted()) return
-        debugLog("repairTypedText: keys arrived out of order; setting the text")
+    }
+
+    /**
+     * After typing into the empty [field] (the one focused before typing), waits for it to read
+     * [expected] (1 s, more for long text). Two kinds of keyboard trouble are put right with one
+     * ACTION_SET_TEXT: the same characters in another order (keys delivered out of order) and a
+     * missing end (keys dropped at the end of the text). A field that declares a length limit and
+     * kept only the start of [expected] throws instead, so the agent hears that the value was cut
+     * off. The message gives counts only (the text may be a secret). Nothing is checked once focus
+     * has moved to another field (auto-advance), in a password field, or when [field] is null, and
+     * any other difference (a formatter, a filter) is the app's doing and is left alone.
+     */
+    fun repairTypedText(field: AccessibilityNodeInfo?, expected: String) {
+        if (field == null) return
+        val actual = awaitFieldText(field, expected, 1_000L + minOf(2_000L, expected.length * 10L)) ?: return
+        if (actual == expected) return
+        val prefix = actual.length < expected.length && expected.startsWith(actual)
+        val limit = field.maxTextLength // -1: none declared (TextView reports its LengthFilter)
+        if (prefix && limit in 0 until expected.length && actual.length >= limit) {
+            throw IllegalStateException(
+                "the field kept only the first ${actual.length} of the ${expected.length} characters typed (it allows $limit)"
+            )
+        }
+        val reordered = actual.length == expected.length && actual.toList().sorted() == expected.toList().sorted()
+        val cutOff = prefix && actual.isNotEmpty()
+        if (!reordered && !cutOff) return
+        debugLog("repairTypedText: ${if (reordered) "keys arrived out of order" else "the end of the text was lost"} (${actual.length} of ${expected.length} characters); setting the text")
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, expected) }
-        focusedTextField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    /**
+     * [field]'s text once it reads [expected] or [timeoutMs] passed. Null when it cannot be checked:
+     * focus moved to another field, or the field is a password field.
+     */
+    private fun awaitFieldText(field: AccessibilityNodeInfo, expected: String, timeoutMs: Long): String? {
+        val deadline = now() + timeoutMs
+        while (true) {
+            val node = focusedTextField() ?: return null
+            if (node != field || node.isPassword) return null
+            val actual = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) "" else node.text?.toString() ?: ""
+            if (actual == expected || now() >= deadline) return actual
+            SystemClock.sleep(100)
+        }
     }
 
     private val KEYS = mapOf(

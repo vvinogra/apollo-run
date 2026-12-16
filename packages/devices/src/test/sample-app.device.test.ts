@@ -122,6 +122,35 @@ test('sample app on Android: input_text with clear replaces the text while the k
   }
 });
 
+test('sample app on Android: long text arrives whole; a field that keeps less is reported', { skip }, async () => {
+  await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
+  const driver = await new AndroidDriver({
+    device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
+    helperInstall: { consent: true },
+  }).start();
+  try {
+    await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
+    let obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email'));
+    // Over 40 characters: set in one go instead of typed key by key (AndroidWorld lost the end of
+    // a recipe's text that way).
+    const long = 'Mix the flour and sugar, add two eggs, stir well, then bake at 180 degrees for 25 minutes until golden brown.';
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'email')) });
+    await driver.perform({ type: 'input_text', text: long, clear: true });
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'email' && n.text === long));
+    assert.equal(byId(obs, 'email').text, long);
+    await driver.perform({ type: 'hide_keyboard' }).catch(() => undefined);
+
+    // The code field keeps 6 characters: typing 10 is an error that says so, and the field keeps 6.
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'code'));
+    await driver.perform({ type: 'tap', target: centre(byId(obs, 'code')) });
+    await assert.rejects(driver.perform({ type: 'input_text', text: 'ABCDEFGHIJ', clear: true }), /kept only the first 6 of the 10 characters typed \(it allows 6\)/);
+    obs = await observeUntil(driver, (o) => o.hierarchy.some((n) => n.id === 'code' && n.text === 'ABCDEF'));
+    assert.equal(byId(obs, 'code').text, 'ABCDEF');
+  } finally {
+    await driver.dispose();
+  }
+});
+
 test('sample app on Android: checked state only on checkable nodes, editable and hint (appolo-gmd.1)', { skip }, async () => {
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({

@@ -244,7 +244,10 @@ export class AndroidDriver extends GrpcDriverBase {
   private async startOnFreePort(signal: AbortSignal, keepPort: boolean): Promise<void> {
     const tried = new Set<number>();
     for (let attempt = 0; ; attempt++) {
-      if (!(keepPort && attempt === 0)) this.port = await this.forwardFreePort(signal, tried);
+      // Reuse the port only while it is still this driver's forward and allocation: an earlier
+      // restart that moved port and then failed may have given it up.
+      const reuse = keepPort && attempt === 0 && this.forwardedPort === this.port && this.ports.get(this.serial) === this.port;
+      if (!reuse) this.port = await this.forwardFreePort(signal, tried);
       tried.add(this.port);
       this.assertAlive();
       this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
@@ -384,7 +387,10 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
-    await this.stopInstrumentation(5_000, signal);
+    // A live old host would race the new one for UiAutomation.
+    if (!(await this.stopInstrumentation(5_000, signal))) {
+      throw new DriverStopError(this.serial, `the instrumentation (${ANDROID_DRIVER_PACKAGE}) was still running after 5000 ms`);
+    }
     await this.startOnFreePort(signal, true);
   }
 

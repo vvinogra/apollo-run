@@ -30,11 +30,14 @@ command -v node > /dev/null || die "node not found (Node 22.12+ is needed)"
 adb -s "$SERIAL" get-state > /dev/null 2>&1 || die "$SERIAL is not running: start it with -grpc 8554 (README, step 2)"
 mcp_agent=0
 summarize_only=0
+prev=
 for arg in "$@"; do
   case "$arg" in
-    --agent=claude_mcp) mcp_agent=1 ;;
-    --summarize_only | --summarize_only=true) summarize_only=1 ;;
+    -agent=claude_mcp | --agent=claude_mcp) mcp_agent=1 ;;
+    claude_mcp) case "$prev" in -agent | --agent) mcp_agent=1 ;; esac ;;
+    -summarize_only | --summarize_only | -summarize_only=[tT1]* | --summarize_only=[tT1]*) summarize_only=1 ;;
   esac
+  prev="$arg"
 done
 # --agent=claude_mcp runs a signed-in `claude` CLI, which brings its own credentials.
 if [ "$mcp_agent" = 0 ] && [ "$summarize_only" = 0 ] &&

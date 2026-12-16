@@ -6,8 +6,8 @@
 #
 # Builds the iOS XCUITest driver.
 #   scripts/build-drivers-ios.sh                      simulator build (unsigned)
-#   scripts/build-drivers-ios.sh --universal          simulator build for Apple silicon and Intel Macs
-#                                                     (what the npm package ships)
+#   scripts/build-drivers-ios.sh --universal          simulator build for Apple silicon and Intel Macs,
+#                                                     optimized and stripped (what the npm package ships)
 #   scripts/build-drivers-ios.sh --device             signed build for real devices; needs
 #                                                     APPOLO_IOS_TEAM_ID (your Apple team id)
 #   scripts/build-drivers-ios.sh --device --unsigned  device build without signing (CI compile check)
@@ -174,7 +174,14 @@ if [[ "$MODE" == device ]]; then
 fi
 
 ARCH_SETTINGS=()
-if [[ "$UNIVERSAL" == yes ]]; then ARCH_SETTINGS=(ONLY_ACTIVE_ARCH=NO "ARCHS=arm64 x86_64"); fi
+# The shipped runner: both slices, optimized, dead code and symbols stripped (a Debug test bundle
+# with gRPC and SwiftNIO is ~150 MB; Xcode strips and then signs, so the bundle stays valid).
+if [[ "$UNIVERSAL" == yes ]]; then
+  ARCH_SETTINGS=(ONLY_ACTIVE_ARCH=NO "ARCHS=arm64 x86_64"
+    SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule GCC_OPTIMIZATION_LEVEL=s
+    ENABLE_TESTABILITY=NO DEAD_CODE_STRIPPING=YES
+    DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES COPY_PHASE_STRIP=YES STRIP_STYLE=non-global)
+fi
 rm -rf "$DERIVED_DATA_PATH"
 xcodebuild \
   -project "$PROJECT_PATH" \

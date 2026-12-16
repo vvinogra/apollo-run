@@ -7,10 +7,7 @@ import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writ
 import * as http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-<<<<<<< HEAD
-=======
 import { fileURLToPath } from 'node:url';
->>>>>>> origin/main
 import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import { DeviceResetError, parseHierarchy, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type UiNode } from '@apollo-run/devices';
 import { findWorkspace } from '@apollo-run/spec';

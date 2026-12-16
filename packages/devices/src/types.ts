@@ -191,6 +191,11 @@ export interface Driver {
   startLogCapture?(path: string): Promise<void>;
   stopLogCapture?(): Promise<void>;
   /**
+   * The process ids an app runs as now (Android `pidof`; empty when it is not running), so a log
+   * reader can keep the app's lines. Optional; Android implements it.
+   */
+  appProcessIds?(appId: string, signal?: AbortSignal): Promise<number[]>;
+  /**
    * Keep device commands inside one app (the app under test) for the rest of
    * this lease: package operands and deep links outside it are refused.
    * `undefined` lifts the lock. Optional; Android implements it.

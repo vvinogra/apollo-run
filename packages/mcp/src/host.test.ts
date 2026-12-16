@@ -3,7 +3,7 @@
 // must work without one. Runs share the pool, with a scripted fake model only where a run is needed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, fakeLlm, loginApp, reply, SHOP_APP, type FakeAppSpec, type FakeStep } from '@appolo/agent/testing';
@@ -75,6 +75,8 @@ interface WorldOptions {
   beforeRelease?: () => Promise<void>;
   /** The fake app each leased driver runs (default: loginApp). */
   app?: () => FakeAppSpec;
+  /** Adds to or changes each leased driver (log capture, process ids). */
+  driver?: (app: FakeApp) => void;
 }
 
 const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
@@ -119,6 +121,7 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
         w.locks.push({ appId, schemes: [...(o?.allowedSchemes ?? [])] });
       };
       Object.assign(app, { device: { ...device }, setLockedPackage });
+      opts.driver?.(app);
       leases.set(device.id, app);
       w.drivers.push(app);
       return app;
@@ -1557,4 +1560,107 @@ test('host-agent: Baidu and OpenWnn are keyboards, as Gboard and SwiftKey are', 
     assert.ok(IME_PACKAGE.test(pkg), pkg);
   }
   for (const pkg of ['com.baidu.searchbox', 'com.example.shop', 'jp.co.omronsoft.openwnnx', 'com.android.systemui']) assert.ok(!IME_PACKAGE.test(pkg), pkg);
+});
+
+// ---- logs (appolo-q7y.1) ----
+
+const APP_PID = 4242;
+const logLine = (pid: number, level: string, tag: string, msg: string): string => `12-15 21:00:00.123  ${pid}  ${pid} ${level} ${tag}: ${msg}\n`;
+
+/** A fake log capture: startLogCapture writes `initial` to the file; `append` adds lines later. */
+function fakeLogs(initial = ''): { decorate: (app: FakeApp) => void; append: (text: string) => Promise<void>; file: () => string | undefined; stopped: () => number } {
+  let file: string | undefined;
+  let stops = 0;
+  return {
+    decorate: (app) => {
+      Object.assign(app, {
+        startLogCapture: async (p: string) => {
+          file = p;
+          await writeFile(p, initial);
+        },
+        stopLogCapture: async () => {
+          stops++;
+        },
+        appProcessIds: async (appId: string) => (appId === SHOP_APP ? [APP_PID] : []),
+      });
+    },
+    append: async (text) => {
+      assert.ok(file, 'log capture started');
+      await appendFile(file, text);
+    },
+    file: () => file,
+    stopped: () => stops,
+  };
+}
+
+test('logs: the app\'s lines since the last act, its crash, masked; other processes left out; the capture ends with the session', async (t) => {
+  const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'before the act'));
+  const w = await world(t, { '.appolo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });
+  const session = await acquire(w);
+  const { out: first } = await call<{ lines: string[]; capture: string | null; app: string }>(w, 'logs', { session });
+  assert.equal(first.capture, null);
+  assert.equal(first.app, SHOP_APP);
+  assert.deepEqual(first.lines.map((l) => l.replace(/^.*: /, '')), ['before the act']);
+
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(obs.observation.elements, 'Email') } } });
+  await logs.append(
+    logLine(APP_PID, 'D', 'Http', 'GET /me Authorization: Bearer abcdefghijklmnop123') +
+      logLine(APP_PID, 'D', 'Auth', `login password=${PASSWORD} token eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.sig`) +
+      logLine(999, 'I', 'OtherApp', 'not ours') +
+      logLine(1000, 'I', 'ActivityManager', `Start proc 5151:${SHOP_APP}:sync/u0a12 for service`) +
+      logLine(5151, 'W', 'Sync', 'second process') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', 'FATAL EXCEPTION: main') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', `Process: ${SHOP_APP}, PID: ${APP_PID}`) +
+      logLine(999, 'I', 'OtherApp', 'interleaved') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', 'java.lang.IllegalStateException: cart is null') +
+      logLine(APP_PID, 'E', 'AndroidRuntime', '\tat com.example.shop.Cart.total(Cart.kt:42)'),
+  );
+  await logs.append('12-15 21:00:00.123  5151  5151 W Sync: half a li');
+  const { out } = await call<{ lines: string[]; matched: number; crashes: { text: string }[] }>(w, 'logs', { session });
+  assert.doesNotMatch(out.lines.join('\n'), /half a li/, 'a line still being written is read next time');
+  const all = out.lines.join('\n');
+  assert.doesNotMatch(all, /before the act/, 'since the last act');
+  assert.doesNotMatch(all, /not ours|interleaved/);
+  assert.match(all, /second process/, 'a process the log says the app started');
+  assert.match(all, /Start proc 5151/, 'a system line naming the app');
+  assert.doesNotMatch(all, new RegExp(PASSWORD));
+  assert.doesNotMatch(all, /abcdefghijklmnop123|eyJhbGci/);
+  assert.match(all, /Authorization: Bearer \*\*\*|Authorization: \*\*\*/);
+  assert.equal(out.crashes.length, 1);
+  assert.match(out.crashes[0]!.text, /FATAL EXCEPTION[\s\S]*cart is null[\s\S]*Cart\.kt:42/);
+  assert.doesNotMatch(out.crashes[0]!.text, /interleaved/);
+
+  const { out: filtered } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'session', minLevel: 'error', match: 'cart' });
+  assert.equal(filtered.lines.length, 2, 'the error line and its stack line');
+  assert.match(filtered.lines[0]!, /cart is null/);
+  assert.match(filtered.lines[1]!, /Cart\.kt:42/);
+  await logs.append('ne\n');
+  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['half a line'], 'the rest of the line, from the second process the log named earlier');
+  const { out: none } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  assert.deepEqual(none.lines, []);
+
+  await refused(w, 'logs', { session, scope: 'all' }, /leave-app or other-apps opt-in/);
+  const file = logs.file()!;
+  await call(w, 'release_device', { session });
+  assert.equal(logs.stopped(), 1);
+  await assert.rejects(stat(path.dirname(file)), /ENOENT/, 'the log directory is deleted');
+});
+
+test('logs: every app\'s lines with the leave-app opt-in; a driver without log capture says so', async (t) => {
+  const logs = fakeLogs(logLine(999, 'I', 'OtherApp', 'someone else'));
+  const w = await world(t, {}, { userConfig: 'allow: [leave-app]\n', driver: logs.decorate });
+  const session = await acquire(w);
+  const { out } = await call<{ lines: string[]; app: string | null }>(w, 'logs', { session, scope: 'all', since: 'session' });
+  assert.equal(out.app, SHOP_APP);
+  assert.match(out.lines.join('\n'), /someone else/);
+  await call(w, 'release_device', { session });
+
+  const plain = await world(t);
+  const s2 = await acquire(plain);
+  const { out: off } = await call<{ lines: string[]; capture: string | null }>(plain, 'logs', { session: s2 });
+  assert.match(off.capture ?? '', /cannot capture device logs/);
+  assert.deepEqual(off.lines, []);
+  await call(plain, 'act', { session: s2, action: { type: 'wait', seconds: 0.01 } });
 });

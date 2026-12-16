@@ -91,8 +91,19 @@ test('device port already bound: the instrumentation exits on bind and the drive
     if (instr.length < 2) {
       const first = instr[0]!;
       if (!first.hasExited()) {
-        first.stdout.write('INSTRUMENTATION_RESULT: shortMsg=java.net.BindException\n');
-        first.stdout.write('java.net.BindException: bind failed: EADDRINUSE (Address already in use) at libcore.io.IoBridge.bind\n');
+        // As `am instrument -r` prints it: the bind error, then JUnit's stack and failure tail, so
+        // the error is far above the last few lines.
+        first.stdout.write([
+          'INSTRUMENTATION_STATUS: stack=java.io.IOException: Failed to bind to address 0.0.0.0/0.0.0.0:47100',
+          'Caused by: java.net.BindException: bind failed: EADDRINUSE (Address already in use)',
+          '\tat libcore.io.IoBridge.bind(IoBridge.java:178)',
+          ...Array.from({ length: 40 }, (_, i) => `\tat io.grpc.netty.NettyServer.start(NettyServer.java:${200 + i})`),
+          'INSTRUMENTATION_STATUS_CODE: -2',
+          'INSTRUMENTATION_RESULT: stream=',
+          'FAILURES!!!',
+          'Tests run: 1,  Failures: 1',
+          'INSTRUMENTATION_CODE: -1',
+        ].join('\n') + '\n');
         setTimeout(() => first.exit(1), 5);
       }
       return { success: false, message: 'not ready', screenWidth: 0, screenHeight: 0 };

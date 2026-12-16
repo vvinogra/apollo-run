@@ -59,7 +59,9 @@ Your API key stays in your shell: the scripts read it from the environment and n
    ```
 
    It takes several hours (each task is a few minutes). Stop it any time with Ctrl-C: the next run
-   with the same `--output_dir` skips the tasks already scored.
+   with the same `--output_dir` skips the tasks already scored and runs again the ones that ended in
+   a harness error. If the emulator goes away for good, the run stops; restart the emulator and run
+   the same command to carry on.
 
 ## Results
 
@@ -80,10 +82,10 @@ checkout, because appolo does not trust a models config inside its own checkout)
 | `--models_file` | | A full appolo models config instead (roles, providers, pricing) |
 | `--profile` | `flash` | appolo agent profile (`pro` adds the validator and verifier) |
 | `--n_task_combinations` | 1 | Random parameter sets per task |
-| `--seed` | 30 | Seed for task parameters |
+| `--seed` | 30 | Seed for task parameters, as AndroidWorld's `run.py --seed` uses it |
 | `--step_factor` | 10 | Action cap = complexity x this |
 | `--max_cost_usd_per_task` | 1 | appolo cost cap per task |
-| `--max_total_cost_usd` | 50 | Stop starting tasks past this total |
+| `--max_total_cost_usd` | 50 | Stop starting tasks past this total, counting what earlier runs into the same `--output_dir` spent |
 | `--agent` | `appolo` | `claude_mcp`: headless Claude Code drives the device through appolo's MCP host tools instead (needs the `claude` CLI signed in) |
 | `--num_shards`, `--shard_index` | 1, 0 | Split the task list over several emulators (`AW_SERIAL=emulator-5556 ... --grpc_port=8556`, each started with its own `-grpc` port) |
 

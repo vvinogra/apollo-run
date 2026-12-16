@@ -270,6 +270,25 @@ test('providers without native structured output get the schema in the instructi
   assert.equal(r.usage.costUsd, 0, 'local models are free');
 });
 
+test('Anthropic without native structured output sends no output spec and parses the JSON reply', async () => {
+  // Anthropic's grammar compiler rejects large schemas (HTTP 400), so with structuredOutputs off the
+  // schema goes in the instructions only. Other providers keep their JSON mode (the case above).
+  const fake = fakeFactory({ 'anthropic/m': [{ text: '```json\n{"act":"tap","x":1,"y":2}\n```' }] }, { structuredOutputs: false });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  const r = await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.equal(r.value.act, 'tap');
+  assert.equal(fake.calls[0]!.options.responseFormat, undefined, 'no output spec sent');
+  const sys = fake.calls[0]!.options.prompt.find((m) => m.role === 'system');
+  assert.ok(sys && typeof sys.content === 'string' && sys.content.includes('"enum":["tap","type"]'), 'schema in the instructions');
+});
+
+test('Anthropic with native structured output still sends the output spec', async () => {
+  const fake = fakeFactory({ 'anthropic/m': [{ text: '{"act":"tap","x":1,"y":2}' }] }, { structuredOutputs: true });
+  const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });
+  await client.generateStructured({ role: 'planner', schema: Action, messages: [{ role: 'user', content: 'x' }], signal: signal() });
+  assert.equal(fake.calls[0]!.options.responseFormat?.type, 'json');
+});
+
 test('anthropic-style prompt caching marks the system prompt and flagged messages', async () => {
   const fake = fakeFactory({ 'anthropic/m': [{ text: 'ok' }] }, { cacheStyle: 'anthropic' });
   const client = new LlmClient({ config: { default: 'anthropic/m' }, env: {}, modelFactory: fake.factory });

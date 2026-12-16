@@ -2435,7 +2435,7 @@ test('the reason of a test skipped for the platform is scrubbed in junit.xml, su
   assert.doesNotMatch(w.stdout.text, /hunter2-secret/);
 });
 
-test('--platform reaches the device pool, so the other platform is never discovered', async (t) => {
+test('--platform reaches the device pool, which then skips the other platform in discovery', async (t) => {
   const w = await world(t, { '.appolo/tests/a.yaml': TEST_YAML('A') });
   const seen: (string | undefined)[] = [];
   const base = w.deps.createPool!;

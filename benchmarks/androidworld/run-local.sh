@@ -28,7 +28,17 @@ command -v adb > /dev/null || die "adb not found: add <Android SDK>/platform-too
 command -v node > /dev/null || die "node not found (Node 22.12+ is needed)"
 [ "$PORT" != "$SERIAL" ] || die "AW_SERIAL must be an emulator (emulator-<port>), got $SERIAL"
 adb -s "$SERIAL" get-state > /dev/null 2>&1 || die "$SERIAL is not running: start it with -grpc 8554 (README, step 2)"
-if [ -z "${ANTHROPIC_API_KEY:-}${OPENAI_API_KEY:-}${GEMINI_API_KEY:-}${GOOGLE_GENERATIVE_AI_API_KEY:-}" ]; then
+mcp_agent=0
+summarize_only=0
+for arg in "$@"; do
+  case "$arg" in
+    --agent=claude_mcp) mcp_agent=1 ;;
+    --summarize_only | --summarize_only=true) summarize_only=1 ;;
+  esac
+done
+# --agent=claude_mcp runs a signed-in `claude` CLI, which brings its own credentials.
+if [ "$mcp_agent" = 0 ] && [ "$summarize_only" = 0 ] &&
+  [ -z "${ANTHROPIC_API_KEY:-}${OPENAI_API_KEY:-}${GEMINI_API_KEY:-}${GOOGLE_GENERATIVE_AI_API_KEY:-}" ]; then
   die "no LLM key in the environment: export ANTHROPIC_API_KEY (or OPENAI_API_KEY / GEMINI_API_KEY) first"
 fi
 
@@ -57,9 +67,12 @@ if [ ! -x "$AW_HOME/venv/bin/python" ] || [ "$(cat "$AW_HOME/installed-sha" 2>/d
 fi
 
 # 3. One-time app setup per emulator (AndroidWorld's own --perform_emulator_setup).
-SETUP_MARK="$AW_HOME/setup-done-$(adb -s "$SERIAL" emu avd name 2>/dev/null | head -1 | tr -cd 'A-Za-z0-9._-')"
+AVD="$( (adb -s "$SERIAL" emu avd name 2>/dev/null || true) | head -1 | tr -cd 'A-Za-z0-9._-')"
+SETUP_MARK="$AW_HOME/setup-done-${AVD:-$PORT}"
 setup=()
-if [ "${AW_SETUP:-}" = 1 ] || [ ! -f "$SETUP_MARK" ]; then setup=(--perform_emulator_setup); fi
+if [ "$summarize_only" = 0 ] && { [ "${AW_SETUP:-}" = 1 ] || [ ! -f "$SETUP_MARK" ]; }; then
+  setup=(--perform_emulator_setup)
+fi
 
 # AndroidWorld reads and writes app databases, which needs a root adbd (Google APIs images allow it;
 # Google Play images do not).

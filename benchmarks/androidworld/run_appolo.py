@@ -27,6 +27,7 @@ Writes <output_dir>/results.jsonl (one line per task episode) and <output_dir>/s
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -38,7 +39,7 @@ import sys
 import textwrap
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from absl import app
 from absl import flags
@@ -87,7 +88,12 @@ _OUTPUT_DIR = flags.DEFINE_string(
     'a models config inside the workspace or its checkout.',
 )
 
-_ANSWER_RE = re.compile(r'ANSWER:\s*(.+?)\s*(?:$|["\n\\])', re.MULTILINE)
+# The answer line the goal asks for. Matched on decoded JSON strings, not raw JSON text, so quotes
+# and backslashes in the answer survive. A line that starts with it wins over one that has it later.
+_ANSWER_LINE_RE = re.compile(r'^[\s>*_`-]*ANSWER:\s*(.+?)\s*$', re.MULTILINE)
+_ANSWER_ANY_RE = re.compile(r'ANSWER:\s*(.+?)\s*$', re.MULTILINE)
+# The instruction itself, echoed wherever appolo records the step text.
+_ANSWER_PLACEHOLDERS = ('<the answer>', '&lt;the answer&gt;')
 
 
 # What the agent may do beyond appolo's default policy. AndroidWorld tasks start on the home screen
@@ -127,19 +133,68 @@ def _write_workspace(ws: pathlib.Path, name: str, goal: str, max_actions: int, t
   (ws / 'tests' / 'task.yaml').write_text(json.dumps(test, indent=2), encoding='utf-8')
 
 
+def _clean_answer(value: str) -> str:
+  v = value.strip()
+  for _ in range(3):  # Markdown emphasis, code ticks and quotes around the answer, in any order.
+    v = v.strip().strip('*_`').strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
+      v = v[1:-1]
+  return v.strip()
+
+
+def _answers_in(text: str) -> list[str]:
+  found = [m.group(1) for m in _ANSWER_LINE_RE.finditer(text)]
+  if not found:
+    found = [m.group(1) for m in _ANSWER_ANY_RE.finditer(text)]
+  answers = []
+  for raw in found:
+    value = _clean_answer(raw)
+    if value and not value.startswith(_ANSWER_PLACEHOLDERS):
+      answers.append(value)
+  return answers
+
+
+def _strings(obj) -> Iterator[str]:
+  if isinstance(obj, str):
+    yield obj
+  elif isinstance(obj, dict):
+    for v in obj.values():
+      yield from _strings(v)
+  elif isinstance(obj, list):
+    for v in obj:
+      yield from _strings(v)
+
+
+def _json_documents(path: pathlib.Path) -> Iterator[object]:
+  try:
+    text = path.read_text(encoding='utf-8', errors='replace')
+  except OSError:
+    return
+  chunks = text.splitlines() if path.suffix == '.jsonl' else [text]
+  for chunk in chunks:
+    try:
+      yield json.loads(chunk)
+    except ValueError:
+      continue
+
+
 def _find_answer(artifacts: pathlib.Path) -> str | None:
+  """The agent's "ANSWER: ..." line: from the test's final message (the done reason) if it has one,
+  else the last one anywhere in appolo's JSON artifacts (events in the order they happened)."""
+  for doc in _json_documents(artifacts / 'summary.json'):
+    for test in (doc.get('tests') or []) if isinstance(doc, dict) else []:
+      answers = _answers_in(str(test.get('message') or ''))
+      if answers:
+        return answers[-1]
   found = None
   for path in sorted(artifacts.rglob('*')):
-    if not path.is_file() or path.suffix not in ('.json', '.md', '.jsonl', '.txt'):
+    if not path.is_file() or path.suffix not in ('.json', '.jsonl'):
       continue
-    try:
-      text = path.read_text(encoding='utf-8', errors='replace')
-    except OSError:
-      continue
-    for m in _ANSWER_RE.finditer(text):
-      value = m.group(1).strip().strip('"').strip()
-      if value and not value.startswith('<the answer>'):  # Not the instruction echoed in the step text.
-        found = value
+    for doc in _json_documents(path):
+      for text in _strings(doc):
+        answers = _answers_in(text)
+        if answers:
+          found = answers[-1]
   return found
 
 
@@ -175,9 +230,14 @@ def _run_appolo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path,
   env = dict(os.environ, APPOLO_ALLOW_HELPER_INSTALL='1')
   started = time.monotonic()
   with open(artifacts.parent / 'appolo.log', 'w', encoding='utf-8') as log:
-    proc = subprocess.run(cmd, cwd=ws, env=env, stdout=log, stderr=subprocess.STDOUT,
-                          timeout=timeout_s + 300, check=False)
-  return proc.returncode, time.monotonic() - started
+    try:
+      code = subprocess.run(cmd, cwd=ws, env=env, stdout=log, stderr=subprocess.STDOUT,
+                            timeout=timeout_s + 300, check=False).returncode
+    except subprocess.TimeoutExpired:
+      # appolo enforces timeout_s itself; this is a hang. Score the device as it is.
+      log.write(f'\n[harness] appolo did not exit within {timeout_s + 300} s; killed\n')
+      code = -1
+  return code, time.monotonic() - started
 
 
 _CLAUDE_PROMPT = """You are being evaluated on an Android task. Drive the Android emulator {serial} with the
@@ -196,10 +256,11 @@ def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal
                     max_actions: int, timeout_s: int) -> dict:
   """Runs one task with headless Claude Code driving the device through appolo's MCP host tools."""
   artifacts.mkdir(parents=True, exist_ok=True)
-  config_home = ws / 'xdg'
+  # The MCP server takes the host-mode opt-ins only from the user-level config, and ignores one
+  # inside its workspace (ws), so the config home sits next to the workspace, not in it.
+  # other-apps: a session with no app of its own (AndroidWorld tasks span several apps).
+  config_home = ws.parent / 'xdg'
   (config_home / 'appolo').mkdir(parents=True, exist_ok=True)
-  # The MCP server takes the host-mode opt-ins only from the user-level config. other-apps: a
-  # session with no app of its own (AndroidWorld tasks span several apps).
   allow = ', '.join((*ALLOW, 'other-apps'))
   (config_home / 'appolo' / 'config.yaml').write_text(f'allow: [{allow}]\n', encoding='utf-8')
   mcp_server = str(pathlib.Path(_APPOLO_BIN.value).resolve().parents[2] / 'mcp' / 'dist' / 'bin.js')
@@ -262,11 +323,22 @@ def _adb(serial: str, *args: str) -> str:
   return out
 
 
-def _has_ui(env) -> bool:
+def _forwarder_alive(env, wait_s: float = 1.5) -> bool:
+  """True if AndroidWorld's accessibility forwarder sent a new tree within wait_s.
+
+  The forwarder sends the tree every 100 ms while it is bound. env.get_state() is no proof: the
+  wrapper keeps the last tree it got since the episode's reset, so a silent forwarder still shows
+  the old screen, and with no tree at all AndroidWorld re-initialises android_env by itself (and
+  so turns Wi-Fi back on). Count the trees the wrapper accumulates instead.
+  """
   try:
-    return bool(env.get_state().ui_elements)
+    wrapper = env.controller.env
+    before = len(wrapper.accumulate_new_extras().get('accessibility_tree', ()))
+    time.sleep(wait_s)
+    after = len(wrapper.accumulate_new_extras().get('accessibility_tree', ()))
   except Exception:  # pylint: disable=broad-exception-caught
     return False
+  return after > before
 
 
 def _ensure_a11y(env, serial: str) -> str:
@@ -286,8 +358,7 @@ def _ensure_a11y(env, serial: str) -> str:
     if not _adb(serial, 'pidof', 'app.appolo.android'):
       break
     time.sleep(0.5)
-  time.sleep(1.0)
-  if _has_ui(env):
+  if _forwarder_alive(env):
     return 'ok'
   # pylint: disable=protected-access
   port = None
@@ -305,14 +376,17 @@ def _ensure_a11y(env, serial: str) -> str:
          '--ei', 'port', str(port), '-n', _FORWARDER_FLAGS)
     _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
          '-n', _FORWARDER_FLAGS)
-    for _ in range(10):
-      time.sleep(1.0)
-      if _has_ui(env):
+    for _ in range(8):
+      if _forwarder_alive(env, wait_s=1.0):
         return 'rebound'
   print('  a11y: forwarder did not come back after the rebind; falling back to a full refresh', flush=True)
   env.controller.refresh_env()
   time.sleep(2.0)
   return 'full_refresh'
+
+
+class DeviceLostError(RuntimeError):
+  """The emulator did not come back: every later task would fail the same way, so the run stops."""
 
 
 def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
@@ -343,7 +417,7 @@ def _prepare_device(env, serial: str) -> str:
   was_offline = subprocess.run([_ADB_PATH.value, '-s', serial, 'get-state'], capture_output=True, text=True,
                                timeout=30, check=False).stdout.strip() != 'device'
   if not _wait_for_device(serial):
-    raise RuntimeError(f'{serial} did not come back online')
+    raise DeviceLostError(f'{serial} did not come back online')
   if was_offline:
     # android_env's own adb and gRPC connections do not survive the device going offline.
     env.controller.refresh_env()
@@ -352,10 +426,29 @@ def _prepare_device(env, serial: str) -> str:
   return _ensure_a11y(env, serial)
 
 
+def _instance_seed(name: str, instance: int) -> int:
+  """AndroidWorld's per-instance seed (suite_utils), so --seed picks the same parameters as run.py."""
+  digest = hashlib.sha256(f'{_SEED.value}_{name}_{instance}'.encode()).hexdigest()
+  return int(digest, 16) % (2**32)
+
+
+def _read_results(path: pathlib.Path) -> list[dict]:
+  if not path.exists():
+    return []
+  return [json.loads(l) for l in path.read_text(encoding='utf-8').splitlines() if l.strip()]
+
+
+def _latest_per_episode(rows: list[dict]) -> list[dict]:
+  """results.jsonl only grows: a resumed run appends a new row for an episode that had errored."""
+  latest = {}
+  for r in rows:
+    latest[(r['task'], r['instance'])] = r
+  return list(latest.values())
+
+
 def _main() -> None:
   from android_world import registry
   from android_world.env import env_launcher
-  from android_world.task_evals.information_retrieval import information_retrieval
 
   out = pathlib.Path(_OUTPUT_DIR.value).resolve()
   out.mkdir(parents=True, exist_ok=True)
@@ -384,14 +477,31 @@ def _main() -> None:
   names = names[_SHARD_INDEX.value::_NUM_SHARDS.value]
 
   results_path = out / 'results.jsonl'
-  done = set()
-  if results_path.exists():  # Resume: skip episodes already scored.
-    for line in results_path.read_text(encoding='utf-8').splitlines():
-      if line.strip():
-        r = json.loads(line)
-        done.add((r['task'], r['instance']))
+  previous = _read_results(results_path)
+  # Resume: skip episodes already scored; run again the ones that ended in a harness error.
+  done = {(r['task'], r['instance']) for r in _latest_per_episode(previous) if not r.get('error')}
+  # The total cap covers what earlier runs into this output directory already spent.
+  total_cost = sum(float(r.get('cost_usd') or 0.0) for r in previous)
 
-  total_cost = 0.0
+  try:
+    _run_episodes(env, serial, suite, names, out, models, done, total_cost)
+  except DeviceLostError as e:
+    _write_summary(out)
+    raise SystemExit(f'Stopping: {e}. Restart the emulator and run the same command again to resume.') from e
+  finally:
+    try:
+      env.close()
+    except Exception:  # pylint: disable=broad-exception-caught
+      traceback.print_exc()
+
+
+def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, models: pathlib.Path,
+                  done: set[tuple[str, int]], total_cost: float) -> None:
+  from android_world import constants
+  from android_world.task_evals.information_retrieval import information_retrieval
+
+  results_path = out / 'results.jsonl'
+
   started = time.monotonic()
   for name in names:
     for instance in range(_N_COMBINATIONS.value):
@@ -402,14 +512,17 @@ def _main() -> None:
         why = 'time budget' if over_time else f'total cost ${total_cost:.2f}'
         print(f'Stopping before {name} #{instance}: {why} reached the cap.', flush=True)
         _write_summary(out)
-        env.close()
         return
-      random.seed(f'{_SEED.value}:{name}:{instance}')
       task_type = suite[name]
-      record = {'task': name, 'instance': instance}
+      seed = _instance_seed(name, instance)
+      record = {'task': name, 'instance': instance, 'seed': seed}
       task = None
       try:
+        # As AndroidWorld's suite_utils._instantiate_task does it.
+        task_type.set_device_time(env)
+        random.seed(seed)
         params = task_type.generate_random_params()
+        params[constants.EpisodeConstants.SEED] = seed
         task = task_type(params)
         is_answer = isinstance(task, information_retrieval.InformationRetrieval)
         max_actions = max(1, int(round(task.complexity * _STEP_FACTOR.value)))
@@ -431,6 +544,7 @@ def _main() -> None:
             task.tear_down(env)
           except Exception:  # pylint: disable=broad-exception-caught
             pass
+          task.initialized = False  # tear_down clears it only when it gets to the end.
           time.sleep(5)
           env.reset(go_home=True)
           task.initialize_task(env)
@@ -449,8 +563,7 @@ def _main() -> None:
 
         # appolo's driver holds UiAutomation, which mutes other accessibility services (AndroidWorld
         # reads the screen through its forwarder app). Make sure it is gone before scoring.
-        subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'am', 'force-stop', 'app.appolo.android'],
-                       capture_output=True, timeout=30, check=False)
+        _stop_driver(serial)
         record['a11y'] = _ensure_a11y(env, serial)
 
         if is_answer:
@@ -459,10 +572,13 @@ def _main() -> None:
           env.interaction_cache = answer or ''
         score = float(task.is_successful(env))
         record['success'] = score
+      except DeviceLostError:
+        raise
       except Exception as e:  # pylint: disable=broad-exception-caught
         record['success'] = 0.0
         record['error'] = f'{type(e).__name__}: {e}'
         traceback.print_exc()
+        _stop_driver(serial)  # An error mid-run must not leave the driver holding UiAutomation.
       finally:
         if task is not None:
           try:
@@ -477,19 +593,25 @@ def _main() -> None:
         f.write(json.dumps(record) + '\n')
 
   _write_summary(out)
-  env.close()
+
+
+def _stop_driver(serial: str) -> None:
+  try:
+    subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'am', 'force-stop', 'app.appolo.android'],
+                   capture_output=True, timeout=30, check=False)
+  except subprocess.TimeoutExpired:
+    pass
 
 
 def _write_summary(out: pathlib.Path) -> None:
-  if not (out / 'results.jsonl').exists():
-    return
-  rows = [json.loads(l) for l in (out / 'results.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]
+  all_rows = _read_results(out / 'results.jsonl')
+  rows = sorted(_latest_per_episode(all_rows), key=lambda r: (r['task'], r['instance']))
   if not rows:
     return
   ok = sum(r['success'] for r in rows)
   ir = [r for r in rows if r.get('answer_task')]
   other = [r for r in rows if not r.get('answer_task')]
-  cost = sum(float(r.get('cost_usd') or 0) for r in rows)
+  cost = sum(float(r.get('cost_usd') or 0) for r in all_rows)  # Re-run episodes cost money too.
   errors = sum(1 for r in rows if r.get('error'))
   lines = [
       '# AndroidWorld with appolo-run',

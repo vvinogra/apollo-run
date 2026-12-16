@@ -120,11 +120,25 @@ object DeviceActions {
     }
 
     /**
+     * UiAutomation.takeScreenshot() returns null now and then (seen on API 33 emulators while the
+     * screen is changing): a step then failed with "Failed to capture screenshot". Retry briefly.
+     */
+    private fun takeScreenshotWithRetry(): Bitmap? {
+        for (delayMs in longArrayOf(0, 100, 250, 500)) {
+            if (delayMs > 0) Thread.sleep(delayMs)
+            val bitmap = try { uiAutomation.takeScreenshot() } catch (e: Exception) { null }
+            if (bitmap != null) return bitmap
+            errorLog("takeScreenshot returned null; retrying")
+        }
+        return null
+    }
+
+    /**
      * Returns the JPEG bytes of the screenshot, taken via instrumentation test
      */
     fun getScreenshotInByteArray(quality: Int = DEFAULT_QUALITY, scale: Float = SCREENSHOT_SCALE): ByteArray? {
         try {
-            val bitmap: Bitmap = uiAutomation.takeScreenshot() ?: return null
+            val bitmap: Bitmap = takeScreenshotWithRetry() ?: return null
             val scaledBitmap = scaleDownBitmap(bitmap, scale)
             val result = convertBitmapToByteArray(scaledBitmap, quality)
             if (scaledBitmap !== bitmap) {
@@ -142,7 +156,7 @@ object DeviceActions {
      */
     fun getScreenshotInBase64(quality: Int = DEFAULT_QUALITY, scale: Float = SCREENSHOT_SCALE): String? {
         try {
-            val bitmap: Bitmap = uiAutomation.takeScreenshot() ?: return null
+            val bitmap: Bitmap = takeScreenshotWithRetry() ?: return null
             val scaledBitmap = scaleDownBitmap(bitmap, scale)
             val result = encodeImage(scaledBitmap, quality)
             if (scaledBitmap !== bitmap) {

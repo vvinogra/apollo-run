@@ -84,6 +84,42 @@ test('stale UiAutomation on the second run: readiness fails, driver restarts the
   await driver.dispose();
 });
 
+test('device port already bound: the instrumentation exits on bind and the driver moves to another port', async () => {
+  const { driver, rpc, host } = makeAndroid({ readinessTimeoutMs: 5_000 });
+  rpc.on('getHierarchy', () => {
+    const instr = host.spawned.filter((c) => c.args.includes('instrument'));
+    if (instr.length < 2) {
+      const first = instr[0]!;
+      if (!first.hasExited()) {
+        // As `am instrument -r` prints it: the bind error, then JUnit's stack and failure tail, so
+        // the error is far above the last few lines.
+        first.stdout.write([
+          'INSTRUMENTATION_STATUS: stack=java.io.IOException: Failed to bind to address 0.0.0.0/0.0.0.0:47100',
+          'Caused by: java.net.BindException: bind failed: EADDRINUSE (Address already in use)',
+          '\tat libcore.io.IoBridge.bind(IoBridge.java:178)',
+          ...Array.from({ length: 40 }, (_, i) => `\tat io.grpc.netty.NettyServer.start(NettyServer.java:${200 + i})`),
+          'INSTRUMENTATION_STATUS_CODE: -2',
+          'INSTRUMENTATION_RESULT: stream=',
+          'FAILURES!!!',
+          'Tests run: 1,  Failures: 1',
+          'INSTRUMENTATION_CODE: -1',
+        ].join('\n') + '\n');
+        setTimeout(() => first.exit(1), 5);
+      }
+      return { success: false, message: 'not ready', screenWidth: 0, screenHeight: 0 };
+    }
+    return { success: true, hierarchy: ANDROID_HIERARCHY, screenWidth: 1, screenHeight: 1 };
+  });
+  await driver.start();
+  const instr = host.spawned.filter((c) => c.args.includes('instrument'));
+  assert.equal(instr.length, 2, 'started again once');
+  const portOf = (c: (typeof instr)[number]) => c.args[c.args.indexOf('port') + 1];
+  assert.notEqual(portOf(instr[0]!), portOf(instr[1]!), 'on another port');
+  assert.deepEqual([...host.forwards], [`emulator-5554 tcp:${portOf(instr[1]!)} tcp:${portOf(instr[1]!)}`], 'only the new port is forwarded');
+  await driver.dispose();
+  assert.equal(host.forwards.size, 0);
+});
+
 test('readiness failure after the restart rejects with the cause and leaves nothing behind', async () => {
   const clock = new FakeClock();
   const { driver, rpc, host, ports } = makeAndroid({ readinessTimeoutMs: 50, clock });

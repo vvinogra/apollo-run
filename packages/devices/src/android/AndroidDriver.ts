@@ -42,6 +42,13 @@ export { ANDROID_DRIVER_PACKAGE, ANDROID_TEST_PACKAGE };
 const FIRST_ATTEMPT_SHARE = 1 / 2;
 /** Ports tried for the adb forward before giving up. */
 const FORWARD_ATTEMPTS = 5;
+/** Ports tried when the instrumentation cannot bind its device port (something on the device holds it). */
+const DEVICE_PORT_ATTEMPTS = 3;
+/** The instrumentation's gRPC server could not bind the device port. */
+const DEVICE_PORT_TAKEN = /EADDRINUSE|BindException|Address already in use|IoBridge\.bind/i;
+
+/** An error from startAndAwaitReady that a different port may fix. */
+class DevicePortTakenError extends DriverNotReadyError {}
 /** A fully qualified Android permission, passed through as is. */
 const ANDROID_PERMISSION_NAME = /^android\.permission\.[A-Z][A-Z0-9_]*$/;
 
@@ -95,7 +102,7 @@ export class AndroidDriver extends GrpcDriverBase {
   private readonly readinessPollMs: number;
   private readonly helperInstall: Required<HelperInstallOptions>;
   private instrumentation: ChildHandle | null = null;
-  private instrumentationLog = new LineRing(20);
+  private instrumentationLog = new LineRing(80);
   private port = 0;
   /** The local port whose forward this driver created (or may have, if aborted mid-command). */
   private forwardedPort: number | null = null;
@@ -214,7 +221,6 @@ export class AndroidDriver extends GrpcDriverBase {
       this.forwardedPort = null;
       if (port !== null) await this.adb.removeForward(this.serial, port);
     });
-    this.port = await this.forwardFreePort(signal);
     // Not confirmed gone (still running, or adb could not tell): a dispose with reset quarantines the device.
     this.cleanup.add('instrumentation', async () => {
       let gone: boolean;
@@ -226,9 +232,42 @@ export class AndroidDriver extends GrpcDriverBase {
       if (!gone) throw new DriverStopError(this.serial, `the instrumentation (${ANDROID_DRIVER_PACKAGE}) was still running after 5000 ms`);
     });
     this.cleanup.add('rpc', () => this.rpc.close());
-    this.assertAlive();
-    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
-    await this.startAndAwaitReady(signal);
+    await this.startOnFreePort(signal, false);
+  }
+
+  /**
+   * Start the instrumentation and wait for it. The port is free on the host, but something on the
+   * device may still hold it (an earlier driver's socket, another app): the instrumentation then
+   * exits on bind, and this moves to another port, up to DEVICE_PORT_ATTEMPTS ports in all.
+   * `keepPort` starts on the port already forwarded (a restart) instead of forwarding a new one.
+   */
+  private async startOnFreePort(signal: AbortSignal, keepPort: boolean): Promise<void> {
+    const tried = new Set<number>();
+    for (let attempt = 0; ; attempt++) {
+      // Reuse the port only while it is still this driver's forward and allocation: an earlier
+      // restart that moved port and then failed may have given it up.
+      const reuse = keepPort && attempt === 0 && this.forwardedPort === this.port && this.ports.get(this.serial) === this.port;
+      if (!reuse) this.port = await this.forwardFreePort(signal, tried);
+      tried.add(this.port);
+      this.assertAlive();
+      this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
+      try {
+        await this.startAndAwaitReady(signal);
+        return;
+      } catch (e) {
+        if (!(e instanceof DevicePortTakenError) || attempt + 1 >= DEVICE_PORT_ATTEMPTS || signal.aborted) throw e;
+        // A live old host would race the next start for UiAutomation.
+        if (!(await this.stopInstrumentation(5_000, signal))) throw e;
+        const port = this.forwardedPort;
+        if (port !== null) {
+          // Not removed: it stays this driver's forward, and the adb-forward cleanup removes it at dispose.
+          const removed = await this.adb.removeForward(this.serial, port).then(() => true, () => false);
+          if (!removed) throw e;
+          this.forwardedPort = null;
+        }
+        await this.ports.release(this.serial);
+      }
+    }
   }
 
   /**
@@ -237,8 +276,8 @@ export class AndroidDriver extends GrpcDriverBase {
    * our forward instead of moving theirs to this device, and we try the next
    * port. The forward is also checked in `adb forward --list`.
    */
-  private async forwardFreePort(signal: AbortSignal): Promise<number> {
-    const tried = new Set<number>();
+  private async forwardFreePort(signal: AbortSignal, exclude: ReadonlySet<number> = new Set()): Promise<number> {
+    const tried = new Set<number>(exclude);
     let lastError: unknown;
     for (let attempt = 0; attempt < FORWARD_ATTEMPTS; attempt++) {
       signal.throwIfAborted();
@@ -276,7 +315,7 @@ export class AndroidDriver extends GrpcDriverBase {
     try {
       await this.awaitReady(signal, Math.ceil(this.readinessTimeoutMs * FIRST_ATTEMPT_SHARE));
     } catch (e) {
-      if (!(e instanceof DriverNotReadyError) || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
+      if (!(e instanceof DriverNotReadyError) || e instanceof DevicePortTakenError || e.reason === 'aborted' || e.reason === 'identity_mismatch' || signal.aborted) throw e;
       const left = deadline - this.clock.now();
       if (left <= 0) throw e;
       const gone = await this.stopInstrumentation(left, AbortSignal.any([signal, this.clock.timeout(left)]));
@@ -291,6 +330,16 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   private awaitReady(signal: AbortSignal, timeoutMs: number): Promise<void> {
+    return this.awaitReadyInner(signal, timeoutMs).catch((e: unknown) => {
+      // The whole log, not the message's last lines: the bind error sits above JUnit's failure tail.
+      if (e instanceof DriverNotReadyError && e.reason === 'process_exited' && DEVICE_PORT_TAKEN.test(this.instrumentationLog.recent().join('\n'))) {
+        throw new DevicePortTakenError('process_exited', e.message, { cause: e });
+      }
+      throw e;
+    });
+  }
+
+  private awaitReadyInner(signal: AbortSignal, timeoutMs: number): Promise<void> {
     const child = this.instrumentation;
     return awaitDriverReady(this.rpc, {
       platform: 'android',
@@ -314,7 +363,7 @@ export class AndroidDriver extends GrpcDriverBase {
       '-e', 'class', APOLLO_INSTRUMENTATION_CLASS, APOLLO_INSTRUMENTATION_RUNNER,
     ]);
     this.assertAlive(); // never start a process once dispose began
-    this.instrumentationLog = new LineRing(20);
+    this.instrumentationLog = new LineRing(80);
     const child = this.spawn(this.adb.path, args);
     attachRing(child, this.instrumentationLog);
     this.instrumentation = child;
@@ -338,10 +387,11 @@ export class AndroidDriver extends GrpcDriverBase {
   }
 
   protected async restartDriver(signal: AbortSignal): Promise<void> {
-    await this.stopInstrumentation(5_000, signal);
-    this.assertAlive();
-    this.rpc.connect('127.0.0.1', this.port, { token: this.sessionToken });
-    await this.startAndAwaitReady(signal);
+    // A live old host would race the new one for UiAutomation.
+    if (!(await this.stopInstrumentation(5_000, signal))) {
+      throw new DriverStopError(this.serial, `the instrumentation (${ANDROID_DRIVER_PACKAGE}) was still running after 5000 ms`);
+    }
+    await this.startOnFreePort(signal, true);
   }
 
   protected async performOnHost(action: DriverAction, signal?: AbortSignal): Promise<boolean> {

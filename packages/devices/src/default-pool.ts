@@ -29,6 +29,11 @@ export interface CreateDevicePoolOptions {
    * (the CLI: cancel, finish each test's artifacts, write reports) passes one that does not exit.
    */
   signals?: SignalCleanup;
+  /**
+   * List only this platform's devices. With `android`, iOS discovery (simctl, devicectl) never
+   * runs, so a CoreSimulator outage on a Mac cannot fail an Android-only run. Default: both.
+   */
+  platform?: 'android' | 'ios';
 }
 
 /** A pool over locally connected devices with the real adapters. */
@@ -40,7 +45,12 @@ export function createDevicePool(opts: CreateDevicePoolOptions = {}): LocalDevic
     closeTimeoutMs: opts.closeTimeoutMs,
     // Physical iOS devices are listed only once the device runner is built: until
     // then they could never be used, and listing them would only slow acquires.
-    discover: (signal) => discoverDevices({ adb, signal, iosDevices: opts.iosDevices ?? existsSync(resolveIosDeviceArtifacts().xctestrun) }),
+    discover: (signal) => discoverDevices({
+      adb, signal,
+      ...(opts.platform === 'android' ? { ios: false } : {}),
+      ...(opts.platform === 'ios' ? { android: false } : {}),
+      iosDevices: opts.iosDevices ?? existsSync(resolveIosDeviceArtifacts().xctestrun),
+    }),
     createDriver: (device: DeviceInfo, signal: AbortSignal | undefined, lease: DeviceLease): Promise<Driver> => {
       const common = { device, helperInstall: opts.helperInstall, leaseSignal: lease.signal, ...(opts.signals ? { signals: opts.signals } : {}) };
       if (device.platform === 'android') return new AndroidDriver({ ...common, adb }).start(signal);

@@ -1,0 +1,653 @@
+"""Runs Google's AndroidWorld benchmark with apollo-run as the agent.
+
+AndroidWorld (https://github.com/google-research/android_world, Apache-2.0) sets each task up on
+an API 33 emulator and scores it by reading the device state afterwards. This script asks
+AndroidWorld for a task, turns its goal into a one-step apollo test, runs `apollo run` against the
+same emulator, and then asks AndroidWorld whether the task succeeded. apollo never sees the
+checker; AndroidWorld never sees apollo's own verdict.
+
+With --agent=claude_mcp, headless Claude Code drives the same emulator instead, through apollo's
+MCP host tools (acquire_device, observe, act, release_device), so the model's key or subscription
+token belongs to Claude Code and apollo holds none.
+
+Information-retrieval tasks need a typed answer. The goal asks the agent to end its `done` reason
+(or Claude Code's final reply) with `ANSWER: <answer>`; the script reads that line from the run's artifacts and hands it to
+AndroidWorld as the answer, the same way AndroidWorld's own agents use their `answer` action.
+
+Usage (emulator already running with -grpc 8554, apps set up once with --perform_emulator_setup):
+
+  python benchmarks/androidworld/run_apollo.py \
+      --apollo_bin packages/cli/dist/bin.js \
+      --model anthropic/claude-sonnet-5-5 \
+      --tasks ContactsAddContact,ClockStopWatchRunning \
+      --output_dir ~/aw-results
+
+Writes <output_dir>/results.jsonl (one line per task episode) and <output_dir>/summary.md.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pathlib
+import random
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+import traceback
+from collections.abc import Iterator, Sequence
+
+from absl import app
+from absl import flags
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+_ADB_PATH = flags.DEFINE_string('adb_path', shutil.which('adb') or 'adb', 'Path to adb.')
+_CONSOLE_PORT = flags.DEFINE_integer('console_port', 5554, 'Emulator console port.')
+_GRPC_PORT = flags.DEFINE_integer('grpc_port', 8554, 'Emulator gRPC port (emulator -grpc).')
+_EMULATOR_SETUP = flags.DEFINE_boolean(
+    'perform_emulator_setup', False, 'Install and set up the AndroidWorld apps first (once per emulator).'
+)
+_TASKS = flags.DEFINE_list('tasks', None, 'Task names to run (default: the whole AndroidWorld suite).')
+_SHARD_INDEX = flags.DEFINE_integer('shard_index', 0, 'This shard (0-based); tasks are dealt round-robin.')
+_NUM_SHARDS = flags.DEFINE_integer('num_shards', 1, 'How many shards split the task list.')
+_N_COMBINATIONS = flags.DEFINE_integer('n_task_combinations', 1, 'Parameter combinations per task.')
+_SEED = flags.DEFINE_integer('seed', 30, 'Seed for task parameters (AndroidWorld run.py default: 30).')
+_APOLLO_BIN = flags.DEFINE_string(
+    'apollo_bin', str(_REPO_ROOT / 'packages/cli/dist/bin.js'), 'The apollo CLI entry (bin.js).'
+)
+_MODEL = flags.DEFINE_string('model', 'anthropic/claude-sonnet-5-5', 'apollo model for every role.')
+_MODELS_FILE = flags.DEFINE_string('models_file', None, 'A full apollo models config; overrides --model.')
+_PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'apollo agent profile.')
+_STEP_FACTOR = flags.DEFINE_float(
+    'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
+)
+_MAX_COST_PER_TASK = flags.DEFINE_float('max_cost_usd_per_task', 1.0, 'apollo cost cap per task.')
+_MAX_TOTAL_COST = flags.DEFINE_float('max_total_cost_usd', 50.0, 'Stop starting tasks past this total.')
+_AGENT = flags.DEFINE_enum(
+    'agent', 'apollo', ['apollo', 'claude_mcp'],
+    'apollo: `apollo run` plans and acts with its own agent (needs an LLM key for --model). '
+    'claude_mcp: headless Claude Code drives the device through apollo\'s MCP host tools '
+    '(observe/act); apollo holds no key, Claude Code needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.',
+)
+_CLAUDE_BIN = flags.DEFINE_string('claude_bin', shutil.which('claude') or 'claude', 'Claude Code CLI (claude_mcp).')
+_CLAUDE_MODEL = flags.DEFINE_string('claude_model', 'sonnet', 'Claude Code --model (claude_mcp).')
+_TIME_BUDGET_S = flags.DEFINE_integer(
+    'time_budget_s', 0, 'Stop starting tasks after this many seconds (0: no limit); CI jobs have a 6 h cap.'
+)
+_SUMMARIZE_ONLY = flags.DEFINE_boolean(
+    'summarize_only', False, 'Only (re)write summary.md from <output_dir>/results.jsonl (merged shards).'
+)
+_OUTPUT_DIR = flags.DEFINE_string(
+    'output_dir', os.path.expanduser('~/androidworld-results'),
+    'Where results and apollo artifacts go. Keep it outside this git checkout: apollo does not trust '
+    'a models config inside the workspace or its checkout.',
+)
+
+# The answer line the goal asks for. Matched on decoded JSON strings, not raw JSON text, so quotes
+# and backslashes in the answer survive. A line that starts with it wins over one that has it later.
+_ANSWER_LINE_RE = re.compile(r'^[\s>*_`-]*ANSWER:\s*(.+?)\s*$', re.MULTILINE)
+_ANSWER_ANY_RE = re.compile(r'ANSWER:\s*(.+?)\s*$', re.MULTILINE)
+# The instruction itself, echoed wherever apollo records the step text.
+_ANSWER_PLACEHOLDERS = ('<the answer>', '&lt;the answer&gt;')
+
+
+# What the agent may do beyond apollo's default policy. AndroidWorld tasks start on the home screen
+# and often span several apps, so the agent must be able to go home and move between apps (it opens
+# them from the launcher: launch_app only names a test's own app). Permission prompts may appear.
+ALLOW = ('leave-app', 'set-permissions')
+
+
+def _goal_text(task, is_answer_task: bool) -> str:
+  parts = [
+      task.goal.strip(),
+      'The device starts on the home screen; open apps from the launcher or the app drawer.',
+  ]
+  if is_answer_task:
+    parts.append(
+        'This task asks a question. Do not change any data. When you know the answer, '
+        + ('finish with done and make the last line of your reason' if _AGENT.value == 'apollo'
+           else 'make the last line of your final reply')
+        + ' exactly "ANSWER: <the answer>" (only the answer, in the format the question asks for).'
+    )
+  return ' '.join(parts)
+
+
+def _write_workspace(ws: pathlib.Path, name: str, goal: str, max_actions: int, timeout_s: int) -> None:
+  (ws / 'tests').mkdir(parents=True, exist_ok=True)
+  (ws / 'env').mkdir(parents=True, exist_ok=True)
+  (ws / 'apollo.config.yaml').write_text('paths:\n  tests: tests\n  env: env\n', encoding='utf-8')
+  (ws / 'env' / 'dev.yaml').write_text('app: {}\n', encoding='utf-8')
+  test = {
+      'name': name,
+      'tags': ['androidworld'],
+      'timeout_s': timeout_s,
+      'max_actions': max_actions,
+      'steps': [goal],
+  }
+  # JSON is valid YAML and quotes the goal safely.
+  (ws / 'tests' / 'task.yaml').write_text(json.dumps(test, indent=2), encoding='utf-8')
+
+
+def _clean_answer(value: str) -> str:
+  v = value.strip()
+  for _ in range(3):  # Markdown emphasis, code ticks and quotes around the answer, in any order.
+    v = v.strip().strip('*_`').strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
+      v = v[1:-1]
+  return v.strip()
+
+
+def _answers_in(text: str) -> list[str]:
+  found = [m.group(1) for m in _ANSWER_LINE_RE.finditer(text)]
+  if not found:
+    found = [m.group(1) for m in _ANSWER_ANY_RE.finditer(text)]
+  answers = []
+  for raw in found:
+    value = _clean_answer(raw)
+    if value and not value.startswith(_ANSWER_PLACEHOLDERS):
+      answers.append(value)
+  return answers
+
+
+def _strings(obj) -> Iterator[str]:
+  if isinstance(obj, str):
+    yield obj
+  elif isinstance(obj, dict):
+    for v in obj.values():
+      yield from _strings(v)
+  elif isinstance(obj, list):
+    for v in obj:
+      yield from _strings(v)
+
+
+def _json_documents(path: pathlib.Path) -> Iterator[object]:
+  try:
+    text = path.read_text(encoding='utf-8', errors='replace')
+  except OSError:
+    return
+  chunks = text.splitlines() if path.suffix == '.jsonl' else [text]
+  for chunk in chunks:
+    try:
+      yield json.loads(chunk)
+    except ValueError:
+      continue
+
+
+def _find_answer(artifacts: pathlib.Path) -> str | None:
+  """The agent's "ANSWER: ..." line: from the test's final message (the done reason) if it has one,
+  else the last one anywhere in apollo's JSON artifacts (events in the order they happened)."""
+  for doc in _json_documents(artifacts / 'summary.json'):
+    for test in (doc.get('tests') or []) if isinstance(doc, dict) else []:
+      answers = _answers_in(str(test.get('message') or ''))
+      if answers:
+        return answers[-1]
+  found = None
+  for path in sorted(artifacts.rglob('*')):
+    if not path.is_file() or path.suffix not in ('.json', '.jsonl'):
+      continue
+    for doc in _json_documents(path):
+      for text in _strings(doc):
+        answers = _answers_in(text)
+        if answers:
+          found = answers[-1]
+  return found
+
+
+def _apollo_summary(artifacts: pathlib.Path) -> dict:
+  try:
+    data = json.loads((artifacts / 'summary.json').read_text(encoding='utf-8'))
+  except (OSError, ValueError):
+    return {}
+  test = (data.get('tests') or [{}])[0]
+  return {
+      'apollo_status': test.get('status'),
+      'apollo_message': (test.get('message') or '')[:500],
+      'cost_usd': data.get('costUsd') or 0.0,
+  }
+
+
+def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path, serial: str,
+                max_actions: int, timeout_s: int) -> tuple[int, float]:
+  cmd = [
+      'node', _APOLLO_BIN.value, 'run',
+      '--models', str(models),
+      '--artifacts', str(artifacts),
+      '--device', serial, '--platform', 'android',
+      '--profile', _PROFILE.value,
+      '--no-cache',
+      '--retries', '0',
+      '--max-actions', str(max_actions),
+      '--timeout-s', str(timeout_s),
+      '--max-cost-usd', str(_MAX_COST_PER_TASK.value),
+      '--max-run-cost-usd', str(_MAX_COST_PER_TASK.value),
+  ]
+  cmd += ['--allow', ','.join(ALLOW)]
+  env = dict(os.environ, APOLLO_ALLOW_HELPER_INSTALL='1')
+  started = time.monotonic()
+  with open(artifacts.parent / 'apollo.log', 'w', encoding='utf-8') as log:
+    try:
+      code = subprocess.run(cmd, cwd=ws, env=env, stdout=log, stderr=subprocess.STDOUT,
+                            timeout=timeout_s + 300, check=False).returncode
+    except subprocess.TimeoutExpired:
+      # apollo enforces timeout_s itself; this is a hang. Score the device as it is.
+      log.write(f'\n[harness] apollo did not exit within {timeout_s + 300} s; killed\n')
+      code = -1
+  return code, time.monotonic() - started
+
+
+_CLAUDE_PROMPT = """You are being evaluated on an Android task. Drive the Android emulator {serial} with the
+apollo MCP tools only: call acquire_device with deviceId "{serial}" (no app), then observe and act
+until the task is done, then release_device. Each act returns a fresh element list; call observe
+again when you need the screenshot. You have at most {max_actions} act calls. Do not ask questions:
+nobody will answer. When you are finished, reply with a short summary.
+
+Task: {goal}
+"""
+
+_MCP_TOOLS = ('list_devices', 'acquire_device', 'observe', 'act', 'release_device')
+
+
+def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal: str,
+                    max_actions: int, timeout_s: int) -> dict:
+  """Runs one task with headless Claude Code driving the device through apollo's MCP host tools."""
+  artifacts.mkdir(parents=True, exist_ok=True)
+  # The MCP server takes the host-mode opt-ins only from the user-level config, and ignores one
+  # inside its workspace (ws), so the config home sits next to the workspace, not in it.
+  # other-apps: a session with no app of its own (AndroidWorld tasks span several apps).
+  config_home = ws.parent / 'xdg'
+  (config_home / 'apollo').mkdir(parents=True, exist_ok=True)
+  allow = ', '.join((*ALLOW, 'other-apps'))
+  (config_home / 'apollo' / 'config.yaml').write_text(f'allow: [{allow}]\n', encoding='utf-8')
+  mcp_server = str(pathlib.Path(_APOLLO_BIN.value).resolve().parents[2] / 'mcp' / 'dist' / 'bin.js')
+  mcp_config = {
+      'mcpServers': {
+          'apollo': {
+              'command': 'node',
+              'args': [mcp_server],
+              'env': {'APOLLO_ALLOW_HELPER_INSTALL': '1', 'XDG_CONFIG_HOME': str(config_home)},
+          }
+      }
+  }
+  mcp_path = ws / 'mcp.json'
+  mcp_path.write_text(json.dumps(mcp_config), encoding='utf-8')
+  tools = ','.join(f'mcp__apollo__{t}' for t in _MCP_TOOLS)
+  cmd = [
+      _CLAUDE_BIN.value, '-p', _CLAUDE_PROMPT.format(serial=serial, goal=goal, max_actions=max_actions),
+      '--model', _CLAUDE_MODEL.value,
+      '--mcp-config', str(mcp_path), '--strict-mcp-config',
+      '--allowedTools', tools,
+      '--tools', '',  # No built-in tools (Bash, files, web): only the device.
+      '--max-turns', str(max_actions + 10),
+      '--output-format', 'json',
+  ]
+  env = dict(os.environ, XDG_CONFIG_HOME=str(config_home))
+  started = time.monotonic()
+  try:
+    proc = subprocess.run(cmd, cwd=ws, env=env, capture_output=True, text=True,
+                          timeout=timeout_s + 300, check=False)
+    stdout, stderr, code = proc.stdout, proc.stderr, proc.returncode
+  except subprocess.TimeoutExpired as e:
+    stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or '')
+    stderr, code = 'timeout', -1
+  (artifacts / 'claude.json').write_text(stdout, encoding='utf-8')
+  (artifacts.parent / 'claude.stderr.log').write_text(stderr or '', encoding='utf-8')
+  try:
+    out = json.loads(stdout)
+  except ValueError:
+    out = {}
+  return {
+      'claude_exit': code,
+      'seconds': round(time.monotonic() - started, 1),
+      'apollo_status': out.get('subtype'),
+      'apollo_message': str(out.get('result') or '')[:500],
+      'cost_usd': out.get('total_cost_usd') or 0.0,
+      'turns': out.get('num_turns'),
+  }
+
+
+_FORWARDER = 'com.google.androidenv.accessibilityforwarder'
+_FORWARDER_SERVICE = f'{_FORWARDER}/{_FORWARDER}.AccessibilityForwarder'
+_FORWARDER_FLAGS = f'{_FORWARDER}/{_FORWARDER}.FlagsBroadcastReceiver'
+
+
+def _adb(serial: str, *args: str) -> str:
+  r = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', *args], capture_output=True, text=True,
+                     timeout=30, check=False)
+  out = (r.stdout + r.stderr).strip()
+  print(f'  adb shell {" ".join(args)} -> {r.returncode} {out[:200]}', flush=True)
+  return out
+
+
+def _forwarder_alive(env, wait_s: float = 1.5) -> bool:
+  """True if AndroidWorld's accessibility forwarder sent a new tree within wait_s.
+
+  The forwarder sends the tree every 100 ms while it is bound. env.get_state() is no proof: the
+  wrapper keeps the last tree it got since the episode's reset, so a silent forwarder still shows
+  the old screen, and with no tree at all AndroidWorld re-initialises android_env by itself (and
+  so turns Wi-Fi back on). Count the trees the wrapper accumulates instead.
+  """
+  try:
+    wrapper = env.controller.env
+    before = len(wrapper.accumulate_new_extras().get('accessibility_tree', ()))
+    time.sleep(wait_s)
+    after = len(wrapper.accumulate_new_extras().get('accessibility_tree', ()))
+  except Exception:  # pylint: disable=broad-exception-caught
+    return False
+  return after > before
+
+
+def _ensure_a11y(env, serial: str) -> str:
+  """Makes sure AndroidWorld's accessibility forwarder sees the screen again before scoring.
+
+  While apollo's driver held UiAutomation, Android unbound the other accessibility services, the
+  forwarder included, and AndroidWorld's element list then comes back empty: checks that read the
+  screen (such as ClockStopWatchRunning) fail although the task was done. Rebind the forwarder
+  and point it at the wrapper's gRPC port again, the way android_env starts it, but without
+  android_env's full re-initialisation: that also runs `svc wifi enable` and so undoes tasks
+  such as SystemWifiTurnOff before they are scored.
+
+  Returns 'ok' (it still worked), 'rebound', or 'full_refresh' (the light way failed).
+  """
+  # The driver's process holds UiAutomation until it is gone; rebinding before that is undone.
+  for _ in range(20):
+    if not _adb(serial, 'pidof', 'app.apollo.android'):
+      break
+    time.sleep(0.5)
+  if _forwarder_alive(env):
+    return 'ok'
+  # pylint: disable=protected-access
+  port = None
+  try:
+    port = env.controller._env.get_port()
+  except Exception:  # pylint: disable=broad-exception-caught
+    pass
+  # pylint: enable=protected-access
+  if port is not None:
+    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', '""')
+    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
+    _adb(serial, 'settings', 'put', 'secure', 'accessibility_enabled', '1')
+    time.sleep(1.0)
+    _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.SET_GRPC',
+         '--ei', 'port', str(port), '-n', _FORWARDER_FLAGS)
+    _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
+         '-n', _FORWARDER_FLAGS)
+    for _ in range(8):
+      if _forwarder_alive(env, wait_s=1.0):
+        return 'rebound'
+  print('  a11y: forwarder did not come back after the rebind; falling back to a full refresh', flush=True)
+  env.controller.refresh_env()
+  time.sleep(2.0)
+  return 'full_refresh'
+
+
+class DeviceLostError(RuntimeError):
+  """The emulator did not come back: every later task would fail the same way, so the run stops."""
+
+
+def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
+  """Waits until adb sees the emulator online again; reconnects it when adb says offline."""
+  deadline = time.monotonic() + timeout_s
+  while time.monotonic() < deadline:
+    state = subprocess.run([_ADB_PATH.value, '-s', serial, 'get-state'], capture_output=True, text=True,
+                           timeout=30, check=False).stdout.strip()
+    if state == 'device':
+      booted = subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'getprop', 'sys.boot_completed'],
+                              capture_output=True, text=True, timeout=30, check=False).stdout.strip()
+      if booted == '1':
+        return True
+    else:
+      print(f'  adb: {serial} is {state or "missing"}; reconnecting', flush=True)
+      subprocess.run([_ADB_PATH.value, 'reconnect', 'offline'], capture_output=True, timeout=30, check=False)
+    time.sleep(5)
+  return False
+
+
+def _prepare_device(env, serial: str) -> str:
+  """Before a task: the device is online and AndroidWorld can read the screen.
+
+  AndroidWorld's own task setup reads the screen too (e.g. ExpenseAddSingle seeds its app through
+  the UI), so the forwarder must be back before initialize_task, not only before scoring. A full
+  refresh is harmless here: the task has not been set up yet.
+  """
+  was_offline = subprocess.run([_ADB_PATH.value, '-s', serial, 'get-state'], capture_output=True, text=True,
+                               timeout=30, check=False).stdout.strip() != 'device'
+  if not _wait_for_device(serial):
+    raise DeviceLostError(f'{serial} did not come back online')
+  if was_offline:
+    # android_env's own adb and gRPC connections do not survive the device going offline.
+    env.controller.refresh_env()
+    time.sleep(2.0)
+    return 'reconnected'
+  return _ensure_a11y(env, serial)
+
+
+def _instance_seed(name: str, instance: int) -> int:
+  """AndroidWorld's per-instance seed (suite_utils), so --seed picks the same parameters as run.py."""
+  digest = hashlib.sha256(f'{_SEED.value}_{name}_{instance}'.encode()).hexdigest()
+  return int(digest, 16) % (2**32)
+
+
+def _read_results(path: pathlib.Path) -> list[dict]:
+  if not path.exists():
+    return []
+  return [json.loads(l) for l in path.read_text(encoding='utf-8').splitlines() if l.strip()]
+
+
+def _latest_per_episode(rows: list[dict]) -> list[dict]:
+  """results.jsonl only grows: a resumed run appends a new row for an episode that had errored."""
+  latest = {}
+  for r in rows:
+    latest[(r['task'], r['instance'])] = r
+  return list(latest.values())
+
+
+def _main() -> None:
+  from android_world import registry
+  from android_world.env import env_launcher
+
+  out = pathlib.Path(_OUTPUT_DIR.value).resolve()
+  out.mkdir(parents=True, exist_ok=True)
+  models = out / 'models.yaml'
+  if _MODELS_FILE.value:
+    shutil.copyfile(_MODELS_FILE.value, models)
+  else:
+    # 120 s per call: 60 s planner calls timed out now and then and ended the task.
+    models.write_text(f'models:\n  default: {_MODEL.value}\n  timeoutMs: 120000\n  retry: {{ maxAttempts: 3 }}\n',
+                      encoding='utf-8')
+
+  env = env_launcher.load_and_setup_env(
+      console_port=_CONSOLE_PORT.value,
+      emulator_setup=_EMULATOR_SETUP.value,
+      adb_path=_ADB_PATH.value,
+      grpc_port=_GRPC_PORT.value,
+  )
+  serial = f'emulator-{_CONSOLE_PORT.value}'
+  suite = registry.TaskRegistry().get_registry(registry.TaskRegistry.ANDROID_WORLD_FAMILY)
+  names = _TASKS.value or sorted(suite)
+  unknown = [n for n in names if n not in suite]
+  if unknown:
+    raise ValueError(f'unknown AndroidWorld task(s): {", ".join(unknown)}')
+  if not 0 <= _SHARD_INDEX.value < _NUM_SHARDS.value:
+    raise ValueError('--shard_index must be from 0 to --num_shards - 1')
+  names = names[_SHARD_INDEX.value::_NUM_SHARDS.value]
+
+  results_path = out / 'results.jsonl'
+  previous = _read_results(results_path)
+  # Resume: skip episodes already scored; run again the ones that ended in a harness error.
+  done = {(r['task'], r['instance']) for r in _latest_per_episode(previous) if not r.get('error')}
+  # The total cap covers what earlier runs into this output directory already spent.
+  total_cost = sum(float(r.get('cost_usd') or 0.0) for r in previous)
+
+  try:
+    _run_episodes(env, serial, suite, names, out, models, done, total_cost)
+  except DeviceLostError as e:
+    _write_summary(out)
+    raise SystemExit(f'Stopping: {e}. Restart the emulator and run the same command again to resume.') from e
+  finally:
+    try:
+      env.close()
+    except Exception:  # pylint: disable=broad-exception-caught
+      traceback.print_exc()
+
+
+def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, models: pathlib.Path,
+                  done: set[tuple[str, int]], total_cost: float) -> None:
+  from android_world import constants
+  from android_world.task_evals.information_retrieval import information_retrieval
+
+  results_path = out / 'results.jsonl'
+
+  started = time.monotonic()
+  for name in names:
+    for instance in range(_N_COMBINATIONS.value):
+      if (name, instance) in done:
+        continue
+      over_time = _TIME_BUDGET_S.value and time.monotonic() - started >= _TIME_BUDGET_S.value
+      if total_cost >= _MAX_TOTAL_COST.value or over_time:
+        why = 'time budget' if over_time else f'total cost ${total_cost:.2f}'
+        print(f'Stopping before {name} #{instance}: {why} reached the cap.', flush=True)
+        _write_summary(out)
+        return
+      task_type = suite[name]
+      seed = _instance_seed(name, instance)
+      record = {'task': name, 'instance': instance, 'seed': seed}
+      task = None
+      try:
+        # As AndroidWorld's suite_utils._instantiate_task does it.
+        task_type.set_device_time(env)
+        random.seed(seed)
+        params = task_type.generate_random_params()
+        params[constants.EpisodeConstants.SEED] = seed
+        task = task_type(params)
+        is_answer = isinstance(task, information_retrieval.InformationRetrieval)
+        max_actions = max(1, int(round(task.complexity * _STEP_FACTOR.value)))
+        timeout_s = max(300, max_actions * 45)
+        record.update(goal=task.goal, complexity=task.complexity, answer_task=is_answer,
+                      max_actions=max_actions)
+        print(f'[{name} #{instance}] {task.goal}', flush=True)
+
+        record['device'] = _prepare_device(env, serial)
+        env.reset(go_home=True)
+        try:
+          task.initialize_task(env)
+        except Exception as e:  # pylint: disable=broad-exception-caught
+          # AndroidWorld's own setup is timing-sensitive on a loaded emulator (ExpenseAddSingle taps
+          # through onboarding before the app is up: "no such table: expense"). Try once more.
+          print(f'  task setup failed ({type(e).__name__}: {e}); retrying once', flush=True)
+          record['setup_retried'] = True
+          try:
+            task.tear_down(env)
+          except Exception:  # pylint: disable=broad-exception-caught
+            pass
+          task.initialized = False  # tear_down clears it only when it gets to the end.
+          time.sleep(5)
+          env.reset(go_home=True)
+          task.initialize_task(env)
+
+        ep_dir = out / 'episodes' / f'{name}-{instance}'
+        if ep_dir.exists():
+          shutil.rmtree(ep_dir)
+        ws, artifacts = ep_dir / 'workspace', ep_dir / 'artifacts'
+        goal = _goal_text(task, is_answer)
+        _write_workspace(ws, f'{name} #{instance}', goal, max_actions, timeout_s)
+        if _AGENT.value == 'apollo':
+          code, seconds = _run_apollo(ws, artifacts, models, serial, max_actions, timeout_s)
+          record.update(apollo_exit=code, seconds=round(seconds, 1), **_apollo_summary(artifacts))
+        else:
+          record.update(_run_claude_mcp(ws, artifacts, serial, goal, max_actions, timeout_s))
+
+        # apollo's driver holds UiAutomation, which mutes other accessibility services (AndroidWorld
+        # reads the screen through its forwarder app). Make sure it is gone before scoring.
+        _stop_driver(serial)
+        record['a11y'] = _ensure_a11y(env, serial)
+
+        if is_answer:
+          answer = _find_answer(artifacts)
+          record['answer'] = answer
+          env.interaction_cache = answer or ''
+        score = float(task.is_successful(env))
+        record['success'] = score
+      except DeviceLostError:
+        raise
+      except Exception as e:  # pylint: disable=broad-exception-caught
+        record['success'] = 0.0
+        record['error'] = f'{type(e).__name__}: {e}'
+        traceback.print_exc()
+        _stop_driver(serial)  # An error mid-run must not leave the driver holding UiAutomation.
+      finally:
+        if task is not None:
+          try:
+            task.tear_down(env)
+          except Exception:  # pylint: disable=broad-exception-caught
+            traceback.print_exc()
+      total_cost += float(record.get('cost_usd') or 0.0)
+      mark = 'PASS' if record['success'] == 1.0 else 'FAIL'
+      print(f'  -> {mark} success={record["success"]} cost=${record.get("cost_usd", 0):.3f} '
+            f'apollo={record.get("apollo_status")} {record.get("error", "")}', flush=True)
+      with results_path.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(record) + '\n')
+
+  _write_summary(out)
+
+
+def _stop_driver(serial: str) -> None:
+  try:
+    subprocess.run([_ADB_PATH.value, '-s', serial, 'shell', 'am', 'force-stop', 'app.apollo.android'],
+                   capture_output=True, timeout=30, check=False)
+  except subprocess.TimeoutExpired:
+    pass
+
+
+def _write_summary(out: pathlib.Path) -> None:
+  all_rows = _read_results(out / 'results.jsonl')
+  rows = sorted(_latest_per_episode(all_rows), key=lambda r: (r['task'], r['instance']))
+  if not rows:
+    return
+  ok = sum(r['success'] for r in rows)
+  ir = [r for r in rows if r.get('answer_task')]
+  other = [r for r in rows if not r.get('answer_task')]
+  cost = sum(float(r.get('cost_usd') or 0) for r in all_rows)  # Re-run episodes cost money too.
+  errors = sum(1 for r in rows if r.get('error'))
+  lines = [
+      '# AndroidWorld with apollo-run',
+      '',
+      f'- Success rate: **{ok / len(rows):.1%}** ({ok:g} of {len(rows)} episodes)',
+  ]
+  if other:
+    lines.append(f'- Action tasks: {sum(r["success"] for r in other) / len(other):.1%} of {len(other)}')
+  if ir:
+    lines.append(f'- Information-retrieval tasks: {sum(r["success"] for r in ir) / len(ir):.1%} of {len(ir)}')
+  lines += [f'- Harness errors: {errors}', f'- LLM cost: ${cost:.2f}', '',
+            '| Task | Result | apollo | Actions cap | Cost | Note |', '|---|---|---|---|---|---|']
+  for r in rows:
+    note = r.get('error') or (f'answer: {r.get("answer")}' if r.get('answer_task') else '')
+    note = textwrap.shorten(str(note).replace('|', '/'), 80)
+    lines.append(f'| {r["task"]} #{r["instance"]} | {"✅" if r["success"] == 1.0 else "❌"} | '
+                 f'{r.get("apollo_status") or "-"} | {r.get("max_actions", "-")} | '
+                 f'${float(r.get("cost_usd") or 0):.3f} | {note} |')
+  text = '\n'.join(lines) + '\n'
+  (out / 'summary.md').write_text(text, encoding='utf-8')
+  print(text, flush=True)
+  step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
+  if step_summary:
+    with open(step_summary, 'a', encoding='utf-8') as f:
+      f.write(text)
+
+
+def main(argv: Sequence[str]) -> None:
+  if len(argv) > 1:
+    raise app.UsageError(f'unexpected arguments: {argv[1:]}')
+  if _SUMMARIZE_ONLY.value:
+    _write_summary(pathlib.Path(_OUTPUT_DIR.value).resolve())
+    return
+  _main()
+
+
+if __name__ == '__main__':
+  sys.setrecursionlimit(10000)
+  app.run(main)

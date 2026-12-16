@@ -139,6 +139,9 @@ test('capabilities: prompt cache can be turned off; structured output defaults p
   assert.equal(capabilitiesFor('ollama', r, {}).structuredOutputs, false);
   assert.equal(capabilitiesFor('ollama', r, { structuredOutputs: true }).structuredOutputs, true);
   assert.equal(capabilitiesFor('google', r, {}).structuredOutputs, true);
+  // The planner schema is too large for Anthropic's grammar compiler (HTTP 400): prompt-only by default.
+  assert.equal(capabilitiesFor('anthropic', r, {}).structuredOutputs, false);
+  assert.equal(capabilitiesFor('anthropic', r, { structuredOutputs: true }).structuredOutputs, true);
 });
 
 const hi = [{ role: 'user' as const, content: 'hi' }];

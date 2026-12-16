@@ -217,6 +217,15 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
     // apollo-run additions: gestures and device environment
     // ==========================================================================
 
+    override fun swipe(request: SwipeRequest, responseObserver: StreamObserver<ActionResponse>) {
+        respond(responseObserver, "Swipe") {
+            ApolloActions.swipe(
+                request.startX, request.startY, request.endX, request.endY,
+                if (request.durationMs > 0) request.durationMs else 400,
+            )
+        }
+    }
+
     override fun drag(request: DragRequest, responseObserver: StreamObserver<ActionResponse>) {
         respond(responseObserver, "Drag") {
             ApolloActions.drag(

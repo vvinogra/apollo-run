@@ -47,7 +47,7 @@ export interface CliDeps {
    * so each test's sink still finishes (a video that may show a secret is deleted, not left
    * behind) and the reports are written.
    */
-  createPool(opts: { signals: SignalCleanup }): CliPool;
+  createPool(opts: { signals: SignalCleanup; platform?: 'android' | 'ios' }): CliPool;
   /** The model client for one test, charged to `meter`. Default: a real LlmClient over `config`. */
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
@@ -75,7 +75,7 @@ function defaultDeps(): CliDeps {
     stderr: process.stderr,
     signals: process,
     exit: (code) => process.exit(code),
-    createPool: ({ signals }) => createDevicePool({ signals }),
+    createPool: ({ signals, platform }) => createDevicePool({ signals, ...(platform ? { platform } : {}) }),
     serveMcp: async (cwd) => {
       const { serveMcpProcess } = await import('@apollo-run/mcp');
       serveMcpProcess({ cwd });
@@ -468,7 +468,8 @@ async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
       ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
       stdout,
       stderr,
-      pool: () => (pool ??= deps.createPool({ signals: driverSignals })),
+      // --platform: list only that platform's devices, so a broken simctl cannot fail an Android run.
+      pool: () => (pool ??= deps.createPool({ signals: driverSignals, ...(opts.platform ? { platform: opts.platform } : {}) })),
       ...(deps.llm ? { llm: deps.llm } : {}),
       ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
       ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),

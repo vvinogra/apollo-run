@@ -222,6 +222,18 @@ test('verifierMessage: no expected outcome, and only the latest history lines', 
   assert.match(t, /Profile saved/);
 });
 
+test('verifierMessage: an editable field is read whole on the screen now, not on the screen before', () => {
+  const note = `Groceries\n${'item '.repeat(100)}\nTotal: 42`;
+  const editor = (text: string) => ({ ...observation([node({ index: 4, role: 'android.widget.EditText', text, editable: true, bounds: { x: 0, y: 200, width: 1080, height: 1500 } })]), screenshot: shot(4) });
+  const [text] = verifierMessage({ goal: 'Note ends with Total: 42', observation: editor(note), before: editor(note), history: [] });
+  const t = text?.type === 'text' ? text.text : '';
+  const [head, now] = t.split('Screen now:');
+  const before = head!.slice(head!.indexOf('Screen before the last action'));
+  assert.match(now!, /Total: 42/);
+  assert.match(before, /Groceries/);
+  assert.doesNotMatch(before, /Total: 42/);
+});
+
 test('verify: role verifier, schema name and usage', async () => {
   const { llm, calls } = fakeLlm({ verifier: [verdict('pass', 'fine', 'saved message')] });
   const res = await verify({ llm, goal: 'Save', observation: savedScreen(), signal: signal() });

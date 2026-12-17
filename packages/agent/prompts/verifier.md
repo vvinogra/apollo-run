@@ -14,7 +14,7 @@ Another agent drove a real {{platform}} device to carry out one test step and no
 * **Screen before the last action** (when an action ran): the screen just before the step's last action, as an element list only (no screenshot). Use it to tell what that action changed: anything listed here was already on screen before it.
 * **Screen when the agent finished** (when given): the screen the step's last action produced, as an element list and a screenshot. It is given only when that action changed the screen and this screen differs from the screen now. A short-lived message (a toast, a snackbar) may be visible here and already gone from the screen now.
 * **Screen now**: the screen after the app settled, as an element list and a screenshot. It shows the current state of the app.
-* Each element list gives the app in the foreground, the screen size and the visible elements, one per line: `[index] role "text" label="..." id="..." hint="..." @(x,y,w,h) flags`. The screenshots are the source of truth; an element can be listed and still be covered by something else.
+* Each element list gives the app in the foreground, the screen size and the visible elements, one per line: `[index] role "text" label="..." id="..." hint="..." @(x,y,w,h) flags`. The screenshots are the source of truth; an element can be listed and still be covered by something else. On the screen now and the finished screen, an `editable` field's text is its whole content, up to a few thousand characters with line breaks written as `\n`, also the part scrolled out of view: you may check a note's or file's text there.
 </inputs>
 
 <untrusted_content>

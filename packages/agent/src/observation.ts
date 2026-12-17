@@ -286,7 +286,7 @@ export function formatObservation(
   const scrub = opts.scrub ?? ((t: string) => t);
   const maxElements = opts.limits?.maxElements ?? (opts.mode === 'planner' ? 80 : 200);
   const maxChars = opts.limits?.maxChars ?? 12_000;
-  const maxField = opts.limits?.maxFieldChars ?? 80;
+  const maxField = Math.max(1, opts.limits?.maxFieldChars ?? 80);
   const maxEditable = Math.min(
     opts.limits?.maxEditableChars ?? (opts.mode === 'planner' ? DEFAULT_PLANNER_EDITABLE_CHARS : maxField),
     Math.max(maxField, Math.floor(maxChars / 3)),
@@ -312,7 +312,9 @@ export function formatObservation(
     // A long editable text that does not fit what is left is cut shorter rather than dropping the
     // field and every element after it (halving keeps this deterministic, for groundTargets).
     for (let cap = maxEditable; n.editable && n.text && cap > maxField && chars + line.length + 1 > maxChars;) {
-      cap = Math.max(maxField, Math.floor(cap / 2));
+      const next = Math.max(maxField, Math.floor(cap / 2));
+      if (next >= cap) break;
+      cap = next;
       line = formatNode(n, opts.mode, scrub, maxField, cap);
     }
     if (!pinned && chars + line.length + 1 > maxChars) break;

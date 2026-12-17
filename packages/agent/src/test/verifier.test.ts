@@ -222,16 +222,17 @@ test('verifierMessage: no expected outcome, and only the latest history lines', 
   assert.match(t, /Profile saved/);
 });
 
-test('verifierMessage: an editable field is read whole on the screen now, not on the screen before', () => {
-  const note = `Groceries\n${'item '.repeat(100)}\nTotal: 42`;
+test('verifierMessage: an editable field is read whole on every screen listed', () => {
   const editor = (text: string) => ({ ...observation([node({ index: 4, role: 'android.widget.EditText', text, editable: true, bounds: { x: 0, y: 200, width: 1080, height: 1500 } })]), screenshot: shot(4) });
-  const [text] = verifierMessage({ goal: 'Note ends with Total: 42', observation: editor(note), before: editor(note), history: [] });
-  const t = text?.type === 'text' ? text.text : '';
-  const [head, now] = t.split('Screen now:');
-  const before = head!.slice(head!.indexOf('Screen before the last action'));
-  assert.match(now!, /Total: 42/);
-  assert.match(before, /Groceries/);
-  assert.doesNotMatch(before, /Total: 42/);
+  const draft = `Groceries\n${'item '.repeat(100)}\nTotal: 41`;
+  const saved = `Groceries\n${'item '.repeat(100)}\nTotal: 42`;
+  const parts = verifierMessage({ goal: 'Note ends with the new total', observation: editor(saved), before: editor(draft), finished: editor(saved), history: [] });
+  const t = parts.filter((p) => p.type === 'text').map((p) => (p.type === 'text' ? p.text : '')).join('\n');
+  assert.match(t.slice(t.indexOf('Screen before the last action')), /Total: 41/);
+  assert.equal(t.match(/Total: 42/g)?.length, 2, t);
+  // An explicit limit wins, also when the context fit passed one.
+  const cut = verifierMessage({ goal: 'g', observation: editor(saved), history: [], limits: { maxEditableChars: 100 } });
+  assert.doesNotMatch(cut[0]?.type === 'text' ? cut[0].text : '', /Total: 42/);
 });
 
 test('verify: role verifier, schema name and usage', async () => {

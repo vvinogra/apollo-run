@@ -129,16 +129,16 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     ? [...(skipped > 0 ? [`(${skipped} earlier actions not shown)`] : []), ...shown.map((h, i) => scrub(`${skipped + i + 1}. ${verifierActionLine(h, scrub)}`))].join('\n')
     : '(none)';
   const expected = input.expected?.trim() ? scrub(input.expected) : '(none given: judge the goal itself, including any "verify" conditions in it)';
-  // The screens judged (now, finished) show an editable field's whole text like the planner's list,
-  // so a note the planner read there can be checked; the screen before keeps the short default.
-  const format = (obs: Observation, whole = true) => formatObservation(obs, {
+  // Every screen shows an editable field's whole text like the planner's list, so a note the
+  // planner read there can be checked; the context fit trims all of them together.
+  const format = (obs: Observation) => formatObservation(obs, {
     mode: 'grounder',
     scrub,
-    limits: { ...(whole ? { maxEditableChars: DEFAULT_PLANNER_EDITABLE_CHARS } : {}), ...input.limits },
+    limits: { ...input.limits, maxEditableChars: input.limits?.maxEditableChars ?? DEFAULT_PLANNER_EDITABLE_CHARS },
     ...(input.platform ? { platform: input.platform } : {}),
   });
   const now = format(input.observation);
-  const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before, false).text}` : '';
+  const before = input.before ? `\n\nScreen before the last action (element list only, no screenshot):\n${format(input.before).text}` : '';
   const head = `Goal:\n${scrub(input.goal)}\n\nExpected outcome:\n${expected}\n\nActions taken:\n${history}${before}`;
   if (!input.finished) {
     return [{ type: 'text', text: `${head}\n\nScreen now:\n${now.text}\n\nScreenshot now:` }, now.image];

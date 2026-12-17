@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Planner reads long editable text
-The planner's element list, and the verifier's lists of the screen it judges, SHALL show an editable field's text up to 4,000 characters with its line breaks, never more than a third of the list's character budget, and cut shorter rather than left out when the rest of the budget is smaller. Line breaks SHALL NOT start a new line of the list.
+The planner's and the verifier's element lists SHALL show an editable field's text up to 4,000 characters with its line breaks, at most a third of the list's character budget (before escaping), and cut shorter, down to the usual field limit, rather than left out when less of the budget is left. Line breaks SHALL NOT start a new line of the list.
 
 #### Scenario: Long note
 - **WHEN** the screen shows an editor holding a 3,000-character note

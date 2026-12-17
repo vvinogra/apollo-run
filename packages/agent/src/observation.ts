@@ -17,7 +17,18 @@ export interface ObservationLimits {
   maxChars?: number;
   /** Longest single field value. Default 80. */
   maxFieldChars?: number;
+  /**
+   * Longest text of an editable field (a text box, or an editor holding a whole note or file), which
+   * the agent may need to read or check in full: its line breaks are kept. Default for the planner
+   * DEFAULT_PLANNER_EDITABLE_CHARS, for the grounder maxFieldChars. Never more than a third of
+   * maxChars (counted before JSON escaping; at least maxFieldChars), so trimming the list for the
+   * context budget trims it too; cut further when the line would not fit what is left of maxChars.
+   */
+  maxEditableChars?: number;
 }
+
+/** The planner's default maxEditableChars: a long note or file is read from the list, not by scrolling. */
+export const DEFAULT_PLANNER_EDITABLE_CHARS = 4_000;
 
 export interface FormattedObservation {
   /** Screen size line plus one line per listed element. */
@@ -113,17 +124,24 @@ export function screenshotMediaType(bytes: Uint8Array): string {
   return bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg' : 'image/png';
 }
 
-function field(value: string, scrub: Scrub, max: number): string {
+function field(value: string, scrub: Scrub, max: number, keepLines = false): string {
   // Scrub the whole value first: truncating first could leave half a secret that no longer matches.
-  const clean = scrub(value).replace(/\s+/g, ' ').trim();
+  const scrubbed = scrub(value);
+  // Line breaks kept (an editor's lines) come out as \n inside the JSON string, so they never start a line of the list.
+  const clean = keepLines
+    ? scrubbed.replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+    : scrubbed.replace(/\s+/g, ' ').trim();
   const cut = clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
   return JSON.stringify(cut);
 }
 
-/** One compact, index-addressable line: `[12] Button "Sign in" id="login" @(40,900,1000,120) disabled`. */
-export function formatNode(n: UiNode, mode: ObservationMode, scrub: Scrub, maxField = 80): string {
+/**
+ * One compact, index-addressable line: `[12] Button "Sign in" id="login" @(40,900,1000,120) disabled`.
+ * An editable field's text may run to maxEditable characters, line breaks kept.
+ */
+export function formatNode(n: UiNode, mode: ObservationMode, scrub: Scrub, maxField = 80, maxEditable = maxField): string {
   const parts = [`[${n.index}]`, shortRole(n.role)];
-  if (n.text) parts.push(field(n.text, scrub, maxField));
+  if (n.text) parts.push(n.editable ? field(n.text, scrub, maxEditable, true) : field(n.text, scrub, maxField));
   if (n.label && n.label !== n.text) parts.push(`label=${field(n.label, scrub, maxField)}`);
   if (n.id && mode === 'grounder') parts.push(`id=${field(n.id, scrub, maxField)}`);
   if (n.hint) parts.push(`hint=${field(n.hint, scrub, maxField)}`);
@@ -268,7 +286,11 @@ export function formatObservation(
   const scrub = opts.scrub ?? ((t: string) => t);
   const maxElements = opts.limits?.maxElements ?? (opts.mode === 'planner' ? 80 : 200);
   const maxChars = opts.limits?.maxChars ?? 12_000;
-  const maxField = opts.limits?.maxFieldChars ?? 80;
+  const maxField = Math.max(1, opts.limits?.maxFieldChars ?? 80);
+  const maxEditable = Math.min(
+    opts.limits?.maxEditableChars ?? (opts.mode === 'planner' ? DEFAULT_PLANNER_EDITABLE_CHARS : maxField),
+    Math.max(maxField, Math.floor(maxChars / 3)),
+  );
   const size = screenSize(obs);
   // Hidden (visibleToUser false) and zero-size nodes go in keepNode; off-screen ones here, when the size is known.
   const nested = insideClickable(obs.hierarchy, size);
@@ -286,7 +308,15 @@ export function formatObservation(
     if (!pinned && picked.length >= maxElements) break;
     // Only free-text values are scrubbed (inside formatNode); the structural text (indices, bounds,
     // flags) never is, so a short numeric secret cannot corrupt an index or a coordinate.
-    const line = formatNode(n, opts.mode, scrub, maxField);
+    let line = formatNode(n, opts.mode, scrub, maxField, maxEditable);
+    // A long editable text that does not fit what is left is cut shorter rather than dropping the
+    // field and every element after it (halving keeps this deterministic, for groundTargets).
+    for (let cap = maxEditable; n.editable && n.text && cap > maxField && chars + line.length + 1 > maxChars;) {
+      const next = Math.max(maxField, Math.floor(cap / 2));
+      if (next >= cap) break;
+      cap = next;
+      line = formatNode(n, opts.mode, scrub, maxField, cap);
+    }
     if (!pinned && chars + line.length + 1 > maxChars) break;
     picked.push({ n, i, line });
     chars += line.length + 1;

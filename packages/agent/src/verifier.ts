@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { MessagePart, Usage } from '@apollo-run/providers';
 import type { Observation, Platform } from '@apollo-run/devices';
 import type { ActionIntentType } from './intents.js';
-import { formatObservation, shortRole, type ObservationLimits, type Scrub } from './observation.js';
+import { DEFAULT_PLANNER_EDITABLE_CHARS, formatObservation, shortRole, type ObservationLimits, type Scrub } from './observation.js';
 import type { StructuredLlm } from './planner.js';
 import { renderPrompt } from './prompts.js';
 
@@ -129,10 +129,12 @@ export function verifierMessage(input: Omit<VerifyInput, 'llm' | 'signal'>): Mes
     ? [...(skipped > 0 ? [`(${skipped} earlier actions not shown)`] : []), ...shown.map((h, i) => scrub(`${skipped + i + 1}. ${verifierActionLine(h, scrub)}`))].join('\n')
     : '(none)';
   const expected = input.expected?.trim() ? scrub(input.expected) : '(none given: judge the goal itself, including any "verify" conditions in it)';
+  // Every screen shows an editable field's whole text like the planner's list, so a note the
+  // planner read there can be checked; the context fit trims all of them together.
   const format = (obs: Observation) => formatObservation(obs, {
     mode: 'grounder',
     scrub,
-    ...(input.limits ? { limits: input.limits } : {}),
+    limits: { ...input.limits, maxEditableChars: input.limits?.maxEditableChars ?? DEFAULT_PLANNER_EDITABLE_CHARS },
     ...(input.platform ? { platform: input.platform } : {}),
   });
   const now = format(input.observation);

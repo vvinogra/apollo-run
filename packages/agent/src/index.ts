@@ -57,6 +57,7 @@ export {
   actionable,
   formatObservation,
   formatNode,
+  DEFAULT_PLANNER_EDITABLE_CHARS,
   keepNode,
   insideClickable,
   listPriority,

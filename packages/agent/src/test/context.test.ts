@@ -470,7 +470,17 @@ test('the planner\'s last plan goes before the element list is trimmed; its note
   assert.ok(small.ok, small.ok ? '' : small.reason);
   const over = fitPlannerPrompt(input, [], cap(floor - 1));
   assert.ok(!over.ok);
-  assert.match(over.reason, /leaving out the planner's plan and notes/);
+  assert.match(over.reason, /after compacting history, leaving out the planner's plan, trimming elements, dropping the previous screenshot, cutting long history lines and leaving out the planner's notes, budget/);
+  const planOnly = fitPlannerPrompt({ ...input, notes: undefined }, [], cap(floor - 1));
+  assert.ok(!planOnly.ok);
+  assert.match(planOnly.reason, /after compacting history, leaving out the planner's plan, trimming elements, dropping the previous screenshot and cutting long history lines, budget/);
+  const notesOnly = fitPlannerPrompt({ ...input, lastPlan: undefined }, [], cap(floor - 1));
+  assert.ok(!notesOnly.ok);
+  assert.match(notesOnly.reason, /after compacting history, trimming elements, dropping the previous screenshot, cutting long history lines and leaving out the planner's notes, budget/);
+  const neither = fitPlannerPrompt({ ...input, lastPlan: undefined, notes: undefined }, [], cap(floor - 1));
+  assert.ok(!neither.ok);
+  assert.match(neither.reason, /after compacting history, trimming elements, dropping the previous screenshot and cutting long history lines, budget/);
+  assert.doesNotMatch(neither.reason, /planner's/);
 });
 
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {

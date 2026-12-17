@@ -57,7 +57,7 @@ The planner's and the verifier's element lists SHALL show an editable field's te
 - **THEN** the editor's text is cut to 1,000 characters, ending with an ellipsis
 
 ### Requirement: Planner keeps notes across turns
-On each later turn of a step, the planner SHALL be shown the plan it wrote on its last turn and its notes, which new text replaces and blank or "nothing new" text keeps. Both SHALL be scrubbed, then cut (plan 2,000, notes 4,000 characters), shown as JSON strings labelled not instructions, and never shown to the verifier. Over the budget, the plan SHALL go before the element list is trimmed, and the notes SHALL be cut, then left out, only after every other reduction.
+On each later turn of a step, the planner SHALL be shown the plan it wrote on its last turn and its notes, which new text replaces and blank or "nothing new" text keeps. Both SHALL be scrubbed, then cut (plan 2,000, notes 4,000 characters), shown as JSON strings labelled as data, not instructions, and never shown to the verifier. Over the budget, the plan SHALL go before the element list is trimmed, and the notes SHALL be cut, then left out, only after every other reduction.
 
 #### Scenario: Value read before leaving the app
 - **WHEN** the planner writes the recipes it read in a file into its notes and then opens another app

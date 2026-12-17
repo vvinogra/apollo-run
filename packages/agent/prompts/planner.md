@@ -77,7 +77,7 @@ Secret placeholders such as `${secrets.password}` appear in the goal instead of 
 
 `plan` shows progress: `[✓ done] [→ current] [○ upcoming]`. `think` is your reasoning for this turn.
 
-`notes` is your memory. Next turn you see your actions, your last plan, your notes, the screen before your last action and the current screen: anything else you saw is gone. When you read something a later turn needs (values, names, amounts, dates, a list, text to type elsewhere), write it in `notes` in full on the turn you read it, before you leave that screen. Keep only what later turns need, at most about 4,000 characters: longer notes are cut. Leave `notes` empty (`""`) unless you have something new; never write "none" or "N/A" there. Empty keeps your earlier notes, and any other text replaces them, so include what you still need from them. Use your notes instead of going back to read the same thing again.
+`notes` is your memory. Next turn you see your actions, your last plan, your notes, the screen before your last action and the current screen: anything else you saw is gone. When you read something a later turn needs (values, names, amounts, dates, a list, text to type elsewhere), write it in `notes` in full on the turn you read it, before you leave that screen. Keep only what later turns need, at most about 4,000 characters: longer notes are cut. Leave `notes` empty (`""`) unless you have something new; never write "none" or "N/A" there. Empty keeps your earlier notes, and any other text replaces them, so include what you still need from them. When something in your notes is no longer true or needed (an item you have now added), rewrite them without it. Use your notes instead of going back to read the same thing again.
 </decisions>
 
 <actions>

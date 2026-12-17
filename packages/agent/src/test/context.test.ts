@@ -431,6 +431,58 @@ test('long history lines are cut only as a last resort; the goal is never cut', 
   assert.match(over.reason, /the system prompt and the goal alone are about \d+ tokens \(the goal is never cut\), budget 10000/);
 });
 
+test('the planner\'s last plan goes before the element list is trimmed; its notes are cut in steps, then left out, only after everything else', () => {
+  const input = { goal: 'g', observation: screen(1, 30), previousObservation: screen(0, 30), platform: 'android' as const, policy: { appIds: [] }, lastPlan: 'P'.repeat(2_000), notes: 'x'.repeat(4_000) };
+  const tokensOf = (extra: Partial<typeof input>) => {
+    const fit = fitPlannerPrompt({ ...input, ...extra }, [], { maxPromptTokens: 1_000_000 });
+    assert.ok(fit.ok);
+    return fit.tokens;
+  };
+  const whole = fitPlannerPrompt(input, []);
+  assert.ok(whole.ok);
+  assert.equal(whole.reduced, undefined);
+  assert.equal(whole.value.notes, input.notes);
+  assert.equal(whole.value.lastPlan, input.lastPlan);
+  // Room for everything but the plan: the plan goes, the notes and the element list stay whole.
+  const noPlan = fitPlannerPrompt(input, [], cap(tokensOf({ lastPlan: undefined })));
+  assert.ok(noPlan.ok, noPlan.ok ? '' : noPlan.reason);
+  assert.deepEqual({ ...noPlan.reduced, tokens: 0, budget: 0 }, { tokens: 0, budget: 0, summarised: 0, kept: 0, droppedPlan: true });
+  assert.equal(noPlan.value.notes, input.notes);
+  assert.equal(noPlan.value.limits, undefined);
+  assert.ok(noPlan.value.previousObservation);
+  // The leanest prompt without the plan and notes, then room for 1,000 characters of notes but not 2,000.
+  const lean = { lastPlan: undefined, notes: undefined, previousObservation: undefined, limits: { maxElements: MIN_ELEMENTS, maxChars: 1500 } };
+  const floor = tokensOf(lean);
+  const cut = fitPlannerPrompt(input, [], cap(tokensOf({ ...lean, notes: 'x'.repeat(1_000) }) + 20));
+  assert.ok(cut.ok, cut.ok ? '' : cut.reason);
+  assert.equal(cut.reduced?.notesCutTo, 1_000);
+  assert.equal(cut.reduced?.droppedPlan, true);
+  assert.equal(cut.reduced?.droppedScreenshot, true);
+  assert.equal(cut.value.notes, `${'x'.repeat(1_000)}…(4000 chars)`);
+  assert.equal(cut.value.lastPlan, undefined);
+  // A prompt that fits without the planner's memory still fits: the notes are left out.
+  const none = fitPlannerPrompt(input, [], cap(floor));
+  assert.ok(none.ok, none.ok ? '' : none.reason);
+  assert.equal(none.reduced?.droppedNotes, true);
+  assert.equal(none.value.notes, undefined);
+  assert.equal(none.value.lastPlan, undefined);
+  const small = fitPlannerPrompt({ ...input, lastPlan: '[✓ a] [→ b]', notes: 'total 42' }, [], cap(floor));
+  assert.ok(small.ok, small.ok ? '' : small.reason);
+  const over = fitPlannerPrompt(input, [], cap(floor - 1));
+  assert.ok(!over.ok);
+  assert.match(over.reason, /after compacting history, leaving out the planner's plan, trimming elements, dropping the previous screenshot, cutting long history lines and leaving out the planner's notes, budget/);
+  const planOnly = fitPlannerPrompt({ ...input, notes: undefined }, [], cap(floor - 1));
+  assert.ok(!planOnly.ok);
+  assert.match(planOnly.reason, /after compacting history, leaving out the planner's plan, trimming elements, dropping the previous screenshot and cutting long history lines, budget/);
+  const notesOnly = fitPlannerPrompt({ ...input, lastPlan: undefined }, [], cap(floor - 1));
+  assert.ok(!notesOnly.ok);
+  assert.match(notesOnly.reason, /after compacting history, trimming elements, dropping the previous screenshot, cutting long history lines and leaving out the planner's notes, budget/);
+  const neither = fitPlannerPrompt({ ...input, lastPlan: undefined, notes: undefined }, [], cap(floor - 1));
+  assert.ok(!neither.ok);
+  assert.match(neither.reason, /after compacting history, trimming elements, dropping the previous screenshot and cutting long history lines, budget/);
+  assert.doesNotMatch(neither.reason, /planner's/);
+});
+
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {
   // Room for one turn's prompt without the previous screenshot and a few hundred tokens of history.
   // Every action fails with a 3000-character driver error (about 1200 tokens), so each line's result part (the text after

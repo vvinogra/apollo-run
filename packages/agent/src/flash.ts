@@ -14,7 +14,7 @@ import { DriverNotReadyError, type Driver, type DriverAction, type Observation, 
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { keepsNotes, plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { validateTarget } from './validator.js';
@@ -766,6 +766,14 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let stuck: Stuck | undefined;
   let previous: Observation | undefined;
   /**
+   * The planner's memory, shown back to it on its next turns of this step: the plan of its last turn, and
+   * its notes (PlannerDecision.notes: blank or "nothing new" text keeps them, see keepsNotes; other text
+   * replaces them). Kept as written:
+   * fitPlannerPrompt scrubs them on every turn with what the scrub knows then, and only then cuts them.
+   */
+  let lastPlan: string | undefined;
+  let notes: string | undefined;
+  /**
    * Pro: the step's last device action, with the screen it was computed on and the screen it left
    * (both stable or fresh observations), and whether it changed the screen. Unset until one runs.
    */
@@ -788,6 +796,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       const fit = fitPlannerPrompt({
         goal, observation: current, policy, scrub,
         ...(previous ? { previousObservation: previous } : {}),
+        ...(lastPlan ? { lastPlan } : {}),
+        ...(notes ? { notes } : {}),
         ...(input.platform ? { platform: input.platform } : {}),
         ...(input.limits ? { limits: input.limits } : {}),
       }, history, input.context);
@@ -814,6 +824,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       }
       add(usage, planned.usage);
       input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
+      lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
+      if (!keepsNotes(planned.decision.notes)) notes = planned.decision.notes;
       const d = planned.decision.decision;
       if (d.status === 'done') {
         if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);

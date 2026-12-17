@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { estimateTokens, jsonInstruction, toProviderJsonSchema, CHARS_PER_TOKEN, IMAGE_TOKENS, REPAIR_MAX_CHARS, type MessagePart } from '@apollo-run/providers';
 import { GrounderReply, grounderMessage, grounderSystemPrompt, type GroundInput } from './grounder.js';
 import type { ObservationLimits, Scrub } from './observation.js';
-import { PlannerDecision, plannerMessage, plannerSystemPrompt, type PlanInput } from './planner.js';
+import { NOTES_MAX_CHARS, PLAN_MAX_CHARS, PlannerDecision, plannerMessage, plannerSystemPrompt, type PlanInput } from './planner.js';
 import { VerifierVerdict, verifierMessage, verifierSystemPrompt, type VerifyInput } from './verifier.js';
 
 /**
@@ -40,6 +40,8 @@ export const MESSAGE_CHARS_PER_TOKEN = 2.5;
 export const REPAIR_RESERVE = Math.ceil(REPAIR_MAX_CHARS / MESSAGE_CHARS_PER_TOKEN);
 /** A history line's action or result longer than this is cut, as a last resort (see fitPlannerPrompt). */
 export const HISTORY_TEXT_MAX_CHARS = 500;
+/** The lengths the planner's notes are cut to, in turn, when the prompt is still over the budget (see fitPlannerPrompt). */
+export const NOTES_CUTS: readonly number[] = [2_000, 1_000, HISTORY_TEXT_MAX_CHARS];
 
 export interface ContextOptions {
   /**
@@ -195,6 +197,12 @@ export interface ContextReduction {
   droppedScreenshot?: boolean;
   /** Planner: verbatim history lines whose long text was cut (last resort). */
   shortened?: number;
+  /** Planner: its last plan was left out. */
+  droppedPlan?: boolean;
+  /** Planner: its notes were cut to this many characters (one of NOTES_CUTS). */
+  notesCutTo?: number;
+  /** Planner: its notes were left out (the very last resort). */
+  droppedNotes?: boolean;
 }
 
 export type Fit<T> =
@@ -206,14 +214,18 @@ const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTok
 const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
-export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation'>;
+export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes'>;
 
 /**
  * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
  * until the estimate fits: the whole history; the history compacted to `keepRecent` turns, then
- * fewer (halving, down to MIN_KEEP_RECENT); the element list trimmed (halving down to
- * MIN_ELEMENTS); the previous screenshot left out; then, last, the long text in the kept history
- * lines cut to HISTORY_TEXT_MAX_CHARS characters (shortenTurn, after `input.scrub`; loop hints are kept whole). The goal
+ * fewer (halving, down to MIN_KEEP_RECENT); the planner's last plan left out (it is rewritten every
+ * turn and mostly repeats the history); the element list trimmed (halving down to MIN_ELEMENTS); the
+ * previous screenshot left out; the long text in the kept history lines cut to HISTORY_TEXT_MAX_CHARS
+ * characters (shortenTurn, after `input.scrub`; loop hints are kept whole); then, last, the planner's
+ * notes cut to each of NOTES_CUTS in turn, and left out. The plan and notes are scrubbed, then cut
+ * (PLAN_MAX_CHARS, NOTES_MAX_CHARS) on every call, so the cut follows what the scrub knows now. The leanest
+ * candidate carries no plan and no notes, so a prompt that fits without them fits with them. The goal
  * is never cut: when the goal alone is over the budget, or nothing fits, returns `ok: false` and
  * the caller must not send the prompt.
  */
@@ -232,16 +244,27 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (k <= floor) break;
   }
   const smallest = keeps[keeps.length - 1]!;
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean };
-  const candidates: Candidate[] = keeps.map((keep) => ({ keep, limits: input.limits, previous: true }));
+  /** `notes`: the most characters of the notes shown, 0 when they are left out. */
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; plan: boolean; notes: number };
+  const scrub = input.scrub ?? ((t: string) => t);
+  const lastPlan = input.lastPlan ? cutText(scrub(input.lastPlan), PLAN_MAX_CHARS) : undefined;
+  const notes = input.notes ? scrub(input.notes) : undefined;
+  const whole = NOTES_MAX_CHARS;
+  const candidates: Candidate[] = keeps.map((keep) => ({ keep, limits: input.limits, previous: true, plan: true, notes: whole }));
+  if (lastPlan) candidates.push({ keep: smallest, limits: input.limits, previous: true, plan: false, notes: whole });
   const trims = trimmedLimits(input.limits, PLANNER_ELEMENTS);
-  for (const limits of trims) candidates.push({ keep: smallest, limits, previous: true });
+  for (const limits of trims) candidates.push({ keep: smallest, limits, previous: true, plan: false, notes: whole });
   const leanest = trims[trims.length - 1] ?? input.limits;
-  if (input.previousObservation) candidates.push({ keep: smallest, limits: leanest, previous: false });
+  if (input.previousObservation) candidates.push({ keep: smallest, limits: leanest, previous: false, plan: false, notes: whole });
   const shortTurns = turns.map((t) => shortenTurn(t, input.scrub));
   const tail = Math.max(0, turns.length - smallest);
   const shortened = shortTurns.filter((t, i) => i >= tail && t !== turns[i]).length;
-  if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true });
+  if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: whole });
+  // The notes go last: without them, what the planner read on earlier screens is gone.
+  if (notes) {
+    for (const max of NOTES_CUTS) if (notes.length > max) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: max });
+    candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true, plan: false, notes: 0 });
+  }
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
@@ -251,9 +274,13 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(h.summary ? { historySummary: h.summary } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
+      ...(c.plan && lastPlan ? { lastPlan } : {}),
+      ...(notes && c.notes ? { notes: cutText(notes, c.notes) } : {}),
     };
     const message: PlannerPromptInput = { ...input, ...value };
     if (!value.previousObservation) delete message.previousObservation;
+    if (!value.lastPlan) delete message.lastPlan;
+    if (!value.notes) delete message.notes;
     tokens = estimatePrompt(system, plannerMessage(message), PlannerDecision, ctx?.imageTokens);
     if (tokens <= budget) {
       if (i === 0) return { ok: true, value, tokens };
@@ -264,16 +291,26 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
         ...(input.previousObservation && !c.previous ? { droppedScreenshot: true } : {}),
-        ...(c.cut ? { shortened } : {}),
+        ...(c.cut && shortened ? { shortened } : {}),
+        ...(lastPlan && !c.plan ? { droppedPlan: true } : {}),
+        ...(notes && !c.notes ? { droppedNotes: true } : notes && c.notes < whole && notes.length > c.notes ? { notesCutTo: c.notes } : {}),
       };
       return { ok: true, value, tokens, reduced };
     }
   }
+  const steps = [
+    'compacting history',
+    ...(lastPlan ? ['leaving out the planner\'s plan'] : []),
+    'trimming elements',
+    'dropping the previous screenshot',
+    'cutting long history lines',
+    ...(notes ? ['leaving out the planner\'s notes'] : []),
+  ];
   return {
     ok: false,
     tokens,
     budget,
-    reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements, dropping the previous screenshot and cutting long history lines, ${budgetNote(budget)}`,
+    reason: `planner prompt is over the context budget: about ${tokens} tokens after ${steps.slice(0, -1).join(', ')} and ${steps[steps.length - 1]}, ${budgetNote(budget)}`,
   };
 }
 

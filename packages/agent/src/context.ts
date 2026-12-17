@@ -195,6 +195,8 @@ export interface ContextReduction {
   droppedScreenshot?: boolean;
   /** Planner: verbatim history lines whose long text was cut (last resort). */
   shortened?: number;
+  /** Planner: its last plan was left out and its notes cut to HISTORY_TEXT_MAX_CHARS characters (the very last resort). */
+  memoryCut?: boolean;
 }
 
 export type Fit<T> =
@@ -206,14 +208,15 @@ const budgetOf = (ctx: ContextOptions | undefined): number => (ctx?.maxPromptTok
 const budgetNote = (budget: number): string => `budget ${budget} (maxPromptTokens less ${REPAIR_RESERVE} kept for a repair retry)`;
 
 export type PlannerPromptInput = Omit<PlanInput, 'llm' | 'signal' | 'history' | 'historyStart' | 'historySummary'>;
-export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation'>;
+export type PlannerFitted = Pick<PlanInput, 'history' | 'historyStart' | 'historySummary' | 'limits' | 'previousObservation' | 'lastPlan' | 'notes'>;
 
 /**
  * Fit a planner prompt to the budget (`maxPromptTokens` less REPAIR_RESERVE). Tries, in order,
  * until the estimate fits: the whole history; the history compacted to `keepRecent` turns, then
  * fewer (halving, down to MIN_KEEP_RECENT); the element list trimmed (halving down to
  * MIN_ELEMENTS); the previous screenshot left out; then, last, the long text in the kept history
- * lines cut to HISTORY_TEXT_MAX_CHARS characters (shortenTurn, after `input.scrub`; loop hints are kept whole). The goal
+ * lines cut to HISTORY_TEXT_MAX_CHARS characters (shortenTurn, after `input.scrub`; loop hints are kept whole); and,
+ * the very last, the planner's last plan left out and its notes cut to HISTORY_TEXT_MAX_CHARS characters. The goal
  * is never cut: when the goal alone is over the budget, or nothing fits, returns `ok: false` and
  * the caller must not send the prompt.
  */
@@ -232,7 +235,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     if (k <= floor) break;
   }
   const smallest = keeps[keeps.length - 1]!;
-  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean };
+  type Candidate = { keep: number; limits: ObservationLimits | undefined; previous: boolean; cut?: boolean; memory?: boolean };
   const candidates: Candidate[] = keeps.map((keep) => ({ keep, limits: input.limits, previous: true }));
   const trims = trimmedLimits(input.limits, PLANNER_ELEMENTS);
   for (const limits of trims) candidates.push({ keep: smallest, limits, previous: true });
@@ -242,6 +245,9 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
   const tail = Math.max(0, turns.length - smallest);
   const shortened = shortTurns.filter((t, i) => i >= tail && t !== turns[i]).length;
   if (shortened) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true });
+  // The planner's memory goes last: what it read on earlier screens is gone otherwise.
+  const shortNotes = input.notes ? cutText((input.scrub ?? ((t: string) => t))(input.notes)) : undefined;
+  if (input.lastPlan || shortNotes !== input.notes) candidates.push({ keep: smallest, limits: leanest, previous: false, cut: true, memory: true });
   let tokens = 0;
   for (const [i, c] of candidates.entries()) {
     const h = compactHistory(c.cut ? shortTurns : turns, c.keep);
@@ -251,9 +257,13 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       ...(h.summary ? { historySummary: h.summary } : {}),
       ...(c.limits ? { limits: c.limits } : {}),
       ...(c.previous && input.previousObservation ? { previousObservation: input.previousObservation } : {}),
+      ...(!c.memory && input.lastPlan ? { lastPlan: input.lastPlan } : {}),
+      ...(c.memory ? (shortNotes ? { notes: shortNotes } : {}) : input.notes ? { notes: input.notes } : {}),
     };
     const message: PlannerPromptInput = { ...input, ...value };
     if (!value.previousObservation) delete message.previousObservation;
+    if (!value.lastPlan) delete message.lastPlan;
+    if (!value.notes) delete message.notes;
     tokens = estimatePrompt(system, plannerMessage(message), PlannerDecision, ctx?.imageTokens);
     if (tokens <= budget) {
       if (i === 0) return { ok: true, value, tokens };
@@ -264,7 +274,8 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
         kept: h.recent.length,
         ...(c.limits !== input.limits && c.limits?.maxElements !== undefined ? { maxElements: c.limits.maxElements } : {}),
         ...(input.previousObservation && !c.previous ? { droppedScreenshot: true } : {}),
-        ...(c.cut ? { shortened } : {}),
+        ...(c.cut && shortened ? { shortened } : {}),
+        ...(c.memory ? { memoryCut: true } : {}),
       };
       return { ok: true, value, tokens, reduced };
     }
@@ -273,7 +284,7 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
     ok: false,
     tokens,
     budget,
-    reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements, dropping the previous screenshot and cutting long history lines, ${budgetNote(budget)}`,
+    reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements, dropping the previous screenshot, cutting long history lines and the planner's notes, ${budgetNote(budget)}`,
   };
 }
 

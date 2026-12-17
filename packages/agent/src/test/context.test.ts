@@ -431,6 +431,27 @@ test('long history lines are cut only as a last resort; the goal is never cut', 
   assert.match(over.reason, /the system prompt and the goal alone are about \d+ tokens \(the goal is never cut\), budget 10000/);
 });
 
+test('the planner\'s memory is kept whole until the very last resort: then its last plan goes and its notes are cut', () => {
+  const input = { goal: 'g', observation: screen(1), previousObservation: screen(0), platform: 'android' as const, policy: { appIds: [] }, lastPlan: '[→ Add the recipes]', notes: 'x'.repeat(4_000) };
+  const whole = fitPlannerPrompt(input, []);
+  assert.ok(whole.ok);
+  assert.equal(whole.reduced, undefined);
+  assert.equal(whole.value.notes, input.notes);
+  assert.equal(whole.value.lastPlan, input.lastPlan);
+  // Without the previous screenshot and with the fewest elements there is still no room for the whole notes.
+  const lean = fitPlannerPrompt({ ...input, previousObservation: undefined, limits: { maxElements: MIN_ELEMENTS }, lastPlan: undefined, notes: undefined }, []);
+  assert.ok(lean.ok);
+  const fit = fitPlannerPrompt(input, [], cap(lean.tokens + 400));
+  assert.ok(fit.ok, fit.ok ? '' : fit.reason);
+  assert.equal(fit.reduced?.memoryCut, true);
+  assert.equal(fit.reduced?.droppedScreenshot, true);
+  assert.equal(fit.reduced?.shortened, undefined);
+  assert.equal(fit.value.lastPlan, undefined);
+  assert.equal(fit.value.notes, `${'x'.repeat(HISTORY_TEXT_MAX_CHARS)}…(4000 chars)`);
+  assert.equal(fit.value.previousObservation, undefined);
+  assert.ok(estimatePrompt(plannerSystemPrompt('android'), plannerMessage({ ...input, previousObservation: undefined, lastPlan: undefined, ...fit.value }), PlannerDecision) <= lean.tokens + 400);
+});
+
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {
   // Room for one turn's prompt without the previous screenshot and a few hundred tokens of history.
   // Every action fails with a 3000-character driver error (about 1200 tokens), so each line's result part (the text after

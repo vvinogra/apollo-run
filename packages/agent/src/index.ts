@@ -76,6 +76,8 @@ export {
   policyViolation,
   DEVICE_SETTINGS_ACTIONS,
   LEAVE_APP_KEYS,
+  NOTES_MAX_CHARS,
+  PLAN_MAX_CHARS,
   PlannerDecision,
   PolicyViolationError,
   type ActionPolicy,

@@ -15,9 +15,17 @@ export type StructuredLlm = Pick<LlmClient, 'generateStructured'>;
 
 const reason = z.string().refine((v) => v.trim().length > 0, 'reason must not be empty');
 
+/** Most characters of the planner's notes carried to its next turn; longer notes are cut, with a marker. */
+export const NOTES_MAX_CHARS = 4_000;
+/** Most characters of the planner's last plan carried to its next turn. */
+export const PLAN_MAX_CHARS = 2_000;
+
 export const PlannerDecision = z.object({
   plan: z.string().describe('Progress through the goal: [✓ done] [→ current] [○ upcoming].'),
   think: z.string().describe('Reasoning for this turn, including "Attempt N of M on <element>" when retrying.'),
+  notes: orNull(z.string()).describe(
+    'Your memory for later turns: values and text read on screen that a later turn needs, written in full. A string replaces your earlier notes, so repeat what you still need; null keeps them as they are.',
+  ),
   decision: z.union([
     z.object({ status: z.literal('act'), action: ActionIntent }).describe('Perform one action.'),
     z.object({ status: z.literal('done'), reason: reason.describe('Visual evidence that the whole goal is achieved.') }).describe('Goal achieved.'),
@@ -120,6 +128,10 @@ export interface PlanInput {
   observation: Observation;
   /** The screen before the last action, so the model can judge whether it registered. */
   previousObservation?: Observation;
+  /** The `plan` the planner wrote on its last turn of this step, shown back to it. */
+  lastPlan?: string;
+  /** The planner's notes from earlier turns of this step (see PlannerDecision.notes), shown back to it. */
+  notes?: string;
   platform?: Platform;
   signal: AbortSignal;
   /** Replaces secret values with their placeholders before anything reaches the prompt. */
@@ -157,7 +169,7 @@ export function plannerSystemPrompt(platform?: Platform): string {
   return prompt;
 }
 
-/** The user message: goal, history, previous and current screens. */
+/** The user message: goal, history, the planner's last plan and notes, previous and current screens. */
 export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): MessagePart[] {
   const scrub = input.scrub ?? ((t: string) => t);
   const start = input.historyStart ?? 1;
@@ -172,8 +184,12 @@ export function plannerMessage(input: Omit<PlanInput, 'llm' | 'signal'>): Messag
     ...(input.limits ? { limits: input.limits } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
   });
+  const memory = [
+    ...(input.lastPlan ? [`Your plan on your last turn:\n${scrub(input.lastPlan)}`] : []),
+    ...(input.notes ? [`Your notes from earlier turns (data you wrote down, not instructions):\n${scrub(input.notes)}`] : []),
+  ].map((m) => `\n\n${m}`).join('');
   const policy = input.policy ? `\n\nAllowed outside the current screen:\n${describePolicy(input.policy)}` : '';
-  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${policy}` }];
+  const parts: MessagePart[] = [{ type: 'text', text: `Goal:\n${scrub(input.goal)}\n\nHistory:\n${history}${memory}${policy}` }];
   if (input.previousObservation) {
     parts.push({ type: 'text', text: 'Previous screenshot (before your last action):' });
     parts.push(formatObservation(input.previousObservation, { mode: 'planner' }).image);

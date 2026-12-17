@@ -70,6 +70,7 @@ export {
   type Scrub,
 } from './observation.js';
 export {
+  keepsNotes,
   plan,
   plannerMessage,
   plannerSystemPrompt,

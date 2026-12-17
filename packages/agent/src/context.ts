@@ -298,11 +298,12 @@ export function fitPlannerPrompt(input: PlannerPromptInput, turns: readonly Hist
       return { ok: true, value, tokens, reduced };
     }
   }
+  const memory = lastPlan && notes ? ' and leaving out the planner\'s plan and notes' : lastPlan ? ' and leaving out the planner\'s plan' : notes ? ' and leaving out the planner\'s notes' : '';
   return {
     ok: false,
     tokens,
     budget,
-    reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements, dropping the previous screenshot, cutting long history lines and leaving out the planner's plan and notes, ${budgetNote(budget)}`,
+    reason: `planner prompt is over the context budget: about ${tokens} tokens after compacting history, trimming elements, dropping the previous screenshot, cutting long history lines${memory}, ${budgetNote(budget)}`,
   };
 }
 

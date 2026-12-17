@@ -49,7 +49,7 @@ const NOTHING_NEW = new Set(['', '-', 'none', 'n/a', 'na', 'nil', 'null', 'same'
  * "None" or "N/A" (models often fill a required string with one), which would otherwise wipe them.
  */
 export function keepsNotes(notes: string): boolean {
-  return NOTHING_NEW.has(notes.trim().toLowerCase().replace(/^["'`(\[]+|["'`)\].!]+$/g, '').trim());
+  return NOTHING_NEW.has(notes.trim().toLowerCase().replace(/^["'`([]+|["'`)\].!]+$/g, '').trim());
 }
 
 /**

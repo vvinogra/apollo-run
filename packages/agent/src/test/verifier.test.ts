@@ -29,7 +29,7 @@ class FakeDriver implements Driver {
   async dispose(): Promise<void> {}
 }
 
-const base = { plan: 'PLANNER-PLAN [→ save]', think: 'PLANNER-THINK the save surely worked' };
+const base = { plan: 'PLANNER-PLAN [→ save]', think: 'PLANNER-THINK the save surely worked', notes: 'PLANNER-NOTES the form said saved' };
 const act = (action: unknown) => reply({ ...base, decision: { status: 'act', action } });
 const done = (reason = 'PLANNER-CLAIM profile saved') => reply({ ...base, decision: { status: 'done', reason } });
 const failed = (reason = 'Expected: saved. Actual: crash') => reply({ ...base, decision: { status: 'failed', reason, severity: 'major' } });
@@ -177,7 +177,7 @@ test('the verifier prompt has the untrusted-content rule and never the planner r
   // The structured action history, not the planner's plan, thinking or claim.
   assert.match(prompt, /1\. tap on a Button -> ok/);
   assert.doesNotMatch(prompt, /\d\. tap on \[/);
-  assert.doesNotMatch(prompt, /PLANNER-PLAN|PLANNER-THINK|PLANNER-CLAIM/);
+  assert.doesNotMatch(prompt, /PLANNER-PLAN|PLANNER-THINK|PLANNER-CLAIM|PLANNER-NOTES/);
   const system = verifierSystemPrompt('android');
   assert.match(system, /Android device/);
   assert.doesNotMatch(system, /\{\{/);

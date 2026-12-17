@@ -431,25 +431,46 @@ test('long history lines are cut only as a last resort; the goal is never cut', 
   assert.match(over.reason, /the system prompt and the goal alone are about \d+ tokens \(the goal is never cut\), budget 10000/);
 });
 
-test('the planner\'s memory is kept whole until the very last resort: then its last plan goes and its notes are cut', () => {
-  const input = { goal: 'g', observation: screen(1), previousObservation: screen(0), platform: 'android' as const, policy: { appIds: [] }, lastPlan: '[→ Add the recipes]', notes: 'x'.repeat(4_000) };
+test('the planner\'s last plan goes before the element list is trimmed; its notes are cut in steps, then left out, only after everything else', () => {
+  const input = { goal: 'g', observation: screen(1, 30), previousObservation: screen(0, 30), platform: 'android' as const, policy: { appIds: [] }, lastPlan: 'P'.repeat(2_000), notes: 'x'.repeat(4_000) };
+  const tokensOf = (extra: Partial<typeof input>) => {
+    const fit = fitPlannerPrompt({ ...input, ...extra }, [], { maxPromptTokens: 1_000_000 });
+    assert.ok(fit.ok);
+    return fit.tokens;
+  };
   const whole = fitPlannerPrompt(input, []);
   assert.ok(whole.ok);
   assert.equal(whole.reduced, undefined);
   assert.equal(whole.value.notes, input.notes);
   assert.equal(whole.value.lastPlan, input.lastPlan);
-  // Without the previous screenshot and with the fewest elements there is still no room for the whole notes.
-  const lean = fitPlannerPrompt({ ...input, previousObservation: undefined, limits: { maxElements: MIN_ELEMENTS }, lastPlan: undefined, notes: undefined }, []);
-  assert.ok(lean.ok);
-  const fit = fitPlannerPrompt(input, [], cap(lean.tokens + 400));
-  assert.ok(fit.ok, fit.ok ? '' : fit.reason);
-  assert.equal(fit.reduced?.memoryCut, true);
-  assert.equal(fit.reduced?.droppedScreenshot, true);
-  assert.equal(fit.reduced?.shortened, undefined);
-  assert.equal(fit.value.lastPlan, undefined);
-  assert.equal(fit.value.notes, `${'x'.repeat(HISTORY_TEXT_MAX_CHARS)}…(4000 chars)`);
-  assert.equal(fit.value.previousObservation, undefined);
-  assert.ok(estimatePrompt(plannerSystemPrompt('android'), plannerMessage({ ...input, previousObservation: undefined, lastPlan: undefined, ...fit.value }), PlannerDecision) <= lean.tokens + 400);
+  // Room for everything but the plan: the plan goes, the notes and the element list stay whole.
+  const noPlan = fitPlannerPrompt(input, [], cap(tokensOf({ lastPlan: undefined })));
+  assert.ok(noPlan.ok, noPlan.ok ? '' : noPlan.reason);
+  assert.deepEqual({ ...noPlan.reduced, tokens: 0, budget: 0 }, { tokens: 0, budget: 0, summarised: 0, kept: 0, droppedPlan: true });
+  assert.equal(noPlan.value.notes, input.notes);
+  assert.equal(noPlan.value.limits, undefined);
+  assert.ok(noPlan.value.previousObservation);
+  // The leanest prompt without the plan and notes, then room for 1,000 characters of notes but not 2,000.
+  const lean = { lastPlan: undefined, notes: undefined, previousObservation: undefined, limits: { maxElements: MIN_ELEMENTS, maxChars: 1500 } };
+  const floor = tokensOf(lean);
+  const cut = fitPlannerPrompt(input, [], cap(tokensOf({ ...lean, notes: 'x'.repeat(1_000) }) + 20));
+  assert.ok(cut.ok, cut.ok ? '' : cut.reason);
+  assert.equal(cut.reduced?.notesCutTo, 1_000);
+  assert.equal(cut.reduced?.droppedPlan, true);
+  assert.equal(cut.reduced?.droppedScreenshot, true);
+  assert.equal(cut.value.notes, `${'x'.repeat(1_000)}…(4000 chars)`);
+  assert.equal(cut.value.lastPlan, undefined);
+  // A prompt that fits without the planner's memory still fits: the notes are left out.
+  const none = fitPlannerPrompt(input, [], cap(floor));
+  assert.ok(none.ok, none.ok ? '' : none.reason);
+  assert.equal(none.reduced?.droppedNotes, true);
+  assert.equal(none.value.notes, undefined);
+  assert.equal(none.value.lastPlan, undefined);
+  const small = fitPlannerPrompt({ ...input, lastPlan: '[✓ a] [→ b]', notes: 'total 42' }, [], cap(floor));
+  assert.ok(small.ok, small.ok ? '' : small.reason);
+  const over = fitPlannerPrompt(input, [], cap(floor - 1));
+  assert.ok(!over.ok);
+  assert.match(over.reason, /leaving out the planner's plan and notes/);
 });
 
 test('stuck and outside-app hints survive compaction and line cutting in the loop', async () => {

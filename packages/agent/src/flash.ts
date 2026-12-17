@@ -14,7 +14,7 @@ import { DriverNotReadyError, type Driver, type DriverAction, type Observation, 
 import type { Profile, ResolvedAction, Selector, StepResult, StepAction } from './index.js';
 import { targetsOf, type ActionIntent, type TargetRef } from './intents.js';
 import { formatObservation, screenSize, type ObservationLimits, type Scrub } from './observation.js';
-import { plan, PolicyViolationError, NOTES_MAX_CHARS, PLAN_MAX_CHARS, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
+import { plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
 import { validateTarget } from './validator.js';
@@ -525,12 +525,6 @@ function verifierAction(intent: ActionIntent, groundings: readonly TargetGroundi
   return { type: intent.type, ...(node ? { target: { role: node.role } } : {}), outcome };
 }
 
-/** Planner memory text cut to `max` characters with a marker giving its length; undefined when blank. */
-function cutMemory(text: string, max: number): string | undefined {
-  if (!text.trim()) return undefined;
-  return text.length <= max ? text : `${text.slice(0, max)}…(cut: ${text.length} chars)`;
-}
-
 /** One compact history line for the planner: what was done and how it went. */
 function historyLine(intent: ActionIntent, result: string): string {
   const target = targetsOf(intent).map((t) => t.description).join(' -> ');
@@ -773,8 +767,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   let previous: Observation | undefined;
   /**
    * The planner's memory, shown back to it on its next turns of this step: the plan of its last turn, and
-   * its notes (PlannerDecision.notes: a string replaces them, null keeps them). Scrubbed before they are
-   * cut, so a cut cannot leave part of a secret the scrub no longer matches.
+   * its notes (PlannerDecision.notes: blank keeps them, other text replaces them). Kept as written:
+   * fitPlannerPrompt scrubs them on every turn with what the scrub knows then, and only then cuts them.
    */
   let lastPlan: string | undefined;
   let notes: string | undefined;
@@ -829,8 +823,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       }
       add(usage, planned.usage);
       input.onEvent?.({ type: 'plan', decision: planned.decision, modelId: planned.modelId });
-      lastPlan = cutMemory(scrub(planned.decision.plan), PLAN_MAX_CHARS);
-      if (planned.decision.notes != null) notes = cutMemory(scrub(planned.decision.notes), NOTES_MAX_CHARS);
+      lastPlan = planned.decision.plan.trim() ? planned.decision.plan : undefined;
+      if (planned.decision.notes.trim()) notes = planned.decision.notes;
       const d = planned.decision.decision;
       if (d.status === 'done') {
         if (outside) return result('failed', `cannot pass while ${outside} (planner said: ${d.reason})`);

@@ -74,6 +74,13 @@ Your API key stays in your shell: the scripts read it from the environment and n
    are kept) and puts back the folder, or any app folder missing from it, from the copy. With
    neither, the run stops: redo the app setup with `AW_SETUP=1`.
 
+   Two more gaps in AndroidWorld's own setup are patched by the harness. The many tasks that clear
+   the device's storage (Browser, Markor, Recipe, Files, Retro, Vlc and others) also delete OsmAnd's
+   offline map of Liechtenstein, so the map is copied back before every OsmAnd task. And when AndroidWorld's
+   OpenTracks setup stops before the app's introduction is done, the saved OpenTracks data opens
+   every SportsTracker task on that introduction, which hides the seeded activities; the harness
+   marks the introduction done in the saved preferences at the start of a run.
+
 ## Results
 
 Everything goes to `~/androidworld-results` (change with `--output_dir`; keep it outside this

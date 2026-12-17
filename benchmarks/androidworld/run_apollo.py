@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import traceback
@@ -591,6 +592,92 @@ def _wait_for_device(serial: str, timeout_s: int = 180) -> bool:
   return False
 
 
+def _adb_push(serial: str, local: str, remote: str) -> bool:
+  try:
+    r = subprocess.run([_ADB_PATH.value, '-s', serial, 'push', local, remote], capture_output=True, text=True,
+                       timeout=300, check=False)
+  except subprocess.TimeoutExpired:
+    print(f'  adb push {remote} timed out', flush=True)
+    return False
+  if r.returncode != 0:
+    print(f'  adb push {remote} -> {r.returncode} {(r.stdout + r.stderr).strip()[:200]}', flush=True)
+  return r.returncode == 0
+
+
+# OsmAnd tasks search an offline map of Liechtenstein, which AndroidWorld's OsmAnd setup copies to the
+# app's folder on shared storage. Many tasks clear the device's storage in their setup or tear_down
+# (Browser, Markor, Recipe, Files, Retro, Vlc, AudioRecorder, SimpleDrawPro and some Expense tasks):
+# that deletes every file under /storage/emulated/0, the map included, so an OsmAnd task that runs
+# after one finds no villages.
+_OSMAND_MAP = 'Liechtenstein_europe.obf'
+_OSMAND_MAP_DIR = '/storage/emulated/0/Android/data/net.osmand/files'
+
+
+def _ensure_osmand_map(serial: str) -> str:
+  """Before an OsmAnd task: puts the map back as OsmAndApp.setup copies it. 'ok' or 'restored'."""
+  from android_world.env.setup_device import apps
+
+  target = f'{_OSMAND_MAP_DIR}/{_OSMAND_MAP}'
+  if _adb_shell(serial, 'ls', target)[0] == 0:
+    return 'ok'
+  # Kept in the host's temp folder by the first setup; downloaded again if that was cleared.
+  local = apps.download_app_data(_OSMAND_MAP)
+  if not (_adb_ok(serial, 'mkdir', '-p', _OSMAND_MAP_DIR) and _adb_push(serial, local, target)
+          and _adb_ok(serial, 'chmod', '777', target)
+          and _adb_ok(serial, 'chcon', 'u:object_r:media_rw_data_file:s0', target)):
+    _adb_ok(serial, 'rm', '-f', target)  # So the retry copies it again, permissions and label included.
+    raise RuntimeError(f'could not put back the OsmAnd map {target}')
+  _adb_ok(serial, 'am', 'force-stop', 'net.osmand')
+  print(f'  put back the OsmAnd map {target} (a storage clean-up had deleted it)', flush=True)
+  return 'restored'
+
+
+# AndroidWorld's OpenTracks setup can stop before the app's introduction is dismissed ("Target text
+# 'Allow' not found"). The app data saved then opens every SportsTracker task on the introduction,
+# which hides the activities the task seeds. The saved preferences get the flag the app writes once
+# the introduction is done.
+_OPENTRACKS = 'de.dennisguse.opentracks'
+_INTRO_DONE = '<boolean name="showIntroduction" value="false" />'
+
+
+def _skip_opentracks_intro(serial: str) -> None:
+  try:
+    _mark_opentracks_intro_done(serial)
+  except Exception as e:  # pylint: disable=broad-exception-caught
+    print(f'  warning: could not update the saved OpenTracks preferences: {type(e).__name__}: {e}', flush=True)
+
+
+def _mark_opentracks_intro_done(serial: str) -> None:
+  from android_world.env import device_constants
+
+  prefs = f'{device_constants.SNAPSHOT_DATA}/{_OPENTRACKS}/shared_prefs/{_OPENTRACKS}_preferences.xml'
+  code, xml, _ = _adb_shell(serial, 'cat', prefs)
+  if code != 0 or not xml.strip():
+    print(f'  warning: no saved OpenTracks preferences ({prefs}); SportsTracker tasks may open on its '
+          'introduction', flush=True)
+    return
+  if _INTRO_DONE in xml:
+    return
+  if re.search(r'<boolean name="showIntroduction" value="true"\s*/>', xml):
+    fixed = re.sub(r'<boolean name="showIntroduction" value="true"\s*/>', _INTRO_DONE, xml)
+  elif '</map>' in xml:
+    fixed = xml.replace('</map>', f'    {_INTRO_DONE}\n</map>', 1)
+  elif re.search(r'<map\s*/>', xml):
+    fixed = re.sub(r'<map\s*/>', f'<map>\n    {_INTRO_DONE}\n</map>', xml, count=1)
+  else:
+    print(f'  warning: could not read the saved OpenTracks preferences ({prefs})', flush=True)
+    return
+  with tempfile.NamedTemporaryFile('w', suffix='.xml', delete=False, encoding='utf-8') as f:
+    f.write(fixed)
+  try:
+    if _adb_push(serial, f.name, prefs) and _adb_ok(serial, 'chmod', '777', prefs):
+      print('  saved OpenTracks data: marked its introduction as done', flush=True)
+    else:
+      print(f'  warning: could not update {prefs}', flush=True)
+  finally:
+    os.unlink(f.name)
+
+
 def _prepare_device(env, serial: str) -> str:
   """Before a task: the device is online and AndroidWorld can read the screen.
 
@@ -669,6 +756,8 @@ def _main() -> None:
   total_cost = sum(float(r.get('cost_usd') or 0.0) for r in previous)
 
   try:
+    _keep_app_snapshots(serial, refresh_copy=False)  # Puts the saved app data back after a cold boot.
+    _skip_opentracks_intro(serial)
     _keep_app_snapshots(serial, refresh_copy=True)
     _run_episodes(env, serial, suite, names, out, models, done, total_cost)
   except DeviceLostError as e:
@@ -726,6 +815,8 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
         print(f'[{name} #{instance}] {task.goal}', flush=True)
 
         record['device'] = _prepare_device(env, serial)
+        if name.startswith('OsmAnd'):
+          record['osmand_map'] = _ensure_osmand_map(serial)
         env.reset(go_home=True)
         try:
           task.initialize_task(env)

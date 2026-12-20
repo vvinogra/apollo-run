@@ -46,7 +46,7 @@ const securitySyntax = [
 ];
 
 export default tseslint.config(
-  { ignores: ['**/node_modules/**', '**/dist/**', 'drivers/**', '.beads/**', '.codegraph/**', 'coverage/**', '.npm-package/**', '**/*.d.ts'] },
+  { ignores: ['**/node_modules/**', '**/dist/**', 'drivers/**', '.beads/**', '.codegraph/**', 'coverage/**', '.npm-package/**', '**/*.d.ts', 'examples/flutter/app/**', 'examples/react-native/app/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

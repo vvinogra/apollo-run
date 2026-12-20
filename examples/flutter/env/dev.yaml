@@ -1,0 +1,8 @@
+# The Flutter sample app. Build it first (see README.md); app_file lets
+# `apollo-run run` install the build and use the replay cache.
+app:
+  android: app.apollo.apollo_flutter_sample
+  ios: app.apollo.apolloFlutterSample
+app_file:
+  android: ../app/build/app/outputs/flutter-apk/app-debug.apk
+  ios: ../app/build/ios/iphonesimulator/Runner.app

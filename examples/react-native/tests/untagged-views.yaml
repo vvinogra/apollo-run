@@ -1,0 +1,14 @@
+name: Accessible and inaccessible views on the React Native sample
+description: >
+  The stars are Pressables with an accessibilityLabel, so they are elements.
+  The orange circle only handles touches and is hidden from accessibility: only the screenshot shows it.
+tags: [react-native]
+timeout_s: 300
+max_cost_usd: 0.30
+steps:
+  - Type qa@example.com in the Email field and tap the "Sign in" button
+  - assert: { visible: "Welcome, qa@example.com" }
+  - Tap the third star
+  - assert: { visible: "Rating: 3" }
+  - Tap the orange circle once
+  - assert: { visible: "Circle taps: 1" }

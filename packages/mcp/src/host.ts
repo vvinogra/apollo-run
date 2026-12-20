@@ -65,7 +65,7 @@ import {
 } from '@apollo-run/agent';
 import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Observation, type Platform, type Point, type UiNode } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
-import { ALLOW_NAMES } from '@apollo-run/runner';
+import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
 import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type Assertion, type LoadedEnv, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
@@ -696,7 +696,7 @@ export class HostSessions {
     for (const { name, file } of files) {
       try {
         await assertRealWithin(workspace.envDir, file, 'env file');
-        envs.push(await loadEnvFile(file, { name, processEnv: this.#deps.env, cwd: workspace.root, allowShortSecrets: true }));
+        envs.push(this.#withBuildAppIds(await loadEnvFile(file, { name, processEnv: this.#deps.env, cwd: workspace.root, allowShortSecrets: true })));
       } catch (err) {
         this.#deps.log(`host session: env ${name} not read for its app and secrets: ${messageOf(err)}`);
       }
@@ -704,12 +704,19 @@ export class HostSessions {
     return envs;
   }
 
+  /** `env` with app ids its builds hold where the env file names a build but no id (withBuildAppIds). */
+  #withBuildAppIds(env: LoadedEnv): LoadedEnv {
+    const built = withBuildAppIds(env);
+    for (const note of built.notes) this.#deps.log(`host session: env ${env.name}: ${note}`);
+    return built.env;
+  }
+
   /** The session's env (its app is the default app): the one named, else the workspace's default when there is one. */
   async #loadEnv(workspace: Workspace | undefined, name: string | undefined): Promise<LoadedEnv | undefined> {
     if (!workspace) return undefined;
     try {
       const env = await resolveEnv(workspace, name, { processEnv: this.#deps.env, cwd: workspace.root });
-      return env.name === 'none' ? undefined : env;
+      return env.name === 'none' ? undefined : this.#withBuildAppIds(env);
     } catch (err) {
       // A named env must load; without a name the session simply has no env.
       if (name !== undefined) throw err;
@@ -1693,7 +1700,7 @@ export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: str
     seen.add(n.index);
     const b = n.bounds;
     const flags = [
-      !n.enabled && 'disabled', n.checked && 'checked', n.focused && 'focused', n.selected && 'selected', n.scrollable && 'scrollable',
+      !n.enabled && 'disabled', n.checked === true && 'checked', n.checked === false && 'unchecked', n.focused && 'focused', n.selected && 'selected', n.scrollable && 'scrollable',
       n.editable && 'editable', n.clickable && 'clickable', n.visibleToUser === false && 'hidden',
     ].filter(Boolean);
     const line =

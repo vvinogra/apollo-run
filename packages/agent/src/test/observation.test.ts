@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { actionable, DEFAULT_PLANNER_EDITABLE_CHARS, formatObservation, insideClickable, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
+import { actionable, DEFAULT_PLANNER_EDITABLE_CHARS, formatObservation, insideClickable, keepNode, MIN_TARGET_SIZE, screenSize, visibleCentre, visibleSize } from '../observation.js';
 import { node, observation } from '../testing/support.js';
 
 const button = node({ index: 7, role: 'android.widget.Button', text: 'Sign in', id: 'com.example:id/login' });
@@ -292,4 +292,14 @@ test('a label inside a clickable tab keeps the edge-band priority, and plain cli
   const text = formatObservation(observation([icon, btn]), { mode: 'planner' }).text;
   assert.match(text, /^\[3\] ImageView label="Settings" @\(0,0,100,50\) clickable$/m);
   assert.match(text, /^\[4\] Button "OK" @\(0,0,100,50\)$/m);
+});
+
+test('an echo node (a child that repeats its parent) is never listed, nor a root for insideClickable', () => {
+  const parent = node({ index: 0, role: 'button', label: 'Go', clickable: true, children: [1] });
+  const echo = node({ index: 1, role: 'button', clickable: true, echo: true, children: [2] });
+  const inner = node({ index: 2, role: 'text', text: 'Inner' });
+  assert.equal(keepNode(echo, 'grounder'), false);
+  assert.equal(keepNode(echo, 'planner'), false);
+  assert.equal(keepNode(parent, 'grounder'), true);
+  assert.deepEqual([...insideClickable([{ ...parent, label: undefined, children: [] }, echo, inner])], []);
 });

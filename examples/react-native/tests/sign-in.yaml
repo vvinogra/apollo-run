@@ -1,0 +1,11 @@
+name: Sign in on the React Native sample
+tags: [react-native, smoke]
+timeout_s: 240
+max_cost_usd: 0.20
+steps:
+  - Type qa@example.com in the Email field
+  - Turn on "Remember me"
+  # testID="remember" is the switch's resource id (Android) or accessibility identifier (iOS).
+  - assert: { checked: "id:remember" }
+  - Tap the "Sign in" button
+  - assert: { visible: "Welcome, qa@example.com" }

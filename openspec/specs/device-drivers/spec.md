@@ -111,3 +111,17 @@ On Android, an `input_text` action into an empty field SHALL leave the field hol
 #### Scenario: Focus moves on
 - **WHEN** the field moves focus to the next field while the agent types (a code split over several boxes)
 - **THEN** the driver does not check or change either field
+
+### Requirement: Ids on wrapper nodes reach the control
+An id on a node that carries nothing else (no text, label, hint, state or interaction flag) SHALL move to a node that directly follows it in document order with exactly its bounds, within its own subtree or its parent's: among that run of nodes, stopping at one with an id of its own, the first with a text, label, hint, checked state or editable flag.
+
+#### Scenario: Flutter Semantics identifier on a checkbox
+- **WHEN** a Flutter app wraps a `CheckboxListTile` in `Semantics(identifier: 'remember')`
+- **THEN** `checked: "id:remember"` reads the checkbox's state on Android and iOS
+
+### Requirement: Nodes that repeat their parent count once
+A node that only repeats its parent (the same role, text, label, hint, bounds and state, and no id of its own) SHALL be left out of selector matches and of the element list.
+
+#### Scenario: React Native text on iOS
+- **WHEN** React Native's new architecture reports a `<Text>` as a text element with a child exactly like it
+- **THEN** the text is listed once and `text_equals` on it is not ambiguous

@@ -124,3 +124,16 @@ test('an empty field is found by its hint; a filled one only by its text', () =>
   assert.deepEqual(findNodes(fields, 'Ada', screen).map((n) => n.id), ['name']);
   assert.deepEqual(findNodes(fields, 'Name', screen).map((n) => n.id), []);
 });
+
+test('a node that only repeats its parent is not a second match (React Native text on iOS)', () => {
+  const b = { left: 16, top: 169, right: 377, bottom: 186 };
+  const rn = parseHierarchy(JSON.stringify([
+    { uuid: 'a', elementType: 48, label: 'Rating: 3', bounds: b, children: ['b'] },
+    { uuid: 'b', elementType: 48, label: 'Rating: 3', bounds: b, children: [] },
+    { uuid: 'c', elementType: 48, label: 'Not signed in', identifier: 'status', bounds: { ...b, top: 200, bottom: 217 }, children: ['d'] },
+    { uuid: 'd', elementType: 48, label: 'Not signed in', bounds: { ...b, top: 200, bottom: 217 }, children: [] },
+  ]), 'ios');
+  assert.deepEqual(findNodes(rn, 'Rating: 3').map((n) => n.index), [0]);
+  assert.deepEqual(findNodes(rn, 'id:status').map((n) => n.index), [2]);
+  assert.deepEqual(findNodes(rn, 'Not signed in').map((n) => n.index), [2]);
+});

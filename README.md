@@ -109,6 +109,7 @@ apollo-run report              # opens the results in the report viewer
 - [QA testing](docs/testing.md): the test format, the CLI and CI
 - [How it works](docs/how-it-works.md): the system from a YAML test to the reports
 - [How it compares](docs/comparison.md) to Maestro, Appium and other tools
+- [Flutter and React Native](docs/flutter-and-react-native.md): ids, custom-drawn widgets, builds, with sample apps
 - [iOS real devices](docs/ios-real-devices.md): signing the runner for an iPhone or iPad
 - [CLI reference](packages/cli/README.md), [MCP reference](packages/mcp/README.md), [drivers](drivers/README.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)

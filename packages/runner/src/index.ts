@@ -205,3 +205,4 @@ export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@apoll
 /** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 usage or config error, 3 infrastructure error, 4 stopped. See exit-codes.ts. */
 export const EXIT = { ok: EXIT_OK, failed: EXIT_FAILED, config: EXIT_CONFIG, infra: EXIT_INFRA, stopped: EXIT_STOPPED } as const;
 export { loadUserLimits, lowerOf, MAX_CONCURRENT_RUNS, MAX_CONFIG_RUN_COST_USD, MAX_CONFIG_SERVER_COST_USD, type LoadedUserLimits, type UserLimits } from './limits.js';
+export { appIdOfBuild, withBuildAppIds } from './build-app-ids.js';

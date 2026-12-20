@@ -95,10 +95,13 @@ test('iOS: loopback only, session token interceptor, udid reported', () => {
 
 test('iOS: every screenshot the driver sends is scaled and encoded in one place, and the screen size stays in points', () => {
   const server = read(ios, 'GrpcDriverServer.swift');
-  // GetScreenshot, GetRawScreenshot, GetScreenshotAndHierarchy and the stream: none encodes the capture itself.
-  const encoded = server.match(/ScreenshotEncoder\.jpegData\(from: XCUIScreen\.main\.screenshot\(\)\.image, quality: quality\)/g) ?? [];
-  assert.equal(encoded.length, 4);
-  assert.doesNotMatch(server, /\.jpegData\(compressionQuality:/);
+  // GetScreenshot, GetRawScreenshot, GetScreenshotAndHierarchy and the stream use the encoder, and no
+  // path, these or a new one, encodes a capture itself: observations are compared byte for byte, so
+  // two paths that sent different sizes would never match.
+  const encoded = server.match(/ScreenshotEncoder\.jpegData\(from: /g) ?? [];
+  assert.ok(encoded.length >= 4, `${encoded.length} of the screenshot paths use ScreenshotEncoder`);
+  assert.doesNotMatch(server, /\.jpegData\(compressionQuality:/,
+    'a screenshot path encodes its capture itself: call ScreenshotEncoder.jpegData(from:quality:), so it follows ScreenshotSize');
   // The reported size is the app's frame (points), never the image's pixels: taps use it.
   assert.doesNotMatch(server, /screen(Width|Height) = Int32\([^)]*(jpeg|image|pixel)/i);
   const scaling = read(ios, 'ScreenshotScaling.swift');

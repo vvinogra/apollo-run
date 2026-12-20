@@ -45,6 +45,9 @@ async function smoke(driver: Driver, t: TestContext): Promise<ImageSize> {
   const stable = await driver.waitForStable({ capMs: 5_000 });
   assert.equal(typeof stable.stable, 'boolean');
   t.diagnostic(`waitForStable: stable=${stable.stable} after ${stable.waitedMs} ms and ${stable.polls} screenshots`);
+  // Whichever driver call an observation comes from, its screenshot has one size: the agent
+  // compares the screenshots of two observations byte for byte (changed or not, stuck or not).
+  assert.deepEqual(imageSize(stable.screenshot), shot, 'waitForStable and observe send screenshots of the same size');
   return shot;
 }
 

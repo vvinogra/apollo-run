@@ -69,6 +69,9 @@ test('selectLogLines keeps continuation lines with their line, applies maxLines 
   const r = selectLogLines(raw, { since: 'session', scope: 'app', maxLines: 2 }, filter, (t) => t, false);
   assert.equal(r.matched, 3);
   assert.equal(r.truncated, true);
+  assert.deepEqual(r.warnings, ['1 earlier matching line not returned: raise limit (this call: 2, at most 2000), or narrow with match or minLevel']);
+  assert.deepEqual(selectLogLines(raw, { since: 'session', scope: 'app', maxLines: 3 }, filter, (t) => t, false).warnings, [], 'nothing left out, nothing to say');
+  assert.match(selectLogLines(raw, { since: 'session', scope: 'app', maxLines: 3 }, filter, (t) => t, true).warnings.join('; '), /^the log before the last 4 MiB of this window was not read: read a shorter window/);
   assert.equal(r.lines[0], '\tcontinued a');
   assert.ok(r.lines[1]!.length <= 1001);
 });

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { MAX_ATTEMPTS } from '@apollo-run/report-web';
 import { ToolError } from '../errors.js';
 import { defineTool } from '../registry.js';
+import { appContent } from './app-content.js';
 import { CLI_ARTIFACTS_DIR, CLI_RUN_ID, MAX_INLINE_SCREENSHOT_BYTES, readTrace, TraceResult } from '../trace.js';
 import { TestIdArg, TraceRunIdArg } from './args.js';
 
@@ -19,12 +20,12 @@ export const inspectTraceTool = defineTool({
   title: 'Inspect an apollo test trace',
   description:
     'Read the trace of one test of a run (by default the attempt its result comes from, as the report viewer picks it): the test verdict and why (verdict source: assertion, ' +
-    'verifier, step, replay, budget or infra), the attempts, and every step with its status, verdict source, actions, whether it ' +
+    'verifier, step, replay, budget, infra or platform), the attempts, and every step with its status, verdict source, actions, whether it ' +
     'was replayed from the cache or run live, cost, time and failure reason. One step (by default the first that did not pass) ' +
     'comes in detail: planner reasoning, actions, assertions, the screen\'s elements and its screenshot path; includeScreenshot ' +
     `also sends the screenshot as an image (up to ${MAX_INLINE_SCREENSHOT_BYTES / (1024 * 1024)} MiB), unless a secret or remembered value was in that step or an earlier one on its device, or a remembered value was not found to mask (unmaskedMemory). runId is one from run_tests or get_run, ` +
     `or "${CLI_RUN_ID}" for the last \`apollo-run run\` started from the workspace root (${CLI_ARTIFACTS_DIR}/). Works while the run is ` +
-    'still running (a partial trace). Read-only.',
+    `still running (a partial trace). Read-only. ${appContent('the screens, texts and reasoning a trace quotes')}`,
   input: z.object({
     runId: TraceRunIdArg.describe(`The run id (from run_tests or get_run), or "${CLI_RUN_ID}"`),
     testId: TestIdArg.describe('The test id, as get_run lists it (tests[].id) or list_tests'),

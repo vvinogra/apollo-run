@@ -5,10 +5,11 @@
  * whole view hierarchy; `network` lists the requests a captureNetwork session saw (`../host-network.ts`).
  */
 import { z } from 'zod';
-import { HOST_SESSION_ID, HostObservation, type HostCallContext } from '../host.js';
+import { DEFAULT_UI_TREE_NODES, HOST_SESSION_ID, HostObservation, MAX_UI_TREE_NODES, type HostCallContext } from '../host.js';
 import { DEFAULT_LOG_LINES, LOG_LEVELS, MAX_LOG_LINES } from '../host-logs.js';
 import { DEFAULT_NETWORK_REQUESTS, MAX_NETWORK_REQUESTS } from '../host-network.js';
 import { defineTool, type ToolContext } from '../registry.js';
+import { appContent } from './app-content.js';
 import { FaultSummaryOut } from './host-network-fault.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
@@ -32,7 +33,8 @@ export const logsTool = defineTool({
     'to source when the build\'s symbols are known (Android mapping.txt, iOS dSYM via atos on macOS: the env\'s symbols:, next to ' +
     'its app_file, or install_app symbols); otherwise as captured, with a note. Every line ' +
     'is masked: env secret values, Authorization/Bearer values, JWTs and values of keys such as password= or access_token. ' +
-    'Read-only; needs no model or API key.',
+    'When lines, an older part of the window or earlier crashes are left out, warnings says so and which parameters get them. ' +
+    `Read-only; needs no model or API key. ${appContent('log lines and crash reports')}`,
   input: z.object({
     session: SessionArg,
     since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Where to start reading: the session start, the last act (default), or the end of the previous logs call'),
@@ -57,7 +59,10 @@ export const logsTool = defineTool({
     crashes: z.array(z.object({ text: z.string(), symbolicated: z.boolean(), note: z.string().nullable() })),
     /** Why there is no log (the driver cannot capture it, or its capture failed), else null. */
     capture: z.string().nullable(),
+    /** What was left out (lines over `limit`, an older part of the window, earlier crashes) and which parameters get it. */
+    warnings: z.array(z.string()),
   }),
+  // Not idempotent: each call moves the `since: last_read` mark.
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
@@ -73,7 +78,16 @@ export const logsTool = defineTool({
       },
       hostContext(ctx),
     );
-    return { session: session.id, app: result.app, lines: result.lines, matched: result.matched, truncated: result.truncated, crashes: result.crashes, capture: result.capture };
+    return {
+      session: session.id,
+      app: result.app,
+      lines: result.lines,
+      matched: result.matched,
+      truncated: result.truncated,
+      crashes: result.crashes,
+      capture: result.capture,
+      warnings: result.warnings,
+    };
   },
 });
 
@@ -151,19 +165,20 @@ export const uiTreeTool = defineTool({
   description:
     'Every node of the session device\'s screen once it is stable, as an indented tree: `[index] Role "text" label="..." hint="..." ' +
     'id="..." @(x,y,width,height) flags pkg=...` (the Android resource id or iOS accessibility identifier is what to search the ' +
-    'source for). Unlike observe it leaves nothing out (containers, hidden and off-screen nodes, other windows), up to `limit` nodes, ' +
+    'source for). Unlike observe it leaves nothing out (containers, hidden and off-screen nodes, other windows), up to `limit` nodes ' +
+    '(a cut tree ends with how many nodes are not shown and whether a higher limit gets them), ' +
     'and sends no screenshot. Known secret values are masked. It is not an observation for act: act takes indices from the latest ' +
-    'observe. Read-only; needs no model or API key.',
+    `observe, or a point inside a node's bounds. Read-only; needs no model or API key. ${appContent('the texts in the tree')}`,
   input: z.object({
     session: SessionArg,
-    limit: z.number().int().min(1).max(3000).optional().describe('At most this many nodes (default 500)'),
+    limit: z.number().int().min(1).max(MAX_UI_TREE_NODES).optional().describe(`At most this many nodes (default ${DEFAULT_UI_TREE_NODES}, at most ${MAX_UI_TREE_NODES})`),
   }),
   output: z.object({ session: z.string(), foregroundApp: z.string(), nodes: z.number(), shown: z.number(), tree: z.string() }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.uiTree(session, input.limit ?? 500, hostContext(ctx));
+    const result = await host.uiTree(session, input.limit ?? DEFAULT_UI_TREE_NODES, hostContext(ctx));
     return { session: session.id, ...result };
   },
 });
@@ -176,8 +191,10 @@ export const networkTool = defineTool({
     'user\'s ios-network-capture opt-in): ' +
     'method, URL, status (0: no response), time, sizes and response type, since the last act (default), the previous network call or the session began. ' +
     'Header, query and body values are redacted as in a run\'s HAR (env secrets, token-like keys), and URLs through token patterns. ' +
-    'Each call reads what the running capture logged so far: nothing restarts, the device proxy and the app\'s connections are not touched. ' +
-    'faults lists the active network_fault rules; faulted marks a request a rule changed. Needs no model.',
+    'Each call reads what the running capture logged so far: nothing restarts, the device proxy and the app\'s connections are not touched ' +
+    '(only once mitmdump has stopped on its own is the proxy the session set on an Android device reset, so the device has its network back). ' +
+    'faults lists the active network_fault rules; faulted marks a request a rule changed. When more requests match than are returned, ' +
+    `warnings says how many and which parameters get them. Read-only; needs no model. ${appContent('the requests it lists')}`,
   input: z.object({
     session: SessionArg,
     since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Requests since the session began, the last act (default), or the previous network call'),
@@ -204,11 +221,16 @@ export const networkTool = defineTool({
       }),
     ),
     matched: z.number(),
-    /** Problems of the capture so far (it stopped, records that could not be read). */
+    /**
+     * Problems of the capture so far (it stopped, records that could not be read), then what the
+     * result left out (requests over `limit`, requests the session no longer keeps) and which parameters get it.
+     */
     warnings: z.array(z.string()),
     /** The active network_fault rules. */
     faults: z.array(FaultSummaryOut),
   }),
+  // Read-only: a call reads the running capture's live flows (HostNetworkCapture.poll); mitmdump is not
+  // restarted and the device proxy is not set again. Not idempotent: each call moves the `last_read` mark.
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
@@ -223,8 +245,8 @@ export const networkTool = defineTool({
       },
       hostContext(ctx),
     );
-    const { problems, ...rest } = result;
-    return { session: session.id, ...rest, warnings: problems };
+    const { problems, cut, ...rest } = result;
+    return { session: session.id, ...rest, warnings: [...problems, ...cut] };
   },
 });
 
@@ -256,7 +278,9 @@ export const installAppTool = defineTool({
     launched: z.boolean(),
     observation: HostObservation,
   }),
-  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  // Destructive: it replaces the installed build (and, with clearState, wipes the app's data).
+  // Open-world as act is: it launches the app, which may reach the network.
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);

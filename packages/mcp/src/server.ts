@@ -7,6 +7,7 @@ import { PACKAGE_INFO } from './package-info.js';
 import { secretRedactor, type Redactor } from './redaction.js';
 import { InflightCalls, registerTools, type AnyTool } from './registry.js';
 import { RunService, type RunServiceOptions } from './runs.js';
+import { APP_CONTENT_INSTRUCTION } from './tools/app-content.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 
 export interface Output {
@@ -79,6 +80,7 @@ const INSTRUCTIONS =
   '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). ' +
   'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
   '(element list and screenshot) and `act` (one action, an element by its [index] or a point), and `release_device` when done. ' +
+  `${APP_CONTENT_INSTRUCTION} ` +
   'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose` says what is wrong and how to fix it. ' +
   `A failed call's text starts with a code: ${TOOL_ERROR_CODES.join(', ')} (busy: wait and retry; invalid or not_found: fix the call; ` +
   'not_allowed, no_device or unavailable: tell the user; the message says what to do).';

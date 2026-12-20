@@ -21,8 +21,8 @@ that to **apollo-generate-test**.
 
 - **The apollo MCP server** (preferred when its tools are available to you): `list_tests`,
   `run_tests`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
-  there is the same run `apollo-run run` makes, with the same options, and its results come back as
-  structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
+  there is the same run `apollo-run run` makes, its run options are tool arguments, and its results
+  come back as structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
 - **The `apollo-run` CLI**: `apollo-run run [paths...] [options]`. Installed from npm
   (`npm install -g apollo-run`) the command is `apollo-run` (`npx apollo-run` without
   installing); from a checkout of apollo-run, after `npm ci && npm run build`, it is
@@ -37,15 +37,18 @@ assume they are.
 - `apollo-run --help` and `apollo-run mcp --help` for flags; the MCP tools' own descriptions and schemas.
 - The workspace files: `apollo.config.yaml` (its `paths:`), the tests, flows, env and suites
   directories. Read them before asking a question the repository answers.
-- Do not invent commands. There is no `apollo-run init`, `apollo check` or `apollo test`.
+- Do not invent commands. The command is `apollo-run`, never `apollo`, and it has `init`, `doctor`,
+  `run`, `list`, `devices`, `report` and `mcp serve | install | uninstall`. There is no
+  `apollo-run check` or `apollo-run test`.
 
 ## Core workflow
 
 1. Find the workspace and confirm the tool: `version` (it shows the workspace the server found) or
    `apollo-run --help`.
 2. Validate: `list_tests` lists the tests and every file that does not compile, with
-   `file:line:column: field: message` errors. Without MCP, `apollo-run run` compiles the selected tests
-   and checks their secrets before it touches a device and exits 2 on an error.
+   `file:line:column: field: message` errors. Without MCP, `apollo-run list` does the same (it runs
+   nothing, reads no secret, and exits 2 when a file does not compile); `apollo-run run` also checks
+   the selected tests' secrets before it touches a device and exits 2 on an error.
 3. Say exactly what you will run: the tests or suite, `env`, `platform`, `device`, and any cost or
    retry options.
 4. **Ask before running.** A run drives a real device or simulator (it launches the app under test,
@@ -58,7 +61,7 @@ assume they are.
 - `run_tests { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
   glob under the tests directory. `run_tests { suite: "smoke" }` runs a suite by name (`tests`
   narrows it; no suite runs every test).
-- Options (both tools): `tags` / `excludeTags` (only tests with one of these tags / none of
+- Options: `tags` / `excludeTags` (only tests with one of these tags / none of
   these; `["smoke"]`, as `--tag` / `--exclude-tag`), `env`, `platform` (`android`/`ios`), `device` (adb serial or simulator
   UDID), `profile` (`flash`, default, or `pro`: slower and more expensive), `retries` (0-10),
   `shards` (tests at once, one device each), `strict` (flaky counts as failed), `maxCostUsd`
@@ -80,6 +83,9 @@ apollo-run run auth/login.yaml checkout/          # files, ids, directories or g
 apollo-run run auth --env staging --platform ios
 apollo-run run --suite smoke --tag fast --exclude-tag slow
 apollo-run run --retries 2 --shards 2 --strict
+apollo-run list --json                            # the tests and suites, without running anything
+apollo-run devices --json                         # the devices this machine can test on
+apollo-run report                                 # open the last run's reports in the local viewer
 ```
 
 | Flag | Meaning |
@@ -89,21 +95,24 @@ apollo-run run --retries 2 --shards 2 --strict
 | `--exclude-tag <list>` | Leave out tests with any of these tags; wins over `--tag` |
 | `--env <name>` | Env file (default: `dev`, or the only one) |
 | `--platform android\|ios` | Only devices of this platform; tests for the other are skipped |
-| `--device <serial>` | Use this device or simulator; without `--platform`, tests for its other platform are skipped |
+| `--device <serial>` | Use only this device or simulator (repeat to allow several: shards and multi-device tests lease among them); without `--platform`, the run is planned for their platform when they share one |
 | `--profile flash\|pro` | Agent profile (default flash) |
 | `--retries <n>` | Retry a failed test up to n times (0-10; overrides the test's `retries`) |
 | `--shards <n>` | Up to n tests at once, each on its own device (1-32) |
 | `--strict` | Flaky tests count as failed |
 | `--max-cost-usd <usd>` / `--timeout-s <s>` / `--max-actions <n>` | Caps on each test's budget |
-| `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run |
+| `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run (exit 4) |
 | `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
-| `--models <file>` | Models config (trusted only when outside the workspace) |
+| `--models <file>` | Models config (trusted unless it is inside the workspace or its git checkout) |
 | `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
 
-Exit codes: **0** passed, **1** a test failed, **2** config or infrastructure error (also a
-cancelled run or a reached cost limit), **130** interrupted twice. The first Ctrl-C cancels
-gracefully and still writes the reports.
+Exit codes: **0** passed, **1** a test failed, **2** usage or config error (a bad flag, test, env,
+suite or models file, or no test matched: fix the command or the files), **3** a test errored
+outside its verdict (no device, a device, driver or install failure, a refused action), **4**
+stopped (the run cost limit, or a cancel), **130** interrupted by a second Ctrl-C. `summary.json`
+carries the same as `outcome` and `exitCode`. The first Ctrl-C cancels the run: the devices stop at
+once, so the step in progress is cut short, and the reports are still written (exit 4).
 
 Without `--platform` or `--device`, a test whose `platforms:` lists one platform runs on a device
 of it; when no usable device of that platform is connected (ready, booting or offline count; a
@@ -112,11 +121,6 @@ shut-down simulator or an unauthorized phone does not), it is skipped with why a
 one, ...`), not failed. A run where nothing is left to run (every test skipped, or left out by the tag
 filters) exits with a problem line that says why: 2 when the filters or files leave nothing, 3
 when no device can run what is left.
-
-Exit codes: 0 passed, 1 a test failed, 2 usage or config error (fix the command or the files), 3 a
-test errored outside its verdict (device, driver, install, a refused action), 4 stopped (the run
-cost limit or a cancel). `summary.json` has the same as `outcome` and `exitCode`. Discover tests
-with `apollo-run list` (`--json`) and devices with `apollo-run devices` (`--json`).
 
 ## Models and API keys
 
@@ -161,9 +165,10 @@ Read before you summarize:
    Pass `step` for another step, `attempt` for another attempt, and `includeScreenshot: true` to
    see the screen (screenshots of steps that touched a secret are never sent).
 3. Without MCP, read the files: `summary.json` lists each test's `events.jsonl` (under
-   `<artifacts>/tests/`, one directory per test, its id with `/` written as `%2F`; one JSON event
-   per line: steps, actions, assertions, verdicts) and the screenshots next to it; retries are
-   under `attempts/<n>/`. MCP runs write to `artifacts/mcp/<run id>/` in the workspace.
+   `<artifacts>/tests/<test id>/`, the id's `/` as subdirectories; one JSON event per line: steps,
+   actions, assertions, verdicts) and the screenshots next to it; retries are under
+   `<artifacts>/attempts/<n>/<test id>/`. MCP runs write to `artifacts/mcp/<run id>/` in the
+   workspace. `apollo-run report [dir]` opens the same files in the local viewer.
 
 Then explain what the test tried to do, where it failed, what the screen showed, and whether the
 app, the test or the environment is at fault (see **apollo-test-and-fix**). Do not ask the user to
@@ -180,8 +185,9 @@ find artifact files: the paths are in the results.
 
 ## Safety
 
-Safe without asking: `apollo-run --help`, `version`, `list_tests`, `get_run`, `inspect_trace`, reading
-artifacts, `stop_run` on a run you started.
+Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices`, `apollo-run doctor`,
+`version`, `list_tests`, `list_devices`, `diagnose`, `get_run`, `inspect_trace`, reading artifacts,
+`stop_run` on a run you started.
 
 Ask first: `apollo-run run`, `run_tests` (a real device and model spend), and anything
 that installs the app or changes the user's config.
@@ -191,10 +197,14 @@ limit.
 
 ## Troubleshooting
 
-Diagnose from the actual output first.
+Diagnose from the actual output first. For a setup problem (no device, adb or Xcode missing, a key
+unset), `diagnose` or `apollo-run doctor` checks the machine and says how to fix each problem; both
+change nothing.
 
 - **No workspace** (`version` shows none, or the CLI says so): tests live under `.apollo/` (or where
-  `apollo.config.yaml` points). Offer to scaffold through **apollo-generate-test**. A client that
+  `apollo.config.yaml` points). `apollo-run init`, run in the app's repository, starts one: an env
+  file for the app and a first smoke test (it keeps files that exist). More tests:
+  **apollo-generate-test**. A client that
   starts the MCP server outside the project needs `--workspace <dir>` in the server's arguments.
 - **Spec errors** (`tests/login.yaml:9:5: steps[1].assert: ...`): fix the named file and line, or
   route to **apollo-generate-test**.
@@ -203,11 +213,12 @@ Diagnose from the actual output first.
   must export that variable. Name it; never fill it in.
 - **Models config or API key:** name the missing variable or the config file to create (above).
 - **No device:** Android needs a running emulator or a device in `adb devices`; iOS needs a booted
-  simulator (`xcrun simctl list devices booted`) or a paired device. Use `--device` /
+  simulator (`xcrun simctl list devices booted`) or a paired device. `apollo-run devices` /
+  `list_devices` shows each device's state and why one is not ready. Use `--device` /
   `device` to pick one.
-- **App not installed or wrong build:** set `app_file` in the env file (installed on iOS
-  simulators and devices) or install it yourself (Android: `adb install`), then run with
-  `--no-install` / `install: false` if it is already there.
+- **App not installed or wrong build:** set `app_file` in the env file (the run installs it once on
+  each device it leases, Android and iOS, before that device's first test), or install it yourself
+  and run with `--no-install` / `install: false`.
 - **Replay cache:** cached steps replay without a model call only when the env names the build
   (`app_file`). If the app changed and replays fail, rerun with `--cache update` /
   `cache: "update"`; to rule the cache out, `--cache off` / `cache: "off"`.

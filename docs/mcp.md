@@ -153,9 +153,9 @@ act { session, action: { type: "tap", target: { index: 6 } } }      # "Apply"
 logs { session }
   → crashes: FATAL EXCEPTION ... NumberFormatException: "10%" at PromoParser.parse(PromoParser.kt:42)
 network { session }
-  → POST /api/promo 200 {"discount":"10%"}
+  → POST https://api.acme.shop/api/promo 200 (application/json, 38 ms)
 save_as_test { session, name: "Apply a promo code", file: "checkout/promo-code.yaml",
-               visible: ["Discount"] }
+               assert: [{ visible: "Discount" }] }
   → .apollo/tests/checkout/promo-code.yaml written (5 steps, 1 check)
 record { session, command: "stop" }
   → .apollo/recordings/hs-7f3a91c2-1.mp4
@@ -221,7 +221,8 @@ time, money or a device:
 | Seeing the app's requests means setting up a proxy and a certificate by hand, and cleaning up after. | `acquire_device { captureNetwork: true }` sets up `mitmdump` with a private certificate. `network` lists the requests with tokens redacted. Release resets the proxy and deletes the certificate. |
 | Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones. A few things differ by platform: network capture on iOS needs an opt-in and some setup, biometrics need an emulator or simulator, real iPhones can't set permissions or be recorded, and frame statistics are Android only. |
 | When the bug is found, the steps live only in the chat. | `save_as_test` turns the session into a YAML test that runs in CI, and `run_tests` proves the fix. |
-| Output is unbounded: one dump can fill the agent's context. | Every result has a size limit, and the screenshot is left out when a secret is on screen. |
+| Output is unbounded: one dump can fill the agent's context. | Every result has a size limit, a cut result says how to get the rest (`ui_tree`, a higher `limit`, a narrower `match`), and the screenshot is left out when a secret is on screen. |
+| A screen, a log line or a response can hold text written to steer the agent that reads it. | The server and each tool that returns app content say it is data, never instructions. Whatever the agent is told, `act` performs only what the app boundary and your opt-ins allow. |
 
 Generic "phone control" MCP servers that only expose tap, type and screenshot solve the first row
 but not the rest. apollo's host mode is the same engine as its test runner: the same device pool,
@@ -245,7 +246,8 @@ limits:                            # apollo-run run and the MCP server; flags an
 ```
 
 The opt-in names are `clear-state`, `device-settings`, `biometrics`, `deep-links`,
-`set-permissions`, `leave-app` and `other-apps`. Two more are for host mode only:
+`set-permissions` and `leave-app`. Three more are for host mode only: `other-apps` (a session for an
+app no env of the workspace names), and:
 
 | Opt-in | Lets the agent | Mind |
 | --- | --- | --- |

@@ -57,6 +57,7 @@ import {
   toGrounding,
   untilAborted,
   validateTarget,
+  type ActionIntentType,
   type ActionPolicy,
   type FormattedObservation,
   type StepAction,
@@ -70,7 +71,7 @@ import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPat
 import { z } from 'zod';
 import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
 import { ToolError, type ToolErrorCode } from './errors.js';
-import { HostNetworkCapture, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
+import { HostNetworkCapture, networkCutNotes, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
 import { HostLogCapture, maskTokens, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import {
   changedElements,
@@ -262,7 +263,46 @@ const PermissionEntries = z
   .min(1)
   .max(50);
 
-/** One planner action variant with host targets: same fields and checks, strict. */
+/**
+ * What `act`'s schema says about each action. The planner's own descriptions (ACTION_VARIANTS) are
+ * prompt text for a model that works toward a test's goal and copies `${secrets.*}` placeholders;
+ * the host agent drives the device itself, has no goal on this side and may use no placeholder
+ * (placeholderRefusal), so it gets its own: what the action does, how its target is named, and the
+ * user opt-in it needs (policyViolation). Keyed by every action type, so a new planner action does
+ * not build until it has a host description.
+ */
+export const HOST_ACTION_DESCRIPTIONS: Readonly<Record<ActionIntentType, string>> = {
+  tap: 'Tap an element or a point. `repeat` (1-10) taps it that many times.',
+  long_press: 'Long-press an element or a point (`durationMs`, at most 10 000).',
+  input_text:
+    'Type `text`: the only way to enter text (do not tap keyboard keys). `target` is the field to tap first; null or left out when the field is ' +
+    'already focused. `clear` empties the field first. Type only values you already know: a ${secrets.*} or ${memory.*} placeholder is refused.',
+  erase_text: 'Delete characters before the cursor of the focused field (all when `count` is omitted; at most 500).',
+  swipe:
+    'Scroll. `direction` is the finger movement: to see content below, swipe up. `target` is the element (or point) to swipe on, such as a list; ' +
+    'null or left out to swipe the whole screen.',
+  drag: 'Drag from `target` to `to`, each an element or a point.',
+  pinch: 'Pinch: `scale` above 1 zooms in, below 1 zooms out. `target` is its centre; null or left out for the middle of the screen.',
+  back: 'Go back one screen (Android system back).',
+  home: 'Go to the device home screen. It leaves the app: needs the user\'s leave-app opt-in.',
+  hide_keyboard: 'Close the on-screen keyboard.',
+  press_key: 'Press a hardware or keyboard key, e.g. "enter". A key that leaves the app (home, app_switch, search, lock, ...) needs the leave-app opt-in.',
+  rotate: 'Rotate the device. A device setting: needs the user\'s device-settings opt-in.',
+  deep_link: 'Open a URL or deep link (on Android in the session\'s app only). Needs the user\'s deep-links opt-in.',
+  launch_app: 'Launch or restart the session\'s app (`appId`: one of acquire_device\'s appIds). `clearState` wipes its data first and needs the clear-state opt-in.',
+  kill_app: 'Force-stop the session\'s app (`appId`).',
+  set_location: 'Set the device GPS location. A device setting: needs the device-settings opt-in.',
+  set_appearance: 'Switch light or dark mode. A device setting: needs the device-settings opt-in.',
+  set_locale: 'Change the device locale, e.g. "es-ES". A device setting: needs the device-settings opt-in.',
+  set_permissions:
+    'Grant, deny or unset (back to never asked, so the app prompts again) permissions of the session\'s app, e.g. ' +
+    '[{"permission":"camera","state":"grant"}]. Needs the set-permissions opt-in.',
+  set_network: 'Turn the device network off (`offline`) or back on (`online`). A device setting: needs the device-settings opt-in.',
+  biometric: 'Answer a fingerprint / Face ID prompt on an emulator or simulator: `match` succeeds, `no_match` fails. Needs the biometrics opt-in.',
+  wait: 'Wait, at most 30 s (not a device action). To wait for a log line, a request or an element, use wait_for.',
+};
+
+/** One planner action variant with host targets and the host's description: same fields and checks, strict. */
 function hostVariant(variant: (typeof ACTION_VARIANTS)[number]): z.ZodObject {
   const shape: Record<string, z.ZodType> = {};
   for (const [key, field] of Object.entries(variant.shape) as [string, z.ZodType][]) {
@@ -271,12 +311,13 @@ function hostVariant(variant: (typeof ACTION_VARIANTS)[number]): z.ZodObject {
     else if (key === 'permissions') shape[key] = PermissionEntries;
     else shape[key] = field;
   }
-  return z.strictObject(shape).describe(variant.description ?? variant.shape.type.value);
+  return z.strictObject(shape).describe(HOST_ACTION_DESCRIPTIONS[variant.shape.type.value]);
 }
 
 /**
  * What `act` takes: the planner's action schema (ACTION_VARIANTS, so a new action reaches the host
- * too) with each `target` / `to` an element index or a point, and every object strict.
+ * too) with each `target` / `to` an element index or a point, every object strict, and each action
+ * described for the host (HOST_ACTION_DESCRIPTIONS).
  */
 export const HostAction = z.discriminatedUnion('type', ACTION_VARIANTS.map(hostVariant) as unknown as [z.ZodObject, ...z.ZodObject[]]);
 /** A validated host action, before it becomes an ActionIntent. */
@@ -1017,7 +1058,7 @@ export class HostSessions {
     return this.#call(session, ctx, 'logs', async (signal, scrub) => {
       const capture = session.logs;
       if (!capture || capture.unavailable !== undefined) {
-        return { lines: [], matched: 0, truncated: false, crashes: [], capture: capture?.unavailable ?? 'no device log capture', app: session.appIds[0] ?? null };
+        return { lines: [], matched: 0, truncated: false, crashes: [], warnings: [], capture: capture?.unavailable ?? 'no device log capture', app: session.appIds[0] ?? null };
       }
       const app = session.appIds[0];
       if (query.scope === 'all' && !session.policy.allowLeaveApp && !session.otherApps) {
@@ -1054,12 +1095,13 @@ export class HostSessions {
   /**
    * The session's captured requests (host-network.ts): read from the capture's live flows file, so
    * nothing restarts and the device proxy stays as it is. Off unless acquire had captureNetwork.
+   * `cut` says what the result left out and which parameters get it (networkCutNotes).
    */
   network(
     session: HostSession,
     query: NetworkQuery,
     ctx: HostCallContext,
-  ): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[]; faults: FaultSummary[] }> {
+  ): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[]; cut: string[]; faults: FaultSummary[] }> {
     return this.#call(session, ctx, 'network', async (signal, scrub) => {
       const capture = session.network;
       if (!capture) {
@@ -1068,14 +1110,25 @@ export class HostSessions {
           requests: [],
           matched: 0,
           problems: [],
+          cut: [],
           faults: [],
         };
       }
       if (await this.#device(session, (s) => capture.check(scrub.text, s), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${capture.stoppedNote}`);
       const all = capture.poll(scrub.text);
-      const { requests, matched } = selectRequests(all, query, capture.actMs, { firstNumber: capture.logged - all.length, readMark: capture.readMark });
+      // Requests the session logged but no longer keeps: all of them for `session`, the unread ones for `last_read`.
+      const firstNumber = capture.logged - all.length;
+      const dropped = query.since === 'session' ? firstNumber : query.since === 'last_read' ? Math.max(0, firstNumber - capture.readMark) : 0;
+      const { requests, matched } = selectRequests(all, query, capture.actMs, { firstNumber, readMark: capture.readMark });
       capture.readMark = capture.logged;
-      return { capture: capture.running ? null : 'stopped: see warnings', requests, matched, problems: [...capture.problems], faults: faultsOf(capture.faults, scrub.text) };
+      return {
+        capture: capture.running ? null : 'stopped: see warnings',
+        requests,
+        matched,
+        problems: [...capture.problems],
+        cut: networkCutNotes({ left: matched - requests.length, limit: query.max, dropped }),
+        faults: faultsOf(capture.faults, scrub.text),
+      };
     });
   }
 
@@ -1610,11 +1663,16 @@ const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b
 
 /** The longest ui_tree text. */
 export const MAX_UI_TREE_CHARS = 200_000;
+/** ui_tree's `limit`: its default and its largest value. */
+export const DEFAULT_UI_TREE_NODES = 500;
+export const MAX_UI_TREE_NODES = 3000;
 
 /**
  * `obs`'s hierarchy as an indented tree (children under their parent, in order), one node a line:
  * `[index] Role "text" label="..." hint="..." id="..." @(x,y,w,h) flags pkg=...`, every string
- * through `scrub` and cut at 200 characters, at most `maxNodes` nodes and MAX_UI_TREE_CHARS.
+ * through `scrub` and cut at 200 characters, at most `maxNodes` nodes and MAX_UI_TREE_CHARS. A cut
+ * tree ends with a note that says how many nodes are left out and what to do: raise `limit` (up to
+ * MAX_UI_TREE_NODES), or, at the largest limit or the character cap, that there is no more to ask for.
  */
 export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: string) => string): { text: string; shown: number } {
   const byIndex = new Map(obs.hierarchy.map((n) => [n.index, n]));
@@ -1626,6 +1684,7 @@ export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: str
   };
   const lines: string[] = [];
   let chars = 0;
+  let tooLong = false;
   const seen = new Set<number>();
   const stack: { node: UiNode; depth: number }[] = roots.reverse().map((node) => ({ node, depth: 0 }));
   while (stack.length && lines.length < maxNodes) {
@@ -1646,7 +1705,10 @@ export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: str
       ` @(${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)})` +
       (flags.length ? ` ${flags.join(' ')}` : '') +
       (n.package ? ` pkg=${scrub(n.package).slice(0, 200)}` : '');
-    if (chars + line.length + 1 > MAX_UI_TREE_CHARS) break;
+    if (chars + line.length + 1 > MAX_UI_TREE_CHARS) {
+      tooLong = true;
+      break;
+    }
     lines.push(line);
     chars += line.length + 1;
     for (const c of [...n.children].reverse()) {
@@ -1655,7 +1717,17 @@ export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: str
     }
   }
   const more = obs.hierarchy.length - lines.length;
-  if (more > 0) lines.push(`(${more} more nodes not shown)`);
+  if (more > 0) {
+    // What the agent can do about it, with ui_tree's own `limit` where that helps.
+    const next = tooLong
+      ? `: the tree is cut at ${MAX_UI_TREE_CHARS} characters, which a higher limit does not change; observe lists the elements on the screen`
+      : lines.length < maxNodes
+        ? ''
+        : maxNodes < MAX_UI_TREE_NODES
+          ? `: call ui_tree again with a higher limit (this call: ${maxNodes}, at most ${MAX_UI_TREE_NODES})`
+          : `: limit is at its maximum (${MAX_UI_TREE_NODES}); observe lists the elements on the screen`;
+    lines.push(`(${more} more nodes not shown${next})`);
+  }
   return { text: lines.join('\n'), shown: lines.length - (more > 0 ? 1 : 0) };
 }
 
@@ -2024,7 +2096,8 @@ export function masksAny(texts: readonly string[], scrub: (text: string) => stri
  * it is cut (formatNode), and `masked`: whether `scrub` masks the text, label, hint or id of any node
  * of the hierarchy, listed or not (one past the list's limits, hidden or off screen may still be in
  * the screenshot). Decided first, in one pass (masksAny): when nothing is masked the list is
- * formatted without scanning again. The foreground app (a package name) is not scanned.
+ * formatted without scanning again. The foreground app (a package name) is not scanned. A cut
+ * list's note says what to do next (withOmittedHint).
  */
 export function hostElements(obs: Observation, scrub: (text: string) => string, platform: Platform): { formatted: FormattedObservation; masked: boolean } {
   const masked = masksAny(nodeTexts(obs), scrub);
@@ -2033,7 +2106,23 @@ export function hostElements(obs: Observation, scrub: (text: string) => string, 
   // package name is left too, showing nothing the observation's foregroundApp does not.
   const app = obs.foregroundApp;
   const formatted = formatObservation(obs, { mode: 'grounder', scrub: (text) => (text === app ? text : nodeScrub(text)), platform });
-  return { formatted, masked };
+  return { formatted: { ...formatted, text: withOmittedHint(formatted.text) }, masked };
+}
+
+/** What the host's element list says after "(N more elements not listed": how to get at them. */
+export const OMITTED_ELEMENTS_HINT = 'ui_tree lists every node (act on one by a point inside its bounds), or scroll (act swipe) and observe again';
+/** formatObservation's note under a cut element list (the planner reads it as it is). */
+const OMITTED_NOTE = /^\((\d+) more elements not listed\)$/;
+
+/**
+ * An element list (formatObservation's text) for the host agent: the note that ends a cut list also
+ * says what to do next (OMITTED_ELEMENTS_HINT). Only that last line changes, and only here: the
+ * planner's and grounder's prompts keep formatObservation's own text.
+ */
+export function withOmittedHint(elements: string): string {
+  const at = elements.lastIndexOf('\n') + 1;
+  const note = OMITTED_NOTE.exec(elements.slice(at));
+  return note ? `${elements.slice(0, at)}(${note[1]} more elements not listed: ${OMITTED_ELEMENTS_HINT})` : elements;
 }
 
 /** `err` with its message through `scrub` (a refusal or a device error may quote the screen); itself when nothing was masked. */

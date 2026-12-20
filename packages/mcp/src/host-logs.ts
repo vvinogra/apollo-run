@@ -394,6 +394,31 @@ export interface LogResult {
   /** Lines were left out: earlier than the read window, or over maxLines. */
   truncated: boolean;
   crashes: Crash[];
+  /** What was left out and which of `logs`' parameters get it (logCutNotes); empty when nothing was. */
+  warnings: string[];
+}
+
+const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/**
+ * What a `logs` result left out, each with what to do about it in the tool's own parameters:
+ * `left` matching lines before the `limit` tail, the part of the `window` before its last
+ * MAX_LOG_READ_BYTES, and `crashesLeft` crash reports before the latest MAX_CRASHES.
+ */
+export function logCutNotes(cut: { left: number; limit: number; window: boolean; crashesLeft: number }): string[] {
+  const shorter = 'read a shorter window (since: "last_act" or "last_read")';
+  const notes: string[] = [];
+  if (cut.left > 0) {
+    notes.push(
+      `${plural(cut.left, 'earlier matching line')} not returned: ` +
+        (cut.limit < MAX_LOG_LINES
+          ? `raise limit (this call: ${cut.limit}, at most ${MAX_LOG_LINES}), or narrow with match or minLevel`
+          : `limit is at its maximum (${MAX_LOG_LINES}); narrow with match or minLevel, or ${shorter}`),
+    );
+  }
+  if (cut.window) notes.push(`the log before the last ${MAX_LOG_READ_BYTES / (1024 * 1024)} MiB of this window was not read: ${shorter}`);
+  if (cut.crashesLeft > 0) notes.push(`${plural(cut.crashesLeft, 'earlier crash report')} not returned (the latest ${MAX_CRASHES} are): ${shorter}`);
+  return notes;
 }
 
 const levelRank = (l: LogLevel | undefined): number => (l === undefined ? -1 : LOG_LEVELS.indexOf(l));
@@ -447,5 +472,6 @@ export function selectLogLines(
     return { text: r.map((l) => clean(l.raw)).join('\n'), ...(offset !== undefined ? { offset } : {}) };
   });
   const tail = kept.slice(-query.maxLines);
-  return { lines: tail, matched: kept.length, truncated: cut || tail.length < kept.length, crashes };
+  const warnings = logCutNotes({ left: kept.length - tail.length, limit: query.maxLines, window: cut, crashesLeft: reports.length - crashes.length });
+  return { lines: tail, matched: kept.length, truncated: cut || tail.length < kept.length, crashes, warnings };
 }

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { HOST_SESSION_ID, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
 import { DEFAULT_WAIT_S, MAX_WAIT_S, waitCondition } from '../host-wait.js';
 import { defineTool, type ToolContext } from '../registry.js';
+import { appContent } from './app-content.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
 const Text = z.string().min(1).max(200);
@@ -29,7 +30,7 @@ export const waitForTool = defineTool({
     'Give exactly one. Only what happens after the call starts counts for log and request. Texts are compared case-insensitively ' +
     'after masking, and what matched is returned masked. Returns matched, what matched (detail), the time it took and a fresh ' +
     'observation (its [index] values are valid for act; the screenshot only with includeScreenshot). Not matched by the timeout is a ' +
-    'normal result, not an error. Read-only; needs no model or API key.',
+    `normal result, not an error. Read-only; needs no model or API key. ${appContent('what matched and the observation')}`,
   input: z.object({
     session: SessionArg,
     log: Text.optional().describe('Wait for a log line of the session app holding this text'),
@@ -50,6 +51,8 @@ export const waitForTool = defineTool({
     observation: HostObservation,
     screenshot: HostScreenshot,
   }),
+  // Not idempotent: a log or request condition counts only what happens after the call starts, and
+  // its observation replaces the session's previous one.
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const condition = waitCondition(input);

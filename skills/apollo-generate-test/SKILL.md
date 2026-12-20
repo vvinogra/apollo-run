@@ -9,7 +9,7 @@ Based on skills/finalrun-generate-test/SKILL.md.
 Changes: rewritten for apollo-run: the .apollo/ workspace and apollo.config.yaml, env files with
 app ids, app_file, variables and ${ENV_VAR} secrets, deterministic assert steps and selectors,
 remember and device steps, flows, params, suites and multi-device roles, the runner's action
-policy, and validation through the apollo MCP server (list_tests) or `apollo-run run`.
+policy, and validation through the apollo MCP server (list_tests) or `apollo-run list`.
 -->
 
 # apollo-run test generator
@@ -112,8 +112,8 @@ secrets:
   error.
 - `variables:` are plain values and cannot contain references.
 - `app_file:` pins the replay cache to that build (without it the cache is written but never read)
-  and is installed on iOS simulators and devices before the first test (Android expects the app
-  installed already).
+  and is installed once on each device a run leases, Android and iOS, before that device's first
+  test (`--no-install` / `install: false` skips it).
 - One-time codes from email need an `inboxes:` entry (`provider: mailpit` or `mailosaur`, with
   `${secrets.<name>}` references for keys and passwords).
 
@@ -151,10 +151,11 @@ new variables or secrets.
   its errors (`tests/login.yaml:4:10: retries: ...`): file, line, column and field. Fix and call it
   again until your files compile. `list_tests` reads no secret values, so a missing environment
   variable shows up only when a run starts.
-- Without it: there is no separate check command. `apollo-run run <your test files>` compiles every
-  selected test (and checks the referenced secrets are set) before it touches a device, and exits 2
-  with the same `file:line:column: field: message` errors. Running it does start the run when
-  everything is valid, so ask first (see apollo-use-cli).
+- Without it: `apollo-run list <your test files>` compiles them without running anything and reads
+  no secret; a file that does not compile is listed with the same `file:line:column: field: message`
+  errors, and the command exits 2. A missing environment variable shows up only when a run starts:
+  `apollo-run run` checks the referenced secrets before it touches a device and exits 2. That
+  command does start the run when everything is valid, so ask first (see apollo-use-cli).
 - Then hand over to **apollo-use-cli** to run the tests, or to **apollo-test-and-fix** for the full
   run-and-fix loop.
 - To turn a bug you reproduced by driving the device yourself into a test, `save_as_test` writes
@@ -372,6 +373,6 @@ setup:
 
 ## Next steps
 
-After writing or changing files, validate (Step 6) until `list_tests` (or `apollo-run run`) reports no
+After writing or changing files, validate (Step 6) until `list_tests` (or `apollo-run list`) reports no
 error for them. Then run them with **apollo-use-cli**, or let **apollo-test-and-fix** run, diagnose
 and fix until they pass.

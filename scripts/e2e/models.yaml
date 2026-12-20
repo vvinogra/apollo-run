@@ -1,9 +1,9 @@
 # Models config for the stub LLM (scripts/e2e/stub-llm.mjs): pass it with --models. It lives
 # outside the e2e workspace, so the CLI trusts it. Every role goes to the stub on loopback; the
-# stub needs no key, so none is configured. Start the stub on the port in baseUrl (41234).
+# stub needs no key, so none is configured. Start the stub on the port in base_url (41234).
 models:
   default: stub/planner
-  timeoutMs: 30000
+  timeout_ms: 30000
   roles:
     planner: { model: stub/planner }
     grounder: { model: stub/grounder }
@@ -11,11 +11,11 @@ models:
   providers:
     stub:
       type: openai-compatible
-      baseUrl: http://127.0.0.1:41234/v1
+      base_url: http://127.0.0.1:41234/v1
       # Send the JSON schema as response_format json_schema (the stub reads either form).
-      structuredOutputs: true
+      structured_outputs: true
   pricing:
     stub/planner: { input: 0, output: 0 }
     stub/grounder: { input: 0, output: 0 }
     stub/verifier: { input: 0, output: 0 }
-  retry: { maxAttempts: 1 }
+  retry: { max_attempts: 1 }

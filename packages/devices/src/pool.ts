@@ -472,6 +472,7 @@ export class LocalDevicePool implements DevicePool {
         const devices = (await this.discover(signal)).filter((d) => matches(d, filter) && !exclude.has(d.id));
         this.throwIfClosing();
         if (filter.id && devices.length === 0) throw new Error(`device ${filter.id} not found`);
+        if (filter.ids && devices.length === 0) throw new Error(`none of the devices ${filter.ids.join(', ')} is connected${filter.platform ? ` as an ${filter.platform} device` : ''}`);
         const usable = devices.filter((d) => (d.state ?? 'ready') === 'ready' && !this.quarantined.has(d.id));
         if (usable.length === 0 && devices.length > 0 && devices.every((d) => this.quarantined.has(d.id))) {
           throw new DeviceResetError(devices.map((d) => d.id).join(', '), `not leased again: ${devices.map((d) => this.quarantined.get(d.id)).join('; ')}`);
@@ -721,7 +722,7 @@ export class LocalDevicePool implements DevicePool {
       // Known devices are matched by their last discovered info; an id never seen matches by filter id only.
       matches: (id) => {
         const d = this.lastSeen.get(id);
-        return d ? matches(d, filter) : !filter.platform && (!filter.id || filter.id === id);
+        return d ? matches(d, filter) : !filter.platform && (!filter.id || filter.id === id) && (!filter.ids || filter.ids.includes(id));
       },
     };
     this.waiters.push(w);
@@ -825,7 +826,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 
 /** How constrained a filter is, for leasing order: an id, then a platform, then anything. */
 function rank(f: DeviceFilter): number {
-  return f.id ? 0 : f.platform ? 1 : 2;
+  return f.id ? 0 : f.ids ? 1 : f.platform ? 2 : 3;
 }
 
 /**
@@ -850,7 +851,7 @@ function coverageProblem(devices: readonly DeviceInfo[], filters: readonly Devic
     return false;
   };
   if (filters.every((_, fi) => assign(fi, new Set()))) return undefined;
-  const label = (f: DeviceFilter): string => (f.id ? `device ${f.id}` : `${f.platform ?? 'any'} device`);
+  const label = (f: DeviceFilter): string => (f.id ? `device ${f.id}` : f.ids ? `${f.platform ?? 'any'} device of ${f.ids.join(', ')}` : `${f.platform ?? 'any'} device`);
   const wanted = new Map<string, { need: number; have: number }>();
   for (const f of filters) {
     const key = label(f);
@@ -865,5 +866,5 @@ function coverageProblem(devices: readonly DeviceInfo[], filters: readonly Devic
 }
 
 function matches(d: DeviceInfo, f: DeviceFilter): boolean {
-  return (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id);
+  return (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id) && (!f.ids || f.ids.includes(d.id));
 }

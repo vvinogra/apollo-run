@@ -237,14 +237,14 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   assert.equal(bad.drivers.length, 0, 'no device was leased');
 });
 
-test('host-agent: an invalid allow: is an error, not a silent default; mcp.allow is not a key', async (t) => {
+test('host-agent: an invalid allow: is an error, not a silent default; limits.allow is not a key', async (t) => {
   const w = await world(t, {}, { userConfig: 'allow: [everything]\n' });
   await refused(w, 'acquire_device', { app: SHOP_APP }, /allow: unknown name "everything"; valid names: clear-state, .*other-apps/);
-  // The old snake_case names are not names, and opt-ins are not an mcp: key.
+  // The old snake_case names are not names, and opt-ins are not a limits: key.
   const snake = await world(t, {}, { userConfig: 'allow: [leave_app]\n' });
   await refused(snake, 'acquire_device', { app: SHOP_APP }, /allow: unknown name "leave_app"/);
-  const nested = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
-  await refused(nested, 'acquire_device', { app: SHOP_APP }, /invalid mcp: section/);
+  const nested = await world(t, {}, { userConfig: 'limits:\n  allow:\n    leave_app: true\n' });
+  await refused(nested, 'acquire_device', { app: SHOP_APP }, /invalid limits: section/);
   assert.equal(snake.drivers.length + nested.drivers.length, 0, 'no device leased');
   assert.equal(w.drivers.length, 0, 'no device leased');
 });
@@ -433,18 +433,6 @@ test('host-agent: the log says which opt-ins a session has and where allow: came
   const none = await world(t);
   await acquire(none);
   assert.match(none.stderr.find((l) => /leased/.test(l)) ?? '', /opt-ins: none\)/);
-});
-
-test('host-agent: a legacy mcp.allow is an error that says where the opt-ins went and how they are named now', async (t) => {
-  const legacy = await world(t, {}, { userConfig: 'mcp:\n  max_run_cost_usd: 2\n  allow:\n    leave_app: true\n    clear_state: true\n    biometrics: false\n' });
-  await refused(
-    legacy, 'acquire_device', { app: SHOP_APP },
-    /invalid mcp: section: mcp\.allow is no longer read: opt-ins moved to the top-level allow: list of the user-level config, and their names are kebab-case now \(clear_state is clear-state\); write allow: \[leave-app, clear-state\] at the top level instead/,
-  );
-  assert.equal(legacy.drivers.length, 0, 'still an error: no device leased');
-  // A list or a value that names nothing gets the example.
-  const list = await world(t, {}, { userConfig: 'mcp:\n  allow: [leave_app]\n' });
-  await refused(list, 'acquire_device', { app: SHOP_APP }, /mcp\.allow is no longer read: .*write allow: \[clear-state, leave-app\] at the top level instead/);
 });
 
 test('host-agent: a named env that does not exist is refused before any device is leased', async (t) => {

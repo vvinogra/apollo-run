@@ -270,7 +270,7 @@ test('a secret typed on replay reaches the driver; events and the record keep on
   assert.ok(!noVault.performed.some((a) => a.type === 'input_text'));
 });
 
-test('--no-cache, record and --update-cache never read the cache', async () => {
+test('--cache off, record and --cache update never read the cache', async () => {
   const gets: string[] = [];
   const inner = newStore();
   const store: ReplayCache = {
@@ -813,7 +813,7 @@ test('replay events: attempt before the replayed actions, one result after; no e
   assert.equal(k.filter((x) => x === 'replay:miss').length, 1);
 });
 
-test('a live check that fails after a replay hit says the step was replayed and suggests --update-cache', async () => {
+test('a live check that fails after a replay hit says the step was replayed and suggests --cache update', async () => {
   const store = newStore();
   const cache = { store, appVersion: '1' };
   const tc = compiled([step('Tap Next')], { expected_state: [step('The counter shows 1')] });
@@ -822,7 +822,7 @@ test('a live check that fails after a replay hit says the step was replayed and 
   const r = await run(tc, [failed], { cache });
   assert.equal(r.res.steps[0]!.replay!.status, 'hit');
   assert.equal(r.res.status, 'failed');
-  assert.match(r.res.message, /the counter shows 2 \(the step's actions were replayed from the replay cache .*rerun with --update-cache/);
+  assert.match(r.res.message, /the counter shows 2 \(the step's actions were replayed from the replay cache .*rerun with --cache update/);
 });
 
 test('outside-app rule during replay: a foreground switch mid-replay is a miss and no further cached action is sent', async () => {
@@ -990,18 +990,18 @@ test('self-heal: a cancel while the missed step runs live writes nothing', async
   assert.deepEqual([...store.raw.values()], before);
 });
 
-test('self-heal: --update-cache and --no-cache never heal', async () => {
+test('self-heal: --cache update and --cache off never heal', async () => {
   const store = newStore();
   const tc = compiled([step('Tap Next'), step('Tap Add ten')]);
   assert.equal((await run(tc, [tapNext(), done(), tapTen(), done()], { cache: { store, appVersion: '1' } })).res.status, 'passed');
   const renamed = (): FakeApp => new FakeApp(counterApp({ doneText: 'Plus ten' }));
-  // --update-cache: no lookups, so no misses and no heal events; the green run's recorder rewrites both entries.
+  // --cache update: no lookups, so no misses and no heal events; the green run's recorder rewrites both entries.
   const upd = await run(tc, [tapNext(), done(), tapTen(), done()], { cache: { store, mode: 'update', appVersion: '1' } }, renamed());
   assert.equal(upd.res.status, 'passed', upd.res.message);
   assert.equal(upd.res.cache, undefined);
   assert.ok(!upd.events.some((e) => e.type === 'replay'));
   assert.deepEqual(cachedSteps(store).map((s) => s.actions[0]!.selector?.text), ['Next', 'Plus ten']);
-  // --no-cache: no cache at all.
+  // --cache off: no cache at all.
   const off = await run(tc, [tapNext(), done(), tapTen(), done()], {}, renamed());
   assert.equal(off.res.status, 'passed');
   assert.equal(off.res.cache, undefined);

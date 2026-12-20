@@ -89,7 +89,7 @@ For a CLI run from the workspace root, `runId` is `"cli"`. Without the MCP serve
 | `step`: the element really is missing, the app shows an error or crashed | App bug | **App code** |
 | `step` with a refused action (home screen, deep link, permissions, device settings) | The step asks for something the runner does not allow | **Test**: reach the state through the app's UI, or use a `device:` step |
 | A check on a toast or snackbar that comes and goes | Ephemeral UI | **Test**: check the lasting result instead |
-| Steps before the failure have source `replay` (from the cache, no model call) and the failing step starts on a screen they should not have led to | A cached action that the changed app no longer means (a miss is re-run live and healed, a wrong hit is not) | Re-run with `cache: "update"` (`--update-cache`) to rule the cache out |
+| Steps before the failure have source `replay` (from the cache, no model call) and the failing step starts on a screen they should not have led to | A cached action that the changed app no longer means (a miss is re-run live and healed, a wrong hit is not) | Re-run with `cache: "update"` (`--cache update`) to rule the cache out |
 | `budget`: the time, cost or action limit was hit | A loop (often a test or app problem), or a limit too tight for a long flow | Read the steps first; raise `timeout_s` / `max_cost_usd` / `max_actions` only for a genuinely long flow |
 | `infra`, or an error before the test started (no device, install failed, missing secret or API key) | Environment | **Neither**: hand off with the exact command or variable |
 

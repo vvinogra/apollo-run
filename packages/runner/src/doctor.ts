@@ -61,7 +61,7 @@ export interface DoctorOptions {
   /** Where the workspace is searched from. */
   cwd: string;
   home?: string;
-  /** The environment apollo runs in (keys, SDK paths, consent). Only names are reported. */
+  /** The environment apollo runs in (keys, SDK paths). Only names are reported. */
   env: Env;
   /** The user-level config (models). Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
@@ -71,7 +71,7 @@ export interface DoctorOptions {
   hostPlatform?: NodeJS.Platform;
   /** Default: `process.versions.node`. */
   nodeVersion?: string;
-  /** Consent and checksum rules for the driver helpers. Default: from `env` (helperInstallFromEnv). */
+  /** Checksum rule for the driver helpers. Default: from `env` (helperInstallFromEnv). */
   helperInstall?: HelperInstallOptions;
   /** Time limit of each host command. Default DOCTOR_COMMAND_TIMEOUT_MS. */
   timeoutMs?: number;
@@ -153,7 +153,6 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
     group('node', 'Node.js', null, (out) => out.push(ctx.node())),
     group('workspace', 'Workspace', null, (out) => ctx.workspaceChecks(out)),
     group('models', 'Models', null, async (out) => out.push(await ctx.models())),
-    group('consent', 'Driver install consent', null, (out) => out.push(ctx.consent())),
     ...(android ? [group('android', 'Android', 'android', (out) => ctx.androidChecks(out))] : []),
     ...(ios ? [group('ios', 'iOS', 'ios', (out) => ctx.iosChecks(out))] : []),
     group('mitmdump', 'mitmdump', null, async (out) => out.push(await ctx.mitmdump())),
@@ -234,7 +233,7 @@ class Doctor {
     this.timeoutMs = opts.timeoutMs ?? DOCTOR_COMMAND_TIMEOUT_MS;
     this.mac = (opts.hostPlatform ?? process.platform) === 'darwin';
     const fromEnv = helperInstallFromEnv(opts.env as NodeJS.ProcessEnv);
-    this.helperInstall = { consent: opts.helperInstall?.consent ?? fromEnv.consent, allowUnverified: opts.helperInstall?.allowUnverified ?? fromEnv.allowUnverified };
+    this.helperInstall = { allowUnverified: opts.helperInstall?.allowUnverified ?? fromEnv.allowUnverified };
   }
 
   /** Run `file args` with the timeout; a missing program or a spawn error is not a throw. An abort is. */
@@ -388,18 +387,6 @@ class Doctor {
       };
     }
     return { ...base, status: warnings.length ? 'warn' : 'ok', summary: `models from ${where}: ${roles.join(', ')}; credentials found${warnings.length ? `; ${warnings.join('; ')}` : ''}`, fix: warnings.length ? 'See the warnings.' : null };
-  }
-
-  /** Drivers are installed on each leased device, which needs the user's consent. */
-  consent(): DoctorCheck {
-    const base = { id: 'helper-consent', title: 'Driver install consent', platform: null };
-    if (this.helperInstall.consent) return { ...base, status: 'ok', summary: 'the on-device driver may be installed (APOLLO_ALLOW_HELPER_INSTALL)', fix: null };
-    return {
-      ...base,
-      status: 'fail',
-      summary: 'the on-device driver is installed on every leased device, and no consent was given: no device can be driven',
-      fix: 'Set APOLLO_ALLOW_HELPER_INSTALL=1 in the environment apollo runs in (for the MCP server: its env in the host\'s MCP config).',
-    };
   }
 
   /** The Android checks, pushed onto `checks` as they finish. */

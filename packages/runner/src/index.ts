@@ -1,4 +1,4 @@
-import { EXIT_FAILED, EXIT_INFRA, EXIT_OK } from './exit-codes.js';
+import { EXIT_CONFIG, EXIT_FAILED, EXIT_INFRA, EXIT_OK, EXIT_STOPPED } from './exit-codes.js';
 
 export {
   BudgetConfigError,
@@ -102,10 +102,16 @@ export { MemoryError, TestMemory } from './memory.js';
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 
 export {
+  EXIT_CONFIG,
   EXIT_FAILED,
   EXIT_INFRA,
   EXIT_OK,
+  EXIT_STOPPED,
   exitCodeFor,
+  outcomeFor,
+  problemExitCode,
+  worseExit,
+  type RunOutcome,
   testExitCode,
   type ExitCode,
   type ExitOptions,
@@ -194,5 +200,6 @@ export {
 /** The file-backed replay cache, for callers that wire `cache` without depending on @apollo-run/replay. */
 export { FileReplayCache, type FileCacheOptions, type ReplayCache } from '@apollo-run/replay';
 
-/** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 config or infra error. See exit-codes.ts. */
-export const EXIT = { ok: EXIT_OK, failed: EXIT_FAILED, error: EXIT_INFRA } as const;
+/** Exit codes: 0 all passed (flaky counts as passed unless --strict), 1 any failed, 2 usage or config error, 3 infrastructure error, 4 stopped. See exit-codes.ts. */
+export const EXIT = { ok: EXIT_OK, failed: EXIT_FAILED, config: EXIT_CONFIG, infra: EXIT_INFRA, stopped: EXIT_STOPPED } as const;
+export { loadUserLimits, lowerOf, MAX_CONCURRENT_RUNS, MAX_CONFIG_RUN_COST_USD, MAX_CONFIG_SERVER_COST_USD, type LoadedUserLimits, type UserLimits } from './limits.js';

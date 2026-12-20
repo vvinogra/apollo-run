@@ -236,7 +236,7 @@ that chains the step texts with the test, platform, screen size and the sha256 o
   that step's entry is rewritten. This is the self-heal.
 - Editing a step's text invalidates that step and the steps after it.
 - The cache is read only when the env file names `app_file`, so a cached step never replays on a
-  different build. `--no-cache` turns it off and `--update-cache` re-records every step live.
+  different build. `--cache off` turns it off and `--cache update` re-records every step live.
 - A step that typed a real secret value is never stored. A bad or unwritable cache only warns.
 
 Details: [packages/replay/README.md](../packages/replay/README.md).

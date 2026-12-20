@@ -246,7 +246,7 @@ test('a test whose expected_state assertion fails writes nothing', async () => {
   assert.equal(store.raw.size, 0);
 });
 
-test('without cache (--no-cache) nothing is written', async (t) => {
+test('without cache (--cache off) nothing is written', async (t) => {
   const root = await tempRoot(t);
   const res = await run(compiled([step('Tap Next')]), [tap(), done()]);
   assert.equal(res.status, 'passed');
@@ -335,7 +335,7 @@ test('params rows record under distinct scopes (one file each)', async (t) => {
   assert.notEqual(a!.steps[0]!.key, b!.steps[0]!.key);
 });
 
-test('update mode (--update-cache) drops entries past the last step; record mode keeps them', async () => {
+test('update mode (--cache update) drops entries past the last step; record mode keeps them', async () => {
   for (const mode of ['record', 'update'] as const) {
     const { store } = memCache();
     // A longer, older version of the test left entries at indexes 2 and 3.

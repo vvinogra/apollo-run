@@ -128,11 +128,15 @@ test('apollo-run run: a failed assertion on bob fails the test (exit 1) and both
   assert.match(junit, /<failure/);
 });
 
-test('apollo-run run: --device is refused for a multi-device test; --platform pins unpinned roles', async (t) => {
+test('apollo-run run: a multi-device test needs one --device per role; --platform pins unpinned roles', async (t) => {
   const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
-  assert.equal(await main(['run', '--device', 'emulator-5554'], w.deps), 2);
-  assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /--device selects one device/);
+  assert.equal(await main(['run', '--device', 'emulator-5554'], w.deps), 3);
+  assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /--device names 1; name one --device per role, or none/);
   assert.equal(w.leases.length, 0);
+  const both = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
+  assert.equal(await main(['run', '--device', 'emulator-5554', '--device', 'emulator-5556'], both.deps), 0, both.stderr.text);
+  assert.equal(both.leases.length, 1);
+  for (const f of both.leases[0]!) assert.deepEqual((f as { ids?: string[] }).ids, ['emulator-5554', 'emulator-5556']);
   const w2 = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST.replace('bob: {}', 'bob: { platform: android }') });
   assert.equal(await main(['run', '--platform', 'android'], w2.deps), 0, w2.stderr.text);
   assert.deepEqual(w2.leases, [[{ platform: 'android' }, { platform: 'android' }]]);
@@ -146,19 +150,19 @@ test('apollo-run run: --platform skips a test with a role pinned to the other pl
   assert.equal(w.leases.length, 0);
 });
 
-test('apollo-run run: a pool without acquireMany cannot run a multi-device test (exit 2); a failed release names the role', async (t) => {
+test('apollo-run run: a pool without acquireMany cannot run a multi-device test (exit 3); a failed release names the role', async (t) => {
   const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   /** The fake pool ignores where drivers would register for signals. */
   const signals = new SignalCleanup(new EventEmitter(), () => {});
   const pool = w.deps.createPool!({ signals });
   w.deps.createPool = () => ({ list: pool.list, acquire: pool.acquire, release: pool.release });
-  assert.equal(await main(['run'], w.deps), 2);
+  assert.equal(await main(['run'], w.deps), 3);
   assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /cannot lease several devices for one test/);
 
   const w2 = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST });
   const p2 = w2.deps.createPool!({ signals });
   w2.deps.createPool = () => ({ ...p2, acquireMany: p2.acquireMany!, release: async (d) => { if (d === w2.bob) throw new Error('dispose failed'); } });
-  assert.equal(await main(['run'], w2.deps), 2);
+  assert.equal(await main(['run'], w2.deps), 3);
   assert.match(w2.stderr.text, /problem \(device\): .*bob \(fake-1\): dispose failed/);
 });
 
@@ -189,7 +193,7 @@ test('apollo-run run: a multi-device test that stopped part-way resets every rol
       throw new AggregateError([new Error('logcat stop failed')], 'dispose fake-1: logcat stop failed');
     },
   });
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log.sort(), ['alice reset', 'bob reset']);
   assert.match(w.stderr.text, /^warning: device bob \(emu-bob\) is quarantined after test chat, later tests do not use it: reset of emu-bob failed: adb: device offline$/m);
   assert.match(w.stderr.text, /^warning: releasing device alice \(fake-1\) after test chat: dispose fake-1: logcat stop failed$/m);
@@ -259,7 +263,7 @@ test('apollo-run run: a multi-device test installs app_file on every role\'s dev
 test('apollo-run run: a failed install on one role\'s device makes the multi-device test an infra error; both devices are given back unused', async (t) => {
   const w = await world(t, { '.apollo/tests/chat.yaml': CHAT_TEST, '.apollo/env/dev.yaml': IOS_CHAT_ENV, 'build/Shop.app/Info.plist': 'plist' });
   const { log } = installable(w, 'sim-bob');
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log.filter((l) => l.startsWith('install')).sort(), ['install sim-alice', 'install sim-bob']);
   assert.deepEqual(log.filter((l) => l.startsWith('use')), [], 'no step ran');
   assert.deepEqual(new Set(w.released), new Set([w.alice, w.bob]), 'both devices released');

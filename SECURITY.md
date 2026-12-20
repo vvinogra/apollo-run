@@ -106,8 +106,8 @@ enforced by lint and tests:
   another tool's packages.
 - **LLM credentials.** The workspace `apollo.config.yaml` is untrusted (it
   arrives in pull requests). Its `models:` section may only name credential
-  env vars (`apiKeyEnv`, `headersEnv`) that a trusted source allowlists
-  (`APOLLO_TRUSTED_CREDENTIAL_ENVS`, or the CLI), and a `baseUrl` it sets that
+  env vars (`api_key_env`, `headers_env`) that a trusted source allowlists
+  (`APOLLO_TRUSTED_CREDENTIAL_ENVS`, or the CLI), and a `base_url` it sets that
   is not the vendor's own endpoint disables the built-in key fallbacks
   (`OPENAI_API_KEY`, ...) and is refused for Vertex AI and Bedrock (ambient
   credentials). Base URLs from the environment and the user-level config

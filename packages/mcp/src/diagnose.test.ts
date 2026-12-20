@@ -145,9 +145,9 @@ test('diagnose: a ready emulator on linux is ready to test; iOS is skipped, a fa
   assert.equal(ios.byId.adb, undefined);
 });
 
-test('diagnose: provider keys by name only; an invalid mcp: section or allow: fails with the file to fix', async (t) => {
+test('diagnose: provider keys by name only; an invalid limits: section or allow: fails with the file to fix', async (t) => {
   const { client, stderr } = await connect(t, {
-    userConfig: 'models:\n  default: anthropic/claude-test\nmcp:\n  max_run_cost_usd: -1\n',
+    userConfig: 'models:\n  default: anthropic/claude-test\nlimits:\n  max_run_cost_usd: -1\n',
     env: { ANTHROPIC_API_KEY: KEY },
   });
   const { byId, text } = await diagnose(client);
@@ -155,7 +155,7 @@ test('diagnose: provider keys by name only; an invalid mcp: section or allow: fa
   assert.match(byId.models!.summary, /anthropic\/claude-test/);
   assert.ok(!text.includes(KEY) && !stderr.join('').includes(KEY), 'the key value is never shown');
   assert.equal(byId['mcp-config']!.status, 'fail');
-  assert.match(byId['mcp-config']!.summary, /invalid mcp: section/);
+  assert.match(byId['mcp-config']!.summary, /invalid limits: section/);
   assert.match(byId['mcp-config']!.fix ?? '', /config\.yaml as the message says/);
 
   const granted = await connect(t, { userConfig: 'allow: [other-apps, deep-links, clear-state]\n' });
@@ -171,7 +171,7 @@ test('diagnose: provider keys by name only; an invalid mcp: section or allow: fa
 });
 
 test('diagnose: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
-  const userConfig = 'models:\n  default: anthropic/claude-test\nallow: [other-apps, clear-state]\nmcp:\n  max_run_cost_usd: 50\n';
+  const userConfig = 'models:\n  default: anthropic/claude-test\nallow: [other-apps, clear-state]\nlimits:\n  max_run_cost_usd: 50\n';
   const env = { ANTHROPIC_API_KEY: KEY };
   // HOME in the checkout, and apollo.config.yaml does not load: both the models config and the
   // opt-ins are judged against the checkout the workspace would be loaded from.

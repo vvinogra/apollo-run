@@ -7,7 +7,7 @@ import type { Driver, Observation, UiNode } from '../types.js';
 
 /**
  * On-device tests against the sample app (drivers/android/sample). Skipped unless both are set:
- *   APOLLO_SMOKE_ANDROID=<serial>   the emulator (consent to install the driver helpers)
+ *   APOLLO_SMOKE_ANDROID=<serial>   the emulator
  *   APOLLO_SAMPLE_APK=<path>        the sample APK, installed on that device by this test
  * CI sets both in .github/workflows/devices.yml.
  */
@@ -44,7 +44,7 @@ test('sample app on Android: launch, read the screen, type and tap', { skip }, a
   await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!]);
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   try {
     // The real APK (built by Gradle/aapt2) passes the metadata checks and installs through the driver.
@@ -95,7 +95,7 @@ test('sample app on Android: input_text with clear replaces the text while the k
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   try {
     await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
@@ -126,7 +126,7 @@ test('sample app on Android: long text arrives whole; a field that keeps less is
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   try {
     await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
@@ -155,7 +155,7 @@ test('sample app on Android: checked state only on checkable nodes, editable and
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   try {
     await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
@@ -186,7 +186,7 @@ test('sample app on Android: clickable flag on buttons, toggles and a clickable 
   await run('adb', ['-s', serial!, 'install', '-r', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   try {
     await driver.perform({ type: 'launch_app', appId: SAMPLE, clearState: true });
@@ -216,7 +216,7 @@ test('sample app on Android: set_permissions grant, deny and unset (appolo-9al.9
   const camera = 'android.permission.CAMERA';
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   try {
     await driver.perform({ type: 'set_permissions', appId: SAMPLE, permissions: { camera: 'grant' } });
@@ -249,7 +249,7 @@ test('sample app on Android: dispose({ reset: true }) stops the launched app and
   await run('adb', ['-s', serial!, 'install', '-r', '-g', sampleApk!], { timeout: 120_000 });
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   let disposed = false;
   try {

@@ -14,6 +14,9 @@ import { createDevicePool, usableDevices, type DeviceInfo, type DevicePool } fro
 import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
 import {
   defaultUserConfigPath,
+  EXIT_INFRA,
+  type ExitCode,
+  outcomeFor,
   deviceNeeds,
   type DoctorOptions,
   EVENTS_FILE,
@@ -51,7 +54,7 @@ export interface RunServiceOptions {
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
-  /** The user-level config (models, `mcp:` limits). Default: as `apollo-run run` finds it. */
+  /** The user-level config (models, `limits:`). Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
   /** Replace these limits whatever the user config says (tests). */
   limits?: Partial<RunLimits>;
@@ -181,8 +184,12 @@ export const RunStatus = z.object({
   runId: z.string(),
   /** `stopping`: cancelled, finishing the current step and writing the reports. */
   state: z.enum(['running', 'stopping', 'done']),
-  /** Once done: passed (exit 0), failed (exit 1), error (exit 2: config, device or budget problem), cancelled. */
-  outcome: z.enum(['passed', 'failed', 'error', 'cancelled']).nullable(),
+  /**
+   * Once done, as `apollo-run run`'s exit code says: passed (0), failed (1), config_error (2: the
+   * tests, env or config are wrong), infra_error (3: a device, driver, install or provider problem),
+   * stopped (4: the run's cost limit, or stop_run).
+   */
+  outcome: z.enum(['passed', 'failed', 'config_error', 'infra_error', 'stopped']).nullable(),
   /** `apollo-run run`'s exit code, once done. */
   exitCode: z.number().int().nullable(),
   request: z.object({
@@ -418,8 +425,9 @@ export class Run {
       name: scrub(t.name),
       message: t.message === null ? null : scrub(t.message),
     }));
-    const exitCode = result ? result.exitCode : this.#error !== undefined ? 2 : null;
-    const outcome = !this.ended ? null : result?.cancelled ? 'cancelled' : exitCode === 0 ? 'passed' : exitCode === 1 ? 'failed' : 'error';
+    // A run that threw instead of returning a result is an infrastructure error (3).
+    const exitCode: ExitCode | null = result ? result.exitCode : this.#error !== undefined ? EXIT_INFRA : null;
+    const outcome = !this.ended || exitCode === null ? null : outcomeFor(exitCode);
     const state = this.ended ? 'done' : this.controller.signal.aborted ? 'stopping' : 'running';
     const usedUsd = this.usedUsd;
     const problems = [
@@ -507,7 +515,7 @@ export class RunService {
   #pool: McpPool | undefined;
   /** Set when the pool's release starts at shutdown: no pool is created after it. */
   #poolClosed = false;
-  /** What the ended runs of this server spent, forgotten ones included (`mcp.max_server_cost_usd`). */
+  /** What the ended runs of this server spent, forgotten ones included (`limits.max_server_cost_usd`). */
   #endedSpentUsd = 0;
 
   constructor(deps: RunServiceDeps) {
@@ -570,8 +578,8 @@ export class RunService {
     const workspace = await findWorkspace(this.#deps.cwd, { home: this.#deps.home });
     const { limits, source } = await this.limits(workspace);
     const raise = source === 'defaults'
-      ? `the user can raise it with mcp.max_run_cost_usd in ${this.userConfigPath ?? '~/.config/apollo/config.yaml'}`
-      : `set by mcp.max_run_cost_usd in ${source}`;
+      ? `the user can raise it with limits.max_run_cost_usd in ${this.userConfigPath ?? '~/.config/apollo/config.yaml'}`
+      : `set by limits.max_run_cost_usd in ${source}`;
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
       throw new ToolError('not_allowed', `maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
@@ -714,7 +722,7 @@ export class RunService {
     if (total === undefined) return limitUsd;
     const committed = this.committedUsd();
     const left = total - committed;
-    const where = `mcp.max_server_cost_usd in ${source}`;
+    const where = `limits.max_server_cost_usd in ${source}`;
     if (left < 0.01) {
       const running = [...this.#runs.values()].filter((r) => !r.ended);
       if (running.length && total - this.#endedSpentUsd >= 0.01) {
@@ -797,7 +805,7 @@ export class RunService {
       ...(r.timeoutS !== undefined ? { timeoutS: r.timeoutS } : {}),
       ...(r.maxActions !== undefined ? { maxActions: r.maxActions } : {}),
       ...(r.platform !== undefined ? { platform: r.platform } : {}),
-      ...(r.device !== undefined ? { device: r.device } : {}),
+      ...(r.device !== undefined ? { devices: [r.device] } : {}),
       cache: r.cache ?? 'replay',
       install: r.install ?? true,
     };
@@ -827,7 +835,7 @@ export class RunService {
       });
       run.end({ result });
       this.#endedSpentUsd += run.usedUsd;
-      this.#deps.log(`run ${run.id} ended: exit code ${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}`);
+      this.#deps.log(`run ${run.id} ended: exit code ${result.exitCode} (${outcomeFor(result.exitCode)}${result.cancelled ? ', cancelled' : ''})`);
     } catch (err) {
       run.end({ error: err });
       // Without a result the run's spend is unknown (tests may have spent without a result yet):

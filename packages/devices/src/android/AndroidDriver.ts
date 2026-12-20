@@ -7,7 +7,7 @@
 // on a stale UiAutomation binding (#86/#142), polling instead of blind sleeps.
 // Since review: forwards with --no-rebind and a per-session token checked by
 // the driver, driver identity verified after readiness, one shared readiness
-// deadline, helper installs need consent and a pinned SHA-256, and every
+// deadline, helper installs need a pinned SHA-256, and every
 // device command goes through the @apollo-run/security shell allowlist.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
@@ -199,7 +199,7 @@ export class AndroidDriver extends GrpcDriverBase {
       if (!existsSync(apk)) throw new DriverNotReadyError('install_failed', `driver APK not found: ${apk} (run scripts/build-drivers-android.sh or set APOLLO_ANDROID_DRIVER_APK/APOLLO_ANDROID_TEST_APK)`);
     }
     await this.stopStaleDriver(5_000, signal);
-    const installs = new InstallPolicy({ ownPackages: ANDROID_HELPER_PACKAGES, cliFlag: this.helperInstall.consent });
+    const installs = new InstallPolicy({ ownPackages: ANDROID_HELPER_PACKAGES });
     try {
       for (const [packageId, file, sha256] of [
         [ANDROID_DRIVER_PACKAGE, this.artifacts.driverApk, this.artifacts.driverSha256],

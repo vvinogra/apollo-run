@@ -88,8 +88,8 @@ app_file:
 ```
 
 On a fresh CI checkout the cache is empty unless you commit `.apollo/cache/` or restore it with a
-cache action, so a fresh checkout records but does not replay. Pass `--no-cache` to neither read
-nor write it. Pass `--update-cache` to run every step live and rewrite the entries of passing
+cache action, so a fresh checkout records but does not replay. Pass `--cache off` to neither read
+nor write it. Pass `--cache update` to run every step live and rewrite the entries of passing
 tests, for example after a deliberate UI change or when a failure message says the step was
 replayed from the cache.
 

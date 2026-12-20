@@ -177,11 +177,11 @@ before(async () => {
   await apollo(root, ['checkout.yaml', ...into('record')], { expect: 0 });
   await apollo(root, ['checkout.yaml', ...into('replay')], { expect: 0 });
   // pin: a remember step, a secret typed, then an assertion fails. It uses a secret, so it is not recorded.
-  await apollo(root, ['pin.yaml', '--no-cache', '--record-video', ...into('pin')], { code: true, expect: 1 });
+  await apollo(root, ['pin.yaml', '--cache', 'off', '--record-video', ...into('pin')], { code: true, expect: 1 });
   // video: checkout recorded, its steps ACTION_MS apart.
-  if (!ffmpegSkip) await apollo(root, ['checkout.yaml', '--no-cache', '--record-video', ...into('video')], { App: RecordingApp, expect: 0 });
+  if (!ffmpegSkip) await apollo(root, ['checkout.yaml', '--cache', 'off', '--record-video', ...into('video')], { App: RecordingApp, expect: 0 });
   // live: a finished run taken back to its first step, its summary set aside: a run in progress.
-  await apollo(root, ['checkout.yaml', '--no-cache', ...into('live')], { expect: 0 });
+  await apollo(root, ['checkout.yaml', '--cache', 'off', ...into('live')], { expect: 0 });
   const live = path.join(artifacts, 'live');
   const events = path.join(live, 'tests', 'checkout', 'events.jsonl');
   const lines = (await readFile(events, 'utf8')).split(/(?<=\n)/);

@@ -23,8 +23,8 @@ import type { ResolvedStep } from '@apollo-run/spec';
 
 /**
  * `replay` (the default): replay cached steps (see replayer.ts) and store the steps of a passing
- * test. `record`: store only, never read. `update` (`--update-cache`): never read; store, then drop
- * the entries past the test's last step. Leave `cache` out for `--no-cache`.
+ * test. `record`: store only, never read. `update` (`--cache update`): never read; store, then drop
+ * the entries past the test's last step. Leave `cache` out for `--cache off`.
  */
 export type CacheMode = 'replay' | 'record' | 'update';
 

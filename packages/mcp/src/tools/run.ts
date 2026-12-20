@@ -3,8 +3,8 @@
  * (or after `waitS`); get_run polls it, stop_run cancels it. A run is the run `apollo-run run` makes
  * (runFromOptions), on the server's shared device pool, with its reports under
  * `artifacts/mcp/<run id>`. Every run has a cost limit no higher than the server allows
- * (`mcp.max_run_cost_usd` in the user config, default 20 USD) nor than what is left of the server's
- * optional total (`mcp.max_server_cost_usd`), and one run at a time by default.
+ * (`limits.max_run_cost_usd` in the user config, default 20 USD) nor than what is left of the server's
+ * optional total (`limits.max_server_cost_usd`), and one run at a time by default.
  */
 import { z } from 'zod';
 import { ToolError } from '../errors.js';
@@ -103,7 +103,7 @@ export const stopRunTool = defineTool({
   title: 'Stop an apollo-run run',
   description:
     'Cancel a run gracefully: the current step finishes, no further test starts, devices are released and the reports are written ' +
-    '(outcome cancelled, exit code 2). Stopping a run that has ended changes nothing. waitS waits for it to end.',
+    '(outcome stopped, exit code 4). Stopping a run that has ended changes nothing. waitS waits for it to end.',
   input: z.object({
     runId: RunIdArg.describe('The run id'),
     waitS: WaitS.optional(),

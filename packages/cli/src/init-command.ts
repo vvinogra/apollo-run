@@ -211,7 +211,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     ...(values.model === undefined
       ? ['Name a model: apollo-run init --model anthropic/claude-sonnet-5-5, or APOLLO_MODEL=... in the environment.']
       : []),
-    'Set your provider\'s key (e.g. ANTHROPIC_API_KEY) and APOLLO_ALLOW_HELPER_INSTALL=1 (consent to install the on-device driver).',
+    'Set your provider\'s key (e.g. ANTHROPIC_API_KEY).',
     'Keep run output out of git: add artifacts/ (and .apollo/cache/ unless you want to share it) to .gitignore.',
     'Check the machine: apollo-run doctor',
     'Run the test: apollo-run run',

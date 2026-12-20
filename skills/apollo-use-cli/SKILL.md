@@ -98,7 +98,7 @@ apollo-run run --retries 2 --shards 2 --strict
 | `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run |
 | `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
 | `--models <file>` | Models config (trusted only when outside the workspace) |
-| `--no-cache` / `--update-cache` | Skip the replay cache / run every step live and rewrite it |
+| `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
 
 Exit codes: **0** passed, **1** a test failed, **2** config or infrastructure error (also a
@@ -203,8 +203,8 @@ Diagnose from the actual output first.
   simulators and devices) or install it yourself (Android: `adb install`), then run with
   `--no-install` / `install: false` if it is already there.
 - **Replay cache:** cached steps replay without a model call only when the env names the build
-  (`app_file`). If the app changed and replays fail, rerun with `--update-cache` /
-  `cache: "update"`; to rule the cache out, `--no-cache` / `cache: "off"`.
+  (`app_file`). If the app changed and replays fail, rerun with `--cache update` /
+  `cache: "update"`; to rule the cache out, `--cache off` / `cache: "off"`.
 - **Budget stops:** raise the test's `max_cost_usd` / `timeout_s` / `max_actions` only when the flow
   really needs it; a step that loops is usually a test or app problem.
 

@@ -310,7 +310,7 @@ test('run_tests takes tags and excludeTags, as --tag and --exclude-tag; tags tha
   assert.deepEqual(either.tests.map((x) => x.id), ['a', 'c']);
 
   const none = await call(w, 'run_tests', { tests: ['c'], tags: ['nosuch'], waitS: 30 });
-  assert.deepEqual([none.outcome, none.exitCode, none.tests], ['error', 2, []]);
+  assert.deepEqual([none.outcome, none.exitCode, none.tests], ['config_error', 2, []]);
   assert.deepEqual(none.problems, [{ kind: 'spec', testId: null, message: 'no test matches --tag nosuch (1 left out by tag filters)', warning: false }]);
   for (const args of [{ tags: [] }, { tags: [''] }, { excludeTags: ['a\nb'] }, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }]) {
     const result = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], ...args } });
@@ -329,13 +329,13 @@ test('stop_run cancels gracefully: the current step ends, reports are written, o
 
   const stopped = await call(w, 'stop_run', { runId: started.runId, waitS: 30 });
   assert.equal(stopped.state, 'done');
-  assert.equal(stopped.outcome, 'cancelled');
-  assert.equal(stopped.exitCode, 2);
+  assert.equal(stopped.outcome, 'stopped');
+  assert.equal(stopped.exitCode, 4);
   assert.deepEqual(stopped.tests.map((x) => [x.id, x.status]), [['a', 'error'], ['b', 'skipped']]);
   assert.ok(stopped.reports, 'reports are written on cancel');
   assert.equal(w.released.length, 1);
   // Stopping again changes nothing.
-  assert.equal((await call(w, 'stop_run', { runId: started.runId })).outcome, 'cancelled');
+  assert.equal((await call(w, 'stop_run', { runId: started.runId })).outcome, 'stopped');
 });
 
 test('one run at a time: a second run is refused while the first runs, and allowed once it ended', async (t) => {
@@ -351,7 +351,7 @@ test('one run at a time: a second run is refused while the first runs, and allow
 
 test('max_concurrent_runs in the user config allows more runs at once', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
-  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_concurrent_runs: 2\n');
+  await writeFile(path.join(w.home, 'config.yaml'), 'limits:\n  max_concurrent_runs: 2\n');
   const first = await call(w, 'run_tests', { tests: ['a'] });
   const second = await call(w, 'run_tests', { tests: ['a'] });
   assert.notEqual(first.runId, second.runId);
@@ -369,23 +369,23 @@ test('run cost limit: always set, capped by the server limit unless the user con
 
   const over = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 50 } });
   assert.equal(over.isError, true);
-  assert.match(text(over), /maxRunCostUsd 50 is over this server's run cost limit of 20 USD \(the user can raise it with mcp\.max_run_cost_usd in .*config\.yaml\)/);
+  assert.match(text(over), /maxRunCostUsd 50 is over this server's run cost limit of 20 USD \(the user can raise it with limits\.max_run_cost_usd in .*config\.yaml\)/);
 
   // A tool call can lower the limit: a spends $0.04, b's first call takes the run to $0.06, over $0.05.
   const low = await call(w, 'run_tests', { maxRunCostUsd: 0.05, waitS: 30 });
-  assert.equal(low.outcome, 'error');
-  assert.equal(low.exitCode, 2);
+  assert.equal(low.outcome, 'stopped');
+  assert.equal(low.exitCode, 4);
   assert.deepEqual(low.cost.limitUsd, 0.05);
   assert.ok(low.cost.usedUsd >= 0.05, JSON.stringify(low.cost));
   assert.deepEqual(low.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['b', 'error', 'budget'], ['c', 'skipped', 'budget']]);
 
   // The user (not the caller) raises the ceiling in the user-level config.
-  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_run_cost_usd: 50\n');
+  await writeFile(path.join(w.home, 'config.yaml'), 'limits:\n  max_run_cost_usd: 50\n');
   const raised = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 50, waitS: 30 });
   assert.equal(raised.outcome, 'passed');
   assert.equal(raised.cost.limitUsd, 50);
   const over100 = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 100 } });
-  assert.match(text(over100), /over this server's run cost limit of 50 USD \(set by mcp\.max_run_cost_usd in /);
+  assert.match(text(over100), /over this server's run cost limit of 50 USD \(set by limits\.max_run_cost_usd in /);
 });
 
 test('run limits: the user config mcp: section is validated; one inside the workspace is ignored', async (t) => {
@@ -397,19 +397,19 @@ test('run limits: the user config mcp: section is validated; one inside the work
   assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, DEFAULT_RUN_LIMITS, 'no file: defaults');
   await writeFile(file, 'models:\n  default: openai/gpt-x\n');
   assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, DEFAULT_RUN_LIMITS, 'no mcp: section');
-  await writeFile(file, 'mcp:\n  max_run_cost_usd: 5000\n');
-  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
-  await writeFile(file, 'mcp:\n  max_runs: 2\n');
-  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
-  await writeFile(file, 'mcp:\n  max_server_cost_usd: 20000\n');
-  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
-  await writeFile(file, 'mcp:\n  max_server_cost_usd: 0\n');
-  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
-  await writeFile(file, 'mcp:\n  max_server_cost_usd: "50"\n');
-  await assert.rejects(loadRunLimits(file, undefined, from), /invalid mcp: section/);
-  await writeFile(file, 'mcp:\n  max_run_cost_usd: 40\n  max_concurrent_runs: 3\n');
+  await writeFile(file, 'limits:\n  max_run_cost_usd: 5000\n');
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid limits: section/);
+  await writeFile(file, 'limits:\n  max_runs: 2\n');
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid limits: section/);
+  await writeFile(file, 'limits:\n  max_server_cost_usd: 20000\n');
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid limits: section/);
+  await writeFile(file, 'limits:\n  max_server_cost_usd: 0\n');
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid limits: section/);
+  await writeFile(file, 'limits:\n  max_server_cost_usd: "50"\n');
+  await assert.rejects(loadRunLimits(file, undefined, from), /invalid limits: section/);
+  await writeFile(file, 'limits:\n  max_run_cost_usd: 40\n  max_concurrent_runs: 3\n');
   assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, { maxRunCostUsd: 40, maxConcurrentRuns: 3 });
-  await writeFile(file, 'mcp:\n  max_server_cost_usd: 100\n');
+  await writeFile(file, 'limits:\n  max_server_cost_usd: 100\n');
   assert.deepEqual((await loadRunLimits(file, undefined, from)).limits, { ...DEFAULT_RUN_LIMITS, maxServerCostUsd: 100 });
   const inside = await loadRunLimits(file, workspaceAt(dir));
   assert.deepEqual(inside.limits, DEFAULT_RUN_LIMITS);
@@ -417,7 +417,7 @@ test('run limits: the user config mcp: section is validated; one inside the work
   // No workspace and nowhere known to look for one: whether it is in a checkout is unknown, so not trusted.
   const unknown = await loadRunLimits(file, undefined);
   assert.deepEqual(unknown.limits, DEFAULT_RUN_LIMITS);
-  assert.match(unknown.ignored.join('\n'), /no workspace was loaded and where to look for one is unknown, so its mcp: section is not trusted/);
+  assert.match(unknown.ignored.join('\n'), /no workspace was loaded and where to look for one is unknown, so its limits: section is not trusted/);
   // A workspace that does not load, around the config: the directory it would be loaded from counts.
   await writeFile(path.join(dir, 'apollo.config.yaml'), 'paths: 5\n');
   const broken = await loadRunLimits(file, undefined, { cwd: path.join(dir, 'sub'), home: dir });
@@ -435,7 +435,7 @@ test('server shutdown aborts the run, waits for it, then releases the device poo
   assert.equal(w.released.length, 1, 'the test released its device');
   assert.equal(w.poolReleased, true, 'the pool was released after the run ended');
   assert.match(w.stderr.join(''), new RegExp(`run ${started.runId}: apollo-mcp is shutting down: stdin closed`));
-  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 4 \\(stopped, cancelled\\)`));
   const refused = await w.client.callTool({ name: 'get_run', arguments: { runId: started.runId } });
   assert.match(text(refused), /the server is shutting down/);
 });
@@ -444,7 +444,7 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
   // $1 per million input tokens: each tap costs $0.02 and the done call $0.0001, so a run of `a` spends $0.0401.
   const pricey: FakeStep = { text: JSON.stringify(tapDecision), inputTokens: 20_000 };
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: [pricey, pricey, done()] }, pricing: true });
-  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 0.085\n');
+  await writeFile(path.join(w.home, 'config.yaml'), 'limits:\n  max_server_cost_usd: 0.085\n');
 
   const first = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
   assert.equal(first.outcome, 'passed');
@@ -455,7 +455,7 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
   assert.equal(over.isError, true);
   assert.match(
     text(over),
-    /maxRunCostUsd 0\.05 is over what is left of this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*config\.yaml\): 0\.0449 USD; ask for 0\.0449 or less, or leave maxRunCostUsd out/,
+    /maxRunCostUsd 0\.05 is over what is left of this server's total cost limit of 0\.085 USD \(limits\.max_server_cost_usd in .*config\.yaml\): 0\.0449 USD; ask for 0\.0449 or less, or leave maxRunCostUsd out/,
   );
 
   // The amount suggested is accepted when sent back (what is left may be 0.0449 less float error).
@@ -465,13 +465,13 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
 
   const spent = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(spent.isError, true);
-  assert.match(text(spent), /this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*\) is used up: its runs have spent or may still spend 0\.0802 USD/);
+  assert.match(text(spent), /this server's total cost limit of 0\.085 USD \(limits\.max_server_cost_usd in .*\) is used up: its runs have spent or may still spend 0\.0802 USD/);
   assert.equal(w.acquired, 2, 'the refused calls ran nothing');
 });
 
 test('server cost total: a running run counts with its whole cost limit', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
-  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 3\n');
+  await writeFile(path.join(w.home, 'config.yaml'), 'limits:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 3\n');
   const first = await call(w, 'run_tests', { tests: ['a'] });
   assert.equal(first.cost.limitUsd, DEFAULT_RUN_LIMITS.maxRunCostUsd);
   const second = await call(w, 'run_tests', { tests: ['a'] });
@@ -536,7 +536,7 @@ test('shutdown releases the device pool before its bound, even while a run is st
   assert.equal(poolCloseTimeoutMs(5_000), 1_000, 'by default 1 s, from 3.5 s on: done before the 5 s bound');
   open();
   await w.inflight.settled();
-  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+  assert.match(w.stderr.join(''), new RegExp(`run ${started.runId} ended: exit code 4 \\(stopped, cancelled\\)`));
 });
 
 test('status: per test, only the events.jsonl files are listed, the first attempt\'s and the last two; other artifacts are counted', () => {
@@ -585,7 +585,7 @@ test('server cost total: the amount a refusal suggests is rounded down, so askin
 
 test('server cost total: used up only by a running run, the refusal says to wait for it, not to restart', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
-  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 20\n  max_concurrent_runs: 2\n');
+  await writeFile(path.join(w.home, 'config.yaml'), 'limits:\n  max_server_cost_usd: 20\n  max_concurrent_runs: 2\n');
   const first = await call(w, 'run_tests', { tests: ['a'] });
   const refused = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(refused.isError, true);
@@ -620,10 +620,10 @@ test('server cost total: a run whose runner throws counts with its whole cost li
     },
   });
   const first = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 4, waitS: 30 });
-  assert.equal(first.outcome, 'error');
+  assert.equal(first.outcome, 'infra_error');
   assert.equal(first.cost.usedUsd, 0);
   const second = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 2, waitS: 30 });
-  assert.equal(second.outcome, 'error');
+  assert.equal(second.outcome, 'infra_error');
   assert.equal(second.cost.usedUsd, 2.5, 'over its limit of 2');
   assert.match(w.stderr.join(''), /failed: runner bug after a result/);
   // 30 - 4 (first: its limit, as it spent less) - 2.5 (second: its spend, as it is over its limit).
@@ -724,7 +724,7 @@ test('calls at once: one run at a time holds when run calls arrive together', as
 
 test('calls at once: the server cost total holds when run calls arrive together', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
-  await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 4\n');
+  await writeFile(path.join(w.home, 'config.yaml'), 'limits:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 4\n');
   const runAll = (args: Record<string, unknown>): Promise<CallResult[]> =>
     Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], ...args } })));
   const stopAll = async (results: CallResult[]): Promise<void> => {
@@ -816,7 +816,7 @@ test('status: a test skipped for the platform is listed once with its reason (sc
 
   // Only a skipped test: nothing ran, exit 2 as `apollo-run run` (no tests), and the test is still listed.
   const only = await call(w, 'run_tests', { tests: ['face-id'], platform: 'android', waitS: 30 });
-  assert.deepEqual([only.outcome, only.exitCode], ['error', 2]);
+  assert.deepEqual([only.outcome, only.exitCode], ['config_error', 2]);
   assert.deepEqual(only.tests.map((x) => [x.id, x.status, x.type, x.message]), [['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android']]);
   assert.deepEqual(only.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
 });
@@ -909,7 +909,7 @@ test('arguments: paths, names and numbers are validated before anything runs', a
 test('a spec problem is a finished run with exit code 2 and the problem, not a tool error', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   const status = await call(w, 'run_tests', { tests: ['nope'], waitS: 30 });
-  assert.equal(status.outcome, 'error');
+  assert.equal(status.outcome, 'config_error');
   assert.equal(status.exitCode, 2);
   assert.equal(status.problems[0]!.kind, 'spec');
   assert.match(status.problems[0]!.message, /test not found: nope/);

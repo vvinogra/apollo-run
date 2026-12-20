@@ -373,11 +373,11 @@ function parseSummaryTest(t: unknown): SummaryTest | undefined {
 }
 
 /**
- * summary.json (schemaVersion 1) as the viewer uses it, or undefined when it is not one. Fields an
+ * summary.json (schemaVersion 1 or 2) as the viewer uses it, or undefined when it is not one. Fields an
  * older runner did not write (cost, budget, cache, attempts) are null.
  */
 export function parseSummary(value: unknown): RunSummary | undefined {
-  if (!isRec(value) || value.schemaVersion !== 1 || !Array.isArray(value.tests)) return undefined;
+  if (!isRec(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2) || !Array.isArray(value.tests)) return undefined;
   return {
     suiteName: str(value.suiteName) ?? '',
     startedAt: str(value.startedAt) ?? null,

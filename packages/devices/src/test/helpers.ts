@@ -61,7 +61,7 @@ export function makeAndroid(opts: MakeOptions = {}) {
     device, rpc, adb: opts.adb ?? new Adb({ adbPath: 'adb', run: host.run, env: {} }), spawn: host.spawn, ports,
     artifacts: opts.artifacts ?? { driverApk: art.driverApk, testApk: art.testApk }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
-    helperInstall: opts.helperInstall ?? { consent: true, allowUnverified: true },
+    helperInstall: opts.helperInstall ?? { allowUnverified: true },
     ...(opts.leaseSignal ? { leaseSignal: opts.leaseSignal } : {}),
     ...(opts.clock ? { clock: opts.clock } : {}),
   });
@@ -81,7 +81,7 @@ export function makeIos(opts: Omit<MakeOptions, 'artifacts'> & { artifacts?: Ios
     device, rpc, simctl: new Simctl(host.run), spawn: host.spawn, ports,
     artifacts: opts.artifacts ?? { runnerApp: art.runnerApp }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
-    helperInstall: opts.helperInstall ?? { consent: true, allowUnverified: true },
+    helperInstall: opts.helperInstall ?? { allowUnverified: true },
     ...(opts.clock ? { clock: opts.clock } : {}),
   });
   return { driver, host, rpc, sig, tempRoot, ports };

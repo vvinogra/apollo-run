@@ -38,7 +38,7 @@ A step with a valid cache entry SHALL replay its actions with no model call when
 - **THEN** the cache is written but not read, and one warning says how to enable replay
 
 ### Requirement: Record on green
-When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--no-cache` SHALL neither read nor write the cache; `--update-cache` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
+When a test passes, the runner SHALL store each action step's resolved actions under the step's chained key; a test that does not pass SHALL store nothing except self-healed steps. `--cache off` SHALL neither read nor write the cache; `--cache update` SHALL not read it and, on a pass, SHALL drop entries past the test's last step. A failed cache write SHALL NOT change the test's result.
 
 #### Scenario: Passing test
 - **WHEN** a test passes

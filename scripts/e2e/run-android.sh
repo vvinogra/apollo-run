@@ -35,7 +35,7 @@ status=0
     --models "$ROOT/scripts/e2e/models.yaml" \
     --artifacts "$ARTIFACTS/run" \
     --device "$SERIAL" --platform android \
-    --profile flash --no-cache \
+    --profile flash --cache off \
     --max-cost-usd 1 --max-run-cost-usd 1 --timeout-s 300
 ) || status=$?
 

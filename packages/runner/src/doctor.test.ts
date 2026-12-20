@@ -230,9 +230,8 @@ test('doctor: workspace config, env files with unset secrets, consent and driver
   assert.equal(outside.byId.workspace!.status, 'warn');
   assert.match(outside.byId.workspace!.summary, /No apollo workspace found/);
 
-  const noConsent = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APOLLO_ALLOW_HELPER_INSTALL: '' } });
-  assert.equal(noConsent.byId['helper-consent']!.status, 'fail');
-  assert.match(noConsent.byId['helper-consent']!.fix ?? '', /APOLLO_ALLOW_HELPER_INSTALL=1/);
+  // The driver installs with no opt-in: doctor has no consent check.
+  assert.equal(outside.byId['helper-consent'], undefined);
 
   const notBuilt = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APOLLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
   assert.equal(notBuilt.byId['android-driver']!.status, 'fail');

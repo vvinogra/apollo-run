@@ -1,7 +1,7 @@
 /**
  * `diagnose`: what keeps this machine from testing, each problem with its fix. The checks are
  * `runDoctor` from @apollo-run/runner (host tools, devices, drivers, models, workspace), the same
- * `apollo-run doctor` runs, plus this server's own config (`mcp:` and `allow:`). Read-only: host commands are
+ * `apollo-run doctor` runs, plus this server's own config (`limits:` and `allow:`). Read-only: host commands are
  * version and list calls with argument arrays and timeouts; key variables are named, never shown.
  */
 import { ALLOW_NAMES, runDoctor, type DoctorCheck, type DoctorStatus } from '@apollo-run/runner';
@@ -13,9 +13,9 @@ const Status = z.enum(['ok', 'warn', 'fail', 'skip']);
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** The `mcp:` section and the `allow:` list of the user config: run limits and opt-ins. */
+/** The `limits:` section and the `allow:` list of the user config: run limits and opt-ins. */
 async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
-  const base = { id: 'mcp-config', title: 'MCP server config (mcp:, allow:)', platform: null };
+  const base = { id: 'mcp-config', title: 'MCP server config (limits:, allow:)', platform: null };
   const file = ctx.runs.userConfigPath ?? '~/.config/apollo/config.yaml';
   const workspace = await ctx.workspace().catch(() => undefined);
   try {
@@ -38,7 +38,7 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
       ...base,
       status: 'fail',
       summary: messageOf(err),
-      fix: `Fix ${file} as the message says (mcp: keys: max_run_cost_usd, max_concurrent_runs, max_server_cost_usd; allow: names: ${Object.keys(ALLOW_NAMES).join(', ')}).`,
+      fix: `Fix ${file} as the message says (limits: keys: max_run_cost_usd, max_cost_usd, timeout_s, max_actions, max_concurrent_runs, max_server_cost_usd; allow: names: ${Object.keys(ALLOW_NAMES).join(', ')}).`,
     };
   }
 }
@@ -48,9 +48,9 @@ export const diagnoseTool = defineTool({
   title: 'Diagnose the test setup',
   description:
     'Check what testing on this machine needs, and say how to fix each problem: Node.js, the workspace config and env files ' +
-    '(secrets whose variable is unset), the models config and provider keys (variable names only), driver install consent, ' +
+    '(secrets whose variable is unset), the models config and provider keys (variable names only), ' +
     'adb, the Android SDK and emulator, Android devices (online, authorized), the driver APKs, scrcpy, Xcode, iOS simulators, ' +
-    'devicectl, the iOS runners, mitmdump, and this server\'s mcp: and allow: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
+    'devicectl, the iOS runners, mitmdump, and this server\'s limits: and allow: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
     'Read-only: runs only version and list commands. Call it first when a run or acquire_device fails for a setup reason.',
   input: z.object({ platform: PlatformArg.optional().describe('Only the checks for this platform, plus the common ones') }),
   output: z.object({

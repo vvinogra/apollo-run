@@ -336,7 +336,7 @@ test('stdio e2e: stop_run ends a long run cancelled: the step ends, the reports 
   assert.deepEqual(running.progress.running.map((r) => [r.id, r.step, r.text]), [['slow', 0, 'Wait for the slow screen']]);
   const { out: stopped } = await call<RunStatus>(s, 'stop_run', { runId: started.runId, waitS: 10 });
   assert.equal(stopped.state, 'done');
-  assert.equal(stopped.outcome, 'cancelled');
+  assert.equal(stopped.outcome, 'stopped');
   assert.deepEqual(stopped.tests.map((x) => [x.id, x.status]), [['slow', 'error'], ['pass', 'skipped']], 'no other test started');
   assert.ok(stopped.reports && existsSync(path.join(ws.root, stopped.reports.json)), 'the reports are written');
   assert.deepEqual(s.pool().map((e) => e.event), ['createPool', 'acquire', 'release'], 'the device is released, the pool kept');
@@ -436,7 +436,7 @@ test('stdio e2e: the host closes stdin mid-run: the run is cancelled, its device
   assert.ok(Date.now() - closedAt < 6_000, 'it waited at most 5 s for the run to clean up');
   assert.deepEqual(s.pool().map((e) => e.event), ['createPool', 'acquire', 'release', 'releaseAll'], 'released before the pool, the pool before the exit');
   assert.deepEqual(s.pool().at(-1)?.leased, []);
-  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 4 \\(stopped, cancelled\\)`));
   const summary = JSON.parse(readFileSync(path.join(ws.root, started.artifactsDir, 'summary.json'), 'utf8')) as { tests: { id: string; status: string }[] };
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status]), [['slow', 'error']]);
 });
@@ -456,6 +456,6 @@ test('stdio e2e: SIGTERM with a run and a host session open: both end, their dev
   assert.deepEqual(pool.filter((e) => e.event === 'release').map((e) => e.device).sort(), ['emulator-5554', 'emulator-5556']);
   assert.deepEqual(pool.at(-1)?.leased, [], 'nothing was still leased when the pool was released');
   assert.match(s.stderr(), /shutting down: SIGTERM/);
-  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 4 \\(stopped, cancelled\\)`));
   assertNoSecret(s);
 });

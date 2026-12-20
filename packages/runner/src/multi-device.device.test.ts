@@ -10,7 +10,7 @@ import { runTest, type ArtifactSink, type RoleDevice, type TestEvent } from './r
 /**
  * On-device multi-device test (appolo-ins.4). Skipped unless two Android devices are named:
  *   APOLLO_MULTI_ANDROID=emulator-5554,emulator-5556 npm test -w @apollo-run/runner
- * Naming the devices is consent to install the driver helpers on them (see the devices smoke test).
+ * The driver helpers are installed on the devices named (see the devices smoke test).
  *
  * The real device pool leases both emulators at once, and the lockstep runner drives each role's
  * device with the real Android driver. The planner is scripted (no model in CI), so the test
@@ -53,7 +53,7 @@ test('multi-device: lockstep run with shared memory on two Android emulators', {
   const [compiled] = await compileTestSource(YamlSource.parse(YAML, 'tests/multi.yaml'), { testsDir: 'tests' });
   assert.ok(compiled?.devices, 'compiled as a multi-device test');
 
-  const pool = createDevicePool({ helperInstall: { consent: true } });
+  const pool = createDevicePool({ helperInstall: {} });
   const listed = (await pool.list()).filter((d) => d.platform === 'android').map((d) => d.id);
   for (const s of serials.slice(0, 2)) assert.ok(listed.includes(s), `${s} is connected (listed: ${listed.join(', ')})`);
 

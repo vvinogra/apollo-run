@@ -140,7 +140,7 @@ test('the CLI runs the e2e workspace against a fake device through the stub and 
       app.foreground = 'com.android.launcher';
       const out = [];
       const err = [];
-      const code = await main(['run', '--models', models, '--artifacts', path.join(tmp, 'artifacts'), '--no-cache', '--profile', 'flash', '--max-run-cost-usd', '1'], {
+      const code = await main(['run', '--models', models, '--artifacts', path.join(tmp, 'artifacts'), '--cache', 'off', '--profile', 'flash', '--max-run-cost-usd', '1'], {
         cwd: WORKSPACE,
         env: { PATH: process.env.PATH },
         home: '',

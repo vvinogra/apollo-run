@@ -155,14 +155,14 @@ test('without --capture-network no proxy is attached and no network.har is writt
   await assert.rejects(readFile(path.join(w.root, 'artifacts', 'tests', 'a', 'network.har')));
 });
 
-test('--capture-network: mitmdump crashing mid-test is a network problem (exit 2); a HAR from an earlier run is removed, not listed', async (t) => {
+test('--capture-network: mitmdump crashing mid-test is a network problem (exit 3); a HAR from an earlier run is removed, not listed', async (t) => {
   const w = await world(t, process.execPath, 'crash');
   const stale = path.join(w.root, 'artifacts', 'tests', 'a', 'network.har');
   await mkdir(path.dirname(stale), { recursive: true });
   await writeFile(stale, '{"log":{"entries":[]}}');
   w.app.afterRequest = () => new Promise((r) => setTimeout(r, 800));
   const code = await main(['run', '--capture-network'], w.deps);
-  assert.equal(code, 2, w.stderr.text);
+  assert.equal(code, 3, w.stderr.text);
   assert.match(w.stderr.text, /problem \(network\): network capture of test a: /);
   await assert.rejects(readFile(stale), 'the stale HAR is gone');
   const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { status: string; artifacts: string[] }[] };
@@ -176,7 +176,7 @@ test('--capture-network: Ctrl-C mid-test cancels the run, resets the proxy and r
   const w = await world(t);
   w.app.afterRequest = async () => { w.signals.emit('SIGINT'); };
   const code = await main(['run', '--capture-network'], w.deps);
-  assert.equal(code, 2, w.stderr.text + w.stdout.text);
+  assert.equal(code, 4, w.stderr.text + w.stdout.text);
   assert.match(w.stdout.text, /run cancelled/);
   assert.deepEqual(w.app.log, ['attach:ca', 'detach']);
   assert.deepEqual(await readdir(w.tmpRoot), [], 'nothing left in tmp');

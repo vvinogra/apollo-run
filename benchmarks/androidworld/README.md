@@ -83,12 +83,14 @@ Your API key stays in your shell: the scripts read it from the environment and n
 
    AndroidWorld reads the screen through its accessibility forwarder app, which Android stops while
    apollo's driver holds UiAutomation, and whose stopped instance can later crash the app ("keeps
-   stopping"). Before each task is set up and before it is scored, the harness closes that crash
-   dialog if it is shown and starts the forwarder again in a new process, then waits until it has
-   sent the screen for a few seconds in a row. If a task still scores 0 and the forwarder crashed or
-   went silent by then, the harness starts it again and scores the task once more; nothing on the
-   device changes in between. `results.jsonl` keeps the first score as `first_success` and marks the
-   row with `a11y_rescored`.
+   stopping"). Before each task is set up and before it is scored, the harness stops the forwarder
+   (which also closes its crash dialog, and no other), starts it again in a new process, and waits
+   until it has sent the screen for a few seconds in a row. Only if two restarts fail does it fall
+   back to android_env's full re-initialisation, and then it puts Wi-Fi and airplane mode back as
+   they were. If a task scores below 1 and the forwarder crashed or went silent by then, the harness
+   restarts it (never the full re-initialisation here) and scores the task once more; nothing else
+   on the device changes in between. `results.jsonl` keeps the first score as `first_success` and
+   marks the row with `a11y_rescored`.
 
 ## Results
 

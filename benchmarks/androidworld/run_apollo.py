@@ -449,22 +449,29 @@ def _adb(serial: str, *args: str) -> str:
   return out
 
 
-def _forwarder_alive(env, wait_s: float = 1.5) -> bool:
-  """True if AndroidWorld's accessibility forwarder sent a new tree within wait_s.
+def _has_windows(tree) -> bool:
+  """False for a forest with no windows, which an unbound forwarder instance keeps sending."""
+  windows = getattr(tree, 'windows', None)
+  return windows is None or len(windows) > 0
 
-  The forwarder sends the tree every 100 ms while it is bound. env.get_state() is no proof: the
-  wrapper keeps the last tree it got since the episode's reset, so a silent forwarder still shows
-  the old screen, and with no tree at all AndroidWorld re-initialises android_env by itself (and
-  so turns Wi-Fi back on). Count the trees the wrapper accumulates instead.
+
+def _forwarder_alive(env, wait_s: float = 1.5) -> bool:
+  """True if AndroidWorld's accessibility forwarder sent a new tree with windows within wait_s.
+
+  The forwarder sends a tree every 100 ms, and an instance that Android unbound keeps sending empty
+  ones. env.get_state() is no proof: the wrapper keeps the trees it got since the episode's reset,
+  so a silent forwarder still shows the old screen, and with no tree at all AndroidWorld
+  re-initialises android_env by itself (and so turns Wi-Fi back on). Count the trees the wrapper
+  accumulates instead, and look into the newest one.
   """
   try:
     wrapper = env.controller.env
     before = len(wrapper.accumulate_new_extras().get('accessibility_tree', ()))
     time.sleep(wait_s)
-    after = len(wrapper.accumulate_new_extras().get('accessibility_tree', ()))
+    trees = wrapper.accumulate_new_extras().get('accessibility_tree', ())
+    return len(trees) > before and _has_windows(trees[-1])
   except Exception:  # pylint: disable=broad-exception-caught
     return False
-  return after > before
 
 
 # Android's title for the forwarder's "keeps stopping" or "isn't responding" dialog.
@@ -481,13 +488,15 @@ def _close_forwarder_error(serial: str) -> bool:
   """Closes the forwarder's crash dialog if it is shown. True if one was shown.
 
   The dialog covers the app the task is scored on, and AndroidWorld's element list then reads it
-  (BrowserMaze scored 0 under it although the page said "Success!"). Only the forwarder's own dialog
-  is closed: another app's crash is part of what the agent left behind.
+  (BrowserMaze scored 0 under it although the page said "Success!"). While the dialog waits for an
+  answer the crashed process is still there; stopping it makes Android close that process's dialogs
+  and nothing else. Broadcasting CLOSE_SYSTEM_DIALOGS would also close the notification shade,
+  recents and other apps' dialogs, which are part of what the agent left behind.
   """
   if not _forwarder_error_shown(serial):
     return False
-  print('  a11y: the forwarder crashed; closing its dialog', flush=True)
-  _adb(serial, 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS')
+  print('  a11y: the forwarder crashed; stopping it closes its dialog', flush=True)
+  _adb(serial, 'am', 'force-stop', _FORWARDER)
   for _ in range(4):
     time.sleep(0.5)
     if not _forwarder_error_shown(serial):
@@ -503,24 +512,37 @@ def _close_forwarder_error(serial: str) -> bool:
   return True
 
 
+def _enabled_services(serial: str) -> str:
+  code, out, _ = _adb_shell(serial, 'settings', 'get', 'secure', 'enabled_accessibility_services')
+  return out.strip() if code == 0 else ''
+
+
 def _restart_forwarder(serial: str, port: int) -> None:
   """Starts the forwarder in a new process and points it at the wrapper's gRPC port.
 
   While apollo's driver held UiAutomation, Android unbound the forwarder but kept its process, and
   a thread of that unbound instance later crashes the whole process (a NullPointerException in
   AccessibilityForwarder's init lambda). A rebind inside the same process could so die moments after
-  it looked fine. Stopping the process first leaves nothing of the old instance; Android drops a
-  stopped service from the enabled list, so it is enabled again here.
+  it looked fine. Stopping the process first leaves nothing of the old instance. Android drops a
+  stopped service from the enabled list, but only once it has handled the stop: wait for that, or
+  it could drop the service again after it was enabled here.
   """
+  was_enabled = _FORWARDER in _enabled_services(serial)
   _adb(serial, 'am', 'force-stop', _FORWARDER)
+  if was_enabled:
+    for _ in range(6):
+      if _FORWARDER not in _enabled_services(serial):
+        break
+      time.sleep(0.5)
   _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', '""')
   _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
   _adb(serial, 'settings', 'put', 'secure', 'accessibility_enabled', '1')
   time.sleep(1.0)
+  # -f 0x20 (include stopped packages): the stop holds until Android binds the service again.
   _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.SET_GRPC',
-       '--ei', 'port', str(port), '-n', _FORWARDER_FLAGS)
+       '--ei', 'port', str(port), '-f', '0x20', '-n', _FORWARDER_FLAGS)
   _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
-       '-n', _FORWARDER_FLAGS)
+       '-f', '0x20', '-n', _FORWARDER_FLAGS)
 
 
 # A forwarder counts as back once it sent new trees in this many 1-second windows in a row.
@@ -535,7 +557,27 @@ def _forwarder_steady(env, serial: str) -> bool:
   return not _forwarder_error_shown(serial)
 
 
-def _ensure_a11y(env, serial: str) -> str:
+def _global_setting(serial: str, key: str) -> str:
+  code, out, _ = _adb_shell(serial, 'settings', 'get', 'global', key)
+  return out.strip() if code == 0 else ''
+
+
+def _full_refresh(env, serial: str) -> None:
+  """android_env's full re-initialisation, with Wi-Fi and airplane mode put back as they were.
+
+  The re-initialisation turns airplane mode off and runs `svc wifi enable`, which would undo tasks
+  such as SystemWifiTurnOff before they are scored.
+  """
+  wifi, airplane = _global_setting(serial, 'wifi_on'), _global_setting(serial, 'airplane_mode_on')
+  env.controller.refresh_env()
+  time.sleep(2.0)
+  if wifi == '0' and _global_setting(serial, 'wifi_on') != '0':
+    _adb(serial, 'svc', 'wifi', 'disable')
+  if airplane == '1' and _global_setting(serial, 'airplane_mode_on') != '1':
+    _adb(serial, 'cmd', 'connectivity', 'airplane-mode', 'enable')
+
+
+def _ensure_a11y(env, serial: str, *, allow_full_refresh: bool = True) -> str:
   """Makes sure AndroidWorld's accessibility forwarder sees the screen again.
 
   While apollo's driver held UiAutomation, Android unbound the other accessibility services, the
@@ -543,11 +585,11 @@ def _ensure_a11y(env, serial: str) -> str:
   read the screen (ClockTimerEntry, ClockStopWatchPausedVerify, BrowserMaze) fail although the task
   was done. A forwarder that still sends trees is no proof either: the unbound instance can crash
   the process moments later. So the forwarder always starts again in a new process, the way
-  android_env starts it, but without android_env's full re-initialisation: that also runs
-  `svc wifi enable` and so undoes tasks such as SystemWifiTurnOff before they are scored.
+  android_env starts it, but without android_env's full re-initialisation unless two restarts fail.
 
-  Returns 'restarted', 'restarted after crash' (its crash dialog was shown and closed), or
-  'full_refresh' (two restarts did not bring it back).
+  Returns 'restarted', 'restarted after crash' (its crash dialog was shown and closed),
+  'full_refresh' (two restarts did not bring it back), or 'gave_up' (that, and no full refresh
+  allowed).
   """
   # The driver's process holds UiAutomation until it is gone; a restart before that is undone.
   for _ in range(20):
@@ -571,15 +613,35 @@ def _ensure_a11y(env, serial: str) -> str:
       if _forwarder_steady(env, serial):
         return 'restarted after crash' if crashed else 'restarted'
       crashed = _close_forwarder_error(serial) or crashed
+  if not allow_full_refresh:
+    print('  a11y: the forwarder did not come back after a restart', flush=True)
+    return 'gave_up'
   print('  a11y: the forwarder did not come back after a restart; falling back to a full refresh', flush=True)
-  env.controller.refresh_env()
-  time.sleep(2.0)
+  _full_refresh(env, serial)
   return 'full_refresh'
 
 
 def _scored_blind(env, serial: str) -> bool:
   """True if the forwarder crashed or went silent by the time a task was scored."""
   return _forwarder_error_shown(serial) or not _forwarder_alive(env, wait_s=1.0)
+
+
+def _score_again(env, serial: str, task, score: float, record: dict) -> float:
+  """Scores a task again once the forwarder works; the first score if it does not come back.
+
+  The forwarder died while AndroidWorld read the screen, so the check saw an empty or old element
+  list. Restarting the forwarder changes nothing else on the device (no full refresh here: that turns
+  Wi-Fi on), so the second score reads what the agent left behind.
+  """
+  record['first_success'] = score
+  try:
+    record['a11y_rescored'] = _ensure_a11y(env, serial, allow_full_refresh=False)
+    if record['a11y_rescored'] == 'gave_up':
+      return score
+    return float(task.is_successful(env))
+  except Exception as e:  # pylint: disable=broad-exception-caught
+    record['a11y_rescore_error'] = f'{type(e).__name__}: {e}'
+    return score
 
 
 class DeviceLostError(RuntimeError):
@@ -1016,11 +1078,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           env.interaction_cache = answer or ''
         score = float(task.is_successful(env))
         if score != 1.0 and _scored_blind(env, serial):
-          # The forwarder died while AndroidWorld read the screen, so the check saw an empty or old
-          # element list. Nothing has changed on the device since: score it again with a working one.
-          record['first_success'] = score
-          record['a11y_rescored'] = _ensure_a11y(env, serial)
-          score = float(task.is_successful(env))
+          score = _score_again(env, serial, task, score, record)
         record['success'] = score
         if _AGENT.value == 'apollo' and score != 1.0:
           infra = _apollo_infra_error(record)

@@ -1,8 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Questions and ideas
-    url: https://github.com/vvinogra/apollo-run/discussions
-    about: Ask how to do something or share what you're testing.
   - name: Security problem
     url: https://github.com/vvinogra/apollo-run/blob/main/SECURITY.md
     about: Report vulnerabilities privately, as SECURITY.md describes.

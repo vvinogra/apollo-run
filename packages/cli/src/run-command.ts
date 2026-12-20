@@ -3,11 +3,13 @@
  * runner, the device drivers and the model clients cost `--version`, `--help` and usage errors nothing.
  */
 import { SignalCleanup } from '@apollo-run/devices';
-import { MAX_SHARDS, runFromOptions, type RunFromOptions } from '@apollo-run/runner';
+import path from 'node:path';
+import { LastFailedError, MAX_SHARDS, readLastFailed, runFromOptions, type LastFailed, type RunFromOptions } from '@apollo-run/runner';
 import { MAX_RETRIES } from '@apollo-run/spec';
 import { parseAllowFlag } from './allow.js';
-import { UsageError, parseFlags } from './args.js';
+import { UsageError, parseFlags, usageError } from './args.js';
 import type { CliDeps, CliPool } from './main.js';
+import { createRunOutput, type DebugLog } from './output.js';
 import { defaultCreatePool } from './pool.js';
 import { RUN_FLAGS } from './run-flags.js';
 
@@ -16,10 +18,18 @@ export const EXIT_INTERRUPTED = 130;
 /** On the second signal, how long the device pool gets to release its devices before the process exits. */
 export const RELEASE_ON_EXIT_MS = 2_000;
 
-/** `apollo-run run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
-export interface RunOptions extends RunFromOptions {
+/**
+ * `apollo-run run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`,
+ * `--last-failed` (the CLI reads the previous summary and hands its tests to runFromOptions) and
+ * `--debug` (the entry makes the debug log from it).
+ */
+export interface RunOptions extends Omit<RunFromOptions, 'lastFailed'> {
   paths: string[];
   help: boolean;
+  /** `--last-failed`: only the tests that did not pass in the previous run. */
+  lastFailed?: boolean;
+  /** `--debug`: debug lines on stderr (APOLLO_DEBUG does the same). */
+  debug?: boolean;
 }
 
 /** Plain decimals only: Number() would also take `0x10`, `1e-9`, `0b1`, ` 5 ` and `Infinity`. */
@@ -86,6 +96,9 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     install: !values['no-install'],
     ...(values['capture-network'] ? { captureNetwork: true } : {}),
     recordVideo: values['record-video'] ?? false,
+    ...(values['last-failed'] ? { lastFailed: true } : {}),
+    ...(values.quiet ? { quiet: true } : {}),
+    ...(values.debug ? { debug: true } : {}),
     help: values.help ?? false,
   };
   const suite = nonEmpty('suite', values.suite);
@@ -127,9 +140,44 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   };
 }
 
-/** Run the tests `opts` select: returns the exit code. Calls `deps.exit` on a second Ctrl-C only. */
-export async function runCommand(opts: RunOptions, deps: CliDeps): Promise<number> {
-  const { stdout, stderr, env, cwd } = deps;
+/**
+ * `--last-failed`: the tests of the previous run that did not pass, from summary.json in the
+ * artifacts dir. Reads only; the caller reports a LastFailedError as a usage error.
+ */
+function previousRun(opts: RunOptions, cwd: string): Promise<LastFailed> {
+  return readLastFailed(path.resolve(cwd, opts.artifacts), { strict: opts.strict, shown: path.join(opts.artifacts, 'summary.json') });
+}
+
+/**
+ * Run the tests `opts` select: returns the exit code. Calls `deps.exit` on a second Ctrl-C only.
+ * `debug` gets the run's debug lines (`--debug`, APOLLO_DEBUG).
+ */
+export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugLog): Promise<number> {
+  const { env, cwd } = deps;
+  const { lastFailed: wantsLastFailed, ...runOptions } = opts;
+  let lastFailed: LastFailed | undefined;
+  if (wantsLastFailed) {
+    // Before anything else: a summary that cannot be used is a usage error, and nothing is written.
+    try {
+      lastFailed = await previousRun(opts, cwd);
+    } catch (err) {
+      if (!(err instanceof LastFailedError)) throw err;
+      return usageError(deps.stderr, 'run', err.message);
+    }
+    debug?.(`last-failed: read ${lastFailed.from}: ${lastFailed.tests.length} of ${lastFailed.total} tests did not pass${lastFailed.unfinished ? '; that run did not end' : ''}`);
+    if (lastFailed.tests.length === 0) {
+      // Nothing to run is not an error, and the previous reports stay as they are.
+      const flaky = opts.strict ? '' : ' (a flaky test counts as passed without --strict)';
+      deps.stdout.write(
+        `last-failed: nothing to run: ${lastFailed.total === 0 ? 'the previous run had no tests' : `no test of the previous run failed${flaky}`} (${lastFailed.from})\nexit code 0\n`,
+      );
+      return 0;
+    }
+  }
+  // Progress lines and the status line; every write of the run goes through it, so the status line
+  // is erased before a line is printed and never ends up inside one.
+  const output = createRunOutput({ stdout: deps.stdout, stderr: deps.stderr, env, ...(opts.quiet ? { quiet: true } : {}), ...(debug ? { debug: true } : {}) });
+  const { stdout, stderr } = output;
   const createPool = deps.createPool ?? defaultCreatePool;
   const controller = new AbortController();
 
@@ -181,7 +229,7 @@ export async function runCommand(opts: RunOptions, deps: CliDeps): Promise<numbe
   const keepAlive = setInterval(() => {}, 60_000);
 
   try {
-    const result = await runFromOptions(opts, {
+    const result = await runFromOptions({ ...runOptions, ...(lastFailed ? { lastFailed } : {}) }, {
       cwd,
       env,
       home: deps.home,
@@ -193,10 +241,16 @@ export async function runCommand(opts: RunOptions, deps: CliDeps): Promise<numbe
       ...(deps.llm ? { llm: deps.llm } : {}),
       ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
       ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),
+      // summary.json is kept up to date while the run goes; an MCP run's is written once (runSuite).
+      liveSummary: true,
+      ...(deps.liveSummaryIntervalMs !== undefined ? { liveSummaryIntervalMs: deps.liveSummaryIntervalMs } : {}),
+      ...(output.progress ? { progress: output.progress } : {}),
+      ...(debug ? { debug } : {}),
       signal: controller.signal,
     });
     return result.exitCode;
   } finally {
+    output.close();
     clearInterval(keepAlive);
     // The run is over: a signal while the devices are released exits (as a second one does) instead
     // of cancelling. onSignal stays installed until the release is done: the drivers' SignalCleanup

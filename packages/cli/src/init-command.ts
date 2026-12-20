@@ -23,6 +23,8 @@ export interface InitCommandDeps {
   env: Env;
   /** The user-level models config. Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
+  /** `--debug` / APOLLO_DEBUG: gets each debug line (main writes it to stderr). */
+  debug?: (message: string) => void;
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
   /**
@@ -132,7 +134,7 @@ async function writeNew(file: string, text: string, realRoot: string): Promise<b
 }
 
 export async function initCommand(args: readonly string[], deps: InitCommandDeps): Promise<number> {
-  let values: { android?: string; ios?: string; model?: string; help?: boolean };
+  let values: { android?: string; ios?: string; model?: string; debug?: boolean; help?: boolean };
   try {
     ({ values } = parseFlags({
       args: [...args],
@@ -140,6 +142,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
         android: { type: 'string' },
         ios: { type: 'string' },
         model: { type: 'string' },
+        debug: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
       allowPositionals: false,
@@ -166,7 +169,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   // Loaded here, after the flags are checked: a usage error does not wait for these.
   const { findWorkspace, findWorkspaceRoot, realpathOr, workspaceAt } = await import('@apollo-run/spec');
   const { defaultUserConfigPath } = await import('@apollo-run/runner');
-  const { stdout } = deps;
+  const { stdout, debug } = deps;
   const cwd = path.resolve(deps.cwd);
   const realCwd = await realpathOr(cwd);
   if (deps.home && path.isAbsolute(deps.home) && samePath(await realpathOr(path.resolve(deps.home)), realCwd)) {
@@ -189,10 +192,12 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     deps.stderr.write(`apollo-run init: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_USAGE;
   }
+  debug?.(`init: workspace ${workspace.root} (${existing ? `exists, config ${workspace.configPath ?? 'none'}` : 'new'}; tests ${workspace.testsDir}, env ${workspace.envDir})`);
 
   const apps: { android?: string; ios?: string } = { ...(values.android ? { android: values.android } : {}), ...(values.ios ? { ios: values.ios } : {}) };
   if (!apps.android || !apps.ios) {
     const found = await detectAppIds(cwd);
+    debug?.(`init: app ids found in ${cwd}: android [${found.android.map((c) => `${c.id} from ${c.source}`).join(', ')}], ios [${found.ios.map((c) => `${c.id} from ${c.source}`).join(', ')}]`);
     const choose = deps.choose ?? terminalChooser();
     for (const platform of ['android', 'ios'] as const) {
       const list = found[platform];
@@ -219,9 +224,11 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   try {
     for (const { file, text } of files) {
       const wrote = await writeNew(file, text, await realpathOr(workspace.root));
+      debug?.(`init: ${wrote ? 'wrote' : 'kept (it exists)'} ${file}`);
       stdout.write(`${wrote ? 'created' : 'kept   '} ${path.relative(cwd, file)}\n`);
     }
     if (values.model !== undefined) {
+      debug?.(`init: user-level models config ${userConfig ?? 'none (HOME is not set)'}`);
       if (!userConfig) {
         stdout.write(`No user config location (HOME is not set): set APOLLO_MODEL=${values.model} instead.\n`);
       } else if (await writeNew(userConfig, userConfigFile(values.model), path.parse(path.resolve(userConfig)).root)) {

@@ -30,6 +30,7 @@ import { MITMDUMP_INSTALL_HINT, preflightMitmdump } from '@apollo-run/network';
 import { createLlmClient, type Env } from '@apollo-run/providers';
 import type { RunResult } from '@apollo-run/security';
 import { findWorkspace, listEnvNames, loadEnvFile, type Workspace } from '@apollo-run/spec';
+import { tracedRunner, type DebugLog } from './debug.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'skip';
@@ -90,6 +91,11 @@ export interface DoctorOptions {
    */
   deadlineMs?: number;
   signal?: AbortSignal;
+  /**
+   * `apollo-run doctor --debug`: gets a line for the workspace and the models config the checks
+   * loaded and for every host command they ran (its arguments, exit code and time, not its output).
+   */
+  debug?: DebugLog;
 }
 
 /** Time limit of each host command the checks run. */
@@ -237,7 +243,7 @@ class Doctor {
   deviceRunnerBuilt = false;
 
   constructor(readonly opts: DoctorOptions) {
-    this.run = opts.run ?? defaultRunner;
+    this.run = opts.debug ? tracedRunner(opts.run ?? defaultRunner, opts.debug, 'doctor ran') : (opts.run ?? defaultRunner);
     this.env = opts.env;
     this.timeoutMs = opts.timeoutMs ?? DOCTOR_COMMAND_TIMEOUT_MS;
     this.mac = (opts.hostPlatform ?? process.platform) === 'darwin';
@@ -295,8 +301,10 @@ class Doctor {
     let ws: Workspace;
     try {
       ws = await findWorkspace(this.opts.cwd, this.opts.home !== undefined ? { home: this.opts.home } : {});
+      this.opts.debug?.(`doctor: workspace ${ws.root} (tests ${ws.testsDir}, env ${ws.envDir}, config ${ws.configPath ?? 'none'}), found from ${this.opts.cwd}`);
     } catch (err) {
       const message = messageOf(err);
+      this.opts.debug?.(`doctor: no workspace loaded from ${this.opts.cwd}: ${message}`);
       if (/No apollo workspace found/.test(message)) {
         checks.push({ ...base, status: 'warn', summary: message, fix: 'Create .apollo/ (tests go in .apollo/tests/) or apollo.config.yaml in the project root, or start apollo there.' });
         return checks;
@@ -363,9 +371,11 @@ class Doctor {
         ...(this.opts.home !== undefined ? { home: this.opts.home } : {}),
       });
     } catch (err) {
+      this.opts.debug?.(`doctor: the models config does not load (user-level config ${userConfigPath ?? 'none'}): ${messageOf(err)}`);
       return { ...base, status: 'fail', summary: `the models config does not load: ${messageOf(err)}`, fix: 'Fix the models config as the message says.' };
     }
     const where = loaded.source.file ? `${loaded.source.file} (${loaded.source.trusted ? 'trusted' : 'untrusted'})` : 'no config file';
+    this.opts.debug?.(`doctor: models config ${loaded.source.file ? `${loaded.source.file} (${loaded.source.kind}, ${loaded.source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}; user-level config ${userConfigPath ?? 'none'}`);
     const warnings: string[] = [];
     const client = createLlmClient({ config: loaded.config, env: this.env, runtime: { warn: (m) => warnings.push(m) } });
     const byModel = new Map<string, string[]>();

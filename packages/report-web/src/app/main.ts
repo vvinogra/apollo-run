@@ -17,6 +17,7 @@ import {
   buildTimeline,
   fileUrl,
   findReportedAttempt,
+  isRunningSummary,
   liveAttempts,
   liveSummaryTest,
   parseJsonl,
@@ -158,8 +159,17 @@ async function loadRuns(): Promise<RunListEntry[]> {
   return runs;
 }
 
+/** The summary.json fetched says its run is still going (isRunningSummary): the run is shown from its progress. */
+class StillRunning extends Error {}
+
 async function loadSummary(runId: string): Promise<RunSummary> {
-  const summary = parseSummary(JSON.parse(await getText(fileUrl(runId, SUMMARY_FILE))));
+  const value: unknown = JSON.parse(await getText(fileUrl(runId, SUMMARY_FILE)));
+  if (isRunningSummary(value)) {
+    // Not kept: the next one fetched may be the final one.
+    texts.delete(fileUrl(runId, SUMMARY_FILE));
+    throw new StillRunning(`${SUMMARY_FILE} of run ${runId} was written while the run was still going`);
+  }
+  const summary = parseSummary(value);
   if (!summary) throw new Error(`${SUMMARY_FILE} of run ${runId} is not a summary apollo-run wrote`);
   return summary;
 }
@@ -170,7 +180,7 @@ async function loadRun(runId: string): Promise<{ summary: RunSummary } | { progr
     try {
       return { summary: await loadSummary(runId) };
     } catch (err) {
-      if (!(err instanceof HttpError && err.status === 404)) throw err;
+      if (!(err instanceof StillRunning) && !(err instanceof HttpError && err.status === 404)) throw err;
     }
   }
   const p = await getProgress(runId);

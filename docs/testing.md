@@ -62,6 +62,15 @@ apollo-run report   # opens the results in the report viewer
 Results go to `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and events and screenshots
 for each test (plus videos with `--record-video`).
 
+While the tests run, stderr gets one line when each test starts and when it finishes
+(`[3/12] auth/login: passed in 42s, $0.01 on emulator-5554 (android)`), and `summary.json` is kept
+up to date, so a long run can be watched. After a run with failures:
+
+```bash
+apollo-run run --last-failed   # only the tests that did not pass last time
+apollo-run run --debug         # what was loaded, each step and each model call, on stderr
+```
+
 To see a run before you point it at your own app, [examples/try-it](../examples/try-it) runs two
 tests on the Settings app that every emulator and simulator already has.
 

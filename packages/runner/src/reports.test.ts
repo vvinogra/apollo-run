@@ -477,7 +477,7 @@ test('tests skipped for the platform: a JUnit skipped case with the reason, coun
   assert.equal(child(cases(xml)[1]!, 'skipped')!.attrs.message, 'not started: the run was cancelled', 'a test that did not start keeps its own message');
 
   const json = runSummaryJson(input);
-  assert.deepEqual(json.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 1 });
+  assert.deepEqual(json.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 1, notFinished: 0 });
   assert.deepEqual(json.tests.map((t) => [t.id, t.status, t.type, t.message]), [
     ['login', 'passed', null, 'all steps passed'],
     ['later', 'skipped', 'cancelled', 'not started: the run was cancelled'],
@@ -535,8 +535,8 @@ test('summary.json: deterministic run data from the same input, no step text', (
   assert.equal(JSON.stringify(json), JSON.stringify(runSummaryJson(structuredClone(input))));
   assert.ok(!JSON.stringify(json).includes('must not appear'));
   assert.deepEqual({ ...json, tests: undefined }, {
-    schemaVersion: 2, outcome: 'stopped', exitCode: 4, suiteName: 'apollo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
-    totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1, platformSkipped: 0 },
+    schemaVersion: 2, state: 'done', outcome: 'stopped', exitCode: 4, suiteName: 'apollo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
+    totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1, platformSkipped: 0, notFinished: 0 },
     costUsd: 0.36, cache: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });
   assert.deepEqual(json.tests[0], {

@@ -8,8 +8,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { openInside, safeJoin } from '@apollo-run/security';
-import { SUMMARY_FILE, addProgress, type LiveEvent, type LiveTest, type ProgressCounts, type RunProgress } from './app/model.js';
-import { MAX_SCAN_ATTEMPTS, READ_FLAGS, UNFINISHED_AFTER_MS, runDirStamp, scanRun, type RunDirStamp, type RunScan } from './runs.js';
+import { SUMMARY_FILE, addProgress, isRunningSummary, type LiveEvent, type LiveTest, type ProgressCounts, type RunProgress } from './app/model.js';
+import { MAX_SCAN_ATTEMPTS, MAX_SUMMARY_BYTES, READ_FLAGS, UNFINISHED_AFTER_MS, runDirStamp, scanRun, type RunDirStamp, type RunScan } from './runs.js';
 
 export interface LiveOptions {
   /** How often a followed run's dir is looked at, in ms. Default 500. */
@@ -262,8 +262,19 @@ interface Tracked {
   tail: EventsTail;
 }
 
-/** A stamp of summary.json (a regular file), or null when there is none. */
-async function summaryStamp(dir: string, runParts: readonly string[]): Promise<string | null> {
+/** summary.json as a look found it: its stamp, and whether it was written while its run was still going. */
+interface SummarySeen {
+  stamp: string;
+  running: boolean;
+}
+
+/**
+ * summary.json (a regular file) as it is now, or null when there is none. Its text is read only
+ * when its stamp is not `known`'s (the file changed), to see whether it is one `apollo-run run`
+ * wrote while the run was still going (isRunningSummary); one that cannot be read or parsed counts
+ * as a finished run's, as any summary.json did before.
+ */
+async function summarySeen(dir: string, runParts: readonly string[], known: SummarySeen | undefined): Promise<SummarySeen | null> {
   let fh: FileHandle;
   try {
     fh = await openInside(dir, [...runParts, SUMMARY_FILE], READ_FLAGS);
@@ -272,7 +283,18 @@ async function summaryStamp(dir: string, runParts: readonly string[]): Promise<s
   }
   try {
     const st = await fh.stat();
-    return st.isFile() ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}` : null;
+    if (!st.isFile()) return null;
+    const stamp = `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`;
+    if (known?.stamp === stamp) return known;
+    let running = false;
+    if (st.size <= MAX_SUMMARY_BYTES) {
+      try {
+        running = isRunningSummary(JSON.parse((await fh.readFile()).toString('utf8')));
+      } catch {
+        // Not readable or not JSON: not known to be of a run still going.
+      }
+    }
+    return { stamp, running };
   } finally {
     await fh.close();
   }
@@ -297,7 +319,8 @@ export interface TrackerOptions {
 }
 
 /**
- * The progress of one run, kept between looks: whether summary.json is there, whether the run
+ * The progress of one run, kept between looks: whether summary.json is there (one written while
+ * the run was still going, `state: running`, counts as not there yet), whether the run
  * stopped writing (unfinished) and each attempt's events.jsonl counts (scanRun, EventsTail). Never
  * reads more of a file than `/files/` serves. The run's dirs are walked on the first look, when its
  * dir, `tests/` or `attempts/` changed (runDirStamp), when a known attempt's file is no longer a
@@ -308,6 +331,8 @@ export interface TrackerOptions {
  */
 export class RunTracker implements Tracker {
   private summary: string | null | undefined;
+  /** summary.json at the last look that could read it. */
+  private seen: SummarySeen | undefined;
   private unfinished = false;
   private readonly tracked = new Map<string, Tracked>();
   private readonly unfinishedAfterMs: number;
@@ -335,7 +360,10 @@ export class RunTracker implements Tracker {
     const out: LiveEvent[] = [];
     let summary = this.summary;
     try {
-      summary = await summaryStamp(this.dir, this.runParts);
+      const seen = await summarySeen(this.dir, this.runParts, this.seen);
+      this.seen = seen ?? undefined;
+      // The run's own summary so far is not its result: the run is followed until the final one.
+      summary = seen && !seen.running ? seen.stamp : null;
     } catch {
       // Could not be read this time: as it was.
     }

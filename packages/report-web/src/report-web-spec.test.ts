@@ -109,6 +109,10 @@
 // Scenario: Unfinished run written to again
 //   packages/report-web/src/refresh-controller.test.ts > an unfinished run is asked about again every RECHECK_MS while the tab is visible, at once when it is shown again, and no more once the view moves on
 //   packages/report-web/src/live.test.ts > a run whose events stopped changing 10 minutes ago is unfinished, not in progress; written to again, it is live again
+// Scenario: A summary of a run still going
+//   packages/report-web/src/live.test.ts > a summary.json written while the run goes (state: running) is not its result: the run stays in progress until the final one
+// Scenario: A killed run that left its summary
+//   packages/report-web/src/live.test.ts > a summary.json written while the run goes (state: running) is not its result: the run stays in progress until the final one
 // Requirement: Live stream limits
 // Scenario: Stream limit
 //   packages/report-web/src/live.test.ts > at most maxClients streams: one more gets 503 until one closes

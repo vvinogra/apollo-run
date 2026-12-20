@@ -1,19 +1,22 @@
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Profile, StructuredLlm } from '@apollo-run/agent';
 import { DeviceResetError, usableDevices, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@apollo-run/devices';
-import { createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
+import { ROLES, createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
 import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@apollo-run/network';
 import { FileReplayCache } from '@apollo-run/replay';
-import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SkippedTest, type Workspace } from '@apollo-run/spec';
+import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SecretVault, type SkippedTest, type Workspace } from '@apollo-run/spec';
 import { hashAppBuild } from './app-hash.js';
 import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
 import { loadUserLimits, lowerOf, type UserLimits } from './limits.js';
 import { appInstaller } from './app-install.js';
 import { withBuildAppIds } from './build-app-ids.js';
 import { formatBudgetSummary } from './budget-report.js';
+import { debugEventLine, debugLine, type DebugLog } from './debug.js';
 import type { RunProblem } from './exit-codes.js';
+import type { LastFailed } from './last-failed.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
+import { progressReporter, type ProgressOutput } from './progress.js';
 import { runSuite, type DriverLease, type ReleaseOutcome, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
 import type { ArtifactSink, TestEvent, TestResult } from './run-test.js';
 import { jsonlSink } from './sink.js';
@@ -40,6 +43,26 @@ import { jsonlSink } from './sink.js';
  * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
  * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
  * are `problems` and exit code 2 or 3, as runSuite reports them; only a programmer error rejects.
+ *
+ * What a watcher gets while the run goes, each only when the caller asks for it:
+ * - `deps.progress`: one line when the run starts its tests, when a test starts, when it is retried
+ *   and when it finishes (progress.ts), each scrubbed. The CLI writes them to stderr. The MCP
+ *   server passes none: its run log keeps the lines above and nothing per test, and `get_run`'s
+ *   progress comes from `deps.observer` as before.
+ * - `deps.debug`: a line for what was loaded and from where, the model of each role, the devices
+ *   listed, each lease and release, each step, action, verdict and model call, each retry and each
+ *   report write (debug.ts), each scrubbed and made one line. Never a prompt, an observation, a
+ *   screenshot or a secret. Without it nothing is formatted.
+ * - `opts.quiet` drops the informational lines printed before the tests (`models:`, `allow:`,
+ *   `skipped <id>:`, the install notices, the `--last-failed` selection); warnings, problems, the
+ *   budget summary, the report paths and the exit code are always printed.
+ * - `deps.liveSummary`: `summary.json` in the artifacts dir is also written while the run goes
+ *   (run-suite.ts). `apollo-run run` asks for it; the MCP server's runs write their reports once.
+ *
+ * `opts.lastFailed` (`--last-failed`): the run is planned as usual, then only the planned tests
+ * that did not pass in the previous run (last-failed.ts) are kept. One of those that is gone (its
+ * file is gone, or its file no longer has that id) is a warning; one the selection leaves out is
+ * just not run. None left is a `spec` problem: a configuration error, so nothing is written.
  *
  * Which tests run on which platform:
  * - `--platform` plans the run for it: planRun skips a test whose `platforms:` (or a pinned role)
@@ -129,6 +152,14 @@ export interface RunFromOptions {
   allow?: readonly AllowName[];
   /** `--record-video`: record each device's screen per attempt (runTest `recordVideo`). */
   recordVideo?: boolean;
+  /** `--quiet`: leave out the informational lines printed before the tests. Warnings, problems and the result stay. */
+  quiet?: boolean;
+  /**
+   * `--last-failed`: of the tests the other options select, run only those that did not pass in the
+   * previous run (`readLastFailed` of the artifacts dir). The caller reads it, so that a missing or
+   * invalid summary is its usage error and "every test passed" is its answer.
+   */
+  lastFailed?: LastFailed;
 }
 
 export interface TextOutput {
@@ -176,6 +207,17 @@ export interface RunFromOptionsDeps {
    * when the run ends, and its exit hook covers a forced exit.
    */
   networkCapture?: Omit<RunNetworkCaptureOptions, 'signal' | 'signalCleanup'>;
+  /** Where the run's progress lines go (see the top of this file). Default: none are produced. */
+  progress?: ProgressOutput;
+  /** Gets each debug line, scrubbed and one line, without a prefix (see the top of this file). Default: none are produced. */
+  debug?: DebugLog;
+  /**
+   * Keep `summary.json` up to date while the run goes (runSuite `liveSummary`). Default false.
+   * `apollo-run run` passes true; the MCP server does not, so its runs write their reports once.
+   */
+  liveSummary?: boolean;
+  /** Least time between two writes of `summary.json` while the run goes (runSuite `liveSummaryIntervalMs`; tests pass 0). */
+  liveSummaryIntervalMs?: number;
 }
 
 export interface RunFromOptionsResult extends RunSuiteResult {
@@ -314,11 +356,77 @@ function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | 
   return { kind: 'spec', message: 'no test to run: the selection holds no test' };
 }
 
+/** Most tests a `--last-failed` warning names; the others are counted. */
+const MAX_GONE_NAMED = 10;
+
+/**
+ * `--last-failed`: the plan with only the tests that did not pass in the previous run. Of those
+ * that are not in the plan, `gone` no longer exist (the file is gone, or the plan compiled it and
+ * it has no such id: a removed params row); `outside` counts the ones the selection leaves out
+ * (a tag filter, or a path or suite that does not name their file).
+ */
+function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): { plan: RunPlan; gone: string[]; outside: number } {
+  const want = new Set(last.tests.map((t) => t.id));
+  const planned = [...plan.selected, ...plan.skipped.map((s) => s.test), ...plan.excluded];
+  const plannedIds = new Set(planned.map((t) => t.id));
+  const compiledFiles = new Set(planned.map((t) => path.resolve(t.file)));
+  const gone: string[] = [];
+  let outside = 0;
+  for (const t of last.tests) {
+    if (plannedIds.has(t.id)) {
+      if (plan.excluded.some((x) => x.id === t.id)) outside++;
+      continue;
+    }
+    const stem = path.join(workspace.testsDir, ...t.id.replace(/\[\d+\]$/, '').split('/'));
+    const files = t.file !== null ? [path.resolve(workspace.root, t.file)] : [`${stem}.yaml`, `${stem}.yml`];
+    if (files.some((f) => compiledFiles.has(f)) || !files.some((f) => existsSync(f))) gone.push(t.id);
+    else outside++;
+  }
+  return {
+    plan: { ...plan, selected: plan.selected.filter((t) => want.has(t.id)), skipped: plan.skipped.filter((s) => want.has(s.test.id)) },
+    gone,
+    outside,
+  };
+}
+
 /** Run the tests `opts` select. See the top of this file. */
 export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
   const { stdout, stderr, env, cwd } = deps;
   const artifactsDir = path.resolve(cwd, opts.artifacts);
   const problems: RunProblem[] = [];
+  // The env's vault, once the run is planned: every line written from then on is scrubbed with it.
+  // eslint-disable-next-line prefer-const -- `scrub` is used before the plan (and so the vault) is known
+  let vault: SecretVault | undefined;
+  const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
+  /** An informational line: left out with `--quiet`. */
+  const info = (text: string): void => {
+    if (!opts.quiet) stdout.write(text);
+  };
+  const emitDebug = (message: string): void => {
+    try {
+      deps.debug!(debugLine(scrub(message)));
+    } catch {
+      // A debug log never changes the run.
+    }
+  };
+  // The debug lines written before the env file is loaded (the options, the workspace): they are
+  // held until it is, so that they go through the vault's scrubber like every later line.
+  let heldDebug: string[] | undefined = [];
+  /** A debug line, scrubbed and made one line; undefined without `--debug`, so nothing is formatted. */
+  const debug: DebugLog | undefined = deps.debug
+    ? (message) => {
+      if (heldDebug) heldDebug.push(message);
+      else emitDebug(message);
+    }
+    : undefined;
+  /** The env's vault is known (or the env did not load, and there is none): write what was held. */
+  const releaseDebug = (): void => {
+    const held = heldDebug ?? [];
+    heldDebug = undefined;
+    if (deps.debug) for (const message of held) emitDebug(message);
+  };
+  debug?.(`run: from ${cwd}, artifacts in ${artifactsDir}`);
+  debug?.(`run: options ${JSON.stringify({ ...opts, ...(opts.lastFailed ? { lastFailed: `${opts.lastFailed.tests.length} tests from ${opts.lastFailed.from}` } : {}) })}`);
 
   /**
    * The devices the pool lists, and those it quarantined (a long-lived pool, the MCP server's, never
@@ -330,9 +438,12 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     if (deps.signal?.aborted) return undefined;
     try {
       const pool = deps.pool();
+      debug?.('devices: listing the devices of the pool');
       const devices = await pool.list(deps.signal);
+      debug?.(`devices: ${devices.length} listed${devices.length ? `: ${devices.slice(0, 12).map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}${devices.length > 12 ? ', ...' : ''}` : ''}`);
       return { devices, quarantined: new Map(pool.quarantinedDevices?.() ?? []) };
-    } catch {
+    } catch (err) {
+      debug?.(`devices: the pool could not list its devices: ${messageOf(err)}`);
       return undefined;
     }
   };
@@ -345,11 +456,15 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   let platform = opts.platform;
   try {
     workspace = await findWorkspace(cwd, { home: deps.home });
+    debug?.(`workspace: ${workspace.root} (tests ${workspace.testsDir}, env ${workspace.envDir}, config ${workspace.configPath ?? 'none'})`);
     if (!platform && opts.devices?.length) {
       const listed = (await listDevices())?.devices ?? [];
       const platforms = new Set(opts.devices.map((id) => listed.find((d) => d.id === id)?.platform));
       // One platform for every device named (and every one listed): the run's. Mixed: none.
       if (platforms.size === 1) platform = [...platforms][0];
+      debug?.(`platform: ${platform ?? 'none'} (from --device ${opts.devices.join(', ')})`);
+    } else if (platform) {
+      debug?.(`platform: ${platform} (from --platform)`);
     }
     plan = await planRun({
       workspace,
@@ -370,6 +485,41 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   } catch (err) {
     problems.push({ kind: 'spec', message: messageOf(err) });
   }
+  vault = plan?.env.vault;
+  releaseDebug();
+  if (plan) {
+    const e = plan.env;
+    debug?.(`env: ${e.name}${e.file ? ` from ${e.file}` : ' (no env file)'}; app ids ${JSON.stringify(e.app)}; app_file ${JSON.stringify(e.appFile ?? {})}; `
+      + `${Object.keys(e.variables).length} variables, ${Object.keys(e.secretRefs).length} secrets declared`);
+    debug?.(`plan: ${plan.selected.length} selected, ${plan.skipped.length} skipped for the platform, ${plan.excluded.length} left out by tags, from ${plan.files.length} files${plan.suite ? ` (suite ${plan.suite.name})` : ''}`);
+  }
+
+  // --last-failed: of the planned tests, only those that did not pass in the previous run.
+  if (plan && workspace && opts.lastFailed) {
+    const last = opts.lastFailed;
+    const kept = keepLastFailed(plan, workspace, last);
+    plan = kept.plan;
+    for (const id of kept.gone.slice(0, MAX_GONE_NAMED)) {
+      stderr.write(`warning: ${scrub(`--last-failed: test ${id} did not pass in the previous run and no longer exists; it is left out`)}\n`);
+    }
+    if (kept.gone.length > MAX_GONE_NAMED) stderr.write(`warning: --last-failed: ${kept.gone.length - MAX_GONE_NAMED} more tests of the previous run no longer exist\n`);
+    const running = plan.selected.length + plan.skipped.length;
+    const notes = [
+      ...(kept.outside ? [`${kept.outside} left out by the selection`] : []),
+      ...(kept.gone.length ? [`${kept.gone.length} no longer exist`] : []),
+      ...(last.unfinished ? ['that run did not finish'] : []),
+    ];
+    // With none left the problem below says it all.
+    if (running > 0) info(scrub(`last-failed: ${running} of the ${last.tests.length} tests that did not pass in the previous run (${last.from})${notes.length ? `; ${notes.join('; ')}` : ''}\n`));
+    debug?.(`last-failed: ${last.tests.length} of ${last.total} tests did not pass in ${last.from}: ${last.tests.slice(0, 20).map((t) => `${t.id} (${t.status}${t.type ? ` ${t.type}` : ''})`).join(', ')}`);
+    if (running === 0) {
+      problems.push({
+        kind: 'spec',
+        message: `--last-failed: none of the ${last.tests.length} tests that did not pass in the previous run (${last.from}) is left to run: `
+          + `${[...(kept.outside ? [`${kept.outside} left out by the selection (paths, --suite, --tag, --exclude-tag)`] : []), ...(kept.gone.length ? [`${kept.gone.length} no longer exist`] : [])].join(', ')}`,
+      });
+    }
+  }
 
   let models: ProvidersConfig | undefined;
   const userConfigPath = deps.userConfigPath ?? defaultUserConfigPath(env, deps.home);
@@ -384,7 +534,18 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     });
     models = loaded.config;
     const { source } = loaded;
-    stdout.write(`models: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}\n`);
+    info(`models: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}\n`);
+    if (debug) {
+      debug(`models config: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}; user-level config ${userConfigPath ?? 'none'}`);
+      for (const role of ROLES) {
+        try {
+          const m = resolveRoleModel(role, models, env);
+          debug(`model for ${role}: ${m.id} (provider ${m.provider}, timeout ${m.timeoutMs}ms${m.baseUrl ? `, base url ${m.baseUrl}` : ''})`);
+        } catch (err) {
+          debug(`model for ${role}: none (${messageOf(err)})`);
+        }
+      }
+    }
     // Fail before any device work when the real client has no model to call.
     if (!deps.llm) resolveRoleModel('planner', models, env);
   } catch (err) {
@@ -406,11 +567,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     }
   }
 
-  const vault = plan?.env.vault;
-  const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
-  for (const s of plan?.skipped ?? []) stdout.write(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
+  for (const s of plan?.skipped ?? []) info(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 
   // The user-level config's limits: (never the workspace's): ceilings a flag or argument may only lower.
   let limits: UserLimits = {};
@@ -418,6 +577,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     const loaded = await loadUserLimits(userConfigPath, workspace, { cwd, ...(deps.home !== undefined ? { home: deps.home } : {}) });
     for (const m of loaded.ignored) stderr.write(`warning: ${scrub(m)}\n`);
     limits = loaded.limits;
+    debug?.(`limits: ${JSON.stringify(limits)} from ${loaded.source}`);
   } catch (err) {
     problems.push({ kind: 'config', message: messageOf(err) });
   }
@@ -425,6 +585,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const timeoutS = lowerOf(opts.timeoutS, limits.timeoutS);
   const maxActions = lowerOf(opts.maxActions, limits.maxActions);
   const maxRunCostUsd = lowerOf(opts.maxRunCostUsd, limits.maxRunCostUsd);
+  debug?.(`limits in effect over each test's own: ${JSON.stringify({ maxCostUsd, timeoutS, maxActions, maxRunCostUsd })} (unset: the test's or the default)`);
 
   // The live agent's opt-ins: the caller's (--allow) and the user-level config's allow: (never the workspace's).
   let allow: AllowName[] = [...(opts.allow ?? [])];
@@ -436,11 +597,12 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       from: { cwd, ...(deps.home !== undefined ? { home: deps.home } : {}) },
     });
     for (const m of fromConfig.ignored) stderr.write(`warning: ${scrub(m)}\n`);
+    debug?.(`allow: --allow [${(opts.allow ?? []).join(', ')}], user-level config [${fromConfig.names.join(', ')}]${fromConfig.ignored.length ? `, ${fromConfig.ignored.length} ignored` : ''}`);
     allow = mergeAllow(allow, fromConfig.names);
   } catch (err) {
     problems.push({ kind: 'config', message: messageOf(err) });
   }
-  if (allow.length) stdout.write(`allow: ${allow.join(', ')}\n`);
+  if (allow.length) info(`allow: ${allow.join(', ')}\n`);
 
   const app = plan?.env.app ?? {};
   const appIds = platform ? [app[platform]] : [app.android, app.ios];
@@ -470,6 +632,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         else {
           try {
             appBinaryHash[p] = await hashAppBuild(file);
+            debug?.(`replay cache: ${p} build ${file} has sha256 ${appBinaryHash[p].slice(0, 16)}`);
           } catch (err) {
             why = `app_file.${p} could not be read: ${messageOf(err)}`;
           }
@@ -498,9 +661,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       appIds: app,
       scrub,
       warn: (m) => { stderr.write(`warning: ${m}\n`); },
-      info: (m) => { stdout.write(`${m}\n`); },
+      info: (m) => { info(`${m}\n`); },
     })
     : undefined;
+  debug?.(`replay cache: ${workspace && opts.cache !== 'off' ? `mode ${opts.cache}, in ${workspace.root}` : 'off'}; app install: ${opts.install ? 'on' : 'off (--no-install)'}`);
   const cache = workspace && opts.cache !== 'off'
     ? {
       // Entries with no build hash are never read (requireAppBinaryHash): no "unversioned" warning.
@@ -570,6 +734,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     }
     if (!p.acquireMany) throw new Error('this device pool cannot lease several devices for one test');
     const filters: DeviceFilter[] = deviceNeeds(test, platform).map((n) => ({ ...(n.platform ? { platform: n.platform } : {}), ...(opts.devices?.length ? { ids: opts.devices } : {}) }));
+    debug?.(`lease: test ${test.id} needs ${roles.length} devices: ${roles.map((r, i) => `${r.role} ${JSON.stringify(filters[i])}`).join(', ')}`);
     const drivers = await p.acquireMany(filters, signal).catch((err: unknown) => { throw leaseError(err); });
     // Every device is released (and, with `reset`, reset), even if one of them fails.
     const releaseAll = async (reset: boolean): Promise<ReleaseOutcome> => {
@@ -611,6 +776,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   };
 
   const observer = deps.observer;
+  const reporter = deps.progress ? progressReporter(deps.progress, scrub) : undefined;
+  // The status line follows each test's steps: only a caller that draws one asks for it.
+  const steps = reporter && deps.progress?.status ? reporter : undefined;
   const sink = (test: CompiledTest, dir: string): ArtifactSink => {
     // A HAR left in this dir by an earlier run must not pass for this attempt's: it goes, and the
     // reports list the HAR only when this attempt's result says it wrote one.
@@ -622,11 +790,17 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       warn: (m) => { stderr.write(`warning: ${scrub(`${test.id}: ${m}`)}\n`); },
       ...(opts.captureNetwork ? { resultArtifacts: (r: TestResult) => (r.network?.har ? [path.join(dir, r.network.har)] : []) } : {}),
     });
-    if (!observer && !opts.recordVideo) return events;
+    debug?.(`test ${test.id}: events and artifacts in ${dir}`);
+    if (!observer && !opts.recordVideo && !debug && !steps) return events;
     return {
       ...events,
       onEvent: (event) => {
         quietly(() => observer?.onEvent?.(test, event));
+        if (debug) {
+          const line = debugEventLine(test, event);
+          if (line !== undefined) debug(`test ${test.id}: ${line}`);
+        }
+        if (steps && event.type === 'step-start') quietly(() => steps.stepStarted(test, event.index, event.text));
         events.onEvent?.(event);
         // A recording warning (a device that cannot record, a recorder that failed, a test that uses secrets) also goes to stderr.
         if (opts.recordVideo && event.type === 'recording') stderr.write(`warning: ${scrub(`${test.id}: ${event.message}`)}\n`);
@@ -685,13 +859,16 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         ...(need.platform ? { platform: need.platform } : {}),
         ...(opts.devices?.length ? { ids: opts.devices } : {}),
       };
+      debug?.(`lease: test ${test.id} needs a device matching ${JSON.stringify(filter)}`);
       const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
+      debug?.(`lease: test ${test.id} leased ${driver.device.id} (${driver.device.platform} ${driver.device.kind}, ${driver.device.name}, OS ${driver.device.osVersion}); its driver is started`);
       // Hash this platform's build and install it before the test (and its budget) starts.
       // pinBuild never rejects; a failed install makes this test an infra error.
       try {
         if (cache) await pinBuild(driver.device.platform);
         await installer?.ensure(driver, signal);
       } catch (err) {
+        debug?.(`lease: preparing ${driver.device.id} for test ${test.id} failed: ${messageOf(err)}`);
         // runSuite releases only the leases it gets: give the device back here.
         await p.release(driver).catch((releaseErr: unknown) => {
           stderr.write(`warning: ${scrub(`releasing ${driver.device.id} after its install failed: ${messageOf(releaseErr)}`)}\n`);
@@ -732,6 +909,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...deps.testOptions,
     },
     ...(capture ? { networkCapture: (_test: CompiledTest, dir: string) => capture.hook(dir) } : {}),
+    ...(reporter ? { progress: reporter } : {}),
+    ...(debug ? { debug } : {}),
+    ...(deps.liveSummary ? { liveSummary: true } : {}),
+    ...(deps.liveSummaryIntervalMs !== undefined ? { liveSummaryIntervalMs: deps.liveSummaryIntervalMs } : {}),
   // The capture is disposed however the run ends; a forced exit is left to its exit hook.
   }).finally(() => capture?.dispose().catch((err: unknown) => {
     stderr.write(`warning: ${scrub(`network capture cleanup: ${messageOf(err).split('\n')[0]!}`)}\n`);
@@ -748,6 +929,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }
   if (result.cancelled) stdout.write('run cancelled\n');
   stdout.write(`exit code ${result.exitCode}\n`);
+  debug?.(`run: ended with exit code ${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}, ${result.problems.length} problems`);
   return { ...result, ...(workspace ? { workspace } : {}), ...(plan ? { plan } : {}), artifactsDir, scrub };
 }
 

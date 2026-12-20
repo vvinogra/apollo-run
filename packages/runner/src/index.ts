@@ -40,6 +40,7 @@ export {
 export {
   DEFAULT_MAX_ROWS,
   JUNIT_FILE,
+  NOT_FINISHED_TYPE,
   PLATFORM_SKIP_TYPE,
   SUMMARY_FILE,
   SUMMARY_JSON_FILE,
@@ -48,7 +49,10 @@ export {
   junitXml,
   runSummaryJson,
   runSummaryMarkdown,
+  startReports,
   writeReports,
+  writeSummaryJson,
+  type ReportNotFinished,
   type ReportNotStarted,
   type ReportOptions,
   type ReportRun,
@@ -122,7 +126,23 @@ export {
   type RunProblemKind,
 } from './exit-codes.js';
 export {
+  MAX_PROGRESS_MESSAGE,
+  attemptStartedLine,
+  oneLine,
+  progressReporter,
+  runStartedLine,
+  testFinishedLine,
+  type AttemptStarted,
+  type ProgressOutput,
+  type ProgressReporter,
+  type RunProgress,
+  type TestFinished,
+} from './progress.js';
+export { MAX_DEBUG_LINE, debugCallLine, debugEventLine, debugLine, stepPhase, tracedRunner, type DebugLog } from './debug.js';
+export { LastFailedError, didNotPass, readLastFailed, type LastFailed, type LastFailedTest } from './last-failed.js';
+export {
   DeviceSetupError,
+  LIVE_SUMMARY_INTERVAL_MS,
   needsDeviceReset,
   runSuite,
   type DriverLease,

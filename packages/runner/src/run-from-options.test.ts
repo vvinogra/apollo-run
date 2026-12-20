@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import type { DeviceInfo, DevicePool } from '@apollo-run/devices';
+import { readLastFailed, type LastFailed } from './last-failed.js';
 import { runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type RunFromOptionsResult } from './run-from-options.js';
 import type { RunSummaryJson } from './reports.js';
 
@@ -135,6 +136,17 @@ async function earlierRun(artifacts: string): Promise<void> {
   }
 }
 
+/** What `--last-failed` read from a previous summary: these tests failed. */
+function previous(tests: { id: string; file?: string | null; status?: string; type?: string | null }[], over: Partial<LastFailed> = {}): LastFailed {
+  return {
+    from: 'artifacts/summary.json',
+    total: tests.length + 2,
+    unfinished: false,
+    tests: tests.map((x) => ({ id: x.id, file: x.file ?? null, status: x.status ?? 'failed', type: x.type ?? 'step' })),
+    ...over,
+  };
+}
+
 interface ConfigCase {
   name: string;
   /** Extra workspace files. */
@@ -164,6 +176,18 @@ const CONFIG_CASES: ConfigCase[] = [
   { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', problem: /network capture needs mitmdump/ },
   { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', problem: /shards must be a positive integer/ },
   { name: 'a run cost limit that is not a number', opts: { maxRunCostUsd: Number.NaN }, kind: 'config', problem: /./ },
+  {
+    name: '--last-failed when every test that did not pass is gone',
+    opts: { paths: [], lastFailed: previous([{ id: 'deleted', file: '.apollo/tests/deleted.yaml' }, { id: 'a[3]', file: '.apollo/tests/a.yaml' }]) },
+    kind: 'spec',
+    problem: /^problem \(spec\): --last-failed: none of the 2 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: 2 no longer exist$/m,
+  },
+  {
+    name: '--last-failed when the selection leaves out every test that did not pass',
+    opts: { paths: ['a.yaml'], lastFailed: previous([{ id: 'ios-only', file: '.apollo/tests/ios-only.yaml' }]) },
+    kind: 'spec',
+    problem: /--last-failed: none of the 1 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: 1 left out by the selection \(paths, --suite, --tag, --exclude-tag\)/,
+  },
 ];
 
 for (const c of CONFIG_CASES) {
@@ -263,3 +287,286 @@ test('a cancelled run with a configuration error is a configuration error: nothi
   assert.equal(result.configFailed, true);
   assert.ok(!existsSync(path.join(w.root, 'artifacts')));
 });
+
+// ---- Progress, --quiet, --last-failed and --debug (openspec/specs/ci-reporting and cli-setup) ----
+
+const failed = (): FakeStep => reply({ ...base, decision: { status: 'failed', reason: 'error banner shown' } });
+
+/** A ProgressOutput and a DebugLog that record what they get. */
+function watch(): { progress: { line(text: string): void }; lines: string[]; debug: (message: string) => void; debugLines: string[] } {
+  const lines: string[] = [];
+  const debugLines: string[] = [];
+  return { lines, debugLines, progress: { line: (text) => { lines.push(text); } }, debug: (message) => { debugLines.push(message); } };
+}
+
+test('progress: one line when the run starts, when a test starts and when it finishes; none unless asked for', async (t) => {
+  const w = await world(t, { '.apollo/tests/b.yaml': TEST_YAML('b') });
+  const seen = watch();
+  const result = await w.run({ paths: ['a.yaml', 'b.yaml'] }, {
+    progress: seen.progress,
+    llm: (_config, meter, test) => fakeLlm({ planner: test.id === 'b' ? [failed()] : [tap(), done()] }, { meter }).llm,
+  });
+  assert.equal(result.exitCode, 1, w.stderr.text);
+  assert.equal(seen.lines.length, 5, seen.lines.join('\n'));
+  assert.deepEqual(seen.lines.slice(0, 2), ['running 2 tests', '[1/2] a: started on fake-1 (android)']);
+  assert.match(seen.lines[2]!, /^\[1\/2\] a: passed in \d+(ms|s), \$0\.00 on fake-1 \(android\)$/);
+  assert.equal(seen.lines[3], '[2/2] b: started on fake-1 (android)');
+  assert.match(seen.lines[4]!, /^\[2\/2\] b: failed \(step\) in \d+(ms|s), \$0\.00 on fake-1 \(android\): .*error banner shown/);
+  // The lines went to the progress output only: stdout and stderr are what they were.
+  assert.doesNotMatch(w.stdout.text + w.stderr.text, /^\[\d+\/\d+\] |^running \d+ tests?/m);
+
+  // Without a progress output (the MCP server's runs pass none) no line is produced anywhere.
+  const plain = await world(t);
+  const quietResult = await plain.run();
+  assert.equal(quietResult.exitCode, 0);
+  assert.doesNotMatch(plain.stdout.text + plain.stderr.text, /^\[\d+\/\d+\] |^running \d+ tests?|started on/m);
+});
+
+test('progress: a test that gets no device and a test the run does not start each have one line', async (t) => {
+  const w = await world(t, { '.apollo/tests/b.yaml': TEST_YAML('b'), '.apollo/tests/c.yaml': TEST_YAML('c') });
+  const seen = watch();
+  const cancel = new AbortController();
+  let asked = 0;
+  const result = await w.run({ paths: ['a.yaml', 'b.yaml', 'c.yaml'] }, {
+    progress: seen.progress,
+    signal: cancel.signal,
+    pool: () => ({
+      list: async () => [],
+      acquire: async () => {
+        asked++;
+        if (asked === 1) throw new Error('no device matched: none connected');
+        return new FakeApp(counterApp());
+      },
+      release: async () => {},
+    }),
+    // b cancels the run as it ends, so c never starts.
+    observer: { onResult: (test) => { if (test.id === 'b') cancel.abort(new Error('cancelled by signal')); } },
+  });
+  assert.equal(result.cancelled, true, w.stderr.text);
+  assert.equal(seen.lines[0], 'running 3 tests');
+  assert.match(seen.lines[1]!, /^\[1\/3\] a: error \(infra\): not run: no device: .*none connected/);
+  assert.equal(seen.lines[2], '[2/3] b: started on fake-1 (android)');
+  assert.match(seen.lines[3]!, /^\[2\/3\] b: passed in /);
+  assert.equal(seen.lines[4], '[3/3] c: skipped (cancelled): not started: the run was cancelled');
+  assert.equal(seen.lines.length, 5, seen.lines.join('\n'));
+});
+
+test('progress and debug lines are scrubbed with the run\'s secrets', async (t) => {
+  const w = await world(t, {
+    '.apollo/env/dev.yaml': 'secrets:\n  password: ${APP_PASSWORD}\n',
+    // The secret's value is in a test id, in the model's reasoning and in what the test types.
+    '.apollo/tests/hunter2-secret.yaml': 'name: S\nsteps:\n  - Tap Next\n  - Type ${secrets.password} into the field\n',
+  });
+  const seen = watch();
+  const result = await w.run({ paths: ['hunter2-secret.yaml'] }, {
+    env: { APP_PASSWORD: 'hunter2-secret' },
+    progress: seen.progress,
+    debug: seen.debug,
+    llm: (_config, meter) => fakeLlm({
+      planner: [
+        reply({ plan: 'PROMPT-LIKE PLAN: type hunter2-secret', think: 'the password is hunter2-secret', decision: { status: 'act', action: { type: 'tap', target: { description: 'the Next button', index: NEXT } } } }),
+        reply({ plan: 'p', think: 'REASONING-TEXT', decision: { status: 'done', reason: 'done' } }),
+        reply({ plan: 'p', think: 't', decision: { status: 'failed', reason: 'cannot type hunter2-secret: there is no field' } }),
+      ],
+    }, { meter }).llm,
+  });
+  assert.equal(result.exitCode, 1, w.stderr.text);
+  // (stdout is left out: its budget block names a test by its id as it is, which this change does not touch.)
+  const everything = [...seen.lines, ...seen.debugLines, ...w.stderr.text.split('\n')];
+  assert.deepEqual(everything.filter((line) => line.includes('hunter2-secret')), [], 'the secret value is in no progress line, debug line or warning');
+  assert.ok(seen.debugLines.some((l) => l.startsWith('run: options {"paths":["${secrets.password}.yaml"]')), 'the lines written before the env was loaded are scrubbed too');
+  // The placeholder stands where the value was: in the id, and in the failure's message.
+  assert.equal(seen.lines[1], '[1/1] ${secrets.password}: started on fake-1 (android)');
+  assert.match(seen.lines[2]!, /^\[1\/1\] \$\{secrets\.password\}: failed \(step\) .*cannot type \$\{secrets\.password\}: there is no field/);
+  assert.ok(seen.debugLines.some((l) => /^test \$\{secrets\.password\}: step 2 \(steps\) action: "Type \$\{secrets\.password\} into the field"$/.test(l)), seen.debugLines.join('\n'));
+  // Never a prompt, the model's plan or its reasoning.
+  assert.doesNotMatch(seen.debugLines.join('\n'), /PROMPT-LIKE PLAN|REASONING-TEXT|the password is/);
+});
+
+test('summary.json while the run goes is the caller\'s choice: not written unless asked for', async (t) => {
+  // What the MCP server gets: its readers of a run's own dir take summary.json to mean the run is over.
+  const plain = await world(t, { '.apollo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n` });
+  const quiet = watch();
+  assert.equal((await plain.run({}, { debug: quiet.debug })).exitCode, 0, plain.stderr.text);
+  assert.doesNotMatch(quiet.debugLines.join('\n'), /state running/);
+  assert.match(quiet.debugLines.join('\n'), /^reports: wrote .*junit\.xml, .*summary\.md and .*summary\.json \(state done, exit code 0\)$/m);
+  // What `apollo-run run` asks for.
+  const live = await world(t, { '.apollo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n` });
+  const seen = watch();
+  assert.equal((await live.run({}, { debug: seen.debug, liveSummary: true, liveSummaryIntervalMs: 0 })).exitCode, 0, live.stderr.text);
+  const lines = seen.debugLines.filter((l) => l.startsWith('reports: '));
+  assert.match(lines[0]!, /^reports: the run is past configuration: removed the previous junit\.xml and summary\.md, wrote .*summary\.json \(state running\)$/);
+  assert.match(lines[1]!, /^reports: wrote .*summary\.json \(state running, 1 of 1 tests finished\)$/);
+  assert.match(lines.at(-1)!, /\(state done, exit code 0\)$/);
+});
+
+test('debug: what was loaded and from where, the model of each role, leases, steps, model calls and report writes', async (t) => {
+  const w = await world(t, { '.apollo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n` });
+  await writeFile(w.userConfigPath, 'models:\n  default: anthropic/claude-sonnet-5-5\nlimits:\n  max_cost_usd: 2\nallow: [deep-links]\n');
+  const seen = watch();
+  const result = await w.run({}, { debug: seen.debug, liveSummary: true });
+  assert.equal(result.exitCode, 0, w.stderr.text);
+  const text = seen.debugLines.join('\n');
+  const artifacts = path.join(w.root, 'artifacts');
+  const expected: RegExp[] = [
+    new RegExp(`^run: from ${escape(w.root)}, artifacts in ${escape(artifacts)}$`, 'm'),
+    new RegExp(`^workspace: ${escape(w.root)} \\(tests ${escape(path.join(w.root, '.apollo', 'tests'))}, env ${escape(path.join(w.root, '.apollo', 'env'))}, config none\\)$`, 'm'),
+    new RegExp(`^env: dev from ${escape(path.join(w.root, '.apollo', 'env', 'dev.yaml'))}; app ids \\{"android":"${escape(SHOP_APP)}"\\}`, 'm'),
+    /^plan: 1 selected, 0 skipped for the platform, 0 left out by tags, from 1 files$/m,
+    new RegExp(`^models config: ${escape(w.userConfigPath)} \\(user, trusted\\); user-level config ${escape(w.userConfigPath)}$`, 'm'),
+    /^model for planner: anthropic\/claude-sonnet-5-5 \(provider anthropic, timeout \d+ms\)$/m,
+    /^model for grounder: anthropic\/claude-sonnet-5-5 /m,
+    /^model for verifier: anthropic\/claude-sonnet-5-5 /m,
+    new RegExp(`^limits: \\{"maxCostUsd":2\\} from ${escape(w.userConfigPath)}$`, 'm'),
+    /^allow: --allow \[\], user-level config \[deep-links\]$/m,
+    /^replay cache: mode replay, in .*; app install: on$/m,
+    /^run: 1 test, 1 at once, artifacts in /m,
+    /^lease: test a asks for a device$/m,
+    /^lease: test a needs a device matching \{/m,
+    /^lease: test a leased fake-1 \(android emulator, Fake Pixel, OS 14\); its driver is started$/m,
+    /^lease: test a got fake-1 \(android\) after \d+(\.\d+)?(ms|s) \(driver started\)$/m,
+    /^reports: the run is past configuration: removed the previous junit\.xml and summary\.md, wrote .*summary\.json \(state running\)$/m,
+    /^test a: attempt 1 of 1 starts on fake-1 \(android\)/m,
+    new RegExp(`^test a: events and artifacts in ${escape(path.join(artifacts, 'tests', 'a'))}$`, 'm'),
+    /^test a: step 1 \(steps\) action: "Tap Next"$/m,
+    /^test a: step 1 observe: screen [0-9a-f]{12}$/m,
+    /^test a: step 1 plan \(.+\): tap "the Next button"$/m,
+    /^test a: step 1 act: tap \(\d+, \d+\)$/m,
+    /^test a: step 1 ended: passed in \d+(ms|s), 1 action, \$0\.00: /m,
+    /^model call: planner \S+ \d+(ms|s), \d+ in \/ \d+ out, \$0\.00.* \(test a.*\)$/m,
+    /^test a: attempt 1 ended: passed /m,
+    /^release: fake-1 \(android\) after test a$/m,
+    /^reports: wrote .*junit\.xml, .*summary\.md and .*summary\.json \(state done, exit code 0\)$/m,
+    /^run: ended with exit code 0, 0 problems$/m,
+  ];
+  for (const pattern of expected) assert.match(text, pattern);
+  // One line each, and nothing of what the model was shown or said.
+  for (const line of seen.debugLines) {
+  // eslint-disable-next-line no-control-regex -- checking that no escape sequence is there
+    assert.doesNotMatch(line, /[\n\r\u001b]/);
+    assert.ok(line.length <= 500, line);
+  }
+  assert.doesNotMatch(text, /thinking|\[→ step\]/, 'the model\'s plan and reasoning are never logged');
+  // Debug lines go to the debug log only: stdout and stderr are what they are without it.
+  const plain = await world(t, { '.apollo/env/dev.yaml': `app:\n  android: ${SHOP_APP}\n` });
+  await writeFile(plain.userConfigPath, 'models:\n  default: anthropic/claude-sonnet-5-5\nlimits:\n  max_cost_usd: 2\nallow: [deep-links]\n');
+  assert.equal((await plain.run()).exitCode, 0);
+  const paths = (out: string, root: string): string => out.replaceAll(root, '<root>').replace(/\d+(\.\d+)?(ms|s)\b/g, '<time>');
+  assert.equal(paths(w.stdout.text, path.dirname(w.root)), paths(plain.stdout.text, path.dirname(plain.root)));
+  assert.equal(w.stderr.text, plain.stderr.text);
+});
+
+test('debug: a configuration error says what was loaded before it, and that nothing was written', async (t) => {
+  const w = await world(t);
+  const seen = watch();
+  const result = await w.run({ models: 'no-models.yaml' }, { debug: seen.debug });
+  assert.equal(result.exitCode, 2);
+  const text = seen.debugLines.join('\n');
+  assert.match(text, /^workspace: /m);
+  assert.match(text, /^reports: none written \(the configuration failed before any test asked for a device\)$/m);
+  assert.match(text, /^run: ended with exit code 2, 1 problems$/m);
+  assert.doesNotMatch(text, /^lease: /m);
+});
+
+test('--quiet leaves out the informational lines, and nothing else', async (t) => {
+  const files = { '.apollo/tests/b.yaml': TEST_YAML('b') };
+  const loud = await world(t, files);
+  const quiet = await world(t, files);
+  for (const w of [loud, quiet]) await writeFile(w.userConfigPath, 'allow: [deep-links]\n');
+  const last = previous([{ id: 'a', file: '.apollo/tests/a.yaml' }, { id: 'deleted', file: '.apollo/tests/deleted.yaml' }]);
+  // --platform android skips ios-only: one `skipped` line. b fails.
+  const opts: Partial<RunFromOptions> = { paths: [], platform: 'android', lastFailed: previous([...last.tests, { id: 'b' }, { id: 'ios-only' }]) };
+  const llm: RunFromOptionsDeps['llm'] = (_config, meter, test) => fakeLlm({ planner: test.id === 'b' ? [failed()] : [tap(), done()] }, { meter }).llm;
+  const a = await loud.run(opts, { llm });
+  const b = await quiet.run({ ...opts, quiet: true }, { llm });
+  assert.deepEqual([a.exitCode, b.exitCode], [1, 1]);
+
+  assert.match(loud.stdout.text, /^last-failed: 3 of the 4 tests that did not pass in the previous run \(artifacts\/summary\.json\); 1 no longer exist$/m);
+  assert.match(loud.stdout.text, /^models: /m);
+  assert.match(loud.stdout.text, /^skipped ios-only: /m);
+  assert.match(loud.stdout.text, /^allow: deep-links$/m);
+  assert.doesNotMatch(quiet.stdout.text, /^(last-failed|models|skipped ios-only|allow): /m);
+  // The result is all there: the totals, the report paths and the exit code.
+  assert.match(quiet.stdout.text, /^reports:\n {2}.*junit\.xml\n {2}.*summary\.md\n {2}.*summary\.json\nexit code 1\n$/m);
+  const informational = /^(last-failed|models|skipped ios-only|allow): .*\n/gm;
+  const normal = (w: World, text: string): string => text.replaceAll(path.dirname(w.root), '<root>').replace(/\d+(\.\d+)?(ms|s)\b/g, '<time>');
+  assert.equal(normal(quiet, quiet.stdout.text), normal(loud, loud.stdout.text.replace(informational, '')), 'stdout differs by the informational lines only');
+  // Warnings and problems are never suppressed.
+  assert.equal(quiet.stderr.text, loud.stderr.text);
+  assert.match(quiet.stderr.text, /^warning: --last-failed: test deleted did not pass in the previous run and no longer exists; it is left out$/m);
+});
+
+test('--last-failed runs only the tests that did not pass; the rerun\'s reports replace the previous ones, so the next one reruns what still fails', async (t) => {
+  const w = await world(t, { '.apollo/tests/b.yaml': TEST_YAML('b'), '.apollo/tests/c.yaml': TEST_YAML('c'), '.apollo/tests/d.yaml': TEST_YAML('d') });
+  const artifacts = path.join(w.root, 'artifacts');
+  let failing = new Set(['b', 'c', 'd']);
+  const ran: string[] = [];
+  const llm: RunFromOptionsDeps['llm'] = (_config, meter, test) => {
+    ran.push(test.id);
+    return fakeLlm({ planner: failing.has(test.id) ? [failed()] : [tap(), done()] }, { meter }).llm;
+  };
+  const summaryIds = async (): Promise<[string, string][]> =>
+    (JSON.parse(await readFile(path.join(artifacts, 'summary.json'), 'utf8')) as RunSummaryJson).tests.map((x) => [x.id, x.status]);
+
+  // The first run: a passes, b, c and d fail; ios-only is skipped (no iOS device).
+  assert.equal((await w.run({ paths: [] }, { llm })).exitCode, 1, w.stderr.text);
+  assert.deepEqual(ran.splice(0), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(await summaryIds(), [['a', 'failed'], ['b', 'failed'], ['c', 'failed'], ['d', 'failed'], ['ios-only', 'skipped']].map(([id, s]) => [id, id === 'a' ? 'passed' : s]));
+
+  // b is fixed and d is deleted; the rerun runs b and c only, and warns about d.
+  failing = new Set(['c']);
+  await rm(path.join(w.root, '.apollo', 'tests', 'd.yaml'));
+  const first = await readLastFailed(artifacts, { shown: 'artifacts/summary.json' });
+  assert.deepEqual(first.tests.map((x) => x.id), ['b', 'c', 'd']);
+  const rerun = await w.run({ paths: [], lastFailed: first }, { llm });
+  assert.equal(rerun.exitCode, 1, w.stderr.text);
+  assert.deepEqual(ran.splice(0), ['b', 'c']);
+  assert.match(w.stderr.text, /^warning: --last-failed: test d did not pass in the previous run and no longer exists; it is left out$/m);
+  assert.match(w.stdout.text, /^last-failed: 2 of the 3 tests that did not pass in the previous run \(artifacts\/summary\.json\); 1 no longer exist$/m);
+  assert.deepEqual(await summaryIds(), [['b', 'passed'], ['c', 'failed']], 'the reports are the rerun\'s');
+
+  // A second rerun reads the rerun's summary: only c is left.
+  const second = await readLastFailed(artifacts);
+  assert.deepEqual(second.tests.map((x) => x.id), ['c']);
+  failing = new Set();
+  assert.equal((await w.run({ paths: [], lastFailed: second }, { llm })).exitCode, 0, w.stderr.text);
+  assert.deepEqual(ran.splice(0), ['c']);
+  assert.deepEqual((await readLastFailed(artifacts)).tests, [], 'nothing is left to rerun');
+});
+
+test('--last-failed is narrowed further by paths and tags', async (t) => {
+  const w = await world(t, {
+    '.apollo/tests/b.yaml': TEST_YAML('b', 'tags: [checkout]\n'),
+    '.apollo/tests/c.yaml': TEST_YAML('c', 'tags: [checkout, slow]\n'),
+    '.apollo/tests/auth/login.yaml': TEST_YAML('login'),
+  });
+  const ran: string[] = [];
+  const llm: RunFromOptionsDeps['llm'] = (_config, meter, test) => {
+    ran.push(test.id);
+    return fakeLlm({ planner: [tap(), done()] }, { meter }).llm;
+  };
+  const last = previous([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'auth/login' }]);
+  const cases: [Partial<RunFromOptions>, string[], RegExp][] = [
+    [{ paths: [] }, ['a', 'auth/login', 'b', 'c'], /^last-failed: 4 of the 4 tests/m],
+    [{ paths: [], tags: ['checkout'] }, ['b', 'c'], /^last-failed: 2 of the 4 tests that did not pass in the previous run \(artifacts\/summary\.json\); 2 left out by the selection$/m],
+    [{ paths: [], tags: ['checkout'], excludeTags: ['slow'] }, ['b'], /^last-failed: 1 of the 4 tests .*; 3 left out by the selection$/m],
+    [{ paths: ['auth'] }, ['auth/login'], /^last-failed: 1 of the 4 tests .*; 3 left out by the selection$/m],
+  ];
+  for (const [opts, expected, line] of cases) {
+    w.stdout.text = '';
+    const out = await w.run({ ...opts, lastFailed: last }, { llm });
+    assert.equal(out.exitCode, 0, w.stderr.text);
+    assert.deepEqual(ran.splice(0).sort(), expected, JSON.stringify(opts));
+    assert.match(w.stdout.text, line);
+    assert.doesNotMatch(w.stderr.text, /no longer exists/, 'a test the selection leaves out is not gone');
+  }
+  // A killed run's summary is said to be one.
+  w.stdout.text = '';
+  await w.run({ paths: ['a.yaml'], lastFailed: previous([{ id: 'a', status: 'skipped', type: 'not-finished' }], { unfinished: true }) }, { llm });
+  assert.match(w.stdout.text, /^last-failed: 1 of the 1 tests that did not pass in the previous run \(artifacts\/summary\.json\); that run did not finish$/m);
+});
+
+/** `text` as a literal in a RegExp. */
+function escape(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

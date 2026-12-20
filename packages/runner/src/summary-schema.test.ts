@@ -4,6 +4,7 @@
 // types and the runner cannot drift.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -193,8 +194,17 @@ function summaries(): Record<string, RunSummaryJson> {
     'a configuration error (in memory: never written)': runSummaryJson(run([], { problems: [{ kind: 'config', message: 'shards must be a positive integer, got 0' }], exitCode: 2 })),
     'an empty run with no exit code': runSummaryJson(run([])),
     'a writer that knew neither the time nor the numbers': runSummaryJson(run([result({ durationMs: Number.NaN, meteredCostUsd: Number.POSITIVE_INFINITY })], { startedAt: 'not a date', durationMs: Number.NaN })),
+    // What a run writes while it goes (`state: running`): every test not finished, then some.
+    'a run that just started': runSummaryJson(run([], { state: 'running', notFinished: IN_PROGRESS })),
+    'a run in progress, with every kind of finished test': runSummaryJson({ ...full, budget, state: 'running', notFinished: IN_PROGRESS }),
   };
 }
+
+/** Tests without a result yet: one running, one of a params row that has not started. */
+const IN_PROGRESS = [
+  { testId: 'checkout', running: true, file: 'checkout.yaml' },
+  { testId: 'rows[1]', running: false, params: { n: '1' } },
+];
 
 // ---- Tests ----
 
@@ -332,7 +342,7 @@ test('the summary.json a run writes validates against the schema', async (t) => 
     ['late', 'skipped', 'budget'],
     ['face-id', 'skipped', 'platform'],
   ]);
-  assert.deepEqual(summary.totals, { tests: 8, passed: 3, flaky: 1, failed: 1, errors: 2, skipped: 2, platformSkipped: 1 });
+  assert.deepEqual(summary.totals, { tests: 8, passed: 3, flaky: 1, failed: 1, errors: 2, skipped: 2, platformSkipped: 1, notFinished: 0 });
   assert.deepEqual([summary.tests[5]!.reason, summary.tests[5]!.budgetScope], ['budget', 'run']);
   assert.deepEqual(summary.problems.map((p) => [p.kind, p.testId, p.warning]), [['device', 'pass', true]]);
   // Stopped by the run's cost limit (4) wins over the infrastructure error (3) and the failure (1).
@@ -341,6 +351,130 @@ test('the summary.json a run writes validates against the schema', async (t) => 
   assert.deepEqual(summary.tests[4]!.params, { user: 'ann' });
   assert.equal(summary.tests[0]!.file, '.apollo/tests/pass.yaml');
   assert.equal(summary.tests[2]!.attempts, 2);
+});
+
+test('a run in progress: state running, no outcome or exit code yet, the tests without a result as skipped (not-finished)', async () => {
+  const all = summaries();
+  const started = all['a run that just started']!;
+  assert.deepEqual([started.state, started.outcome, started.exitCode], ['running', null, null]);
+  assert.deepEqual(started.tests.map((x) => [x.id, x.status, x.type, x.message, x.file, x.params]), [
+    ['checkout', 'skipped', 'not-finished', 'not finished: it was running when this summary was written', 'checkout.yaml', null],
+    ['rows[1]', 'skipped', 'not-finished', 'not finished: it had not started when this summary was written', null, { n: '1' }],
+  ]);
+  assert.deepEqual(started.totals, { tests: 2, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 0, notFinished: 2 });
+
+  // The same run as the full fixture, still going: the same finished tests, two more without a result, and no verdict on the run.
+  const done = all['every kind of test and problem, with a budget']!;
+  const going = all['a run in progress, with every kind of finished test']!;
+  assert.deepEqual([going.state, going.outcome, going.exitCode], ['running', null, null]);
+  assert.deepEqual([done.state, done.outcome, done.exitCode], ['done', 'config_error', 2]);
+  assert.equal(going.totals.tests, done.totals.tests + 2);
+  assert.deepEqual([going.totals.notFinished, going.totals.skipped], [2, done.totals.skipped + 2]);
+  assert.deepEqual({ ...going.totals, tests: 0, skipped: 0, notFinished: 0 }, { ...done.totals, tests: 0, skipped: 0, notFinished: 0 }, 'the finished tests count as they do in the final file');
+  const unfinished = going.tests.filter((x) => x.type === 'not-finished');
+  assert.deepEqual(unfinished.map((x) => x.id), ['checkout', 'rows[1]']);
+  // After the tests that have a result or did not start, before the ones skipped for their platform.
+  assert.deepEqual(going.tests.slice(-3).map((x) => x.type), ['not-finished', 'not-finished', 'platform']);
+  assert.equal(going.totals.tests, going.totals.passed + going.totals.failed + going.totals.errors + going.totals.skipped, 'as totals.tests is described');
+
+  // Every summary of a run that ended says so, and has no test without a result.
+  for (const [what, summary] of Object.entries(all)) {
+    if (summary.state === 'running') continue;
+    assert.equal(summary.state, 'done', what);
+    assert.equal(summary.totals.notFinished, 0, what);
+    assert.ok(summary.tests.every((x) => x.type !== 'not-finished'), what);
+  }
+});
+
+test('every summary.json a run writes while it goes validates against the schema, and each says what is known so far', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'apollo-summary-live-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const artifactsDir = path.join(dir, 'artifacts');
+  // pass; fail; fail then pass on a retry (flaky); no device (error); `spender` is stopped by the run's cost limit, so `late` does not start.
+  const scripts: Record<string, FakeStep[][]> = {
+    pass: [[tap(), done()]],
+    fail: [[failed()]],
+    flaky: [[failed()], [tap(), done()]],
+    spender: [[tap(0.02), done(0.02)]],
+  };
+  const attempt = new Map<string, number>();
+  /** The file as it is on disk at each point where the run is known to have written it. */
+  const seen: { at: string; text: string }[] = [];
+  const look = (at: string): void => {
+    const file = path.join(artifactsDir, 'summary.json');
+    if (!existsSync(file)) return;
+    const text = readFileSync(file, 'utf8');
+    if (seen.at(-1)?.text !== text) seen.push({ at, text });
+  };
+  const out = await runSuite({
+    suiteName: 'smoke',
+    tests: [compiled('pass'), compiled('fail'), compiled('flaky', { retries: 1 }), compiled('no-device'), compiled('row[0]', { params: { user: 'ann' } }), compiled('spender'), compiled('late')],
+    skipped: [{ test: compiled('face-id', { platforms: ['ios'] }), reason: 'test runs on ios only; the device is android' }],
+    artifactsDir,
+    // No spacing: every test's write happens before the next test asks for its device.
+    liveSummary: true,
+    liveSummaryIntervalMs: 0,
+    acquireDriver: async (test): Promise<DriverLease> => {
+      look(`before ${test.id} gets a device`);
+      if (test.id === 'no-device') throw new Error('no emulator matched');
+      return { driver: new FakeApp(counterApp()), platform: 'android', release: () => ({}) };
+    },
+    llm: (meter, test) => {
+      const n = attempt.get(test.id) ?? 0;
+      attempt.set(test.id, n + 1);
+      return fakeLlm({ planner: scripts[test.id]?.[n] ?? [tap(), done()] }, { meter, pricing: PRICING }).llm;
+    },
+    // Opened once the test has its device: the run's first summary.json is in place by then.
+    sink: (test) => {
+      look(`${test.id} starts`);
+      return { finish: () => {} };
+    },
+    budget: { maxCostUsdPerRun: 0.03 },
+    filePathPrefix: '.apollo/tests',
+    testOptions: { appIds: [SHOP_APP], graceMs: 50 },
+  });
+  assert.ok(out.reports, JSON.stringify(out.problems));
+  look('the run ended');
+
+  const docs = seen.map(({ at, text }) => ({ at, doc: JSON.parse(text) as RunSummaryJson }));
+  for (const { at, doc } of docs) await assertValid(doc, `summary.json when ${at}`);
+  const running = docs.slice(0, -1);
+  const last = docs.at(-1)!.doc;
+  assert.ok(running.length >= 6, `the file was rewritten as tests finished: ${docs.map((d) => d.at).join('; ')}`);
+
+  // The first file: the run has started, and no test has a result.
+  const first = docs[0]!.doc;
+  assert.deepEqual([first.state, first.outcome, first.exitCode], ['running', null, null]);
+  assert.deepEqual(first.tests.map((x) => [x.id, x.status, x.type]), [
+    ...['pass', 'fail', 'flaky', 'no-device', 'row[0]', 'spender', 'late'].map((id) => [id, 'skipped', 'not-finished']),
+    ['face-id', 'skipped', 'platform'],
+  ]);
+  assert.deepEqual(first.totals, { tests: 8, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 8, platformSkipped: 1, notFinished: 7 });
+  assert.equal(first.tests[0]!.file, '.apollo/tests/pass.yaml');
+
+  // Every file before the last: still running, the same tests, and never fewer results than the file before.
+  let finishedBefore = 0;
+  for (const { at, doc } of running) {
+    assert.deepEqual([doc.state, doc.outcome, doc.exitCode], ['running', null, null], at);
+    assert.equal(doc.totals.tests, 8, at);
+    assert.deepEqual(doc.tests.map((x) => x.id).sort(), last.tests.map((x) => x.id).sort(), at);
+    const finished = doc.totals.tests - (doc.totals.notFinished ?? -1) - doc.totals.platformSkipped;
+    assert.ok(finished >= finishedBefore, `${at}: ${finished} finished after ${finishedBefore}`);
+    finishedBefore = finished;
+    assert.equal(doc.tests.filter((x) => x.type === 'not-finished').length, doc.totals.notFinished, at);
+    assert.equal(doc.totals.tests, doc.totals.passed + doc.totals.failed + doc.totals.errors + doc.totals.skipped, at);
+  }
+  // A verdict is in the file as soon as its test is over: `pass` passed before `fail` got its device.
+  const beforeFail = docs.find((d) => d.at === 'before fail gets a device')!.doc;
+  assert.deepEqual(beforeFail.tests.slice(0, 2).map((x) => [x.id, x.status, x.type]), [['pass', 'passed', null], ['fail', 'skipped', 'not-finished']]);
+  assert.deepEqual([beforeFail.totals.passed, beforeFail.totals.notFinished], [1, 6]);
+  assert.match(String(beforeFail.tests[1]!.message), /^not finished: it had not started/);
+
+  // The last file is the run's final summary.
+  assert.deepEqual([last.state, last.outcome, last.exitCode], ['done', 'stopped', 4]);
+  assert.equal(last.totals.notFinished, 0);
+  assert.ok(last.tests.every((x) => x.type !== 'not-finished'));
+  assert.deepEqual(last, JSON.parse(JSON.stringify(out.summary)));
 });
 
 test('the schema rejects what would break a reader', async () => {

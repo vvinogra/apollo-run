@@ -1,8 +1,13 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AndroidDriver } from '../android/AndroidDriver.js';
 import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
+import { Simctl } from '../ios/simctl.js';
 import type { Driver } from '../types.js';
+import { testTempDir } from './helpers.js';
+import { imageSize, type ImageSize } from './image-size.js';
 
 /**
  * On-device smoke test. Skipped unless a device is named:
@@ -13,10 +18,19 @@ import type { Driver } from '../types.js';
  * installs the driver helpers on it; a dev build without
  * apollo-checksums.json also needs APOLLO_ALLOW_UNVERIFIED_HELPERS=1.
  */
-async function smoke(driver: Driver): Promise<void> {
+async function smoke(driver: Driver, t: TestContext): Promise<ImageSize> {
   const obs = await driver.observe();
   assert.ok(obs.screenshot.length > 1000, 'real screenshot');
   assert.ok(obs.hierarchy.length > 0, 'real hierarchy');
+  const shot = imageSize(obs.screenshot);
+  assert.ok(shot, 'the screenshot is a PNG or JPEG with a readable size');
+  // In the CI log: what one observation sends to a model and stores, and how long reading it takes.
+  const reads = 5;
+  const started = Date.now();
+  let bytes = 0;
+  for (let i = 0; i < reads; i++) bytes += (await driver.observe()).screenshot.length;
+  t.diagnostic(`screenshot: ${shot.type} ${shot.width}x${shot.height} px for a ${obs.screen?.width}x${obs.screen?.height} screen, `
+    + `${Math.round(bytes / reads)} bytes and ${Math.round((Date.now() - started) / reads)} ms per observe (mean of ${reads})`);
   await driver.perform({ type: 'home' });
   // Home (and on Android, Back) on the home screen change nothing on screen, and must still
   // succeed. iOS has no system Back: its driver reports failure without a navigation bar.
@@ -30,12 +44,23 @@ async function smoke(driver: Driver): Promise<void> {
   await driver.perform({ type: 'home' });
   const stable = await driver.waitForStable({ capMs: 5_000 });
   assert.equal(typeof stable.stable, 'boolean');
+  t.diagnostic(`waitForStable: stable=${stable.stable} after ${stable.waitedMs} ms and ${stable.polls} screenshots`);
+  return shot;
+}
+
+/** The simulator's screen in pixels: the size of the screenshot `simctl` takes of it, which is never scaled. */
+async function nativeSize(udid: string): Promise<ImageSize> {
+  const file = join(testTempDir('apollo-native-shot-'), 'screen.png');
+  await new Simctl().checked(['io', udid, 'screenshot', '--type=png', file], { timeoutMs: 30_000 });
+  const size = imageSize(readFileSync(file));
+  assert.ok(size, 'simctl wrote a PNG');
+  return size;
 }
 
 const android = process.env['APOLLO_SMOKE_ANDROID'];
-test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<serial>' }, async () => {
+test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<serial>' }, async (t) => {
   const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: {} }).start();
-  try { await smoke(driver); } finally { await driver.dispose(); }
+  try { await smoke(driver, t); } finally { await driver.dispose(); }
 });
 
 const ios = process.env['APOLLO_SMOKE_IOS'];
@@ -44,5 +69,11 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
   const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: {} }).start();
   // CI gives the runner a long readiness budget; print the real start time so a slowdown shows.
   t.diagnostic(`iOS driver started in ${Math.round((Date.now() - started) / 1000)}s`);
-  try { await smoke(driver); } finally { await driver.dispose(); }
+  try {
+    const shot = await smoke(driver, t);
+    const native = await nativeSize(ios!);
+    t.diagnostic(`the simulator's own screenshot is ${native.width}x${native.height} px; the driver sent ${shot.width}x${shot.height}`);
+  } finally {
+    await driver.dispose();
+  }
 });

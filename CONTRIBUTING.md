@@ -35,8 +35,6 @@ The device drivers build separately: `scripts/build-drivers-android.sh` (JDK 17,
 | [CodeGraph](https://github.com/colbymchenry/codegraph) | Local code graph for agents (`codegraph init .`; `.codegraph/` is gitignored). |
 | [Orca](https://github.com/stablyai/orca) | Runs coding agents in parallel worktrees; configured by `orca.yaml`. |
 
-PR titles are [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `docs:`, `ci:`, `chore:`, ...): squash merges use them as commit messages, and the release PR builds the version bump and `CHANGELOG.md` from them ([docs/releasing.md](docs/releasing.md)).
-
 Agent configuration is committed: `.mcp.json` and `.codex/config.toml` wire up the CodeGraph MCP server, `.claude/settings.json` primes beads at session start, OpenSpec skills are in `.claude/skills` and `.agents/skills`. [AGENTS.md](AGENTS.md) has the workflow, and [SECURITY.md](SECURITY.md) the threat model.
 
 ## Code from other projects

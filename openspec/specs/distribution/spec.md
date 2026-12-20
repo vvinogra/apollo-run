@@ -2,7 +2,7 @@
 
 ## Purpose
 
-How apollo-run is packaged and released: the one npm package `apollo-run`, its bundled workspace code and runtime assets, and releases from a release PR or a version tag.
+How apollo-run is packaged and released: the one npm package `apollo-run`, its bundled workspace code and runtime assets, and releases from a version bump on main.
 
 ## Requirements
 
@@ -39,20 +39,17 @@ A release SHALL compile the shipped drivers' checksums into the bundle, and pack
 - **WHEN** a shipped driver contains a file that `npm pack` leaves out
 - **THEN** packing fails, instead of publishing a driver that fails its checksum on install
 
-### Requirement: Releases from version tags
-A pushed tag `v<semver>` SHALL publish that version with npm provenance, under the `latest` dist-tag, or `next` for a prerelease, after the tests pass. A manual run SHALL do everything except the upload.
+### Requirement: Releases from a version bump on main
+A push to main whose root `package.json` version has no `v<version>` tag SHALL publish that version to npm with provenance, under the `latest` dist-tag, or `next` for a prerelease, after the tests pass. It SHALL then tag the commit `v<version>` and create a GitHub release with generated notes and the npm tarball. A push whose version is already tagged SHALL publish nothing. A manual run SHALL do everything except the upload.
 
-#### Scenario: Prerelease tag
-- **WHEN** `v0.2.0-rc.1` is pushed
-- **THEN** `apollo-run@0.2.0-rc.1` is published under the `next` dist-tag
+#### Scenario: Version bump
+- **WHEN** a commit that changes the version from 0.1.0 to 0.2.0 is merged to main
+- **THEN** `apollo-run@0.2.0` is published under `latest`, and the GitHub release `v0.2.0` holds its tarball
 
-### Requirement: Releases from a release PR
-Every push to main SHALL keep a release PR up to date with the next version, derived from the Conventional Commit titles merged since the last release, and its CHANGELOG.md section. Merging that PR SHALL tag the version, create the GitHub release and publish the version from the same workflow run, after the tests pass. Pushes that hold no releasable change SHALL publish nothing.
+#### Scenario: No version change
+- **WHEN** a docs change is merged to main and the version is still 0.2.0, already tagged
+- **THEN** nothing is published and no release is created
 
-#### Scenario: Merging the release PR
-- **WHEN** a `feat:` PR has merged since 0.1.0 and the release PR is merged
-- **THEN** `v0.2.0` is tagged and `apollo-run@0.2.0` is published under the `latest` dist-tag
-
-#### Scenario: Docs-only push
-- **WHEN** only `docs:` commits merged since the last release
-- **THEN** no release PR proposes a version and nothing is published
+#### Scenario: Prerelease
+- **WHEN** the version on main becomes 0.3.0-rc.1
+- **THEN** it is published under the `next` dist-tag and the GitHub release is marked as a prerelease

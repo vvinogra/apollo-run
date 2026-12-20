@@ -221,7 +221,7 @@ test('stdio e2e: initialize, tools/list with strict schemas, version and list_te
   const byName = Object.fromEntries(tools.map((x) => [x.name, x]));
   assert.equal(byName.run_tests!.inputSchema.required, undefined);
   assert.deepEqual(byName.inspect_trace!.inputSchema.required, ['runId', 'testId']);
-  assert.deepEqual(byName.act!.inputSchema.required, ['session', 'action']);
+  assert.deepEqual(byName.act!.inputSchema.required, ['session'], 'action or actions: checked when called');
 
   const { out: version } = await call<{ name: string; version: string; workspace: { root: string } | null; tools: string[] }>(s, 'version', {});
   assert.equal(version.version, PACKAGE_INFO.version);

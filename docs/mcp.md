@@ -97,7 +97,7 @@ then run the test.
 | `list_devices` | Devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Lease a device for this session and start its log capture (and, with `captureNetwork`, its network capture) |
 | `observe` | The screen as a numbered element list, plus the screenshot. With `changes: true`, only the elements added, moved or removed since the last look |
-| `act` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`) |
+| `act` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`). Pass `actions` (up to 10) to run several in one call, such as filling a form and submitting it. The batch stops at the first error, and `timings` says where the time went |
 | `wait_for` | Wait up to 60 s for one thing: a log line, a request, an element that appears or one that goes away. Use it for anything asynchronous instead of observing again and again |
 | `logs` | The app's own log lines since the last action, with crashes and ANRs pulled out, secrets masked. Crashes are mapped back to source when the build's symbols are known (see [Crash symbols](#crash-symbols)) |
 | `ui_tree` | The whole view hierarchy: ids, roles, texts, bounds, hidden nodes and other windows |
@@ -144,8 +144,7 @@ acquire_device { platform: "android", captureNetwork: true }
 act { session, action: { type: "launch_app", appId: "com.acme.shop" } }
 observe { session }
   → [3] Button "Add to cart" ... [9] Button "Cart"
-act { session, action: { type: "tap", target: { index: 3 } } }
-act { session, action: { type: "tap", target: { index: 9 } } }
+act { session, actions: [{ type: "tap", target: { index: 3 } }, { type: "tap", target: { index: 9 } }] }
 act { session, action: { type: "input_text", target: { index: 5 }, text: "SAVE10" } }
 record { session, command: "start" }
 act { session, action: { type: "tap", target: { index: 6 } } }      # "Apply"

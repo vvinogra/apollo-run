@@ -6,7 +6,7 @@
  * `release_device` gives the device back. See `../host.ts`.
  */
 import { z } from 'zod';
-import { HOST_SESSION_ID, HostAction, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
+import { HOST_SESSION_ID, HostAction, HostObservation, HostRefusal, HostScreenshot, MAX_ACT_BATCH, type HostCallContext } from '../host.js';
 import { ObservationChanges } from '../host-wait.js';
 import { defineTool, type ToolContext } from '../registry.js';
 import { EnvName, PlatformArg } from './args.js';
@@ -241,7 +241,7 @@ export const observeTool = defineTool({
 
 export const actTool = defineTool({
   name: 'act',
-  title: 'Perform one action on the device',
+  title: 'Perform actions on the device',
   description:
     'Perform one action on the session\'s device: the apollo planner\'s actions (tap, long_press, input_text, erase_text, swipe to ' +
     'scroll, drag, pinch, back, home, hide_keyboard, press_key, launch_app, kill_app, deep_link, set_permissions, wait, ...), with ' +
@@ -258,10 +258,16 @@ export const actTool = defineTool({
     'and types only if that still holds. Host mode types no secrets: any ${secrets.*} or ${memory.*} placeholder in the action is ' +
     'refused and nothing is performed (type only values you already know; secrets are for tests: run_tests). Returns what was ' +
     'performed, any device error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a ' +
-    'call is cancelled after 60 s, and the next call waits briefly for its device action, else is refused.',
+    'call is cancelled after 60 s, and the next call waits briefly for its device action, else is refused. To save round trips, pass ' +
+    'actions (up to 10) instead of action: they run in order in one call, each judged on the stable screen after the one before ' +
+    '(every index refers to the observation you named it from, and is found again where it moved). All are checked against the policy ' +
+    'first: one refused there refuses the call. The batch stops at the first device error or refused action; error names it and ' +
+    'completed counts the actions that ran. Batch what you would not look at in between (fill a form, then submit). timings says ' +
+    'where the call\'s time went.',
   input: z.object({
     session: SessionArg,
-    action: HostAction,
+    action: HostAction.optional().describe('The action to perform (or actions)'),
+    actions: z.array(HostAction).min(1).max(MAX_ACT_BATCH).optional().describe(`Up to ${MAX_ACT_BATCH} actions performed in order in one call, instead of action`),
     includeScreenshot: z.boolean().optional().describe('Also send the screenshot after the action (default false)'),
   }),
   output: z.object({
@@ -271,6 +277,10 @@ export const actTool = defineTool({
     performed: z.array(z.string()),
     /** The device's error, or why a device action after the first was refused on the screen observed again; the rest of the action was not performed. */
     error: z.string().nullable(),
+    /** With actions: how many of them ran through without an error. */
+    completed: z.number().int().optional(),
+    /** Where the call's time went, in ms: observing before acting, the device actions, the stable observation after each action. */
+    timings: z.object({ observeMs: z.number(), performMs: z.number(), settleMs: z.number() }),
     observation: HostObservation,
     screenshot: HostScreenshot,
   }),
@@ -278,7 +288,11 @@ export const actTool = defineTool({
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.act(session, input.action as Parameters<typeof host.act>[1], input.includeScreenshot ?? false, hostContext(ctx));
+    if ((input.action === undefined) === (input.actions === undefined)) {
+      throw new HostRefusal('pass either action or actions (a list of up to 10), not both and not neither', 'invalid');
+    }
+    const actions = (input.actions ?? input.action) as Parameters<typeof host.act>[1];
+    const result = await host.act(session, actions, input.includeScreenshot ?? false, hostContext(ctx));
     return { session: session.id, ...result };
   },
 });

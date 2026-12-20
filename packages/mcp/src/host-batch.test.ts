@@ -1,0 +1,68 @@
+// `act` with `actions`: several actions in one call, each judged on the stable screen after the one before.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { acquire, call, EMAIL, indexOf, PASSWORD, refused, world, type Observed } from './test-support/host-world.js';
+
+interface Acted {
+  action: string;
+  performed: string[];
+  error: string | null;
+  completed?: number;
+  timings: { observeMs: number; performMs: number; settleMs: number };
+  observation: Observed['observation'];
+}
+
+test('act actions: a whole sign-in form in one call; indices from the observation before it', async (t) => {
+  const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  const { out } = await call<Acted>(w, 'act', {
+    session,
+    actions: [
+      { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
+      { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } },
+      { type: 'tap', target: { index: indexOf(el, 'Log in') } },
+    ],
+  });
+  assert.equal(out.error, null);
+  assert.equal(out.completed, 3);
+  assert.equal(out.action, 'input_text, input_text, tap');
+  assert.equal(out.performed.length, 5, JSON.stringify(out.performed));
+  assert.match(out.observation.elements, /Welcome/);
+  assert.ok(out.timings.performMs >= 0 && out.timings.settleMs >= 0 && out.timings.observeMs >= 0);
+  // The first action's screen observed once; the later ones reuse the stable observation after the one before.
+  const driver = w.drivers[0]!;
+  assert.deepEqual(driver.performed.map((a) => a.type), ['tap', 'input_text', 'tap', 'input_text', 'tap']);
+});
+
+test('act actions: an action whose element is gone stops the batch; earlier ones stay done', async (t) => {
+  const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
+  const session = await acquire(w);
+  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const el = obs.observation.elements;
+  const { out } = await call<Acted>(w, 'act', {
+    session,
+    actions: [
+      { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
+      { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } },
+      { type: 'tap', target: { index: indexOf(el, 'Log in') } },
+      // Home has no Email field: refused on the screen after the tap.
+      { type: 'tap', target: { index: indexOf(el, 'Email') } },
+    ],
+  });
+  assert.equal(out.completed, 3);
+  assert.match(out.error ?? '', /^action 4 \(tap\) was not performed: element .* is no longer on the screen/);
+  assert.match(out.observation.elements, /Welcome/);
+});
+
+test('act actions: refused as a whole when one breaks the policy or holds a secret; action and actions are exclusive', async (t) => {
+  const w = await world(t);
+  const session = await acquire(w);
+  await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  await refused(w, 'act', { session, actions: [{ type: 'back' }, { type: 'kill_app', appId: 'com.other.app' }] }, /refused by policy/);
+  await refused(w, 'act', { session, actions: [{ type: 'back' }, { type: 'input_text', text: '${secrets.pin}' }] }, /run_tests/);
+  assert.deepEqual(w.drivers[0]!.performed, [], 'nothing was performed');
+  await refused(w, 'act', { session, action: { type: 'back' }, actions: [{ type: 'back' }] }, /either action or actions/);
+  await refused(w, 'act', { session }, /either action or actions/);
+});

@@ -1,5 +1,5 @@
 /**
- * `app_state`: read, never write, the host session app's own data, through the driver's
+ * `get_app_state`: read, never write, the host session app's own data, through the driver's
  * listAppData / readAppData (Android `run-as`, a debuggable build only; the iOS simulator's data
  * container). Four kinds: `files` lists a path, `prefs` reads shared preferences (Android
  * `shared_prefs/*.xml`) or the app's preferences plist (iOS `Library/Preferences/<bundle>.plist`)
@@ -58,7 +58,7 @@ export interface AppStateResult {
   rows: (string | number | null)[][] | null;
   truncated: boolean;
   note: string | null;
-  /** For a cut result (`truncated`): which of app_state's own parameters gets the rest; else null. */
+  /** For a cut result (`truncated`): which of get_app_state's own parameters gets the rest; else null. */
   more: string | null;
 }
 
@@ -97,7 +97,7 @@ export async function readAppState(
   const read = driver.readAppData?.bind(driver);
   if (!list || !read) {
     throw new HostRefusal(
-      `app_state is not supported on this device (${driver.device.kind} ${platform}): it reads an Android app with run-as or an iOS simulator's app data container; a real iPhone's app data cannot be read`,
+      `get_app_state is not supported on this device (${driver.device.kind} ${platform}): it reads an Android app with run-as or an iOS simulator's app data container; a real iPhone's app data cannot be read`,
     );
   }
   const ctx: Ctx = {
@@ -130,7 +130,7 @@ function refusalOf(err: unknown, app: string): unknown {
   if (err instanceof AppDataError) {
     if (err.reason === 'not_debuggable') {
       return new HostRefusal(
-        `app_state needs a debuggable build of ${app}: Android's run-as refuses a release build. Install a debug build (install_app) and try again`,
+        `get_app_state needs a debuggable build of ${app}: Android's run-as refuses a release build. Install a debug build (install_app) and try again`,
       );
     }
     return new HostRefusal(err.message);
@@ -410,7 +410,7 @@ export function readOnlyQuery(query: string): string {
   let q = query.trim();
   if (q.endsWith(';')) q = q.slice(0, -1).trimEnd();
   const refuse = (why: string): never => {
-    throw new HostRefusal(`query refused: ${why}; app_state runs one read-only statement: SELECT, WITH ... SELECT or PRAGMA table_info(<table>)`);
+    throw new HostRefusal(`query refused: ${why}; get_app_state runs one read-only statement: SELECT, WITH ... SELECT or PRAGMA table_info(<table>)`);
   };
   if (q.length === 0) refuse('it is empty');
   if (q.length > 4000) refuse('it is longer than 4000 characters');
@@ -432,7 +432,7 @@ async function database(ctx: Ctx, req: AppStateRequest): Promise<AppStateResult>
   const dbPath = ctx.platform === 'android' && !req.path.includes('/') ? `databases/${req.path}` : req.path;
   const query = readOnlyQuery(req.query ?? "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name");
   const maxRows = Math.min(req.maxRows ?? DEFAULT_DB_ROWS, MAX_DB_ROWS);
-  const tooBig = `${dbPath} is larger than ${MAX_DB_BYTES / 1024 / 1024} MiB; app_state copies databases up to that size`;
+  const tooBig = `${dbPath} is larger than ${MAX_DB_BYTES / 1024 / 1024} MiB; get_app_state copies databases up to that size`;
   // Its size first, so a large database is refused before it is copied.
   if ((await sizeOf(ctx, dbPath)) > MAX_DB_BYTES) throw new HostRefusal(tooBig);
   const main = await ctx.read(dbPath, MAX_DB_BYTES);

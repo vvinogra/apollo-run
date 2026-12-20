@@ -32,7 +32,7 @@ export const ALLOW_NAMES = {
    * no app. Not a policy field; a run's apps are always its env's, so it changes nothing for a run.
    */
   'other-apps': null,
-  /** Host mode only: `network_fault` (failing, delaying or replacing the captured session's requests). Not a policy field. */
+  /** Host mode only: `set_network_faults` (failing, delaying or replacing the captured session's requests). Not a policy field. */
   'network-faults': null,
   /**
    * Host mode only: `captureNetwork` on iOS (mitmdump's local capture and mitmproxy's CA in a

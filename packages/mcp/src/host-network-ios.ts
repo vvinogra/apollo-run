@@ -158,7 +158,7 @@ export async function planIosCapture(
         `Once per Mac: open http://mitm.it in Safari on the iPhone (if Safari asks for the proxy's credentials: ${PROXY_USER} and the password above), tap the Apple / iOS certificate and Allow the profile download`,
         'Settings > General > VPN & Device Management > mitmproxy > Install (enter the passcode, Install again)',
         'Settings > General > About > Certificate Trust Settings > turn on full trust for mitmproxy > Continue',
-        'Use the app: its requests are listed by network. Apps that pin their certificates fail their requests while the proxy is set. ' +
+        'Use the app: its requests are captured from then on. Apps that pin their certificates fail their requests while the proxy is set. ' +
           'The proxy refuses connections to this Mac itself (loopback and its own addresses)',
       ],
       undo: [

@@ -15,9 +15,9 @@ interface Acted {
 test('act actions: a whole sign-in form in one call; indices from the observation before it', async (t) => {
   const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
   const session = await acquire(w);
-  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   const el = obs.observation.elements;
-  const { out } = await call<Acted>(w, 'act', {
+  const { out } = await call<Acted>(w, 'act_on_device', {
     session,
     actions: [
       { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
@@ -39,9 +39,9 @@ test('act actions: a whole sign-in form in one call; indices from the observatio
 test('act actions: an action whose element is gone stops the batch; earlier ones stay done', async (t) => {
   const w = await world(t, {}, { env: { APP_PASSWORD: PASSWORD } });
   const session = await acquire(w);
-  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   const el = obs.observation.elements;
-  const { out } = await call<Acted>(w, 'act', {
+  const { out } = await call<Acted>(w, 'act_on_device', {
     session,
     actions: [
       { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } },
@@ -59,10 +59,10 @@ test('act actions: an action whose element is gone stops the batch; earlier ones
 test('act actions: refused as a whole when one breaks the policy or holds a secret; action and actions are exclusive', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  await call<Observed>(w, 'observe', { session, includeScreenshot: false });
-  await refused(w, 'act', { session, actions: [{ type: 'back' }, { type: 'kill_app', appId: 'com.other.app' }] }, /refused by policy/);
-  await refused(w, 'act', { session, actions: [{ type: 'back' }, { type: 'input_text', text: '${secrets.pin}' }] }, /run_tests/);
+  await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
+  await refused(w, 'act_on_device', { session, actions: [{ type: 'back' }, { type: 'kill_app', appId: 'com.other.app' }] }, /refused by policy/);
+  await refused(w, 'act_on_device', { session, actions: [{ type: 'back' }, { type: 'input_text', text: '${secrets.pin}' }] }, /run_tests/);
   assert.deepEqual(w.drivers[0]!.performed, [], 'nothing was performed');
-  await refused(w, 'act', { session, action: { type: 'back' }, actions: [{ type: 'back' }] }, /either action or actions/);
-  await refused(w, 'act', { session }, /either action or actions/);
+  await refused(w, 'act_on_device', { session, action: { type: 'back' }, actions: [{ type: 'back' }] }, /either action or actions/);
+  await refused(w, 'act_on_device', { session }, /either action or actions/);
 });

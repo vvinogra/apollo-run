@@ -1,5 +1,5 @@
 /**
- * `perf`: the host session app's frame statistics (Android `dumpsys gfxinfo`: frames rendered,
+ * `get_app_performance`: the host session app's frame statistics (Android `dumpsys gfxinfo`: frames rendered,
  * janky frames and their share, 50th/90th/95th/99th percentile frame times) and memory (Android
  * total PSS from `dumpsys meminfo`; the iOS simulator the app process's RSS, and no frame
  * statistics), through the driver's appPerf. `reset` clears the frame statistics first, so a later
@@ -25,7 +25,7 @@ const resets = new WeakMap<Driver, { statsSince: string | null }>();
 
 export async function readPerf(driver: Driver, platform: Platform, app: string, reset: boolean, device: DeviceCall): Promise<PerfResult> {
   const appPerf = driver.appPerf?.bind(driver);
-  if (!appPerf) throw new HostRefusal(`perf is not supported on this device (${driver.device.kind} ${platform}): it reads Android dumpsys and an iOS simulator's app process`);
+  if (!appPerf) throw new HostRefusal(`get_app_performance is not supported on this device (${driver.device.kind} ${platform}): it reads Android dumpsys and an iOS simulator's app process`);
   const perf = await device((signal) => appPerf(app, { reset, signal }));
   const statsSince = perf.frames?.statsSince ?? null;
   let since: PerfResult['since'] = 'app_start';

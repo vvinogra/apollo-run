@@ -448,15 +448,37 @@ Examples:
 Exit codes: 0 stopped with Ctrl-C, 2 usage error, no such dir, or the viewer could not start.
 `;
 
-const MCP_INSTALL_OPTIONS = `  --client <client>     ${MCP_CLIENTS_HELP} (required)
+/** `--tools`' values, in TOOL_GROUPS order (@apollo-run/mcp), then `all`. */
+export const MCP_TOOL_GROUPS_HELP = 'tests, device, debug';
+
+/** The options of `mcp install` (with `--tools`) and `mcp uninstall` (without). */
+const mcpInstallOptions = (install: boolean): string => `  --client <client>     ${MCP_CLIENTS_HELP} (required)
   --scope user|project  user (default; a file in your home) or project (a file in the current
                         directory: it gets this machine's absolute paths, so do not commit it);
                         Windsurf: user only
-  --dry-run             Show what would change, write nothing
+${
+  install
+    ? `  --tools <groups>      Have the server expose only these tool groups: a comma-separated list
+                        (repeatable) of ${MCP_TOOL_GROUPS_HELP}; default all. Written into
+                        the entry; install again with another list to change it
+`
+    : ''
+}  --dry-run             Show what would change, write nothing
   --with-skills         Also copy the apollo skills to the client's skills folder (Claude Code)
   --debug               Diagnostic lines on stderr: the client, the scope and each file touched
                         (also: APOLLO_DEBUG=1)
   -h, --help            Show this help
+`;
+
+const MCP_TOOL_GROUPS = `Tool groups (--tools):
+  tests   List and run YAML tests, follow a run, read its trace (5 tools)
+  device  Drive a device yourself: observe, act, wait, install a build, save the session as a
+          test (9 tools)
+  debug   Look inside the app of a device session: logs, requests, network faults, stored data,
+          performance, recordings, bug reports (7 tools; needs device)
+  all     Every group (the default)
+get_server_info and diagnose_setup are always exposed. A coding agent loads every exposed tool's
+description: fewer groups cost it less context (docs/mcp.md, "Fewer tools").
 `;
 
 const MCP_CONFIG_FILES = `Config files (user | project):
@@ -479,11 +501,14 @@ Subcommands:
   install --client <client>     Add the server to a coding agent's MCP config
   uninstall --client <client>   Remove it again
 
+serve and install take --tools <groups> to expose fewer tools (${MCP_TOOL_GROUPS_HELP}; default all).
+
 Clients: ${MCP_CLIENTS_HELP}
 
 Examples:
   apollo-run mcp install --client claude-code --with-skills
   apollo-run mcp install --client cursor --dry-run
+  apollo-run mcp install --client claude-code --tools tests
   apollo-run mcp uninstall --client claude-code
 
 Run "apollo-run mcp <subcommand> --help" for a subcommand's options and config files. Every
@@ -492,34 +517,47 @@ The @apollo-run npm scope is not ours: never install @apollo-run/* from the npm 
 package is apollo-run).
 `;
 
-export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir>] [--debug]
+export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir>] [--tools <groups>] [--debug]
 
 Serve the apollo MCP server on stdio: what a coding agent starts, from the entry
 "apollo-run mcp install" writes. It serves until the client closes the connection.
 
   --workspace <dir>  Look for the workspace upward from this directory (default: the current one)
+  --tools <groups>   Expose only these tool groups: a comma-separated list (repeatable) of
+                     ${MCP_TOOL_GROUPS_HELP}; default all. The tool list stays the same until the
+                     server stops
   --debug            Diagnostic lines on stderr before the server takes over: the directory the
-                     workspace is looked for from, and the server start (also: APOLLO_DEBUG=1)
+                     workspace is looked for from, and the server start with its tool groups
+                     (also: APOLLO_DEBUG=1)
   -h, --help         Show this help
 
+${MCP_TOOL_GROUPS}
 Examples:
   apollo-run mcp serve
   apollo-run mcp serve --workspace ~/code/shop-app
+  apollo-run mcp serve --tools tests            Only the tools that run YAML tests
+  apollo-run mcp serve --tools tests,device     Everything but the debug tools
+
+Exit codes: 2 usage error (an unknown tool group, a --workspace that is no directory); otherwise
+the server's own: 0 when the client closes the connection.
 `;
 
-export const MCP_INSTALL_USAGE = `Usage: apollo-run mcp install --client <client> [--scope user|project] [--dry-run] [--with-skills]
-       [--debug]
+export const MCP_INSTALL_USAGE = `Usage: apollo-run mcp install --client <client> [--scope user|project] [--tools <groups>]
+       [--dry-run] [--with-skills] [--debug]
 
 Add the apollo MCP server to a coding agent's MCP config, keeping every other entry; the file is
 backed up to ~/.apollo/backups/ first. Running it again changes nothing. The entry runs this
 install: the absolute paths of this node and of this apollo-run bin. Restart the agent afterwards.
 
-${MCP_INSTALL_OPTIONS}
+${mcpInstallOptions(true)}
+${MCP_TOOL_GROUPS}
 Examples:
   apollo-run mcp install --client claude-code                 Into your user config
   apollo-run mcp install --client claude-code --with-skills   Also copy the skills
   apollo-run mcp install --client cursor --dry-run            Show the change, write nothing
   apollo-run mcp install --client vscode --scope project      Into .vscode/mcp.json here
+  apollo-run mcp install --client claude-code --tools tests   Only the tools that run YAML tests
+  apollo-run mcp install --client codex --tools tests,device  Everything but the debug tools
 
 ${MCP_CONFIG_FILES}
 The @apollo-run npm scope is not ours: never install @apollo-run/* from the npm registry (the npm
@@ -532,9 +570,9 @@ export const MCP_UNINSTALL_USAGE = `Usage: apollo-run mcp uninstall --client <cl
 
 Remove the apollo MCP server from a coding agent's MCP config (and, with --with-skills, the
 unedited apollo skills), keeping every other entry; the file is backed up to ~/.apollo/backups/
-first.
+first. The entry is found by its name (apollo), whatever its --tools.
 
-${MCP_INSTALL_OPTIONS}
+${mcpInstallOptions(false)}
 Examples:
   apollo-run mcp uninstall --client claude-code
   apollo-run mcp uninstall --client claude-code --with-skills --dry-run

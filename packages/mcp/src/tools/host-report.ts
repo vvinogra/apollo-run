@@ -1,5 +1,5 @@
 /**
- * Host-agent tools that keep what a session showed: `record` screen-records the session's device
+ * Host-agent tools that keep what a session showed: `record_screen` screen-records the session's device
  * (`../host-recording.ts`), `export_bug_report` writes the session as a Markdown bug report
  * (`../host-report.ts`). Both write only under the workspace's `.apollo/`, never over a file.
  */
@@ -18,10 +18,11 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
+  toolNames: ctx.toolNames,
 });
 
-export const recordTool = defineTool({
-  name: 'record',
+export const recordScreenTool = defineTool({
+  name: 'record_screen',
   title: 'Screen-record the host session\'s device',
   description:
     'Start or stop a screen recording of the session\'s device, to keep a reproduction as a video (Android and iOS simulators; not ' +

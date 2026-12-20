@@ -1,4 +1,4 @@
-// network_fault (appolo-05x.5): fault rules on a captured host session, behind the network-faults opt-in.
+// set_network_faults (appolo-05x.5): fault rules on a captured host session, behind the network-faults opt-in.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -60,13 +60,13 @@ function send(port: number | undefined, method: string, url: string): Promise<nu
 type Fault = { n: number; match: string; method: string | null; status: number | null; delayMs: number | null; drop: boolean; bodyBytes: number | null; contentType: string | null };
 type Net = { capture: string | null; requests: { method: string; url: string; status: number; faulted: boolean }[]; faults: Fault[]; warnings: string[] };
 
-test('network_fault: POST /checkout returns 500, network lists it as faulted with the active rule; rules are replaced, cleared, and gone at release', async (t) => {
+test('set_network_faults: POST /checkout returns 500, network lists it as faulted with the active rule; rules are replaced, cleared, and gone at release', async (t) => {
   const up = await upstream(t);
   const { w, proxy } = await captureWorld(t, 'allow: [network-faults]\n');
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
   const h = new URL(up.base).host;
 
-  const { out: set } = await call<{ faults: Fault[] }>(w, 'network_fault', { session, rules: [{ match: `${h}/checkout`, method: 'POST', status: 500 }, { match: `${h}/feed`, drop: true }] });
+  const { out: set } = await call<{ faults: Fault[] }>(w, 'set_network_faults', { session, rules: [{ match: `${h}/checkout`, method: 'POST', status: 500 }, { match: `${h}/feed`, drop: true }] });
   assert.deepEqual(set.faults.map((f) => [f.n, f.match, f.method, f.status, f.drop]), [[1, `${h}/checkout`, 'POST', 500, false], [2, `${h}/feed`, null, null, true]]);
 
   assert.equal(await send(proxy(), 'POST', `${up.base}/checkout`), 500, 'the app receives 500');
@@ -74,7 +74,7 @@ test('network_fault: POST /checkout returns 500, network lists it as faulted wit
   assert.equal(await send(proxy(), 'GET', `${up.base}/feed`), 0, 'the connection is dropped');
   assert.deepEqual(up.hits, ['GET /checkout'], 'faulted requests never reach the server');
 
-  const { out } = await call<Net>(w, 'network', { session, since: 'session' });
+  const { out } = await call<Net>(w, 'get_network_requests', { session, since: 'session' });
   assert.deepEqual(out.requests.map((r) => [r.method, new URL(r.url).pathname, r.status, r.faulted]), [
     ['POST', '/checkout', 500, true],
     ['GET', '/checkout', 200, false],
@@ -84,53 +84,53 @@ test('network_fault: POST /checkout returns 500, network lists it as faulted wit
 
   // The rules survive network's capture restart, and the next call replaces them.
   assert.equal(await send(proxy(), 'POST', `${up.base}/checkout`), 500);
-  const { out: replaced } = await call<{ faults: Fault[] }>(w, 'network_fault', { session, rules: [{ match: `${h}/profile`, body: '{"name":"x"}', contentType: 'application/json', delayMs: 20 }] });
+  const { out: replaced } = await call<{ faults: Fault[] }>(w, 'set_network_faults', { session, rules: [{ match: `${h}/profile`, body: '{"name":"x"}', contentType: 'application/json', delayMs: 20 }] });
   assert.deepEqual(replaced.faults, [{ n: 1, match: `${h}/profile`, method: null, status: null, delayMs: 20, drop: false, bodyBytes: 12, contentType: 'application/json' }]);
   assert.equal(await send(proxy(), 'POST', `${up.base}/checkout`), 200, 'the old rule is gone');
   assert.equal(await send(proxy(), 'GET', `${up.base}/profile`), 200, 'the body rule answers 200');
   assert.ok(!up.hits.includes('GET /profile'));
 
-  const { out: cleared } = await call<{ faults: Fault[] }>(w, 'network_fault', { session, rules: [] });
+  const { out: cleared } = await call<{ faults: Fault[] }>(w, 'set_network_faults', { session, rules: [] });
   assert.deepEqual(cleared.faults, []);
-  const { out: after } = await call<Net>(w, 'network', { session });
+  const { out: after } = await call<Net>(w, 'get_network_requests', { session });
   assert.deepEqual(after.faults, []);
   await call(w, 'release_device', { session });
 
   const s2 = await acquire(w, { app: SHOP_APP, captureNetwork: true });
-  const { out: fresh } = await call<Net>(w, 'network', { session: s2 });
+  const { out: fresh } = await call<Net>(w, 'get_network_requests', { session: s2 });
   assert.deepEqual(fresh.faults, [], 'no rule outlives its session');
   await call(w, 'release_device', { session: s2 });
 });
 
-test('network_fault: refused without the network-faults opt-in (naming it), without capture, and for invalid rules', async (t) => {
+test('set_network_faults: refused without the network-faults opt-in (naming it), without capture, and for invalid rules', async (t) => {
   const plain = await captureWorld(t, undefined);
   const s1 = await acquire(plain.w, { app: SHOP_APP, captureNetwork: true });
-  await refused(plain.w, 'network_fault', { session: s1, rules: [{ match: '/checkout', status: 500 }] }, /^not_allowed: refused by policy: network_fault needs the user's opt-in, network-faults in the allow: list of the user-level config \(then release_device and acquire_device again\)$/);
-  const { out } = await call<Net>(plain.w, 'network', { session: s1 });
+  await refused(plain.w, 'set_network_faults', { session: s1, rules: [{ match: '/checkout', status: 500 }] }, /^not_allowed: refused by policy: set_network_faults needs the user's opt-in, network-faults in the allow: list of the user-level config \(then release_device and acquire_device again\)$/);
+  const { out } = await call<Net>(plain.w, 'get_network_requests', { session: s1 });
   assert.deepEqual(out.faults, []);
   await call(plain.w, 'release_device', { session: s1 });
 
   const allowed = await captureWorld(t, 'allow: [network-faults]\n');
   const s2 = await acquire(allowed.w, { app: SHOP_APP });
-  await refused(allowed.w, 'network_fault', { session: s2, rules: [] }, /captured session.*captureNetwork: true/);
+  await refused(allowed.w, 'set_network_faults', { session: s2, rules: [] }, /captured session.*captureNetwork: true/);
   await call(allowed.w, 'release_device', { session: s2 });
   const s3 = await acquire(allowed.w, { app: SHOP_APP, captureNetwork: true });
-  await refused(allowed.w, 'network_fault', { session: s3, rules: [{ match: '/a', drop: true, status: 500 }] }, /invalid fault rules: rule 1: drop cannot/);
-  await refused(allowed.w, 'network_fault', { session: s3, rules: [{ match: '/a' }] }, /give at least one/);
-  await refused(allowed.w, 'network_fault', { session: s3, rules: [{ match: '/a', status: 700 }] }, /status/);
+  await refused(allowed.w, 'set_network_faults', { session: s3, rules: [{ match: '/a', drop: true, status: 500 }] }, /invalid fault rules: rule 1: drop cannot/);
+  await refused(allowed.w, 'set_network_faults', { session: s3, rules: [{ match: '/a' }] }, /give at least one/);
+  await refused(allowed.w, 'set_network_faults', { session: s3, rules: [{ match: '/a', status: 700 }] }, /status/);
   // The device proxy sends every app's traffic through the rules: each match must name the server.
   await refused(
     allowed.w,
-    'network_fault',
+    'set_network_faults',
     { session: s3, rules: [{ match: 'api.example.com/a', status: 500 }, { match: '/checkout', status: 500 }, { match: 'checkout', drop: true }] },
     /fault rules 2, 3: match must start with the server's host.*every app on the device/,
   );
-  const { out: none } = await call<Net>(allowed.w, 'network', { session: s3 });
+  const { out: none } = await call<Net>(allowed.w, 'get_network_requests', { session: s3 });
   assert.deepEqual(none.faults, [], 'a refused list changes nothing');
   await call(allowed.w, 'release_device', { session: s3 });
 });
 
-test('network_fault: the host addon reads fault rules only with the opt-in; it always logs flows and watches stdin', async (t) => {
+test('set_network_faults: the host addon reads fault rules only with the opt-in; it always logs flows and watches stdin', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-fault-args-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const argsOf = async (userConfig: string | undefined, log: string): Promise<string[][]> => {
@@ -156,7 +156,7 @@ test('network_fault: the host addon reads fault rules only with the opt-in; it a
   }
 });
 
-test('network_fault: a delay-only rule whose upstream then fails is listed as faulted with status 0; network calls restart nothing', async (t) => {
+test('set_network_faults: a delay-only rule whose upstream then fails is listed as faulted with status 0; get_network_requests calls restart nothing', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-fault-delay-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'args.log');
@@ -177,11 +177,11 @@ test('network_fault: a delay-only rule whose upstream then fails is listed as fa
     runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env, FAKE_MITM_ARGS_LOG: log } } } },
   });
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
-  await call(w, 'network_fault', { session, rules: [{ match: '127.0.0.1:9/slow', delayMs: 30 }] });
+  await call(w, 'set_network_faults', { session, rules: [{ match: '127.0.0.1:9/slow', delayMs: 30 }] });
   // Nothing listens on port 9 of 127.0.0.1: the upstream connection fails after the delay.
   assert.equal(await send(proxyPort, 'GET', 'http://127.0.0.1:9/slow'), 502);
   for (let i = 0; i < 3; i++) {
-    const { out } = await call<Net>(w, 'network', { session, since: 'session' });
+    const { out } = await call<Net>(w, 'get_network_requests', { session, since: 'session' });
     assert.deepEqual(out.requests.map((r) => [new URL(r.url).pathname, r.status, r.faulted]), [['/slow', 0, true]]);
   }
   assert.equal(attaches, 1, 'the device proxy was set once');
@@ -189,7 +189,7 @@ test('network_fault: a delay-only rule whose upstream then fails is listed as fa
   await call(w, 'release_device', { session });
 });
 
-test('network_fault scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)', () => {
+test('set_network_faults scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)', () => {
   for (const m of ['api.example.com', 'api.example.com/checkout', 'https://api.example.com/checkout', 'http://127.0.0.1:8080/x', 'localhost:3000/api', '[::1]:8080/a', 'shop.example.co.uk?x=1']) {
     assert.ok(matchHasHost(m), m);
   }

@@ -1,6 +1,6 @@
 /**
  * Readiness checks for this machine: host tools, devices, drivers, models and the workspace, each
- * with a status and a concrete fix. The MCP server's `diagnose` tool and `apollo-run doctor` call
+ * with a status and a concrete fix. The MCP server's `diagnose_setup` tool and `apollo-run doctor` call
  * `runDoctor`. Nothing here changes the machine or a device: every host command is a
  * version or list call, run through the injected Runner (`@apollo-run/security` run by default:
  * argument arrays, no shell) with a timeout and the caller's signal; adb shell commands go through
@@ -51,7 +51,7 @@ export interface DoctorCheck {
 
 /**
  * The version of the doctor report's shape (`DoctorReport`, as `apollo-run doctor --json` prints it and
- * the MCP `diagnose` tool returns it). Adding a field or a check keeps it; removing or renaming a
+ * the MCP `diagnose_setup` tool returns it). Adding a field or a check keeps it; removing or renaming a
  * field, or changing its type or meaning, increases it (the rule of summary.json: docs/summary-json.md).
  */
 export const DOCTOR_SCHEMA_VERSION = 1;

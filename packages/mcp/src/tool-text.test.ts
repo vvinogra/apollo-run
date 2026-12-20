@@ -1,4 +1,4 @@
-// What the tools tell the agent that calls them: act's per-action descriptions, the note that app
+// What the tools tell the agent that calls them: act_on_device's per-action descriptions, the note that app
 // content is data, what a cut result says to do next, and the annotations, through an in-process
 // MCP client (tools/list is what a host shows its model) and the pure functions behind them.
 import { test } from 'node:test';
@@ -10,6 +10,7 @@ import { logCutNotes, MAX_LOG_LINES } from './host-logs.js';
 import { MAX_HOST_REQUESTS, MAX_NETWORK_REQUESTS, networkCutNotes } from './host-network.js';
 import type { ToolHints } from './registry.js';
 import { APP_CONTENT_INSTRUCTION, APP_CONTENT_TOOLS, appContent } from './tools/app-content.js';
+import { ALWAYS_ON_TOOLS, TOOL_GROUP_TOOLS, TOOL_GROUPS, validToolGroupSelections, type ToolGroup } from './tools/groups.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 import { MAX_TESTS_LISTED, omittedTestsNotes } from './tools/list-tests.js';
 import { acquire, call, world } from './test-support/host-world.js';
@@ -39,10 +40,10 @@ function actionCatalogLines(actSchema: Record<string, unknown>): Map<string, str
 
 // ---- 1. act: host descriptions ----
 
-test('act: every action is described for a host agent, with no placeholder advice and no "the goal"', async (t) => {
+test('act_on_device: every action is described for a host agent, with no placeholder advice and no "the goal"', async (t) => {
   const w = await world(t);
   const { tools } = await w.client.listTools();
-  const act = tools.find((tool) => tool.name === 'act')!;
+  const act = tools.find((tool) => tool.name === 'act_on_device')!;
   const catalog = actionCatalogLines(act.inputSchema as Record<string, unknown>);
   // The planner's catalog, action for action: a new one reaches the host with its own description.
   assert.deepEqual([...catalog.keys()].sort(), ACTION_VARIANTS.map((v) => v.shape.type.value).sort());
@@ -69,7 +70,7 @@ test('act: every action is described for a host agent, with no placeholder advic
   for (const [type, optIn] of Object.entries(optIns)) assert.ok(HOST_ACTION_DESCRIPTIONS[type as keyof typeof HOST_ACTION_DESCRIPTIONS].includes(`${optIn} opt-in`), `${type} names ${optIn}`);
 });
 
-test('act: the planner keeps its own action catalog (prompt text is not touched)', () => {
+test('act_on_device: the planner keeps its own action catalog (prompt text is not touched)', () => {
   const catalog = actionCatalog();
   assert.match(catalog, /\* `input_text` \(text, target\?, clear\?\): .*Copy \$\{secrets\.\*\} placeholders verbatim\./);
   assert.match(catalog, /\* `deep_link` \(url\): Open a URL or deep link\. Copy \$\{secrets\.\*\} placeholders verbatim\./);
@@ -77,10 +78,10 @@ test('act: the planner keeps its own action catalog (prompt text is not touched)
   for (const variant of ACTION_VARIANTS) assert.notEqual(variant.description, undefined, variant.shape.type.value);
 });
 
-test('act: a placeholder is refused as the input_text description says', async (t) => {
+test('act_on_device: a placeholder is refused as the input_text description says', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  const result = await w.client.callTool({ name: 'act', arguments: { session, action: { type: 'input_text', text: '${secrets.password}' } } });
+  const result = await w.client.callTool({ name: 'act_on_device', arguments: { session, action: { type: 'input_text', text: '${secrets.password}' } } });
   assert.equal(result.isError, true);
   assert.match(JSON.stringify(result.content), /not_allowed: .*\$\{secrets\.\*\} placeholder: host mode does not type secrets/);
 });
@@ -116,7 +117,7 @@ test('the host element list: a cut list ends with what to do next; nothing else 
   const list = 'Platform: Android\nApp in foreground: "com.example.shop"\nScreen: 1080x2400\nElements:\n[1] Text "a" @(0,0,10,10)';
   assert.equal(withOmittedHint(list), list, 'a whole list is left as it is');
   assert.equal(withOmittedHint(`${list}\n(12 more elements not listed)`), `${list}\n(12 more elements not listed: ${OMITTED_ELEMENTS_HINT})`);
-  assert.match(OMITTED_ELEMENTS_HINT, /ui_tree/);
+  assert.match(OMITTED_ELEMENTS_HINT, /get_ui_tree/);
   assert.match(OMITTED_ELEMENTS_HINT, /scroll/);
   // Only the note that ends the list: an element whose text looks like it is left alone.
   const quoted = `${list}\n[2] Text "(3 more elements not listed)" @(0,20,10,10)`;
@@ -133,17 +134,17 @@ function tree(count: number, text = (i: number): string => `Row ${i}`): Observat
   return { foregroundApp: 'com.example.shop', hierarchy, screenshot: new Uint8Array() } as unknown as Observation;
 }
 
-test('ui_tree: a cut tree says whether a higher limit gets the rest', () => {
+test('get_ui_tree: a cut tree says whether a higher limit gets the rest', () => {
   const same = (t: string): string => t;
   const whole = uiTreeText(tree(5), 10, same);
   assert.equal(whole.shown, 5);
   assert.doesNotMatch(whole.text, /not shown/);
   const few = uiTreeText(tree(5), 2, same);
   assert.equal(few.shown, 2);
-  assert.match(few.text, new RegExp(`\\n\\(3 more nodes not shown: call ui_tree again with a higher limit \\(this call: 2, at most ${MAX_UI_TREE_NODES}\\)\\)$`));
+  assert.match(few.text, new RegExp(`\\n\\(3 more nodes not shown: call get_ui_tree again with a higher limit \\(this call: 2, at most ${MAX_UI_TREE_NODES}\\)\\)$`));
   const most = uiTreeText(tree(MAX_UI_TREE_NODES + 7), MAX_UI_TREE_NODES, same);
   assert.equal(most.shown, MAX_UI_TREE_NODES);
-  assert.match(most.text, new RegExp(`\\n\\(7 more nodes not shown: limit is at its maximum \\(${MAX_UI_TREE_NODES}\\); observe lists the elements on the screen\\)$`));
+  assert.match(most.text, new RegExp(`\\n\\(7 more nodes not shown: limit is at its maximum \\(${MAX_UI_TREE_NODES}\\); observe_device lists the elements on the screen\\)$`));
   // The character cap: a higher limit would not help, and the note says so.
   const long = uiTreeText(tree(MAX_UI_TREE_NODES, () => 'x'.repeat(190)), MAX_UI_TREE_NODES, same);
   assert.ok(long.shown < MAX_UI_TREE_NODES);
@@ -151,7 +152,7 @@ test('ui_tree: a cut tree says whether a higher limit gets the rest', () => {
   assert.ok(long.text.length < MAX_UI_TREE_CHARS + 300);
 });
 
-test('logs: what was left out, each with the parameters that get it', () => {
+test('get_app_logs: what was left out, each with the parameters that get it', () => {
   assert.deepEqual(logCutNotes({ left: 0, limit: 200, window: false, crashesLeft: 0 }), []);
   assert.deepEqual(logCutNotes({ left: 1, limit: 200, window: false, crashesLeft: 0 }), [
     `1 earlier matching line not returned: raise limit (this call: 200, at most ${MAX_LOG_LINES}), or narrow with match or minLevel`,
@@ -163,14 +164,14 @@ test('logs: what was left out, each with the parameters that get it', () => {
   assert.match(most[2]!, /^2 earlier crash reports not returned \(the latest 5 are\): read a shorter window/);
 });
 
-test('network: what was left out, each with the parameters that get it', () => {
+test('get_network_requests: what was left out, each with the parameters that get it', () => {
   assert.deepEqual(networkCutNotes({ left: 0, limit: 100, dropped: 0 }), []);
   assert.deepEqual(networkCutNotes({ left: 3, limit: 1, dropped: 0 }), [
     `3 earlier matching requests not returned: raise limit (this call: 1, at most ${MAX_NETWORK_REQUESTS}), or narrow with match or failedOnly`,
   ]);
   const most = networkCutNotes({ left: 1, limit: MAX_NETWORK_REQUESTS, dropped: 12 });
   assert.match(most[0]!, /^1 earlier matching request not returned: limit is at its maximum \(1000\); narrow with match or failedOnly, or read a shorter window/);
-  assert.equal(most[1], `12 older requests of this window are no longer kept (a session keeps its last ${MAX_HOST_REQUESTS}): call network more often with since: "last_read"`);
+  assert.equal(most[1], `12 older requests of this window are no longer kept (a session keeps its last ${MAX_HOST_REQUESTS}): call get_network_requests more often with since: "last_read"`);
   assert.match(networkCutNotes({ left: 0, limit: 100, dropped: 1 })[0]!, /^1 older request of this window is no longer kept /);
 });
 
@@ -189,28 +190,55 @@ test('list_tests: a cut list says how to narrow it; a whole one has no warning',
 
 /**
  * The bytes a host loads to offer the tools to its model: each tool's name, description and input
- * schema, as tools/list sends them. The ceilings sit just above what the tools take now
- * (36,441 bytes in all, 6,540 for act; 49,397 and 13,157 before the tool text was shortened; act's
- * `actions` batch added 316).
+ * schema, as tools/list sends them. A server started with `--tools` loads the two always-on tools
+ * and the groups it names, so each part has its own ceiling, just above what it takes now (1,179
+ * bytes for the always-on tools, 8,443 for tests, 17,240 for device, 9,644 for debug: 36,506 in
+ * all, 6,244 of them act_on_device; act_on_device's `actions` batch then added 316; 49,397 and 13,157 before the tool text was shortened). The
+ * numbers of each selection are in docs/mcp.md, "Fewer tools".
  */
-const MAX_TOOL_TEXT_BYTES = 36_500;
+const MAX_ALWAYS_ON_TEXT_BYTES = 1_200;
+const MAX_GROUP_TEXT_BYTES: Readonly<Record<ToolGroup, number>> = { tests: 8_550, device: 17_600, debug: 9_750 };
 const MAX_ACT_TEXT_BYTES = 6_600;
 
-test('the tools stay cheap to load: name, description and input schema fit a byte budget, for all tools and for act', async (t) => {
+const textBytes = (value: unknown): number => Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
+/** What one tool takes to load. */
+const loadedBytes = (tool: { name: string; description?: string; inputSchema: unknown }): number => textBytes(tool.name) + textBytes(tool.description ?? '') + textBytes(tool.inputSchema);
+const HOW_TO_FIT = 'shorten the tool text (descriptions and argument descriptions), or raise the ceiling in tool-text.test.ts on purpose';
+
+test('the tools stay cheap to load: name, description and input schema fit a byte budget, for the always-on tools, each group and act_on_device', async (t) => {
   const w = await world(t);
   const { tools } = await w.client.listTools();
-  const bytes = (value: unknown): number => Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
-  const loaded = (tool: (typeof tools)[number]): number => bytes(tool.name) + bytes(tool.description ?? '') + bytes(tool.inputSchema);
-  const how = 'shorten the tool text (descriptions and argument descriptions), or raise the ceiling in tool-text.test.ts on purpose';
-  const all = tools.reduce((sum, tool) => sum + loaded(tool), 0);
-  const largest = [...tools].sort((a, b) => loaded(b) - loaded(a)).slice(0, 5).map((tool) => `${tool.name} ${loaded(tool)}`).join(', ');
-  assert.ok(all <= MAX_TOOL_TEXT_BYTES, `the tools take ${all} bytes to load, over the ${MAX_TOOL_TEXT_BYTES} byte budget (largest: ${largest}): ${how}`);
-  const act = loaded(tools.find((tool) => tool.name === 'act')!);
-  assert.ok(act <= MAX_ACT_TEXT_BYTES, `act takes ${act} bytes to load, over its ${MAX_ACT_TEXT_BYTES} byte budget: ${how}`);
-  // A ceiling far above the tools is no budget: lower it when the text gets shorter.
-  assert.ok(all > MAX_TOOL_TEXT_BYTES * 0.9, `the tools take ${all} bytes: lower MAX_TOOL_TEXT_BYTES (${MAX_TOOL_TEXT_BYTES}) to just above it`);
-  assert.ok(act > MAX_ACT_TEXT_BYTES * 0.9, `act takes ${act} bytes: lower MAX_ACT_TEXT_BYTES (${MAX_ACT_TEXT_BYTES}) to just above it`);
+  const parts: [what: string, names: readonly string[], ceiling: number, constant: string][] = [
+    ['the always-on tools', ALWAYS_ON_TOOLS, MAX_ALWAYS_ON_TEXT_BYTES, 'MAX_ALWAYS_ON_TEXT_BYTES'],
+    ...TOOL_GROUPS.map((group): [string, readonly string[], number, string] => [`the ${group} group`, TOOL_GROUP_TOOLS[group], MAX_GROUP_TEXT_BYTES[group], `MAX_GROUP_TEXT_BYTES.${group}`]),
+    ['act_on_device', ['act_on_device'], MAX_ACT_TEXT_BYTES, 'MAX_ACT_TEXT_BYTES'],
+  ];
+  for (const [what, names, ceiling, constant] of parts) {
+    const part = names.map((name) => tools.find((tool) => tool.name === name)!);
+    const bytes = part.reduce((sum, tool) => sum + loadedBytes(tool), 0);
+    const largest = [...part].sort((x, y) => loadedBytes(y) - loadedBytes(x)).slice(0, 5).map((tool) => `${tool.name} ${loadedBytes(tool)}`).join(', ');
+    assert.ok(bytes <= ceiling, `${what} takes ${bytes} bytes to load, over its ${ceiling} byte budget (largest: ${largest}): ${HOW_TO_FIT}`);
+    // A ceiling far above the tools is no budget: lower it when the text gets shorter.
+    assert.ok(bytes > ceiling * 0.9, `${what} takes ${bytes} bytes: lower ${constant} (${ceiling}) to just above it`);
+  }
+  // Every tool is in one part (act_on_device twice: on its own and in its group).
+  assert.equal(tools.length, ALWAYS_ON_TOOLS.length + TOOL_GROUPS.reduce((sum, group) => sum + TOOL_GROUP_TOOLS[group].length, 0));
 });
+
+for (const selection of validToolGroupSelections()) {
+  test(`the tools stay cheap to load with --tools ${selection.join(',')}: what tools/list sends fits the budget of the always-on tools and the groups named`, async (t) => {
+    const w = await world(t, {}, { toolGroups: selection });
+    const { tools } = await w.client.listTools();
+    const ceiling = MAX_ALWAYS_ON_TEXT_BYTES + selection.reduce((sum, group) => sum + MAX_GROUP_TEXT_BYTES[group], 0);
+    const bytes = tools.reduce((sum, tool) => sum + loadedBytes(tool), 0);
+    const largest = [...tools].sort((x, y) => loadedBytes(y) - loadedBytes(x)).slice(0, 5).map((tool) => `${tool.name} ${loadedBytes(tool)}`).join(', ');
+    assert.ok(bytes <= ceiling, `--tools ${selection.join(',')}: the ${tools.length} tools take ${bytes} bytes to load, over the ${ceiling} byte budget (largest: ${largest}): ${HOW_TO_FIT}`);
+    assert.ok(bytes > ceiling * 0.9, `--tools ${selection.join(',')}: the tools take ${bytes} bytes, far under the ${ceiling} byte budget: lower the ceilings`);
+    // A narrower selection loads less: a group that is off costs the host nothing.
+    const off = TOOL_GROUPS.filter((group) => !selection.includes(group));
+    for (const group of off) for (const name of TOOL_GROUP_TOOLS[group]) assert.ok(!tools.some((tool) => tool.name === name), `${name} is not sent`);
+  });
+}
 
 test('output schemas carry no descriptions: a field is named for what it holds, and the tool description says the rest', async (t) => {
   const w = await world(t);
@@ -245,7 +273,8 @@ const no = false;
  * registry.ts). A tool whose behaviour changes must change its row.
  */
 const EXPECTED: Record<string, Row> = {
-  version: [R, no, I, no, 'reads the package info and finds the workspace'],
+  get_server_info: [R, no, I, no, 'reads the package info and finds the workspace'],
+  diagnose_setup: [R, no, I, no, 'runs only version and list commands'],
   list_tests: [R, no, I, no, 'compiles the tests in memory; reads no secret'],
   run_tests: [no, D, no, O, 'drives a real device (the app\'s data changes) and spends model money'],
   get_run: [R, no, I, no, 'reads a run\'s status; waitS only waits'],
@@ -253,21 +282,20 @@ const EXPECTED: Record<string, Row> = {
   inspect_trace: [R, no, I, no, 'reads a run\'s files'],
   list_devices: [R, no, I, no, 'asks adb and simctl for their devices'],
   acquire_device: [no, D, no, no, 'clears the Android log buffer and replaces apollo\'s helper apps; captureNetwork replaces the device\'s HTTP proxy (cleared at release, not put back) and leaves a CA in an iOS simulator\'s keychain'],
-  observe: [R, no, no, no, 'reads the screen; `changes` reads against the previous observation, which the call replaces'],
-  act: [no, D, no, O, 'taps and types in the app, may stop it or clear its data; the app may reach the network'],
-  release_device: [no, no, I, no, 'gives back what the session took (the driver, the proxy it set); a second call does nothing'],
-  logs: [R, no, no, no, 'reads the captured log; a call moves the last_read mark'],
-  save_as_test: [no, D, no, no, 'writes a test file, and with overwrite replaces one'],
-  ui_tree: [R, no, I, no, 'reads the screen; not the session\'s last observation'],
-  network: [R, no, no, no, 'reads the capture\'s live flows (no restart, the device proxy is not touched); a call moves the last_read mark'],
+  observe_device: [R, no, no, no, 'reads the screen; `changes` reads against the previous observation, which the call replaces'],
+  act_on_device: [no, D, no, O, 'taps and types in the app, may stop it or clear its data; the app may reach the network'],
+  wait_for_condition: [R, no, no, no, 'observes and reads the log or the capture until a condition holds; only what happens after the call starts counts'],
+  get_ui_tree: [R, no, I, no, 'reads the screen; not the session\'s last observation'],
   install_app: [no, D, no, O, 'replaces the installed build, may clear its data, and launches the app, which may reach the network'],
-  wait_for: [R, no, no, no, 'observes and reads the log or the capture until a condition holds; only what happens after the call starts counts'],
-  record: [no, no, no, no, 'starts or stops a recorder; writes a new video file, never over one'],
+  save_as_test: [no, D, no, no, 'writes a test file, and with overwrite replaces one'],
+  release_device: [no, no, I, no, 'gives back what the session took (the driver, the proxy it set); a second call does nothing'],
+  get_app_logs: [R, no, no, no, 'reads the captured log; a call moves the last_read mark'],
+  get_network_requests: [R, no, no, no, 'reads the capture\'s live flows (no restart, the device proxy is not touched); a call moves the last_read mark'],
+  set_network_faults: [no, D, I, no, 'replaces every active rule; the rules make requests of every app on the device fail'],
+  get_app_state: [R, no, I, no, 'reads the app\'s data; a database is queried on a copy'],
+  get_app_performance: [no, no, no, no, 'reset clears the app\'s frame counters on the device, nothing else'],
+  record_screen: [no, no, no, no, 'starts or stops a recorder; writes a new video file, never over one'],
   export_bug_report: [no, no, no, no, 'writes a new report and screenshot, never over a file'],
-  network_fault: [no, D, I, no, 'replaces every active rule; the rules make requests of every app on the device fail'],
-  app_state: [R, no, I, no, 'reads the app\'s data; a database is queried on a copy'],
-  perf: [no, no, no, no, 'reset clears the app\'s frame counters on the device, nothing else'],
-  diagnose: [R, no, I, no, 'runs only version and list commands'],
 };
 
 test('annotations: every tool\'s four hints are what the tool really does', async (t) => {
@@ -294,7 +322,7 @@ test('annotations: a tool that says "Read-only" in its description is annotated 
   for (const tool of tools) {
     if (/Read-only[.;]/.test(tool.description ?? '')) assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
   }
-  for (const name of ['observe', 'logs', 'ui_tree', 'network', 'wait_for', 'app_state', 'list_devices', 'list_tests', 'inspect_trace']) {
+  for (const name of ['observe_device', 'get_app_logs', 'get_ui_tree', 'get_network_requests', 'wait_for_condition', 'get_app_state', 'list_devices', 'list_tests', 'inspect_trace']) {
     assert.equal(tools.find((tool) => tool.name === name)!.annotations?.readOnlyHint, true, name);
   }
 });

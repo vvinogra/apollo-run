@@ -1,7 +1,7 @@
 /**
  * A screenshot's type and pixel size, read from its header alone (no decoder, no dependency).
  *
- * The size matters to whoever aims by the image: `act` takes points in `screen` units (the
+ * The size matters to whoever aims by the image: `act_on_device` takes points in `screen` units (the
  * observation's `screen`, the units of the element bounds), and a screenshot is rarely that size.
  * The Android driver scales it down, and the iOS driver reports `screen` in points while its
  * screenshot is in device pixels. A position read off the image must be multiplied by `imageScale`

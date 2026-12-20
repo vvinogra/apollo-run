@@ -1,4 +1,4 @@
-// `diagnose` through an in-process MCP client, with a fake host: every host command is answered
+// `diagnose_setup` through an in-process MCP client, with a fake host: every host command is answered
 // from a table (or missing), so the checks are the same on any machine. The checks themselves are
 // runDoctor's (packages/runner/src/doctor.test.ts); this pins the tool: its shape, the platform
 // filter, the server's own mcp: config check, and that key values never reach the result.
@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { InflightCalls } from './registry.js';
 import { createServer } from './server.js';
+import type { ToolGroup } from './tools/groups.js';
 
 interface Check {
   id: string;
@@ -47,7 +48,7 @@ function fakeHost(table: Record<string, string>): { run: Runner; calls: string[]
 
 async function connect(
   t: { after(fn: () => Promise<void>): void },
-  opts: { table?: Record<string, string>; userConfig?: string; env?: Record<string, string>; workspaceConfig?: string; checkout?: boolean } = {},
+  opts: { table?: Record<string, string>; userConfig?: string; env?: Record<string, string>; workspaceConfig?: string; checkout?: boolean; toolGroups?: readonly ToolGroup[] } = {},
 ): Promise<{ client: Client; calls: string[]; stderr: string[] }> {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'apollo-mcp-diagnose-')));
   const root = path.join(dir, 'proj');
@@ -74,9 +75,10 @@ async function connect(
   const server = createServer(
     { cwd: root, home, env, stderr: { write: (s: string) => stderr.push(s) }, shutdown: shutdown.signal, inflight },
     {
+      toolGroups: opts.toolGroups,
       runs: {
         createPool: () => {
-          throw new Error('diagnose must not create the device pool');
+          throw new Error('diagnose_setup must not create the device pool');
         },
         userConfigPath: path.join(home, 'config.yaml'),
         doctor: { run: host.run, hostPlatform: 'linux', nodeVersion: '22.14.0', timeoutMs: 5_000 },
@@ -98,7 +100,7 @@ async function connect(
 }
 
 async function diagnose(client: Client, args: Record<string, unknown> = {}): Promise<{ out: Diagnosis; text: string; byId: Record<string, Check> }> {
-  const result = await client.callTool({ name: 'diagnose', arguments: args });
+  const result = await client.callTool({ name: 'diagnose_setup', arguments: args });
   const first = result.content[0];
   assert.ok(first && first.type === 'text');
   assert.equal(result.isError, undefined, first.text);
@@ -106,7 +108,7 @@ async function diagnose(client: Client, args: Record<string, unknown> = {}): Pro
   return { out, text: first.text, byId: Object.fromEntries(out.checks.map((c) => [c.id, c])) };
 }
 
-test('diagnose: adb missing fails and says how to install it (scenario)', async (t) => {
+test('diagnose_setup: adb missing fails and says how to install it (scenario)', async (t) => {
   const { client, calls } = await connect(t, { table: { 'mitmdump --version': 'Mitmproxy: 11.0.2\n', 'scrcpy --version': 'scrcpy 2.4\n' } });
   const { out, byId } = await diagnose(client, { platform: 'android' });
   assert.equal(out.ok, false);
@@ -116,13 +118,13 @@ test('diagnose: adb missing fails and says how to install it (scenario)', async 
   assert.match(out.next, /Fix the failed checks \(adb, android-devices\)/);
   assert.equal(out.checks.filter((c) => c.platform === 'ios').length, 0, 'only the platform asked for');
   assert.equal(byId['mcp-config']!.status, 'ok');
-  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*runs and host-agent act: the default policy, inside the app \(no allow: grants\)/);
+  assert.match(byId['mcp-config']!.summary, /limits from defaults: .*runs and host-agent actions: the default policy, inside the app \(no allow: grants\)/);
   assert.equal(out.counts.fail, out.checks.filter((c) => c.status === 'fail').length);
   assert.ok(calls.includes('adb version'));
   assert.ok(!calls.some((c) => c.startsWith('adb devices')), 'devices are not listed without adb');
 });
 
-test('diagnose: the result carries the doctor report\'s schemaVersion as its first key, and the output schema requires it', async (t) => {
+test('diagnose_setup: the result carries the doctor report\'s schemaVersion as its first key, and the output schema requires it', async (t) => {
   const { client } = await connect(t, { table: { 'mitmdump --version': 'Mitmproxy: 11.0.2\n' } });
   const { out, text } = await diagnose(client, { platform: 'android' });
   assert.equal(out.schemaVersion, 1);
@@ -130,13 +132,13 @@ test('diagnose: the result carries the doctor report\'s schemaVersion as its fir
   assert.deepEqual(Object.keys(out), ['schemaVersion', 'ok', 'counts', 'checks', 'next']);
   assert.equal(Object.keys(JSON.parse(text) as object)[0], 'schemaVersion', 'in the text content too');
   const { tools } = await client.listTools();
-  const schema = tools.find((x) => x.name === 'diagnose')!.outputSchema as { properties: Record<string, { const?: unknown }>; required: string[] };
+  const schema = tools.find((x) => x.name === 'diagnose_setup')!.outputSchema as { properties: Record<string, { const?: unknown }>; required: string[] };
   assert.equal(schema.properties.schemaVersion!.const, 1);
   assert.equal(Object.keys(schema.properties)[0], 'schemaVersion');
   assert.ok(schema.required.includes('schemaVersion'));
 });
 
-test('diagnose: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for', async (t) => {
+test('diagnose_setup: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for', async (t) => {
   const { client } = await connect(t, {
     table: {
       'adb version': 'Android Debug Bridge version 1.0.41\n',
@@ -159,7 +161,27 @@ test('diagnose: a ready emulator on linux is ready to test; iOS is skipped, a fa
   assert.equal(ios.byId.adb, undefined);
 });
 
-test('diagnose: provider keys by name only; an invalid limits: section or allow: fails with the file to fix', async (t) => {
+test('diagnose_setup: its next step names list_devices only on a server that exposes the device group', async (t) => {
+  const table = {
+    'adb version': 'Android Debug Bridge version 1.0.41\n',
+    'adb devices -l': 'List of devices attached\nemulator-5554\tdevice model:Pixel_8\n\n',
+    'adb -s': '1\n',
+    'mitmdump --version': 'Mitmproxy: 11.0.2\n',
+    'scrcpy --version': 'scrcpy 2.4\n',
+  };
+  const full = await diagnose((await connect(t, { table })).client);
+  assert.equal(full.out.next, 'Ready to test; the warnings are optional tools or a partial setup. list_devices shows the devices.');
+  const narrowed = await connect(t, { table, toolGroups: ['tests'] });
+  assert.ok(!(await narrowed.client.listTools()).tools.some((tool) => tool.name === 'list_devices'));
+  const tests = await diagnose(narrowed.client);
+  assert.equal(tests.out.ok, true);
+  assert.equal(tests.out.next, 'Ready to test; the warnings are optional tools or a partial setup.');
+  // A failed check points at diagnose_setup itself, which every server has.
+  const failing = await diagnose((await connect(t, { toolGroups: ['tests'] })).client, { platform: 'android' });
+  assert.match(failing.out.next, /^Fix the failed checks \(.*\) as each fix says, then call diagnose_setup again\.$/);
+});
+
+test('diagnose_setup: provider keys by name only; an invalid limits: section or allow: fails with the file to fix', async (t) => {
   const { client, stderr } = await connect(t, {
     userConfig: 'models:\n  default: anthropic/claude-test\nlimits:\n  max_run_cost_usd: -1\n',
     env: { ANTHROPIC_API_KEY: KEY },
@@ -184,7 +206,7 @@ test('diagnose: provider keys by name only; an invalid limits: section or allow:
   assert.match(u.byId['mcp-config']!.fix ?? '', /allow: names: clear-state, .*other-apps/);
 });
 
-test('diagnose: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
+test('diagnose_setup: a workspace config that does not load does not make a user config in the checkout trusted', async (t) => {
   const userConfig = 'models:\n  default: anthropic/claude-test\nallow: [other-apps, clear-state]\nlimits:\n  max_run_cost_usd: 50\n';
   const env = { ANTHROPIC_API_KEY: KEY };
   // HOME in the checkout, and apollo.config.yaml does not load: both the models config and the
@@ -203,10 +225,10 @@ test('diagnose: a workspace config that does not load does not make a user confi
   assert.match(o.byId['mcp-config']!.summary, /limits from .*config\.yaml: \$50 per run.*also allowed \(allow:\): clear-state, other-apps/);
 });
 
-test('diagnose: unknown arguments and platforms are refused', async (t) => {
+test('diagnose_setup: unknown arguments and platforms are refused', async (t) => {
   const { client } = await connect(t);
   for (const args of [{ platform: 'windows' }, { fix: true }]) {
-    const result = await client.callTool({ name: 'diagnose', arguments: args });
+    const result = await client.callTool({ name: 'diagnose_setup', arguments: args });
     assert.equal(result.isError, true);
   }
 });

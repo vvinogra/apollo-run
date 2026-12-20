@@ -20,7 +20,7 @@ that to **apollo-generate-test**.
 ## Two ways in
 
 - **The apollo MCP server** (preferred when its tools are available to you): `list_tests`,
-  `run_tests`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
+  `run_tests`, `get_run`, `stop_run`, `inspect_trace`, and `get_server_info`. A run started
   there is the same run `apollo-run run` makes, its run options are tool arguments, and its results
   come back as structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
 - **The `apollo-run` CLI**: `apollo-run run [paths...] [options]`. Installed from npm
@@ -28,8 +28,8 @@ that to **apollo-generate-test**.
   installing); from a checkout of apollo-run, after `npm ci && npm run build`, it is
   `node <checkout>/packages/cli/dist/bin.js`.
 
-Some servers also offer host-agent tools (`observe` / `act`, to drive a device yourself without an
-API key) and `diagnose` (host tools, devices, drivers). Use them if they are available; do not
+Some servers also offer host-agent tools (`observe_device` / `act_on_device`, to drive a device yourself without an
+API key) and `diagnose_setup` (host tools, devices, drivers). Use them if they are available; do not
 assume they are.
 
 ## Source of truth
@@ -43,7 +43,7 @@ assume they are.
 
 ## Core workflow
 
-1. Find the workspace and confirm the tool: `version` (it shows the workspace the server found) or
+1. Find the workspace and confirm the tool: `get_server_info` (it shows the workspace the server found) or
    `apollo-run --help`.
 2. Validate: `list_tests` lists the tests and every file that does not compile, with
    `file:line:column: field: message` errors. Without MCP, `apollo-run list` does the same (it runs
@@ -186,7 +186,7 @@ find artifact files: the paths are in the results.
 ## Safety
 
 Safe without asking: `apollo-run --help`, `apollo-run list`, `apollo-run devices`, `apollo-run doctor`,
-`version`, `list_tests`, `list_devices`, `diagnose`, `get_run`, `inspect_trace`, reading artifacts,
+`get_server_info`, `list_tests`, `list_devices`, `diagnose_setup`, `get_run`, `inspect_trace`, reading artifacts,
 `stop_run` on a run you started.
 
 Ask first: `apollo-run run`, `run_tests` (a real device and model spend), and anything
@@ -198,10 +198,10 @@ limit.
 ## Troubleshooting
 
 Diagnose from the actual output first. For a setup problem (no device, adb or Xcode missing, a key
-unset), `diagnose` or `apollo-run doctor` checks the machine and says how to fix each problem; both
+unset), `diagnose_setup` or `apollo-run doctor` checks the machine and says how to fix each problem; both
 change nothing.
 
-- **No workspace** (`version` shows none, or the CLI says so): tests live under `.apollo/` (or where
+- **No workspace** (`get_server_info` shows none, or the CLI says so): tests live under `.apollo/` (or where
   `apollo.config.yaml` points). `apollo-run init`, run in the app's repository, starts one: an env
   file for the app and a first smoke test (it keeps files that exist). More tests:
   **apollo-generate-test**. A client that

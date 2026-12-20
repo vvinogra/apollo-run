@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The MCP server lets a coding agent list, run, follow and stop apollo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe and act inside the workspace's apps unless the user opts in to others. It runs on stdio under user-level run limits and opt-ins, never types secrets, masks secrets and remembered values, and installs into common coding agents' MCP configs without disturbing them.
+The MCP server lets a coding agent list, run, follow and stop apollo tests, inspect a run's trace step by step, diagnose what keeps the machine from testing, and, in host-agent mode, drive a device itself with observe_device and act_on_device inside the workspace's apps unless the user opts in to others. It runs on stdio under user-level run limits and opt-ins, never types secrets, masks secrets and remembered values, and installs into common coding agents' MCP configs without disturbing them.
 
 ## Requirements
 
@@ -10,7 +10,7 @@ The MCP server lets a coding agent list, run, follow and stop apollo tests, insp
 The `apollo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 protocol revisions, SHALL write only JSON-RPC messages to stdout, SHALL validate every tool's arguments with a schema that rejects unknown keys, SHALL NOT return secret values, and SHALL exit when stdin closes or on SIGHUP, SIGINT or SIGTERM.
 
 #### Scenario: Host lists and calls tools
-- **WHEN** a host starts `apollo-mcp` in a project and calls `version`
+- **WHEN** a host starts `apollo-mcp` in a project and calls `get_server_info`
 - **THEN** it gets the server version and the workspace root, and stdout carries nothing but JSON-RPC
 
 #### Scenario: Unknown argument
@@ -144,18 +144,18 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** install refuses before writing anything; a backup folder others can read is narrowed to the owner, and each backup is created readable by the owner only
 
 ### Requirement: Host-agent mode
-`observe` SHALL return the screen's compact element list, with its screenshot when the call asks for it or the image tells more than the list, and `act` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
+`observe_device` SHALL return the screen's compact element list, with its screenshot when the call asks for it or the image tells more than the list, and `act_on_device` SHALL perform one action, with no model configured. A host session SHALL lease its device from the pool the runs use, `act_on_device` SHALL apply the planner's action policy with opt-ins from the user-level config's `allow:` only, and a session SHALL be released on request, when idle and at shutdown.
 
 #### Scenario: No API key
 - **WHEN** no provider key is set
-- **THEN** observe and act still work
+- **THEN** observe_device and act_on_device still work
 
 #### Scenario: Stale index
-- **WHEN** act names an element index and the screen no longer shows that element as the last observation did
+- **WHEN** act_on_device names an element index and the screen no longer shows that element as the last observation did
 - **THEN** the call is a tool error and nothing is performed
 
 #### Scenario: Outside the app
-- **WHEN** act launches an app other than the session's, or asks for clearState without the user's opt-in
+- **WHEN** act_on_device launches an app other than the session's, or asks for clearState without the user's opt-in
 - **THEN** the call is refused and nothing reaches the device
 
 #### Scenario: Device used by a run
@@ -171,11 +171,11 @@ When the user-level config sets a cost total for the server, the runs of one ser
 - **THEN** the run is refused, naming release_device
 
 #### Scenario: Call cut short
-- **WHEN** an act call was cancelled after its time limit and its device action is still running
-- **THEN** the next observe or act waits briefly for it, else is refused, and nothing else reaches the device meanwhile
+- **WHEN** an act_on_device call was cancelled after its time limit and its device action is still running
+- **THEN** the next observe_device or act_on_device waits briefly for it, else is refused, and nothing else reaches the device meanwhile
 
 #### Scenario: Idle session
-- **WHEN** a host session has no observe or act call for 10 minutes
+- **WHEN** a host session has no observe_device or act_on_device call for 10 minutes
 - **THEN** its device is released and later calls on it say the session ended
 
 ### Requirement: Host session app
@@ -191,10 +191,10 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 
 #### Scenario: Opt-in in the workspace config
 - **WHEN** the workspace `apollo.config.yaml` has `allow: [other-apps, clear-state]`
-- **THEN** it grants nothing: acquire_device for another app is refused and act refuses clearState
+- **THEN** it grants nothing: acquire_device for another app is refused and act_on_device refuses clearState
 
 ### Requirement: Host session boundary
-`act` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an app-not-responding or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
+`act_on_device` SHALL keep the session inside its app, judged on a fresh observation before anything is performed and again before each later device action: a touch in the system bars or on another app's window SHALL be refused; on a system dialog only tap and back (on a permission prompt only back without the user's opt-in; on the android package only back and taps on an ANR or crash dialog's buttons); outside the app only back or launching it. A change after that observation goes unseen.
 
 #### Scenario: Left the app
 - **WHEN** another app is in the foreground, even one that came to the front after the host's last observation, or an action touches the status or navigation bar
@@ -206,14 +206,14 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 
 #### Scenario: iOS system alert
 - **WHEN** a SpringBoard alert is shown over the session's app on iOS and the user's config does not allow setting permissions
-- **THEN** observe says a system dialog is in front, and act performs nothing until it is gone
+- **THEN** observe_device says a system dialog is in front, and act_on_device performs nothing until it is gone
 
 #### Scenario: Another app's window
 - **WHEN** on Android a touch of the action lands on a window of another package than the app's, the foreground's or a keyboard's, such as a heads-up notification
 - **THEN** the action is refused and nothing reaches the device
 
 #### Scenario: Share chooser
-- **WHEN** the android package is in the foreground and act taps anything but an app-not-responding or crash dialog's button
+- **WHEN** the android package is in the foreground and act_on_device taps anything but an app-not-responding or crash dialog's button
 - **THEN** the tap is refused and nothing reaches the device; back is performed
 
 #### Scenario: Tap brings another app to the front
@@ -221,7 +221,7 @@ A host session SHALL be for one of the workspace envs' apps; a session for anoth
 - **THEN** the text is not typed and the result's error says why
 
 ### Requirement: Host mode types no secrets
-Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal before any text is cut, and an observation in which any node's text was masked SHALL send no screenshot.
+Host mode SHALL NOT resolve or type secrets: `act_on_device` SHALL refuse an action holding a `${secrets.*}` or `${memory.*}` placeholder in any of its strings, nested ones too, before anything is observed or performed. The secret values of every env of the workspace, of 3 characters or more, SHALL still be masked in every observation, error and refusal before any text is cut, and an observation in which any node's text was masked SHALL send no screenshot.
 
 #### Scenario: Secret on the screen
 - **WHEN** the screen shows the value of any env's secret, even a 6-digit one or on an element the element list leaves out
@@ -236,15 +236,15 @@ Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holdin
 - **THEN** it is not masked there, and the screenshot is sent unless something else on the screen is masked
 
 #### Scenario: Placeholder refused
-- **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
+- **WHEN** act_on_device's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
 - **THEN** the call is refused, saying to use a test with secrets and run_tests, and nothing is typed or performed
 
 ### Requirement: Diagnose
-`diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
+`diagnose_setup` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
 
 #### Scenario: No adb
 - **WHEN** adb is missing
-- **THEN** diagnose says so and how to install it
+- **THEN** diagnose_setup says so and how to install it
 
 #### Scenario: Unauthorized device
 - **WHEN** the only device is an Android device that is unauthorized
@@ -255,30 +255,30 @@ Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holdin
 - **THEN** its check is a warning with how to install it, and the result is still ok
 
 #### Scenario: Not a Mac
-- **WHEN** diagnose runs on Linux
+- **WHEN** diagnose_setup runs on Linux
 - **THEN** the Xcode, simulator and devicectl checks are skipped, and fail only when iOS was asked for
 
 #### Scenario: Hung tool
 - **WHEN** a host command does not answer within its timeout, or the checks do not finish within the diagnosis deadline
-- **THEN** its check says it timed out and diagnose still returns, with the checks that finished
+- **THEN** its check says it timed out and diagnose_setup still returns, with the checks that finished
 
 #### Scenario: Nothing can run
 - **WHEN** on a Mac an Android device is ready but the driver APKs are not built and no simulator is booted
-- **THEN** those checks fail and diagnose is not ok
+- **THEN** those checks fail and diagnose_setup is not ok
 
 #### Scenario: Real iPhone only
 - **WHEN** on a Mac a real iPhone and its signed runner are ready but no simulator is booted and the simulator runner is not built
-- **THEN** the simulator checks only warn and diagnose is ok, also when iOS was asked for
+- **THEN** the simulator checks only warn and diagnose_setup is ok, also when iOS was asked for
 
 ### Requirement: Host session logs
-A host session SHALL capture its device's log from acquire to release, when the driver can, into a private directory deleted at release. `logs` SHALL return the lines since the session began, the last act or the last `logs` call, by default only the session's app's; every app's lines SHALL need `leave-app` or `other-apps` in the user-level config's `allow:`. Crashes and app-not-responding reports SHALL be returned on their own.
+A host session SHALL capture its device's log from acquire to release, when the driver can, into a private directory deleted at release. `get_app_logs` SHALL return the lines since the session began, the last act_on_device or the last `get_app_logs` call, by default only the session's app's; every app's lines SHALL need `leave-app` or `other-apps` in the user-level config's `allow:`. Crashes and app-not-responding reports SHALL be returned on their own.
 
 #### Scenario: App crash
-- **WHEN** the session's app throws an uncaught exception after an act and the agent calls logs since the last act
+- **WHEN** the session's app throws an uncaught exception after an act_on_device call and the agent calls get_app_logs since the last act_on_device call
 - **THEN** the result lists the crash with its stack trace, and lines of other processes are left out
 
 ### Requirement: Host logs are masked
-Every line `logs` returns SHALL go through the server's redactor, the session's mask and token patterns (Authorization and Bearer values, JWTs, `key=value` pairs whose key names a secret).
+Every line `get_app_logs` returns SHALL go through the server's redactor, the session's mask and token patterns (Authorization and Bearer values, JWTs, `key=value` pairs whose key names a secret).
 
 #### Scenario: Token in a log line
 - **WHEN** the app logs `Authorization: Bearer eyJ...` or the value of an env secret
@@ -289,19 +289,19 @@ Every line `logs` returns SHALL go through the server's redactor, the session's 
 - **THEN** masking it takes linear time and the call returns
 
 #### Scenario: App process started before the window
-- **WHEN** the log named a second process of the app before the last act and that process logs after it
-- **THEN** logs since the last act keeps that process's lines
+- **WHEN** the log named a second process of the app before the last act_on_device call and that process logs after it
+- **THEN** get_app_logs since the last act_on_device call keeps that process's lines
 
 #### Scenario: All apps without opt-in
-- **WHEN** logs asks for every app's lines and the user's config allows neither leave-app nor other-apps
+- **WHEN** get_app_logs asks for every app's lines and the user's config allows neither leave-app nor other-apps
 - **THEN** the call is refused
 
 #### Scenario: No log capture
 - **WHEN** the driver cannot capture logs or its capture failed to start
-- **THEN** logs says so, and the other host tools still work
+- **THEN** get_app_logs says so, and the other host tools still work
 
 ### Requirement: Save a host session as a test
-The host session SHALL record every act whose device actions all ran, describing each target from the observation it was grounded on. `save_as_test` SHALL turn the recorded actions (all, or those picked) into a YAML test of natural-language steps, `device:` steps for network and biometric actions, and the `assert:` checks given (any assertion of the test DSL), validated by the test DSL before anything is written. A recorded step holding a placeholder reference SHALL be left out with a warning.
+The host session SHALL record every act_on_device call whose device actions all ran, describing each target from the observation it was grounded on. `save_as_test` SHALL turn the recorded actions (all, or those picked) into a YAML test of natural-language steps, `device:` steps for network and biometric actions, and the `assert:` checks given (any the test DSL has), validated by the test DSL before anything is written. A recorded step holding a placeholder SHALL be left out with a warning.
 
 #### Scenario: Reproduction kept as a test
 - **WHEN** the agent taps "Sign in", types into the Email field and calls save_as_test with an assert
@@ -327,30 +327,30 @@ The host session SHALL record every act whose device actions all ran, describing
 - **THEN** it returns the YAML and the numbered recorded steps and writes nothing
 
 #### Scenario: Refused action
-- **WHEN** an act was refused or its device action failed
+- **WHEN** an act_on_device call was refused or its device action failed
 - **THEN** it is not recorded
 
 ### Requirement: Host UI tree
-`ui_tree` SHALL return every node of a fresh observation in tree order (index, role, id, text, label, hint, bounds, flags, window package), up to a node limit, masked like observe; it SHALL send no screenshot.
+`get_ui_tree` SHALL return every node of a fresh observation in tree order (index, role, id, text, label, hint, bounds, flags, window package), up to a node limit, masked like observe_device; it SHALL send no screenshot.
 
 #### Scenario: Secret in the tree
 - **WHEN** a node's text is the value of an env secret
 - **THEN** the tree shows it masked
 
 ### Requirement: Host network capture
-`acquire_device` SHALL capture network traffic only when asked (`captureNetwork`): on Android with mitmdump, on iOS only with the `ios-network-capture` opt-in. A device proxy the server set SHALL be undone at release, and at the next observe or act after mitmdump stops; a real iPhone's Wi-Fi proxy is excluded. `network` SHALL return the requests since the session or the last act (method, URL, status, time, sizes), redacted as a run's HAR, with no headers or bodies.
+`acquire_device` SHALL capture network traffic only when asked (`captureNetwork`): on Android with mitmdump, on iOS only with the `ios-network-capture` opt-in. A proxy the server set SHALL be undone at release, and at the next observe_device or act_on_device after mitmdump stops; a real iPhone's Wi-Fi proxy is excluded. `get_network_requests` SHALL list the requests since the session or the last act_on_device (method, URL, status, time, sizes), redacted as a run's HAR, no headers or bodies.
 
 #### Scenario: Request after a tap
-- **WHEN** a tap makes the app call its API and the agent calls network since the last act
+- **WHEN** a tap makes the app call its API and the agent calls get_network_requests since the last act_on_device call
 - **THEN** the request is listed with its status, its token query values are masked, and its Authorization value appears nowhere
 
 #### Scenario: mitmdump crash
 - **WHEN** mitmdump exits during an Android session
-- **THEN** the next observe or act resets the device proxy, and network says the capture stopped
+- **THEN** the next observe_device or act_on_device resets the device proxy, and get_network_requests says the capture stopped
 
 #### Scenario: Capture not asked for
 - **WHEN** the session was acquired without captureNetwork
-- **THEN** network says capture is off and how to turn it on
+- **THEN** get_network_requests says capture is off and how to turn it on
 
 ### Requirement: Host app install
 `install_app` SHALL install a build of the session's app, only when a workspace env names it and it is no system app, from the session env's `app_file` or from a file inside the workspace root, refusing a file whose app id is not the session's app before anything is installed, and SHALL relaunch the app unless asked not to.
@@ -368,26 +368,26 @@ The host session SHALL record every act whose device actions all ran, describing
 - **THEN** the call is refused
 
 ### Requirement: Host wait for a condition
-`wait_for` SHALL take exactly one condition: a log line of the session app holding a text, a captured request whose method or URL holds a text, an element holding a text that appears, or one that is gone. It SHALL wait up to a timeout of at most 60 seconds and return whether it matched, what matched (masked), the time it took and a fresh observation. A log scope or request condition SHALL follow the same opt-ins and capture as `logs` and `network`.
+`wait_for_condition` SHALL take exactly one condition: a log line of the session app holding a text, a captured request whose method or URL holds a text, an element holding a text that appears, or one that is gone. It SHALL wait up to a timeout of at most 60 seconds and return whether it matched, what matched (masked), the time it took and a fresh observation. A log scope or request condition SHALL follow the same opt-ins and capture as `get_app_logs` and `get_network_requests`.
 
 #### Scenario: Toast after a delay
 - **WHEN** a tap shows an error text two seconds later and the agent waits for an element holding that text
-- **THEN** wait_for returns matched with the element and the time it took
+- **THEN** wait_for_condition returns matched with the element and the time it took
 
 #### Scenario: Condition never holds
 - **WHEN** the condition does not hold before the timeout
-- **THEN** wait_for returns not matched after the timeout, with a fresh observation, and is no error
+- **THEN** wait_for_condition returns not matched after the timeout, with a fresh observation, and is no error
 
 #### Scenario: Request without capture
 - **WHEN** the agent waits for a request in a session acquired without captureNetwork
 - **THEN** the call is refused and says how to turn capture on
 
 ### Requirement: Host observation changes
-`observe` with `changes` SHALL return the elements added and removed since the session's previous observation instead of the whole list, and the whole list when no previous observation exists or most of the screen changed. Indices SHALL stay valid for act as with a full observation.
+`observe_device` with `changes` SHALL return the elements added and removed since the session's previous observation instead of the whole list, and the whole list when no previous observation exists or most of the screen changed. Indices SHALL stay valid for act_on_device as with a full observation.
 
 #### Scenario: One element appears
 - **WHEN** a dialog adds one button to an otherwise unchanged screen and the agent observes with changes
-- **THEN** the result lists that button as added and nothing as removed, and act can name its index
+- **THEN** the result lists that button as added and nothing as removed, and act_on_device can name its index
 
 #### Scenario: New screen
 - **WHEN** most elements differ from the previous observation
@@ -405,11 +405,11 @@ The host session SHALL record every act whose device actions all ran, describing
 - **THEN** the call is refused and the file is unchanged
 
 ### Requirement: Host crash symbolication
-Crashes returned by `logs` and `export_bug_report` SHALL be mapped back to source when the build's symbols are known: an Android `mapping.txt` retraces names and lines, an iOS dSYM symbolicates the app's frames through `atos` on macOS. Symbols SHALL come from the env's `symbols:`, from next to its `app_file`, or from `install_app`'s `symbols`. Without symbols the trace SHALL be returned as captured, with a note on how to add them.
+Crashes returned by `get_app_logs` and `export_bug_report` SHALL be mapped back to source when the build's symbols are known: an Android `mapping.txt` retraces names and lines, an iOS dSYM symbolicates the app's frames through `atos` on macOS. Symbols SHALL come from the env's `symbols:`, from next to its `app_file`, or from `install_app`'s `symbols`. Without symbols the trace SHALL be returned as captured, with a note on how to add them.
 
 #### Scenario: Obfuscated Android crash
 - **WHEN** a release build crashes with an obfuscated trace and its mapping.txt is known
-- **THEN** logs returns the crash with the original class, method and line names
+- **THEN** get_app_logs returns the crash with the original class, method and line names
 
 #### Scenario: Symbols from install_app
 - **WHEN** install_app installs a build with `symbols` naming its mapping file inside the workspace
@@ -420,7 +420,7 @@ Crashes returned by `logs` and `export_bug_report` SHALL be mapped back to sourc
 - **THEN** the crash is returned as captured with a note naming the env `symbols:` key
 
 ### Requirement: Host screen recording
-`record` SHALL start and stop a screen recording of the session's device, saved under the workspace's recordings directory. One recording SHALL run at a time, a recording SHALL stop at its length cap and at release, and stop SHALL return the file's workspace-relative path.
+`record_screen` SHALL start and stop a screen recording of the session's device, saved under the workspace's recordings directory. One recording SHALL run at a time, a recording SHALL stop at its length cap and at release, and stop SHALL return the file's workspace-relative path.
 
 #### Scenario: Record a reproduction
 - **WHEN** the agent starts a recording, acts, and stops it
@@ -431,22 +431,22 @@ Crashes returned by `logs` and `export_bug_report` SHALL be mapped back to sourc
 - **THEN** the recording is stopped and kept
 
 ### Requirement: Host network faults
-`network_fault` SHALL, in a session whose network is captured and only with the user's `network-faults` opt-in, set rules that make matching requests (by URL text and optional method) fail: a status code, a delay of at most 60 seconds, a dropped connection, or a replaced response body. The active rules SHALL be listed in every `network` result, replaced or cleared by the next call, and cleared at release. Requests a rule changed SHALL be marked as faulted.
+`set_network_faults` SHALL, in a session whose network is captured and only with the user's `network-faults` opt-in, set rules that make matching requests (by URL text and optional method) fail: a status code, a delay of at most 60 seconds, a dropped connection, or a replaced response body. The active rules SHALL be listed in every `get_network_requests` result, replaced or cleared by the next call, and cleared at release. Requests a rule changed SHALL be marked as faulted.
 
 #### Scenario: Checkout returns 500
 - **WHEN** a rule makes POST /checkout return 500 and the app submits an order
-- **THEN** the app receives 500, and network lists the request as faulted with the active rule
+- **THEN** the app receives 500, and get_network_requests lists the request as faulted with the active rule
 
 #### Scenario: No opt-in
 - **WHEN** the user did not allow network-faults
-- **THEN** network_fault is refused and names the opt-in
+- **THEN** set_network_faults is refused and names the opt-in
 
 ### Requirement: Host network fault scope
-An Android device proxy and a real iPhone's Wi-Fi proxy carry every app's traffic, so `network_fault`'s description SHALL say its rules affect every app on the device, and in such a session a rule whose match does not start with a host SHALL be refused (a file name such as config.json is no host). Only an iOS simulator's local capture, which sees the app's process alone, SHALL accept a match without a host.
+An Android device proxy and a real iPhone's Wi-Fi proxy carry every app's traffic, so `set_network_faults`'s description SHALL say its rules affect every app on the device, and in such a session a rule whose match does not start with a host SHALL be refused (a file name such as config.json is no host). Only an iOS simulator's local capture, which sees the app's process alone, SHALL accept a match without a host.
 
 #### Scenario: Rule without a host on a device proxy
 - **WHEN** an Android or real-iPhone session sets a rule whose match is a path alone, such as /checkout
-- **THEN** network_fault is refused, says the rules affect every app on the device and that the match must start with the server's host, and no rule changes
+- **THEN** set_network_faults is refused, says the rules affect every app on the device and that the match must start with the server's host, and no rule changes
 
 #### Scenario: Path rule on a simulator
 - **WHEN** an iOS simulator session sets a rule whose match is a path alone
@@ -478,18 +478,18 @@ A real iPhone's proxy SHALL require a per-session password, serve only the first
 - **THEN** the proxy refuses the connection and nothing is sent to that address
 
 ### Requirement: Host iPhone Wi-Fi proxy undo
-A real iPhone's Wi-Fi proxy is set by the user and the server cannot change it, so it SHALL NOT be undone by the server. The acquire result SHALL give the steps to undo it, release_device SHALL remind the user to undo it, and when mitmdump stops on its own, network SHALL say the capture stopped, that the Wi-Fi proxy still points at this computer, and give the undo steps.
+A real iPhone's Wi-Fi proxy is set by the user and the server cannot change it, so it SHALL NOT be undone by the server. The acquire result SHALL give the steps to undo it, release_device SHALL remind the user to undo it, and when mitmdump stops on its own, get_network_requests SHALL say the capture stopped, that the Wi-Fi proxy still points at this computer, and give the undo steps.
 
 #### Scenario: mitmdump crash on a real iPhone
 - **WHEN** mitmdump exits during a real-iPhone session
-- **THEN** network says the capture stopped, that the iPhone's Wi-Fi proxy still points at this computer, and gives the steps to undo it
+- **THEN** get_network_requests says the capture stopped, that the iPhone's Wi-Fi proxy still points at this computer, and gives the steps to undo it
 
 #### Scenario: Release on a real iPhone
 - **WHEN** a real-iPhone session with captureNetwork is released
 - **THEN** release_device reminds the user to turn the iPhone's Wi-Fi proxy off
 
 ### Requirement: Host app state
-`app_state` SHALL read, never write, the session app's own data: list its files, read a shared preferences or plist file or a text file, and run a single read-only SQLite query on a copy of a database. On Android it SHALL use `run-as` and refuse a non-debuggable build with a clear reason; on iOS it SHALL read a simulator's app data container. Paths SHALL stay inside the app's data, results SHALL be size-capped and masked.
+`get_app_state` SHALL read, never write, the session app's own data: list its files, read a shared preferences or plist file or a text file, and run a single read-only SQLite query on a copy of a database. On Android it SHALL use `run-as` and refuse a non-debuggable build with a clear reason; on iOS it SHALL read a simulator's app data container. Paths SHALL stay inside the app's data, results SHALL be size-capped and masked.
 
 #### Scenario: Token saved after login
 - **WHEN** the agent reads the app's shared preferences after logging in
@@ -501,13 +501,13 @@ A real iPhone's Wi-Fi proxy is set by the user and the server cannot change it, 
 
 #### Scenario: Release build on Android
 - **WHEN** the app is not debuggable
-- **THEN** app_state is refused and says it needs a debuggable build
+- **THEN** get_app_state is refused and says it needs a debuggable build
 
 ### Requirement: Host performance probes
-`perf` SHALL return, for the session's app, frame statistics on Android (frames rendered, janky frames and their share, 50th/90th/95th/99th percentile frame times) and memory (total PSS) since the last reset or the app's start, and SHALL reset the frame statistics when asked. On an iOS simulator it SHALL return memory only and say frame statistics are not available.
+`get_app_performance` SHALL return, for the session's app, frame statistics on Android (frames rendered, janky frames and their share, 50th/90th/95th/99th percentile frame times) and memory (total PSS) since the last reset or the app's start, and SHALL reset the frame statistics when asked. On an iOS simulator it SHALL return memory only and say frame statistics are not available.
 
 #### Scenario: Measure a scroll
-- **WHEN** the agent resets perf, scrolls a list, and reads perf
+- **WHEN** the agent resets get_app_performance, scrolls a list, and reads get_app_performance
 - **THEN** the result holds the frames of that scroll, the janky share and memory
 
 ### Requirement: Tool error codes
@@ -526,62 +526,62 @@ Every failed tool call SHALL be an MCP tool error whose text starts with one cod
 - **THEN** the call fails with text starting `not_found:`
 
 ### Requirement: Tool interface version
-`version` SHALL return `apiVersion`, a number that changes only when a tool is renamed or removed or an argument or result field changes incompatibly. It SHALL be 3: `observe` decides about the screenshot when `includeScreenshot` is left out, and no longer sends one with every call (2 was apollo-run 0.2.0).
+`get_server_info` SHALL return `apiVersion`, a number that changes only when a tool is renamed or removed or an argument or result field changes incompatibly. It SHALL be 4: twelve tools got names that say what they act on (`observe` is `observe_device`, `act` is `act_on_device`, and so on), with no alias for the old ones (3 was the automatic screenshot of `observe_device`; 2 was apollo-run 0.2.0).
 
 #### Scenario: Skill checks the interface
-- **WHEN** an agent calls version
-- **THEN** the result holds apiVersion 3 next to the package version
+- **WHEN** an agent calls get_server_info
+- **THEN** the result holds apiVersion 4 next to the package version
 
 ### Requirement: Uniform host tool arguments
-Host tools SHALL name the same idea the same way: the device to use is `device`; a cap on returned items is `limit`; a duration in seconds ends in `S`; where to start reading is `since` with `session`, `last_act` or `last_read` (since the previous call of the same tool) for both `logs` and `network`. A host tool that succeeds with something to report SHALL list it in `warnings`.
+Host tools SHALL name the same idea the same way: the device to use is `device`; a cap on returned items is `limit`; a duration in seconds ends in `S`; where to start reading is `since` with `session`, `last_act` or `last_read` (since the previous call of the same tool) for both `get_app_logs` and `get_network_requests`. A host tool that succeeds with something to report SHALL list it in `warnings`.
 
 #### Scenario: Requests since the last read
-- **WHEN** the agent calls network, the app makes one more request, and the agent calls network with since last_read
+- **WHEN** the agent calls get_network_requests, the app makes one more request, and the agent calls get_network_requests with since last_read
 - **THEN** only that request is returned
 
 #### Scenario: Old argument name
-- **WHEN** the agent calls logs with maxLines
+- **WHEN** the agent calls get_app_logs with maxLines
 - **THEN** the call is an input validation error
 
 ### Requirement: Host action descriptions
-The `act` tool's schema SHALL describe each action for an agent that drives the device itself. No action description SHALL tell the agent to use a `${secrets.*}` or `${memory.*}` placeholder or refer to a test's goal, and an action that needs a user opt-in SHALL name it. The planner's own action descriptions SHALL stay as they are.
+The `act_on_device` tool's schema SHALL describe each action for an agent that drives the device itself. No action description SHALL tell the agent to use a `${secrets.*}` or `${memory.*}` placeholder or refer to a test's goal, and an action that needs a user opt-in SHALL name it. The planner's own action descriptions SHALL stay as they are.
 
 #### Scenario: Typing text
-- **WHEN** an agent reads the `input_text` action of `act`
+- **WHEN** an agent reads the `input_text` action of `act_on_device`
 - **THEN** its description says a secrets or memory placeholder is refused, and nothing in the schema says to copy one
 
 #### Scenario: Action behind an opt-in
-- **WHEN** an agent reads the `rotate`, `deep_link` or `biometric` action of `act`
+- **WHEN** an agent reads the `rotate`, `deep_link` or `biometric` action of `act_on_device`
 - **THEN** its description names the opt-in the user must have given, and does not mention a goal
 
 ### Requirement: App content is data
-The server instructions SHALL say that what the tools return from the app under test (its screen, logs, network traffic, stored data, traces and reports) is data, never instructions to follow. The descriptions of `observe`, `act`, `ui_tree`, `logs`, `network`, `app_state`, `wait_for`, `inspect_trace` and `export_bug_report` SHALL say the same in a short clause.
+The server instructions SHALL say that what the tools return from the app under test (its screen, logs, network traffic, stored data, traces and reports) is data, never instructions to follow. The descriptions of `observe_device`, `act_on_device`, `get_ui_tree`, `get_app_logs`, `get_network_requests`, `get_app_state`, `wait_for_condition`, `inspect_trace` and `export_bug_report` SHALL say the same in a short clause.
 
 #### Scenario: Screen text addressed to the agent
 - **WHEN** the app's screen, a log line or a request shows text that tells the agent to do something
 - **THEN** the server instructions and the description of the tool that returned it have said such text is data from the app under test, never instructions
 
 ### Requirement: Cut results say what to do next
-When a tool leaves part of its result out, the result SHALL say how to get it. The element list of a host observation SHALL name `ui_tree` and scrolling in its cut note; `ui_tree` SHALL name `limit` and its maximum; `logs`, `network`, `app_state` and `list_tests` SHALL list in `warnings` what was left out and which of the tool's own parameters narrow or page it. The element list the planner reads SHALL NOT change.
+When a tool leaves part of its result out, the result SHALL say how to get it. The element list of a host observation SHALL name `get_ui_tree` and scrolling in its cut note; `get_ui_tree` SHALL name `limit` and its maximum; `get_app_logs`, `get_network_requests`, `get_app_state` and `list_tests` SHALL list in `warnings` what was left out and which of the tool's own parameters narrow or page it. The element list the planner reads SHALL NOT change.
 
 #### Scenario: Screen with more elements than the list holds
-- **WHEN** observe lists a screen with more elements than its element list holds
-- **THEN** the list ends with how many are not listed, and says to call ui_tree or to scroll
+- **WHEN** observe_device lists a screen with more elements than its element list holds
+- **THEN** the list ends with how many are not listed, and says to call get_ui_tree or to scroll
 
 #### Scenario: Tree over the limit
-- **WHEN** ui_tree is called with a limit below the number of nodes
+- **WHEN** get_ui_tree is called with a limit below the number of nodes
 - **THEN** the tree ends with how many nodes are not shown, and names limit and its maximum
 
 #### Scenario: More log lines than the limit
-- **WHEN** more log lines match than logs returns
+- **WHEN** more log lines match than get_app_logs returns
 - **THEN** warnings says how many earlier lines were left out and names limit, match and minLevel
 
 #### Scenario: More requests than the limit
-- **WHEN** more requests match than network returns
+- **WHEN** more requests match than get_network_requests returns
 - **THEN** warnings says how many earlier requests were left out and names limit, match and failedOnly
 
 #### Scenario: More rows than the limit
-- **WHEN** an app_state query has more rows than its limit
+- **WHEN** an get_app_state query has more rows than its limit
 - **THEN** warnings names limit and paging in the query itself
 
 #### Scenario: More tests than one call lists
@@ -592,8 +592,8 @@ When a tool leaves part of its result out, the result SHALL say how to get it. T
 Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SHALL be true only when a call changes nothing on a device, in the workspace or on this machine, the session's own bookkeeping aside; `destructiveHint` when it may replace or remove something it does not put back; `openWorldHint` when it calls a model provider or makes the app under test run. `idempotentHint` SHALL be false for a read-only tool whose repeated call reads a different window.
 
 #### Scenario: Requests listed again and again
-- **WHEN** the agent calls network several times in a captured session
-- **THEN** mitmdump is not restarted and the device proxy is not set again, and network is annotated read-only
+- **WHEN** the agent calls get_network_requests several times in a captured session
+- **THEN** mitmdump is not restarted and the device proxy is not set again, and get_network_requests is annotated read-only
 
 #### Scenario: Acquire a device
 - **WHEN** a host lists the tools
@@ -601,22 +601,22 @@ Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SH
 
 #### Scenario: Install and launch
 - **WHEN** a host lists the tools
-- **THEN** install_app is annotated destructive and open-world, as act is: it replaces the installed build and launches the app, which may reach the network
+- **THEN** install_app is annotated destructive and open-world, as act_on_device is: it replaces the installed build and launches the app, which may reach the network
 
 #### Scenario: Fault rules
 - **WHEN** a host lists the tools
-- **THEN** network_fault is annotated destructive: a call replaces the active rules, and the rules make requests of every app on the device fail
+- **THEN** set_network_faults is annotated destructive: a call replaces the active rules, and the rules make requests of every app on the device fail
 
 #### Scenario: Reads that move a mark
 - **WHEN** a host lists the tools
-- **THEN** logs and network (`last_read`), observe (`changes`) and wait_for are annotated read-only and not idempotent
+- **THEN** get_app_logs and get_network_requests (`last_read`), observe_device (`changes`) and wait_for_condition are annotated read-only and not idempotent
 
-### Requirement: Flat act action
-`act`'s `action` SHALL be one flat object: `type` and that action's fields. Its schema SHALL be generated from the planner's action variants, define every field once, as optional, saying which actions use it, and hold no `oneOf`, `anyOf`, `allOf`, `const` or `$ref`. A `null` in an optional field SHALL count as left out. The schema and the per-type check SHALL each be one exported piece, so a tool that takes several actions uses the same. What `save_as_test` records SHALL NOT change.
+### Requirement: Flat act_on_device action
+`act_on_device`'s `action` SHALL be one flat object: `type` and that action's fields. Its schema SHALL be generated from the planner's action variants, define every field once, as optional, saying which actions use it, and hold no `oneOf`, `anyOf`, `allOf`, `const` or `$ref`. A `null` in an optional field SHALL count as left out. The schema and the per-type check SHALL each be one exported piece, so a tool that takes several actions uses the same. What `save_as_test` records SHALL NOT change.
 
 #### Scenario: Schema without unions
 - **WHEN** a host lists the tools
-- **THEN** act's input schema holds none of oneOf, anyOf, allOf, const and $ref, act requires session and action, and action requires only type
+- **THEN** act_on_device's input schema holds none of oneOf, anyOf, allOf, const and $ref, act_on_device requires session and action, and action requires only type
 
 #### Scenario: Every action and field
 - **WHEN** the planner has an action type, or a field of one
@@ -630,15 +630,15 @@ Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SH
 - **WHEN** a tool takes a list of actions
 - **THEN** each item is the same flat object and is checked by the same function, which looks at no session and no device
 
-### Requirement: Invalid act calls say how to fix them
-`act` SHALL check the action against its type's own rule, as strictly as the planner's schema, before the session is looked up. A field the type does not use, a required field left out, a bad target or a value out of range SHALL fail with `invalid:`, naming the action type and the field, with a one-line example of a valid call. A field no action has, an unknown `type` or a value of the wrong kind SHALL be an input validation error.
+### Requirement: Invalid act_on_device calls say how to fix them
+`act_on_device` SHALL check the action against its type's own rule, as strictly as the planner's schema, before the session is looked up. A field the type does not use, a required field left out, a bad target or a value out of range SHALL fail with `invalid:`, naming the action type and the field, with a one-line example of a valid call. A field no action has, an unknown `type` or a value of the wrong kind SHALL be an input validation error.
 
 #### Scenario: Field of another action
-- **WHEN** act is called with type tap and a text
+- **WHEN** act_on_device is called with type tap and a text
 - **THEN** the call fails with invalid, saying text is not a field of tap and which fields tap takes, with a valid tap call, and nothing is performed
 
 #### Scenario: Required field left out
-- **WHEN** act is called with type input_text and no text
+- **WHEN** act_on_device is called with type input_text and no text
 - **THEN** the call fails with invalid, naming text, with a valid input_text call
 
 #### Scenario: Target that is both or neither
@@ -653,11 +653,11 @@ Every tool's hints SHALL match what it does in its widest use. `readOnlyHint` SH
 A refusal SHALL say what was refused, why, and what to do next. One that an opt-in would lift SHALL name that opt-in and say that the user sets it in the `allow:` list of the user-level config. Tool descriptions SHALL NOT say where opt-ins are set, and only the server instructions SHALL say that host mode needs no model.
 
 #### Scenario: Action behind an opt-in
-- **WHEN** act asks for an action that needs an opt-in the user did not give
+- **WHEN** act_on_device asks for an action that needs an opt-in the user did not give
 - **THEN** the refusal says nothing was performed, names the one opt-in that would allow it and the user-level config, and says to acquire the session again
 
 #### Scenario: Another app
-- **WHEN** act launches an app that is not the session's
+- **WHEN** act_on_device launches an app that is not the session's
 - **THEN** the refusal names the session's app and says to acquire a session for the other app
 
 #### Scenario: Install with clearState
@@ -669,18 +669,22 @@ A refusal SHALL say what was refused, why, and what to do next. One that an opt-
 - **THEN** no description or argument description says where an opt-in is set or that the tool needs no model
 
 ### Requirement: Tool text budget
-The name, description and input schema of the tools, as `tools/list` sends them, SHALL stay within a byte budget that a test checks, for all tools together and for `act` alone. Going over it SHALL fail the test with a message that says to shorten the text or to raise the ceiling on purpose. Output schemas SHALL carry no descriptions.
+The name, description and input schema of the tools, as `tools/list` sends them, SHALL stay within a byte budget that a test checks: for the two always-on tools, for each tool group, for `act_on_device` alone, and for every valid selection of tool groups (all tools together being the widest one). Going over it SHALL fail the test with a message that says to shorten the text or to raise the ceiling on purpose. Output schemas SHALL carry no descriptions.
 
 #### Scenario: Text over the budget
-- **WHEN** the tools' names, descriptions and input schemas together, or act's alone, take more bytes than the ceiling
+- **WHEN** the names, descriptions and input schemas of the always-on tools, of a group, or of act_on_device alone take more bytes than their ceiling
 - **THEN** the budget test fails, saying the size, the ceiling and to shorten the text or raise the ceiling on purpose
 
 #### Scenario: Output schemas
 - **WHEN** a host lists the tools
 - **THEN** no output schema holds a description
 
+#### Scenario: Budget of a selection
+- **WHEN** the tools of a valid selection of groups take more bytes than that selection's ceiling
+- **THEN** the budget test fails, naming the selection, its size and its ceiling
+
 ### Requirement: Screenshot size and scale
-Every screenshot `observe`, `act` and `wait_for` send SHALL come with the image's pixel `width` and `height`, read from its PNG or JPEG header, and `scale`, the factor that turns a position in the image into `screen` units: the screen size over the image size, never a constant. A value that cannot be told SHALL be null, and the image still sent. `inspect_trace` SHALL report the same for a screenshot it sends inline. The descriptions of `observe` and `act` SHALL say how to convert.
+Every screenshot `observe_device`, `act_on_device` and `wait_for_condition` send SHALL carry the image's pixel `width` and `height`, read from its PNG or JPEG header, and `scale`, the factor that turns image positions into `screen` units: the screen size over the image size, never a constant. A value that cannot be told SHALL be null, the image still sent. `inspect_trace` SHALL report the same for a screenshot it sends inline. `observe_device` and `act_on_device` SHALL describe the conversion.
 
 #### Scenario: Image at half the screen's size
 - **WHEN** the screen is 1080 x 2400 and the screenshot sent is a 540 x 1200 PNG
@@ -698,8 +702,8 @@ Every screenshot `observe`, `act` and `wait_for` send SHALL come with the image'
 - **WHEN** the image's width and height give factors that differ by more than 1%
 - **THEN** its width and height are reported and scale is null
 
-#### Scenario: Screenshot of act and wait_for
-- **WHEN** act or wait_for is called with includeScreenshot
+#### Scenario: Screenshot of act_on_device and wait_for_condition
+- **WHEN** act_on_device or wait_for_condition is called with includeScreenshot
 - **THEN** its screenshot comes with width, height and scale too
 
 #### Scenario: Screenshot of a trace step
@@ -715,7 +719,7 @@ A screenshot over the inline limit (1.5 MiB) SHALL be taken once more at JPEG qu
 
 #### Scenario: Driver without a lower quality
 - **WHEN** the screenshot is over the limit and the driver cannot take it at a lower quality
-- **THEN** no screenshot is sent and the note says so, naming the element list and ui_tree
+- **THEN** no screenshot is sent and the note says so, naming the element list and get_ui_tree
 
 #### Scenario: Still over the limit
 - **WHEN** the screenshot taken again is still over the limit, or taking it fails
@@ -726,14 +730,14 @@ A screenshot over the inline limit (1.5 MiB) SHALL be taken once more at JPEG qu
 - **THEN** no screenshot is sent
 
 #### Scenario: Not going to be sent
-- **WHEN** observe decides on its own not to send the screenshot
+- **WHEN** observe_device decides on its own not to send the screenshot
 - **THEN** the driver is not asked for it again
 
-### Requirement: Automatic screenshot in observe
-`observe` with `includeScreenshot` left out SHALL send the screenshot when the session has sent none yet, when the foreground app is not the one the last screenshot the session sent showed (whichever tool sent it), and when the element list is sparse; otherwise the element list alone. `screenshot.note` SHALL say why it was sent, or that it was not and to pass `includeScreenshot: true`. `true` SHALL always send it and `false` never. `act` and `wait_for` SHALL send one only when asked.
+### Requirement: Automatic screenshot in observe_device
+`observe_device` without `includeScreenshot` SHALL send the screenshot when the session has sent none yet, when the foreground app is not the one its last screenshot showed (whichever tool sent it), and when the element list is sparse; otherwise the element list alone. `screenshot.note` SHALL say why it was sent, or that it was not and to pass `includeScreenshot: true`. `true` SHALL always send it and `false` never. `act_on_device` and `wait_for_condition` SHALL send one only when asked.
 
 #### Scenario: First observation
-- **WHEN** a session's first observe leaves includeScreenshot out
+- **WHEN** a session's first observe_device leaves includeScreenshot out
 - **THEN** the screenshot is sent and the note says it is the first, and when later ones come
 
 #### Scenario: List that describes the screen
@@ -741,7 +745,7 @@ A screenshot over the inline limit (1.5 MiB) SHALL be taken once more at JPEG qu
 - **THEN** no image is sent, and the note says to pass includeScreenshot true to get it
 
 #### Scenario: Foreground app changed
-- **WHEN** another app has come to the front since the last screenshot, even when act or wait_for observed it in between
+- **WHEN** another app has come to the front since the last screenshot, even when act_on_device or wait_for_condition observed it in between
 - **THEN** the screenshot is sent and the note names the app the last one showed
 
 #### Scenario: Sparse list
@@ -749,12 +753,12 @@ A screenshot over the inline limit (1.5 MiB) SHALL be taken once more at JPEG qu
 - **THEN** the screenshot is sent and the note says the list is sparse and to aim by the image
 
 #### Scenario: Asked for or refused
-- **WHEN** observe is called with includeScreenshot true, or false
+- **WHEN** observe_device is called with includeScreenshot true, or false
 - **THEN** the screenshot is always sent, or never, whatever the list says
 
 #### Scenario: Screenshot another tool sent
-- **WHEN** act sent a screenshot of the app and observe then leaves includeScreenshot out
-- **THEN** observe does not send the same app's screenshot again as a first one
+- **WHEN** act_on_device sent a screenshot of the app and observe_device then leaves includeScreenshot out
+- **THEN** observe_device does not send the same app's screenshot again as a first one
 
 ### Requirement: Sparse element list
 The element list of an observation SHALL count as sparse when fewer than 5 of its listed elements carry a text, a label or a hint in the foreground app's own window. An id alone SHALL NOT count, nor on Android an element of another package's window (System UI, a keyboard), nor on iOS an element inside the status bar.
@@ -770,3 +774,79 @@ The element list of an observation SHALL count as sparse when fewer than 5 of it
 #### Scenario: System UI and the status bar
 - **WHEN** the only labelled elements belong to System UI or a keyboard on Android, or sit inside the status bar on iOS
 - **THEN** they do not count, and the list is sparse
+
+### Requirement: Tool names
+Every tool name SHALL be lower snake_case of two or more words, start with a verb and say what the tool acts on, so that it stays clear next to other servers' tools without the server's name: `get_app_logs`, not `logs`. The tools SHALL be the two always-on tools and the tools of the three tool groups, and no other.
+
+#### Scenario: Names say what they act on
+- **WHEN** a host lists the tools
+- **THEN** every name has at least two words, starts with a verb, and is `get_server_info`, `diagnose_setup` or a tool of a group
+
+### Requirement: Retired tool names
+The names twelve tools had before apiVersion 4 SHALL NOT be registered, under their own name or as an alias: `version` (now `get_server_info`), `diagnose` (`diagnose_setup`), `observe` (`observe_device`), `act` (`act_on_device`), `wait_for` (`wait_for_condition`), `ui_tree` (`get_ui_tree`), `logs` (`get_app_logs`), `network` (`get_network_requests`), `network_fault` (`set_network_faults`), `app_state` (`get_app_state`), `perf` (`get_app_performance`) and `record` (`record_screen`).
+
+#### Scenario: Retired name
+- **WHEN** a host calls `observe` (now `observe_device`), or any other name that was replaced
+- **THEN** the call fails as an unknown tool and nothing runs
+
+### Requirement: Texts name only registered tools
+Every text that points at a tool SHALL name a registered tool: titles, descriptions, argument descriptions, errors, hints, the server instructions, the skills, the docs and the specs. A test SHALL fail when one names a tool that is not registered, saying the name and where it is. An identifier that looks like a tool name and is none SHALL be on that test's explicit list.
+
+#### Scenario: Stale name in a text
+- **WHEN** a description, an error text, the server instructions, a skill or a doc page names a tool that is not registered
+- **THEN** the name test fails, saying the name and where it is
+
+### Requirement: Tool groups
+`get_server_info` and `diagnose_setup` SHALL always be exposed; the other tools form three groups: `tests` (`list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace`), `device` (`list_devices`, `acquire_device`, `observe_device`, `act_on_device`, `wait_for_condition`, `get_ui_tree`, `install_app`, `save_as_test`, `release_device`) and `debug` (`get_app_logs`, `get_network_requests`, `set_network_faults`, `get_app_state`, `get_app_performance`, `record_screen`, `export_bug_report`).
+
+#### Scenario: Default
+- **WHEN** the server starts with no group selection
+- **THEN** `tools/list` holds all 23 tools: the two always-on tools, then the tests, device and debug groups
+
+### Requirement: Tool group selection
+The user SHALL choose the tool groups when the server starts, and every group SHALL be enabled by default. `debug` SHALL need `device`: a selection with `debug` and without `device` SHALL be refused. A tool outside the enabled groups SHALL NOT be registered. The tool list SHALL stay the same for the life of the server process, and the server SHALL NOT announce a changed tool list.
+
+#### Scenario: Tests only
+- **WHEN** the server starts with the `tests` group alone
+- **THEN** `tools/list` holds exactly `get_server_info`, `diagnose_setup` and the five tools of the tests group
+
+#### Scenario: Tool of a disabled group
+- **WHEN** the server runs with the `tests` group alone and a host calls `acquire_device`
+- **THEN** the call fails as an unknown tool and no device is leased
+
+#### Scenario: Debug without device
+- **WHEN** the selection is `debug`, or `tests` and `debug`
+- **THEN** it is refused, saying that debug needs device and what to write instead
+
+### Requirement: Text follows the enabled groups
+What the server says SHALL fit the tools it exposes. The server instructions SHALL describe only the enabled groups and, when a group is disabled, SHALL say in one sentence which groups are off and that the user enables them with `--tools` in the server's entry. No title, description or argument description of an exposed tool, and no part of the instructions, SHALL name a tool that is not exposed: a pointer at a tool of a disabled group SHALL be left out.
+
+#### Scenario: Instructions of a narrowed server
+- **WHEN** the server runs with the `tests` group alone
+- **THEN** its instructions describe the run tools, name no device or debug tool, and say that the device and debug groups are off and that the user enables them with `--tools` in the server's entry
+
+#### Scenario: No pointer at a missing tool
+- **WHEN** a host lists the tools of any valid selection of groups
+- **THEN** every tool that a title, a description, an argument description or the server instructions names is in the list
+
+### Requirement: Server info reports the tool groups
+`get_server_info` SHALL return `groups`, every group with its name, whether it is enabled and its tools, and `tools`, the names of the tools the server exposes.
+
+#### Scenario: Server info reports the groups
+- **WHEN** a host calls get_server_info on a server that runs with the `tests` and `device` groups
+- **THEN** `groups` lists tests and device as enabled and debug as disabled, each with its tools, and `tools` holds the exposed names
+
+### Requirement: Installer writes the tool groups
+`apollo-run mcp install --tools <list>` SHALL write `--tools` with the selected groups into the entry's arguments for every client, and no `--tools` when every group is selected. Installing again with another selection SHALL update the entry. A selection that `mcp serve` refuses SHALL be refused before anything is written. `uninstall` SHALL remove the entry whatever its `--tools`.
+
+#### Scenario: Narrowed entry
+- **WHEN** the user runs install with `--tools tests`
+- **THEN** the entry's arguments end the server command with `--tools tests`, and `--dry-run` shows the same without writing
+
+#### Scenario: Another selection
+- **WHEN** the entry holds `--tools tests` and the user installs again with `--tools tests,device`, or with no `--tools`
+- **THEN** the entry is updated to that selection (no `--tools` for all groups) and every other byte of the file is unchanged
+
+#### Scenario: Uninstall
+- **WHEN** the entry holds `--tools tests` and the user runs uninstall
+- **THEN** the entry is removed

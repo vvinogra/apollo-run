@@ -136,7 +136,7 @@ const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no PO
 const SIGNAL_EXIT: Record<ShutdownSignal, number> = { SIGHUP: EXIT_SIGHUP, SIGINT: EXIT_SIGINT, SIGTERM: EXIT_SIGTERM };
 
 for (const mode of ['legacy', 'modern'] as const) {
-  test(`a stdio client (${mode} era) lists tools and calls version`, TIMEOUT, async (t) => {
+  test(`a stdio client (${mode} era) lists tools and calls get_server_info`, TIMEOUT, async (t) => {
     const cwd = workspace(t);
     const stderr = new PassThrough();
     let log = '';
@@ -156,7 +156,7 @@ for (const mode of ['legacy', 'modern'] as const) {
       tools.map((tool) => tool.name),
       BUILTIN_TOOLS.map((tool) => tool.name),
     );
-    const result = await client.callTool({ name: 'version', arguments: {} });
+    const result = await client.callTool({ name: 'get_server_info', arguments: {} });
     assert.equal(result.isError, undefined);
     const out = result.structuredContent as { version: string; workspace: { root: string } | null };
     assert.equal(out.version, PACKAGE_INFO.version);
@@ -179,8 +179,8 @@ test('stdout carries only JSON-RPC; logs go to stderr; no secret is echoed', TIM
   assert.deepEqual((init.result as { serverInfo: unknown }).serverInfo, { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' });
   child.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   child.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  child.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'version', arguments: {} } });
-  child.send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'version', arguments: { apiKey: SECRET } } });
+  child.send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_server_info', arguments: {} } });
+  child.send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_server_info', arguments: { apiKey: SECRET } } });
   child.send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'no_such_tool', arguments: {} } });
   const [list, call, bad, missing] = await Promise.all([child.response(2), child.response(3), child.response(4), child.response(5)]);
   assert.deepEqual(

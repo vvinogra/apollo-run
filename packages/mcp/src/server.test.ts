@@ -11,6 +11,7 @@ import { envSecretRedactor, isSecretEnvName, secretRedactor } from './redaction.
 import { defineTool, InflightCalls, type AnyTool } from './registry.js';
 import { RunService } from './runs.js';
 import { createServer, type ServerBaseDeps, type ServerDeps } from './server.js';
+import { BUILTIN_TOOLS } from './tools/index.js';
 
 const SECRET = 'sk-test-0123456789abcdef';
 
@@ -58,17 +59,17 @@ function text(result: Awaited<ReturnType<Client['callTool']>>): string {
   return first.text;
 }
 
-test('serverInfo comes from package.json; tools/list shows version with strict input and output schemas', async (t) => {
+test('serverInfo comes from package.json; tools/list shows get_server_info with strict input and output schemas', async (t) => {
   const { client } = await connect(t);
   assert.deepEqual(client.getServerVersion(), { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' });
   assert.equal(PACKAGE_INFO.name, '@apollo-run/mcp');
   const { tools } = await client.listTools();
-  const version = tools.find((tool) => tool.name === 'version');
-  assert.ok(version, 'version tool is listed');
-  assert.equal(version.inputSchema.additionalProperties, false);
-  assert.ok(version.outputSchema, 'output schema is advertised');
-  assert.deepEqual(version.annotations, {
-    title: 'apollo-run version',
+  const info = tools.find((tool) => tool.name === 'get_server_info');
+  assert.ok(info, 'get_server_info is listed');
+  assert.equal(info.inputSchema.additionalProperties, false);
+  assert.ok(info.outputSchema, 'output schema is advertised');
+  assert.deepEqual(info.annotations, {
+    title: 'apollo-run server info',
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
@@ -76,29 +77,34 @@ test('serverInfo comes from package.json; tools/list shows version with strict i
   });
 });
 
-test('version reports the workspace found from cwd, like the CLI', async (t) => {
+test('get_server_info reports the workspace found from cwd, like the CLI', async (t) => {
   const root = tempDir(t);
   mkdirSync(path.join(root, '.apollo'));
   const nested = path.join(root, 'app', 'src');
   mkdirSync(nested, { recursive: true });
   const { client } = await connect(t, { cwd: nested });
-  const result = await client.callTool({ name: 'version', arguments: {} });
+  const result = await client.callTool({ name: 'get_server_info', arguments: {} });
   assert.equal(result.isError, undefined);
   assert.deepEqual(result.structuredContent, {
     name: PACKAGE_INFO.name,
     version: PACKAGE_INFO.version,
-    apiVersion: 3,
+    apiVersion: 4,
     node: process.versions.node,
-    tools: ['version', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace', 'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_bug_report', 'network_fault', 'app_state', 'perf', 'diagnose'],
+    tools: BUILTIN_TOOLS.map((tool) => tool.name),
+    groups: [
+      { name: 'tests', enabled: true, tools: ['list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'] },
+      { name: 'device', enabled: true, tools: ['list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'wait_for_condition', 'get_ui_tree', 'install_app', 'save_as_test', 'release_device'] },
+      { name: 'debug', enabled: true, tools: ['get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report'] },
+    ],
     workspace: { root, testsDir: path.join(root, '.apollo', 'tests') },
   });
   assert.deepEqual(JSON.parse(text(result)), result.structuredContent);
 });
 
-test('version without a workspace: workspace null and the reason, not a tool error', async (t) => {
+test('get_server_info without a workspace: workspace null and the reason, not a tool error', async (t) => {
   const dir = tempDir(t);
   const { client } = await connect(t, { cwd: dir, home: dir });
-  const result = await client.callTool({ name: 'version', arguments: {} });
+  const result = await client.callTool({ name: 'get_server_info', arguments: {} });
   assert.equal(result.isError, undefined);
   const out = result.structuredContent as { workspace: unknown; workspaceProblem?: string };
   assert.equal(out.workspace, null);
@@ -107,7 +113,7 @@ test('version without a workspace: workspace null and the reason, not a tool err
 
 test('unknown arguments are an input error the model can read', async (t) => {
   const { client } = await connect(t);
-  const result = await client.callTool({ name: 'version', arguments: { path: '/etc' } });
+  const result = await client.callTool({ name: 'get_server_info', arguments: { path: '/etc' } });
   assert.equal(result.isError, true);
   assert.match(text(result), /Unrecognized key/);
 });

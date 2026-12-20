@@ -43,4 +43,4 @@ injected Runner with argument arrays and timeouts, and the whole diagnosis has a
 what finished by then is returned, and each unfinished group adds a `<group>-timed-out` check. With
 `debug` it logs the workspace and models config it loaded and every host command with its exit code and time. The
 report's first key is `schemaVersion` (1), under the same compatibility rule as `summary.json`.
-`apollo-run doctor` and the MCP `diagnose` tool call it.
+`apollo-run doctor` and the MCP `diagnose_setup` tool call it.

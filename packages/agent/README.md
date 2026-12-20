@@ -2,7 +2,7 @@
 
 The agent loop: it runs one plain-language test step on a device. Requirements:
 `openspec/specs/agent-loop/spec.md`. The runner calls `runFlashStep` for every action step of a
-test (both profiles go through it), and the MCP server's host-agent `observe` and `act` tools reuse
+test (both profiles go through it), and the MCP server's host-agent `observe_device` and `act_on_device` tools reuse
 its observation format, action schema and policy.
 
 ## The loop

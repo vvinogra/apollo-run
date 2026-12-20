@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { StructuredLlm } from '@apollo-run/agent';
 import type { DevicePool, SignalCleanup } from '@apollo-run/devices';
+import type { ToolGroup } from '@apollo-run/mcp';
 import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
 import type { ReportServer, ServeReportOptions } from '@apollo-run/report-web';
 import type { DoctorOptions, DoctorReport, RunFromOptionsDeps, SuiteTestOptions } from '@apollo-run/runner';
@@ -59,10 +60,11 @@ export interface CliDeps {
   /** Least time between two writes of summary.json while a run goes (tests: 0, a write after every test). Default: the runner's. */
   liveSummaryIntervalMs?: number;
   /**
-   * `apollo-run mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
-   * server owns the process from then on and exits it itself, so the default never resolves.
+   * `apollo-run mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`, with
+   * the tools of `toolGroups` (`--tools`). The server owns the process from then on and exits it
+   * itself, so the default never resolves.
    */
-  serveMcp?(cwd: string): Promise<number>;
+  serveMcp?(cwd: string, toolGroups: readonly ToolGroup[]): Promise<number>;
   /** For `apollo-run mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
   platform?: NodeJS.Platform;
   nodePath?: string;
@@ -83,9 +85,9 @@ function defaultDeps(): CliDeps {
     stderr: process.stderr,
     signals: process,
     exit: (code) => process.exit(code),
-    serveMcp: async (cwd) => {
+    serveMcp: async (cwd, toolGroups) => {
       const { serveMcpProcess } = await import('@apollo-run/mcp');
-      serveMcpProcess({ cwd });
+      serveMcpProcess({ cwd, toolGroups });
       return new Promise<number>(() => {});
     },
     platform: process.platform,

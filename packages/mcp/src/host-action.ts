@@ -1,8 +1,8 @@
 /**
- * One action of `act`. Two views of the planner's action schema (`ACTION_VARIANTS`), both built
+ * One action of `act_on_device`. Two views of the planner's action schema (`ACTION_VARIANTS`), both built
  * from it, so a new planner action reaches the host in both or does not build:
  *
- * - `HostActionArg`, what `tools/list` shows as `act`'s `action`: one flat object. `type` is an enum
+ * - `HostActionArg`, what `tools/list` shows as `act_on_device`'s `action`: one flat object. `type` is an enum
  *   of the action types and every other field is defined once and optional, its description naming
  *   the action types that use it. No `oneOf`, `anyOf`, `allOf`, `const` or `$ref`: clients pass
  *   such a schema to their model unchanged, where a 22-variant union is rewritten, cut or dropped
@@ -36,7 +36,7 @@ const PermissionEntries = z
   .max(50);
 
 /**
- * What `act`'s schema says about each action. The planner's own descriptions (ACTION_VARIANTS) are
+ * What `act_on_device`'s schema says about each action. The planner's own descriptions (ACTION_VARIANTS) are
  * prompt text for a model that works toward a test's goal and copies `${secrets.*}` placeholders;
  * the host agent drives the device itself, has no goal on this side and may use no placeholder
  * (placeholderRefusal), so it gets its own: what the action does, each of its fields by name (in
@@ -71,7 +71,7 @@ export const HOST_ACTION_DESCRIPTIONS: Readonly<Record<ActionIntentType, string>
     '[{"permission":"camera","state":"grant"}]. Needs the set-permissions opt-in.',
   set_network: 'Turn the device network off (`mode` offline) or back on (online). Needs the device-settings opt-in.',
   biometric: 'Answer a fingerprint / Face ID prompt on an emulator or simulator: `result` match succeeds, no_match fails. Needs the biometrics opt-in.',
-  wait: 'Wait `seconds` (at most 30; not a device action). To wait for a log line, a request or an element, use wait_for.',
+  wait: 'Wait `seconds` (at most 30; not a device action). To wait for a log line, a request or an element, use wait_for_condition.',
 };
 
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;
@@ -109,7 +109,7 @@ export const HOST_FIELD_DESCRIPTIONS: Readonly<Record<HostActionField, string>> 
 };
 
 /**
- * One valid action of each type, as `act`'s `action`: what an `invalid:` answer shows. Keyed by
+ * One valid action of each type, as `act_on_device`'s `action`: what an `invalid:` answer shows. Keyed by
  * every action type; `host-action.test.ts` checks that each passes its own rule.
  */
 export const HOST_ACTION_EXAMPLES: Readonly<Record<ActionIntentType, Readonly<Record<string, unknown>>>> = {
@@ -243,7 +243,7 @@ function flatField(field: HostActionField): z.ZodType {
       if (values.length > 0) return z.enum(values as [string, ...string[]]);
     }
   }
-  throw new Error(`act: the flat schema cannot carry the action field "${field}" (${kinds.join(' and ')}): give it a type in flatField`);
+  throw new Error(`act_on_device: the flat schema cannot carry the action field "${field}" (${kinds.join(' and ')}): give it a type in flatField`);
 }
 
 /**
@@ -261,7 +261,7 @@ export const HOST_ACTION_SHAPE: Readonly<Record<string, z.ZodType>> = {
 
 /**
  * One action as the agent gives it and `tools/list` shows it: one flat strict object
- * (HOST_ACTION_SHAPE). The schema of `act`'s `action`, and of each item where a tool takes several.
+ * (HOST_ACTION_SHAPE). The schema of `act_on_device`'s `action`, and of each item where a tool takes several.
  * It says which fields exist and their kinds; `hostAction` then checks the action against its
  * type's rule.
  */
@@ -272,13 +272,13 @@ const quoted = (names: readonly string[]): string => names.map((name) => `\`${na
 
 /**
  * The `invalid` error of an action that does not fit its type: the type, what is wrong, and a valid
- * one. With `session` (a call with one action) the example is the whole `act` call; without, the
+ * one. With `session` (a call with one action) the example is the whole `act_on_device` call; without, the
  * action alone, for a caller that checks one action of several.
  */
 export function invalidAction(type: ActionIntentType, problem: string, session?: string): ToolError {
   const action = HOST_ACTION_EXAMPLES[type];
   const example = session === undefined ? `A valid ${type} action: ${JSON.stringify(action)}` : `A valid ${type} call: ${JSON.stringify({ session, action })}`;
-  return new ToolError('invalid', `act ${type}: ${problem}. ${example}`);
+  return new ToolError('invalid', `act_on_device ${type}: ${problem}. ${example}`);
 }
 
 /** A schema's issues as one line: each with its field, unless the message names it itself (the planner's range checks do). */
@@ -314,14 +314,14 @@ function strictTarget(field: string, value: unknown, fail: (problem: string) => 
  * type's rule. Refused as `invalid` when a field is given that the type does not use, one it needs
  * is missing, a target is not an index or a point, or a value fails the planner's own check (a
  * range, an empty string, a mode of the other action): the message names the action type and the
- * field, and ends with a valid action of that type (the whole `act` call when `session` is given).
+ * field, and ends with a valid action of that type (the whole `act_on_device` call when `session` is given).
  * Pure: it looks at no session and no device, so a tool that takes several actions can check each
  * before anything is performed.
  */
 export function hostAction(args: Readonly<Record<string, unknown>>, session?: string): HostAction {
   const type = args.type as ActionIntentType;
   const variant = HOST_VARIANTS.get(type);
-  if (!variant) throw new ToolError('invalid', `act: "${String(args.type)}" is not an action type; the types are ${HOST_ACTION_TYPES.join(', ')}`);
+  if (!variant) throw new ToolError('invalid', `act_on_device: "${String(args.type)}" is not an action type; the types are ${HOST_ACTION_TYPES.join(', ')}`);
   const fail = (problem: string): never => {
     throw invalidAction(type, problem, session);
   };

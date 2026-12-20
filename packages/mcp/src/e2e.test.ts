@@ -27,10 +27,12 @@ const API_KEY = 'sk-e2e-must-never-appear-0123456789';
 const TIMEOUT = { timeout: 30_000 };
 const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no POSIX signals' };
 
-/** Every tool a host sees, in order (BUILTIN_TOOLS is checked against it too). */
+/** Every tool a host sees, in order: the two always-on tools, then the tests, device and debug groups (BUILTIN_TOOLS is checked against it too). */
 const EXPECTED_TOOLS = [
-  'version', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace',
-  'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_bug_report', 'network_fault', 'app_state', 'perf', 'diagnose',
+  'get_server_info', 'diagnose_setup',
+  'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace',
+  'list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'wait_for_condition', 'get_ui_tree', 'install_app', 'save_as_test', 'release_device',
+  'get_app_logs', 'get_network_requests', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report',
 ];
 
 const FILES: Record<string, string> = {
@@ -128,10 +130,13 @@ interface Server {
   pool: () => PoolEntry[];
 }
 
-/** Spawn the server in `ws`, its pool `devices` emulators, and connect the official client to it (initialize, initialized). */
-async function serve(t: TestContext, ws: Workspace, devices = 1): Promise<Server> {
+/**
+ * Spawn the server in `ws`, its pool `devices` emulators, and connect the official client to it
+ * (initialize, initialized). `tools` is its `--tools` value (the tool groups it exposes; none: all).
+ */
+async function serve(t: TestContext, ws: Workspace, devices = 1, tools?: string): Promise<Server> {
   const env: Record<string, string> = { PATH: process.env.PATH ?? '', HOME: ws.home, APP_PIN: PIN, OPENAI_API_KEY: API_KEY };
-  const args = [FIXTURE_BIN, '--workspace', ws.root, '--home', ws.home, '--log', ws.log, '--devices', String(devices)];
+  const args = [FIXTURE_BIN, '--workspace', ws.root, '--home', ws.home, '--log', ws.log, '--devices', String(devices), ...(tools ? ['--tools', tools] : [])];
   const proc = spawn(process.execPath, args, {
     cwd: ws.root,
     env,
@@ -201,7 +206,7 @@ function assertNoSecret(s: Server): void {
   for (const value of [PIN, API_KEY]) assert.ok(!all.includes(value), `${value} was sent`);
 }
 
-test('stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0', TIMEOUT, async (t) => {
+test('stdio e2e: initialize, tools/list with strict schemas, get_server_info and list_tests; stdout carries only JSON-RPC; stdin closed exits 0', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
   assert.deepEqual(s.client.getServerVersion(), { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' });
@@ -221,12 +226,12 @@ test('stdio e2e: initialize, tools/list with strict schemas, version and list_te
   const byName = Object.fromEntries(tools.map((x) => [x.name, x]));
   assert.equal(byName.run_tests!.inputSchema.required, undefined);
   assert.deepEqual(byName.inspect_trace!.inputSchema.required, ['runId', 'testId']);
-  assert.deepEqual(byName.act!.inputSchema.required, ['session'], 'action or actions: checked when called');
+  assert.deepEqual(byName.act_on_device!.inputSchema.required, ['session'], 'action or actions: checked when called');
 
-  const { out: version } = await call<{ name: string; version: string; workspace: { root: string } | null; tools: string[] }>(s, 'version', {});
-  assert.equal(version.version, PACKAGE_INFO.version);
-  assert.equal(version.workspace?.root, ws.root);
-  assert.deepEqual(version.tools, EXPECTED_TOOLS);
+  const { out: info } = await call<{ name: string; version: string; workspace: { root: string } | null; tools: string[] }>(s, 'get_server_info', {});
+  assert.equal(info.version, PACKAGE_INFO.version);
+  assert.equal(info.workspace?.root, ws.root);
+  assert.deepEqual(info.tools, EXPECTED_TOOLS);
 
   const { out: listed } = await call<{ tests: { id: string; tags: string[] }[]; suites: string[]; env: string; problems: unknown[] }>(s, 'list_tests', {});
   assert.deepEqual(listed.tests.map((x) => x.id), ['fail', 'pass', 'secret', 'slow']);
@@ -241,6 +246,48 @@ test('stdio e2e: initialize, tools/list with strict schemas, version and list_te
   assert.match(s.stderr(), /serving MCP on stdio/);
   assert.match(s.stderr(), /shutting down: stdin closed/);
   assert.deepEqual(s.pool(), [], 'no device pool was needed');
+  assertNoSecret(s);
+});
+
+test('stdio e2e: a server started with --tools tests serves the tests group and the two always-on tools, runs a test, and knows no device tool', TIMEOUT, async (t) => {
+  const ws = workspace(t);
+  const s = await serve(t, ws, 1, 'tests');
+  const expected = ['get_server_info', 'diagnose_setup', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace'];
+  const { tools } = await s.client.listTools();
+  assert.deepEqual(tools.map((x) => x.name), expected);
+  assert.deepEqual(expected, EXPECTED_TOOLS.slice(0, 7), 'the first seven of the full list');
+
+  // The instructions describe what is there, and say once what is off and who turns it on.
+  const instructions = s.client.getInstructions() ?? '';
+  assert.match(instructions, /`run_tests`/);
+  assert.match(instructions, /The device \([^)]*\) and debug \([^)]*\) tool groups are off on this server: the user turns them on with `--tools` in this server's entry of the MCP client's config\./);
+  for (const tool of EXPECTED_TOOLS.slice(7)) assert.ok(!instructions.includes(tool), `${tool} is not named`);
+
+  const { out: info } = await call<{ tools: string[]; groups: { name: string; enabled: boolean; tools: string[] }[] }>(s, 'get_server_info', {});
+  assert.deepEqual(info.tools, expected);
+  assert.deepEqual(info.groups.map((g) => [g.name, g.enabled]), [['tests', true], ['device', false], ['debug', false]]);
+  assert.deepEqual(info.groups.flatMap((g) => g.tools), EXPECTED_TOOLS.slice(2), 'the tools of every group, on or off');
+
+  // A tool of a group that is off is not registered: the protocol's unknown-tool error, no device leased.
+  for (const name of ['acquire_device', 'observe_device', 'get_app_logs']) {
+    await assert.rejects(
+      s.client.callTool({ name, arguments: {} }),
+      (err: unknown) => err instanceof Error && (err as { code?: number }).code === -32602 && err.message.includes(`Tool ${name} not found`),
+      name,
+    );
+  }
+  assert.deepEqual(s.pool(), []);
+
+  // What is on works as on a full server: a run from start to verdict.
+  const { out: started } = await call<RunStatus>(s, 'run_tests', { tests: ['pass'] });
+  const status = await untilDone(s, started.runId);
+  assert.equal(status.outcome, 'passed');
+  assert.deepEqual(s.pool().filter((e) => e.event === 'acquire' || e.event === 'release').map((e) => e.event), ['acquire', 'release']);
+
+  await s.client.close();
+  assert.deepEqual(await s.exited, { code: EXIT_OK, signal: null });
+  assert.deepEqual(s.transport.notJsonRpc, [], 'every stdout line is a JSON-RPC message');
+  assert.match(s.stderr(), /serving MCP on stdio \(tool groups: tests\)/);
   assertNoSecret(s);
 });
 
@@ -318,7 +365,7 @@ test('stdio e2e: an unknown argument is a tool error and the tool does not run',
   const ws = workspace(t);
   const s = await serve(t, ws);
   await refused(s, 'run_tests', { tests: ['pass'], allow: { other_apps: true } }, /allow|nrecognized|unknown/i);
-  await refused(s, 'version', { verbose: true }, /verbose|nrecognized|unknown/i);
+  await refused(s, 'get_server_info', { verbose: true }, /verbose|nrecognized|unknown/i);
   await refused(s, 'acquire_device', { app: SHOP_APP, force: true }, /force|nrecognized|unknown/i);
   // Nothing ran: no run, no device, no run dir.
   await refused(s, 'get_run', {}, /no run/i);
@@ -353,10 +400,10 @@ interface Check {
   platform: string | null;
 }
 
-test('stdio e2e: diagnose on a host with no adb says so and how to install it', TIMEOUT, async (t) => {
+test('stdio e2e: diagnose_setup on a host with no adb says so and how to install it', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  const { out } = await call<{ ok: boolean; checks: Check[]; next: string }>(s, 'diagnose', { platform: 'android' });
+  const { out } = await call<{ ok: boolean; checks: Check[]; next: string }>(s, 'diagnose_setup', { platform: 'android' });
   const byId = Object.fromEntries(out.checks.map((c) => [c.id, c]));
   assert.equal(out.ok, false);
   assert.equal(byId.adb?.status, 'fail');
@@ -365,7 +412,7 @@ test('stdio e2e: diagnose on a host with no adb says so and how to install it', 
   assert.match(out.next, /Fix the failed checks/);
   assert.equal(out.checks.filter((c) => c.platform === 'ios').length, 0);
   for (const c of out.checks) assert.ok(['ok', 'warn', 'fail', 'skip'].includes(c.status), `${c.id}: ${c.status}`);
-  assert.deepEqual(s.pool(), [], 'diagnose leases no device');
+  assert.deepEqual(s.pool(), [], 'diagnose_setup leases no device');
   await s.client.close();
   assert.deepEqual(await s.exited, { code: EXIT_OK, signal: null });
   assertNoSecret(s);
@@ -384,7 +431,7 @@ function indexOf(elements: string, needle: string): number {
   return Number(/^\[(\d+)\]/.exec(line)![1]);
 }
 
-test('stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release', TIMEOUT, async (t) => {
+test('stdio e2e: host mode drives the fake device with no model: acquire_device, observe_device, act_on_device, a placeholder refused, release_device', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
   const { out: listed } = await call<{ devices: { id: string; state: string; inUse: string | null }[] }>(s, 'list_devices', {});
@@ -394,22 +441,22 @@ test('stdio e2e: host mode drives the fake device with no model: acquire, observ
   assert.equal(acquired.device.id, 'emulator-5554');
   assert.deepEqual(acquired.appIds, [SHOP_APP]);
 
-  const { out: seen, result } = await call<Observed>(s, 'observe', { session });
+  const { out: seen, result } = await call<Observed>(s, 'observe_device', { session });
   assert.equal(seen.observation.foregroundApp, SHOP_APP);
   assert.match(seen.observation.elements, /"Count: 0"/);
   assert.equal(seen.screenshot?.sent, true);
   assert.equal(images(result).length, 1, 'the screenshot is an image block');
 
   const next = indexOf(seen.observation.elements, '"Next"');
-  const { out: tapped } = await call<{ performed: string[]; error: string | null; observation: Observed['observation'] }>(s, 'act', { session, action: { type: 'tap', target: { index: next } } });
+  const { out: tapped } = await call<{ performed: string[]; error: string | null; observation: Observed['observation'] }>(s, 'act_on_device', { session, action: { type: 'tap', target: { index: next } } });
   assert.equal(tapped.error, null);
   assert.equal(tapped.performed.length, 1);
   assert.match(tapped.observation.elements, /"Count: 1"/);
 
   // Host mode types no secrets: refused before anything reaches the device.
   const pin = indexOf(tapped.observation.elements, 'hint="PIN"');
-  await refused(s, 'act', { session, action: { type: 'input_text', text: '${secrets.pin}', target: { index: pin } } }, /run_tests/);
-  const { out: after } = await call<Observed>(s, 'observe', { session, includeScreenshot: false });
+  await refused(s, 'act_on_device', { session, action: { type: 'input_text', text: '${secrets.pin}', target: { index: pin } } }, /run_tests/);
+  const { out: after } = await call<Observed>(s, 'observe_device', { session, includeScreenshot: false });
   assert.doesNotMatch(after.observation.elements, /secrets|\*\*\*/, 'nothing was typed');
 
   // A run cannot take the device the session holds.
@@ -418,7 +465,7 @@ test('stdio e2e: host mode drives the fake device with no model: acquire, observ
   const { out: released } = await call<{ device: string | null }>(s, 'release_device', { session });
   assert.equal(released.device, 'emulator-5554');
   assert.deepEqual(s.pool().map((e) => e.event), ['createPool', 'acquire', 'release']);
-  await refused(s, 'observe', { session }, /has ended/);
+  await refused(s, 'observe_device', { session }, /has ended/);
   await s.client.close();
   assert.deepEqual(await s.exited, { code: EXIT_OK, signal: null });
   assert.equal(s.pool().at(-1)?.event, 'releaseAll');
@@ -446,7 +493,7 @@ test('stdio e2e: SIGTERM with a run and a host session open: both end, their dev
   // Two devices: the host session holds one, the run gets the other.
   const s = await serve(t, ws, 2);
   const { out: acquired } = await call<{ session: string; device: { id: string } }>(s, 'acquire_device', { app: SHOP_APP });
-  await call<Observed>(s, 'observe', { session: acquired.session, includeScreenshot: false });
+  await call<Observed>(s, 'observe_device', { session: acquired.session, includeScreenshot: false });
   const { out: started } = await call<RunStatus>(s, 'run_tests', { tests: ['slow'] });
   await untilRun(s, started.runId, 'the slow step to run', (x) => x.progress.running.length > 0);
   s.proc.kill('SIGTERM');

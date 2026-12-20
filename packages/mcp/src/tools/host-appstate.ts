@@ -1,8 +1,9 @@
 /**
- * Host-agent tools that look inside the session app: `app_state` reads its own data (files,
- * preferences, text files, a read-only SQLite query; `../host-appstate.ts`) and `perf` its frame
- * statistics and memory (`../host-perf.ts`). `app_state` is read-only; `perf` is not, because its
- * `reset` clears the app's frame counters on the device (nothing else changes).
+ * Host-agent tools that look inside the session app: `get_app_state` reads its own data (files,
+ * preferences, text files, a read-only SQLite query; `../host-appstate.ts`) and
+ * `get_app_performance` its frame statistics and memory (`../host-perf.ts`). `get_app_state` is
+ * read-only; `get_app_performance` is not, because its `reset` clears the app's frame counters on
+ * the device (nothing else changes).
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
@@ -18,12 +19,13 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
+  toolNames: ctx.toolNames,
 });
 
 const Entry = z.object({ name: z.string(), type: z.enum(['file', 'dir', 'link', 'other']), size: z.number().nullable(), modified: z.string().nullable() });
 
-export const appStateTool = defineTool({
-  name: 'app_state',
+export const getAppStateTool = defineTool({
+  name: 'get_app_state',
   title: 'Read the host session app\'s own data',
   description:
     'Read (never write) what the session\'s app stored. `kind` files lists a directory of its data directory (default: the ' +
@@ -76,13 +78,13 @@ export const appStateTool = defineTool({
   },
 });
 
-export const perfTool = defineTool({
-  name: 'perf',
+export const getAppPerformanceTool = defineTool({
+  name: 'get_app_performance',
   title: 'Frame statistics and memory of the host session app',
   description:
     'The session app\'s rendering and memory. Android: frames rendered, janky frames and their share, frame-time percentiles, ' +
-    'and total PSS memory in KB. iOS simulator: memory only (frames is null). To measure an interaction: perf with reset: true, ' +
-    'act (scroll, open a screen), then perf.',
+    'and total PSS memory in KB. iOS simulator: memory only (frames is null). To measure an interaction: call it with reset: true, ' +
+    'use act_on_device (scroll, open a screen), then call it again.',
   input: z.object({
     session: SessionArg,
     reset: z.boolean().optional().describe('Clear the frame statistics first; the result is the new baseline (default false)'),

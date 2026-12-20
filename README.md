@@ -24,9 +24,9 @@ apollo-run init                                             # in your app's repo
 apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
-Restart your agent and ask it to call `diagnose`, which checks the machine and tells you how to fix whatever is missing. apollo-run installs its driver on the device by itself the first time.
+Restart your agent and ask it to call `diagnose_setup`, which checks the machine and tells you how to fix whatever is missing. apollo-run installs its driver on the device by itself the first time.
 
-`mcp install` adds an `apollo` entry to your agent's user config and leaves the other entries alone. Use a global install rather than `npx`, because the entry points at the installed copy. To add the entry by hand, or to see each client's config file, read [docs/mcp.md](docs/mcp.md#set-it-up).
+`mcp install` adds an `apollo` entry to your agent's user config and leaves the other entries alone. Use a global install rather than `npx`, because the entry points at the installed copy. Every tool is exposed by default; `--tools tests` (or `device`, or `tests,device`) gives the agent fewer to load, see [Fewer tools](docs/mcp.md#fewer-tools). To add the entry by hand, or to see each client's config file, read [docs/mcp.md](docs/mcp.md#set-it-up).
 
 ## MCP tools
 
@@ -38,17 +38,17 @@ Your agent can work in two ways, and it picks whichever fits the task. In host m
 | --- | --- |
 | `list_devices` | Lists devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Leases a device for the session and starts capturing logs (and network traffic, if asked) |
-| `observe` | Returns the screen as a numbered list of elements, with a screenshot when it helps |
-| `act` | Performs one action: tap, type, swipe, back, launch. Anything beyond your app needs your opt-in |
-| `wait_for` | Waits up to 60 s for a log line, a request, or an element to appear or go away |
-| `logs` | Returns the app's own log lines, with crashes and ANRs pulled out and secrets masked |
-| `ui_tree` | Returns the full view hierarchy |
-| `network` | Lists the app's HTTP(S) requests |
-| `network_fault` | Makes matching requests fail or slow down (opt-in) |
-| `app_state` | Reads the app's stored files, preferences and SQLite data, without writing anything |
-| `perf` | Reports frame timings and memory use |
+| `observe_device` | Returns the screen as a numbered list of elements, with a screenshot when it helps |
+| `act_on_device` | Performs one action: tap, type, swipe, back, launch. Anything beyond your app needs your opt-in |
+| `wait_for_condition` | Waits up to 60 s for a log line, a request, or an element to appear or go away |
+| `get_app_logs` | Returns the app's own log lines, with crashes and ANRs pulled out and secrets masked |
+| `get_ui_tree` | Returns the full view hierarchy |
+| `get_network_requests` | Lists the app's HTTP(S) requests |
+| `set_network_faults` | Makes matching requests fail or slow down (opt-in) |
+| `get_app_state` | Reads the app's stored files, preferences and SQLite data, without writing anything |
+| `get_app_performance` | Reports frame timings and memory use |
 | `install_app` | Installs a new build of the app and relaunches it |
-| `record` | Starts or stops a screen recording |
+| `record_screen` | Starts or stops a screen recording |
 | `save_as_test` | Saves what the session did as a YAML test |
 | `export_bug_report` | Writes the session up as a Markdown bug report |
 | `release_device` | Gives the device back |
@@ -63,7 +63,7 @@ Your agent can work in two ways, and it picks whichever fits the task. In host m
 | `stop_run` | Cancels a run |
 | `inspect_trace` | Shows one test attempt step by step, with screenshots |
 
-**Both modes:** `diagnose` checks the machine, and `version` reports the server and tool versions.
+**Both modes:** `diagnose_setup` checks the machine, and `get_server_info` reports the server and tool versions and which tool groups are on.
 
 When a call fails, the message starts with a code (`busy`, `invalid`, `not_allowed` and so on) that tells the agent what to do next. The [MCP guide](docs/mcp.md) explains each tool, the skills, the opt-ins you control, and why this works better than letting the agent run `adb` itself. Arguments and limits for every tool are in [packages/mcp/README.md](packages/mcp/README.md).
 

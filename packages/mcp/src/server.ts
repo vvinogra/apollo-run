@@ -8,7 +8,8 @@ import { secretRedactor, type Redactor } from './redaction.js';
 import { InflightCalls, registerTools, type AnyTool } from './registry.js';
 import { RunService, type RunServiceOptions } from './runs.js';
 import { APP_CONTENT_INSTRUCTION } from './tools/app-content.js';
-import { BUILTIN_TOOLS } from './tools/index.js';
+import { checkToolGroups, TOOL_GROUPS, type ToolGroup } from './tools/groups.js';
+import { BUILTIN_TOOLS, enabledTools } from './tools/index.js';
 
 export interface Output {
   write(text: string): unknown;
@@ -63,8 +64,14 @@ export type ServerDeps = ServerBaseDeps &
   );
 
 export interface CreateServerOptions {
-  /** The tools to expose. Default: `BUILTIN_TOOLS`. */
+  /** The tools the server has. Default: `BUILTIN_TOOLS`. */
   tools?: readonly AnyTool[];
+  /**
+   * The tool groups to expose (tools/groups.ts): a tool of another group is not registered. The two
+   * always-on tools, and a tool of `tools` that is in no group, are exposed whatever this is.
+   * Default: every group. A selection that cannot work (`debug` without `device`) throws ToolGroupsError.
+   */
+  toolGroups?: readonly ToolGroup[];
   /** How runs get their devices and models (tests inject fakes), when `deps.runs` is not given. */
   runs?: RunServiceOptions;
 }
@@ -72,22 +79,53 @@ export interface CreateServerOptions {
 /** Largest number of array elements plus object members one `tools/call` may carry. */
 export const MAX_TOOL_INPUT_ELEMENTS = 10_000;
 
-const INSTRUCTIONS =
-  'apollo-run tests Android and iOS apps from plain-language YAML tests. ' +
-  'Call `version` to check the server and see which apollo workspace it will use, `list_tests` to see the tests. ' +
-  '`run_tests` starts a run on a real device and spends model budget (capped per run); it returns a run id at once. ' +
-  'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
-  '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). ' +
-  'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
-  '(the element list, and the screenshot when it helps) and `act` (one action, an element by its [index] or a point), and ' +
-  '`release_device` when done. ' +
-  `${APP_CONTENT_INSTRUCTION} ` +
-  'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose` says what is wrong and how to fix it. ' +
-  `A failed call's text starts with a code: ${TOOL_ERROR_CODES.join(', ')} (busy: wait and retry; invalid or not_found: fix the call; ` +
-  'not_allowed, no_device or unavailable: tell the user; the message says what to do).';
+/** A group in a few words, for the sentence about the groups that are off. */
+const GROUP_IS_FOR: Readonly<Record<ToolGroup, string>> = {
+  tests: 'running YAML tests',
+  device: 'driving a device yourself',
+  debug: 'reading the app\'s logs, requests and data in a device session',
+};
 
-/** One MCP server with every tool registered. Cheap: `serveStdio` builds one per connection. */
+const list = (items: readonly string[]): string => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)!}`);
+
+/**
+ * The server instructions of a server that exposes `groups`: what its tools are for, group by
+ * group, and nothing about a group that is off but one sentence saying that it is and how the user
+ * turns it on. Every tool it names is exposed.
+ */
+export function serverInstructions(groups: readonly ToolGroup[] = TOOL_GROUPS): string {
+  const on = (group: ToolGroup): boolean => groups.includes(group);
+  const off = TOOL_GROUPS.filter((group) => !on(group));
+  return (
+    'apollo-run tests Android and iOS apps from plain-language YAML tests. ' +
+    `Call \`get_server_info\` to check the server and see which apollo workspace it will use${on('tests') ? ', `list_tests` to see the tests' : ''}. ` +
+    (on('tests')
+      ? '`run_tests` starts a run on a real device and spends model budget (capped per run); it returns a run id at once. ' +
+        'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
+        '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). '
+      : '') +
+    (on('device')
+      ? 'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe_device` ' +
+        '(the element list, and the screenshot when it helps) and `act_on_device` (one action, an element by its [index] or a point), and ' +
+        '`release_device` when done. '
+      : '') +
+    (on('debug')
+      ? 'In a session, `get_app_logs`, `get_network_requests` and `get_app_state` show what the app logged, sent and stored. '
+      : '') +
+    (off.length > 0
+      ? `The ${list(off.map((group) => `${group} (${GROUP_IS_FOR[group]})`))} tool group${off.length === 1 ? ' is' : 's are'} off on this server: ` +
+        `the user turns ${off.length === 1 ? 'it' : 'them'} on with \`--tools\` in this server's entry of the MCP client's config. `
+      : '') +
+    `${APP_CONTENT_INSTRUCTION} ` +
+    'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose_setup` says what is wrong and how to fix it. ' +
+    `A failed call's text starts with a code: ${TOOL_ERROR_CODES.join(', ')} (busy: wait and retry; invalid or not_found: fix the call; ` +
+    'not_allowed, no_device or unavailable: tell the user; the message says what to do).'
+  );
+}
+
+/** One MCP server with the tools of the enabled groups registered. Cheap: `serveStdio` builds one per connection. */
 export function createServer(deps: ServerDeps, options: CreateServerOptions = {}): McpServer {
+  const toolGroups = checkToolGroups(options.toolGroups ?? TOOL_GROUPS);
   const redact = deps.redact ?? secretRedactor();
   const log = (line: string): void => {
     deps.stderr.write(`apollo-mcp: ${redact(line)}\n`);
@@ -96,7 +134,7 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
     { name: PACKAGE_INFO.name, version: PACKAGE_INFO.version, title: 'apollo-run' },
     {
       capabilities: { tools: {} },
-      instructions: INSTRUCTIONS,
+      instructions: serverInstructions(toolGroups),
       // The SDK's default sink is `console`, whose debug output would go to stdout.
       logger: { warn: (...args: unknown[]) => log(format(...args)) },
       maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
@@ -121,7 +159,7 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
       log,
       ...(options.runs ? { options: options.runs } : {}),
     });
-  registerTools(server, options.tools ?? BUILTIN_TOOLS, {
+  registerTools(server, enabledTools(toolGroups, options.tools ?? BUILTIN_TOOLS), {
     workspace: () => findWorkspace(deps.cwd, { home: deps.home }),
     redact,
     addSecret: (value) => redact.add(value),
@@ -129,6 +167,7 @@ export function createServer(deps: ServerDeps, options: CreateServerOptions = {}
     inflight,
     log,
     runs,
+    toolGroups,
   });
   return server;
 }

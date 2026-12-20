@@ -1,15 +1,16 @@
 // Test fixture, not shipped as a bin: the real apollo-mcp process (main(), every built-in tool) with
 // fakes where a test machine has nothing real, injected the way the in-process tests inject them
 // (RunServiceOptions): a device pool of FakeApp devices, scripted models instead of a provider, and
-// a host on which no command exists (diagnose finds no adb). e2e.test.ts spawns it with an argument
+// a host on which no command exists (diagnose_setup finds no adb). e2e.test.ts spawns it with an argument
 // array:
 //
-//   node e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>]
+//   node e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>] [--tools <groups>]
 //
 // `--workspace` is where the server looks for the workspace (as `apollo-run mcp serve --workspace`),
 // `--home` holds the user-level config (none: the defaults), `--devices` is how many Android
-// emulators the pool has (default 1). Every call the pool gets is appended to `--log` as a JSON
-// line, synchronously: the evidence of what was released once the process is gone.
+// emulators the pool has (default 1), `--tools` the tool groups the server exposes (as
+// `apollo-run mcp serve --tools`; default all). Every call the pool gets is appended to `--log` as a
+// JSON line, synchronously: the evidence of what was released once the process is gone.
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -17,6 +18,7 @@ import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } fr
 import type { DeviceFilter, DeviceInfo, Driver, Runner } from '@apollo-run/devices';
 import { main } from '../main.js';
 import type { McpPool } from '../runs.js';
+import { parseToolGroups } from '../tools/groups.js';
 
 /** The app every fake device runs: a counter (Next adds one) and a PIN field. */
 export function e2eApp(): FakeAppSpec {
@@ -59,10 +61,10 @@ const SCRIPTS: Record<string, () => FakeStep[]> = {
 };
 
 const { values } = parseArgs({
-  options: { workspace: { type: 'string' }, home: { type: 'string' }, log: { type: 'string' }, devices: { type: 'string', default: '1' } },
+  options: { workspace: { type: 'string' }, home: { type: 'string' }, log: { type: 'string' }, devices: { type: 'string', default: '1' }, tools: { type: 'string', multiple: true } },
   strict: true,
 });
-if (!values.workspace || !values.home || !values.log) throw new Error('usage: e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>]');
+if (!values.workspace || !values.home || !values.log) throw new Error('usage: e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>] [--tools <groups>]');
 /** The devices of the pool: Android emulators emulator-5554, emulator-5556, ... */
 const DEVICES: DeviceInfo[] = Array.from({ length: Number(values.devices) }, (_, i) => ({
   id: `emulator-${5554 + 2 * i}`, platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready',
@@ -100,6 +102,7 @@ const noHost: Runner = async (file) => {
 
 main({
   cwd: values.workspace,
+  toolGroups: parseToolGroups(values.tools ?? []),
   runs: {
     createPool: (options) => {
       record({ event: 'createPool', closeTimeoutMs: options.closeTimeoutMs });

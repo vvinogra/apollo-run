@@ -34,7 +34,7 @@ assume they are.
 
 ## Source of truth
 
-- `apollo-run --help` and `apollo-run mcp --help` for flags; the MCP tools' own descriptions and schemas.
+- `apollo-run <command> --help` for flags (`apollo-run run --help`, `apollo-run mcp install --help`); the MCP tools' own descriptions and schemas.
 - The workspace files: `apollo.config.yaml` (its `paths:`), the tests, flows, env and suites
   directories. Read them before asking a question the repository answers.
 - Do not invent commands. There is no `apollo-run init`, `apollo check` or `apollo test`.

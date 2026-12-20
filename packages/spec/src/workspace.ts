@@ -53,7 +53,8 @@ export async function findWorkspace(start: string = process.cwd(), opts: { home?
   const found = await findWorkspaceRoot(start, opts);
   if (!found) {
     throw new Error(
-      `No apollo workspace found from ${path.resolve(start)}: create ${APOLLO_DIR}/ or ${CONFIG_FILE} in the project root.`,
+      `No apollo workspace found from ${path.resolve(start)}: run "apollo-run init" in the project root to start one ` +
+        `(or create ${APOLLO_DIR}/ or ${CONFIG_FILE} there yourself).`,
     );
   }
   return found.configPath !== undefined

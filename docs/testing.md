@@ -108,8 +108,9 @@ Exit codes: 0 means everything passed, 1 means a test failed, 2 means a usage or
 means a test errored (no device, a device, driver or install failure, or an action you haven't
 allowed), 4 means the run stopped (its cost limit or a cancel), and 130 means a second Ctrl-C.
 `--cache replay|update|off` sets how the replay cache is used.
-`apollo-run --help` lists every flag, and the [CLI reference](../packages/cli/README.md) has the
-details.
+`apollo-run run --help` lists every flag with examples, `apollo-run help <topic>` explains the replay
+cache, agent opt-ins, video and more (`apollo-run --help` names the topics), and the
+[CLI reference](../packages/cli/README.md) has the details.
 
 ## In CI
 

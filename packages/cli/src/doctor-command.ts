@@ -3,28 +3,16 @@
  * checks are `runDoctor` from @apollo-run/runner, the same ones the MCP server's `diagnose` tool runs.
  * Read-only: host commands are version and list calls; key variables are named, never shown.
  */
-import { parseArgs } from 'node:util';
 import type { Platform } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
-import { runDoctor, type DoctorCheck, type DoctorOptions, type DoctorReport, type DoctorStatus } from '@apollo-run/runner';
+import type { DoctorCheck, DoctorOptions, DoctorReport, DoctorStatus } from '@apollo-run/runner';
+import { EXIT_USAGE, UsageError, parseFlags, usageError } from './args.js';
+import { DOCTOR_USAGE } from './help.js';
+
+export { DOCTOR_USAGE };
 
 /** At least one check failed: tests cannot run as things are. */
 export const EXIT_DOCTOR_FAILED = 1;
-const EXIT_USAGE = 2;
-
-export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json]
-
-Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
-workspace and its env files, the models config and provider keys (variable names only), adb,
-the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
-simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
-
-  --platform android|ios  Only the checks for this platform, plus the common ones
-  --json                  Print the report as JSON
-  -h, --help              Show this help
-
-Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage error or the checks could not run.
-`;
 
 export interface DoctorCommandDeps {
   cwd: string;
@@ -62,26 +50,26 @@ export function formatReport(report: DoctorReport): string {
 export async function doctorCommand(args: readonly string[], deps: DoctorCommandDeps): Promise<number> {
   let values: { platform?: string; json?: boolean; help?: boolean };
   try {
-    ({ values } = parseArgs({
+    ({ values } = parseFlags({
       args: [...args],
       options: { platform: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
       allowPositionals: false,
       strict: true,
     }));
   } catch (err) {
-    deps.stderr.write(`apollo-run doctor: ${err instanceof Error ? err.message : String(err)}\n\n${DOCTOR_USAGE}`);
-    return EXIT_USAGE;
+    if (!(err instanceof UsageError)) throw err;
+    return usageError(deps.stderr, 'doctor', err.message);
   }
   if (values.help) {
     deps.stdout.write(DOCTOR_USAGE);
     return 0;
   }
   if (values.platform !== undefined && values.platform !== 'android' && values.platform !== 'ios') {
-    deps.stderr.write(`apollo-run doctor: --platform must be android or ios, got "${values.platform}"\n`);
-    return EXIT_USAGE;
+    return usageError(deps.stderr, 'doctor', `--platform must be android or ios, got "${values.platform}"`);
   }
   const platform = values.platform as Platform | undefined;
-  const doctor = deps.runDoctor ?? runDoctor;
+  // Loaded here, after the flags are checked: a usage error does not wait for the runner.
+  const doctor = deps.runDoctor ?? (await import('@apollo-run/runner')).runDoctor;
   if (!values.json) deps.stderr.write('apollo-run doctor: checking this machine (up to a minute)...\n');
   let report: DoctorReport;
   try {

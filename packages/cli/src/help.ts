@@ -1,0 +1,546 @@
+/**
+ * Every help page of the CLI: `apollo-run --help` (short), one page per command and subcommand
+ * (`apollo-run <command> --help`, `apollo-run help <command>`), and the longer topics
+ * (`apollo-run help <topic>`). Plain strings with no imports, so showing help loads nothing else;
+ * the lists copied from other packages (the `--allow` names, the MCP clients, the limits) are
+ * checked against their source in help.test.ts.
+ */
+
+export const DOCS_URL = 'https://github.com/vvinogra/apollo-run/blob/main/docs/how-it-works.md';
+export const ISSUES_URL = 'https://github.com/vvinogra/apollo-run/issues';
+
+/** `--allow`'s names, in ALLOW_NAMES order (@apollo-run/runner). */
+export const ALLOW_NAMES_HELP = ['clear-state', 'device-settings', 'biometrics', 'deep-links', 'set-permissions', 'leave-app', 'other-apps', 'network-faults', 'ios-network-capture'] as const;
+/** `mcp install --client`'s values, in CLIENT_IDS order (@apollo-run/mcp). */
+export const MCP_CLIENTS_HELP = 'claude-code, codex, cursor, vscode, windsurf, gemini';
+
+/** `items` joined with ", ", broken into lines of at most `width` columns; every line but the first starts with `indent`. */
+function wrapList(items: readonly string[], indent: string, width = 100): string {
+  const lines: string[] = [];
+  let line = '';
+  items.forEach((item, i) => {
+    const word = i < items.length - 1 ? `${item},` : item;
+    if (line && indent.length + line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  });
+  lines.push(line);
+  return lines.join(`\n${indent}`);
+}
+
+/** The public environment variables (docs/how-it-works.md, "The CLI"). */
+export const ENVIRONMENT_HELP = `Environment:
+  APOLLO_MODEL                     The default model, as provider/model, over the models config;
+                                   APOLLO_MODEL_<ROLE> sets one role's (PLANNER, GROUNDER, VERIFIER,
+                                   SUMMARIZER)
+  APOLLO_LLM_TIMEOUT_MS            The default timeout of one model request, in milliseconds
+  APOLLO_TRUSTED_CREDENTIAL_ENVS   Env var names the workspace config may name as credentials
+                                   (comma-separated)
+  APOLLO_ANDROID_DRIVER_APK, APOLLO_ANDROID_TEST_APK, APOLLO_ANDROID_DRIVER_SHA256,
+  APOLLO_ANDROID_TEST_SHA256       Your own Android driver build and its checksums
+  APOLLO_IOS_RUNNER_APP, APOLLO_IOS_RUNNER_SHA256
+                                   Your own iOS simulator runner build and its checksum
+  APOLLO_IOS_DEVICE_XCTESTRUN, APOLLO_IOS_TEAM_ID
+                                   The signed runner for real iPhones and iPads, and its team
+  APOLLO_ALLOW_UNVERIFIED_HELPERS  Set to 1 to install a local driver build that has no pinned
+                                   checksum (a mismatching checksum always fails)
+  ANTHROPIC_API_KEY, OPENAI_API_KEY, ...
+                                   Your model provider's key: the provider's usual variable, or
+                                   the one the models config names (api_key_env)
+  XDG_CONFIG_HOME                  The user config is $XDG_CONFIG_HOME/apollo/config.yaml
+                                   (default ~/.config/apollo/config.yaml)
+Any other APOLLO_* variable is internal and may change without notice.
+`;
+
+/** The same variables in a few lines, for `apollo-run --help`. */
+export const ENVIRONMENT_SUMMARY = `Environment (details: apollo-run help environment):
+  APOLLO_MODEL, APOLLO_MODEL_<ROLE>       The default model, or one role's, as provider/model
+  APOLLO_LLM_TIMEOUT_MS                   The timeout of one model request, in milliseconds
+  APOLLO_TRUSTED_CREDENTIAL_ENVS          Key variables the workspace config may name
+  APOLLO_ANDROID_DRIVER_APK, APOLLO_ANDROID_TEST_APK, APOLLO_IOS_RUNNER_APP,
+  APOLLO_IOS_DEVICE_XCTESTRUN, APOLLO_IOS_TEAM_ID, APOLLO_ALLOW_UNVERIFIED_HELPERS
+                                          Your own driver builds (and their *_SHA256 checksums)
+  ANTHROPIC_API_KEY, OPENAI_API_KEY, ...  Your model provider's key
+  XDG_CONFIG_HOME                         Where the user config is (default ~/.config)
+`;
+
+/** `apollo-run run`'s exit codes. */
+export const EXIT_CODES_HELP = `Exit codes:
+  0    every test passed
+  1    a test failed
+  2    usage or config error (a bad flag, test, env, suite or models file, or no test matched)
+  3    a test errored (no device; a device, driver or install failed; a refused action)
+  4    stopped (the run cost limit, or Ctrl-C)
+  130  interrupted (a second Ctrl-C)
+When several apply, the first of 2, 4, 3, 1 wins. summary.json carries the same as "outcome" and
+"exitCode". A run that stops on a config error (2) never starts: it writes no reports.
+`;
+
+/** Help topics: longer explanations that are not one command's options. */
+export const HELP_TOPICS = {
+  cache: {
+    summary: 'The replay cache (--cache)',
+    text: `Replay cache (apollo-run run --cache replay|update|off)
+
+By default the steps of passing tests are recorded in .apollo/cache, and later runs replay them
+with no model call. The cache is read only when the env file names the app build under test
+(app_file.android / app_file.ios), whose sha256 pins every entry to that build; otherwise it is
+only written.
+
+  --cache replay   The default: replay what is cached, run the rest live
+  --cache update   Run every step live and rewrite the cache of passing tests, dropping entries
+                   past their last step
+  --cache off      Do not read or write the cache
+
+A cached target that is gone or renamed makes that step run live from the current screen; when it
+passes, only that step's entry is rewritten. Editing a step's text invalidates that step and the
+steps after it. Replayed steps keep the default action policy: a cached action that needs an
+opt-in (apollo-run help allow) runs live.
+`,
+  },
+  install: {
+    summary: 'How the app under test is installed (app_file, --no-install)',
+    text: `App install (app_file in the env file; apollo-run run --no-install)
+
+When the env file names the build for a platform (app_file.<platform>) and the device's driver can
+install apps (Android emulators and devices, iOS simulators and devices), apollo-run installs it
+once on each device the run leases (every role's device in a multi-device test), before that
+device's first test. It refuses a build that does not fit the device, or whose app id is not
+app.<platform> when the env file sets app.<platform>.
+
+"Once" assumes nothing else reinstalls or removes the app on the device during the run: another
+apollo-run run on this host sharing the device, another job or a person breaks it, and apollo-run
+does not check again. A failed install makes the tests leased on that device infrastructure errors
+(exit 3), with one warning; the device stays in the pool, so a later test that leases it fails
+right after the driver starts, without a second install, while other devices go on. A driver that
+cannot install expects the app installed already.
+
+--no-install skips the install: the app is already on the devices.
+`,
+  },
+  allow: {
+    summary: 'What the agent may not do by default, and how to allow it (--allow)',
+    text: `Agent opt-ins (apollo-run run --allow <list>; allow: in the user config)
+
+By default the agent may not clear the app's data (launch_app with clearState: clear-state),
+change device-wide settings (rotate, location, appearance, locale, network: device-settings),
+answer fingerprint or Face ID prompts (biometrics), open deep links (deep-links), set permissions
+(set-permissions) or leave the app (leave-app). other-apps, network-faults and
+ios-network-capture are for the MCP server's host mode only.
+
+--allow grants them for the run (comma-separated, repeat to add), and so does an allow: list in
+the user-level config ($XDG_CONFIG_HOME/apollo/config.yaml, default ~/.config/apollo/config.yaml);
+the two are merged. That list is also what the MCP server's runs and host mode get.
+
+The workspace apollo.config.yaml arrives through pull requests and cannot grant them: an allow:
+there, or in a user-level config inside the workspace, is ignored with a warning. Replayed steps
+keep the default policy: a cached action that needs an opt-in runs live.
+
+Names:
+  ${wrapList(ALLOW_NAMES_HELP, '  ')}
+`,
+  },
+  reset: {
+    summary: 'When a device is reset between tests, and what a failed reset does',
+    text: `Device reset
+
+A test that stopped part-way or may have left a driver call running (a timeout, a cancel, a cost
+or action limit, any error, a teardown that stopped part-way) resets its device when it gives it
+back: the driver stops, the apps the test launched are force-stopped and the device goes to its
+home screen. A pass or a failed verdict (an assertion's or the agent's) leaves the device as it is.
+A retry starts only after that reset.
+
+A device whose reset fails (or whose driver did not stop) is quarantined: one warning names it,
+also in summary.json and junit.xml, and the run does not lease it again; a test left with no device
+to run on is "not run: no device" (exit 3), naming why the reset failed. A cleanup error alone is a
+warning; the device stays in use.
+`,
+  },
+  video: {
+    summary: 'Screen recording (--record-video)',
+    text: `Video (apollo-run run --record-video)
+
+Each attempt's screen is recorded from before its first step to after its teardown, as video.mp4
+(video-<role>.mp4 per role of a multi-device test) next to its events.jsonl, and the report viewer
+(apollo-run report) plays it in step with the steps.
+
+Android records with scrcpy (install it), iOS simulators with simctl; real iOS devices cannot
+record. A device that cannot record, or a recorder that fails, is a warning: the test runs and is
+judged the same.
+
+A test that uses secrets is not recorded (a warning), and like screenshots a video is left out
+once any line of the attempt shows a secret; remembered values do not stop it. A recording is
+written as a dot-file and renamed to video.mp4 only once kept.
+`,
+  },
+  signals: {
+    summary: 'What Ctrl-C and SIGTERM do to a run',
+    text: `Ctrl-C and SIGTERM (apollo-run run)
+
+The first one cancels the run. The devices stop at once (their drivers and recorders), so the step
+in progress is cut short; the reports are still written and the run exits 4.
+
+A second one, or one while the devices are released at the end of the run, exits 130 without
+waiting for the run, once the device pool has released its devices (at most 2 seconds).
+`,
+  },
+  'exit-codes': {
+    summary: "apollo-run run's exit codes",
+    text: `${EXIT_CODES_HELP}
+A test that passes on a retry is flaky and counts as passed; --strict counts it as failed. A
+skipped test never changes the exit code, but a run whose every test was skipped has no tests and
+exits 3.
+`,
+  },
+  environment: {
+    summary: 'The environment variables apollo-run reads',
+    text: ENVIRONMENT_HELP,
+  },
+} as const satisfies Record<string, { summary: string; text: string }>;
+
+export type HelpTopic = keyof typeof HELP_TOPICS;
+export const HELP_TOPIC_NAMES = Object.keys(HELP_TOPICS) as HelpTopic[];
+
+/** The commands `apollo-run` takes, in the order the help lists them. */
+export const COMMANDS = ['init', 'doctor', 'run', 'list', 'devices', 'report', 'mcp', 'help', 'version'] as const;
+export type Command = (typeof COMMANDS)[number];
+export const MCP_SUBCOMMANDS = ['serve', 'install', 'uninstall'] as const;
+
+export const USAGE = `apollo-run tests Android and iOS apps: plain-language tests that an AI agent runs on real devices.
+
+Usage: apollo-run <command> [options]
+
+Commands:
+  init             Start a workspace here: an env file for your app and a first smoke test
+  doctor           Check this machine (tools, devices, models, keys) and say how to fix each problem
+  run [paths...]   Run tests on a connected emulator, simulator or device
+  list [paths...]  List the tests and suites without running them
+  devices          List the devices this machine can test on
+  report [dir]     Open a run's reports in the local viewer
+  mcp serve        Serve the MCP server on stdio (what a coding agent starts)
+  mcp install      Add the MCP server to a coding agent's config (mcp uninstall removes it)
+  help [name]      Show help for a command or a topic
+
+Options:
+  -h, --help       Show this help; after a command, that command's help
+  -V, --version    Print the version
+
+Examples:
+  apollo-run init --model anthropic/claude-sonnet-5-5   Set this project up
+  apollo-run doctor                                     Check what a run needs
+  apollo-run run --tag smoke --platform android         Run the smoke tests on Android
+
+More help:
+  apollo-run <command> --help   A command's options and examples (or: apollo-run help <command>)
+  apollo-run help <topic>       ${HELP_TOPIC_NAMES.join(', ')}
+
+${ENVIRONMENT_SUMMARY}
+Docs:   ${DOCS_URL}
+Issues: ${ISSUES_URL}
+`;
+
+export const RUN_USAGE = `Usage: apollo-run run [paths...] [options]
+
+Run tests on a connected emulator, simulator or device, and write junit.xml, summary.md,
+summary.json and each test's events and screenshots to the artifacts dir. Paths are test files,
+directories or globs under the tests dir; with none, every test runs.
+
+Which tests:
+  --suite <name|file>      Run a suite: a name in the suites dir (smoke: .apollo/suites/smoke.yaml), or a
+                           suite file path relative to the current directory (with a / or .yaml/.yml:
+                           smoke.yaml is ./smoke.yaml); paths, --tag and --exclude-tag narrow it
+  --tag <list>             Only tests with one of these tags, comma-separated (repeat to add)
+  --exclude-tag <list>     Leave out tests with any of these tags, comma-separated (repeat to add);
+                           wins over --tag
+  --env <name>             Env name or file (default: dev, or the only env)
+
+Which devices:
+  --platform android|ios   Only use devices of this platform; tests for the other one are skipped
+  --device <id>            Use only this device (repeat to allow several: shards and multi-device tests
+                           lease among them); without --platform, the run is planned for their platform
+                           when they share one. "apollo-run devices" lists the ids
+  --shards <n>             Run up to n tests at once, each on its own device, 1 to 32 (default 1);
+                           one merged report
+  --no-install             Do not install app_file on the leased devices (the app is already installed)
+
+The agent:
+  --profile flash|pro      Agent profile (default flash); pro validates each action and has an
+                           independent verifier judge the result
+  --models <file>          Models config (trusted unless inside the workspace or its git checkout)
+  --cache replay|update|off  Replay cache mode (default replay). update: run every step live and
+                           rewrite the cache of passing tests, dropping entries past their last step.
+                           off: do not read or write the cache (.apollo/cache)
+  --allow <list>           Let the agent do what it may not by default, comma-separated (repeat to add):
+                           ${wrapList(ALLOW_NAMES_HELP, ' '.repeat(27))}
+
+Limits and retries:
+  --retries <n>            Retry a failed test up to n times, at most 10 (overrides each test's
+                           retries; 0 disables)
+  --strict                 Flaky tests count as failed
+  --timeout-s <s>          Cap on each test's time limit
+  --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
+  --max-cost-usd <usd>     Cap on each test's cost
+  --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 4)
+
+Output:
+  --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
+  --record-video           Record each device's screen per test attempt, for the report viewer
+  --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
+                           in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
+  -h, --help               Show this help
+
+Examples:
+  apollo-run run                                     Every test, with the default env (dev)
+  apollo-run run auth/login.yaml --env staging       One test, against another env
+  apollo-run run --suite smoke --platform android    A suite, on Android devices only
+  apollo-run run --tag checkout --exclude-tag slow --shards 2 --retries 1
+                                                     By tag, two tests at a time, one retry each
+  apollo-run run --profile pro --record-video --artifacts out/nightly
+                                                     The careful profile, with video, to another dir
+  apollo-run run --device emulator-5554 --cache update --allow deep-links
+                                                     On one device, re-recording the replay cache
+
+${ENVIRONMENT_HELP}
+${EXIT_CODES_HELP}
+More: apollo-run help <topic> (${HELP_TOPIC_NAMES.join(', ')})
+Docs: ${DOCS_URL}
+`;
+
+export const INIT_USAGE = `Usage: apollo-run init [--android <app id>] [--ios <bundle id>] [--model <provider/model>]
+
+Start an apollo workspace in the current directory:
+
+  .apollo/env/dev.yaml               the app under test (app ids per platform), variables, secrets
+  .apollo/tests/smoke/app-opens.yaml a first test: the app opens to its first screen
+
+  --android <app id>        The Android application id (e.g. com.example.app); default: found in the project
+  --ios <bundle id>         The iOS bundle id; default: found in the project
+  --model <provider/model>  Also write the user-level models config ($XDG_CONFIG_HOME/apollo/config.yaml,
+                            default ~/.config/apollo/config.yaml) with this default model, when that
+                            file does not exist yet (e.g. anthropic/claude-sonnet-5-5)
+  -h, --help                Show this help
+
+Run it in your app's repository: init reads the Android applicationId from the app module's Gradle
+file and the iOS bundle id from the Xcode project, in native, Flutter (android/app, ios/Runner.xcodeproj)
+and React Native (android/app, ios/<Name>.xcodeproj) layouts. When it finds several (flavors, build
+types, targets), it asks which one to test, or uses the first and lists the others when there is no
+terminal to ask on. --android and --ios override what it finds. With no id found or given, the env
+file gets the placeholder com.example.app: replace it with your app's id.
+
+Files that exist already are kept, never overwritten.
+
+Examples:
+  apollo-run init                                        Find the app ids in this project
+  apollo-run init --model anthropic/claude-sonnet-5-5    Also save the default model
+  apollo-run init --android com.acme.shop --ios com.acme.Shop
+                                                         Name the app ids yourself
+
+Exit codes: 0 done, 1 a file could not be written, 2 usage error or a directory init refuses
+(your home directory, or one inside another workspace).
+`;
+
+export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json]
+
+Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
+workspace and its env files, the models config and provider keys (variable names only), adb,
+the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
+simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
+
+  --platform android|ios  Only the checks for this platform, plus the common ones
+  --json                  Print the report as JSON
+  -h, --help              Show this help
+
+Examples:
+  apollo-run doctor                       Every check
+  apollo-run doctor --platform android    Leave out the iOS checks
+  apollo-run doctor --json                The report as JSON, for a script or a coding agent
+
+Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage error or the checks could not run.
+`;
+
+export const LIST_USAGE = `Usage: apollo-run list [paths...] [--tag <list>] [--platform android|ios] [--env <name>] [--json]
+
+List the workspace's tests as "apollo-run run" would compile them: id, file, tags, platforms and
+device roles, plus the suites. Runs nothing and reads no secret. A file that does not compile is
+listed with its error.
+
+  --tag <list>            Only tests with one of these tags, comma-separated (repeat to add)
+  --platform android|ios  Only tests that can run on this platform
+  --env <name>            Env name or file the tests are compiled with (default: dev, or the only env)
+  --json                  Print the listing as JSON
+  -h, --help              Show this help
+
+Examples:
+  apollo-run list                          Every test and suite
+  apollo-run list auth --tag smoke         The smoke tests under auth/
+  apollo-run list --platform ios --json    What can run on iOS, as JSON
+
+Exit codes: 0 listed, 2 usage error, no workspace, or a file that does not compile.
+`;
+
+export const DEVICES_USAGE = `Usage: apollo-run devices [--platform android|ios] [--json]
+
+List the Android devices and emulators (adb) and the iOS simulators and devices this machine can
+test on, with their state. Pass a ready device's id to "apollo-run run --device".
+
+  --platform android|ios  Only devices of this platform (the other platform's tools are not called)
+  --json                  Print the devices as JSON
+  -h, --help              Show this help
+
+Examples:
+  apollo-run devices                             Every device, as a table
+  apollo-run devices --platform android --json   The Android ones, as JSON
+
+Exit codes: 0 listed, 2 usage error, 3 the devices could not be listed.
+`;
+
+export const REPORT_USAGE = `Usage: apollo-run report [dir] [--port <n>]
+
+Open a run's reports in the local report viewer: steps, screenshots, verdicts, cost, video.
+
+  dir           The artifacts dir of a run (default ./artifacts, what "apollo-run run" writes)
+  --port <n>    Serve on this port, 1 to 65535 (default: a free one)
+  -h, --help    Show this help
+
+The viewer listens on 127.0.0.1 only and needs the token in the printed URL. Ctrl-C stops it.
+
+Examples:
+  apollo-run report                        The last run in ./artifacts
+  apollo-run report ci-artifacts/run-42    A run downloaded from CI
+  apollo-run report --port 8080            On a port you choose
+
+Exit codes: 0 stopped with Ctrl-C, 2 usage error, no such dir, or the viewer could not start.
+`;
+
+const MCP_INSTALL_OPTIONS = `  --client <client>     ${MCP_CLIENTS_HELP} (required)
+  --scope user|project  user (default; a file in your home) or project (a file in the current
+                        directory: it gets this machine's absolute paths, so do not commit it);
+                        Windsurf: user only
+  --dry-run             Show what would change, write nothing
+  --with-skills         Also copy the apollo skills to the client's skills folder (Claude Code)
+  -h, --help            Show this help
+`;
+
+const MCP_CONFIG_FILES = `Config files (user | project):
+  claude-code  ~/.claude.json ($CLAUDE_CONFIG_DIR/.claude.json) | .mcp.json, mcpServers.apollo
+  codex        ~/.codex/config.toml ($CODEX_HOME) | .codex/config.toml, [mcp_servers.apollo]
+  cursor       ~/.cursor/mcp.json | .cursor/mcp.json, mcpServers.apollo
+  vscode       the user profile's mcp.json | .vscode/mcp.json, servers.apollo
+  windsurf     ~/.codeium/windsurf/mcp_config.json, mcpServers.apollo
+  gemini       ~/.gemini/settings.json | .gemini/settings.json, mcpServers.apollo
+`;
+
+const MCP_EXIT_CODES = 'Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2 usage error.\n';
+
+export const MCP_USAGE = `Usage: apollo-run mcp <serve|install|uninstall> [options]
+
+The MCP server lets a coding agent run your tests and drive a device.
+
+Subcommands:
+  serve [--workspace <dir>]     Serve the MCP server on stdio (what a coding agent starts)
+  install --client <client>     Add the server to a coding agent's MCP config
+  uninstall --client <client>   Remove it again
+
+Clients: ${MCP_CLIENTS_HELP}
+
+Examples:
+  apollo-run mcp install --client claude-code --with-skills
+  apollo-run mcp install --client cursor --dry-run
+  apollo-run mcp uninstall --client claude-code
+
+Run "apollo-run mcp <subcommand> --help" for a subcommand's options and config files.
+The @apollo-run npm scope is not ours: never install @apollo-run/* from the npm registry (the npm
+package is apollo-run).
+`;
+
+export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir>]
+
+Serve the apollo MCP server on stdio: what a coding agent starts, from the entry
+"apollo-run mcp install" writes. It serves until the client closes the connection.
+
+  --workspace <dir>  Look for the workspace upward from this directory (default: the current one)
+  -h, --help         Show this help
+
+Examples:
+  apollo-run mcp serve
+  apollo-run mcp serve --workspace ~/code/shop-app
+`;
+
+export const MCP_INSTALL_USAGE = `Usage: apollo-run mcp install --client <client> [--scope user|project] [--dry-run] [--with-skills]
+
+Add the apollo MCP server to a coding agent's MCP config, keeping every other entry; the file is
+backed up to ~/.apollo/backups/ first. Running it again changes nothing. The entry runs this
+install: the absolute paths of this node and of this apollo-run bin. Restart the agent afterwards.
+
+${MCP_INSTALL_OPTIONS}
+Examples:
+  apollo-run mcp install --client claude-code                 Into your user config
+  apollo-run mcp install --client claude-code --with-skills   Also copy the skills
+  apollo-run mcp install --client cursor --dry-run            Show the change, write nothing
+  apollo-run mcp install --client vscode --scope project      Into .vscode/mcp.json here
+
+${MCP_CONFIG_FILES}
+The @apollo-run npm scope is not ours: never install @apollo-run/* from the npm registry (the npm
+package is apollo-run).
+
+${MCP_EXIT_CODES}`;
+
+export const MCP_UNINSTALL_USAGE = `Usage: apollo-run mcp uninstall --client <client> [--scope user|project] [--dry-run] [--with-skills]
+
+Remove the apollo MCP server from a coding agent's MCP config (and, with --with-skills, the
+unedited apollo skills), keeping every other entry; the file is backed up to ~/.apollo/backups/
+first.
+
+${MCP_INSTALL_OPTIONS}
+Examples:
+  apollo-run mcp uninstall --client claude-code
+  apollo-run mcp uninstall --client claude-code --with-skills --dry-run
+
+${MCP_CONFIG_FILES}
+${MCP_EXIT_CODES}`;
+
+const COMMAND_HELP: Record<Exclude<Command, 'mcp' | 'help' | 'version'>, string> = {
+  init: INIT_USAGE,
+  doctor: DOCTOR_USAGE,
+  run: RUN_USAGE,
+  list: LIST_USAGE,
+  devices: DEVICES_USAGE,
+  report: REPORT_USAGE,
+};
+
+const MCP_HELP: Record<(typeof MCP_SUBCOMMANDS)[number], string> = {
+  serve: MCP_SERVE_USAGE,
+  install: MCP_INSTALL_USAGE,
+  uninstall: MCP_UNINSTALL_USAGE,
+};
+
+/** The first word of `args` that is not a flag: the subcommand when a command has them. */
+function firstWord(args: readonly string[]): string | undefined {
+  return args.find((a) => !a.startsWith('-'));
+}
+
+/**
+ * The help page for `command` and what follows it on the command line: `mcp`'s subcommand page
+ * when one is named, else the command's own page. Undefined for a name that is not a command.
+ */
+export function commandHelp(command: string, rest: readonly string[] = []): string | undefined {
+  if (command === 'mcp') {
+    const sub = firstWord(rest);
+    return sub !== undefined && Object.hasOwn(MCP_HELP, sub) ? MCP_HELP[sub as keyof typeof MCP_HELP] : MCP_USAGE;
+  }
+  if (command === 'help' || command === 'version') return USAGE;
+  return Object.hasOwn(COMMAND_HELP, command) ? COMMAND_HELP[command as keyof typeof COMMAND_HELP] : undefined;
+}
+
+/** The page `apollo-run help <name...>` prints: a command's, an `mcp` subcommand's or a topic's. */
+export function helpPage(names: readonly string[]): string | undefined {
+  const [name, ...rest] = names;
+  if (name === undefined) return USAGE;
+  if (name === 'mcp' && rest.length > 0 && !Object.hasOwn(MCP_HELP, rest[0]!)) return undefined;
+  const page = commandHelp(name, rest);
+  if (page !== undefined) return page;
+  return Object.hasOwn(HELP_TOPICS, name) ? HELP_TOPICS[name as HelpTopic].text : undefined;
+}

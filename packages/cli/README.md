@@ -4,6 +4,30 @@ The `apollo-run` command line.
 
 See `openspec/specs/` for the requirements this package implements.
 
+## Help, errors and startup
+
+- `apollo-run --help` (also `-h`, `help`) is a short overview: the commands, three examples, the help
+  topics, the public environment variables, and the docs and issues links. `apollo-run` with no
+  arguments prints it to stderr and exits 2.
+- Every command and `mcp` subcommand has its own page with examples: `apollo-run <command> --help`,
+  `-h` or `--help` anywhere after the command (it wins over every other argument), or
+  `apollo-run help <command>` (`apollo-run help mcp install`). `apollo-run run --help` has every run
+  flag, the environment variables and the exit codes.
+- `apollo-run help <topic>` explains what is not one command's options: `cache`, `install`, `allow`,
+  `reset`, `video`, `signals`, `exit-codes`, `environment`.
+- `apollo-run -V` prints the version (also `--version`, `version`, `-v`).
+- A usage error is two lines on stderr and exit code 2: what is wrong, then which `--help` to run.
+  A command, subcommand or flag that does not exist gets the closest real one when it is a likely
+  typo (`apollo-run: unknown command "rnu". Did you mean "run"?`,
+  `apollo-run run: unknown option "--platfrom". Did you mean "--platform"?`); a missing value
+  (`--env needs a value`), a value on a flag that takes none and an unexpected argument each say so.
+- Every message starts with `apollo-run` or `apollo-run <command>:`.
+- The entry (`main.ts`) imports only node's own modules, the help pages (`help.ts`) and the argument
+  parser (`args.ts`). `--version`, the help pages and a mistyped command or flag start as fast as
+  node does; each command imports the runner, the device drivers or the MCP server only after its
+  flags are checked. Keep it that way: add what a command needs as an `import()` inside its path, and
+  keep the lists `help.ts` copies from other packages in step (help.test.ts checks them).
+
 ## `apollo-run init`
 
 Starts a workspace in the current directory: `.apollo/env/dev.yaml` (the app ids) and `.apollo/tests/smoke/app-opens.yaml`, a
@@ -50,7 +74,7 @@ prints the report as JSON (its first key is `schemaVersion`, 1). Exits 0 when no
 
 Runs the selected tests (all tests when no paths are given) and writes `junit.xml`, `summary.md`,
 `summary.json` and per-test `tests/<id>/events.jsonl` (plus screenshots) to `--artifacts`
-(default `./artifacts`). Run `apollo-run --help` for the flags. Exit codes: 0 passed, 1 a test failed,
+(default `./artifacts`). Run `apollo-run run --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 usage or config error, 3 a test errored (no device, a device, driver or install failure, a refused
 action), 4 stopped (the run cost limit or a cancel), 130 on a second Ctrl-C. When several apply the
 first of 2, 4, 3, 1 wins. `summary.json` (`schemaVersion: 2`) carries it as `exitCode` and
@@ -95,7 +119,7 @@ cancels the run without waiting for discovery to time out.
 
 Ctrl-C (or SIGTERM):
 
-- The first cancels the run (`apollo: cancelling the run (stopping the devices, writing
+- The first cancels the run (`apollo-run: cancelling the run (stopping the devices, writing
   reports)`). The device drivers stop at once on that signal (their on-device driver processes,
   port forwards and recorders), so the step in progress is cut short instead of finishing. No
   more tests start, each started test's artifacts and the reports are written, and the run exits
@@ -226,7 +250,7 @@ agent starts. `apollo-run mcp install --client <claude-code|codex|cursor|vscode|
 by default: the entry holds this machine's absolute node and checkout paths), keeping every other
 entry and backing the file up to `~/.apollo/backups/`; `apollo-run mcp uninstall` removes it again.
 This workspace package is not published (the npm package `apollo-run` bundles it), and the
-`@apollo-run` npm scope is not ours: never install `@apollo-run/*` from the registry. Run `apollo-run mcp --help` for the config files; packages/mcp/README.md ("Install") has the
+`@apollo-run` npm scope is not ours: never install `@apollo-run/*` from the registry. Run `apollo-run mcp install --help` for the config files; packages/mcp/README.md ("Install") has the
 details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2
 usage error.
 

@@ -19,8 +19,8 @@ This page is the user guide. The reference for every tool, argument and limit is
 ## Set it up
 
 ```bash
-npm install -g apollo-run                               # once per machine
-apollo-run init --android com.acme.shop                     # in your app's repo: .apollo/ with an env file
+npm install -g apollo-run                                   # once per machine
+apollo-run init                                             # in your app's repo: finds your app ids, writes .apollo/
 apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
@@ -31,9 +31,27 @@ skills folder (other clients: copy the `skills/apollo-*` folders yourself).
 
 Use a global install, not `npx`: the entry points at the installed copy, and a copy that `npx`
 cached can be removed later. The entry runs `apollo-run mcp serve` through absolute paths, because the
-agent may not have your `PATH`. [The README](../README.md#use-it-from-your-coding-agent-mcp) shows
-the entry for adding it by hand, and [packages/mcp/README.md](../packages/mcp/README.md#install)
-lists each client's file and format.
+agent may not have your `PATH`.
+
+**Adding it by hand.** For Claude Code, Cursor, Windsurf and Gemini CLI the entry looks like this:
+
+```json
+{
+  "mcpServers": {
+    "apollo": {
+      "command": "/usr/local/bin/node",
+      "args": ["/usr/local/lib/node_modules/apollo-run/dist/bin.js", "mcp", "serve"]
+    }
+  }
+}
+```
+
+VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_servers.apollo]`).
+[packages/mcp/README.md](../packages/mcp/README.md#install) lists each client's file and format.
+The server finds the apollo workspace from the directory the agent starts it in; the Cursor entry
+and VS Code's project entry pass `--workspace ${workspaceFolder}` for you. The paths are specific
+to your machine, so keep the entry in your user config and out of committed project files.
+`apollo-run mcp install` keeps an `env` object you add to the entry.
 
 **Environment.** Many agents don't pass your shell's exports to MCP servers, so put what the
 server needs in the entry's `env`:

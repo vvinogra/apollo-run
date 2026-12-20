@@ -1,6 +1,6 @@
 # apollo-run
 
-AI agentic QA testing for Android and iOS apps. Write tests in plain language, let an LLM agent drive real devices, and get results you can trust in CI.
+An MCP server that gives your coding agent an Android or iOS device. Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI can open your app, tap through it, read its logs and requests, and check their own fixes. The same tool runs plain-language YAML tests in CI.
 
 Source, docs and issues: https://github.com/vvinogra/apollo-run
 

@@ -64,7 +64,9 @@ export const networkFaultTool = defineTool({
     rules: z.array(FaultRuleArg).max(MAX_FAULT_RULES).describe('The rules, in order (first match wins); [] clears them'),
   }),
   output: z.object({ session: z.string(), faults: z.array(FaultSummaryOut) }),
-  hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // Destructive: a call replaces every active rule, and its rules make requests of every app on the
+  // device fail. Idempotent: the same rules again change nothing.
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);

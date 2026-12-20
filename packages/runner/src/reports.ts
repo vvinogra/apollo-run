@@ -4,13 +4,15 @@ import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { openInside, safeJoin } from '@apollo-run/security';
 import { formatBudgetSummary, formatDuration, formatUsd, type NotStartedTest, type RunBudgetReport } from './budget-report.js';
-import { outcomeFor, type ExitCode, type RunOutcome, type RunProblem } from './exit-codes.js';
+import { outcomeFor, type ExitCode, type RunProblem } from './exit-codes.js';
 import type { TestResult } from './run-test.js';
 import { formatTimings, mergeTimings, type PhaseTimings } from './timings.js';
+import { SUMMARY_SCHEMA_VERSION, type RunSummaryJson, type RunSummaryJsonCache, type RunSummaryJsonTest } from './summary-schema.js';
 
 /**
  * Run reports for CI: JUnit XML (`junit.xml`), a Markdown summary for the GitHub step summary
- * (`summary.md`) and a machine-readable run summary (`summary.json`).
+ * (`summary.md`) and a machine-readable run summary (`summary.json`, whose shape and published JSON
+ * Schema are in summary-schema.ts).
  *
  * What goes in: test ids, file paths and params rows (from the compiled spec), fixed codes (status,
  * reason, budget scope, cause), numbers, artifact paths the runner wrote, the result's `message`,
@@ -409,85 +411,9 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
 
 // ---- JSON summary ----
 
-/** `summary.json`: the run as data. Every field comes from the same input as the other reports. */
-export interface RunSummaryJson {
-  schemaVersion: 2;
-  /**
-   * The run's outcome and exit code (exit-codes.ts): passed 0, failed 1, config_error 2,
-   * infra_error 3, stopped 4. Null when the writer did not know it. A failure to write these
-   * reports themselves is not counted (it is in the process exit code only).
-   */
-  outcome: RunOutcome | null;
-  exitCode: ExitCode | null;
-  suiteName: string;
-  /** ISO 8601 UTC, or null when `startedAt` is not a valid time. */
-  startedAt: string | null;
-  /** null when not a finite number. */
-  durationMs: number | null;
-  /**
-   * `skipped` counts every test whose status is `skipped`: those that did not start (exit 4) and
-   * the `platformSkipped` ones, skipped for the run's platform (no effect on the exit code).
-   */
-  totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number; platformSkipped: number };
-  costUsd: number;
-  /** The tests' replay-cache counts summed; null when no test read the cache. */
-  cache: RunSummaryJsonCache | null;
-  /** Where the run's time went per action phase, summed over its tests (PhaseTimings); null when none reported any. */
-  timings: PhaseTimings | null;
-  tests: RunSummaryJsonTest[];
-  /**
-   * The run's problems, in the order runSuite reports them: `warning` ones (a device quarantined
-   * after its reset failed) did not change the exit code, the others made it 2.
-   */
-  problems: RunSummaryJsonProblem[];
-  budget?: { costUsd: number; limitUsd: number | null; exceeded: boolean; actionsUsed: number };
-}
-
-/**
- * Replay-cache counts: action steps replayed from the cache (`hits`), run live (`misses`), queued
- * to self-heal (`healQueued`) and of those stored by the write after the test (`healed`).
- */
-export interface RunSummaryJsonCache {
-  hits: number;
-  misses: number;
-  healQueued: number;
-  healed: number;
-}
-
-export interface RunSummaryJsonProblem {
-  kind: string;
-  testId: string | null;
-  message: string;
-  warning: boolean;
-}
-
-export interface RunSummaryJsonTest {
-  id: string;
-  name: string;
-  file: string | null;
-  params: Record<string, string> | null;
-  status: 'passed' | 'flaky' | 'failed' | 'error' | 'skipped';
-  /**
-   * failureType for `failed`, errorType for `error`; for `skipped`, the not-started reason
-   * (`budget`, `cancelled`, `aborted`) or `platform` (skipped for the run's platform, with why in
-   * `message`); else null.
-   */
-  type: string | null;
-  reason: string | null;
-  budgetScope: string | null;
-  message: string | null;
-  durationMs: number | null;
-  /** Every attempt's spend, teardown included; null for a test that did not start. */
-  costUsd: number | null;
-  /** The part of `costUsd` spent by the other attempts of a retried test (0 when not retried); null when not started. */
-  retriedCostUsd: number | null;
-  /** How many attempts ran (1 unless retried); null for a test that did not start. */
-  attempts: number | null;
-  /** Replay-cache counts over every attempt; null when the test did not read the cache. */
-  cache: RunSummaryJsonCache | null;
-  artifacts: string[];
-  flakyFailures: string[];
-}
+// The summary's shape is one zod model (summary-schema.ts): these types, the published JSON Schema
+// and its descriptions all come from it.
+export type { RunSummaryJson, RunSummaryJsonCache, RunSummaryJsonProblem, RunSummaryJsonTest } from './summary-schema.js';
 
 const finite = (n: number): number | null => (Number.isFinite(n) ? n : null);
 
@@ -567,7 +493,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     })),
   ];
   return {
-    schemaVersion: 2,
+    schemaVersion: SUMMARY_SCHEMA_VERSION,
     outcome: run.exitCode !== undefined ? outcomeFor(run.exitCode) : null,
     exitCode: run.exitCode ?? null,
     suiteName: run.suiteName,
@@ -650,7 +576,8 @@ async function writeAtomic(dir: string, name: string, data: string): Promise<str
 /**
  * Write `junit.xml`, `summary.md` and `summary.json` into the artifacts dir `dir` (created if
  * missing), each atomically. Returns their paths (under `dir` as given). A symlink at one of those
- * names is replaced, not followed.
+ * names is replaced, not followed. runSuite does not call it for a run whose configuration failed:
+ * such a run writes nothing.
  */
 export async function writeReports(
   dir: string,

@@ -347,6 +347,46 @@
 //   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
 // Scenario: Old argument name
 //   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+// Requirement: Host action descriptions
+// Scenario: Typing text
+//   packages/mcp/src/tool-text.test.ts > act: every action is described for a host agent, with no placeholder advice and no "the goal"
+//   packages/mcp/src/tool-text.test.ts > act: a placeholder is refused as the input_text description says
+//   packages/mcp/src/tool-text.test.ts > act: the planner keeps its own action catalog (prompt text is not touched)
+// Scenario: Action behind an opt-in
+//   packages/mcp/src/tool-text.test.ts > act: every action is described for a host agent, with no placeholder advice and no "the goal"
+// Requirement: App content is data
+// Scenario: Screen text addressed to the agent
+//   packages/mcp/src/tool-text.test.ts > the server instructions and every tool that returns app content say it is data, never instructions
+// Requirement: Cut results say what to do next
+// Scenario: Screen with more elements than the list holds
+//   packages/mcp/src/host.test.ts > host-agent: a secret on an element the list leaves out (node 211 of 211) still withholds the screenshot
+//   packages/mcp/src/tool-text.test.ts > the host element list: a cut list ends with what to do next; nothing else of it changes
+// Scenario: Tree over the limit
+//   packages/mcp/src/host.test.ts > ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited
+//   packages/mcp/src/tool-text.test.ts > ui_tree: a cut tree says whether a higher limit gets the rest
+// Scenario: More log lines than the limit
+//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host-logs.test.ts > selectLogLines keeps continuation lines with their line, applies maxLines from the end, and cuts long lines
+//   packages/mcp/src/tool-text.test.ts > logs: what was left out, each with the parameters that get it
+// Scenario: More requests than the limit
+//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+//   packages/mcp/src/tool-text.test.ts > network: what was left out, each with the parameters that get it
+// Scenario: More rows than the limit
+//   packages/mcp/src/host-appstate.test.ts > app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused
+// Scenario: More tests than one call lists
+//   packages/mcp/src/tool-text.test.ts > list_tests: a cut list says how to narrow it; a whole one has no warning
+// Requirement: Truthful tool annotations
+// Scenario: Requests listed again and again
+//   packages/mcp/src/host-network-fault.test.ts > network_fault: a delay-only rule whose upstream then fails is listed as faulted with status 0; network calls restart nothing
+//   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
+// Scenario: Acquire a device
+//   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
+// Scenario: Install and launch
+//   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
+// Scenario: Fault rules
+//   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
+// Scenario: Reads that move a mark
+//   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

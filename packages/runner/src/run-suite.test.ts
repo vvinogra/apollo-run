@@ -167,13 +167,19 @@ test('a cancelled run: nothing starts, exit 2', async (t) => {
   assert.deepEqual(h.acquired, []);
 });
 
-test('an empty suite: exit 2, reports still written', async (t) => {
+test('an empty suite: exit 2, a configuration error, so nothing is written', async (t) => {
   const h = await harness([]);
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
   assert.equal(out.exitCode, 2);
   assert.deepEqual(out.results, []);
-  assert.deepEqual((await summary(out)).totals.tests, 0);
+  assert.equal(out.configFailed, true);
+  assert.equal(out.reports, undefined);
+  assert.deepEqual(out.problems, [], 'not writing is not a `reports` problem');
+  assert.deepEqual(await readdir(h.dir), [], 'the artifacts dir is not created');
+  // The summary is still in the result, for a caller that reports from memory (the MCP server).
+  assert.equal(out.summary.outcome, 'config_error');
+  assert.equal(out.summary.totals.tests, 0);
 });
 
 test('tests skipped for the platform: listed in every report with their reason scrubbed, never run, never in the exit code', async (t) => {
@@ -211,14 +217,27 @@ test('tests skipped for the platform: listed in every report with their reason s
   assert.match(md, /^run .* 1 started {2}2 skipped \(platform\)$/m, 'the budget block counts them');
   for (const text of [junit, md, JSON.stringify(json)]) assert.doesNotMatch(text, /hunter2-secret-role/);
 
-  // Every test skipped: nothing runs, so the run has no tests (exit 2, as an empty suite); the reports still list them.
+  // Every test skipped: nothing runs, so the run has no tests (exit 2, as an empty suite): a
+  // configuration error, so no report is written; the result's summary still lists them.
   const none = await harness([], {}, { skipped: skipped.slice(0, 1) });
   t.after(() => rm(none.dir, { recursive: true, force: true }));
   const all = await runSuite(none.input);
   assert.equal(all.exitCode, 2);
   assert.deepEqual(none.acquired, []);
-  assert.deepEqual((await summary(all)).totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
-  assert.match(await readFile(all.reports!.junit, 'utf8'), /<testsuites name="smoke" tests="1" failures="0" errors="0" skipped="1"/);
+  assert.equal(all.configFailed, true);
+  assert.equal(all.reports, undefined);
+  assert.deepEqual(await readdir(none.dir), []);
+  assert.deepEqual(all.summary.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+
+  // The same skipped tests with a `no-device` problem (no usable device of their platform) are an
+  // infrastructure error, not a configuration error: the reports are written and list them.
+  const noDevice = await harness([], {}, { skipped: skipped.slice(0, 1), problems: [{ kind: 'no-device', message: 'no test ran: no usable device' }] });
+  t.after(() => rm(noDevice.dir, { recursive: true, force: true }));
+  const infra = await runSuite(noDevice.input);
+  assert.equal(infra.exitCode, 3);
+  assert.equal(infra.configFailed, false);
+  assert.deepEqual((await summary(infra)).totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.match(await readFile(infra.reports!.junit, 'utf8'), /<testsuites name="smoke" tests="1" failures="0" errors="0" skipped="1"/);
 });
 
 test('a sink that fails: the result is kept, a sink problem makes it exit 2', async (t) => {
@@ -232,23 +251,77 @@ test('a sink that fails: the result is kept, a sink problem makes it exit 2', as
   assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['sink', 'a']]);
 });
 
-test('spec load problems from before the run make it exit 2', async (t) => {
+test('spec load problems from before the run make it exit 2; with tests that still ran, the reports are written', async (t) => {
   const h = await harness(['a'], {}, { problems: [{ kind: 'spec', message: 'tests/bad.yaml:3: steps: required' }] });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
   assert.equal(out.results[0]!.status, 'passed');
   assert.equal(out.exitCode, 2);
+  // Exit 2, but past configuration: a test asked for a device, so the run has results to report.
+  assert.equal(out.configFailed, false);
+  assert.equal((await summary(out)).outcome, 'config_error');
 });
 
-test('an invalid run budget config: nothing runs, every test is an infra error, exit 2', async (t) => {
-  const h = await harness(['a'], {}, { budget: { maxCostUsdPerRun: -1 } });
+test('a spec or config problem with no test to run is a configuration error: nothing is written or replaced', async (t) => {
+  for (const kind of ['spec', 'config'] as const) {
+    const h = await harness([], {}, { problems: [{ kind, message: 'tests/bad.yaml:3: steps: required' }] });
+    t.after(() => rm(h.dir, { recursive: true, force: true }));
+    // An earlier run's reports are in the artifacts dir.
+    const earlier = { 'junit.xml': '<testsuites/>\n', 'summary.md': '## earlier\n', 'summary.json': '{"schemaVersion":2}\n' };
+    await mkdir(h.input.artifactsDir, { recursive: true });
+    for (const [name, text] of Object.entries(earlier)) await writeFile(path.join(h.input.artifactsDir, name), text);
+    const out = await runSuite(h.input);
+    assert.equal(out.exitCode, 2);
+    assert.equal(out.configFailed, true);
+    assert.equal(out.reports, undefined);
+    assert.deepEqual(out.problems.map((p) => p.kind), [kind]);
+    assert.deepEqual((await readdir(h.input.artifactsDir)).sort(), Object.keys(earlier).sort(), 'no file added, none removed');
+    for (const [name, text] of Object.entries(earlier)) assert.equal(await readFile(path.join(h.input.artifactsDir, name), 'utf8'), text, name);
+  }
+});
+
+test('a warning alone is not a configuration error, and a cancel before the first test writes the reports', async (t) => {
+  const warned = await harness(['a'], {}, { problems: [{ kind: 'config', message: 'ignored key', warning: true }] });
+  t.after(() => rm(warned.dir, { recursive: true, force: true }));
+  const ok = await runSuite(warned.input);
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.configFailed, false);
+  assert.ok(ok.reports);
+
+  const cancel = new AbortController();
+  cancel.abort();
+  const h = await harness(['a', 'b'], {}, { signal: cancel.signal });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
-  assert.equal(out.exitCode, 2);
-  assert.deepEqual(out.problems.map((p) => p.kind), ['config']);
-  assert.deepEqual(out.results.map((r) => r.reason), ['infra']);
-  assert.deepEqual(h.acquired, []);
-  assert.ok(out.reports);
+  assert.equal(out.exitCode, 4);
+  assert.equal(out.configFailed, false);
+  assert.deepEqual((await summary(out)).tests.map((x) => [x.id, x.status, x.type]), [['a', 'skipped', 'cancelled'], ['b', 'skipped', 'cancelled']]);
+
+  // Cancelled and misconfigured: the configuration error wins (exit 2), and nothing is written.
+  const both = await harness([], {}, { signal: cancel.signal, problems: [{ kind: 'spec', message: 'no test to run' }] });
+  t.after(() => rm(both.dir, { recursive: true, force: true }));
+  const none = await runSuite(both.input);
+  assert.equal(none.exitCode, 2);
+  assert.equal(none.configFailed, true);
+  assert.deepEqual(await readdir(both.dir), []);
+});
+
+test('an invalid run budget config or shards: nothing runs, every test is an infra error, exit 2, nothing is written', async (t) => {
+  for (const extra of [{ budget: { maxCostUsdPerRun: -1 } }, { shards: 0 }, { shards: 1.5 }]) {
+    const h = await harness(['a'], {}, extra);
+    t.after(() => rm(h.dir, { recursive: true, force: true }));
+    const out = await runSuite(h.input);
+    assert.equal(out.exitCode, 2);
+    assert.deepEqual(out.problems.map((p) => p.kind), ['config']);
+    assert.deepEqual(out.results.map((r) => r.reason), ['infra']);
+    assert.deepEqual(h.acquired, []);
+    assert.deepEqual(h.finished, [], 'no sink is created');
+    // A configuration error: no report, no artifacts dir; the summary in the result lists the tests.
+    assert.equal(out.configFailed, true);
+    assert.equal(out.reports, undefined);
+    assert.deepEqual(await readdir(h.dir), []);
+    assert.deepEqual(out.summary.tests.map((x) => [x.id, x.status, x.type]), [['a', 'error', 'infra']]);
+  }
 });
 
 test('a release that fails is a device problem: exit 2', async (t) => {

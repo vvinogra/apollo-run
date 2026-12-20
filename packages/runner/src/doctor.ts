@@ -48,7 +48,16 @@ export interface DoctorCheck {
   fix: string | null;
 }
 
+/**
+ * The version of the doctor report's shape (`DoctorReport`, as `apollo-run doctor --json` prints it and
+ * the MCP `diagnose` tool returns it). Adding a field or a check keeps it; removing or renaming a
+ * field, or changing its type or meaning, increases it (the rule of summary.json: docs/summary-json.md).
+ */
+export const DOCTOR_SCHEMA_VERSION = 1;
+
 export interface DoctorReport {
+  /** DOCTOR_SCHEMA_VERSION. The first key, so a reader can check it before anything else. */
+  schemaVersion: typeof DOCTOR_SCHEMA_VERSION;
   checks: DoctorCheck[];
   /** No check failed. */
   ok: boolean;
@@ -207,7 +216,7 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorReport> {
   ctx.settleDeviceSeverity(checks);
   const counts: Record<DoctorStatus, number> = { ok: 0, warn: 0, fail: 0, skip: 0 };
   for (const c of checks) counts[c.status]++;
-  return { checks, ok: counts.fail === 0, counts };
+  return { schemaVersion: DOCTOR_SCHEMA_VERSION, checks, ok: counts.fail === 0, counts };
 }
 
 class Doctor {

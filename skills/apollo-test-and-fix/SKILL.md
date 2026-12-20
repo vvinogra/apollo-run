@@ -53,8 +53,9 @@ edit app code; record hypotheses instead. Come back when the new or changed test
 Use **apollo-use-cli**. In short:
 
 - **Ask whether to rebuild the app or use the existing build** before running, and where the build
-  is. With a fresh build, point the env file's `app_file` at it (iOS simulators and devices get it
-  installed; on Android install it, then run with `install: false` / `--no-install`).
+  is. With a fresh build, point the env file's `app_file` at it (the run installs it once on each
+  device it leases, Android and iOS; if you installed it yourself, run with `install: false` /
+  `--no-install`).
 - **Run only the tests you touched**: `run_tests { tests: [...] }` (or `apollo-run run <files>`), so the
   first failure shows up fast. Run a suite only when the user asks, for example before sign-off.
 - Pass `env` when there are several env files and no `dev`, and `platform` or `device` when it

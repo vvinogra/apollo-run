@@ -6,6 +6,12 @@ import { EnvName, PlatformArg, Selector, TagArg } from './args.js';
 /** Tests listed per call; the rest are counted in `omittedTests`. */
 export const MAX_TESTS_LISTED = 1_000;
 
+/** What a cut list says: how many tests are not listed and which of list_tests' own arguments narrow it. */
+export function omittedTestsNotes(omitted: number, limit = MAX_TESTS_LISTED): string[] {
+  if (omitted <= 0) return [];
+  return [`${omitted} more test${omitted === 1 ? '' : 's'} not listed (a call lists at most ${limit}): narrow with tests (a directory or glob), tags or platform`];
+}
+
 /**
  * Lists the workspace's tests as `apollo-run run` would compile them, without reading any secret: the
  * env file is loaded against an empty environment, so its secrets stay unset placeholders. A file
@@ -17,7 +23,8 @@ export const listTestsTool = defineTool({
   description:
     'List the tests of the apollo workspace: id, name, file, tags, platforms, device roles and params rows, plus the suite names ' +
     'and any file that does not compile (with the error). Read-only; runs nothing and reads no secret. ' +
-    'Pass a test\'s `file` (or a directory or glob) as `tests`, or a suite name as `suite`, to run_tests.',
+    'Pass a test\'s `file` (or a directory or glob) as `tests`, or a suite name as `suite`, to run_tests. ' +
+    `At most ${MAX_TESTS_LISTED} tests a call: when more match, omittedTests counts the rest and warnings says how to narrow the list.`,
   input: z.object({
     tests: z.array(Selector).max(50).optional().describe('Only these files, directories or globs (relative to the tests dir or the workspace root)'),
     tags: z.array(TagArg).max(20).optional().describe('Only tests with at least one of these tags'),
@@ -51,10 +58,12 @@ export const listTestsTool = defineTool({
     omittedTests: z.number().int(),
     suites: z.array(z.string()),
     problems: z.array(z.object({ file: z.string().nullable(), message: z.string() })),
+    /** What the list left out (`omittedTests`) and which arguments narrow it. */
+    warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
-    return listWorkspaceTests(await ctx.workspace(), {
+    const listed = await listWorkspaceTests(await ctx.workspace(), {
       ...(input.tests?.length ? { tests: input.tests } : {}),
       ...(input.tags?.length ? { tags: input.tags } : {}),
       ...(input.platform ? { platform: input.platform } : {}),
@@ -62,5 +71,6 @@ export const listTestsTool = defineTool({
       limit: MAX_TESTS_LISTED,
       signal: ctx.signal,
     });
+    return { ...listed, warnings: omittedTestsNotes(listed.omittedTests) };
   },
 });

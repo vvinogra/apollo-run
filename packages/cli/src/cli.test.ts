@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { closeSync, openSync, readdirSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, writeFileSync, writeSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,9 @@ import { CleanupStack, DeviceResetError, LocalDevicePool, type DeviceFilter, typ
 import { resolveRoleModel } from '@apollo-run/providers';
 import { workspaceAt } from '@apollo-run/spec';
 import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, parseAllow, versionLabel, type TestResult } from '@apollo-run/runner';
-import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
+import { RUN_USAGE } from './help.js';
+import { main, type CliDeps, type CliPool } from './main.js';
+import { parseRunArgs } from './run-command.js';
 
 function counterApp(): FakeAppSpec {
   return {
@@ -103,13 +105,13 @@ test('parseRunArgs: flags, defaults and validation', () => {
   });
   assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, recordVideo: false, help: false });
   assert.equal(parseRunArgs(['--record-video']).recordVideo, true);
-  assert.match(USAGE, /--record-video/);
+  assert.match(RUN_USAGE, /--record-video/);
   assert.throws(() => parseRunArgs(['--record-video=yes']), { name: 'UsageError' });
   assert.equal(parseRunArgs(['--cache', 'off']).cache, 'off');
   assert.deepEqual(parseRunArgs(['--device', 'A', '--device', 'B']).devices, ['A', 'B']);
   assert.throws(() => parseRunArgs(['--device', 'A', '--device', 'A']), { name: 'UsageError', message: /same device twice/ });
   assert.equal(parseRunArgs(['--no-install']).install, false);
-  assert.match(USAGE, /--no-install/);
+  assert.match(RUN_USAGE, /--no-install/);
   assert.equal(parseRunArgs(['--cache', 'update']).cache, 'update');
   for (const bad of [['--cache', 'later'], ['--no-cache'], ['--update-cache'], ['--profile', 'max'], ['--platform', 'web'], ['--max-actions', '1.5'], ['--max-cost-usd', '-1'], ['--timeout-s', 'abc'], ['--bogus'], ['--env', '']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
@@ -143,7 +145,7 @@ test('parseRunArgs: --retries takes a decimal integer from 0 to 10', () => {
   for (const raw of ['0x10', '1e3', '0b1', ' 5', '5 ', '+5', '-1', '1.5', '1.0', '.5', 'Infinity', 'NaN', '', '11', '1000', '99999999999999999999']) {
     assert.throws(() => parseRunArgs([`--retries=${raw}`]), { name: 'UsageError', message: /--retries must be an integer from 0 to 10, got/ }, `"${raw}"`);
   }
-  assert.match(USAGE, /--retries <n>/);
+  assert.match(RUN_USAGE, /--retries <n>/);
 });
 
 test('parseRunArgs: --suite, and --tag / --exclude-tag repeated or comma-separated', () => {
@@ -153,9 +155,9 @@ test('parseRunArgs: --suite, and --tag / --exclude-tag repeated or comma-separat
   for (const bad of [['--suite', ''], ['--tag', ''], ['--tag', 'a,,b'], ['--exclude-tag', ','], ['--tag']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
   }
-  for (const flag of ['--suite <name|file>', '--tag <list>', '--exclude-tag <list>']) assert.ok(USAGE.includes(flag), flag);
+  for (const flag of ['--suite <name|file>', '--tag <list>', '--exclude-tag <list>']) assert.ok(RUN_USAGE.includes(flag), flag);
   // Both forms are documented: a name in the suites dir, or a file path relative to the current directory.
-  assert.match(USAGE, /--suite <name\|file> +Run a suite: a name in the suites dir \(smoke: \.apollo\/suites\/smoke\.yaml\), or a\n +suite file path relative to the current directory/);
+  assert.match(RUN_USAGE, /--suite <name\|file> +Run a suite: a name in the suites dir \(smoke: \.apollo\/suites\/smoke\.yaml\), or a\n +suite file path relative to the current directory/);
 });
 
 test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
@@ -166,7 +168,7 @@ test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
   for (const raw of ['0', '33', '0x2', '1e1', ' 2', '2 ', '+2', '-1', '1.5', '2.0', 'Infinity', 'NaN', '', '99999999999999999999', '1/2']) {
     assert.throws(() => parseRunArgs([`--shards=${raw}`]), { name: 'UsageError', message: /--shards must be an integer from 1 to 32, got/ }, `"${raw}"`);
   }
-  assert.match(USAGE, /--shards <n>/);
+  assert.match(RUN_USAGE, /--shards <n>/);
 });
 
 test('--shards 2: tests run at once on two leased devices, one merged report in suite order', async (t) => {
@@ -225,6 +227,7 @@ test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0
 // ---- ci-reporting spec scenarios, end to end through `main` (the runner tests cover them on runSuite) ----
 
 interface SummaryJson {
+  outcome: string | null;
   totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number; platformSkipped: number };
   tests: { id: string; status: string; type: string | null; reason: string | null; budgetScope: string | null; message: string | null }[];
   problems: { kind: string; testId: string | null; message: string; warning: boolean }[];
@@ -343,14 +346,15 @@ test('exit code: a failure and an infrastructure error together is 3', async (t)
   assert.deepEqual((await readSummary(w)).tests.map((x) => x.status), ['failed', 'error']);
 });
 
-test('exit code: an empty selection is 2, and the reports are still written', async (t) => {
+test('exit code: an empty selection is 2, and nothing is written (a configuration error)', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   w.deps.createPool = () => { throw new Error('no pool expected'); };
   // An empty tests dir.
   await rm(path.join(w.root, '.apollo', 'tests', 'a.yaml'));
   assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
-  assert.equal((await readSummary(w)).totals.tests, 0);
-  await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.match(w.stderr.text, /^problem \(spec\): /m);
+  assert.ok(!existsSync(path.join(w.root, 'artifacts')), 'no artifacts dir is created');
+  assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)$/m);
 });
 
 test('retries exhausted: every attempt fails, the last is reported failed with rerun failures, exit 1', async (t) => {
@@ -600,8 +604,8 @@ test('parseRunArgs: --allow takes comma-separated names; repeats merge; an unkno
     assert.throws(() => parseRunArgs(['--allow', bad]), { name: 'UsageError', message: new RegExp(`^--allow: (unknown|empty) name .*; valid names: ${VALID_ALLOW}$`) }, `"${bad}"`);
   }
   assert.throws(() => parseRunArgs(['--allow']), { name: 'UsageError' });
-  assert.match(USAGE, /--allow <list>/);
-  assert.ok(USAGE.includes(VALID_ALLOW), 'the help lists every name');
+  assert.match(RUN_USAGE, /--allow <list>/);
+  for (const name of VALID_ALLOW.split(', ')) assert.ok(RUN_USAGE.includes(name), `the help lists ${name}`);
 });
 
 test('allowPolicy: each name sets its ActionPolicy opt-in', () => {
@@ -780,16 +784,19 @@ async function runClearState(t: { after(fn: () => Promise<void>): void }, args: 
   });
   const code = await main(['run', '--cache', 'off', ...args], w.deps);
   const cleared = apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length;
-  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
-  return { w, code, cleared, test: summary.tests[0]! };
+  // A configuration error (an invalid allow:) writes no summary.
+  const summary = existsSync(path.join(w.root, 'artifacts', 'summary.json'))
+    ? await readSummary(w) as SummaryJson & { tests: { message: string | null }[] }
+    : undefined;
+  return { w, code, cleared, test: summary?.tests[0] };
 }
 
 test('--allow clear-state: a launch_app clearState step is refused without it and runs with it', async (t) => {
   const refused = await runClearState(t, []);
   assert.equal(refused.code, 3, refused.w.stderr.text + refused.w.stdout.text);
   assert.equal(refused.cleared, 0, 'the policy refused it before the device saw it');
-  assert.equal(refused.test.status, 'error');
-  assert.match(refused.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.equal(refused.test?.status, 'error');
+  assert.match(refused.test?.message ?? '', /launch_app with clearState is not allowed/);
   assert.doesNotMatch(refused.w.stdout.text, /^allow:/m);
 
   const allowed = await runClearState(t, ['--allow', 'clear-state']);
@@ -813,7 +820,7 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   const ws = await runClearState(t, [], { 'apollo.config.yaml': 'allow: [clear-state]\n' });
   assert.equal(ws.code, 3, ws.w.stderr.text + ws.w.stdout.text);
   assert.equal(ws.cleared, 0);
-  assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.match(ws.test?.message ?? '', /launch_app with clearState is not allowed/);
   assert.match(ws.w.stderr.text, /^warning: .*apollo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use the user-level config \(apollo-run run also takes --allow\)$/m);
 
   // An invalid allow: in the user-level config is a config problem: nothing runs.
@@ -1822,14 +1829,27 @@ test('findWorkspace uses deps.home: a .apollo dir in the injected home is not a 
   assert.match(w.stderr.text, /No apollo workspace found/);
 });
 
-test('a spec load error is exit 2, nothing runs, reports are still written', async (t) => {
-  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nstepz: []\n' });
+test('a spec load error is exit 2, nothing runs, and an earlier run\'s reports are left as they were', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const art = path.join(w.root, 'artifacts');
+  const reports = ['junit.xml', 'summary.md', 'summary.json'];
+  const earlier = await Promise.all(reports.map((f) => readFile(path.join(art, f))));
+
+  await writeFile(path.join(w.root, '.apollo', 'tests', 'a.yaml'), 'name: A\nstepz: []\n');
   let acquired = 0;
   w.deps.createPool = () => { acquired++; throw new Error('no pool expected'); };
   assert.equal(await main(['run'], w.deps), 2);
   assert.equal(acquired, 0);
   assert.match(w.stderr.text, /problem \(spec\): .*a\.yaml/);
-  await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  // A configuration error writes nothing: the passing run's reports are still there, byte for byte.
+  assert.deepEqual(await Promise.all(reports.map((f) => readFile(path.join(art, f)))), earlier);
+  assert.equal((await readSummary(w)).outcome, 'passed');
+
+  // And with no artifacts dir, none is created.
+  await rm(art, { recursive: true });
+  assert.equal(await main(['run'], w.deps), 2);
+  assert.ok(!existsSync(art));
 });
 
 test('no workspace: spec problem, exit 2', async (t) => {
@@ -1989,7 +2009,7 @@ test('a signal while the devices are released at the end of the run exits 130, a
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text);
   assert.deepEqual(events, ['releaseAll', 'released', 'exit 130'], 'the release finishes (bounded), then the process exits');
   assert.ok(driverCleanup, 'the drivers\' cleanup ran too');
-  assert.match(w.stderr.text, /apollo: exiting now/);
+  assert.match(w.stderr.text, /^apollo-run: exiting now$/m);
   assert.doesNotMatch(w.stderr.text, /cancelling the run/, 'the run is over: nothing to cancel');
   assert.equal(w.signals.listenerCount('SIGINT'), 0, 'handlers are removed after the release');
   assert.equal(w.signals.listenerCount('SIGTERM'), 0);
@@ -1999,7 +2019,7 @@ test('the first signal says the devices stop, not that the current step finishes
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   w.deps.createPool = () => hangingPool(() => setImmediate(() => w.signals.emit('SIGINT')));
   assert.equal(await main(['run'], w.deps), 4);
-  assert.match(w.stderr.text, /apollo: cancelling the run \(stopping the devices, writing reports\); press Ctrl-C again to exit now/);
+  assert.match(w.stderr.text, /^apollo-run: cancelling the run \(stopping the devices, writing reports\); press Ctrl-C again to exit now$/m);
   assert.doesNotMatch(w.stderr.text, /finishing the current step/);
 });
 
@@ -2379,7 +2399,7 @@ test('a run whose tag filters leave out every test exits 2 with a spec problem t
     w.deps.createPool = () => { throw new Error('no pool expected'); };
     assert.equal(await main(['run', ...args], w.deps), 2, args.join(' '));
     assert.ok(w.stderr.text.includes(`problem (spec): ${message}\n`), w.stderr.text);
-    assert.deepEqual((await readSummary(w)).problems, [{ kind: 'spec', testId: null, message, warning: false }]);
+    assert.ok(!existsSync(path.join(w.root, 'artifacts')), 'a configuration error writes no reports');
   }
 });
 
@@ -2403,17 +2423,15 @@ test('--platform android with an iOS-only test: junit.xml, summary.json, summary
   assert.match(w.stdout.text, /^run .* 1 started {2}1 skipped \(platform\)$/m, 'the totals line counts it');
   assert.match(w.stdout.text, /^exit code 0$/m);
 
-  // Every selected test skipped: no test ran, so exit 2 as for an empty suite (as before); the reports still list it.
+  // Every selected test skipped: no test ran, so exit 2 as for an empty suite. A configuration
+  // error (the command asks for a platform no selected test runs on), so no report is written:
+  // stdout says which test was skipped and stderr why nothing ran.
   const only = await world(t, iosOnly);
   assert.equal(await main(['run', '--platform', 'android'], only.deps), 2, only.stderr.text + only.stdout.text);
-  const s2 = await readSummary(only);
-  assert.deepEqual([s2.totals.tests, s2.totals.skipped, s2.totals.platformSkipped], [1, 1, 1]);
-  assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type, x.message]), [['ios-only', 'skipped', 'platform', reason]]);
-  assert.match(await readFile(path.join(only.root, 'artifacts', 'junit.xml'), 'utf8'), /<testsuite name="proj" tests="1" failures="0" errors="0" skipped="1"/);
-  // A problem says why nothing ran.
+  assert.match(only.stdout.text, new RegExp(`^skipped ios-only: ${reason}$`, 'm'));
   const why = 'no test ran: every selected test was skipped, as none runs on android (--platform android)';
-  assert.deepEqual(s2.problems, [{ kind: 'spec', testId: null, message: why, warning: false }]);
   assert.ok(only.stderr.text.includes(`problem (spec): ${why}\n`), only.stderr.text);
+  assert.ok(!existsSync(path.join(only.root, 'artifacts')), 'no artifacts dir is created');
 });
 
 test('the reason of a test skipped for the platform is scrubbed in junit.xml, summary.json and summary.md', async (t) => {

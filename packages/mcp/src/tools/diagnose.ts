@@ -4,7 +4,7 @@
  * `apollo-run doctor` runs, plus this server's own config (`limits:` and `allow:`). Read-only: host commands are
  * version and list calls with argument arrays and timeouts; key variables are named, never shown.
  */
-import { ALLOW_NAMES, runDoctor, type DoctorCheck, type DoctorStatus } from '@apollo-run/runner';
+import { ALLOW_NAMES, DOCTOR_SCHEMA_VERSION, runDoctor, type DoctorCheck, type DoctorStatus } from '@apollo-run/runner';
 import { z } from 'zod';
 import { defineTool, type ToolContext } from '../registry.js';
 import { PlatformArg } from './args.js';
@@ -54,6 +54,8 @@ export const diagnoseTool = defineTool({
     'Read-only: runs only version and list commands. Call it first when a run or acquire_device fails for a setup reason.',
   input: z.object({ platform: PlatformArg.optional().describe('Only the checks for this platform, plus the common ones') }),
   output: z.object({
+    /** The version of this result's shape, the doctor report's (`apollo-run doctor --json` has the same): a new field keeps it, a breaking change increases it. */
+    schemaVersion: z.literal(DOCTOR_SCHEMA_VERSION),
     /** No check failed. */
     ok: z.boolean(),
     counts: z.object({ ok: z.number(), warn: z.number(), fail: z.number(), skip: z.number() }),
@@ -85,6 +87,6 @@ export const diagnoseTool = defineTool({
       : counts.warn
         ? 'Ready to test; the warnings are optional tools or a partial setup. list_devices shows the devices.'
         : 'Ready to test. list_devices shows the devices.';
-    return { ok: failed.length === 0, counts, checks, next };
+    return { schemaVersion: report.schemaVersion, ok: failed.length === 0, counts, checks, next };
   },
 });

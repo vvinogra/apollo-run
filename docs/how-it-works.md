@@ -256,15 +256,18 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | File | What |
 | --- | --- |
 | `junit.xml` | One testcase per test, with skips, failures, flaky reruns and warnings. |
-| `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. |
+| `summary.json` | Totals, each test's status, verdict source, reason, cost and artifacts, and run problems. Its fields, JSON Schema and compatibility rule: [summary-json.md](summary-json.md). |
 | `summary.md` | The same as a Markdown table, for a CI job summary. |
 | `tests/<id>/events.jsonl` | Every step, action, grounding, verdict and model call of an attempt, plus its screenshots. A retried test's attempts are in `attempts/<n>/<id>/`. |
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
 | `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
 
-Exit codes: `0` passed, `1` a test failed, `2` a config or infrastructure error (also a cancelled
-run, or a run where every test was skipped), `130` a second Ctrl-C. A test that passes on a retry
-is reported as flaky; `--strict` counts it as failed.
+The reports are written once, when the run ends, whatever its outcome. The exception is a run
+whose configuration fails (exit `2`: no workspace, a test, env, suite or models file that does not
+load, no test matched): it writes nothing. No artifacts directory is created and an earlier run's
+reports stay as they were; the problem is on stderr. The exit codes are in
+[9. The CLI](#9-the-cli). A test that passes on a retry is reported as
+flaky; `--strict` counts it as failed.
 
 **Report viewer.** `@apollo-run/report-web` serves an artifacts directory on 127.0.0.1 with a random
 token: the runs, each test's step timeline with screenshots, the video in step with the steps, the
@@ -300,6 +303,29 @@ apollo-run list --tag smoke --json               # what would run, without runni
 apollo-run devices --platform android            # what it can run on
 ```
 
+Help is per command: `apollo-run --help` is a short overview, and `apollo-run <command> --help`
+(or `apollo-run help <command>`, `apollo-run help mcp install`) lists that command's flags with
+examples. `apollo-run run --help` has every run flag, the environment variables and the exit codes.
+The longer explanations are also help topics, so the terminal has them too:
+
+| `apollo-run help <topic>` | What it explains |
+| --- | --- |
+| `cache` | The replay cache and the `--cache` modes ([7](#7-replay-cache-and-self-heal)) |
+| `install` | How `app_file` is installed on each device, and `--no-install` |
+| `allow` | What the agent may not do by default, `--allow` and the user config's `allow:` |
+| `reset` | When a device is reset after a test, and what a failed reset does |
+| `video` | `--record-video`: what is recorded, with what, and when a video is left out |
+| `signals` | Ctrl-C and SIGTERM |
+| `exit-codes`, `environment` | The two lists below |
+
+A mistyped command or flag is one line with the closest match
+(`apollo-run run: unknown option "--platfrom". Did you mean "--platform"?`) and exit code 2.
+`apollo-run -V` (or `--version`) prints the version.
+
+Ctrl-C (or SIGTERM) cancels the run: the devices stop at once, so the step in progress is cut
+short, the reports are still written and the run exits 4. A second one, or one while the devices
+are released at the end, exits 130.
+
 Exit codes: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored outside its
 verdict (no device, a device, driver or install failure, a refused action), 4 stopped (the run cost
 limit or a cancel), 130 a second Ctrl-C. `summary.json` carries the same as `outcome` and `exitCode`.
@@ -313,14 +339,19 @@ may change without notice.
 | `APOLLO_SPEED` | `fast` or `default`, over the models config's `speed` |
 | `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
 | `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
-| `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK` (+ `_SHA256`) | Your own Android driver build and its checksums |
+| `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK`, `APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256` | Your own Android driver build and its checksums |
 | `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |
 | `APOLLO_IOS_DEVICE_XCTESTRUN`, `APOLLO_IOS_TEAM_ID` | The signed runner for real iPhones and iPads, and the team that signs it |
 | `APOLLO_ALLOW_UNVERIFIED_HELPERS=1` | Install a local driver build that has no pinned checksum (a mismatching checksum always fails) |
 
-`apollo-run --help` lists every flag. Install it with `npm install -g apollo-run` (or `npx apollo-run`),
+Next to those, apollo-run reads your model provider's key from the provider's usual variable
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) or the one the models config names (`api_key_env`), and
+`XDG_CONFIG_HOME` to find the user config (`$XDG_CONFIG_HOME/apollo/config.yaml`, default
+`~/.config/apollo/config.yaml`). `apollo-run help environment` prints the same list.
+
+Install it with `npm install -g apollo-run` (or `npx apollo-run`),
 or build from a checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
-checkout `npm exec --no -- apollo` works once `npm ci` has run again after the first build, which links the
+checkout `npm exec --no -- apollo-run` works once `npm ci` has run again after the first build, which links the
 bin.
 For CI, see [examples/ci](../examples/ci/README.md).
 

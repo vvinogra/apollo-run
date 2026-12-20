@@ -141,6 +141,10 @@ test('app_state files, text file and path refusals', async (t) => {
   const text = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/log.txt', maxBytes: 70 });
   assert.match(text.out.text!, /^line one\nAuthorization: \*\*\* \*\*\*\n/);
   assert.equal(text.out.truncated, true);
+  assert.deepEqual(text.out.warnings, ['the file is longer than maxBytes (70): raise maxBytes (at most 1048576)'], 'a cut file says which parameter gets the rest');
+  const whole = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/log.txt' });
+  assert.equal(whole.out.truncated, false);
+  assert.deepEqual(whole.out.warnings, []);
   const bin = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/blob.bin' });
   assert.equal(bin.out.text, null);
   assert.match(bin.out.warnings.join('; '), /binary/);
@@ -163,6 +167,14 @@ test('app_state db: one read-only query on a copy, rows capped, secret columns m
   const cart = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart', limit: 200 });
   assert.equal(cart.out.rows!.length, 200);
   assert.equal(cart.out.truncated, true);
+  assert.deepEqual(cart.out.warnings, ['more rows than limit (200): page with LIMIT and OFFSET in query, or narrow it with WHERE'], 'at the largest limit: page in the query');
+  const some = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart' });
+  assert.equal(some.out.rows!.length, 50);
+  assert.deepEqual(some.out.warnings, ['more rows than limit (50): raise limit (at most 200), or page with LIMIT and OFFSET in query, or narrow it with WHERE']);
+  const paged = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart LIMIT 10 OFFSET 50' });
+  assert.equal(paged.out.rows!.length, 10);
+  assert.equal(paged.out.truncated, false, 'the paging the warning names works');
+  assert.deepEqual(paged.out.warnings, []);
   const info = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'PRAGMA table_info(users)' });
   assert.ok(info.out.rows!.some((r) => r.includes('email')));
   await refused(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'DELETE FROM users' }, /query refused: it starts with DELETE/);

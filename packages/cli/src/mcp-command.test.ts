@@ -66,6 +66,7 @@ test('apollo-run --help lists the mcp commands; apollo-run mcp alone prints its 
   assert.equal(await main(['mcp', '--help'], b.deps), 0);
   assert.equal(b.stdout.text, MCP_USAGE);
   for (const client of ['claude-code', 'codex', 'cursor', 'vscode', 'windsurf', 'gemini']) assert.match(MCP_USAGE, new RegExp(client));
+  assert.match(MCP_USAGE, /^Examples:$/m);
 });
 
 test('install writes the entry with this node and bin to the user scope by default; again is unchanged', async (t) => {
@@ -96,7 +97,7 @@ test('install --scope project warns that the file holds this machine\'s paths; -
   for (const sub of ['install', 'uninstall']) {
     const c = box(t);
     assert.equal(await main(['mcp', sub, '--client', 'gemini', '--npx'], c.deps), 2);
-    assert.match(c.stderr.text, /Unknown option '--npx'/);
+    assert.equal(c.stderr.text, `apollo-run mcp ${sub}: unknown option "--npx"\nRun "apollo-run mcp ${sub} --help" for usage.\n`);
   }
 });
 
@@ -159,16 +160,20 @@ test('usage errors exit 2', async (t) => {
     [['mcp', 'install', '--client', 'emacs'], /--client must be one of claude-code, codex, cursor, vscode, windsurf, gemini, got "emacs"/],
     [['mcp', 'install', '--client', 'codex', '--scope', 'global'], /--scope must be one of user, project/],
     [['mcp', 'install', '--client', 'windsurf', '--scope', 'project'], /Windsurf has no project config; use --scope user/],
-    [['mcp', 'uninstall', '--client', 'codex', '--npx'], /Unknown option '--npx'/],
-    [['mcp', 'install', '--client', 'codex', 'extra'], /Unexpected argument 'extra'/],
-    [['mcp', 'start'], /unknown subcommand "start"/],
-    [['mcp', 'serve', '--port', '1'], /Unknown option '--port'/],
+    [['mcp', 'uninstall', '--client', 'codex', '--npx'], /^apollo-run mcp uninstall: unknown option "--npx"$/m],
+    [['mcp', 'install', '--client', 'codex', 'extra'], /^apollo-run mcp install: unexpected argument "extra"$/m],
+    [['mcp', 'install', '--cleint', 'codex'], /^apollo-run mcp install: unknown option "--cleint"\. Did you mean "--client"\?$/m],
+    [['mcp', 'start'], /^apollo-run mcp: unknown subcommand "start"$/m],
+    [['mcp', 'instal', '--client', 'codex'], /^apollo-run mcp: unknown subcommand "instal"\. Did you mean "install"\?$/m],
+    [['mcp', 'serve', '--port', '1'], /^apollo-run mcp serve: unknown option "--port"$/m],
   ];
   for (const [args, message] of cases) {
     const b = box(t);
     assert.equal(await main(args, b.deps), 2, args.join(' '));
     assert.match(b.stderr.text, message, args.join(' '));
-    assert.match(b.stderr.text, /Run "apollo-run mcp --help" for usage/);
+    const sub = ['serve', 'install', 'uninstall'].includes(args[1]!) ? ` ${args[1]}` : '';
+    assert.ok(b.stderr.text.endsWith(`\nRun "apollo-run mcp${sub} --help" for usage.\n`), b.stderr.text);
+    assert.equal(b.stderr.text.trimEnd().split('\n').length, 2, 'one line for the error, one for where the help is');
     assert.deepEqual(readdirSync(b.proj), []);
   }
 });

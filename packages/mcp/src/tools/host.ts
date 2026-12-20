@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { HOST_SESSION_ID, HostAction, HostObservation, HostRefusal, HostScreenshot, MAX_ACT_BATCH, type HostCallContext } from '../host.js';
 import { ObservationChanges } from '../host-wait.js';
 import { defineTool, type ToolContext } from '../registry.js';
+import { appContent } from './app-content.js';
 import { EnvName, PlatformArg } from './args.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
@@ -88,7 +89,8 @@ export const acquireDeviceTool = defineTool({
     'the user allowed other-apps or leave-app; any other app, and system apps and browsers even when an env names them, are refused ' +
     'unless the user allowed it (other-apps, in the allow: list of the user-level config). `env` names the workspace env whose app: is the default app (default: dev, ' +
     'or the only env). Host mode types no secrets: act refuses ${secrets.*} and ${memory.*} placeholders (secrets are for tests: ' +
-    'run_tests). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
+    'run_tests). Starting the session clears the Android device log buffer; captureNetwork replaces the device\'s HTTP proxy until ' +
+    'release. The device is released by release_device, after 10 minutes without a call on the session, or when the server stops.',
   input: z.object({
     platform: PlatformArg.optional().describe('Lease a device of this platform'),
     device: DeviceIdArg.optional(),
@@ -146,7 +148,10 @@ export const acquireDeviceTool = defineTool({
       .nullable(),
     next: z.string(),
   }),
-  hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  // Destructive: starting the session clears the Android log buffer (logcat -c) and replaces apollo's
+  // helper apps; captureNetwork replaces the device's HTTP proxy (cleared at release, not put back)
+  // and leaves the capture's CA in an iOS simulator's keychain.
+  hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const s = await ctx.runs.host.acquire(
       {
@@ -220,7 +225,8 @@ export const observeTool = defineTool({
     'true, compared with the session\'s previous observation (observe, act or wait_for): elements lists only the added elements ' +
     '(changes.added) and the unchanged ones whose [index] changed (changes.moved: use their new index), with its header and notes, ' +
     'and changes.removed the gone ones; every other element keeps its index. The whole list with changes.full when there was none ' +
-    'or most of the screen changed. Needs no model or API key.',
+    'or most of the screen changed. A list too long to show whole ends with how many elements are not listed and what to do ' +
+    `(ui_tree, or scroll). Needs no model or API key. ${appContent('the element list and the screenshot')}`,
   input: z.object({
     session: SessionArg,
     includeScreenshot: z.boolean().optional().describe('Send the screenshot as an image (default true)'),
@@ -230,7 +236,8 @@ export const observeTool = defineTool({
       .describe('Only what changed since the previous observation: elements lists the added and re-indexed elements, changes.removed the gone ones (the whole list on a new screen: changes.full)'),
   }),
   output: z.object({ session: z.string(), observation: HostObservation, screenshot: HostScreenshot, changes: ObservationChanges.optional() }),
-  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // Not idempotent: `changes` reads against the session's previous observation, which every call replaces.
+  hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
@@ -244,7 +251,8 @@ export const actTool = defineTool({
   title: 'Perform actions on the device',
   description:
     'Perform one action on the session\'s device: the apollo planner\'s actions (tap, long_press, input_text, erase_text, swipe to ' +
-    'scroll, drag, pinch, back, home, hide_keyboard, press_key, launch_app, kill_app, deep_link, set_permissions, wait, ...), with ' +
+    'scroll, drag, pinch, back, home, hide_keyboard, press_key, launch_app, kill_app, deep_link, set_permissions, wait, ...; the ' +
+    'schema describes each), with ' +
     'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
     'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +
     'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
@@ -263,7 +271,8 @@ export const actTool = defineTool({
     '(every index refers to the observation you named it from, and is found again where it moved). All are checked against the policy ' +
     'first: one refused there refuses the call. The batch stops at the first device error or refused action; error names it and ' +
     'completed counts the actions that ran. Batch what you would not look at in between (fill a form, then submit). timings says ' +
-    'where the call\'s time went.',
+    'where the call\'s time went. ' +
+    appContent('the observation it returns'),
   input: z.object({
     session: SessionArg,
     action: HostAction.optional().describe('The action to perform (or actions)'),

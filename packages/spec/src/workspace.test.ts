@@ -48,7 +48,7 @@ test('findWorkspace fails clearly when there is no workspace', async () => {
   const root = await makeTree({ 'a/b.txt': '' });
   // The temp dir's ancestors could hold a workspace on a dev machine; only assert when they do not.
   const err = await findWorkspace(path.join(root, 'a')).catch((e: unknown) => e);
-  if (err instanceof Error) assert.match(err.message, /No apollo workspace found/);
+  if (err instanceof Error) assert.match(err.message, /^No apollo workspace found from .*: run "apollo-run init" in the project root to start one \(or create \.apollo\/ or apollo\.config\.yaml there yourself\)\.$/);
 });
 
 test('listTestFiles finds YAML recursively, sorted, skipping hidden dirs', async () => {

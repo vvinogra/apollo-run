@@ -1105,6 +1105,11 @@ test('host-agent: a secret on an element the list leaves out (node 211 of 211) s
   assert.match(hierarchy.at(-1)!.text ?? '', /Recovery code/);
   const observed = await call<Observed>(w, 'observe', { session });
   assert.ok(observed.out.observation.omitted > 0, 'the list is cut');
+  assert.match(
+    observed.out.observation.elements,
+    new RegExp(`\\n\\(${observed.out.observation.omitted} more elements not listed: ui_tree lists every node \\(act on one by a point inside its bounds\\), or scroll \\(act swipe\\) and observe again\\)$`),
+    'the cut note says what to do next',
+  );
   assert.ok(!observed.out.observation.elements.includes('Recovery code'), 'the node is not listed');
   assert.ok(!observed.out.observation.elements.includes('***'), 'nothing listed was masked');
   assert.ok(!JSON.stringify(observed.result).includes(PASSWORD));
@@ -1418,10 +1423,21 @@ test('logs: the app\'s lines since the last act, its crash, masked; other proces
   assert.match(out.crashes[0]!.text, /FATAL EXCEPTION[\s\S]*cart is null[\s\S]*Cart\.kt:42/);
   assert.doesNotMatch(out.crashes[0]!.text, /interleaved/);
 
-  const { out: filtered } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'session', minLevel: 'error', match: 'cart' });
+  const { out: filtered } = await call<{ lines: string[]; warnings: string[] }>(w, 'logs', { session, since: 'session', minLevel: 'error', match: 'cart' });
   assert.equal(filtered.lines.length, 2, 'the error line and its stack line');
   assert.match(filtered.lines[0]!, /cart is null/);
   assert.match(filtered.lines[1]!, /Cart\.kt:42/);
+  assert.deepEqual(filtered.warnings, [], 'nothing was left out');
+  // More lines than limit: the last ones, and warnings says how to get the earlier ones.
+  const { out: cut } = await call<{ lines: string[]; matched: number; warnings: string[] }>(w, 'logs', {
+    session,
+    since: 'session',
+    minLevel: 'error',
+    limit: 1,
+  });
+  assert.ok(cut.matched > 1, `matched ${cut.matched}`);
+  assert.equal(cut.warnings.length, 1, cut.warnings.join('; '));
+  assert.match(cut.warnings[0]!, /^\d+ earlier matching lines? not returned: raise limit \(this call: 1, at most 2000\), or narrow with match or minLevel$/);
   await logs.append('ne\n');
   const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['half a line'], 'the rest of the line, from the second process the log named earlier');
@@ -1575,7 +1591,7 @@ test('ui_tree: every node as an indented tree with ids and flags, secrets masked
   assert.doesNotMatch(out.tree, new RegExp(PASSWORD));
   const { out: few } = await call<{ tree: string; shown: number }>(w, 'ui_tree', { session, limit: 2 });
   assert.equal(few.shown, 2);
-  assert.match(few.tree, /more nodes not shown\)$/);
+  assert.match(few.tree, /\n\(\d+ more nodes not shown: call ui_tree again with a higher limit \(this call: 2, at most 3000\)\)$/);
   await call(w, 'release_device', { session });
 });
 
@@ -1631,6 +1647,12 @@ test('network: a captureNetwork session lists the requests since the last act, r
   await fetchVia('/after');
   const { out: all } = await call<Net>(w, 'network', { session, since: 'session' });
   assert.deepEqual(all.requests.map((r) => new URL(r.url).pathname), ['/before', '/api/profile', '/missing', '/after']);
+  assert.deepEqual(all.warnings, [], 'nothing was left out');
+  // More requests than limit: the last ones, and warnings says how to get the earlier ones.
+  const { out: last } = await call<Net>(w, 'network', { session, since: 'session', limit: 1 });
+  assert.deepEqual(last.requests.map((r) => new URL(r.url).pathname), ['/after']);
+  assert.equal(last.matched, 4);
+  assert.deepEqual(last.warnings, ['3 earlier matching requests not returned: raise limit (this call: 1, at most 1000), or narrow with match or failedOnly']);
   const { out: failed } = await call<Net>(w, 'network', { session, since: 'session', failedOnly: true });
   assert.deepEqual(failed.requests.map((r) => r.status), [404]);
   // last_read: only what was logged after the previous network call (the two above read everything).

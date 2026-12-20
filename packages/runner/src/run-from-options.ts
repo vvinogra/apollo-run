@@ -24,6 +24,17 @@ import { jsonlSink } from './sink.js';
  * the suite, write the reports and the per-test events. The CLI and the MCP
  * server both call it, so a run from an agent is the same run as one from a terminal.
  *
+ * A run whose configuration fails writes nothing (`configFailed`, exit code 2): no artifacts dir is
+ * created, no report file is written or replaced and nothing is deleted, so an earlier run's reports
+ * and artifacts stay as they were. Its problems go to `stderr`. Configuration is everything checked
+ * here before the first test asks for a device: the workspace, the test selection and compilation
+ * (paths, suite, tags, env), the models config, the user-level `limits:` and `allow:`, a selection
+ * that leaves no test because of the command or the files, the `--capture-network` preconditions
+ * (Android only, a usable mitmdump), and the settings runSuite checks first (shards, the run's
+ * budget). Not configuration, so the reports are written: every selected test skipped because no
+ * usable device of its platform is connected (`no-device`, exit 3), a cancel before the first test
+ * (exit 4), and anything once a test has asked for a device.
+ *
  * Text goes to `stdout` and `stderr` exactly as `apollo-run run` prints it (the models source, skipped
  * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
  * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
@@ -69,7 +80,7 @@ export interface RunFromOptions {
   retries?: number;
   /** Tests run at once, each on its own leased device (1 to MAX_SHARDS). */
   shards?: number;
-  /** Reports and per-test artifacts, resolved against `cwd`. */
+  /** Reports and per-test artifacts, resolved against `cwd`. Not created when the run's configuration fails. */
   artifacts: string;
   /** Env name or file. */
   env?: string;
@@ -105,8 +116,8 @@ export interface RunFromOptions {
   /**
    * `--capture-network`: record each test attempt's HTTP(S) traffic through mitmdump into a
    * redacted `network.har` in its artifacts dir (Android devices only). mitmdump is checked and
-   * its CA created before any device is leased: a missing or old mitmdump is a `config` problem
-   * and no test runs.
+   * its CA created before any device is leased: a missing or old mitmdump is a `config` problem,
+   * no test runs and nothing is written (an earlier run's `network.har` files stay).
    */
   captureNetwork?: boolean;
   /**
@@ -171,7 +182,7 @@ export interface RunFromOptionsResult extends RunSuiteResult {
   workspace?: Workspace;
   /** Undefined when the run could not be planned (a `spec` problem). */
   plan?: RunPlan;
-  /** Absolute. */
+  /** Absolute. It does not exist when the run's configuration failed and it did not exist before. */
   artifactsDir: string;
   /** Masks the env's secret values (its vault), as every line written was. */
   scrub(text: string): string;
@@ -622,7 +633,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     };
   };
 
-  // With a spec or config problem nothing runs; runSuite still writes the reports.
+  // With a spec or config problem nothing runs, and runSuite writes nothing (a configuration error).
   let tests = problems.length || !plan || !config ? [] : plan.selected;
   // Nothing left to run: a problem that says why (no-device 3, spec 2).
   if (plan && config && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
@@ -722,6 +733,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   for (const p of result.problems) if (!p.warning) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);
   if (result.reports) {
     stdout.write(`reports:\n  ${result.reports.junit}\n  ${result.reports.summary}\n  ${result.reports.json}\n`);
+  } else if (result.configFailed) {
+    // Said in so many words: files of an earlier run may still be in the artifacts dir.
+    stdout.write('reports: none (the run did not start, so nothing was written)\n');
   }
   if (result.cancelled) stdout.write('run cancelled\n');
   stdout.write(`exit code ${result.exitCode}\n`);

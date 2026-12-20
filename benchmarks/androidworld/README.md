@@ -81,6 +81,19 @@ Your API key stays in your shell: the scripts read it from the environment and n
    every SportsTracker task on that introduction, which hides the seeded activities; the harness
    marks the introduction done in the saved preferences at the start of a run.
 
+   AndroidWorld reads the screen through its accessibility forwarder app. Android stops it while
+   apollo's driver holds UiAutomation, and its process was seen crashing ("keeps stopping") after
+   it had come back. Before each task is set up and before it is scored, the harness stops the
+   forwarder (which also closes its own crash dialog, and no other), starts it again in a new
+   process, and waits until it has sent the screen for a few seconds in a row. Only if two restarts
+   fail does it fall back to android_env's full re-initialisation, and then it puts Wi-Fi and
+   airplane mode back as they were. If a task scores below 1, its check read the screen, and the
+   forwarder crashed or went silent by then, the harness restarts the forwarder (never the full
+   re-initialisation here) and scores the task once more. `results.jsonl` keeps the first score as
+   `first_success` and how the restart went as `a11y_rescored`; the first score stands if the
+   forwarder does not come back (`gave_up`) or the second check fails with an error
+   (`a11y_rescore_error`).
+
 ## Results
 
 Everything goes to `~/androidworld-results` (change with `--output_dir`; keep it outside this

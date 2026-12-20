@@ -127,8 +127,9 @@ test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed t
 test('Android: typing and erasing inject keys, never one shell `input` process per call (a few hundred ms each)', () => {
   const actions = read(android, 'action/DeviceActions.kt');
   assert.doesNotMatch(actions, /executeShellCommand\("input (text|keyevent)/);
-  assert.match(actions, /uiAutomation\.injectInputEvent\(timed, true\)/);
-  assert.match(actions, /pressKeyCode\(KeyEvent\.KEYCODE_PASTE\)/);
+  assert.match(actions, /uiAutomation\.injectInputEvent\(timed, i == events\.lastIndex\)/, 'only the last key waits for dispatch');
+  assert.match(actions, /injectKeys\(keyPress\(KeyEvent\.KEYCODE_PASTE\)\)/);
+  assert.doesNotMatch(actions, /pressKeyCode\(KeyEvent\.KEYCODE_(DEL|PASTE)\)/, 'pressKeyCode waits for idle after every key');
 });
 
 test('Android: ObserveWhenStable settles on the device with a tolerant frame compare and is advertised', () => {

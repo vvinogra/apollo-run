@@ -277,18 +277,35 @@ object DeviceActions {
     private val virtualKeyboard: KeyCharacterMap by lazy { KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD) }
 
     /**
-     * apollo-run: types [text] as key events injected through UiAutomation, waiting for each to be
-     * dispatched. False, with nothing typed, when a character has no key on the virtual keyboard map;
-     * a failure part way throws, since part of the text may already be in the field.
+     * apollo-run: types [text] as key events injected through UiAutomation. False, with nothing
+     * typed, when a character has no key on the virtual keyboard map; a failure part way throws,
+     * since part of the text may already be in the field.
      */
     private fun injectText(text: String): Boolean {
         val events = virtualKeyboard.getEvents(text.toCharArray()) ?: return false
-        for (event in events) {
-            val now = SystemClock.uptimeMillis()
-            val timed = KeyEvent.changeTimeRepeat(event, now, 0)
-            check(uiAutomation.injectInputEvent(timed, true)) { "key injection was refused" }
-        }
+        injectKeys(events.asList())
         return true
+    }
+
+    /**
+     * apollo-run: injects [events] in order. Input dispatch keeps their order, so only the last one
+     * waits until it is dispatched: waiting for every event (or for idle after every key, as
+     * UiDevice.pressKeyCode does) made a 14-character input slower than one `input text` process.
+     */
+    private fun injectKeys(events: List<KeyEvent>) {
+        events.forEachIndexed { i, event ->
+            val timed = KeyEvent.changeTimeRepeat(event, SystemClock.uptimeMillis(), 0)
+            check(uiAutomation.injectInputEvent(timed, i == events.lastIndex)) { "key injection was refused" }
+        }
+    }
+
+    /** apollo-run: a key press (down and up) of [keyCode], as events for [injectKeys]. */
+    private fun keyPress(keyCode: Int): List<KeyEvent> {
+        val now = SystemClock.uptimeMillis()
+        return listOf(
+            KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0),
+            KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0),
+        )
     }
 
     /**
@@ -324,7 +341,7 @@ object DeviceActions {
         }
         try {
             // apollo-run: injected, not `input keyevent 279` (a shell process per call).
-            check(uiDevice.pressKeyCode(KeyEvent.KEYCODE_PASTE)) { "paste key was refused" }
+            injectKeys(keyPress(KeyEvent.KEYCODE_PASTE))
         } finally {
             restoreClipboard(previousClip)
         }
@@ -374,8 +391,8 @@ object DeviceActions {
     }
 
     fun clearTextFromFocusNode(eraseCount: Int) = runBlocking {
-        // apollo-run: injected, not one `input keyevent 67` shell process per character.
-        for (i in 0..<eraseCount) check(uiDevice.pressKeyCode(KeyEvent.KEYCODE_DEL)) { "delete key was refused" }
+        // apollo-run: injected in one go, not one `input keyevent 67` shell process per character.
+        if (eraseCount > 0) injectKeys((0..<eraseCount).flatMap { keyPress(KeyEvent.KEYCODE_DEL) })
     }
 
     enum class ScrollDirection {

@@ -353,6 +353,30 @@ test('iOS runner bundle is checked with the tree hash the build script writes', 
   await ok.driver.dispose();
 });
 
+test('every iOS session installs the host\'s runner before launching it, so a simulator with an older runner gets the current one', async () => {
+  // There is no "is the installed runner current?" check to get wrong: the host's own bundle is
+  // installed over whatever the simulator has, every time a session starts.
+  const host = new FakeHost();
+  const launches = (): number => host.spawned.filter((c) => c.args.includes('launch')).length;
+  const launchesAtInstall: number[] = [];
+  host.hooks.push((call) => {
+    if (call.file === 'xcrun' && call.args[1] === 'install') launchesAtInstall.push(launches());
+    return undefined;
+  });
+  for (const session of [1, 2]) {
+    const before = launches();
+    const { driver } = makeIos({ host });
+    await driver.start();
+    assert.equal(launchesAtInstall.length, session, `session ${session} installed the runner once`);
+    assert.equal(launchesAtInstall[session - 1], before, `session ${session} installed it before launching it`);
+    assert.ok(launches() > before, `session ${session} launched the runner`);
+    await driver.dispose();
+  }
+  const installs = host.simctlCommands().filter((c) => c.startsWith('simctl install AAAA-BBBB '));
+  assert.equal(installs.length, 2);
+  assert.ok(installs.every((c) => c.endsWith('Runner.app')));
+});
+
 test('Android set_location: out-of-range or non-finite coordinates never reach the driver', async () => {
   const a = makeAndroid();
   await a.driver.start();

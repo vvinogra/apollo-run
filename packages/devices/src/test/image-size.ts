@@ -45,3 +45,22 @@ export function imageSize(bytes: Uint8Array): ImageSize | undefined {
   }
   return undefined;
 }
+
+/**
+ * Longest edge, in pixels, of a screenshot the iOS driver sends: `ScreenshotSize.maxLongEdge` in
+ * drivers/ios/apollo-ios-test/ScreenshotScaling.swift (ios-screenshot-size.test.ts checks they agree).
+ */
+export const IOS_SCREENSHOT_MAX_LONG_EDGE = 1568;
+
+/**
+ * The iOS driver's size rule (`ScreenshotSize.scaled` in the same Swift file), so a test can say
+ * what the driver must send for a screen of `width` x `height` pixels: as it is when its long edge
+ * is at most 1568, else scaled to a long edge of 1568 with the other edge rounded to the nearest
+ * pixel (a half rounds up).
+ */
+export function iosScreenshotSize(width: number, height: number): { width: number; height: number } {
+  const longEdge = Math.max(width, height);
+  if (!(width > 0 && height > 0) || longEdge <= IOS_SCREENSHOT_MAX_LONG_EDGE) return { width, height };
+  const scale = (edge: number): number => Math.max(1, Math.floor((2 * edge * IOS_SCREENSHOT_MAX_LONG_EDGE + longEdge) / (2 * longEdge)));
+  return { width: scale(width), height: scale(height) };
+}

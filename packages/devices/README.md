@@ -98,6 +98,11 @@ await pool.withDevice({ platform: 'android' }, async (driver) => {
 - **Honest results**: driver `success: false` throws `DriverActionError`;
   `launch_app` checks the app reached the foreground (artemis #234); a missing
   screenshot throws instead of returning a placeholder (artemis 1x1 PNG).
+- **Screenshot size**: `Observation.screenshot` is the whole screen at a size
+  the driver chooses (Android 0.7 of the screen's pixels, iOS at most 1568
+  pixels on the long edge), while `Observation.screen`, element bounds and taps
+  are in screen units (pixels on Android, points on iOS). Map a position on the
+  image per axis, `x * screen.width / imageWidth`; see `drivers/README.md`.
 - **Reset**: `pool.release(driver, { reset: true })` (the runner asks for it when
   a driver call may still be running or the test stopped part-way) stops the driver first, then force-stops
   the apps the session launched and presses Home (iOS: `simctl terminate`). A

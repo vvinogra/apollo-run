@@ -57,6 +57,37 @@ views with known ids (`email`, `sign_in`, `status`, `remember`, `notifications`,
 changes are checked against a screen whose content is known.
 `scripts/build-drivers-android.sh` builds it to `resources/android/sample-debug.apk`.
 
+## Screenshots
+
+Both drivers scale a screenshot before they encode it, and send the same size on every path
+(`GetScreenshot`, `GetScreenshotAndHierarchy`, `GetRawScreenshot`, the stream). The image always
+shows the whole screen; `screen_width` / `screen_height` next to it stay in the units of taps and
+element bounds (pixels on Android, points on iOS). So the image's size is neither the screen size
+nor a fixed multiple of it: read it from the image and map a position per axis
+(`x * screen_width / image_width`).
+
+| | Rule | Example |
+| --- | --- | --- |
+| Android | 0.7 of the screen's pixels (`SCREENSHOT_SCALE` in `DeviceActions.kt`) | 1080 x 2400 screen: 756 x 1680 image |
+| iOS | long edge at most 1568 pixels, the other edge by the same factor, rounded; a smaller capture is sent as it is (`ScreenshotSize` in `ScreenshotScaling.swift`) | iPhone 16, 1179 x 2556 pixels (393 x 852 points): 723 x 1568 image |
+
+1568 pixels is the long-edge limit of the standard image tier of Anthropic's API: models before
+Claude 4.7 scale a larger image down to it. Claude 4.7 and later take up to 2576 pixels and bill
+every 28 x 28 pixel patch, so the native iPhone 16 capture costs 43 x 92 = 3956 image tokens there
+and the scaled one 26 x 56 = 1456. The iOS image is drawn with high-quality interpolation (11 pt
+text stays readable) and the same capture always gives the same bytes, which the host's stability
+check relies on: it compares two `GetRawScreenshot` results byte for byte.
+
+The iOS rule has no UIKit in it, so it is tested without Xcode or a simulator:
+`packages/devices/src/test/ios-screenshot-size.test.ts` builds it with the host's `swiftc`
+(through `ios/unit-tests/screenshot-size/main.swift`) and checks a table of screens. The iOS
+smoke test in CI then checks that the driver's screenshot has the rule's size for the
+simulator's native size.
+
+A simulator never keeps an old runner: the host installs its runner bundle every time a session
+starts (see Build, above, for the checksum), before it launches it. A change to a driver needs no
+version to be raised.
+
 ## Session token and identity
 
 The host generates a random token per driver and passes it at launch
@@ -142,6 +173,9 @@ iOS:
 - The gRPC server binds 127.0.0.1 (was 0.0.0.0) and checks the session token.
 - `HideKeyboard` presses only a dismiss key; it no longer taps Return/Done or
   drags the screen (both can change the app) and reports failure instead.
+- Screenshots are scaled to at most 1568 pixels on the long edge (finalrun sent
+  the native capture, three times the point size on current iPhones); see
+  Screenshots above.
 
 ## Status
 

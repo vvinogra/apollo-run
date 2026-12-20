@@ -7,7 +7,7 @@ import { IosSimulatorDriver } from '../ios/IosSimulatorDriver.js';
 import { Simctl } from '../ios/simctl.js';
 import type { Driver } from '../types.js';
 import { testTempDir } from './helpers.js';
-import { imageSize, type ImageSize } from './image-size.js';
+import { IOS_SCREENSHOT_MAX_LONG_EDGE, imageSize, iosScreenshotSize, type ImageSize } from './image-size.js';
 
 /**
  * On-device smoke test. Skipped unless a device is named:
@@ -71,8 +71,15 @@ test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, as
   t.diagnostic(`iOS driver started in ${Math.round((Date.now() - started) / 1000)}s`);
   try {
     const shot = await smoke(driver, t);
+    // The driver scales what it sends (ScreenshotScaling.swift): the whole screen, at most 1568 px on the long edge.
     const native = await nativeSize(ios!);
     t.diagnostic(`the simulator's own screenshot is ${native.width}x${native.height} px; the driver sent ${shot.width}x${shot.height}`);
+    assert.ok(Math.max(shot.width, shot.height) <= IOS_SCREENSHOT_MAX_LONG_EDGE);
+    // XCTest's capture can be a pixel short of the screen on an edge (1178 x 2556 on an iPhone 16
+    // simulator whose screen is 1179 x 2556), so the rule is checked for those sizes too.
+    const expected = [0, 1].flatMap((dw) => [0, 1].map((dh) => iosScreenshotSize(native.width - dw, native.height - dh)));
+    assert.ok(expected.some((e) => e.width === shot.width && e.height === shot.height),
+      `the driver sent ${shot.width}x${shot.height}; for a ${native.width}x${native.height} screen the rule gives ${expected.map((e) => `${e.width}x${e.height}`).join(' or ')}`);
   } finally {
     await driver.dispose();
   }

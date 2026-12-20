@@ -93,6 +93,21 @@ test('iOS: loopback only, session token interceptor, udid reported', () => {
   assert.match(read(ios, 'ApolloDriverTest.swift'), /environment\["apolloToken"\]/);
 });
 
+test('iOS: every screenshot the driver sends is scaled and encoded in one place, and the screen size stays in points', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  // GetScreenshot, GetRawScreenshot, GetScreenshotAndHierarchy and the stream: none encodes the capture itself.
+  const encoded = server.match(/ScreenshotEncoder\.jpegData\(from: XCUIScreen\.main\.screenshot\(\)\.image, quality: quality\)/g) ?? [];
+  assert.equal(encoded.length, 4);
+  assert.doesNotMatch(server, /\.jpegData\(compressionQuality:/);
+  // The reported size is the app's frame (points), never the image's pixels: taps use it.
+  assert.doesNotMatch(server, /screen(Width|Height) = Int32\([^)]*(jpeg|image|pixel)/i);
+  const scaling = read(ios, 'ScreenshotScaling.swift');
+  assert.match(scaling, /context\.cgContext\.interpolationQuality = \.high/);
+  assert.match(scaling, /ScreenshotSize\.scaled\(width: width, height: height\)/);
+  // The file is compiled into the runner (the project lists its sources one by one).
+  assert.match(read(root, 'drivers/ios/apollo-ios.xcodeproj/project.pbxproj'), /ScreenshotScaling\.swift in Sources \*\/,/);
+});
+
 test('iOS: hideKeyboard never taps Return/Done or drags the app', () => {
   const actions = read(ios, 'ApolloActions.swift');
   const body = actions.slice(actions.indexOf('static func hideKeyboard'), actions.indexOf('static func openDeepLink'));

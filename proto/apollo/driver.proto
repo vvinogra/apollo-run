@@ -289,6 +289,11 @@ message RotateResponse {
   string orientation = 3;
 }
 
+// screen_width / screen_height are the screen in the units of taps and element bounds (pixels on
+// Android, points on iOS). The image shows the whole screen at a size the driver chooses (Android:
+// 0.7 of the screen's pixels; iOS: at most 1568 pixels on the long edge), so read its size from
+// the image and map a position on it per axis. The same holds for RawScreenshotResponse and
+// StreamFrame.
 message ScreenshotResponse {
   bool success = 1;
   optional string message = 2;

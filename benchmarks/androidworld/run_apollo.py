@@ -517,15 +517,14 @@ def _enabled_services(serial: str) -> str:
   return out.strip() if code == 0 else ''
 
 
-def _restart_forwarder(serial: str, port: int) -> None:
-  """Starts the forwarder in a new process and points it at the wrapper's gRPC port.
+def _restart_forwarder(serial: str, port: int, host: str) -> None:
+  """Starts the forwarder in a new process and points it at the wrapper's gRPC server.
 
-  While apollo's driver held UiAutomation, Android unbound the forwarder but kept its process, and
-  a thread of that unbound instance later crashes the whole process (a NullPointerException in
-  AccessibilityForwarder's init lambda). A rebind inside the same process could so die moments after
-  it looked fine. Stopping the process first leaves nothing of the old instance. Android drops a
-  stopped service from the enabled list, but only once it has handled the stop: wait for that, or
-  it could drop the service again after it was enabled here.
+  After apollo's driver held UiAutomation, the forwarder's process was seen crashing (a
+  NullPointerException in the thread AccessibilityForwarder starts in its init) moments after a
+  rebind inside the same process looked fine. Stopping the process first leaves nothing of the old
+  instances. Android drops a stopped service from the enabled list, but only once it has handled
+  the stop: wait for that, and enable it again if the drop came late, or the service stays off.
   """
   was_enabled = _FORWARDER in _enabled_services(serial)
   _adb(serial, 'am', 'force-stop', _FORWARDER)
@@ -538,9 +537,13 @@ def _restart_forwarder(serial: str, port: int) -> None:
   _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
   _adb(serial, 'settings', 'put', 'secure', 'accessibility_enabled', '1')
   time.sleep(1.0)
-  # -f 0x20 (include stopped packages): the stop holds until Android binds the service again.
+  if _FORWARDER not in _enabled_services(serial):
+    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
+    time.sleep(1.0)
+  # A new process starts with the forwarder's default flags, so send the host too, as android_env
+  # does. -f 0x20 (include stopped packages): the stop holds until Android binds the service again.
   _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.SET_GRPC',
-       '--ei', 'port', str(port), '-f', '0x20', '-n', _FORWARDER_FLAGS)
+       '--ei', 'port', str(port), '--es', 'host', host, '-f', '0x20', '-n', _FORWARDER_FLAGS)
   _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
        '-f', '0x20', '-n', _FORWARDER_FLAGS)
 
@@ -571,10 +574,20 @@ def _full_refresh(env, serial: str) -> None:
   wifi, airplane = _global_setting(serial, 'wifi_on'), _global_setting(serial, 'airplane_mode_on')
   env.controller.refresh_env()
   time.sleep(2.0)
+  restore = []
   if wifi == '0' and _global_setting(serial, 'wifi_on') != '0':
     _adb(serial, 'svc', 'wifi', 'disable')
+    restore.append(('wifi_on', '0'))
   if airplane == '1' and _global_setting(serial, 'airplane_mode_on') != '1':
     _adb(serial, 'cmd', 'connectivity', 'airplane-mode', 'enable')
+    restore.append(('airplane_mode_on', '1'))
+  for key, value in restore:
+    for _ in range(10):
+      if _global_setting(serial, key) == value:
+        break
+      time.sleep(0.5)
+    else:
+      print(f'  a11y: {key} did not go back to {value} after the full refresh', flush=True)
 
 
 def _ensure_a11y(env, serial: str, *, allow_full_refresh: bool = True) -> str:
@@ -598,15 +611,16 @@ def _ensure_a11y(env, serial: str, *, allow_full_refresh: bool = True) -> str:
     time.sleep(0.5)
   crashed = _close_forwarder_error(serial)
   # pylint: disable=protected-access
-  port = None
+  port, host = None, '10.0.2.2'
   try:
     port = env.controller._env.get_port()
+    host = getattr(env.controller._env, '_grpc_server_ip', None) or host
   except Exception:  # pylint: disable=broad-exception-caught
     pass
   # pylint: enable=protected-access
   if port is not None:
     for _ in range(2):
-      _restart_forwarder(serial, port)
+      _restart_forwarder(serial, port, host)
       for _ in range(8):
         if _forwarder_alive(env, wait_s=1.0):
           break
@@ -624,6 +638,30 @@ def _ensure_a11y(env, serial: str, *, allow_full_refresh: bool = True) -> str:
 def _scored_blind(env, serial: str) -> bool:
   """True if the forwarder crashed or went silent by the time a task was scored."""
   return _forwarder_error_shown(serial) or not _forwarder_alive(env, wait_s=1.0)
+
+
+def _score(env, task) -> tuple[float, bool]:
+  """AndroidWorld's score for a task, and whether its check read the screen.
+
+  Only a check that read the screen can have been misled by a dead forwarder, so only such a check
+  is worth a second score: one that reads files or settings could pass later for other reasons.
+  """
+  controller, calls = env.controller, []
+  own = controller.__dict__.get('get_a11y_forest')
+  read = controller.get_a11y_forest
+
+  def counted(*args, **kwargs):
+    calls.append(1)
+    return read(*args, **kwargs)
+
+  controller.get_a11y_forest = counted
+  try:
+    return float(task.is_successful(env)), bool(calls)
+  finally:
+    if own is None:
+      del controller.get_a11y_forest
+    else:
+      controller.get_a11y_forest = own
 
 
 def _score_again(env, serial: str, task, score: float, record: dict) -> float:
@@ -1076,8 +1114,8 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           answer = _find_answer(artifacts)
           record['answer'] = answer
           env.interaction_cache = answer or ''
-        score = float(task.is_successful(env))
-        if score != 1.0 and _scored_blind(env, serial):
+        score, read_screen = _score(env, task)
+        if score != 1.0 and read_screen and _scored_blind(env, serial):
           score = _score_again(env, serial, task, score, record)
         record['success'] = score
         if _AGENT.value == 'apollo' and score != 1.0:

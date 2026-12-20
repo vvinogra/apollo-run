@@ -187,7 +187,16 @@ export interface Observed {
     omitted: number;
     leftApp: string | null;
   };
-  screenshot: { sent: boolean; mimeType: string | null; bytes: number; note: string | null } | null;
+  screenshot: {
+    sent: boolean;
+    mimeType: string | null;
+    bytes: number;
+    width: number | null;
+    height: number | null;
+    scale: number | null;
+    quality: number | null;
+    note: string | null;
+  } | null;
 }
 export interface Acted extends Observed {
   action: string;

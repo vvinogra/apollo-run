@@ -38,7 +38,7 @@ Your agent can work in two ways, and it picks whichever fits the task. In host m
 | --- | --- |
 | `list_devices` | Lists devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Leases a device for the session and starts capturing logs (and network traffic, if asked) |
-| `observe` | Returns the screen as a numbered list of elements, plus a screenshot |
+| `observe` | Returns the screen as a numbered list of elements, with a screenshot when it helps |
 | `act` | Performs one action: tap, type, swipe, back, launch. Anything beyond your app needs your opt-in |
 | `wait_for` | Waits up to 60 s for a log line, a request, or an element to appear or go away |
 | `logs` | Returns the app's own log lines, with crashes and ANRs pulled out and secrets masked |

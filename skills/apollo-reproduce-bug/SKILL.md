@@ -99,9 +99,11 @@ happened:
 - `ui_tree` when the observation does not explain the screen: hidden, off-screen or disabled
   elements, another window on top, the exact resource id or accessibility identifier to search
   the source for.
-- The screenshot when what you see matters (layout, clipped text, colours): `observe` sends it by
-  default, `act` only with `includeScreenshot: true`. Pass `includeScreenshot: false` to `observe`
-  when the element list is enough.
+- The screenshot when what you see matters (layout, clipped text, colours): pass
+  `includeScreenshot: true` to `observe` or `act`. Left out, `observe` sends it only on the first
+  look, when another app comes to the front, or when the element list says little (a canvas, a
+  map, a game); `screenshot.note` says which. To aim by the image, multiply a position in it by
+  `screenshot.scale`: points are in `screen` units, not image pixels.
 - `wait_for` for anything that takes time: `{ element: "Order placed" }`, `{ gone: "Loading" }`,
   `{ log: "PaymentError" }` or `{ request: "/checkout" }` (captured sessions), with `timeoutS` up to
   60. It returns whether it matched, what matched and a fresh observation. Not matching is an

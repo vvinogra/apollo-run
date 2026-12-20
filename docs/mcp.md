@@ -96,7 +96,7 @@ then run the test.
 | --- | --- |
 | `list_devices` | Devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Lease a device for this session and start its log capture (and, with `captureNetwork`, its network capture) |
-| `observe` | The screen as a numbered element list, plus the screenshot. With `changes: true`, only the elements added, moved or removed since the last look |
+| `observe` | The screen as a numbered element list, and the screenshot when it helps: on the first look, when another app comes to the front, or when the list says little (`includeScreenshot: true` always sends it, `false` never). With `changes: true`, only the elements added, moved or removed since the last look |
 | `act` | One action: tap, type, swipe, back, launch, and, with your opt-in, deep links, rotation, locale, dark mode, location, network conditions and biometrics. Returns the new element list (and the screenshot with `includeScreenshot`) |
 | `wait_for` | Wait up to 60 s for one thing: a log line, a request, an element that appears or one that goes away. Use it for anything asynchronous instead of observing again and again |
 | `logs` | The app's own log lines since the last action, with crashes and ANRs pulled out, secrets masked. Crashes are mapped back to source when the build's symbols are known (see [Crash symbols](#crash-symbols)) |
@@ -212,7 +212,7 @@ time, money or a device:
 
 | Raw shell commands | apollo-run over MCP |
 | --- | --- |
-| The agent guesses pixel coordinates from a screenshot, or reads a `uiautomator dump` of thousands of lines of XML. | `observe` gives a short numbered list (`[12] Button "Sign in" @(40,900,1000,120)`) plus the screenshot. The agent taps `{ index: 12 }`. |
+| The agent guesses pixel coordinates from a screenshot, or reads a `uiautomator dump` of thousands of lines of XML. | `observe` gives a short numbered list (`[12] Button "Sign in" @(40,900,1000,120)`), and the screenshot when the list is not enough, with its pixel size and the scale to screen units. The agent taps `{ index: 12 }`. |
 | A tap lands on whatever is there now. If the screen changed since the screenshot, it hits the wrong button. | `act` looks at the screen again first and checks the target is still there. If it moved, the tap follows it. If it is gone, nothing is done and the agent is told why. |
 | Nothing stops the agent leaving the app, opening Settings, granting a permission, wiping data or tapping the status bar into quick settings. | `act` stays inside your app. Leaving it, deep links, clearing data, permissions, device settings and biometrics are refused unless you allow them in your own config. On Android, adb commands are locked to your app for the session. |
 | The agent can run any shell command on the device. | There is no shell. Every device command goes through an allowlist and is started without a shell. |

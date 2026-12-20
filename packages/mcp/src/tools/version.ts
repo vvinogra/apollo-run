@@ -5,18 +5,19 @@ import { defineTool } from '../registry.js';
 /**
  * The version of the tool interface (names, arguments, results and error codes). It changes only
  * when a tool is renamed or removed or an argument or result field changes incompatibly, so a skill
- * or script can check it instead of the package version. 2: apollo-run 0.2.0.
+ * or script can check it instead of the package version. 2: apollo-run 0.2.0. 3: observe decides
+ * about the screenshot when includeScreenshot is left out (it no longer sends one with every call).
  */
-export const MCP_API_VERSION = 2;
+export const MCP_API_VERSION = 3;
 
 /** Proves the wiring: no arguments, reads no files but the workspace marker, runs nothing. */
 export const versionTool = defineTool({
   name: 'version',
   title: 'apollo-run version',
   description:
-    'Report the apollo MCP server version, the version of its tool interface (apiVersion), the Node.js version, the tools it exposes, and the apollo workspace it found ' +
-    '(the nearest directory with .apollo/ or apollo.config.yaml, searched upward from where the server was started). ' +
-    'Call it to check that the server works and which project it will test.',
+    'The server\'s version, the version of its tool interface (apiVersion), its tools, and the apollo workspace it found (the ' +
+    'nearest directory with .apollo/ or apollo.config.yaml, upward from where the server was started). Call it to check that the ' +
+    'server works and which project it will test.',
   input: z.object({}),
   output: z.object({
     name: z.string(),

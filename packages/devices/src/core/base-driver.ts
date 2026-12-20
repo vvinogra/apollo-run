@@ -197,9 +197,17 @@ export abstract class GrpcDriverBase implements Driver {
    */
   protected abstract assertLaunchable(appId: string): void;
 
-  async observe(signal?: AbortSignal): Promise<Observation> {
+  observe(signal?: AbortSignal): Promise<Observation> {
+    return this.observeWith(this.quality, signal);
+  }
+
+  observeAtQuality(quality: number, signal?: AbortSignal): Promise<Observation> {
+    return this.observeWith(Number.isFinite(quality) ? Math.min(100, Math.max(1, Math.round(quality))) : this.quality, signal);
+  }
+
+  private async observeWith(quality: number, signal?: AbortSignal): Promise<Observation> {
     signal = this.withLease(signal);
-    const res = await this.read('getScreenshotAndHierarchy', { quality: this.quality }, { timeoutMs: 60_000, signal });
+    const res = await this.read('getScreenshotAndHierarchy', { quality }, { timeoutMs: 60_000, signal });
     if (!res.success) throw new DriverActionError('observe', res.message ?? 'driver reported failure');
     // Never substitute a placeholder image (artemis returns a 1x1 PNG): no screenshot is an error.
     if (!res.screenshot) throw new DriverActionError('observe', 'driver returned no screenshot');

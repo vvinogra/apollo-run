@@ -1,5 +1,7 @@
 export { CLI_BIN, EXIT_MCP_FAILED, MCP_USAGE, mcpCommand, serverCommand, type McpCommandDeps } from './mcp-command.js';
-export { main, parseRunArgs, UsageError, USAGE, EXIT_USAGE, EXIT_INTERRUPTED, MAX_SHARDS, type CliDeps, type CliPool, type Output, type RunOptions, type SignalSource } from './main.js';
+export { main, UsageError, USAGE, EXIT_USAGE, type CliDeps, type CliPool, type Output, type SignalSource } from './main.js';
+export { parseRunArgs, EXIT_INTERRUPTED, MAX_SHARDS, type RunOptions } from './run-command.js';
+export { HELP_TOPICS, RUN_USAGE, helpPage } from './help.js';
 /** Moved to @apollo-run/runner (the MCP server runs tests the same way); re-exported for existing callers. */
 export {
   AppInstallError,

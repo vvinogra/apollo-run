@@ -11,7 +11,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec } from '@apollo-run/agent/testing';
 import type { Driver } from '@apollo-run/devices';
-import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
+import { RUN_USAGE } from './help.js';
+import { main, type CliDeps, type CliPool } from './main.js';
+import { parseRunArgs } from './run-command.js';
 
 const FAKE_MITMDUMP = path.join(path.dirname(fileURLToPath(import.meta.resolve('@apollo-run/network'))), 'test-support', 'fake-mitmdump.js');
 
@@ -107,8 +109,8 @@ async function world(t: { after(fn: () => Promise<void>): void }, command = proc
 test('parseRunArgs: --capture-network sets captureNetwork; usage names it and mitmdump', () => {
   assert.equal(parseRunArgs(['--capture-network']).captureNetwork, true);
   assert.equal(parseRunArgs([]).captureNetwork, undefined);
-  assert.match(USAGE, /--capture-network/);
-  assert.match(USAGE, /mitmdump/);
+  assert.match(RUN_USAGE, /--capture-network/);
+  assert.match(RUN_USAGE, /mitmdump/);
 });
 
 test('--capture-network: each test gets a redacted network.har, listed in the reports; the proxy is reset and nothing is left in tmp', async (t) => {

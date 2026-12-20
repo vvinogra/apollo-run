@@ -15,7 +15,9 @@ import { CleanupStack, DeviceResetError, LocalDevicePool, type DeviceFilter, typ
 import { resolveRoleModel } from '@apollo-run/providers';
 import { workspaceAt } from '@apollo-run/spec';
 import { allowPolicy, defaultUserConfigPath, hashAppBuild, jsonlSink, loadAllowConfig, loadModelsConfig, parseAllow, versionLabel, type TestResult } from '@apollo-run/runner';
-import { USAGE, main, parseRunArgs, type CliDeps, type CliPool } from './main.js';
+import { RUN_USAGE } from './help.js';
+import { main, type CliDeps, type CliPool } from './main.js';
+import { parseRunArgs } from './run-command.js';
 
 function counterApp(): FakeAppSpec {
   return {
@@ -103,13 +105,13 @@ test('parseRunArgs: flags, defaults and validation', () => {
   });
   assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, recordVideo: false, help: false });
   assert.equal(parseRunArgs(['--record-video']).recordVideo, true);
-  assert.match(USAGE, /--record-video/);
+  assert.match(RUN_USAGE, /--record-video/);
   assert.throws(() => parseRunArgs(['--record-video=yes']), { name: 'UsageError' });
   assert.equal(parseRunArgs(['--cache', 'off']).cache, 'off');
   assert.deepEqual(parseRunArgs(['--device', 'A', '--device', 'B']).devices, ['A', 'B']);
   assert.throws(() => parseRunArgs(['--device', 'A', '--device', 'A']), { name: 'UsageError', message: /same device twice/ });
   assert.equal(parseRunArgs(['--no-install']).install, false);
-  assert.match(USAGE, /--no-install/);
+  assert.match(RUN_USAGE, /--no-install/);
   assert.equal(parseRunArgs(['--cache', 'update']).cache, 'update');
   for (const bad of [['--cache', 'later'], ['--no-cache'], ['--update-cache'], ['--profile', 'max'], ['--platform', 'web'], ['--max-actions', '1.5'], ['--max-cost-usd', '-1'], ['--timeout-s', 'abc'], ['--bogus'], ['--env', '']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
@@ -143,7 +145,7 @@ test('parseRunArgs: --retries takes a decimal integer from 0 to 10', () => {
   for (const raw of ['0x10', '1e3', '0b1', ' 5', '5 ', '+5', '-1', '1.5', '1.0', '.5', 'Infinity', 'NaN', '', '11', '1000', '99999999999999999999']) {
     assert.throws(() => parseRunArgs([`--retries=${raw}`]), { name: 'UsageError', message: /--retries must be an integer from 0 to 10, got/ }, `"${raw}"`);
   }
-  assert.match(USAGE, /--retries <n>/);
+  assert.match(RUN_USAGE, /--retries <n>/);
 });
 
 test('parseRunArgs: --suite, and --tag / --exclude-tag repeated or comma-separated', () => {
@@ -153,9 +155,9 @@ test('parseRunArgs: --suite, and --tag / --exclude-tag repeated or comma-separat
   for (const bad of [['--suite', ''], ['--tag', ''], ['--tag', 'a,,b'], ['--exclude-tag', ','], ['--tag']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
   }
-  for (const flag of ['--suite <name|file>', '--tag <list>', '--exclude-tag <list>']) assert.ok(USAGE.includes(flag), flag);
+  for (const flag of ['--suite <name|file>', '--tag <list>', '--exclude-tag <list>']) assert.ok(RUN_USAGE.includes(flag), flag);
   // Both forms are documented: a name in the suites dir, or a file path relative to the current directory.
-  assert.match(USAGE, /--suite <name\|file> +Run a suite: a name in the suites dir \(smoke: \.apollo\/suites\/smoke\.yaml\), or a\n +suite file path relative to the current directory/);
+  assert.match(RUN_USAGE, /--suite <name\|file> +Run a suite: a name in the suites dir \(smoke: \.apollo\/suites\/smoke\.yaml\), or a\n +suite file path relative to the current directory/);
 });
 
 test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
@@ -166,7 +168,7 @@ test('parseRunArgs: --shards takes a decimal integer from 1 to 32', () => {
   for (const raw of ['0', '33', '0x2', '1e1', ' 2', '2 ', '+2', '-1', '1.5', '2.0', 'Infinity', 'NaN', '', '99999999999999999999', '1/2']) {
     assert.throws(() => parseRunArgs([`--shards=${raw}`]), { name: 'UsageError', message: /--shards must be an integer from 1 to 32, got/ }, `"${raw}"`);
   }
-  assert.match(USAGE, /--shards <n>/);
+  assert.match(RUN_USAGE, /--shards <n>/);
 });
 
 test('--shards 2: tests run at once on two leased devices, one merged report in suite order', async (t) => {
@@ -602,8 +604,8 @@ test('parseRunArgs: --allow takes comma-separated names; repeats merge; an unkno
     assert.throws(() => parseRunArgs(['--allow', bad]), { name: 'UsageError', message: new RegExp(`^--allow: (unknown|empty) name .*; valid names: ${VALID_ALLOW}$`) }, `"${bad}"`);
   }
   assert.throws(() => parseRunArgs(['--allow']), { name: 'UsageError' });
-  assert.match(USAGE, /--allow <list>/);
-  assert.ok(USAGE.includes(VALID_ALLOW), 'the help lists every name');
+  assert.match(RUN_USAGE, /--allow <list>/);
+  for (const name of VALID_ALLOW.split(', ')) assert.ok(RUN_USAGE.includes(name), `the help lists ${name}`);
 });
 
 test('allowPolicy: each name sets its ActionPolicy opt-in', () => {
@@ -2007,7 +2009,7 @@ test('a signal while the devices are released at the end of the run exits 130, a
   assert.equal(await main(['run'], w.deps), 0, w.stderr.text);
   assert.deepEqual(events, ['releaseAll', 'released', 'exit 130'], 'the release finishes (bounded), then the process exits');
   assert.ok(driverCleanup, 'the drivers\' cleanup ran too');
-  assert.match(w.stderr.text, /apollo: exiting now/);
+  assert.match(w.stderr.text, /^apollo-run: exiting now$/m);
   assert.doesNotMatch(w.stderr.text, /cancelling the run/, 'the run is over: nothing to cancel');
   assert.equal(w.signals.listenerCount('SIGINT'), 0, 'handlers are removed after the release');
   assert.equal(w.signals.listenerCount('SIGTERM'), 0);
@@ -2017,7 +2019,7 @@ test('the first signal says the devices stop, not that the current step finishes
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   w.deps.createPool = () => hangingPool(() => setImmediate(() => w.signals.emit('SIGINT')));
   assert.equal(await main(['run'], w.deps), 4);
-  assert.match(w.stderr.text, /apollo: cancelling the run \(stopping the devices, writing reports\); press Ctrl-C again to exit now/);
+  assert.match(w.stderr.text, /^apollo-run: cancelling the run \(stopping the devices, writing reports\); press Ctrl-C again to exit now$/m);
   assert.doesNotMatch(w.stderr.text, /finishing the current step/);
 });
 

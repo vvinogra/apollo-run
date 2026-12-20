@@ -6,39 +6,16 @@
 import { existsSync } from 'node:fs';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { parseArgs } from 'node:util';
 import type { Env } from '@apollo-run/providers';
-import { defaultUserConfigPath } from '@apollo-run/runner';
-import { findWorkspace, findWorkspaceRoot, isWithin, realpathOr, workspaceAt, type Workspace } from '@apollo-run/spec';
+import type { Workspace } from '@apollo-run/spec';
 import { detectAppIds, type AppIdCandidate } from './app-ids.js';
+import { EXIT_USAGE, UsageError, parseFlags, usageError } from './args.js';
+import { DOCS_URL, INIT_USAGE } from './help.js';
 
-const EXIT_USAGE = 2;
+export { INIT_USAGE };
+
 /** A file could not be written. */
 export const EXIT_INIT_FAILED = 1;
-
-export const INIT_USAGE = `Usage: apollo-run init [--android <app id>] [--ios <bundle id>] [--model <provider/model>]
-
-Start an apollo workspace in the current directory:
-
-  .apollo/env/dev.yaml               the app under test (app ids per platform), variables, secrets
-  .apollo/tests/smoke/app-opens.yaml a first test: the app opens to its first screen
-
-  --android <app id>        The Android application id (e.g. com.example.app); default: found in the project
-  --ios <bundle id>         The iOS bundle id; default: found in the project
-  --model <provider/model>  Also write the user-level models config ($XDG_CONFIG_HOME/apollo/config.yaml,
-                            default ~/.config/apollo/config.yaml) with this default model, when that
-                            file does not exist yet (e.g. anthropic/claude-sonnet-5-5)
-  -h, --help                Show this help
-
-Run it in your app's repository: init reads the Android applicationId from the app module's Gradle
-file and the iOS bundle id from the Xcode project, in native, Flutter (android/app, ios/Runner.xcodeproj)
-and React Native (android/app, ios/<Name>.xcodeproj) layouts. When it finds several (flavors, build
-types, targets), it asks which one to test, or uses the first and lists the others when there is no
-terminal to ask on. --android and --ios override what it finds. With no id found or given, the env
-file gets the placeholder com.example.app: replace it with your app's id.
-
-Files that exist already are kept, never overwritten.
-`;
 
 export interface InitCommandDeps {
   cwd: string;
@@ -85,7 +62,7 @@ export function envFile(apps: { android?: string; ios?: string }): string {
   const placeholder = !apps.android && !apps.ios;
   const lines = [
     '# The app under test. `apollo-run run` uses this env by default (--env dev).',
-    '# Docs: https://github.com/vvinogra/apollo-run/blob/main/docs/how-it-works.md#env-files-and-suites',
+    `# Docs: ${DOCS_URL}#env-files-and-suites`,
     'app:',
   ];
   if (placeholder) {
@@ -143,6 +120,7 @@ async function writeNew(file: string, text: string, realRoot: string): Promise<b
   const dir = path.dirname(file);
   await mkdir(dir, { recursive: true });
   const realDir = await realpath(dir);
+  const { isWithin } = await import('@apollo-run/spec');
   if (!isWithin(realRoot, realDir)) throw new Error(`${dir} resolves to ${realDir}, outside the workspace ${realRoot}; not writing there`);
   try {
     await writeFile(file, text, { flag: 'wx' });
@@ -156,7 +134,7 @@ async function writeNew(file: string, text: string, realRoot: string): Promise<b
 export async function initCommand(args: readonly string[], deps: InitCommandDeps): Promise<number> {
   let values: { android?: string; ios?: string; model?: string; help?: boolean };
   try {
-    ({ values } = parseArgs({
+    ({ values } = parseFlags({
       args: [...args],
       options: {
         android: { type: 'string' },
@@ -168,8 +146,8 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       strict: true,
     }));
   } catch (err) {
-    deps.stderr.write(`apollo-run init: ${err instanceof Error ? err.message : String(err)}\n\n${INIT_USAGE}`);
-    return EXIT_USAGE;
+    if (!(err instanceof UsageError)) throw err;
+    return usageError(deps.stderr, 'init', err.message);
   }
   if (values.help) {
     deps.stdout.write(INIT_USAGE);
@@ -178,15 +156,16 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   for (const flag of ['android', 'ios'] as const) {
     const id = values[flag];
     if (id !== undefined && !APP_ID.test(id)) {
-      deps.stderr.write(`apollo-run init: --${flag} must be an app id like com.example.app, got "${id}"\n`);
-      return EXIT_USAGE;
+      return usageError(deps.stderr, 'init', `--${flag} must be an app id like com.example.app, got "${id}"`);
     }
   }
   if (values.model !== undefined && !MODEL.test(values.model)) {
-    deps.stderr.write(`apollo-run init: --model must be provider/model, like anthropic/claude-sonnet-5-5, got "${values.model}"\n`);
-    return EXIT_USAGE;
+    return usageError(deps.stderr, 'init', `--model must be provider/model, like anthropic/claude-sonnet-5-5, got "${values.model}"`);
   }
 
+  // Loaded here, after the flags are checked: a usage error does not wait for these.
+  const { findWorkspace, findWorkspaceRoot, realpathOr, workspaceAt } = await import('@apollo-run/spec');
+  const { defaultUserConfigPath } = await import('@apollo-run/runner');
   const { stdout } = deps;
   const cwd = path.resolve(deps.cwd);
   const realCwd = await realpathOr(cwd);

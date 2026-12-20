@@ -2,40 +2,15 @@
  * `apollo-run list` and `apollo-run devices`: the read-only listings the MCP server's `list_tests`
  * and `list_devices` tools give, for a shell or a CI script.
  */
-import { parseArgs } from 'node:util';
 import type { DeviceInfo } from '@apollo-run/devices';
-import { findWorkspace, listWorkspaceTests, type TestListing } from '@apollo-run/spec';
+import type { TestListing } from '@apollo-run/spec';
+import { EXIT_USAGE, UsageError, parseFlags, usageError } from './args.js';
+import { DEVICES_USAGE, LIST_USAGE } from './help.js';
 
-const EXIT_USAGE = 2;
+export { DEVICES_USAGE, LIST_USAGE };
+
 /** A file did not compile or the env could not be loaded (the listing is still printed). */
 export const EXIT_LIST_PROBLEMS = 2;
-
-export const LIST_USAGE = `Usage: apollo-run list [paths...] [--tag <list>] [--platform android|ios] [--env <name>] [--json]
-
-List the workspace's tests as "apollo-run run" would compile them: id, file, tags, platforms and
-device roles, plus the suites. Runs nothing and reads no secret. A file that does not compile is
-listed with its error.
-
-  --tag <list>            Only tests with one of these tags, comma-separated (repeat to add)
-  --platform android|ios  Only tests that can run on this platform
-  --env <name>            Env name or file the tests are compiled with (default: dev, or the only env)
-  --json                  Print the listing as JSON
-  -h, --help              Show this help
-
-Exit codes: 0 listed, 2 usage error, no workspace, or a file that does not compile.
-`;
-
-export const DEVICES_USAGE = `Usage: apollo-run devices [--platform android|ios] [--json]
-
-List the Android devices and emulators (adb) and the iOS simulators and devices this machine can
-test on, with their state. Pass a ready device's id to "apollo-run run --device".
-
-  --platform android|ios  Only devices of this platform (the other platform's tools are not called)
-  --json                  Print the devices as JSON
-  -h, --help              Show this help
-
-Exit codes: 0 listed, 2 usage error, 3 the devices could not be listed.
-`;
 
 export interface ListCommandDeps {
   cwd: string;
@@ -51,7 +26,7 @@ export interface DevicesCommandDeps extends Omit<ListCommandDeps, 'cwd' | 'home'
 
 function platformOf(raw: string | undefined): 'android' | 'ios' | undefined {
   if (raw === undefined) return undefined;
-  if (raw !== 'android' && raw !== 'ios') throw new Error(`--platform must be android or ios, got "${raw}"`);
+  if (raw !== 'android' && raw !== 'ios') throw new UsageError(`--platform must be android or ios, got "${raw}"`);
   return raw;
 }
 
@@ -87,7 +62,7 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
   let positionals: string[];
   let platform: 'android' | 'ios' | undefined;
   try {
-    ({ values, positionals } = parseArgs({
+    ({ values, positionals } = parseFlags({
       args: [...args],
       allowPositionals: true,
       strict: true,
@@ -101,8 +76,8 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     }));
     platform = platformOf(values.platform);
   } catch (err) {
-    deps.stderr.write(`apollo-run list: ${messageOf(err)}\n\n${LIST_USAGE}`);
-    return EXIT_USAGE;
+    if (!(err instanceof UsageError)) throw err;
+    return usageError(deps.stderr, 'list', err.message);
   }
   if (values.help) {
     deps.stdout.write(LIST_USAGE);
@@ -111,6 +86,8 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
   const tags = values.tag?.flatMap((t) => t.split(',')).map((t) => t.trim()).filter(Boolean);
   let listing: TestListing;
   try {
+    // Loaded here, after the flags are checked: a usage error does not wait for the test compiler.
+    const { findWorkspace, listWorkspaceTests } = await import('@apollo-run/spec');
     const ws = await findWorkspace(deps.cwd, { home: deps.home });
     listing = await listWorkspaceTests(ws, {
       ...(positionals.length ? { tests: positionals } : {}),
@@ -130,7 +107,7 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
   let values: { platform?: string; json?: boolean; help?: boolean };
   let platform: 'android' | 'ios' | undefined;
   try {
-    ({ values } = parseArgs({
+    ({ values } = parseFlags({
       args: [...args],
       allowPositionals: false,
       strict: true,
@@ -138,8 +115,8 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
     }));
     platform = platformOf(values.platform);
   } catch (err) {
-    deps.stderr.write(`apollo-run devices: ${messageOf(err)}\n\n${DEVICES_USAGE}`);
-    return EXIT_USAGE;
+    if (!(err instanceof UsageError)) throw err;
+    return usageError(deps.stderr, 'devices', err.message);
   }
   if (values.help) {
     deps.stdout.write(DEVICES_USAGE);

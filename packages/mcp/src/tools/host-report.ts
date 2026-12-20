@@ -8,6 +8,7 @@ import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
 import { DEFAULT_RECORDING_S, MAX_RECORDING_S, startRecording, stopRecording } from '../host-recording.js';
 import { exportReport } from '../host-report.js';
 import { defineTool, type ToolContext } from '../registry.js';
+import { appContent } from './app-content.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
 
@@ -70,7 +71,7 @@ export const exportBugReportTool = defineTool({
     'never replaced. Takes a fresh observation and reads the log and network as those tools do, so it is refused as busy while ' +
     'another call of the session runs (nothing is written then), and holds the session until the report is written; its ' +
     'observation does not replace the session\'s last one (act indices and observe changes are unaffected); failed requests a ' +
-    'network_fault rule made are marked injected, and the active fault rules are listed; needs no model.',
+    `network_fault rule made are marked injected, and the active fault rules are listed; needs no model. ${appContent('what the report quotes (steps, log lines, URLs)')}`,
   input: z.object({
     session: SessionArg,
     title: z.string().min(1).max(200).describe('The report\'s title (the bug, in a few words)'),

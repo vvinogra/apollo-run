@@ -1,12 +1,14 @@
 /**
  * Host-agent tools that look inside the session app: `app_state` reads its own data (files,
  * preferences, text files, a read-only SQLite query; `../host-appstate.ts`) and `perf` its frame
- * statistics and memory (`../host-perf.ts`). Both are read-only (perf's `reset` only clears counters).
+ * statistics and memory (`../host-perf.ts`). `app_state` is read-only; `perf` is not, because its
+ * `reset` clears the app's frame counters on the device (nothing else changes).
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, type HostCallContext } from '../host.js';
 import { APP_STATE_KINDS, DEFAULT_APP_STATE_BYTES, DEFAULT_DB_ROWS, MAX_APP_STATE_BYTES, MAX_DB_ROWS } from '../host-appstate.js';
 import { defineTool, type ToolContext } from '../registry.js';
+import { appContent } from './app-content.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
 
@@ -32,7 +34,8 @@ export const appStateTool = defineTool({
     `(default: list its tables; at most ${MAX_DB_ROWS} rows). Paths are relative to the app's data directory, without "..". ` +
     'Android uses run-as and needs a debuggable build of the app; on iOS it reads a simulator\'s data container (not a real ' +
     'iPhone). Values are masked: env secret values, tokens, and the value of every key or column whose name looks secret ' +
-    '(token, password, session id...). Needs no model.',
+    '(token, password, session id...). When a result is cut (truncated), warnings says which parameter gets the rest. ' +
+    `Read-only; needs no model. ${appContent('file names, values, text and rows')}`,
   input: z.object({
     session: SessionArg,
     kind: z.enum(APP_STATE_KINDS).describe('files, prefs, file or db'),
@@ -54,7 +57,7 @@ export const appStateTool = defineTool({
     rows: z.array(z.array(z.union([z.string(), z.number(), z.null()]))).nullable(),
     /** More bytes, rows or files than returned. */
     truncated: z.boolean(),
-    /** What the result leaves out or why it is empty. */
+    /** What the result leaves out or why it is empty; for a cut result (`truncated`), which parameter gets the rest. */
     warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -72,8 +75,8 @@ export const appStateTool = defineTool({
       },
       hostContext(ctx),
     );
-    const { note, ...rest } = result;
-    return { session: session.id, ...rest, warnings: note ? [note] : [] };
+    const { note, more, ...rest } = result;
+    return { session: session.id, ...rest, warnings: [...(note ? [note] : []), ...(more ? [more] : [])] };
   },
 });
 
@@ -107,6 +110,8 @@ export const perfTool = defineTool({
     /** What could not be measured, or why the numbers may surprise. */
     warnings: z.array(z.string()),
   }),
+  // Not read-only: `reset` clears the app's frame counters on the device. Not destructive: the
+  // counters are diagnostics the app's process keeps (they restart with it), nothing of the app's data.
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;

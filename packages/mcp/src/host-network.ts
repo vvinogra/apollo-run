@@ -122,6 +122,31 @@ export function selectRequests(
   return { requests: kept.slice(-query.max), matched: kept.length };
 }
 
+/**
+ * What a `network` result left out, each with what to do about it in the tool's own parameters:
+ * `left` matching requests before the `limit` tail, and `dropped` requests of the asked window that
+ * the session no longer keeps (it keeps its last MAX_HOST_REQUESTS).
+ */
+export function networkCutNotes(cut: { left: number; limit: number; dropped: number }): string[] {
+  const s = (n: number): string => (n === 1 ? '' : 's');
+  const notes: string[] = [];
+  if (cut.left > 0) {
+    notes.push(
+      `${cut.left} earlier matching request${s(cut.left)} not returned: ` +
+        (cut.limit < MAX_NETWORK_REQUESTS
+          ? `raise limit (this call: ${cut.limit}, at most ${MAX_NETWORK_REQUESTS}), or narrow with match or failedOnly`
+          : `limit is at its maximum (${MAX_NETWORK_REQUESTS}); narrow with match or failedOnly, or read a shorter window (since: "last_act" or "last_read")`),
+    );
+  }
+  if (cut.dropped > 0) {
+    notes.push(
+      `${cut.dropped} older request${s(cut.dropped)} of this window ${cut.dropped === 1 ? 'is' : 'are'} no longer kept ` +
+        `(a session keeps its last ${MAX_HOST_REQUESTS}): call network more often with since: "last_read"`,
+    );
+  }
+  return notes;
+}
+
 export class HostNetworkCapture {
   readonly requests: HostRequest[] = [];
   /** When the last act began (epoch ms): `last_act` keeps requests that started at or after it. */

@@ -28,18 +28,35 @@ import { z } from 'zod';
 import { errorCode } from './errors.js';
 import type { RunService } from './runs.js';
 
-/** Tool names: lower snake case, as the host shows them (`mcp__apollo__run_test`). */
+/** Tool names: lower snake case, as the host shows them (`mcp__apollo__run_tests`). */
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 /**
  * MCP tool hints. All four are required so every tool states whether it changes anything (a
  * device, files, budget) and whether it reaches outside the host. Hosts use them to decide
- * what to confirm with the user; they are hints, not a security boundary.
+ * what to confirm with the user; they are hints, not a security boundary. They must say what the
+ * tool really does in its widest use (any argument, any platform); `tool-text.test.ts` holds the
+ * expected value of each with the reason.
  */
 export interface ToolHints {
+  /**
+   * The call changes nothing on a device, in the workspace or on this machine. The session's own
+   * bookkeeping (its idle timer, last observation and read marks) does not count.
+   */
   readOnlyHint: boolean;
+  /**
+   * The call may replace or remove something it does not put back (app data, a file, a device
+   * setting, the installed build), where a non-destructive one only adds or gives back what the
+   * session took.
+   */
   destructiveHint: boolean;
+  /**
+   * The same call again changes nothing more. For a read-only tool: and reads the same window; false
+   * when a call moves a mark the next one reads from (`since: last_read`, observe's `changes`) or
+   * counts only what happens after it starts (wait_for).
+   */
   idempotentHint: boolean;
+  /** The call can make something outside this machine and its devices act: a model provider, or the app under test, which may reach the network. */
   openWorldHint: boolean;
 }
 

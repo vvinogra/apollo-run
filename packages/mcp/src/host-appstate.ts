@@ -58,6 +58,8 @@ export interface AppStateResult {
   rows: (string | number | null)[][] | null;
   truncated: boolean;
   note: string | null;
+  /** For a cut result (`truncated`): which of app_state's own parameters gets the rest; else null. */
+  more: string | null;
 }
 
 /** Runs a driver call of the tool call (HostSessions.#device). */
@@ -140,7 +142,7 @@ function refusalOf(err: unknown, app: string): unknown {
 }
 
 function result(ctx: Ctx, kind: AppStateKind, p: string, part: Partial<AppStateResult>): AppStateResult {
-  return { app: ctx.app, platform: ctx.platform, kind, path: p, entries: null, values: null, text: null, columns: null, rows: null, truncated: false, note: null, ...part };
+  return { app: ctx.app, platform: ctx.platform, kind, path: p, entries: null, values: null, text: null, columns: null, rows: null, truncated: false, note: null, more: null, ...part };
 }
 
 async function files(ctx: Ctx, p: string): Promise<AppStateResult> {
@@ -161,6 +163,7 @@ async function prefs(ctx: Ctx, name: string | undefined): Promise<AppStateResult
   const files: string[] = [];
   let entries: AppDataEntry[] | null = null;
   let truncated = false;
+  const more: string[] = [];
   if (name !== undefined) files.push(prefsFile(ctx.platform, name));
   else if (ctx.platform === 'ios') files.push(prefsFile('ios', ctx.app));
   else {
@@ -170,6 +173,7 @@ async function prefs(ctx: Ctx, name: string | undefined): Promise<AppStateResult
     });
     const xml = entries.filter((e) => e.type === 'file' && e.name.endsWith('.xml')).map((e) => `shared_prefs/${e.name}`);
     truncated = xml.length > MAX_PREF_FILES;
+    if (truncated) more.push(`only the first ${MAX_PREF_FILES} of ${xml.length} preferences files were read: pass path to read one (entries lists them)`);
     files.push(...xml.slice(0, MAX_PREF_FILES));
   }
   const values: NonNullable<AppStateResult['values']> = [];
@@ -189,6 +193,7 @@ async function prefs(ctx: Ctx, name: string | undefined): Promise<AppStateResult
         throw new HostRefusal(`${ctx.mask(file)} is larger than ${MAX_PREF_FILE_BYTES / 1024} KiB, and a cut plist cannot be parsed; kind "files" lists its size`);
       }
       truncated = true;
+      more.push(`${ctx.mask(file)} is larger than ${MAX_PREF_FILE_BYTES / 1024} KiB and was cut: read it with kind "file" (maxBytes up to ${MAX_APP_STATE_BYTES})`);
     }
     const pairs = ctx.platform === 'android' ? parseSharedPrefs(Buffer.from(read.data).toString('utf8')) : plistPairsOrRefuse(Buffer.from(read.data), ctx.mask(file));
     const shown = ctx.mask(file.slice(file.lastIndexOf('/') + 1));
@@ -200,7 +205,7 @@ async function prefs(ctx: Ctx, name: string | undefined): Promise<AppStateResult
   const notes = [files.length === 0 ? 'no shared preferences files' : values.length === 0 ? 'no values' : null];
   if (skipped.length) notes.push(`left out ${skipped.length} file${skipped.length > 1 ? 's' : ''} that could not be read: ${skipped.slice(0, 10).join(', ')}${skipped.length > 10 ? ', …' : ''}`);
   const note = notes.filter((n) => n !== null).join('; ') || null;
-  return result(ctx, 'prefs', p, { values, entries: entries?.map((e) => ({ ...e, name: ctx.mask(e.name) })) ?? null, truncated, note });
+  return result(ctx, 'prefs', p, { values, entries: entries?.map((e) => ({ ...e, name: ctx.mask(e.name) })) ?? null, truncated, note, more: more.join('; ') || null });
 }
 
 const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -382,7 +387,12 @@ async function textFile(ctx: Ctx, req: AppStateRequest): Promise<AppStateResult>
     return result(ctx, 'file', req.path, { truncated: read.truncated, note: `a binary file (${buf.length}${read.truncated ? '+' : ''} bytes)${sqlite ? ': a SQLite database, read it with kind "db"' : ''}` });
   }
   const text = maskXmlSecrets(buf.toString('utf8')).split('\n').map((line) => maskTokens(ctx.mask(line))).join('\n');
-  return result(ctx, 'file', req.path, { text, truncated: read.truncated });
+  const more = !read.truncated
+    ? null
+    : maxBytes < MAX_APP_STATE_BYTES
+      ? `the file is longer than maxBytes (${maxBytes}): raise maxBytes (at most ${MAX_APP_STATE_BYTES})`
+      : `the file is longer than the largest maxBytes (${MAX_APP_STATE_BYTES}): only its start can be read`;
+  return result(ctx, 'file', req.path, { text, truncated: read.truncated, more });
 }
 
 // A guard on top of the read-only connection, which is what refuses writes.
@@ -462,6 +472,9 @@ async function database(ctx: Ctx, req: AppStateRequest): Promise<AppStateResult>
       rows: maskRows(ctx.mask, res.columns, res.rows, exprSecret),
       truncated: res.truncated,
       note: notes.length ? notes.join('; ') : null,
+      more: res.truncated
+        ? `more rows than limit (${maxRows}): ${maxRows < MAX_DB_ROWS ? `raise limit (at most ${MAX_DB_ROWS}), or ` : ''}page with LIMIT and OFFSET in query, or narrow it with WHERE`
+        : null,
     });
   } finally {
     await rm(dir, { recursive: true, force: true });

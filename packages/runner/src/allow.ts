@@ -32,6 +32,13 @@ export const ALLOW_NAMES = {
    * no app. Not a policy field; a run's apps are always its env's, so it changes nothing for a run.
    */
   'other-apps': null,
+  /** Host mode only: `network_fault` (failing, delaying or replacing the captured session's requests). Not a policy field. */
+  'network-faults': null,
+  /**
+   * Host mode only: `captureNetwork` on iOS (mitmdump's local capture and mitmproxy's CA in a
+   * simulator's keychain, or a Wi-Fi proxy the user sets on a real iPhone). Not a policy field.
+   */
+  'ios-network-capture': null,
 } as const satisfies Record<string, keyof ActionPolicy | null>;
 
 export type AllowName = keyof typeof ALLOW_NAMES;

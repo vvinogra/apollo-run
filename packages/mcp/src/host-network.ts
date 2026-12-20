@@ -1,18 +1,44 @@
 /**
  * Network capture for a host session (`acquire_device` `captureNetwork`, the `network` tool), on
- * Android: the run capture's mitmdump (@apollo-run/network RunNetworkCapture: a private CA, one
- * mitmdump per segment) with the device's proxy pointed at it. mitmdump writes its HAR only when it
- * stops, so `collect` ends the current segment (device proxy reset, mitmdump stopped, its HAR
- * redacted as a run's), keeps the requests, and starts the next one. The session's requests live
- * here, redacted; nothing of the raw capture stays on disk.
+ * Android: the run capture's mitmdump (@apollo-run/network RunNetworkCapture: a private CA) with
+ * the device's proxy pointed at it, for the whole session. mitmdump loads the host addon
+ * (addons/apollo_host.py), which appends one line per finished request to a private live flows
+ * file; `poll` reads the lines added since the last call (LiveFlowReader, redacted as a run's HAR
+ * is), so listing requests never restarts mitmdump nor touches the device proxy. The session's
+ * requests live here, redacted; nothing of the raw capture stays on disk after `close`.
+ *
+ * mitmdump is spawned with a stdin pipe the server holds and the addon's `apollo_watch_stdin`: if
+ * the server dies, even by SIGKILL, mitmdump exits instead of listening on.
+ *
+ * On iOS (the ios-network-capture opt-in) the traffic reaches mitmdump without a device proxy
+ * (host-network-ios.ts: local capture on a simulator, the user's Wi-Fi proxy on a real iPhone). A
+ * real iPhone's proxy listens on the LAN, so it requires proxy authentication (a per-session
+ * password, in an htpasswd file in the capture's directory) and serves only the first address that
+ * authenticates. With the network-faults opt-in the addon also reads the session's rules file,
+ * which `network_fault` rewrites; the file goes with the capture's directory at release.
  */
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Driver } from '@apollo-run/devices';
-import { NETWORK_HAR_FILE, RunNetworkCapture, type CaptureDriver, type CaptureSession, type Har, type RunNetworkCaptureOptions } from '@apollo-run/network';
+import {
+  FAULT_MARK_HEADER,
+  hostAddonArgs,
+  LiveFlowReader,
+  NETWORK_HAR_FILE,
+  RunNetworkCapture,
+  writeFaultRules,
+  writeProxyAuthFile,
+  type CaptureDriver,
+  type CaptureSession,
+  type FaultRule,
+  type Har,
+  type HarNameValue,
+  type RunNetworkCaptureOptions,
+} from '@apollo-run/network';
 import { maskTokens } from './host-logs.js';
+import type { IosCapturePlan, NetworkSetup } from './host-network-ios.js';
 
 /** Requests a session keeps; older ones are dropped. */
 export const MAX_HOST_REQUESTS = 2000;
@@ -32,6 +58,8 @@ export interface HostRequest {
   requestBytes: number | null;
   responseBytes: number | null;
   mimeType: string | null;
+  /** A network_fault rule changed it (delayed, dropped or answered in place of the server). */
+  faulted: boolean;
 }
 
 export interface NetworkQuery {
@@ -42,7 +70,15 @@ export interface NetworkQuery {
   max: number;
 }
 
+const marked = (headers: HarNameValue[] | undefined): boolean =>
+  Array.isArray(headers) && headers.some((h) => typeof h?.name === 'string' && h.name.toLowerCase() === FAULT_MARK_HEADER);
+
 const size = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null);
+
+/** The live flows file in the capture's directory. */
+export const FLOWS_FILE = 'flows.jsonl';
+/** The proxy user a real iPhone's Wi-Fi proxy authenticates as. */
+export const PROXY_USER = 'apollo';
 
 /** The requests of a redacted HAR, each URL through `scrub` and maskTokens and cut. */
 export function harRequests(har: Har, scrub: (text: string) => string): HostRequest[] {
@@ -58,6 +94,7 @@ export function harRequests(har: Har, scrub: (text: string) => string): HostRequ
       requestBytes: size(e.request?.bodySize),
       responseBytes: size(e.response?.content?.size ?? e.response?.bodySize),
       mimeType: typeof e.response?.content?.mimeType === 'string' ? e.response.content.mimeType : null,
+      faulted: marked(e.request?.headers) || marked(e.response?.headers),
     };
   });
 }
@@ -78,22 +115,32 @@ export class HostNetworkCapture {
   readonly requests: HostRequest[] = [];
   /** When the last act began (epoch ms): `last_act` keeps requests that started at or after it. */
   actMs = 0;
-  /** Problems of the segments so far (scrubbed), latest last; at most 10. */
+  /** Problems of the capture so far (scrubbed), latest last; at most 10. */
   readonly problems: string[] = [];
   #segment: CaptureSession | undefined;
   #closed = false;
-  /** mitmdump stopped on its own: no segment starts again. */
-  #stopped = false;
   /** The port the device proxy was last pointed at. */
   #port: number | undefined;
   /** The driver as the capture sees it: attachProxy notes the port (`alive`). */
   readonly #proxyDriver: CaptureDriver;
+  /** The fault rules file the addon reads (network-faults opt-in), else undefined. */
+  readonly #faultsFile: string | undefined;
+  #faults: FaultRule[] = [];
+  /** iOS: how the traffic reaches mitmdump, and its fixed port. */
+  readonly #ios: IosCapturePlan | undefined;
+  readonly #flows: LiveFlowReader;
 
   private constructor(
     private readonly run: RunNetworkCapture,
     private readonly dir: string,
     driver: Driver,
+    faultsFile: string | undefined,
+    ios: IosCapturePlan | undefined,
   ) {
+    this.#faultsFile = faultsFile;
+    this.#ios = ios;
+    this.#flows = new LiveFlowReader(path.join(dir, FLOWS_FILE));
+    if (ios) this.#port = ios.port;
     const attach = driver.attachProxy?.bind(driver);
     const detach = driver.detachProxy?.bind(driver);
     this.#proxyDriver = {
@@ -111,84 +158,156 @@ export class HostNetworkCapture {
   }
 
   /**
-   * Check mitmdump, make the session's CA and start the first segment (the device proxy points at
-   * it). Refused for a device that is not Android. Rejects, with nothing left running, when any of
-   * that fails.
+   * Check mitmdump, make the session's CA and start the capture (on Android the device proxy
+   * points at it; on iOS `ios` says how the traffic gets there). `faults` makes the addon read the
+   * session's fault rules. Refused for an iOS device without a plan. Rejects, with nothing left
+   * running, when any of that fails.
    */
-  static async open(driver: Driver, opts: RunNetworkCaptureOptions, signal: AbortSignal): Promise<HostNetworkCapture> {
-    if (driver.device.platform !== 'android') {
-      throw new Error('network capture works on Android devices only: an iOS simulator shares the host\'s network, so its requests would not reach the proxy');
+  static async open(
+    driver: Driver,
+    opts: RunNetworkCaptureOptions,
+    signal: AbortSignal,
+    extra: { faults?: boolean; ios?: IosCapturePlan } = {},
+  ): Promise<HostNetworkCapture> {
+    const ios = extra.ios;
+    if (driver.device.platform !== 'android' && !ios) {
+      throw new Error('network capture works on Android devices, and on iOS with the ios-network-capture opt-in');
     }
-    const run = await RunNetworkCapture.open({ ...opts, signalCleanup: null, signal });
-    let dir: string | undefined;
+    const dir = await mkdtemp(path.join(opts.tmpRoot ?? tmpdir(), 'apollo-host-net-'));
+    const faultsFile = extra.faults ? path.join(dir, 'faults.json') : undefined;
+    let run: RunNetworkCapture | undefined;
     try {
-      dir = await mkdtemp(path.join(opts.tmpRoot ?? tmpdir(), 'apollo-host-net-'));
-      const capture = new HostNetworkCapture(run, dir, driver);
-      capture.#segment = await run.hook(dir).start(capture.#proxyDriver, signal);
+      let htpasswdFile: string | undefined;
+      if (ios?.proxyAuth) {
+        htpasswdFile = path.join(dir, 'htpasswd');
+        writeProxyAuthFile(htpasswdFile, ios.proxyAuth.user, ios.proxyAuth.password);
+      }
+      const addon = hostAddonArgs({
+        flowsFile: path.join(dir, FLOWS_FILE),
+        ...(faultsFile ? { faultsFile } : {}),
+        watchStdin: true,
+        ...(htpasswdFile ? { htpasswdFile, ownAddresses: ios?.ownAddresses ?? [] } : {}),
+      });
+      run = await RunNetworkCapture.open({
+        ...opts,
+        ...(ios ? { confdir: ios.confdir } : {}),
+        capture: {
+          ...opts.capture,
+          ...(ios ? { listenHost: ios.listenHost } : {}),
+          stdinPipe: true,
+          extraArgs: [...(opts.capture?.extraArgs ?? []), ...addon, ...(ios?.extraArgs ?? [])],
+        },
+        signalCleanup: null,
+        signal,
+      });
+      if (ios) await ios.prepare(run.caCertPath, signal);
+      const capture = new HostNetworkCapture(run, dir, driver, faultsFile, ios);
+      capture.#segment = await run.hook(dir, ios ? { routing: 'external', port: ios.port } : {}).start(capture.#proxyDriver, signal);
       return capture;
     } catch (err) {
-      await run.dispose().catch(() => undefined);
-      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      await run?.dispose().catch(() => undefined);
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      if (ios && !signal.aborted) throw new Error(`${(err instanceof Error ? err.message : String(err)).split('\n')[0]} (${ios.failureHint})`, { cause: err });
       throw err;
     }
   }
 
-  /** The device proxy points at a running segment. */
+  /** iOS: how the device's traffic reaches the capture (the acquire result's networkSetup), else null. */
+  get setup(): NetworkSetup | null {
+    return this.#ios?.setup ?? null;
+  }
+
+  /** The address and port mitmdump listens on. */
+  get listening(): { host: '127.0.0.1' | '0.0.0.0'; port: number | undefined } {
+    return { host: this.#ios?.listenHost ?? '127.0.0.1', port: this.#port };
+  }
+
+  /** The fault addon is loaded (the network-faults opt-in was given at acquire). */
+  get faultsLoaded(): boolean {
+    return this.#faultsFile !== undefined;
+  }
+
+  /** The active fault rules. */
+  get faults(): readonly FaultRule[] {
+    return this.#faults;
+  }
+
+  /** Replace the active fault rules (an empty list clears them). Throws a RangeError on an invalid rule. */
+  setFaults(rules: readonly FaultRule[]): readonly FaultRule[] {
+    if (!this.#faultsFile) throw new Error('the fault addon is not loaded');
+    if (this.#closed) throw new Error('the capture is closed');
+    this.#faults = writeFaultRules(this.#faultsFile, rules);
+    return this.#faults;
+  }
+
+  /** mitmdump runs (and on Android the device proxy points at it). */
   get running(): boolean {
     return this.#segment !== undefined;
   }
 
   /**
-   * End the current segment and keep its requests (its HAR redacted with `scrub`, then deleted),
-   * then start the next one unless `last`. A failed restart leaves the capture stopped, with a
-   * problem saying why.
+   * The session's requests so far, without stopping anything: the requests that finished since
+   * the last call are read from the live flows file, redacted as a run's HAR (redactHar with
+   * `scrub`), then kept (the last MAX_HOST_REQUESTS). Cheap enough to call every poll of a wait.
    */
-  async collect(scrub: (text: string) => string, signal: AbortSignal, last = false): Promise<void> {
+  poll(scrub: (text: string) => string): readonly HostRequest[] {
+    if (this.#closed) return this.requests;
+    try {
+      const skipped = this.#flows.skipped;
+      this.requests.push(...harRequests(this.#flows.read({ scrub }, MAX_HOST_REQUESTS), scrub));
+      if (this.requests.length > MAX_HOST_REQUESTS) this.requests.splice(0, this.requests.length - MAX_HOST_REQUESTS);
+      if (this.#flows.skipped > skipped) this.#problem(`${this.#flows.skipped - skipped} captured request record(s) could not be read`);
+    } catch (err) {
+      this.#problem(`the captured requests could not be read (${(err as NodeJS.ErrnoException).code ?? 'error'})`);
+    }
+    return this.requests;
+  }
+
+  /** Stop mitmdump (the device proxy reset), keeping what it captured. */
+  async #stop(scrub: (text: string) => string): Promise<void> {
+    this.poll(scrub);
     const segment = this.#segment;
     this.#segment = undefined;
-    if (segment) {
-      const summary = await segment.finish(scrub);
-      if (summary.problem) this.#problem(summary.problem);
-      if (summary.proxyReset === false) this.#problem('the device proxy may still point at the stopped capture; release_device resets the device');
-      const har = path.join(this.dir, NETWORK_HAR_FILE);
-      if (summary.har) {
-        try {
-          const parsed = JSON.parse(await readFile(har, 'utf8')) as Har;
-          this.requests.push(...harRequests(parsed, scrub));
-          if (this.requests.length > MAX_HOST_REQUESTS) this.requests.splice(0, this.requests.length - MAX_HOST_REQUESTS);
-        } catch (err) {
-          this.#problem(`the captured requests could not be read (${(err as NodeJS.ErrnoException).code ?? 'error'})`);
-        }
-      }
-      await rm(har, { force: true }).catch(() => undefined);
-    }
-    if (last || this.#closed || this.#stopped) return;
-    try {
-      this.#segment = await this.run.hook(this.dir).start(this.#proxyDriver, signal);
-    } catch (err) {
-      this.#problem(scrub(`capture stopped: restarting it failed: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}`));
-    }
+    if (!segment) return;
+    const summary = await segment.finish(scrub);
+    if (summary.problem) this.#problem(summary.problem);
+    // Its HAR (written into the private directory) is not used: the flows file has the requests.
+    await rm(path.join(this.dir, NETWORK_HAR_FILE), { force: true }).catch(() => undefined);
+    if (summary.proxyReset === false) this.#problem('the device proxy may still point at the stopped capture; release_device resets the device');
+  }
+
+  /**
+   * What a stop of mitmdump means for the device: on Android the device proxy is reset; on an iOS
+   * simulator nothing was set on it; a real iPhone's Wi-Fi proxy still points at this Mac until the
+   * user undoes the setup (its undo steps).
+   */
+  get stoppedNote(): string {
+    const setup = this.#ios?.setup;
+    if (!setup) return 'the capture is off and the device proxy was reset';
+    if (setup.mode === 'simulator') return 'the capture is off (local capture set nothing on the simulator)';
+    return `the capture is off, and the iPhone's Wi-Fi proxy still points at this Mac, so the iPhone has no network until you undo the setup: ${setup.undo.join('; ')}`;
   }
 
   /**
    * When mitmdump stopped on its own (its port no longer accepts connections) while the device
-   * proxy points at it, the device has no network: end the segment (the proxy is reset) and leave
-   * the capture stopped, with a problem saying so. True when that happened.
+   * proxy points at it, the device has no network: end the segment (an Android device proxy is
+   * reset) and leave the capture stopped, with a problem saying so (stoppedNote). True when that happened.
    */
   async check(scrub: (text: string) => string, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
     if (!this.#segment || this.#port === undefined || (await portOpen(this.#port))) return false;
-    this.#stopped = true;
-    this.#problem('mitmdump stopped on its own: the capture is off and the device proxy was reset (release_device and acquire again to capture)');
-    await this.collect(scrub, signal, true);
+    this.#problem(`mitmdump stopped on its own: ${this.stoppedNote} (release_device and acquire again to capture)`);
+    await this.#stop(scrub);
     return true;
   }
 
   /** Stop capturing (the device proxy reset) and delete everything on disk. Never rejects. */
   async close(scrub: (text: string) => string): Promise<void> {
     if (this.#closed) return;
-    this.#closed = true;
     const segment = this.#segment;
     this.#segment = undefined;
+    this.#closed = true;
+    this.#faults = [];
     if (segment) await segment.finish(scrub).catch(() => segment.abort().catch(() => undefined));
     await this.run.dispose().catch(() => undefined);
     await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);

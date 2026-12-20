@@ -181,6 +181,9 @@ app:
 app_file:                         # optional: the app build under test, per platform
   android: ../../build/app-debug.apk
   ios: ../../build/App.app
+symbols:                          # optional: debug symbols, to map host-agent crashes to source
+  android: ../../build/outputs/mapping/release/mapping.txt
+  ios: ../../build/App.app.dSYM
 variables:
   base_url: https://dev.example.com
 secrets:
@@ -202,6 +205,13 @@ so cached steps replay only on the build they were recorded on. Symbolic links a
 path itself, or any link inside an `.app` directory), and an unreadable file only disables replay
 for that platform. Without `app_file` for a platform the replay cache is written but never read
 there, and steps recorded without it are not reused once it is set (the hash changes the key).
+
+`symbols:` names the build's debug symbols per platform, resolved like `app_file`: Android the
+R8 / ProGuard `mapping.txt`, iOS the `<App>.app.dSYM` directory. The MCP host agent's `logs` maps
+crash stack traces back to the original classes, methods and lines with them (iOS through `atos`,
+macOS only). Without it they are looked for next to `app_file`: `mapping.txt` in the same
+directory, Gradle's `build/outputs/mapping/<variant>/mapping.txt` for an APK under
+`build/outputs/apk/<variant>/`, and `<App>.app.dSYM` next to an `.app` or `.ipa`.
 
 Each secret is read from the process environment when the env is loaded. A missing or empty
 variable is an error only when a test that will run references that secret (`planRun` checks the

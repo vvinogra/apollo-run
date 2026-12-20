@@ -60,6 +60,27 @@ const SERIAL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 export const APOLLO_INSTRUMENTATION_CLASS = 'app.apollo.android.ApolloDriverTest#testDriver';
 export const APOLLO_INSTRUMENTATION_RUNNER = 'app.apollo.android.test/androidx.test.runner.AndroidJUnitRunner';
 
+/**
+ * A path inside an app's data directory, as `run-as <pkg>` sees it (relative to that directory):
+ * `.` for the directory itself, else `/`-separated names of a safe character set, no `.` or `..`
+ * segment, no leading `-` (an option to `ls` or `cat`), at most 512 characters.
+ */
+const APP_DATA_SEGMENT_RE = /^[A-Za-z0-9._@+][A-Za-z0-9._@+-]{0,127}$/;
+
+export function isAppDataPath(v: string): boolean {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 512) return false;
+  if (v === '.') return true;
+  return v.split('/').every((seg) => seg !== '.' && seg !== '..' && APP_DATA_SEGMENT_RE.test(seg));
+}
+
+/** `v` if it is an app data path (isAppDataPath), else CommandNotAllowed. */
+export function assertAppDataPath(v: string): string {
+  if (!isAppDataPath(v)) {
+    throw new CommandNotAllowed(`invalid app data path ${JSON.stringify(v)} (relative to the app's data directory, no .. or leading -, letters, digits and ._@+- only)`, [String(v)]);
+  }
+  return v;
+}
+
 export function isPackageName(v: string): boolean {
   return typeof v === 'string' && v.length <= 255 && PACKAGE_NAME_RE.test(v);
 }
@@ -282,6 +303,9 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'package' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'input_method' && n === 2) return { pkgs: [] };
       if (sub === 'fingerprint' && n === 2) return { pkgs: [] };
+      // Frame statistics and memory of one app (the host perf probe); `reset` clears the frame statistics.
+      if (sub === 'gfxinfo' && (n === 3 || (n === 4 && a[3] === 'reset')) && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
+      if (sub === 'meminfo' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'deviceidle' && n === 4 && a[2] === 'whitelist' && /^[+-]/.test(a[3]!) && isPackageName(a[3]!.slice(1))) return { pkgs: [a[3]!.slice(1)] };
       return null;
     case 'screencap':
@@ -312,6 +336,13 @@ function match(a: readonly string[]): Match | null {
       return null;
     case 'svc':
       if ((sub === 'wifi' || sub === 'data') && n === 3 && oneOf('enable', 'disable')(a[2]!)) return { pkgs: [] };
+      return null;
+    case 'run-as':
+      // Read-only access to a debuggable app's own data (host app_state): list a path, or print a file.
+      if (n === 5 && isPackageName(a[1]!) && a[2] === 'ls' && a[3] === '-la' && isAppDataPath(a[4]!)) return { pkgs: [a[1]!] };
+      // `-lad`: the path itself, not a directory's children (app_state checks a file before reading it).
+      if (n === 5 && isPackageName(a[1]!) && a[2] === 'ls' && a[3] === '-lad' && isAppDataPath(a[4]!) && a[4] !== '.') return { pkgs: [a[1]!] };
+      if (n === 4 && isPackageName(a[1]!) && a[2] === 'cat' && isAppDataPath(a[3]!) && a[3] !== '.') return { pkgs: [a[1]!] };
       return null;
     case 'monkey':
       if (n === 6 && sub === '-p' && isPackageName(a[2]!) && a[3] === '-c' && a[4] === 'android.intent.category.LAUNCHER' && a[5] === '1') return { pkgs: [a[2]!] };

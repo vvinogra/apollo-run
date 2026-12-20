@@ -1,6 +1,6 @@
 ---
 name: apollo-reproduce-bug
-description: Reproduce a mobile app bug yourself on a real device, emulator or simulator through the apollo MCP server's host-mode tools (acquire_device, observe, act, logs, ui_tree, network), find where it comes from, and keep it as a regression test with save_as_test. Use for "reproduce this bug report", "why does the app crash when ...", "find out what the app does on this screen", or to turn a bug report into a failing apollo test before fixing it.
+description: Reproduce a mobile app bug yourself on a real device, emulator or simulator through the apollo MCP server's host-mode tools (acquire_device, observe, act, wait_for, logs, network, network_fault, app_state, perf, ui_tree), find where it comes from, keep it as a regression test with save_as_test, and hand over a recording and a Markdown bug report (record, export_report). Use for "reproduce this bug report", "why does the app crash when ...", "find out what the app does on this screen", or to turn a bug report into a failing apollo test before fixing it.
 license: Apache-2.0
 ---
 
@@ -22,6 +22,9 @@ run them, **apollo-use-cli**.
   the device shows it.
 - **One action, then look.** Every `act` returns a fresh observation. Check it before the next
   action; element indices are only valid for the latest observation.
+- **Wait, don't poll.** When the app answers later (a spinner, a toast, a request, a log line), use
+  `wait_for` once instead of calling `observe` again and again. On a busy screen,
+  `observe { changes: true }` shows only what changed since the last look.
 - **Stay inside what the user allowed.** The session's policy (in `acquire_device`'s result) says
   what `act` may do beyond the app: leaving it, deep links, clearing data, permissions, device
   settings, biometrics, other apps. A refused action is an answer, not an obstacle: do not look for
@@ -40,13 +43,20 @@ run them, **apollo-use-cli**.
 1. Read the bug report: the steps, the expected and the actual result, the platform and build.
 2. `list_devices` to see what is free. Pick the platform the report names.
 3. `acquire_device { env, platform | deviceId, app, captureNetwork }` (`app` only when the env names
-   several apps). Its result's `allowed` lists the user's opt-ins for this session. Pass `captureNetwork: true` (Android
-   only) when the bug may involve the backend: a wrong value, an error banner, a spinner that never
-   ends, an empty list. It routes the device through a local proxy for the session.
+   several apps). Its result's `allowed` lists the user's opt-ins for this session. Pass
+   `captureNetwork: true` when the bug may involve the backend: a wrong value, an error banner, a
+   spinner that never ends, an empty list. It routes the device through a local proxy for the
+   session. On iOS it needs the user's `ios-network-capture` opt-in and, on a real iPhone, manual
+   setup: point the user to docs/ios-network-capture.md and give them the steps from the result.
 4. If the report names a build you do not have on the device, `install_app { file }` (an .apk,
    .app or .ipa inside the workspace; without `file`, the session env's `app_file` for the device's
    platform, refused when there is none). It refuses a build of another app or one that does not
    fit the device, and works only for a session app that a workspace env names (not a system app).
+   For a release build, pass `symbols` (its `mapping.txt` or `.app.dSYM`, inside the workspace) so
+   crashes come back with real class, method and line names.
+5. To hand over a video of the reproduction, `record { session, action: "start" }` before the
+   steps (not on a real iPhone). The video is not masked, so don't record while secret values are
+   on screen.
 
 ### 2. Set the scene
 
@@ -65,6 +75,13 @@ action is refused. Tell the user which one the bug needs rather than reaching th
 | Offline, flaky network | `set_network { mode: offline }`, later `{ mode: online }` | `device-settings` |
 | Fingerprint / Face ID | `biometric { result: match / no_match }` | `biometrics` |
 | Landscape | `rotate { orientation: landscape }` | `device-settings` |
+| A server error, a timeout, a bad response | `network_fault { session, rules: [{ match: "api.example.com/checkout", method: "POST", status: 500 }] }` (also `delayMs`, `drop: true`, `body`); `rules: []` clears them | `network-faults` |
+
+`network_fault` is a tool of its own, not an `act` action. It needs a `captureNetwork` session. Its
+rules affect every app on the device, so each `match` must start with the server's host (take it
+from `network`); a path alone is accepted only on an iOS simulator. Use it when the report blames
+the backend ("after the server timed out", "when payment fails"): you get the failure every time
+instead of waiting for it.
 
 ### 3. Reproduce
 
@@ -85,9 +102,21 @@ happened:
 - The screenshot when what you see matters (layout, clipped text, colours): `observe` sends it by
   default, `act` only with `includeScreenshot: true`. Pass `includeScreenshot: false` to `observe`
   when the element list is enough.
+- `wait_for` for anything that takes time: `{ element: "Order placed" }`, `{ gone: "Loading" }`,
+  `{ log: "PaymentError" }` or `{ request: "/checkout" }` (captured sessions), with `timeoutS` up to
+  60. It returns whether it matched, what matched and a fresh observation. Not matching is an
+  answer too: the toast never came.
+- `app_state` when the bug may be in stored data (a logout that keeps the user signed in, a setting
+  that doesn't stick, a stale cache): `{ kind: "prefs" }` for preferences, `{ kind: "files" }` to
+  list the data directory, `{ kind: "db", path: "app.db", query: "SELECT ..." }` for one read-only
+  query. Secret-looking values come back masked. Android needs a debuggable build; on iOS only
+  simulators.
+- `perf` for jank or memory growth: `perf { reset: true }`, do the scroll or open the screen, then
+  `perf` again. Android gives janky frames and percentile frame times; memory on both platforms.
+  Repeat an action a few times and compare memory to spot a leak.
 
-If the bug does not show up, vary one thing at a time (data, timing with `wait`, a device setting,
-the other platform) and say what you tried. After a few honest attempts, report that it does not
+If the bug does not show up, vary one thing at a time (data, timing, a device setting, a
+`network_fault` rule, the other platform) and say what you tried. After a few honest attempts, report that it does not
 reproduce here and what you ruled out; do not keep going in circles.
 
 ### 4. Keep it as a test
@@ -112,7 +141,12 @@ fails now and passes once the bug is fixed:
 4. Read the warnings: masked values stay `***` (replace them with `${secrets.*}` placeholders in the
    file), and steps that held placeholders were left out of it (add them back by hand). See
    **apollo-generate-test** for placeholders.
-5. Optionally run the new file to confirm it fails for the right reason (see **apollo-use-cli**).
+5. If you started a recording, `record { session, action: "stop" }`; it returns the video's path.
+6. `export_report { session, title }` writes one Markdown bug report under `.apollo/reports/`:
+   device and build, steps, crashes, warning and error lines, failed requests (injected ones
+   marked), recordings, a final screenshot and the test YAML, all masked. Do this before you
+   release the device; the report is what you hand to the user or attach to the issue.
+7. Optionally run the new file to confirm it fails for the right reason (see **apollo-use-cli**).
    Ask the user first: unlike host mode, a test run calls a model (API key, spend) and leases a
    device, so `release_device` before it.
 
@@ -120,11 +154,15 @@ fails now and passes once the bug is fixed:
 
 Connect the evidence to code:
 
-- A stack trace names the file and line: start there.
+- A stack trace names the file and line: start there. If the crash's `note` says it is not
+  symbolicated (obfuscated names, bare addresses), ask the user for the build's `mapping.txt` or
+  dSYM and pass it as `install_app`'s `symbols`, or have them add the env's `symbols:` key.
 - A failed request names the endpoint: find the client code that calls it and what it does with
   the error.
 - An id in `ui_tree` (`id="checkout_button"`) is what to search the source for.
 - A log line's tag tells you which component wrote it.
+- A stored value from `app_state` (a key, a row) names what to search for in the code that
+  writes it.
 
 Write down the cause as **evidence, then code**: "Tapping Pay with an empty cart throws a
 NullPointerException in CartViewModel.total (CartViewModel.kt:88), see the log", not "probably a
@@ -137,6 +175,7 @@ Tell the user, briefly:
 - whether it reproduced, on which device and build;
 - the steps, and the evidence (crash trace, failed request, log lines) with the cause in code;
 - the saved test's path and that it fails until the bug is fixed;
+- the bug report's path from `export_report`, and the recording's, if you made one;
 - what you could not do (an opt-in you did not have, a platform without a device).
 
 Then `release_device`. To fix the bug, continue with **apollo-fix-app**.

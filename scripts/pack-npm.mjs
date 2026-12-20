@@ -14,6 +14,7 @@
 //   prompts/           the agent prompts (packages/agent)
 //   proto/apollo/      driver.proto (gRPC to the on-device drivers)
 //   skills/            the agent skills `apollo-run mcp install --skills` copies
+//   addons/            mitmdump addons (packages/network: the host capture addon, apollo_host.py)
 //   drivers/android/   the driver APKs and apollo-checksums.json, with --android-dir
 //   drivers/ios/       the simulator runner app and apollo-checksums.json, with --ios-dir
 //
@@ -107,6 +108,7 @@ copy('packages/report-web/static', 'static');
 copy('packages/agent/prompts', 'prompts');
 copy('proto/apollo/driver.proto', 'proto/apollo/driver.proto');
 copy('skills', 'skills');
+copy('packages/network/addons', 'addons', (f) => statSync(f).isDirectory() || f.endsWith('.py'));
 for (const f of ['LICENSE', 'SECURITY.md']) copy(f, f);
 
 if (args['android-dir']) {
@@ -163,7 +165,7 @@ const pkg = {
   homepage: 'https://github.com/vvinogra/apollo-run#readme',
   bugs: { url: 'https://github.com/vvinogra/apollo-run/issues' },
   keywords: ['mobile', 'qa', 'testing', 'e2e', 'android', 'ios', 'llm', 'agent', 'mcp'],
-  files: ['dist', 'static', 'prompts', 'proto', 'skills', 'drivers', 'NOTICE', 'SECURITY.md'],
+  files: ['dist', 'static', 'prompts', 'proto', 'skills', 'addons', 'drivers', 'NOTICE', 'SECURITY.md'],
   dependencies,
   publishConfig: { access: 'public' },
 };

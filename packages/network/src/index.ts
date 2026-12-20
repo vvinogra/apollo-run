@@ -7,3 +7,5 @@ export * from './har.js';
 export * from './redact.js';
 export * from './summary.js';
 export * from './run-capture.js';
+export * from './faults.js';
+export * from './live-flows.js';

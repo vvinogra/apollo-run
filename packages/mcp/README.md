@@ -6,16 +6,16 @@ and calls its tools to run, inspect and fix mobile tests. Requirements:
 
 ## Run
 
-The host starts `apollo-mcp` (`dist/bin.js`) in the project directory. The server finds the apollo
-workspace upward from there, as `apollo-run run` does (the nearest `.apollo/` or `apollo.config.yaml`).
+The host starts `apollo-run mcp serve` in the project directory (`apollo-run mcp install` writes
+the entry for you). The server finds the apollo workspace upward from there, as `apollo-run run` does (the nearest `.apollo/` or `apollo.config.yaml`).
 
 ```json
-{ "mcpServers": { "apollo": { "command": "apollo-mcp" } } }
+{ "mcpServers": { "apollo": { "command": "apollo-run", "args": ["mcp", "serve"] } } }
 ```
 
-`apollo-run mcp serve` (the CLI, the workspace package `@apollo-run/cli`) runs the same server; `--workspace <dir>` makes it look
-for the workspace from `<dir>` instead of its working directory (a `${...}` the host did not expand
-is ignored with a warning).
+`--workspace <dir>` makes it look for the workspace from `<dir>` instead of its working directory
+(a `${...}` the host did not expand is ignored with a warning). Inside this repository the
+workspace package's own bin, `apollo-mcp` (`dist/bin.js`), runs the same server.
 
 It serves the 2025 protocol (`initialize`) and 2026-07-28 from the same tools. It exits 0 when the
 host goes away: stdin closes or fails, stdout breaks (`EPIPE`), or the connection closes itself (a
@@ -125,8 +125,9 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
   before and after, with the values of keys you added shown as `(kept)`, never their content.
 - `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
   (ported from finalrun's skills), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
-  workflows: reproduce with observe, act, logs, network and ui_tree, save it with save_as_test,
-  then fix, install_app and re-check) to Claude Code's skills folder: `~/.claude/skills/`
+  workflows: reproduce with observe, act, wait_for, logs, network, network_fault, app_state, perf
+  and ui_tree, save it with save_as_test, record and export_report, then fix, install_app and
+  re-check) to Claude Code's skills folder: `~/.claude/skills/`
   (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up
   before it is replaced. Nothing is written into the apollo-run checkout the skills come from,
   whether the path leads there through a symlink or the project is the checkout; those skills are
@@ -152,14 +153,20 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `inspect_trace` | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
 | `list_devices` | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
 | `acquire_device` | Host-agent mode: lease a device for `observe` / `act` (from the runs' pool); returns a session id | not destructive, closed-world |
-| `observe` | The session's screen: the agent's compact element list and the screenshot as an image | read-only, idempotent, closed-world |
+| `observe` | The session's screen: the agent's compact element list and the screenshot as an image; `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, idempotent, closed-world |
 | `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
-| `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own, masked | read-only, closed-world |
+| `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own (mapped back to source with the build's symbols), masked | read-only, closed-world |
 | `save_as_test` | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
 | `ui_tree` | The whole view hierarchy of the session's screen as an indented tree (ids, roles, texts, bounds, flags, window package), masked, no screenshot | read-only, idempotent, closed-world |
-| `network` | The requests a `captureNetwork` session's device made (Android, mitmdump): method, URL, status, time, sizes, redacted | read-only, closed-world |
-| `install_app` | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it | destructive, closed-world |
+| `network` | The requests a `captureNetwork` session's device made (Android; iOS with the `ios-network-capture` opt-in; mitmdump): method, URL, status, time, sizes, redacted; the active fault rules and which requests they changed | read-only, closed-world |
+| `wait_for` | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone; returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
+| `record` | Start or stop a screen recording of the session's device into `.apollo/recordings/` (one at a time; stopped at its length cap and at release, and kept) | not destructive, closed-world |
+| `export_report` | The host session as one Markdown bug report in `.apollo/reports/`: device and app build, steps, crashes, the app's warning and error lines, failed requests, recordings, a final screenshot and the test YAML, masked, never over a file | not destructive, closed-world |
+| `install_app` | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, closed-world |
+| `network_fault` | Make a captured session's matching requests (URL text, method) fail: a status, a delay up to 60 s, a dropped connection or a replaced body; needs the `network-faults` opt-in; cleared at release | not destructive, idempotent, closed-world |
+| `app_state` | Read the session app's own data: list files, shared preferences / preferences plist as keys and values, a text file, or one read-only SQLite query on a copy of a database (Android `run-as`, debuggable builds only; iOS simulators), masked | read-only, idempotent, closed-world |
+| `perf` | The session app's frame statistics (Android: frames, janky share, 50/90/95/99th percentile frame times) and memory (Android total PSS; iOS simulator RSS), since the last `reset` or the app's start | not destructive (reset clears counters), closed-world |
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
 To write a test, the agent uses the `apollo-generate-test` skill (`--with-skills`), then
@@ -233,8 +240,9 @@ tests by paths that stay inside the tests directory.
   `loadAllowConfig` in `@apollo-run/runner`; see packages/cli/README.md): `clear-state`,
   `device-settings`, `biometrics`, `deep-links`, `set-permissions` (in host mode also more than back
   on a permission prompt), `leave-app` (in host mode also touches in the system bars, staying
-  outside the app, a session with no app) and `other-apps` (host mode only: a session for an app no
-  workspace env names, a system app or browser, or with no app). An unknown name is an error for
+  outside the app, a session with no app), `other-apps` (host mode only: a session for an app no
+  workspace env names, a system app or browser, or with no app), `network-faults` (host mode only:
+  `network_fault`) and `ios-network-capture` (host mode only: `captureNetwork` on iOS). An unknown name is an error for
   runs and sessions alike. An `allow:` in the workspace config or in a user config inside the
   workspace or its git checkout grants nothing (`diagnose` warns). When no workspace loads (its
   `apollo.config.yaml` is invalid, or there is none), the user config is judged against the
@@ -407,24 +415,69 @@ it; `release_device { session }` gives it back.
   values, JWTs, values of keys naming a secret), and is cut at 1,000 characters. A driver that
   cannot capture logs, or a capture that fails to start, leaves `capture` saying why; the other
   tools still work.
+- **Crash symbolication.** Each crash has `symbolicated` and a `note` (host-symbols.ts). The
+  build's symbols are `install_app`'s `symbols` (workspace-relative, must stay inside it, like
+  `file`); after `install_app` installed another build than the env's `app_file`, only symbols
+  found next to that build (the env's `symbols:` belong to the env's build and are not used, the
+  note says so); else the session env's `symbols:` for the platform, else found next to the env's
+  `app_file`: Android `mapping.txt` in the same directory or Gradle's
+  `build/outputs/mapping/<variant>/mapping.txt` for an APK under `build/outputs/apk/<variant>/`,
+  iOS `<App>.app.dSYM` next to the `.app` or `.ipa`. Android frames, exception class names (bare
+  ones after `Caused by:`) and methods in NullPointerException messages are retraced in TypeScript
+  from the R8 / ProGuard mapping (line ranges, inlined frames on their own lines, overloads sharing
+  a range as one frame without a line; R8 synthesized and outline frames dropped, outline callsites
+  and rewriteFrame applied); frames it does not know stay as captured. The mapping (at most 200 MB)
+  is streamed and only the classes the crashes name are kept, in a small process-wide cache keyed
+  by path, size and mtime. iOS frames of the dSYM's binary are symbolicated with `xcrun atos -o
+  <DWARF binary> -arch <arch> -l <load address>` (argument arrays), on macOS only; elsewhere the
+  trace stays as captured and the note says so. `-arch` is the crash's `Code Type:`, else the
+  DWARF file's `lipo -archs`. At most 200 frames per image; a failed or timed-out atos call leaves
+  its frames as captured with a note. `.ips` JSON and `Last Exception Backtrace: (0x...)` address
+  lists are not parsed (noted). Without symbols the note names the env `symbols:` key. Notes name
+  symbols workspace-relative (else by their env key), never by host path, and like the mapped text
+  go through the session's scrub and token patterns. `symbolicateCrashes(session, crashes, opts)`
+  is the one entry point for every tool that returns crashes.
 - **UI tree.** `ui_tree { session, maxNodes? }` waits for a stable screen and returns every node of
   it, children indented under their parent: `[index] role "text" label=".." hint=".." id=".."
   @(x,y,w,h) flags pkg=..`, nothing filtered out (containers, hidden or off-screen nodes, other
   windows), at most `maxNodes` (default 500, at most 3,000) and 200,000 characters, every string
   through the session's scrub and cut at 200 characters, and no screenshot. It is not an
   observation for `act`, whose indices come from the latest `observe`.
-- **Network.** `acquire_device { ..., captureNetwork: true }` (Android only; needs mitmdump 10.1+)
+- **Network.** `acquire_device { ..., captureNetwork: true }` (needs mitmdump 10.1+) on Android
   starts the run capture's mitmdump with its own private CA and points the device's proxy at it;
-  without mitmdump, or on iOS, the acquire is refused and the device given back. mitmdump writes
-  its HAR only when it stops, so `network { session, since?, match?, failedOnly?, max? }` ends the
-  current capture segment (device proxy reset, HAR redacted as a run's: env secrets, token-like
-  header, query and body keys), keeps its requests (at most 2,000 per session) and starts the next
-  segment; a request made during that brief switch goes direct and is not seen. It returns method,
-  URL (also through the token patterns), status (0: no response), time, sizes and response type,
-  since the last act (default) or the session began. `release_device` stops the capture, resets
-  the proxy and deletes the CA and every HAR. Without `captureNetwork`, `capture` says how to turn
-  it on. When mitmdump stops on its own, the next `observe` or `act` resets the device proxy (so
-  the device is not left offline), the capture stays stopped and `network` says so.
+  without mitmdump, or on iOS without the user's `ios-network-capture` opt-in, the acquire is
+  refused and the device given back. On iOS (opt-in) a simulator is captured with mitmdump's local
+  mode after mitmproxy's CA (`~/.mitmproxy`, kept) is added to its keychain, and a real iPhone through
+  a Wi-Fi proxy the user sets: mitmdump then listens on `0.0.0.0` (the server logs a warning) with
+  proxy authentication (user `apollo`, a random password per session, kept in a 0600 htpasswd file
+  and never on mitmdump's command line, shown once in `networkSetup.proxyPassword` and masked in
+  every other result) and serves only the first address that authenticates. The result's
+  `networkSetup` gives the address, port, credentials and steps, and `release_device`'s
+  `reminder` (also after an idle or shutdown end, and in the server log) says to turn the proxy
+  off. mitmdump loads the host addon `packages/network/addons/apollo_host.py`, which appends one
+  line per finished request to a private live flows file, so
+  `network { session, since?, match?, failedOnly?, max? }` reads the requests that finished since
+  its last call, redacted as a run's HAR (env secrets, token-like query keys), without restarting
+  mitmdump or touching the device proxy, and keeps them (at most 2,000 per session). It returns
+  method, URL (also through the token patterns), status (0: no response), time, sizes and response
+  type, since the last act (default) or the session began. mitmdump is spawned with a stdin pipe
+  the server holds: if the server dies, even by SIGKILL, mitmdump exits. `release_device` stops
+  the capture, resets the proxy and deletes the CA (Android) and every capture file. Without
+  `captureNetwork`, `capture` says how to turn it on. When mitmdump stops on its own, the next
+  `observe`, `act` or `network` resets the device proxy (so the device is not left offline), the
+  capture stays stopped and `network` says so.
+  iOS capture (simulator and real iPhone, behind `ios-network-capture`): [docs/ios-network-capture.md](../../docs/ios-network-capture.md).
+- **Network faults.** `network_fault { session, rules }` (the `network-faults` opt-in, a captured
+  session) loads nothing new: with the opt-in, the host addon (`apollo_host.py`) also reads the
+  session's private rules file, re-read whenever it changes. A
+  rule (at most 20, first match wins) matches URL text and an optional method, and gives a
+  `status` and/or `body` (answered without the server), `drop: true`, or a `delayMs` (at most 60 s).
+  The call replaces the rules (`[]` clears them); release deletes them. Changed requests carry an
+  `X-Apollo-Fault` header; `network` marks every request a rule applied to `faulted` (also one only
+  delayed whose server then failed); `faults` lists the active rules (the
+  body by its size). Rules affect every app on a device whose whole traffic goes through the
+  proxy (Android, a real iPhone), so there a `match` without a host (`/checkout`) is refused; only
+  an iOS simulator's local capture takes a path alone.
 - **Install app.** `install_app { session, file?, launch?, clearState? }` installs a build of the
   session's app with the driver's `installApp` (the same metadata checks as a run's `app_file`:
   platform, simulator or device build, minimum OS, and `expectedAppId` = the session's app, so
@@ -437,6 +490,25 @@ it; `release_device { session }` gives it back.
   call sends no progress: a client with a 60 s request timeout cancels a long install. Then `launch_app` of the app (unless `launch: false`; `clearState`
   needs `clear-state`), and a fresh observation. Its time limit is 5 minutes, not 60 s. Restarting
   without a new build stays `act {type: "launch_app"}`.
+- **Record.** `record { session, action: "start" | "stop", maxS? }` records the session's screen
+  with the driver's recorder (Android scrcpy, iOS simulator simctl; a real iPhone cannot be
+  recorded and is refused with the driver's reason) into `.apollo/recordings/<session>-<n>.mp4`
+  (the first free n; the directory must stay inside the workspace). One recording at a time; it
+  stops at `stop`, after `maxS` seconds (default 180, at most 600; the next `stop` returns it) and
+  at release, and is kept each way. The video is not masked: whatever the screen shows is in it;
+  when an observation masked a secret value while it ran, `stop` returns a warning and
+  `export_report` marks that video as unmasked. A recorder whose stop hangs past 15 s is listed
+  with a problem, and `start` is refused until its stop returns.
+- **Export report.** `export_report { session, title, file? }` writes one Markdown report under
+  `.apollo/reports/` (`file` relative to it, `.md`; default `<yyyy-mm-dd>-<slug>.md`, the first
+  free `-2`, `-3`... when taken; a named file that exists, or its screenshot, is refused). It holds
+  the device and app (the version `install_app` installed), the recorded steps, crashes and the
+  app's warning and error lines as `logs` returns them (since the session began; the agent's
+  `last_logs` mark is kept), failed requests of a `captureNetwork` session, the recordings, a final
+  screenshot from a fresh observation saved as `<name>-final.png` (left out when `observe` would
+  withhold it: a secret on screen), and `save_as_test`'s dry-run YAML. It is refused while another
+  call of the session runs, and makes no directory or file before its content is gathered. The whole text goes through
+  the session's mask before it is written.
 - **Save as test.** Every `act` whose device actions all ran is recorded (at most 500 per session),
   each target described from the screen it was judged on: its text, label or hint, else its id,
   and a kind of element from its role (button, field, switch, ...), all through the session's

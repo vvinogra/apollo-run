@@ -219,3 +219,27 @@ test('process exit: the exit hook kills mitmdump and removes the CA and raw HARs
   await run.dispose();
   assert.equal(exitTarget.listenerCount('exit'), 0);
 });
+
+test('external routing: a kept confdir, a fixed port and no device proxy (iOS host capture)', async (t) => {
+  const root = await tmp(t);
+  const confdir = path.join(root, 'kept-mitmproxy');
+  const run = await RunNetworkCapture.open(options(root, '', { confdir }));
+  const d = device('ios');
+  const port = await new Promise<number>((resolve) => {
+    const s = http.createServer().listen(0, '127.0.0.1', () => {
+      const p = (s.address() as { port: number }).port;
+      s.close(() => resolve(p));
+    });
+  });
+  const dir = path.join(root, 'artifacts');
+  const session = await run.hook(dir, { routing: 'external', port }).start(d, new AbortController().signal);
+  assert.deepEqual(d.log, [], 'no proxy is set on the device');
+  const up = await upstream(t);
+  assert.equal(await viaProxy(port, `http://127.0.0.1:${up}/a`), 200);
+  const summary = await session.finish(scrub);
+  assert.equal(summary.total, 1);
+  assert.equal(summary.proxyReset, undefined);
+  await run.dispose();
+  assert.ok(existsSync(path.join(confdir, 'mitmproxy-ca-cert.pem')), 'a kept confdir outlives the run');
+  assert.equal(statSync(confdir).mode & 0o777, 0o700);
+});

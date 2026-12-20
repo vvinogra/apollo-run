@@ -105,6 +105,14 @@ export class Adb {
     return [...this.prefix(serial), ...this.policy.shellArgs(argv)];
   }
 
+  /**
+   * Full argument list for spawning `adb exec-out <argv>` (checked by the policy, quoted for the
+   * device's sh like `shell`): raw, binary-safe stdout, e.g. a file `run-as ... cat` prints.
+   */
+  execOutSpawnArgs(serial: string, argv: readonly string[]): string[] {
+    return [...this.prefix(serial), 'exec-out', ...this.policy.shellArgs(argv).slice(1)];
+  }
+
   async shellChecked(serial: string, argv: readonly string[], opts?: RunOptions): Promise<string> {
     const r = await this.shell(serial, argv, opts);
     if (r.code !== 0) throw new Error(`adb shell ${argv.slice(0, 3).join(' ')} failed (${r.code}): ${(r.stderr || r.stdout).trim().slice(0, 500)}`);

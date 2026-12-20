@@ -19,6 +19,8 @@ export interface LoadedEnv {
   app: { android?: string; ios?: string };
   /** `app_file:` per platform, resolved to absolute paths (relative ones from the env file's directory). */
   appFile?: { android?: string; ios?: string };
+  /** `symbols:` per platform (Android mapping.txt, iOS dSYM), resolved as `appFile`. */
+  symbols?: { android?: string; ios?: string };
   /** Substituted into tests at load time. */
   variables: Record<string, string>;
   /** Secret name -> the environment variable it reads. Safe to log. */
@@ -60,7 +62,7 @@ const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /** An env with no variables, secrets or app ids. */
 export function emptyEnv(): LoadedEnv {
-  return { name: 'none', app: {}, appFile: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, inboxes: {}, warnings: [] };
+  return { name: 'none', app: {}, appFile: {}, symbols: {}, variables: {}, secretRefs: {}, vault: SecretVault.empty(), missingSecrets: {}, inboxes: {}, warnings: [] };
 }
 
 /**
@@ -133,7 +135,8 @@ export async function loadEnvFile(file: string, options: EnvLoadOptions & { name
   const name = options.name ?? path.basename(file).replace(/\.ya?ml$/i, '');
   const dir = path.dirname(path.resolve(file));
   const appFile = Object.fromEntries(Object.entries(env.app_file).map(([p, f]) => [p, path.resolve(dir, f)])) as LoadedEnv['appFile'];
-  return { name, file: path.resolve(file), app: { ...env.app }, appFile, variables, secretRefs, vault, missingSecrets, inboxes: { ...env.inboxes }, warnings };
+  const symbols = Object.fromEntries(Object.entries(env.symbols).map(([p, f]) => [p, path.resolve(dir, f)])) as LoadedEnv['symbols'];
+  return { name, file: path.resolve(file), app: { ...env.app }, appFile, symbols, variables, secretRefs, vault, missingSecrets, inboxes: { ...env.inboxes }, warnings };
 }
 
 /**

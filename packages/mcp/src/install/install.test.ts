@@ -9,6 +9,7 @@ import { CLIENT_IDS, MCP_CLIENTS, WORKSPACE_FOLDER_ARGS, type ClientId, type Ins
 import { backupDirOf, InstallError, MAX_CONFIG_BYTES, resolveTarget, writeTarget } from './files.js';
 import { ConfigFileError } from './json-config.js';
 import { BUNDLED_SKILLS, bundledSkillsDir, installMcpServer, uninstallMcpServer, type InstallOptions } from './install.js';
+import { BUILTIN_TOOLS } from '../tools/index.js';
 
 const SERVER: ServerCommand = { command: '/usr/bin/node', args: ['/opt/apollo/packages/cli/dist/bin.js', 'mcp', 'serve'] };
 
@@ -614,5 +615,24 @@ test('bundled skills: Claude Code frontmatter and the finalrun attribution heade
     }
     assert.match(head, /<!--\nDerived from finalrun-agent \(https:\/\/github\.com\/final-run\/finalrun-agent\), Apache-2\.0\. Modified by apollo-run\./);
     assert.match(head, new RegExp(`Based on skills/${name.replace('apollo-', 'finalrun-')}/SKILL\\.md`));
+  }
+});
+
+test('host-mode skills name only real tools, and use the debugging tools', () => {
+  const dir = bundledSkillsDir();
+  const tools = new Set(BUILTIN_TOOLS.map((t) => t.name));
+  const uses: Record<string, string[]> = {
+    'apollo-reproduce-bug': ['wait_for', 'network_fault', 'app_state', 'perf', 'record', 'export_report', 'save_as_test', 'logs', 'network'],
+    'apollo-fix-app': ['wait_for', 'network_fault', 'app_state', 'perf', 'export_report', 'install_app', 'logs', 'network'],
+  };
+  for (const [name, expected] of Object.entries(uses)) {
+    const text = read(path.join(dir, name, 'SKILL.md'));
+    for (const tool of expected) {
+      assert.ok(tools.has(tool), `${tool} is a tool`);
+      assert.match(text, new RegExp(`\`${tool}[\` ]`), `${name} uses ${tool}`);
+    }
+    // A call written as `name { session, ... }` must name a tool the server has (act's actions
+    // are written without a session).
+    for (const m of text.matchAll(/`([a-z][a-z_]+) \{ session\b/g)) assert.ok(tools.has(m[1]!), `${name}: ${m[1]} is a tool`);
   }
 });

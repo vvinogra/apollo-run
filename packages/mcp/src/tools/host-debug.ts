@@ -9,6 +9,7 @@ import { HOST_SESSION_ID, HostObservation, type HostCallContext } from '../host.
 import { DEFAULT_LOG_LINES, LOG_LEVELS, MAX_LOG_LINES } from '../host-logs.js';
 import { DEFAULT_NETWORK_REQUESTS, MAX_NETWORK_REQUESTS } from '../host-network.js';
 import { defineTool, type ToolContext } from '../registry.js';
+import { FaultSummaryOut } from './host-network-fault.js';
 
 const SessionArg = z.string().regex(HOST_SESSION_ID, 'a session id from acquire_device').describe('The session id from acquire_device');
 
@@ -27,7 +28,9 @@ export const logsTool = defineTool({
     'The device log of the host session (Android logcat, the iOS simulator log or a real iPhone\'s syslog), captured since ' +
     'acquire_device: the lines since the session began, the last act (default) or the last logs call. By default only the ' +
     'session app\'s lines (its processes, and lines naming its app id); scope "all" returns every app\'s and needs the user\'s ' +
-    'leave-app or other-apps opt-in. crashes lists crash and app-not-responding reports (stack traces) on their own. Every line ' +
+    'leave-app or other-apps opt-in. crashes lists crash and app-not-responding reports (stack traces) on their own, mapped back ' +
+    'to source when the build\'s symbols are known (Android mapping.txt, iOS dSYM via atos on macOS: the env\'s symbols:, next to ' +
+    'its app_file, or install_app symbols); otherwise as captured, with a note. Every line ' +
     'is masked: env secret values, Authorization/Bearer values, JWTs and values of keys such as password= or access_token. ' +
     'Read-only; needs no model or API key.',
   input: z.object({
@@ -47,7 +50,11 @@ export const logsTool = defineTool({
     matched: z.number(),
     /** Earlier lines were left out (over maxLines, or older than the read window). */
     truncated: z.boolean(),
-    crashes: z.array(z.object({ text: z.string() })),
+    /**
+     * Crash reports; `symbolicated` when frames were mapped back to source with the build's symbols
+     * (env symbols:, next to app_file, or install_app symbols), else `note` says why not.
+     */
+    crashes: z.array(z.object({ text: z.string(), symbolicated: z.boolean(), note: z.string().nullable() })),
     /** Why there is no log (the driver cannot capture it, or its capture failed), else null. */
     capture: z.string().nullable(),
   }),
@@ -153,10 +160,12 @@ export const networkTool = defineTool({
   name: 'network',
   title: 'The HTTP(S) requests the host session\'s app made',
   description:
-    'The requests the session device made, captured through mitmdump when acquire_device had captureNetwork: true (Android only): ' +
+    'The requests the session device made, captured through mitmdump when acquire_device had captureNetwork: true (Android; iOS with the ' +
+    'user\'s ios-network-capture opt-in): ' +
     'method, URL, status (0: no response), time, sizes and response type, since the last act (default) or the session began. ' +
     'Header, query and body values are redacted as in a run\'s HAR (env secrets, token-like keys), and URLs through token patterns. ' +
-    'Each call briefly restarts the capture to read what it holds (the device proxy is reset and set again); the app is not changed. Needs no model.',
+    'Each call reads what the running capture logged so far: nothing restarts, the device proxy and the app\'s connections are not touched. ' +
+    'faults lists the active network_fault rules; faulted marks a request a rule changed. Needs no model.',
   input: z.object({
     session: SessionArg,
     since: z.enum(['session', 'last_act']).optional().describe('Requests since the last act (default) or the session began'),
@@ -178,10 +187,14 @@ export const networkTool = defineTool({
         requestBytes: z.number().nullable(),
         responseBytes: z.number().nullable(),
         mimeType: z.string().nullable(),
+        /** A network_fault rule changed it. */
+        faulted: z.boolean(),
       }),
     ),
     matched: z.number(),
     problems: z.array(z.string()),
+    /** The active network_fault rules. */
+    faults: z.array(FaultSummaryOut),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
@@ -210,10 +223,12 @@ export const installAppTool = defineTool({
     'to its root); without it the session env\'s app_file for the device\'s platform. A file whose app id is not the session\'s ' +
     'app, or that does not fit the device (platform, simulator or device build, minimum OS), is refused before anything is ' +
     'installed. clearState (a fresh start) needs the user\'s clear-state opt-in. Returns the installed id and version and a fresh ' +
-    'observation. Up to 5 minutes; needs no model.',
+    'observation. symbols (Android mapping.txt, iOS .app.dSYM, inside the workspace) maps later crashes in logs back to source. ' +
+    'Up to 5 minutes; needs no model.',
   input: z.object({
     session: SessionArg,
     file: z.string().min(1).max(1000).optional().describe('The build to install, relative to the workspace root (default: the env\'s app_file)'),
+    symbols: z.string().min(1).max(1000).optional().describe('The build\'s symbols, relative to the workspace root: Android mapping.txt or iOS .app.dSYM (default: the env\'s symbols:, or found next to the build)'),
     launch: z.boolean().optional().describe('Launch the app after installing (default true)'),
     clearState: z.boolean().optional().describe('Launch with the app\'s data cleared (needs the clear-state opt-in)'),
   }),
@@ -222,6 +237,8 @@ export const installAppTool = defineTool({
     appId: z.string(),
     version: z.string().nullable(),
     file: z.string(),
+    /** The symbols install_app was given (workspace-relative), else null. */
+    symbols: z.string().nullable(),
     launched: z.boolean(),
     observation: HostObservation,
   }),
@@ -229,7 +246,7 @@ export const installAppTool = defineTool({
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.installApp(session, { ...(input.file ? { file: input.file } : {}), launch: input.launch ?? true, clearState: input.clearState ?? false }, hostContext(ctx));
+    const result = await host.installApp(session, { ...(input.file ? { file: input.file } : {}), ...(input.symbols ? { symbols: input.symbols } : {}), launch: input.launch ?? true, clearState: input.clearState ?? false }, hostContext(ctx));
     return { session: session.id, ...result };
   },
 });

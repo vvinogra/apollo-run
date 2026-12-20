@@ -25,7 +25,15 @@ export interface ChildHandle {
   kill(signal?: NodeJS.Signals): boolean;
 }
 
-export interface SpawnOptions { env?: NodeJS.ProcessEnv; cwd?: string }
+export interface SpawnOptions {
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  /**
+   * `pipe`: the child's stdin is a pipe this process holds open and never writes to, so the child
+   * sees end of file when this process exits, even by SIGKILL (default `ignore`).
+   */
+  stdin?: 'ignore' | 'pipe';
+}
 export type Spawner = (file: string, args: readonly string[], opts?: SpawnOptions) => ChildHandle;
 
 export interface HostProcess { run: Runner; spawn: Spawner }
@@ -36,7 +44,9 @@ export const defaultSpawner: Spawner = (file, args, opts = {}) => {
   for (const a of [file, ...args]) {
     if (typeof a !== 'string' || a.includes('\0')) throw new TypeError(`invalid argument: ${JSON.stringify(a)}`);
   }
-  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = nodeSpawn(file, args, { cwd: opts.cwd, env: opts.env, shell: false, windowsHide: true, stdio: [opts.stdin ?? 'ignore', 'pipe', 'pipe'] });
+  // Never written to; an EPIPE once the child has gone must not throw.
+  child.stdin?.on('error', () => undefined);
   let exited = false;
   let code: number | null | undefined;
   let startError: Error | undefined;

@@ -196,6 +196,12 @@ export const EnvFile = z.strictObject({
    * does not read the cache.
    */
   app_file: z.strictObject({ android: z.string().min(1).optional(), ios: z.string().min(1).optional() }).default({}),
+  /**
+   * The build's debug symbols per platform, relative to the env file: Android the R8 / ProGuard
+   * `mapping.txt`, iOS the `<App>.app.dSYM` directory. Crashes the host agent's `logs` returns are
+   * mapped back to source with them. Optional: without it they are looked for next to `app_file`.
+   */
+  symbols: z.strictObject({ android: z.string().min(1).optional(), ios: z.string().min(1).optional() }).default({}),
   variables: z.record(z.string(), Scalar).default({}),
   /** Values are `${ENV_VAR}` references. They never reach a prompt; the agent sees placeholders. */
   secrets: z

@@ -48,3 +48,5 @@ export type { CreateDevicePoolOptions } from './default-pool.js';
 export { sha256Artifact, expectedChecksum, helperInstallFromEnv, CHECKSUM_MANIFEST } from './core/integrity.js';
 export type { HelperInstallOptions } from './core/integrity.js';
 export { assertImageFile, ImageStage, MAX_INJECTED_IMAGE_BYTES, readImageFile } from './core/image.js';
+export { parseLsLa, parseGfxinfo, parseMeminfo } from './android/app-data.js';
+export { parseLaunchctlPid } from './ios/app-data.js';

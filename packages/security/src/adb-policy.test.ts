@@ -47,6 +47,10 @@ const allowed: string[][] = [
   ['settings', 'put', 'global', 'http_proxy', '127.0.0.1:8080'],
   ['settings', 'put', 'global', 'http_proxy', ':0'],
   ['settings', 'get', 'global', 'http_proxy'],
+  ['dumpsys', 'gfxinfo', 'com.example.app'], ['dumpsys', 'gfxinfo', 'com.example.app', 'reset'], ['dumpsys', 'meminfo', 'com.example.app'],
+  ['run-as', 'com.example.app', 'ls', '-la', '.'], ['run-as', 'com.example.app', 'ls', '-la', 'shared_prefs'],
+  ['run-as', 'com.example.app', 'cat', 'shared_prefs/auth.xml'], ['run-as', 'com.example.app', 'cat', 'databases/app.db'],
+  ['run-as', 'com.example.app', 'cat', 'files/.hidden'], ['run-as', 'com.example.app', 'ls', '-lad', 'databases/app.db'],
 ];
 
 test('allows the fixed set of device commands', () => {
@@ -116,10 +120,30 @@ const denied: string[][] = [
   ['cmd', 'uimode', 'night', 'auto'],
   ['cmd', 'package', 'uninstall', 'dev.mobile.maestro'],
   ['input', 'text', 'a\0b'],
+  ['dumpsys', 'gfxinfo'], ['dumpsys', 'gfxinfo', 'com.example.app', 'framestats'], ['dumpsys', 'gfxinfo', '$(id)'],
+  ['dumpsys', 'meminfo'], ['dumpsys', 'meminfo', '-a'], ['dumpsys', 'meminfo', 'com.example.app', '-d'],
+  ['run-as', 'com.example.app', 'ls', '-la'], ['run-as', 'com.example.app', 'ls', '.'], ['run-as', 'com.example.app', 'ls', '-la', '-R'],
+  ['run-as', 'com.example.app', 'ls', '-la', '../other'], ['run-as', 'com.example.app', 'ls', '-la', '/data/data'],
+  ['run-as', 'com.example.app', 'ls', '-la', 'a/../../b'], ['run-as', 'com.example.app', 'ls', '-la', 'a//b'],
+  ['run-as', 'com.example.app', 'cat', '.'], ['run-as', 'com.example.app', 'cat', '-v'], ['run-as', 'com.example.app', 'cat', 'files/-n'],
+  ['run-as', 'com.example.app', 'cat', 'a b'], ['run-as', 'com.example.app', 'cat', 'a;id'], ['run-as', 'com.example.app', 'cat', 'a$(id)'],
+  ['run-as', 'com.example.app', 'cat', 'a', 'b'], ['run-as', 'com.example.app', 'rm', 'a'], ['run-as', 'com.example.app', 'sh', '-c', 'id'],
+  ['run-as', 'com.example.app', 'cp', 'a', 'b'], ['run-as', 'com.example.app', 'ls', '-lad', '.'], ['run-as', 'com.example.app', 'ls', '-lad', '../x'],
+  ['run-as', 'com.example.app', 'ls', '-lad', '-R'], ['run-as', 'com.example.app', 'ls', '-ladR', 'a'], ['run-as', 'com.example.app', 'ls', '-lad', 'a', 'b'], ['run-as', '$(id)', 'cat', 'a'], ['run-as', 'com.example.app'],
 ];
 
 test('everything else throws CommandNotAllowed', () => {
   for (const a of denied) assert.throws(() => assertAllowedAdbShell(a), CommandNotAllowed, JSON.stringify(a));
+});
+
+test('app data reads and perf probes stay inside the locked app', () => {
+  const p = new AdbShellPolicy({ lockedPackage: 'com.example.app' });
+  assert.doesNotThrow(() => p.check(['run-as', 'com.example.app', 'cat', 'shared_prefs/a.xml']));
+  assert.doesNotThrow(() => p.check(['dumpsys', 'gfxinfo', 'com.example.app', 'reset']));
+  assert.throws(() => p.check(['run-as', 'com.other.app', 'ls', '-la', '.']), /outside the locked app/);
+  assert.throws(() => p.check(['dumpsys', 'meminfo', 'com.other.app']), /outside the locked app/);
+  assert.throws(() => p.check(['dumpsys', 'gfxinfo', 'com.other.app']), /outside the locked app/);
+  assert.equal(quoteForDeviceShell('shared_prefs/a@b+c.xml'), 'shared_prefs/a@b+c.xml');
 });
 
 test('package names follow the Java package grammar', () => {

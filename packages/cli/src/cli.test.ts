@@ -588,7 +588,7 @@ test('device reset: after a quarantine, later tests run on the devices that are 
 
 // ---- --allow: the live agent's opt-ins (appolo-va1.10) ----
 
-const VALID_ALLOW = 'clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps';
+const VALID_ALLOW = 'clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps, network-faults, ios-network-capture';
 
 test('parseRunArgs: --allow takes comma-separated names; repeats merge; an unknown or empty name is a usage error', () => {
   assert.deepEqual(parseRunArgs(['--allow', 'biometrics,clear-state', '--allow', 'device-settings', '--allow', 'clear-state']).allow, ['clear-state', 'device-settings', 'biometrics']);

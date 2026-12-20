@@ -71,7 +71,7 @@ apollo-run doctor     # checks tools, devices, the driver, the model and keys, a
 apollo-run run        # with an emulator, simulator or phone connected
 ```
 
-Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). The [report viewer](docs/how-it-works.md#8-reports) has no CLI command yet; a one-line `node` command starts it.
+Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). `apollo-run report` opens them in the [report viewer](docs/how-it-works.md#8-reports): step timelines, screenshots and video.
 
 ## Writing tests
 

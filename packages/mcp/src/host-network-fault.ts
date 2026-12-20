@@ -1,8 +1,8 @@
 /**
- * Network faults for a captured host session (`network_fault`, the user's network-faults opt-in):
+ * Network faults for a captured host session (`set_network_faults`, the user's network-faults opt-in):
  * the rules are validated and written by @apollo-run/network (faults.ts) for the mitmdump addon
  * the session's capture loads (host-network.ts). Here: how the active rules are shown, masked, in
- * every `network` and `network_fault` result.
+ * every `get_network_requests` and `set_network_faults` result.
  */
 import type { FaultRule } from '@apollo-run/network';
 

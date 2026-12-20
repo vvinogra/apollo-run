@@ -1,7 +1,7 @@
 /**
- * Device logs for a host session (the `logs` tool). The session's driver streams the device log
+ * Device logs for a host session (the `get_app_logs` tool). The session's driver streams the device log
  * (Android logcat `-v threadtime`, the iOS simulator's `log stream --style compact`, a real iPhone's
- * idevicesyslog) into a file in a private temp directory from acquire to release; `logs` reads a
+ * idevicesyslog) into a file in a private temp directory from acquire to release; `get_app_logs` reads a
  * window of it, keeps the session app's lines (by process id, learned from the device and from the
  * log itself, or by the app id in the text), pulls out crashes and app-not-responding reports, and
  * masks every line: the server's redactor and the session's mask first, then token patterns
@@ -235,10 +235,10 @@ function maskKeyValues(text: string): string {
 
 /**
  * The session's log capture: a private temp directory holding the driver's log file, and the file
- * offsets `logs` reads from (`marks`).
+ * offsets `get_app_logs` reads from (`marks`).
  */
 export class HostLogCapture {
-  /** File offsets: where the last act began, and where the last logs call ended. */
+  /** File offsets: where the last act_on_device call began, and where the last get_app_logs call ended. */
   readonly marks = { act: 0, read: 0 };
   /** The app's process ids and (iOS) process names learned so far, and the offset scanned up to. */
   readonly learned = { pids: new Set<number>(), processes: new Set<string>(), scanned: 0 };
@@ -394,14 +394,14 @@ export interface LogResult {
   /** Lines were left out: earlier than the read window, or over maxLines. */
   truncated: boolean;
   crashes: Crash[];
-  /** What was left out and which of `logs`' parameters get it (logCutNotes); empty when nothing was. */
+  /** What was left out and which of `get_app_logs`' parameters get it (logCutNotes); empty when nothing was. */
   warnings: string[];
 }
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /**
- * What a `logs` result left out, each with what to do about it in the tool's own parameters:
+ * What a `get_app_logs` result left out, each with what to do about it in the tool's own parameters:
  * `left` matching lines before the `limit` tail, the part of the `window` before its last
  * MAX_LOG_READ_BYTES, and `crashesLeft` crash reports before the latest MAX_CRASHES.
  */

@@ -33,33 +33,33 @@ function fakePerf(): { decorate: (app: FakeApp) => void; frames: (n: number, jan
   };
 }
 
-test('perf measures a scroll: reset, scroll, read the frames, janky share and memory', async (t) => {
+test('get_app_performance measures a scroll: reset, scroll, read the frames, janky share and memory', async (t) => {
   const perf = fakePerf();
   const w = await world(t, {}, { driver: perf.decorate });
   const session = await acquire(w);
   perf.frames(500, 40);
-  const before = await call<Perf>(w, 'perf', { session });
+  const before = await call<Perf>(w, 'get_app_performance', { session });
   assert.equal(before.out.since, 'app_start');
   assert.equal(before.out.frames!.totalFrames, 500);
-  const baseline = await call<Perf>(w, 'perf', { session, reset: true });
+  const baseline = await call<Perf>(w, 'get_app_performance', { session, reset: true });
   assert.equal(perf.resets(), 1);
   assert.equal(baseline.out.since, 'reset');
   assert.equal(baseline.out.frames!.totalFrames, 0);
-  await call<Acted>(w, 'act', { session, action: { type: 'swipe', direction: 'up' } });
+  await call<Acted>(w, 'act_on_device', { session, action: { type: 'swipe', direction: 'up' } });
   perf.frames(120, 6);
-  const { out } = await call<Perf>(w, 'perf', { session });
+  const { out } = await call<Perf>(w, 'get_app_performance', { session });
   assert.equal(out.since, 'reset');
   assert.deepEqual(out.frames, { totalFrames: 120, jankyFrames: 6, jankyPercent: 5, p50Ms: 8, p90Ms: 14, p95Ms: 21, p99Ms: 48 });
   assert.deepEqual(out.memory, { totalPssKb: 98765, rssKb: 183456 });
   assert.equal(out.platform, 'android');
   perf.restart();
   perf.frames(10, 0);
-  const restarted = await call<Perf>(w, 'perf', { session });
+  const restarted = await call<Perf>(w, 'get_app_performance', { session });
   assert.equal(restarted.out.since, 'app_start');
   assert.match(restarted.out.warnings.join('; '), /restarted since the last reset/);
 });
 
-test('perf on an iOS simulator: memory only, frames not available', async (t) => {
+test('get_app_performance on an iOS simulator: memory only, frames not available', async (t) => {
   const w = await world(t, { '.apollo/env/dev.yaml': `app:\n  ios: ${SHOP_APP}\n` }, {
     devices: [{ id: 'SIM-1', platform: 'ios', kind: 'simulator', name: 'iPhone 15', osVersion: '17.5', state: 'ready' }],
     driver: (app) => {
@@ -69,15 +69,15 @@ test('perf on an iOS simulator: memory only, frames not available', async (t) =>
     },
   });
   const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
-  const { out } = await call<Perf>(w, 'perf', { session });
+  const { out } = await call<Perf>(w, 'get_app_performance', { session });
   assert.equal(out.platform, 'ios');
   assert.equal(out.frames, null);
   assert.deepEqual(out.memory, { totalPssKb: null, rssKb: 51234 });
   assert.match(out.warnings.join('; '), /not available on iOS/);
 });
 
-test('perf on a driver without probes is refused as not supported', async (t) => {
+test('get_app_performance on a driver without probes is refused as not supported', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  await refused(w, 'perf', { session }, /not supported on this device/);
+  await refused(w, 'get_app_performance', { session }, /not supported on this device/);
 });

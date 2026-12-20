@@ -48,13 +48,13 @@ const VARIANTS = ACTION_VARIANTS.map((variant) => ({
 async function actSchema(t: Parameters<typeof world>[0]): Promise<{ schema: Json; action: Json; properties: Record<string, Json>; description: string }> {
   const w = await world(t);
   const { tools } = await w.client.listTools();
-  const act = tools.find((tool) => tool.name === 'act')!;
+  const act = tools.find((tool) => tool.name === 'act_on_device')!;
   const schema = act.inputSchema as Json;
   const action = (schema.properties as Record<string, Json>).action!;
   return { schema, action, properties: action.properties as Record<string, Json>, description: act.description ?? '' };
 }
 
-test('act schema: the action is one flat object with no oneOf, anyOf, allOf, const or $ref (every client passes it to its model unchanged)', async (t) => {
+test('act_on_device schema: the action is one flat object with no oneOf, anyOf, allOf, const or $ref (every client passes it to its model unchanged)', async (t) => {
   const { schema, action, properties } = await actSchema(t);
   const banned = keys(schema).filter(({ key }) => ['oneOf', 'anyOf', 'allOf', 'const', '$ref', '$defs', 'definitions', 'not', 'if', 'then', 'else'].includes(key));
   assert.deepEqual(banned, [], 'no union, constant or reference keyword anywhere in act\'s input schema');
@@ -85,7 +85,7 @@ test('act schema: the action is one flat object with no oneOf, anyOf, allOf, con
   assert.equal((properties.permissions!.items as Json).additionalProperties, false);
 });
 
-test('act schema: every action type and every field of every action is in it, generated from the planner\'s variants', async (t) => {
+test('act_on_device schema: every action type and every field of every action is in it, generated from the planner\'s variants', async (t) => {
   const { properties } = await actSchema(t);
   assert.deepEqual(properties.type!.enum, VARIANTS.map((v) => v.type), 'type lists every action, in the planner\'s order');
   assert.deepEqual(HOST_ACTION_TYPES, VARIANTS.map((v) => v.type));
@@ -116,7 +116,7 @@ test('act schema: every action type and every field of every action is in it, ge
   assert.match(String(properties.appId!.description), /^For launch_app, kill_app, set_permissions\./);
 });
 
-test('act schema: each action\'s line names every field the action uses', () => {
+test('act_on_device schema: each action\'s line names every field the action uses', () => {
   for (const { type, fields } of VARIANTS) {
     for (const { key } of fields) assert.ok(HOST_ACTION_DESCRIPTIONS[type].includes(`\`${key}\``), `${type}'s description names \`${key}\``);
     // And no field of another action: a line that names a field promises the action takes it.
@@ -126,7 +126,7 @@ test('act schema: each action\'s line names every field the action uses', () => 
   }
 });
 
-test('act check: every example is a valid call of its type, for the per-type rule and for the planner\'s schema', () => {
+test('act_on_device check: every example is a valid call of its type, for the per-type rule and for the planner\'s schema', () => {
   for (const type of HOST_ACTION_TYPES) {
     const example = HOST_ACTION_EXAMPLES[type];
     assert.equal(example.type, type);
@@ -151,47 +151,47 @@ const invalid = (args: Json, session?: string): string => {
   return assert.fail(`${JSON.stringify(args)} was accepted`);
 };
 
-test('act check: an action that does not fit its type is refused, naming the type, the field and a valid one', () => {
+test('act_on_device check: an action that does not fit its type is refused, naming the type, the field and a valid one', () => {
   const example = (type: ActionIntentType): string => ` A valid ${type} action: ${JSON.stringify(HOST_ACTION_EXAMPLES[type])}`;
   // A field the action needs is missing.
-  assert.equal(invalid({ type: 'tap' }), `act tap: \`target\` is missing.${example('tap')}`);
-  assert.equal(invalid({ type: 'drag', target: { index: 1 } }), `act drag: \`to\` is missing.${example('drag')}`);
-  assert.equal(invalid({ type: 'set_location' }), `act set_location: \`lat\`, \`lon\` are missing.${example('set_location')}`);
-  assert.equal(invalid({ type: 'input_text', target: { index: 3 } }), `act input_text: \`text\` is missing.${example('input_text')}`);
+  assert.equal(invalid({ type: 'tap' }), `act_on_device tap: \`target\` is missing.${example('tap')}`);
+  assert.equal(invalid({ type: 'drag', target: { index: 1 } }), `act_on_device drag: \`to\` is missing.${example('drag')}`);
+  assert.equal(invalid({ type: 'set_location' }), `act_on_device set_location: \`lat\`, \`lon\` are missing.${example('set_location')}`);
+  assert.equal(invalid({ type: 'input_text', target: { index: 3 } }), `act_on_device input_text: \`text\` is missing.${example('input_text')}`);
   // A field of another action.
-  assert.equal(invalid({ type: 'tap', target: { index: 1 }, text: 'hello' }), `act tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out.${example('tap')}`);
-  assert.equal(invalid({ type: 'back', target: { index: 1 }, seconds: 2 }), `act back: \`target\`, \`seconds\` are not fields of back (it takes no fields); leave them out.${example('back')}`);
-  assert.equal(invalid({ type: 'swipe', direction: 'up', to: { x: 1, y: 2 } }), `act swipe: \`to\` is not a field of swipe (it takes \`direction\`, \`target\`); leave it out.${example('swipe')}`);
+  assert.equal(invalid({ type: 'tap', target: { index: 1 }, text: 'hello' }), `act_on_device tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out.${example('tap')}`);
+  assert.equal(invalid({ type: 'back', target: { index: 1 }, seconds: 2 }), `act_on_device back: \`target\`, \`seconds\` are not fields of back (it takes no fields); leave them out.${example('back')}`);
+  assert.equal(invalid({ type: 'swipe', direction: 'up', to: { x: 1, y: 2 } }), `act_on_device swipe: \`to\` is not a field of swipe (it takes \`direction\`, \`target\`); leave it out.${example('swipe')}`);
   // A target that is neither an index nor a point.
-  assert.match(invalid({ type: 'tap', target: { index: 1, x: 5, y: 6 } }), /^act tap: `target` names both an element and a point: give \{"index": n\} or \{"x": \.\., "y": \.\.\}, not both\. A valid tap action: /);
-  assert.match(invalid({ type: 'tap', target: { x: 5 } }), /^act tap: `target` is a point with only one of x and y: give both\. /);
-  assert.match(invalid({ type: 'tap', target: {} }), /^act tap: `target` is empty: give \{"index": n\} or \{"x": \.\., "y": \.\.\}\. /);
-  assert.match(invalid({ type: 'drag', target: { index: 1 }, to: { y: 9 } }), /^act drag: `to` is a point with only one of x and y: give both\. /);
+  assert.match(invalid({ type: 'tap', target: { index: 1, x: 5, y: 6 } }), /^act_on_device tap: `target` names both an element and a point: give \{"index": n\} or \{"x": \.\., "y": \.\.\}, not both\. A valid tap action: /);
+  assert.match(invalid({ type: 'tap', target: { x: 5 } }), /^act_on_device tap: `target` is a point with only one of x and y: give both\. /);
+  assert.match(invalid({ type: 'tap', target: {} }), /^act_on_device tap: `target` is empty: give \{"index": n\} or \{"x": \.\., "y": \.\.\}\. /);
+  assert.match(invalid({ type: 'drag', target: { index: 1 }, to: { y: 9 } }), /^act_on_device drag: `to` is a point with only one of x and y: give both\. /);
   // A value the planner's own check refuses: a range, an empty text, a whole number, a mode of the other action.
-  assert.match(invalid({ type: 'tap', target: { index: 1 }, repeat: 11 }), /^act tap: repeat must be an integer from 1 to 10\. A valid tap action: /);
-  assert.match(invalid({ type: 'tap', target: { index: 1 }, repeat: 1.5 }), /^act tap: repeat must be an integer from 1 to 10\. /);
-  assert.match(invalid({ type: 'wait', seconds: 31 }), /^act wait: seconds must be a number above 0 and at most 30\. /);
-  assert.match(invalid({ type: 'wait', seconds: 0 }), /^act wait: seconds must be /);
-  assert.match(invalid({ type: 'press_key', key: '  ' }), /^act press_key: key must not be empty\. /);
-  assert.match(invalid({ type: 'tap', target: { index: 1.5 } }), /^act tap: `target\.index` must be a whole number from 0: an element's \[index\] in the latest observation\. /);
-  assert.match(invalid({ type: 'tap', target: { index: -1 } }), /^act tap: `target\.index` must be a whole number from 0/);
-  assert.match(invalid({ type: 'tap', target: { x: 5, y: 200_000 } }), /^act tap: `target\.y` must be a number from 0 to 100000, in screen units\. /);
-  assert.match(invalid({ type: 'drag', target: { x: -1, y: 5 }, to: { index: 2 } }), /^act drag: `target\.x` must be a number from 0 to 100000/);
-  assert.match(invalid({ type: 'set_network', mode: 'dark' }), /^act set_network: `mode`: .*"online"\|"offline".* A valid set_network action: \{"type":"set_network","mode":"offline"\}$/);
-  assert.match(invalid({ type: 'set_appearance', mode: 'offline' }), /^act set_appearance: `mode`: .*"light"\|"dark"/);
-  assert.match(invalid({ type: 'set_permissions', appId: 'com.example.shop', permissions: [] }), /^act set_permissions: `permissions`: /);
+  assert.match(invalid({ type: 'tap', target: { index: 1 }, repeat: 11 }), /^act_on_device tap: repeat must be an integer from 1 to 10\. A valid tap action: /);
+  assert.match(invalid({ type: 'tap', target: { index: 1 }, repeat: 1.5 }), /^act_on_device tap: repeat must be an integer from 1 to 10\. /);
+  assert.match(invalid({ type: 'wait', seconds: 31 }), /^act_on_device wait: seconds must be a number above 0 and at most 30\. /);
+  assert.match(invalid({ type: 'wait', seconds: 0 }), /^act_on_device wait: seconds must be /);
+  assert.match(invalid({ type: 'press_key', key: '  ' }), /^act_on_device press_key: key must not be empty\. /);
+  assert.match(invalid({ type: 'tap', target: { index: 1.5 } }), /^act_on_device tap: `target\.index` must be a whole number from 0: an element's \[index\] in the latest observation\. /);
+  assert.match(invalid({ type: 'tap', target: { index: -1 } }), /^act_on_device tap: `target\.index` must be a whole number from 0/);
+  assert.match(invalid({ type: 'tap', target: { x: 5, y: 200_000 } }), /^act_on_device tap: `target\.y` must be a number from 0 to 100000, in screen units\. /);
+  assert.match(invalid({ type: 'drag', target: { x: -1, y: 5 }, to: { index: 2 } }), /^act_on_device drag: `target\.x` must be a number from 0 to 100000/);
+  assert.match(invalid({ type: 'set_network', mode: 'dark' }), /^act_on_device set_network: `mode`: .*"online"\|"offline".* A valid set_network action: \{"type":"set_network","mode":"offline"\}$/);
+  assert.match(invalid({ type: 'set_appearance', mode: 'offline' }), /^act_on_device set_appearance: `mode`: .*"light"\|"dark"/);
+  assert.match(invalid({ type: 'set_permissions', appId: 'com.example.shop', permissions: [] }), /^act_on_device set_permissions: `permissions`: /);
   assert.match(
     invalid({ type: 'set_permissions', appId: 'com.example.shop', permissions: [{ permission: 'camera', state: 'grant' }, { permission: 'Camera', state: 'deny' }] }),
-    /^act set_permissions: permissions must not name the same permission twice\. /,
+    /^act_on_device set_permissions: permissions must not name the same permission twice\. /,
   );
-  assert.match(invalid({ type: 'set_permissions', appId: 'com.example.shop', permissions: [{ permission: 'camera', state: 'grant', extra: 1 }] }), /^act set_permissions: `permissions\.0`: .*extra/);
+  assert.match(invalid({ type: 'set_permissions', appId: 'com.example.shop', permissions: [{ permission: 'camera', state: 'grant', extra: 1 }] }), /^act_on_device set_permissions: `permissions\.0`: .*extra/);
   // With the caller's session the example is the whole act call; without (one action of several), the action alone.
   assert.match(invalid({ type: 'tap' }, 'hs-0123abcd'), /A valid tap call: \{"session":"hs-0123abcd","action":\{"type":"tap","target":\{"index":12\}\}\}$/);
   assert.match(invalid({ type: 'tap' }), /A valid tap action: \{"type":"tap","target":\{"index":12\}\}$/);
-  assert.match(invalid({ type: 'fly' }), /^act: "fly" is not an action type; the types are tap, long_press, /);
+  assert.match(invalid({ type: 'fly' }), /^act_on_device: "fly" is not an action type; the types are tap, long_press, /);
 });
 
-test('act check: a field given as null is left out; an optional target may be left out; nothing else is loosened', () => {
+test('act_on_device check: a field given as null is left out; an optional target may be left out; nothing else is loosened', () => {
   assert.deepEqual(hostAction({ type: 'tap', target: { index: 4, x: null, y: null }, repeat: null, text: null, to: null }), { type: 'tap', target: { index: 4 } });
   assert.deepEqual(hostAction({ type: 'swipe', direction: 'up', target: null }), { type: 'swipe', direction: 'up' });
   assert.deepEqual(hostAction({ type: 'input_text', text: 'hi' }), { type: 'input_text', text: 'hi' });
@@ -211,32 +211,32 @@ test('act check: a field given as null is left out; an optional target may be le
   assert.match(invalid({ type: 'back', clear: false }), /`clear` is not a field of back/);
 });
 
-test('act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call', async (t) => {
+test('act_on_device: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const observed = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   const email = indexOf(observed.out.observation.elements, 'hint="Email"');
   // Fields a model filled with null are left out.
-  const typed = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: 'ada@example.com', target: { index: email, x: null, y: null }, clear: null, to: null, repeat: null } });
+  const typed = await call<Acted>(w, 'act_on_device', { session, action: { type: 'input_text', text: 'ada@example.com', target: { index: email, x: null, y: null }, clear: null, to: null, repeat: null } });
   assert.equal(typed.out.error, null);
   assert.equal(w.drivers[0]!.fields.email, 'ada@example.com');
   const before = w.drivers[0]!.performed.length;
   const sessionJson = `"session":"${session}"`;
-  await refused(w, 'act', { session, action: { type: 'tap' } }, new RegExp(`^invalid: act tap: \`target\` is missing\\. A valid tap call: \\{${sessionJson},"action":\\{"type":"tap","target":\\{"index":12\\}\\}\\}$`));
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: email }, text: 'x' } }, /^invalid: act tap: `text` is not a field of tap \(it takes `target`, `repeat`\); leave it out\. A valid tap call: /);
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: email, x: 1, y: 2 } } }, /^invalid: act tap: `target` names both an element and a point/);
-  await refused(w, 'act', { session, action: { type: 'set_network', mode: 'dark' } }, /^invalid: act set_network: `mode`: /);
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: email }, repeat: 99 } }, /^invalid: act tap: repeat must be an integer from 1 to 10\. /);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap' } }, new RegExp(`^invalid: act_on_device tap: \`target\` is missing\\. A valid tap call: \\{${sessionJson},"action":\\{"type":"tap","target":\\{"index":12\\}\\}\\}$`));
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: email }, text: 'x' } }, /^invalid: act_on_device tap: `text` is not a field of tap \(it takes `target`, `repeat`\); leave it out\. A valid tap call: /);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: email, x: 1, y: 2 } } }, /^invalid: act_on_device tap: `target` names both an element and a point/);
+  await refused(w, 'act_on_device', { session, action: { type: 'set_network', mode: 'dark' } }, /^invalid: act_on_device set_network: `mode`: /);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: email }, repeat: 99 } }, /^invalid: act_on_device tap: repeat must be an integer from 1 to 10\. /);
   // What the schema itself refuses stays an input validation error: an unknown argument or field, a wrong primitive, a type that is no action.
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: email } }, type: 'tap' }, /^Input validation error.*Unrecognized key/s);
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: email }, force: true } }, /^Input validation error.*Unrecognized key/s);
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: email, z: 1 } } }, /^Input validation error.*Unrecognized key/s);
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: 'first' } } }, /^Input validation error/);
-  await refused(w, 'act', { session, action: { type: 'click', target: { index: email } } }, /^Input validation error/);
-  await refused(w, 'act', { session, action: { target: { index: email } } }, /^Input validation error/);
-  await refused(w, 'act', { session, type: 'tap', target: { index: email } }, /^Input validation error/);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: email } }, type: 'tap' }, /^Input validation error.*Unrecognized key/s);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: email }, force: true } }, /^Input validation error.*Unrecognized key/s);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: email, z: 1 } } }, /^Input validation error.*Unrecognized key/s);
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: 'first' } } }, /^Input validation error/);
+  await refused(w, 'act_on_device', { session, action: { type: 'click', target: { index: email } } }, /^Input validation error/);
+  await refused(w, 'act_on_device', { session, action: { target: { index: email } } }, /^Input validation error/);
+  await refused(w, 'act_on_device', { session, type: 'tap', target: { index: email } }, /^Input validation error/);
   assert.equal(w.drivers[0]!.performed.length, before, 'nothing of a refused call reached the device');
   // The action is checked before the session is looked up: an invalid call on an unknown session is told to fix the call.
-  await refused(w, 'act', { session: 'hs-00000000', action: { type: 'tap' } }, /^invalid: act tap: `target` is missing/);
-  await refused(w, 'act', { session: 'hs-00000000', action: { type: 'back' } }, /^not_found: no host session hs-00000000/);
+  await refused(w, 'act_on_device', { session: 'hs-00000000', action: { type: 'tap' } }, /^invalid: act_on_device tap: `target` is missing/);
+  await refused(w, 'act_on_device', { session: 'hs-00000000', action: { type: 'back' } }, /^not_found: no host session hs-00000000/);
 });

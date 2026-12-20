@@ -1,6 +1,7 @@
 /**
  * Read-only access to a debuggable app's own data (`run-as <pkg> ls -la` / `cat`) and the app's
- * performance counters (`dumpsys gfxinfo` / `meminfo`), for the host tools app_state and perf.
+ * performance counters (`dumpsys gfxinfo` / `meminfo`), for the host tools get_app_state and
+ * get_app_performance.
  * Every command goes through the AdbShellPolicy allowlist (paths relative to the app's data
  * directory, no `..`, no leading `-`; the package checked against the lease's lock).
  */

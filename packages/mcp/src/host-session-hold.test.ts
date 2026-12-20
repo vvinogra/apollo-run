@@ -1,6 +1,6 @@
 // Review fixes of the host debugging tools: export_bug_report holds the session for the whole export and
-// leaves the agent's last observation alone, marks requests network_fault made; wait_for reads
-// requests at the normal poll; recordings see secrets wait_for polls show, their length cap stop is
+// leaves the agent's last observation alone, marks requests set_network_faults made; wait_for_condition reads
+// requests at the normal poll; recordings see secrets wait_for_condition polls show, their length cap stop is
 // tracked, and a recorder that did not stop at release resets the device.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -70,34 +70,34 @@ async function captured(t: Parameters<typeof world>[0], userConfig?: string): Pr
   return { w, send, host: new URL(base).host };
 }
 
-test('export_bug_report: requests a network_fault rule failed are marked injected, and the active rules are listed', async (t) => {
+test('export_bug_report: requests a set_network_faults rule failed are marked injected, and the active rules are listed', async (t) => {
   const { w, send, host } = await captured(t, 'allow: [network-faults]\n');
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
-  await call(w, 'network_fault', { session, rules: [{ match: `${host}/checkout`, method: 'POST', status: 500 }, { match: `${host}/feed`, drop: true, delayMs: 10 }] });
+  await call(w, 'set_network_faults', { session, rules: [{ match: `${host}/checkout`, method: 'POST', status: 500 }, { match: `${host}/feed`, drop: true, delayMs: 10 }] });
   assert.equal(await send('POST', '/checkout'), 500);
   assert.equal(await send('GET', '/missing'), 404);
   const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'Faults', file: 'faults.md' });
   assert.deepEqual(out.sections.filter((s) => /request|fault/i.test(s)), ['Failed requests', 'Network faults']);
   const md = await readFile(path.join(w.root, out.file), 'utf8');
   assert.match(md, /\| Time \| Method \| URL \| Status \| ms \| Faulted \|/);
-  assert.match(md, /\| POST \| http:\/\/127\.0\.0\.1:\d+\/checkout \| 500 \| \d+ \| injected by network_fault \|/);
+  assert.match(md, /\| POST \| http:\/\/127\.0\.0\.1:\d+\/checkout \| 500 \| \d+ \| injected by set_network_faults \|/);
   assert.match(md, /\| GET \| http:\/\/127\.0\.0\.1:\d+\/missing \| 404 \| \d+ \| {2}\|/);
-  assert.match(md, /failed because a network_fault rule made them fail/);
+  assert.match(md, /failed because a set_network_faults rule made them fail/);
   assert.match(md, /- Rule 1: POST matching `127\.0\.0\.1:\d+\/checkout`: status 500/);
   assert.match(md, /- Rule 2: any method matching `127\.0\.0\.1:\d+\/feed`: delayed 10 ms, connection dropped/);
   await call(w, 'release_device', { session });
 });
 
-test('export_bug_report: its observation leaves the agent\'s last one: act indices and observe changes are as before the export', async (t) => {
+test('export_bug_report: its observation leaves the agent\'s last one: act_on_device indices and observe_device changes are as before the export', async (t) => {
   const w = await world(t, {}, { app: bannerApp });
   const session = await acquire(w);
-  const { out: first } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const { out: first } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   const oldGamma = indexOf(first.observation.elements, 'Gamma');
   w.drivers[0]!.data.banner = 'New offer';
   await call(w, 'export_bug_report', { session, title: 'Banner', file: 'banner.md' });
   // The report saw the banner, the agent did not: an index only the new screen lists is refused.
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: oldGamma + 1 } } }, /not listed in the last observation/);
-  const { out } = await call<Changed>(w, 'observe', { session, includeScreenshot: false, changes: true });
+  await refused(w, 'act_on_device', { session, action: { type: 'tap', target: { index: oldGamma + 1 } } }, /not listed in the last observation/);
+  const { out } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false, changes: true });
   assert.equal(out.changes?.full, false);
   assert.equal(out.changes?.added.length, 1, 'the banner is new to the agent');
   assert.match(out.changes!.added[0]!, /"New offer"/);
@@ -130,26 +130,26 @@ test('export_bug_report: holds the session for the whole export, so another call
   const pending = call<Reported>(w, 'export_bug_report', { session, title: 'Held', file: 'held.md' });
   await until('the report\'s observation', () => blocked === 1);
   await refused(w, 'export_bug_report', { session, title: 'Again', file: 'again.md' }, /is busy with export_bug_report/);
-  await refused(w, 'act', { session, action: { type: 'back' } }, /is busy/);
+  await refused(w, 'act_on_device', { session, action: { type: 'back' } }, /is busy/);
   block = undefined;
   open!();
   const { out } = await pending;
   assert.equal(out.file, '.apollo/reports/held.md');
-  await call(w, 'observe', { session, includeScreenshot: false });
+  await call(w, 'observe_device', { session, includeScreenshot: false });
   await call(w, 'release_device', { session });
 });
 
-test('wait_for request: the live flows are read at the normal poll (no 2 s restart cadence)', async (t) => {
+test('wait_for_condition request: the live flows are read at the normal poll (no 2 s restart cadence)', async (t) => {
   const { w, send } = await captured(t);
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
   setTimeout(() => void send('GET', '/api/soon'), 300).unref();
-  const { out } = await call<Waited>(w, 'wait_for', { session, request: '/api/soon', timeoutS: 10 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, request: '/api/soon', timeoutS: 10 });
   assert.equal(out.matched, true);
   assert.ok(out.elapsedMs < 1500, `matched after ${out.elapsedMs} ms`);
   await call(w, 'release_device', { session });
 });
 
-test('record: a secret value a wait_for poll sees while recording marks the recording, even when the last observation shows none', async (t) => {
+test('record_screen: a secret value a wait_for_condition poll sees while recording marks the recording, even when the last observation shows none', async (t) => {
   let polls = 0;
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, {
     env: { APP_PASSWORD: PASSWORD },
@@ -172,18 +172,18 @@ test('record: a secret value a wait_for poll sees while recording marks the reco
     },
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, command: 'start' });
+  await call(w, 'record_screen', { session, command: 'start' });
   w.drivers[0]!.data.secret = true;
-  const { out } = await call<Waited>(w, 'wait_for', { session, element: 'Done', timeoutS: 5 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, element: 'Done', timeoutS: 5 });
   assert.equal(out.matched, true);
   assert.doesNotMatch(out.observation.elements, /Code/);
-  const { out: stopped } = await call<{ warnings: string[] }>(w, 'record', { session, command: 'stop' });
+  const { out: stopped } = await call<{ warnings: string[] }>(w, 'record_screen', { session, command: 'stop' });
   assert.equal(stopped.warnings.length, 1);
   assert.match(stopped.warnings[0]!, /a secret value was on screen during this recording/);
   await call(w, 'release_device', { session });
 });
 
-test('record: the length cap\'s driver stop is tracked: the next call waits for it, and is refused while it runs', async (t) => {
+test('record_screen: the length cap\'s driver stop is tracked: the next call waits for it, and is refused while it runs', async (t) => {
   let stops = 0;
   let finish: (() => void) | undefined;
   const w = await world(t, {}, {
@@ -200,11 +200,11 @@ test('record: the length cap\'s driver stop is tracked: the next call waits for 
       }),
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, command: 'start', maxDurationS: 1 });
+  await call(w, 'record_screen', { session, command: 'start', maxDurationS: 1 });
   await until('the length cap', () => stops === 1);
-  await refused(w, 'observe', { session, includeScreenshot: false }, /still running on the device \(record stop at the length cap/);
+  await refused(w, 'observe_device', { session, includeScreenshot: false }, /still running on the device \(record_screen stop at the length cap/);
   finish!();
-  await call(w, 'observe', { session, includeScreenshot: false });
+  await call(w, 'observe_device', { session, includeScreenshot: false });
   await call(w, 'release_device', { session });
   assert.deepEqual(w.resets, [], 'the stop returned before release: no reset');
 });
@@ -227,7 +227,7 @@ test('release: a recorder whose stop does not return in time resets the device i
       }),
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, command: 'start' });
+  await call(w, 'record_screen', { session, command: 'start' });
   await call(w, 'release_device', { session });
   assert.deepEqual(w.resets, [w.drivers[0]], 'the recorder may still run: the device is reset');
   finish!();

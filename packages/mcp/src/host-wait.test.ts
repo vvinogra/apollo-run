@@ -1,4 +1,4 @@
-// wait_for and observe { changes } (openspec extend-host-debugging: "Host wait for a condition",
+// wait_for_condition and observe { changes } (openspec extend-host-debugging: "Host wait for a condition",
 // "Host observation changes").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,12 +29,12 @@ const later = (ms: number, fn: () => unknown): void => {
   setTimeout(() => void fn(), ms).unref();
 };
 
-test('wait_for element: a toast that appears after a delay is matched, with the element and the time it took', async (t) => {
+test('wait_for_condition element: a toast that appears after a delay is matched, with the element and the time it took', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
   const app = w.drivers[0]!;
   later(1200, () => (app.data.error = 'Payment failed'));
-  const { out, result } = await call<Waited>(w, 'wait_for', { session, element: 'payment FAILED', timeoutS: 10 });
+  const { out, result } = await call<Waited>(w, 'wait_for_condition', { session, element: 'payment FAILED', timeoutS: 10 });
   assert.equal(out.matched, true);
   assert.equal(out.condition, 'element "payment FAILED"');
   assert.match(out.detail ?? '', /^\[\d+\] .*"Payment failed".*id="error_banner"/);
@@ -43,16 +43,16 @@ test('wait_for element: a toast that appears after a delay is matched, with the 
   assert.equal(out.screenshot, null);
   assert.equal(result.content.filter((c) => c.type === 'image').length, 0);
   // The observation is the session's latest: act can name its indices.
-  const { out: acted } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(out.observation.elements, 'Payment failed') } } });
+  const { out: acted } = await call<Acted>(w, 'act_on_device', { session, action: { type: 'tap', target: { index: indexOf(out.observation.elements, 'Payment failed') } } });
   assert.equal(acted.error, null);
   await call(w, 'release_device', { session });
 });
 
-test('wait_for: a condition that never holds returns not matched after the timeout, with a fresh observation, and is no error', async (t) => {
+test('wait_for_condition: a condition that never holds returns not matched after the timeout, with a fresh observation, and is no error', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
   const started = Date.now();
-  const { out } = await call<Waited>(w, 'wait_for', { session, element: 'Never shown', timeoutS: 1, includeScreenshot: true });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, element: 'Never shown', timeoutS: 1, includeScreenshot: true });
   assert.equal(out.matched, false);
   assert.equal(out.detail, null);
   assert.ok(out.elapsedMs >= 1000 && Date.now() - started >= 1000, `elapsed ${out.elapsedMs}`);
@@ -62,44 +62,44 @@ test('wait_for: a condition that never holds returns not matched after the timeo
   await call(w, 'release_device', { session });
 });
 
-test('wait_for gone: matched once no element holds the text', async (t) => {
+test('wait_for_condition gone: matched once no element holds the text', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
   const app = w.drivers[0]!;
   app.data.pending = true;
   later(700, () => (app.data.error = 'Wrong email or password'));
-  const { out } = await call<Waited>(w, 'wait_for', { session, gone: 'Signing in', timeoutS: 10 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Signing in', timeoutS: 10 });
   assert.equal(out.matched, true);
   assert.match(out.detail ?? '', /^gone: .*Signing in/);
   assert.doesNotMatch(out.observation.elements, /Signing in/);
   // Already gone: matched at once.
-  const { out: again } = await call<Waited>(w, 'wait_for', { session, gone: 'Signing in', timeoutS: 5 });
+  const { out: again } = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Signing in', timeoutS: 5 });
   assert.equal(again.matched, true);
   assert.ok(again.elapsedMs < 1000);
   await call(w, 'release_device', { session });
 });
 
-test('wait_for log: a line of the app written after the wait began, masked; earlier and other apps\' lines do not count', async (t) => {
+test('wait_for_condition log: a line of the app written after the wait began, masked; earlier and other apps\' lines do not count', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'checkout done before'));
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: logs.decorate });
   const session = await acquire(w);
-  const { out: before } = await call<Waited>(w, 'wait_for', { session, log: 'checkout done', timeoutS: 1 });
+  const { out: before } = await call<Waited>(w, 'wait_for_condition', { session, log: 'checkout done', timeoutS: 1 });
   assert.equal(before.matched, false, 'a line from before the wait does not count');
   later(800, () => logs.append(logLine(999, 'I', 'Other', 'checkout done elsewhere')));
   later(1500, () => logs.append(logLine(APP_PID, 'I', 'Shop', `checkout done password=${PASSWORD}`)));
-  const { out } = await call<Waited>(w, 'wait_for', { session, log: 'Checkout Done', timeoutS: 10 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, log: 'Checkout Done', timeoutS: 10 });
   assert.equal(out.matched, true);
   assert.match(out.detail ?? '', /Shop: checkout done password=\*\*\*/);
   assert.doesNotMatch(JSON.stringify(out), new RegExp(PASSWORD));
   assert.ok(out.elapsedMs >= 1200, `elapsed ${out.elapsedMs}`);
   // A secret value is never matched: the line is compared masked.
   later(300, () => logs.append(logLine(APP_PID, 'I', 'Shop', `typed ${PASSWORD}`)));
-  const { out: probe } = await call<Waited>(w, 'wait_for', { session, log: PASSWORD, timeoutS: 1 });
+  const { out: probe } = await call<Waited>(w, 'wait_for_condition', { session, log: PASSWORD, timeoutS: 1 });
   assert.equal(probe.matched, false);
   await call(w, 'release_device', { session });
 });
 
-test('wait_for request: a captured request after a delay is matched; without captureNetwork the wait is refused and says how to turn it on', async (t) => {
+test('wait_for_condition request: a captured request after a delay is matched; without captureNetwork the wait is refused and says how to turn it on', async (t) => {
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}');
@@ -131,7 +131,7 @@ test('wait_for request: a captured request after a delay is matched; without cap
     runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env } } } },
   });
   const plain = await acquire(w);
-  await refused(w, 'wait_for', { session: plain, request: '/api/pay' }, /captureNetwork: true \(Android, or iOS with the user's ios-network-capture opt-in; needs mitmdump\)/);
+  await refused(w, 'wait_for_condition', { session: plain, request: '/api/pay' }, /captureNetwork: true \(Android, or iOS with the user's ios-network-capture opt-in; needs mitmdump\)/);
   await call(w, 'release_device', { session: plain });
 
   const { out: acquired } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
@@ -144,7 +144,7 @@ test('wait_for request: a captured request after a delay is matched; without cap
       await new Promise((r) => setTimeout(r, 100));
     }
   });
-  const { out } = await call<Waited>(w, 'wait_for', { session, request: '/API/pay', timeoutS: 20 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, request: '/API/pay', timeoutS: 20 });
   assert.equal(out.matched, true);
   assert.match(out.detail ?? '', /^POST http:\/\/127\.0\.0\.1:\d+\/api\/pay\?token=\*\*\* 200$/);
   assert.doesNotMatch(out.detail ?? '', /before=1/, 'a request from before the wait does not count');
@@ -152,25 +152,25 @@ test('wait_for request: a captured request after a delay is matched; without cap
   await call(w, 'release_device', { session });
 });
 
-test('wait_for takes exactly one condition', async (t) => {
+test('wait_for_condition takes exactly one condition', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  await refused(w, 'wait_for', { session }, /exactly one condition .*none was given/);
-  await refused(w, 'wait_for', { session, element: 'a', gone: 'b' }, /exactly one condition .*element and gone/);
-  const big = await w.client.callTool({ name: 'wait_for', arguments: { session, element: 'a', timeoutS: 61 } });
+  await refused(w, 'wait_for_condition', { session }, /exactly one condition .*none was given/);
+  await refused(w, 'wait_for_condition', { session, element: 'a', gone: 'b' }, /exactly one condition .*element and gone/);
+  const big = await w.client.callTool({ name: 'wait_for_condition', arguments: { session, element: 'a', timeoutS: 61 } });
   assert.equal(big.isError, true, text(big));
   await call(w, 'release_device', { session });
 });
 
-test('observe changes: one element that appears is listed as added, nothing removed, and act can name its index', async (t) => {
+test('observe_device changes: one element that appears is listed as added, nothing removed, and act_on_device can name its index', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  const { out: first } = await call<Changed>(w, 'observe', { session, includeScreenshot: false, changes: true });
+  const { out: first } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false, changes: true });
   assert.deepEqual(first.changes, { added: [], moved: [], removed: [], full: true }, 'no previous observation: the whole list');
   assert.match(first.observation.elements, /Log in/);
   const app = w.drivers[0]!;
   app.data.error = 'Wrong email or password';
-  const { out } = await call<Changed>(w, 'observe', { session, includeScreenshot: false, changes: true });
+  const { out } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false, changes: true });
   assert.equal(out.changes?.full, false);
   assert.equal(out.changes?.added.length, 1);
   assert.match(out.changes!.added[0]!, /^\[\d+\] .*"Wrong email or password"/);
@@ -180,21 +180,21 @@ test('observe changes: one element that appears is listed as added, nothing remo
   assert.match(out.observation.elements, /^Platform: Android\nApp in foreground: .*\n[\s\S]*Elements:\n/);
   assert.deepEqual(elementLines(out.observation.elements), [out.changes!.added[0]]);
   assert.match(out.observation.elements, /\(changes only: \d+ unchanged elements not repeated/);
-  const { out: acted } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(out.observation.elements, 'Wrong email') } } });
+  const { out: acted } = await call<Acted>(w, 'act_on_device', { session, action: { type: 'tap', target: { index: indexOf(out.observation.elements, 'Wrong email') } } });
   assert.equal(acted.error, null);
   // Without changes, observe is as before.
-  const { out: plain } = await call<Changed>(w, 'observe', { session, includeScreenshot: false });
+  const { out: plain } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false });
   assert.equal(plain.changes, undefined);
   assert.match(plain.observation.elements, /Log in[\s\S]*Wrong email/);
   await call(w, 'release_device', { session });
 });
 
-test('observe changes: a new screen returns the full element list and says so', async (t) => {
+test('observe_device changes: a new screen returns the full element list and says so', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  await call(w, 'observe', { session, includeScreenshot: false });
+  await call(w, 'observe_device', { session, includeScreenshot: false });
   w.drivers[0]!.goTo('home');
-  const { out } = await call<Changed>(w, 'observe', { session, includeScreenshot: false, changes: true });
+  const { out } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false, changes: true });
   assert.equal(out.changes?.full, true);
   assert.deepEqual(out.changes?.added, []);
   assert.ok(out.changes!.removed.some((l) => /"Log in"/.test(l) && !/^\[/.test(l)), 'removed lines carry no stale index');
@@ -238,49 +238,49 @@ const bannerApp = (): FakeAppSpec => ({
   },
 });
 
-test('observe changes: an element inserted before the others lists them again under their new index (moved), and act on it taps the right one', async (t) => {
+test('observe_device changes: an element inserted before the others lists them again under their new index (moved), and act_on_device on it taps the right one', async (t) => {
   const w = await world(t, {}, { app: bannerApp });
   const session = await acquire(w);
-  const { out: first } = await call<Changed>(w, 'observe', { session, includeScreenshot: false });
+  const { out: first } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false });
   const oldBeta = indexOf(first.observation.elements, 'Beta');
   const app = w.drivers[0]!;
   app.data.banner = 'New offer';
-  const { out } = await call<Changed>(w, 'observe', { session, includeScreenshot: false, changes: true });
+  const { out } = await call<Changed>(w, 'observe_device', { session, includeScreenshot: false, changes: true });
   assert.equal(out.changes?.full, false);
   assert.equal(out.changes?.added.length, 1);
   assert.match(out.changes!.added[0]!, /"New offer"/);
   assert.ok(out.changes!.moved.some((l) => /"Beta"/.test(l)), out.changes!.moved.join('\n'));
   const newBeta = indexOf(out.observation.elements, 'Beta');
   assert.notEqual(newBeta, oldBeta, 'the hierarchy was renumbered');
-  const { out: acted } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: newBeta } } });
+  const { out: acted } = await call<Acted>(w, 'act_on_device', { session, action: { type: 'tap', target: { index: newBeta } } });
   assert.equal(acted.error, null);
   const tap = app.performed.at(-1);
   assert.ok(tap?.type === 'tap' && tap.target.y >= 500 && tap.target.y < 640, `tapped Beta: ${JSON.stringify(tap)}`);
   await call(w, 'release_device', { session });
 });
 
-test('wait_for element and gone: a secret value on screen is never matched, and appears in neither condition nor detail', async (t) => {
+test('wait_for_condition element and gone: a secret value on screen is never matched, and appears in neither condition nor detail', async (t) => {
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, app: bannerApp });
   const session = await acquire(w);
   w.drivers[0]!.data.secret = true;
-  const { out } = await call<Waited>(w, 'wait_for', { session, element: PASSWORD, timeoutS: 1 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, element: PASSWORD, timeoutS: 1 });
   assert.equal(out.matched, false);
   assert.equal(out.detail, null);
   assert.equal(out.condition, 'element "***"');
   assert.doesNotMatch(JSON.stringify(out), new RegExp(PASSWORD));
-  const { out: gone } = await call<Waited>(w, 'wait_for', { session, gone: PASSWORD, timeoutS: 1 });
+  const { out: gone } = await call<Waited>(w, 'wait_for_condition', { session, gone: PASSWORD, timeoutS: 1 });
   assert.equal(gone.matched, true, 'masked, no element holds it');
   assert.equal(gone.detail, null);
   assert.equal(gone.condition, 'gone "***"');
   assert.doesNotMatch(JSON.stringify(gone), new RegExp(PASSWORD));
   // The masked text itself still matches the element.
-  const { out: masked } = await call<Waited>(w, 'wait_for', { session, element: 'Code ***', timeoutS: 1 });
+  const { out: masked } = await call<Waited>(w, 'wait_for_condition', { session, element: 'Code ***', timeoutS: 1 });
   assert.equal(masked.matched, true);
   assert.match(masked.detail ?? '', /^\[\d+\] .*Code \*\*\*/);
   await call(w, 'release_device', { session });
 });
 
-test('wait_for element: an element the list leaves out is not matched (its index would be refused by act)', async (t) => {
+test('wait_for_condition element: an element the list leaves out is not matched (its index would be refused by act_on_device)', async (t) => {
   const rows = (): FakeAppSpec => ({
     appId: SHOP_APP,
     start: 'list',
@@ -297,23 +297,23 @@ test('wait_for element: an element the list leaves out is not matched (its index
   });
   const w = await world(t, {}, { app: rows });
   const session = await acquire(w);
-  const { out } = await call<Waited>(w, 'wait_for', { session, element: 'Hidden footer', timeoutS: 1 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, element: 'Hidden footer', timeoutS: 1 });
   assert.ok(out.observation.omitted > 0, 'the list is cut');
   assert.equal(out.matched, false);
-  const { out: listed } = await call<Waited>(w, 'wait_for', { session, element: 'Row 3', timeoutS: 1 });
+  const { out: listed } = await call<Waited>(w, 'wait_for_condition', { session, element: 'Row 3', timeoutS: 1 });
   assert.equal(listed.matched, true);
-  const { out: acted } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: Number(/^\[(\d+)\]/.exec(listed.detail ?? '')![1]) } } });
+  const { out: acted } = await call<Acted>(w, 'act_on_device', { session, action: { type: 'tap', target: { index: Number(/^\[(\d+)\]/.exec(listed.detail ?? '')![1]) } } });
   assert.equal(acted.error, null);
   await call(w, 'release_device', { session });
 });
 
-test('wait_for: another call during the wait is refused as busy; release_device or a client cancel ends the wait at once', async (t) => {
+test('wait_for_condition: another call during the wait is refused as busy; release_device or a client cancel ends the wait at once', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  const waiting = w.client.callTool({ name: 'wait_for', arguments: { session, element: 'Never shown', timeoutS: 30 } });
+  const waiting = w.client.callTool({ name: 'wait_for_condition', arguments: { session, element: 'Never shown', timeoutS: 30 } });
   await new Promise((r) => setTimeout(r, 300));
-  await refused(w, 'observe', { session, includeScreenshot: false }, /busy with another observe or act call/);
-  await refused(w, 'wait_for', { session, gone: 'x' }, /busy/);
+  await refused(w, 'observe_device', { session, includeScreenshot: false }, /busy with another call/);
+  await refused(w, 'wait_for_condition', { session, gone: 'x' }, /busy/);
   const started = Date.now();
   const { out: released } = await call<{ alreadyEnded: string | null }>(w, 'release_device', { session });
   assert.equal(released.alreadyEnded, null);
@@ -326,33 +326,33 @@ test('wait_for: another call during the wait is refused as busy; release_device 
   const s2 = await acquire(w);
   const stop2 = new AbortController();
   const t0 = Date.now();
-  const pending = w.client.callTool({ name: 'wait_for', arguments: { session: s2, element: 'Never shown', timeoutS: 30 } }, { signal: stop2.signal });
+  const pending = w.client.callTool({ name: 'wait_for_condition', arguments: { session: s2, element: 'Never shown', timeoutS: 30 } }, { signal: stop2.signal });
   setTimeout(() => stop2.abort(new Error('client cancelled')), 300);
   await assert.rejects(pending);
   // The server's call ends too: the session is free again soon.
   for (let i = 0; i < 100; i++) {
-    const r = await w.client.callTool({ name: 'observe', arguments: { session: s2, includeScreenshot: false } });
+    const r = await w.client.callTool({ name: 'observe_device', arguments: { session: s2, includeScreenshot: false } });
     if (!r.isError) break;
     assert.match(text(r), /busy|still running/);
     await new Promise((r) => setTimeout(r, 50));
   }
-  const { out: obs } = await call<Observed>(w, 'observe', { session: s2, includeScreenshot: false });
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session: s2, includeScreenshot: false });
   assert.match(obs.observation.elements, /Log in/);
   assert.ok(Date.now() - t0 < 10_000);
   await call(w, 'release_device', { session: s2 });
 });
 
-test('wait_for: a wait longer than the idle timeout does not end the session (the idle timer is paused)', async (t) => {
+test('wait_for_condition: a wait longer than the idle timeout does not end the session (the idle timer is paused)', async (t) => {
   const w = await world(t, {}, { host: { idleMs: 300 } });
   const session = await acquire(w);
-  const { out } = await call<Waited>(w, 'wait_for', { session, element: 'Never shown', timeoutS: 1.5 });
+  const { out } = await call<Waited>(w, 'wait_for_condition', { session, element: 'Never shown', timeoutS: 1.5 });
   assert.equal(out.matched, false);
   assert.equal(w.releases.length, 0, 'not released during the wait');
-  await call(w, 'observe', { session, includeScreenshot: false });
+  await call(w, 'observe_device', { session, includeScreenshot: false });
   await call(w, 'release_device', { session });
 });
 
-test('wait_for request: a capture that stops ends the wait early with its problems', async (t) => {
+test('wait_for_condition request: a capture that stops ends the wait early with its problems', async (t) => {
   let proxyPort: number | undefined;
   const w = await world(t, {}, {
     driver: (app) =>
@@ -368,7 +368,7 @@ test('wait_for request: a capture that stops ends the wait early with its proble
   });
   const { out: acquired } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
   const started = Date.now();
-  await refused(w, 'wait_for', { session: acquired.session, request: '/never', timeoutS: 30 }, /network capture stopped (before|during) the wait.*mitmdump stopped on its own/);
+  await refused(w, 'wait_for_condition', { session: acquired.session, request: '/never', timeoutS: 30 }, /network capture stopped (before|during) the wait.*mitmdump stopped on its own/);
   assert.ok(Date.now() - started < 15_000, `ended early: ${Date.now() - started} ms`);
   assert.equal(proxyPort, undefined, 'the device proxy was reset');
   await call(w, 'release_device', { session: acquired.session });

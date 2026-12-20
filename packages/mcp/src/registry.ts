@@ -1,7 +1,7 @@
 /**
  * The tool registry: every MCP tool is a `ToolDefinition` with zod input and output schemas.
- * Later tools (run, trace, host-agent, diagnose) are added to `BUILTIN_TOOLS` in `tools/index.ts`;
- * `registerTools` wires each one to an `McpServer` the same way:
+ * The server's own tools are `BUILTIN_TOOLS` in `tools/index.ts`, in groups (`tools/groups.ts`);
+ * `registerTools` wires each tool of the enabled groups to an `McpServer` the same way:
  *
  * - arguments are validated against `input` with unknown keys rejected at every level, before `run`
  *   sees them (nested objects must be `z.strictObject`; registration fails otherwise);
@@ -27,6 +27,7 @@ import type { CallToolResult, ImageContent, McpServer } from '@modelcontextproto
 import { z } from 'zod';
 import { errorCode } from './errors.js';
 import type { RunService } from './runs.js';
+import { TOOL_GROUPS, type ToolGroup } from './tools/groups.js';
 
 /** Tool names: lower snake case, as the host shows them (`mcp__apollo__run_tests`). */
 export const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -52,8 +53,8 @@ export interface ToolHints {
   destructiveHint: boolean;
   /**
    * The same call again changes nothing more. For a read-only tool: and reads the same window; false
-   * when a call moves a mark the next one reads from (`since: last_read`, observe's `changes`) or
-   * counts only what happens after it starts (wait_for).
+   * when a call moves a mark the next one reads from (`since: last_read`, observe_device's `changes`)
+   * or counts only what happens after it starts (wait_for_condition).
    */
   idempotentHint: boolean;
   /** The call can make something outside this machine and its devices act: a model provider, or the app under test, which may reach the network. */
@@ -98,6 +99,8 @@ export interface ToolContext {
   addSecret(value: string): void;
   /** Names of the tools this server exposes, in registration order. */
   readonly toolNames: readonly string[];
+  /** The tool groups this server exposes (tools/groups.ts), in TOOL_GROUPS order. */
+  readonly toolGroups: readonly ToolGroup[];
   /**
    * Sends a progress notification for this call. Undefined when the client sent no `progressToken`.
    * Updates after the call has returned are dropped.
@@ -114,11 +117,19 @@ export interface ToolContext {
   attachImage(image: ToolImage): void;
 }
 
+/** Whether the server exposes the tool of this name: what a description asks before it points at a tool of another group. */
+export type HasTool = (name: string) => boolean;
+
 export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extends z.ZodObject = z.ZodObject> {
   readonly name: string;
   readonly title: string;
-  /** What the tool does and when to call it; hosts show it to the model. */
-  readonly description: string;
+  /**
+   * What the tool does and when to call it; hosts show it to the model. A function when the text
+   * points at a tool of another group: it is called once, at registration, and leaves the pointer
+   * out when the server does not expose that tool (`has`). A pointer at a tool of the same group, or
+   * of a group this one needs, can be plain text.
+   */
+  readonly description: string | ((has: HasTool) => string);
   /**
    * Arguments. Registered strict: unknown keys are an input error. The top level is made strict
    * for you; a nested object must be `z.strictObject(...)` (or `.strict()`), or registration fails.
@@ -137,6 +148,12 @@ export interface ToolDefinition<In extends z.ZodObject = z.ZodObject, Out extend
 
 /** A tool of any schema, for lists of tools. */
 export type AnyTool = ToolDefinition<z.ZodObject, z.ZodObject>;
+
+/** A tool's description on a server that exposes `toolNames` (every pointer kept when left out). */
+export function descriptionOf(tool: Pick<AnyTool, 'description'>, toolNames?: readonly string[]): string {
+  if (typeof tool.description === 'string') return tool.description;
+  return tool.description(toolNames ? (name) => toolNames.includes(name) : () => true);
+}
 
 /** Identity, for type inference of `run`'s argument and result. */
 export function defineTool<In extends z.ZodObject, Out extends z.ZodObject>(tool: ToolDefinition<In, Out>): ToolDefinition<In, Out> {
@@ -193,6 +210,8 @@ export interface ToolHost {
   log(line: string): void;
   /** Shared by every call (and every server instance of the process). */
   runs: RunService;
+  /** The enabled tool groups (`ToolContext.toolGroups`). Default: every group. */
+  toolGroups?: readonly ToolGroup[];
 }
 
 export function registerTools(server: McpServer, tools: readonly AnyTool[], host: ToolHost): void {
@@ -225,7 +244,7 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
       tool.name,
       {
         title: tool.title,
-        description: tool.description,
+        description: descriptionOf(tool, toolNames),
         inputSchema: tool.input.strict(),
         outputSchema: tool.output,
         annotations: { title: tool.title, ...tool.hints },
@@ -240,6 +259,7 @@ export function registerTools(server: McpServer, tools: readonly AnyTool[], host
           redact: host.redact,
           addSecret: host.addSecret,
           toolNames,
+          toolGroups: host.toolGroups ?? TOOL_GROUPS,
           progress: progress?.send,
           runs: host.runs,
           attachImage: (image) => {

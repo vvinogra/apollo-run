@@ -1,4 +1,4 @@
-// app_state: the session app's files, preferences, text files and read-only SQLite queries, masked.
+// get_app_state: the session app's files, preferences, text files and read-only SQLite queries, masked.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -114,13 +114,13 @@ async function sqliteBytes(): Promise<Uint8Array> {
 
 type AppState = { app: string; path: string; entries: AppDataEntry[] | null; values: { file: string; key: string; value: string | null }[] | null; text: string | null; columns: string[] | null; rows: unknown[][] | null; truncated: boolean; warnings: string[] };
 
-test('app_state prefs after login: keys listed, the token and secrets masked', async (t) => {
+test('get_app_state prefs after login: keys listed, the token and secrets masked', async (t) => {
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, {
     env: { APP_PASSWORD: PASSWORD_VALUE },
     driver: fakeData({ 'shared_prefs/auth.xml': AUTH_XML, 'shared_prefs/settings.xml': '<map><string name="theme">dark</string></map>' }),
   });
   const session = await acquire(w, { app: SHOP_APP, env: 'dev' });
-  const { out } = await call<AppState>(w, 'app_state', { session, kind: 'prefs' });
+  const { out } = await call<AppState>(w, 'get_app_state', { session, kind: 'prefs' });
   const byKey = Object.fromEntries(out.values!.map((v) => [v.key, v.value]));
   assert.deepEqual(Object.keys(byKey).sort(), ['auth_token', 'launches', 'note', 'nothing', 'onboarded', 'tags', 'theme', 'user_email']);
   assert.equal(byKey['auth_token'], '***');
@@ -128,74 +128,74 @@ test('app_state prefs after login: keys listed, the token and secrets masked', a
   assert.equal(byKey['user_email'], 'ada@example.com');
   assert.match(byKey['note']!, /password=\*\*\*/);
   assert.doesNotMatch(JSON.stringify(out), new RegExp(`${JWT}|hunter2|${PASSWORD_VALUE}`));
-  const one = await call<AppState>(w, 'app_state', { session, kind: 'prefs', path: 'settings' });
+  const one = await call<AppState>(w, 'get_app_state', { session, kind: 'prefs', path: 'settings' });
   assert.equal(one.out.path, 'shared_prefs/settings.xml');
   assert.deepEqual(one.out.values!.map((v) => v.key), ['theme']);
 });
 
-test('app_state files, text file and path refusals', async (t) => {
+test('get_app_state files, text file and path refusals', async (t) => {
   const w = await world(t, {}, { driver: fakeData({ 'files/log.txt': `line one\nAuthorization: Bearer abcdefghij123\n${'x'.repeat(100)}`, 'files/blob.bin': new Uint8Array([0, 1, 2]), 'shared_prefs/a.xml': '<map/>' }) });
   const session = await acquire(w);
-  const root = await call<AppState>(w, 'app_state', { session, kind: 'files' });
+  const root = await call<AppState>(w, 'get_app_state', { session, kind: 'files' });
   assert.deepEqual(root.out.entries!.map((e) => e.name).sort(), ['files', 'shared_prefs']);
-  const text = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/log.txt', maxBytes: 70 });
+  const text = await call<AppState>(w, 'get_app_state', { session, kind: 'file', path: 'files/log.txt', maxBytes: 70 });
   assert.match(text.out.text!, /^line one\nAuthorization: \*\*\* \*\*\*\n/);
   assert.equal(text.out.truncated, true);
   assert.deepEqual(text.out.warnings, ['the file is longer than maxBytes (70): raise maxBytes (at most 1048576)'], 'a cut file says which parameter gets the rest');
-  const whole = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/log.txt' });
+  const whole = await call<AppState>(w, 'get_app_state', { session, kind: 'file', path: 'files/log.txt' });
   assert.equal(whole.out.truncated, false);
   assert.deepEqual(whole.out.warnings, []);
-  const bin = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/blob.bin' });
+  const bin = await call<AppState>(w, 'get_app_state', { session, kind: 'file', path: 'files/blob.bin' });
   assert.equal(bin.out.text, null);
   assert.match(bin.out.warnings.join('; '), /binary/);
-  await refused(w, 'app_state', { session, kind: 'file', path: '../other/x' }, /invalid app data path/);
-  await refused(w, 'app_state', { session, kind: 'file', path: '/data/data/x' }, /invalid app data path/);
-  await refused(w, 'app_state', { session, kind: 'file', path: 'files/missing.txt' }, /no file/);
-  await refused(w, 'app_state', { session, kind: 'file' }, /needs path/);
+  await refused(w, 'get_app_state', { session, kind: 'file', path: '../other/x' }, /invalid app data path/);
+  await refused(w, 'get_app_state', { session, kind: 'file', path: '/data/data/x' }, /invalid app data path/);
+  await refused(w, 'get_app_state', { session, kind: 'file', path: 'files/missing.txt' }, /no file/);
+  await refused(w, 'get_app_state', { session, kind: 'file' }, /needs path/);
 });
 
-test('app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused', async (t) => {
+test('get_app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused', async (t) => {
   const db = await sqliteBytes();
   const w = await world(t, {}, { driver: fakeData({ 'databases/app.db': db }) });
   const session = await acquire(w);
-  const tables = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db' });
+  const tables = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db' });
   assert.equal(tables.out.path, 'databases/app.db');
   assert.deepEqual(tables.out.rows, [['cart', 'table'], ['users', 'table']]);
-  const users = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'databases/app.db', query: 'SELECT id, email, session_token, avatar FROM users ORDER BY id' });
+  const users = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'databases/app.db', query: 'SELECT id, email, session_token, avatar FROM users ORDER BY id' });
   assert.deepEqual(users.out.columns, ['id', 'email', 'session_token', 'avatar']);
   assert.deepEqual(users.out.rows, [[1, 'ada@example.com', '***', '<blob 2 bytes>'], [2, 'bob@example.com', '***', null]]);
-  const cart = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart', limit: 200 });
+  const cart = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart', limit: 200 });
   assert.equal(cart.out.rows!.length, 200);
   assert.equal(cart.out.truncated, true);
   assert.deepEqual(cart.out.warnings, ['more rows than limit (200): page with LIMIT and OFFSET in query, or narrow it with WHERE'], 'at the largest limit: page in the query');
-  const some = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart' });
+  const some = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart' });
   assert.equal(some.out.rows!.length, 50);
   assert.deepEqual(some.out.warnings, ['more rows than limit (50): raise limit (at most 200), or page with LIMIT and OFFSET in query, or narrow it with WHERE']);
-  const paged = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart LIMIT 10 OFFSET 50' });
+  const paged = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM cart LIMIT 10 OFFSET 50' });
   assert.equal(paged.out.rows!.length, 10);
   assert.equal(paged.out.truncated, false, 'the paging the warning names works');
   assert.deepEqual(paged.out.warnings, []);
-  const info = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'PRAGMA table_info(users)' });
+  const info = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'PRAGMA table_info(users)' });
   assert.ok(info.out.rows!.some((r) => r.includes('email')));
-  await refused(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'DELETE FROM users' }, /query refused: it starts with DELETE/);
-  await refused(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT 1; DROP TABLE users' }, /more than one statement/);
-  await refused(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM nope' }, /query failed: no such table/);
+  await refused(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'DELETE FROM users' }, /query refused: it starts with DELETE/);
+  await refused(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT 1; DROP TABLE users' }, /more than one statement/);
+  await refused(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT * FROM nope' }, /query failed: no such table/);
   // users has a secret column (session_token), so every expression column of this database is masked.
-  const again = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT count(*) AS n FROM users' });
+  const again = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT count(*) AS n FROM users' });
   assert.deepEqual(again.out.rows, [['***']]);
   assert.match(again.out.warnings.join('; '), /the database has a column named like a secret/);
 });
 
-test('app_state on a release build says it needs a debuggable build', async (t) => {
+test('get_app_state on a release build says it needs a debuggable build', async (t) => {
   const w = await world(t, {}, { driver: fakeData({ 'shared_prefs/a.xml': '<map/>' }, { debuggable: false }) });
   const session = await acquire(w);
-  await refused(w, 'app_state', { session, kind: 'prefs' }, /needs a debuggable build of com\.example\.shop/);
+  await refused(w, 'get_app_state', { session, kind: 'prefs' }, /needs a debuggable build of com\.example\.shop/);
 });
 
-test('app_state on a driver without app data access is refused as not supported', async (t) => {
+test('get_app_state on a driver without app data access is refused as not supported', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  await refused(w, 'app_state', { session, kind: 'files' }, /not supported on this device/);
+  await refused(w, 'get_app_state', { session, kind: 'files' }, /not supported on this device/);
 });
 
 /** A SQLite file built by `sql`, its main file and (WAL mode, not checkpointed) its -wal. */
@@ -221,7 +221,7 @@ async function sqliteFiles(sql: string, opts: { walSql?: string } = {}): Promise
   }
 }
 
-test('app_state db masks by origin column (aliases) and key/value rows whose key names a secret', async (t) => {
+test('get_app_state db masks by origin column (aliases) and key/value rows whose key names a secret', async (t) => {
   const { db } = await sqliteFiles(`CREATE TABLE users (id INTEGER, email TEXT, password TEXT);
     INSERT INTO users VALUES (1, 'ada@example.com', 'hunter2');
     CREATE TABLE catalystLocalStorage (key TEXT PRIMARY KEY, value TEXT);
@@ -230,14 +230,14 @@ test('app_state db masks by origin column (aliases) and key/value rows whose key
     INSERT INTO settings VALUES ('pin_otp', 123456), ('volume', 7);`);
   const w = await world(t, {}, { driver: fakeData({ 'databases/app.db': db }) });
   const session = await acquire(w);
-  const alias = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT email AS e, password AS p, password AS "x y" FROM users' });
+  const alias = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT email AS e, password AS p, password AS "x y" FROM users' });
   assert.deepEqual(alias.out.columns, ['e', 'p', 'x y']);
   assert.deepEqual(alias.out.rows, [['ada@example.com', '***', '***']]);
-  const kv = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT key, value FROM catalystLocalStorage ORDER BY key' });
+  const kv = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT key, value FROM catalystLocalStorage ORDER BY key' });
   assert.deepEqual(kv.out.rows, [['auth_token', '***'], ['theme', 'dark'], ['user', '{"name":"ada","refresh_token":"***"}']]);
-  const aliasedKv = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT key AS k2, value AS v FROM catalystLocalStorage WHERE key = \'auth_token\'' });
+  const aliasedKv = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT key AS k2, value AS v FROM catalystLocalStorage WHERE key = \'auth_token\'' });
   assert.deepEqual(aliasedKv.out.rows, [['auth_token', '***']]);
-  const settings = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT name, val FROM settings ORDER BY name' });
+  const settings = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT name, val FROM settings ORDER BY name' });
   assert.deepEqual(settings.out.rows, [['pin_otp', '***'], ['volume', 7]]);
   assert.doesNotMatch(JSON.stringify([alias.out, kv.out, aliasedKv.out, settings.out]), /hunter2|opaque-abc|rt-1|123456/);
 });
@@ -256,17 +256,17 @@ test('expressionsSecret: by the query text or any secret column of the schema (o
   assert.equal(expressionsSecret('PRAGMA table_info(users)', ['password']), false);
 });
 
-test('app_state db reads a WAL-mode database with its -wal, and says the copy may be inconsistent', async (t) => {
+test('get_app_state db reads a WAL-mode database with its -wal, and says the copy may be inconsistent', async (t) => {
   const { db, wal } = await sqliteFiles('CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);', { walSql: 'INSERT INTO t VALUES (2);' });
   assert.ok(wal && wal.length > 0);
   const w = await world(t, {}, { driver: fakeData({ 'databases/app.db': db, 'databases/app.db-wal': wal }) });
   const session = await acquire(w);
-  const out = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT x FROM t ORDER BY x' });
+  const out = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: 'SELECT x FROM t ORDER BY x' });
   assert.deepEqual(out.out.rows, [[1], [2]]);
   assert.match(out.out.warnings.join('; '), /copied one after the other/);
   const noWal = await world(t, {}, { driver: fakeData({ 'databases/app.db': db }) });
   const s2 = await acquire(noWal);
-  const without = await call<AppState>(noWal, 'app_state', { session: s2, kind: 'db', path: 'app.db', query: 'SELECT x FROM t ORDER BY x' });
+  const without = await call<AppState>(noWal, 'get_app_state', { session: s2, kind: 'db', path: 'app.db', query: 'SELECT x FROM t ORDER BY x' });
   assert.deepEqual(without.out.rows, [[1]]);
   assert.deepEqual(without.out.warnings, []);
 });
@@ -297,16 +297,16 @@ test('a runaway query is stopped by the timeout or an abort, off the main thread
   }
 });
 
-test('app_state prefs on iOS refuses a plist cut at the size limit', async (t) => {
+test('get_app_state prefs on iOS refuses a plist cut at the size limit', async (t) => {
   const big = serializeXmlPlist({ blob: 'x'.repeat(300 * 1024) });
   const w = await world(t, { '.apollo/env/dev.yaml': `app:\n  ios: ${SHOP_APP}\n` }, {
     devices: [{ id: 'SIM-1', platform: 'ios', kind: 'simulator', name: 'iPhone 15', osVersion: '17.5', state: 'ready' }],
     driver: fakeData({ [`Library/Preferences/${SHOP_APP}.plist`]: big, 'Library/Preferences/bad.plist': 'bplist00garbage' }),
   });
   const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
-  await refused(w, 'app_state', { session, kind: 'prefs' }, /larger than 256 KiB, and a cut plist cannot be parsed/);
-  await refused(w, 'app_state', { session, kind: 'prefs', path: 'bad' }, /could not be read as a plist/);
-  await refused(w, 'app_state', { session, kind: 'file', path: 'Library/Preferences/bad.plist', maxBytes: 10 }, /binary plist larger than maxBytes/);
+  await refused(w, 'get_app_state', { session, kind: 'prefs' }, /larger than 256 KiB, and a cut plist cannot be parsed/);
+  await refused(w, 'get_app_state', { session, kind: 'prefs', path: 'bad' }, /could not be read as a plist/);
+  await refused(w, 'get_app_state', { session, kind: 'file', path: 'Library/Preferences/bad.plist', maxBytes: 10 }, /binary plist larger than maxBytes/);
 });
 
 test('maskXmlSecrets masks SharedPreferences entries and plist values named by a secret, in any text', () => {
@@ -343,55 +343,55 @@ test('maskXmlSecrets masks SharedPreferences entries and plist values named by a
   assert.ok(performance.now() - t0 < 1000, `took ${performance.now() - t0} ms`);
 });
 
-test('app_state file masks secrets of a SharedPreferences XML and an XML plist read as text', async (t) => {
+test('get_app_state file masks secrets of a SharedPreferences XML and an XML plist read as text', async (t) => {
   const plist = serializeXmlPlist({ refreshToken: 'rt-very-secret', user: 'ada' });
   const w = await world(t, {}, { driver: fakeData({ 'shared_prefs/auth.xml': AUTH_XML, 'files/session.plist': plist }) });
   const session = await acquire(w);
-  const prefs = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'shared_prefs/auth.xml' });
+  const prefs = await call<AppState>(w, 'get_app_state', { session, kind: 'file', path: 'shared_prefs/auth.xml' });
   assert.doesNotMatch(prefs.out.text!, /eyJhbGci|hunter2/);
   assert.match(prefs.out.text!, /<string name="auth_token">\*\*\*<\/string>/);
   assert.match(prefs.out.text!, /ada@example\.com/);
-  const cut = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'shared_prefs/auth.xml', maxBytes: 120 });
+  const cut = await call<AppState>(w, 'get_app_state', { session, kind: 'file', path: 'shared_prefs/auth.xml', maxBytes: 120 });
   assert.equal(cut.out.truncated, true);
   assert.doesNotMatch(cut.out.text!, /eyJ/);
-  const p = await call<AppState>(w, 'app_state', { session, kind: 'file', path: 'files/session.plist' });
+  const p = await call<AppState>(w, 'get_app_state', { session, kind: 'file', path: 'files/session.plist' });
   assert.doesNotMatch(p.out.text!, /rt-very-secret/);
   assert.match(p.out.text!, /<string>ada<\/string>/);
 });
 
-test('app_state prefs without path leaves out a file whose name cannot be read, with a note', async (t) => {
+test('get_app_state prefs without path leaves out a file whose name cannot be read, with a note', async (t) => {
   const w = await world(t, {}, { driver: fakeData({ 'shared_prefs/a.xml': '<map><string name="theme">dark</string></map>' }, { extra: [{ name: 'odd name.xml', type: 'file', size: 10, modified: null }] }) });
   const session = await acquire(w);
-  const all = await call<AppState>(w, 'app_state', { session, kind: 'prefs' });
+  const all = await call<AppState>(w, 'get_app_state', { session, kind: 'prefs' });
   assert.deepEqual(all.out.values!.map((v) => [v.key, v.value]), [['theme', 'dark']]);
   assert.match(all.out.warnings.join('; '), /left out 1 file that could not be read: odd name\.xml/);
-  await refused(w, 'app_state', { session, kind: 'prefs', path: 'odd name' }, /invalid app data path/);
+  await refused(w, 'get_app_state', { session, kind: 'prefs', path: 'odd name' }, /invalid app data path/);
 });
 
-test('app_state db masks expression columns when the query names a secret; a database over the limit is refused before it is copied', async (t) => {
+test('get_app_state db masks expression columns when the query names a secret; a database over the limit is refused before it is copied', async (t) => {
   const { db } = await sqliteFiles(`CREATE TABLE users (id INTEGER, email TEXT, password TEXT, token TEXT);
     INSERT INTO users VALUES (1, 'ada@example.com', 'hunter2', 'tok-abc');`);
   const { db: plainDb } = await sqliteFiles(`CREATE TABLE people (id INTEGER, email TEXT); INSERT INTO people VALUES (1, 'ada@example.com');`);
   const reads: string[] = [];
   const w = await world(t, {}, { driver: fakeData({ 'databases/app.db': db, 'databases/plain.db': plainDb, 'databases/big.db': db }, { sizes: { 'databases/big.db': MAX_DB_BYTES + 1 }, reads }) });
   const session = await acquire(w);
-  const expr = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: "SELECT token || '' AS t, substr(password, 1, 99) AS v, unicode(password) AS c, email FROM users" });
+  const expr = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: "SELECT token || '' AS t, substr(password, 1, 99) AS v, unicode(password) AS c, email FROM users" });
   assert.deepEqual(expr.out.rows, [['***', '***', '***', 'ada@example.com']]);
   assert.match(expr.out.warnings.join('; '), /expression columns .* are masked/);
   // Leave out the random session id: it can hold "104" (unicode('h') of hunter2) by chance.
   assert.doesNotMatch(JSON.stringify({ ...expr.out, session: undefined }), /hunter2|tok-abc|104/);
   // A query that names no secret still reaches one through * and renamed CTE columns: the schema has
   // secret columns, so every expression column is masked.
-  const cte = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: "WITH t(a, b, c, d) AS (SELECT * FROM users) SELECT c || '' AS v, upper(b) AS e, b FROM t" });
+  const cte = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'app.db', query: "WITH t(a, b, c, d) AS (SELECT * FROM users) SELECT c || '' AS v, upper(b) AS e, b FROM t" });
   assert.deepEqual(cte.out.rows, [['***', '***', 'ada@example.com']]);
   assert.match(cte.out.warnings.join('; '), /the database has a column named like a secret, so the query's expression columns .* are masked/);
   assert.doesNotMatch(JSON.stringify(cte.out), /hunter2|tok-abc/);
   // A database without a secret column keeps its expressions readable.
-  const plain = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'plain.db', query: "SELECT upper(email) AS e FROM people" });
+  const plain = await call<AppState>(w, 'get_app_state', { session, kind: 'db', path: 'plain.db', query: "SELECT upper(email) AS e FROM people" });
   assert.deepEqual(plain.out.rows, [['ADA@EXAMPLE.COM']]);
   assert.deepEqual(plain.out.warnings, []);
   reads.length = 0;
-  await refused(w, 'app_state', { session, kind: 'db', path: 'big.db' }, /larger than 64 MiB/);
+  await refused(w, 'get_app_state', { session, kind: 'db', path: 'big.db' }, /larger than 64 MiB/);
   assert.deepEqual(reads, [], 'the database was not copied');
 });
 

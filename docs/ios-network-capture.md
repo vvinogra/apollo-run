@@ -1,12 +1,12 @@
 # Capturing an iOS app's network traffic
 
 In host mode (an agent driving the device through the MCP server), `acquire_device` with
-`captureNetwork: true` lets the agent list the app's HTTP(S) requests with the `network` tool, and,
-with a second opt-in, make them fail with `network_fault`. On Android this works with no setup
+`captureNetwork: true` lets the agent list the app's HTTP(S) requests with the `get_network_requests` tool, and,
+with a second opt-in, make them fail with `set_network_faults`. On Android this works with no setup
 beyond mitmproxy. On iOS it is **off unless you turn it on**, because it needs a certificate that
 can read the app's HTTPS traffic, and on a real iPhone a few manual steps.
 
-Nothing in this guide is needed to drive an iOS app with `observe` and `act`. Skip it if you
+Nothing in this guide is needed to drive an iOS app with `observe_device` and `act_on_device`. Skip it if you
 don't need the app's requests.
 
 - [What happens](#what-happens)
@@ -40,7 +40,7 @@ headers or bodies, and nothing of the raw capture stays on disk after the sessio
 
 ## 1. Prerequisites
 
-- macOS with Xcode (for simulators) and apollo's iOS driver set up (`diagnose` checks both).
+- macOS with Xcode (for simulators) and apollo's iOS driver set up (`diagnose_setup` checks both).
 - mitmproxy 10.1 or newer:
 
   ```bash
@@ -73,7 +73,7 @@ Without the opt-in, `acquire_device { captureNetwork: true }` on an iOS device i
 message names `ios-network-capture` and this guide, and the device is given back. Acquiring
 without `captureNetwork` works as before.
 
-Check the setup: ask the agent to call `diagnose`, or run `apollo-run doctor`.
+Check the setup: ask the agent to call `diagnose_setup`, or run `apollo-run doctor`.
 
 ## 3. Simulator
 
@@ -89,7 +89,7 @@ Check the setup: ask the agent to call `diagnose`, or run `apollo-run doctor`.
    agent release the device and acquire it again.
 
 The result's `networkSetup` has `mode: "simulator"`, what was done, and how to undo it. Use the app;
-`network` lists its requests.
+`get_network_requests` lists its requests.
 
 mitmproxy's local capture matches a process when its executable's **path contains** the given
 text (not an exact name). apollo gives it `<YourApp>.app/<CFBundleExecutable>` (for example
@@ -124,11 +124,11 @@ Once per Mac and iPhone, install mitmproxy's certificate. Then, each session, se
    again.
 5. **Trust it (first time only).** **Settings > General > About > Certificate Trust Settings**,
    turn on full trust for **mitmproxy**, **Continue**.
-6. Use the app; `network` lists its requests.
+6. Use the app; `get_network_requests` lists its requests.
 7. **After the session, turn the proxy off**: **Settings > Wi-Fi > (i) > Configure Proxy > Off**.
    Once mitmdump stops, the iPhone has no internet through that proxy. `release_device` reminds
    you (its `reminder` field), but it cannot change the iPhone's settings. If mitmdump stops on
-   its own during the session, `network` says so and repeats these undo steps: nothing on the
+   its own during the session, `get_network_requests` says so and repeats these undo steps: nothing on the
    iPhone was reset.
 
 While the session runs, mitmdump listens on **all of your Mac's network interfaces** (`0.0.0.0`)
@@ -160,7 +160,7 @@ connect.
 
 ## 5. Network faults (optional)
 
-With `network-faults` in `allow:` as well, `network_fault` makes the session's requests fail, on
+With `network-faults` in `allow:` as well, `set_network_faults` makes the session's requests fail, on
 Android and iOS alike:
 
 ```json
@@ -185,7 +185,7 @@ alone (simulator only) matches requests whose URL contains it. Each rule also ma
 when given, and does one of: `status` (and/or `body`, answered without contacting the server), `drop: true` (no
 response), or `delayMs` (at most 60 s, before the request goes through or the fault applies). Up
 to 20 rules, first match wins. Each call replaces the rules, `[]` clears them, and
-`release_device` clears them too. `network` lists the active rules (`faults`) and marks each
+`release_device` clears them too. `get_network_requests` lists the active rules (`faults`) and marks each
 request a rule changed (`faulted: true`).
 
 ## 6. Undo everything
@@ -214,4 +214,4 @@ request a rule changed (`faulted: true`).
 | Real iPhone: no requests at all | The proxy is off or wrong on the iPhone (step 2); the network isolates devices (try a phone hotspot or home Wi-Fi); or the macOS firewall blocks incoming connections to mitmdump. Opening http://mitm.it in Safari shows the certificate page only when the proxy works. |
 | Requests listed with status 0, or the app shows TLS / connection errors | The certificate is not trusted (iPhone steps 3-5; on a simulator, acquire again to re-add it), or the app **pins its certificates**: pinned connections refuse mitmproxy's certificate by design. Use a debug build without pinning to capture them. |
 | The iPhone has no internet after a session | The Wi-Fi proxy is still set: **Settings > Wi-Fi > (i) > Configure Proxy > Off**. |
-| `network` says the capture stopped | mitmdump exited. `release_device`, then `acquire_device` again. |
+| `get_network_requests` says the capture stopped | mitmdump exited. `release_device`, then `acquire_device` again. |

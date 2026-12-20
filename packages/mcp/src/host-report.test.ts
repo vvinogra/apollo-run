@@ -47,13 +47,13 @@ test('export_bug_report: after a crash the report holds the device, steps, crash
     },
   });
   const session = await acquire(w);
-  const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const { out: obs } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   const el = obs.observation.elements;
-  await call(w, 'record', { session, command: 'start' });
-  await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } } });
-  await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } } });
-  await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(el, 'Log in') } } });
-  await call(w, 'record', { session, command: 'stop' });
+  await call(w, 'record_screen', { session, command: 'start' });
+  await call(w, 'act_on_device', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } } });
+  await call(w, 'act_on_device', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } } });
+  await call(w, 'act_on_device', { session, action: { type: 'tap', target: { index: indexOf(el, 'Log in') } } });
+  await call(w, 'record_screen', { session, command: 'stop' });
   await logs.append(
     logLine(APP_PID, 'W', 'Auth', `retrying login password=${PASSWORD} for ${EMAIL}`) +
       logLine(APP_PID, 'E', 'Auth', `token ${PASSWORD} rejected`) +
@@ -65,7 +65,7 @@ test('export_bug_report: after a crash the report holds the device, steps, crash
       logLine(APP_PID, 'E', 'AndroidRuntime', '\tat com.example.shop.Cart.total(Cart.kt:42)'),
   );
   // The agent's own `since: last_logs` mark is not moved by the report.
-  await call(w, 'logs', { session, since: 'session' });
+  await call(w, 'get_app_logs', { session, since: 'session' });
   await logs.append(logLine(APP_PID, 'E', 'Shop', 'after the logs call'));
 
   const leaks = (r: CallResult | string): boolean => (typeof r === 'string' ? r : JSON.stringify(r)).includes(PASSWORD);
@@ -91,7 +91,7 @@ test('export_bug_report: after a crash the report holds the device, steps, crash
   const png = await readFile(path.join(w.root, out.screenshot!));
   assert.deepEqual([...png.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 
-  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
+  const { out: rest } = await call<{ lines: string[] }>(w, 'get_app_logs', { session, since: 'last_read' });
   assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['after the logs call']);
 
   // The same title again: the next free name, nothing replaced.
@@ -218,11 +218,11 @@ test('export_bug_report: leaves the agent\'s logs mark (since: last_logs) as it 
   const session = await acquire(w);
   // No logs call yet: the report reads the log, and last_logs still returns everything since the session began.
   await call(w, 'export_bug_report', { session, title: 'Marks', file: 'marks-1.md' });
-  const { out: all } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
+  const { out: all } = await call<{ lines: string[] }>(w, 'get_app_logs', { session, since: 'last_read' });
   assert.deepEqual(all.lines.map((l) => l.replace(/^.*: /, '')), ['first']);
   await logs.append(logLine(APP_PID, 'E', 'Shop', 'second'));
   await call(w, 'export_bug_report', { session, title: 'Marks', file: 'marks-2.md' });
-  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
+  const { out: rest } = await call<{ lines: string[] }>(w, 'get_app_logs', { session, since: 'last_read' });
   assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['second']);
   await call(w, 'release_device', { session });
 });
@@ -278,9 +278,9 @@ test('export_bug_report: refused as busy while another call of the session runs,
       }),
   });
   const session = await acquire(w);
-  const pending = call(w, 'record', { session, command: 'start' });
+  const pending = call(w, 'record_screen', { session, command: 'start' });
   await until('the driver start', () => starts === 1);
-  await refused(w, 'export_bug_report', { session, title: 'Busy' }, /is busy with record start; wait for it, then export_bug_report/);
+  await refused(w, 'export_bug_report', { session, title: 'Busy' }, /is busy with record_screen start; wait for it, then export_bug_report/);
   await assert.rejects(stat(path.join(w.root, '.apollo', 'reports')), /ENOENT/);
   started!();
   await pending;

@@ -156,6 +156,55 @@ for (const client of CLIENT_IDS) {
   }
 }
 
+/** The server command with `--tools <groups>`, as `apollo-run mcp install --tools` passes it. */
+const withTools = (groups: string): ServerCommand => ({ command: SERVER.command, args: [...SERVER.args, '--tools', groups] });
+
+for (const client of CLIENT_IDS) {
+  test(`${client}: an entry with --tools is written as given, updated to another selection with every other byte kept, and uninstalled whatever its --tools`, async (t) => {
+    const box = sandbox(t);
+    const file = MCP_CLIENTS[client].configPath('user', box.env);
+    const toml = MCP_CLIENTS[client].format.kind === 'toml';
+    const original = toml
+      ? '# mine\nmodel = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\n'
+      : `${JSON.stringify({ theme: 'dark', [client === 'vscode' ? 'servers' : 'mcpServers']: { other: { command: 'other', args: ['x'] } } }, null, 2)}\n`;
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, original);
+    /** The entry's arguments, read back from the file. */
+    const args = (): string[] =>
+      toml ? [.../^args = \[(.*)\]$/m.exec(read(file).slice(read(file).indexOf('[mcp_servers.apollo]')))![1]!.matchAll(/"([^"]*)"/g)].map((m) => m[1]!) : (jsonEntry(client, file) as { args: string[] }).args;
+    // A client that expands ${workspaceFolder} gets --workspace after the server's own arguments.
+    const expected = (server: ServerCommand): string[] => [...server.args, ...EXPECTED_ARGS(client, 'user').slice(SERVER.args.length)];
+
+    const first = await installMcpServer(box.opts(client, { server: withTools('tests') }));
+    assert.equal(first.files[0]?.action, 'updated');
+    assert.deepEqual(args(), expected(withTools('tests')));
+    assert.ok(first.files[0]?.preview.some((line) => line.startsWith('+') && line.includes('--tools')), 'the preview shows the flag');
+    const narrowed = read(file);
+    assert.equal((await installMcpServer(box.opts(client, { server: withTools('tests') }))).files[0]?.action, 'unchanged');
+
+    // Another selection: only the list changes.
+    const dry = await installMcpServer(box.opts(client, { server: withTools('tests,device'), dryRun: true }));
+    assert.equal(dry.files[0]?.action, 'updated');
+    assert.equal(read(file), narrowed, 'a dry run writes nothing');
+    const second = await installMcpServer(box.opts(client, { server: withTools('tests,device') }));
+    assert.equal(second.files[0]?.action, 'updated');
+    assert.equal(read(file), narrowed.replace('"tests"', '"tests,device"'), 'every other byte is unchanged');
+
+    // Every group: the entry as an install without --tools writes it.
+    const all = await installMcpServer(box.opts(client));
+    assert.equal(all.files[0]?.action, 'updated');
+    assert.deepEqual(args(), expected(SERVER));
+    assert.ok(!read(file).includes('--tools'));
+
+    // Uninstall finds the entry by its name: the file is as it was before the first install.
+    await installMcpServer(box.opts(client, { server: withTools('device,debug') }));
+    assert.deepEqual(args(), expected(withTools('device,debug')));
+    const removed = await uninstallMcpServer(box.opts(client));
+    assert.equal(removed.files[0]?.action, 'removed');
+    assert.equal(read(file), original);
+  });
+}
+
 for (const client of CLIENT_IDS) {
   test(`${client}: a malformed config is an error and is not written`, async (t) => {
     const box = sandbox(t);
@@ -622,8 +671,8 @@ test('host-mode skills name only real tools, and use the debugging tools', () =>
   const dir = bundledSkillsDir();
   const tools = new Set(BUILTIN_TOOLS.map((t) => t.name));
   const uses: Record<string, string[]> = {
-    'apollo-reproduce-bug': ['wait_for', 'network_fault', 'app_state', 'perf', 'record', 'export_bug_report', 'save_as_test', 'logs', 'network'],
-    'apollo-fix-app': ['wait_for', 'network_fault', 'app_state', 'perf', 'export_bug_report', 'install_app', 'logs', 'network'],
+    'apollo-reproduce-bug': ['wait_for_condition', 'set_network_faults', 'get_app_state', 'get_app_performance', 'record_screen', 'export_bug_report', 'save_as_test', 'get_app_logs', 'get_network_requests'],
+    'apollo-fix-app': ['wait_for_condition', 'set_network_faults', 'get_app_state', 'get_app_performance', 'export_bug_report', 'install_app', 'get_app_logs', 'get_network_requests'],
   };
   for (const [name, expected] of Object.entries(uses)) {
     const text = read(path.join(dir, name, 'SKILL.md'));
@@ -631,8 +680,8 @@ test('host-mode skills name only real tools, and use the debugging tools', () =>
       assert.ok(tools.has(tool), `${tool} is a tool`);
       assert.match(text, new RegExp(`\`${tool}[\` ]`), `${name} uses ${tool}`);
     }
-    // A call written as `name { session, ... }` must name a tool the server has (act's actions
-    // are written without a session).
+    // A call written as `name { session, ... }` must name a tool the server has (act_on_device's
+    // actions are written without a session).
     for (const m of text.matchAll(/`([a-z][a-z_]+) \{ session\b/g)) assert.ok(tools.has(m[1]!), `${name}: ${m[1]} is a tool`);
   }
 });

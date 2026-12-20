@@ -211,7 +211,7 @@ session read the id from the build (the APK's package name, the bundle id in the
 `.ipa`'s `Info.plist`). With both set, the install checks that the build is that app.
 
 `symbols:` names the build's debug symbols per platform, resolved like `app_file`: Android the
-R8 / ProGuard `mapping.txt`, iOS the `<App>.app.dSYM` directory. The MCP host agent's `logs` maps
+R8 / ProGuard `mapping.txt`, iOS the `<App>.app.dSYM` directory. The MCP host agent's `get_app_logs` maps
 crash stack traces back to the original classes, methods and lines with them (iOS through `atos`,
 macOS only). Without it they are looked for next to `app_file`: `mapping.txt` in the same
 directory, Gradle's `build/outputs/mapping/<variant>/mapping.txt` for an APK under

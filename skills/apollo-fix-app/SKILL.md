@@ -1,6 +1,6 @@
 ---
 name: apollo-fix-app
-description: Fix a mobile app bug and prove the fix on a device through the apollo MCP server's host-mode tools - change the code, rebuild, install_app, re-check the screen, logs, network, stored data and performance (wait_for, network_fault, app_state, perf), then run the regression test. Use for "fix this crash and check it on the emulator", "the login button does nothing, fix it", or after apollo-reproduce-bug found the cause.
+description: Fix a mobile app bug and prove the fix on a device through the apollo MCP server's host-mode tools - change the code, rebuild, install_app, re-check the screen, logs, network, stored data and performance (wait_for_condition, set_network_faults, get_app_state, get_app_performance), then run the regression test. Use for "fix this crash and check it on the emulator", "the login button does nothing, fix it", or after apollo-reproduce-bug found the cause.
 license: Apache-2.0
 ---
 
@@ -48,7 +48,7 @@ and stop: a fix in the app that hides a server error is not a fix.
    minutes without a host tool call, so `release_device` before a long build (or expect
    that release) and acquire the device again afterwards.
 2. In the host session (`acquire_device` again if you released it, with `captureNetwork: true` again
-   if you will need `network` or `network_fault`), `install_app { file }` with the
+   if you will need `get_network_requests` or `set_network_faults`), `install_app { file }` with the
    build's path relative to the workspace root. For a release or minified build, add `symbols`
    (its `mapping.txt` or `.app.dSYM`) so any crash comes back with source names and lines. Without `file` it installs the env's `app_file`.
    It launches the app after installing (`launch: false` to only install); `clearState: true`
@@ -60,24 +60,24 @@ and stop: a fix in the app that hides a server error is not a fix.
 
 ### 4. Check on the device
 
-Repeat the reproduction steps with `observe` and `act`. Where the app answers later, use
-`wait_for` (`{ element: "Order placed" }`, `{ gone: "Loading" }`) rather than observing in a loop.
+Repeat the reproduction steps with `observe_device` and `act_on_device`. Where the app answers later, use
+`wait_for_condition` (`{ element: "Order placed" }`, `{ gone: "Loading" }`) rather than observing in a loop.
 Then:
 
-- `logs { since: "session" }`: no crash in `crashes`, no error lines for the path you fixed. A
+- `get_app_logs { since: "session" }`: no crash in `crashes`, no error lines for the path you fixed. A
   crash's stack names the source file and line when symbols are known; go there.
-- `network { failedOnly: true }` (with `captureNetwork`): the request that failed now succeeds, or
+- `get_network_requests { failedOnly: true }` (with `captureNetwork`): the request that failed now succeeds, or
   the app handles its failure.
 - When the fix is about handling a backend failure, make that failure happen again with
-  `network_fault` (the user's `network-faults` opt-in; each `match` starts with the server's host,
+  `set_network_faults` (the user's `network-faults` opt-in; each `match` starts with the server's host,
   for example `api.example.com/checkout`) and check the app now shows an error or retries instead
   of crashing or hanging. Clear the rules with `rules: []` afterwards.
-- `app_state` when the fix changes what the app stores: read the preference, file or table
+- `get_app_state` when the fix changes what the app stores: read the preference, file or table
   (`{ kind: "db", path: "app.db", query: "SELECT ..." }`) and confirm the value. It only reads, and
   needs a debuggable build on Android.
-- `perf` when the fix is about jank or memory: `perf { reset: true }`, repeat the action, `perf`,
+- `get_app_performance` when the fix is about jank or memory: `get_app_performance { reset: true }`, repeat the action, `get_app_performance`,
   and compare janky frames, frame-time percentiles and memory with the numbers from before.
-- `observe` (`includeScreenshot: true` when you need to see it) or `ui_tree`: the screen shows the expected state.
+- `observe_device` (`includeScreenshot: true` when you need to see it) or `get_ui_tree`: the screen shows the expected state.
 
 If the bug is still there, go back to step 2 with the new evidence. Two or three rounds without
 progress means the cause is elsewhere: re-read the evidence rather than piling on changes.
@@ -89,8 +89,8 @@ progress means the cause is elsewhere: re-read the evidence rather than piling o
    **apollo-reproduce-bug** step 4).
 2. If the user wants proof to attach to the issue or pull request, `export_bug_report { session,
    title }` before releasing: a Markdown report of the fixed build with its steps, logs and a final
-   screenshot. For a video too, wrap the check in step 4 with `record { command: "start" }` and
-   `record { command: "stop" }`; the report lists the recording.
+   screenshot. For a video too, wrap the check in step 4 with `record_screen { command: "start" }` and
+   `record_screen { command: "stop" }`; the report lists the recording.
 3. `release_device`, so the test run can lease the device.
 4. Ask the user before running: unlike host mode, a test run calls a model (API key, spend). Then
    run the regression test, and the tests around the changed code: `run_tests { tests: [...] }`, and

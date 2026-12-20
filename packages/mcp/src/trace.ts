@@ -1145,7 +1145,7 @@ function stepSummary(s: TimelineStep): TraceStep {
   };
 }
 
-/** The `observation` of the step's last `observe` event, as the sink wrote it. */
+/** The `observation` of the step's last observe event, as the sink wrote it. */
 function lastObservation(records: readonly unknown[], index: number): Rec | undefined {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];

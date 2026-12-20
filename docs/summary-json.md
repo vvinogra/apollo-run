@@ -350,6 +350,6 @@ Added to version 2 since it was first published, each as an addition under the r
 
 ## The doctor report
 
-`apollo-run doctor --json`, and the MCP server's `diagnose` tool, return a report that follows the
+`apollo-run doctor --json`, and the MCP server's `diagnose_setup` tool, return a report that follows the
 same rule: `schemaVersion` is its first key, `1` for the current shape (`checks`, `ok`, `counts`;
-`diagnose` adds `next`). New fields and new checks keep the version.
+`diagnose_setup` adds `next`). New fields and new checks keep the version.

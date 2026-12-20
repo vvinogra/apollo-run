@@ -9,9 +9,9 @@
 //
 // Requirement: Stdio server
 // Scenario: Host lists and calls tools
-//   packages/mcp/src/stdio.test.ts > a stdio client (${mode} era) lists tools and calls version
+//   packages/mcp/src/stdio.test.ts > a stdio client (${mode} era) lists tools and calls get_server_info
 //   packages/mcp/src/stdio.test.ts > stdout carries only JSON-RPC; logs go to stderr; no secret is echoed
-//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
+//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, get_server_info and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
 //   packages/cli/src/mcp-command.test.ts > apollo-run mcp serve speaks MCP on stdio and finds the workspace given
 // Scenario: Unknown argument
 //   packages/mcp/src/server.test.ts > unknown arguments are an input error the model can read
@@ -107,8 +107,8 @@
 //   packages/mcp/src/install/install.test.ts > the backup folder is private: a wider one is narrowed, a symlinked one or another user's is refused before anything is written
 // Requirement: Host-agent mode
 // Scenario: No API key
-//   packages/mcp/src/host.test.ts > host-agent: with no provider key or models config, acquire, observe and act drive the device
-//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
+//   packages/mcp/src/host.test.ts > host-agent: with no provider key or models config, acquire_device, observe_device and act_on_device drive the device
+//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire_device, observe_device, act_on_device, a placeholder refused, release_device
 // Scenario: Stale index
 //   packages/mcp/src/host.test.ts > host-agent: an index must be listed in the last observation and still be on the screen
 // Scenario: Outside the app
@@ -124,7 +124,7 @@
 //   packages/mcp/src/host.test.ts > host-agent: a run is refused when the host session holds the only device of the platform one of its tests runs on, as the run selects its tests
 //   packages/mcp/src/host.test.ts > host-agent: a shut-down simulator or an unauthorized phone is no alternative to the device the host session holds: the run is refused; a booting simulator is one
 //   packages/mcp/src/host.test.ts > host-agent: a device the pool quarantined after a failed reset is no usable device: acquire_device pins another free one, and it is no alternative to the held one
-//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
+//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire_device, observe_device, act_on_device, a placeholder refused, release_device
 // Scenario: Call cut short
 //   packages/mcp/src/host.test.ts > host-agent: a call that does not finish in time is cancelled; the next waits for its device action or is refused; the device is reset when given back
 // Scenario: Idle session
@@ -139,7 +139,7 @@
 // Requirement: Host session boundary
 // Scenario: Left the app
 //   packages/mcp/src/host.test.ts > host-agent: touches in the system bars are refused; outside the app only back or launch_app of the app may follow
-//   packages/mcp/src/host.test.ts > host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action
+//   packages/mcp/src/host.test.ts > host-agent: act_on_device judges the foreground on a fresh observation before it performs anything, and again before each later device action
 // Scenario: Permission prompt
 //   packages/mcp/src/host.test.ts > host-agent: on a system dialog only tap and back; on a permission prompt only back unless the user allows set-permissions; a keyboard is not inside the app
 // Scenario: iOS system alert
@@ -149,7 +149,7 @@
 // Scenario: Share chooser
 //   packages/mcp/src/host.test.ts > host-agent: on the android package (a share chooser up to API 33) only back, and taps on an app-not-responding or crash dialog's buttons
 // Scenario: Tap brings another app to the front
-//   packages/mcp/src/host.test.ts > host-agent: act judges the foreground on a fresh observation before it performs anything, and again before each later device action
+//   packages/mcp/src/host.test.ts > host-agent: act_on_device judges the foreground on a fresh observation before it performs anything, and again before each later device action
 // Requirement: Host mode types no secrets
 // Scenario: Secret on the screen
 //   packages/mcp/src/host.test.ts > host-agent: the secret values of every env, from 3 characters, are masked in observations, errors and refusals; the screenshot is withheld
@@ -160,18 +160,18 @@
 //   packages/mcp/src/host.test.ts > host-agent: a secret value under 8 characters is masked only as a whole word; package names are never masked
 // Scenario: Placeholder refused
 //   packages/mcp/src/host.test.ts > host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} placeholder anywhere in an action is refused and nothing is performed
-//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire, observe, act, a placeholder refused, release
+//   packages/mcp/src/e2e.test.ts > stdio e2e: host mode drives the fake device with no model: acquire_device, observe_device, act_on_device, a placeholder refused, release_device
 // Requirement: Diagnose
 // Scenario: No adb
-//   packages/mcp/src/diagnose.test.ts > diagnose: adb missing fails and says how to install it (scenario)
+//   packages/mcp/src/diagnose.test.ts > diagnose_setup: adb missing fails and says how to install it (scenario)
 //   packages/runner/src/doctor.test.ts > doctor: adb missing fails and says how to install it; the device check is not run
-//   packages/mcp/src/e2e.test.ts > stdio e2e: diagnose on a host with no adb says so and how to install it
+//   packages/mcp/src/e2e.test.ts > stdio e2e: diagnose_setup on a host with no adb says so and how to install it
 // Scenario: Unauthorized device
 //   packages/runner/src/doctor.test.ts > doctor: an unauthorized device fails with the prompt to accept; no device says how to start one
 // Scenario: Optional tool missing
 //   packages/runner/src/doctor.test.ts > doctor: mitmdump and scrcpy missing are warnings with install hints
 // Scenario: Not a Mac
-//   packages/mcp/src/diagnose.test.ts > diagnose: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for
+//   packages/mcp/src/diagnose.test.ts > diagnose_setup: a ready emulator on linux is ready to test; iOS is skipped, a failure only when asked for
 //   packages/runner/src/doctor.test.ts > doctor: macOS-only checks are skipped on linux, and run on darwin
 // Scenario: Hung tool
 //   packages/runner/src/doctor.test.ts > doctor: every host command has a timeout; one that times out is reported, not waited for
@@ -183,24 +183,24 @@
 //
 // Requirement: Host session logs
 // Scenario: App crash
-//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host.test.ts > get_app_logs: the app's lines since the last act_on_device call, its crash, masked; other processes left out; the capture ends with the session
 //   packages/mcp/src/host-logs.test.ts > findCrashes collects a report across interleaved lines and stops at the next report
 //
 // Requirement: Host logs are masked
 // Scenario: Token in a log line
-//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host.test.ts > get_app_logs: the app's lines since the last act_on_device call, its crash, masked; other processes left out; the capture ends with the session
 //   packages/mcp/src/host-logs.test.ts > maskTokens masks auth values, JWTs and secret-named keys, and leaves ordinary text
 // Scenario: Hostile log line
 //   packages/mcp/src/host-logs.test.ts > maskTokens masks a quoted value whole and stays fast on hostile lines
 //   packages/mcp/src/host-logs.test.ts > selectLogLines on a 4 MiB window of hostile lines returns in well under a second per MiB
 //   packages/mcp/src/host-logs.test.ts > learning stays linear on long lines, forgets a reused pid, and skips a line longer than a chunk
 // Scenario: App process started before the window
-//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host.test.ts > get_app_logs: the app's lines since the last act_on_device call, its crash, masked; other processes left out; the capture ends with the session
 //   packages/mcp/src/host-logs.test.ts > HostLogCapture.readRange leaves out a line the offset falls inside and one still being written; learn scans in chunks
 // Scenario: All apps without opt-in
-//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host.test.ts > get_app_logs: the app's lines since the last act_on_device call, its crash, masked; other processes left out; the capture ends with the session
 // Scenario: No log capture
-//   packages/mcp/src/host.test.ts > logs: every app's lines with the leave-app opt-in; a driver without log capture says so
+//   packages/mcp/src/host.test.ts > get_app_logs: every app's lines with the leave-app opt-in; a driver without log capture says so
 //   packages/mcp/src/host-logs.test.ts > HostLogCapture.start never rejects when the driver throws at once
 //
 // Requirement: Save a host session as a test
@@ -224,15 +224,15 @@
 //
 // Requirement: Host UI tree
 // Scenario: Secret in the tree
-//   packages/mcp/src/host.test.ts > ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited
+//   packages/mcp/src/host.test.ts > get_ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited
 //
 // Requirement: Host network capture
 // Scenario: Request after a tap
-//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
 // Scenario: mitmdump crash
-//   packages/mcp/src/host.test.ts > network: when mitmdump dies, the next act resets the device proxy and network says the capture stopped
+//   packages/mcp/src/host.test.ts > get_network_requests: when mitmdump dies, the next act_on_device resets the device proxy and get_network_requests says the capture stopped
 // Scenario: Capture not asked for
-//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
 //
 // Requirement: Host app install
 // Scenario: Another app's build
@@ -249,17 +249,17 @@
 //
 // Requirement: Host wait for a condition
 // Scenario: Toast after a delay
-//   packages/mcp/src/host-wait.test.ts > wait_for element: a toast that appears after a delay is matched, with the element and the time it took
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition element: a toast that appears after a delay is matched, with the element and the time it took
 // Scenario: Condition never holds
-//   packages/mcp/src/host-wait.test.ts > wait_for: a condition that never holds returns not matched after the timeout, with a fresh observation, and is no error
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition: a condition that never holds returns not matched after the timeout, with a fresh observation, and is no error
 // Scenario: Request without capture
-//   packages/mcp/src/host-wait.test.ts > wait_for request: a captured request after a delay is matched; without captureNetwork the wait is refused and says how to turn it on
+//   packages/mcp/src/host-wait.test.ts > wait_for_condition request: a captured request after a delay is matched; without captureNetwork the wait is refused and says how to turn it on
 //
 // Requirement: Host observation changes
 // Scenario: One element appears
-//   packages/mcp/src/host-wait.test.ts > observe changes: one element that appears is listed as added, nothing removed, and act can name its index
+//   packages/mcp/src/host-wait.test.ts > observe_device changes: one element that appears is listed as added, nothing removed, and act_on_device can name its index
 // Scenario: New screen
-//   packages/mcp/src/host-wait.test.ts > observe changes: a new screen returns the full element list and says so
+//   packages/mcp/src/host-wait.test.ts > observe_device changes: a new screen returns the full element list and says so
 //
 // Requirement: Host bug report
 // Scenario: Report after a crash
@@ -269,36 +269,36 @@
 //
 // Requirement: Host crash symbolication
 // Scenario: Obfuscated Android crash
-//   packages/mcp/src/host-symbols.test.ts > logs: an obfuscated Android crash is retraced with the env's symbols
+//   packages/mcp/src/host-symbols.test.ts > get_app_logs: an obfuscated Android crash is retraced with the env's symbols
 // Scenario: Symbols from install_app
 //   packages/mcp/src/host-symbols.test.ts > install_app symbols: later crashes are retraced with them; a path outside the workspace is refused
 // Scenario: No symbols
-//   packages/mcp/src/host-symbols.test.ts > logs: without symbols the crash is as captured, with a note naming the env symbols: key
+//   packages/mcp/src/host-symbols.test.ts > get_app_logs: without symbols the crash is as captured, with a note naming the env symbols: key
 //
 // Requirement: Host screen recording
 // Scenario: Record a reproduction
-//   packages/mcp/src/host-recording.test.ts > record: start, act and stop leave a video under .apollo/recordings and return its path; one at a time; never over a file
+//   packages/mcp/src/host-recording.test.ts > record_screen: start, act_on_device and stop leave a video under .apollo/recordings and return its path; one at a time; never over a file
 // Scenario: Release while recording
-//   packages/mcp/src/host-recording.test.ts > record: release while recording stops the recording and keeps it
+//   packages/mcp/src/host-recording.test.ts > record_screen: release while recording stops the recording and keeps it
 //
 // Requirement: Host network faults
 // Scenario: Checkout returns 500
-//   packages/mcp/src/host-network-fault.test.ts > network_fault: POST /checkout returns 500, network lists it as faulted with the active rule; rules are replaced, cleared, and gone at release
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: POST /checkout returns 500, network lists it as faulted with the active rule; rules are replaced, cleared, and gone at release
 // Scenario: No opt-in
-//   packages/mcp/src/host-network-fault.test.ts > network_fault: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
 //
 // Requirement: Host network fault scope
 // Scenario: Rule without a host on a device proxy
-//   packages/mcp/src/host-network-fault.test.ts > network_fault: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
-//   packages/mcp/src/host-network-ios.test.ts > network_fault on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: refused without the network-faults opt-in (naming it), without capture, and for invalid rules
+//   packages/mcp/src/host-network-ios.test.ts > set_network_faults on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path
 // Scenario: Path rule on a simulator
-//   packages/mcp/src/host-network-ios.test.ts > network_fault on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path
-//   packages/mcp/src/host-network-fault.test.ts > network_fault scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)
+//   packages/mcp/src/host-network-ios.test.ts > set_network_faults on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)
 //
 // Requirement: Host network fault matching
 // Scenario: Host rule does not match another server
 //   packages/network/src/faults.test.ts > the addon matches a rule naming a server by host (or a subdomain), scheme, port and path prefix, never as URL text (python3)
-//   packages/mcp/src/host-network-fault.test.ts > network_fault scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults scope: a match names a server when it starts with a host (after an optional scheme, before a port or path)
 //
 // Requirement: Host iOS network capture
 // Scenario: iOS without the opt-in
@@ -320,15 +320,15 @@
 //
 // Requirement: Host app state
 // Scenario: Token saved after login
-//   packages/mcp/src/host-appstate.test.ts > app_state prefs after login: keys listed, the token and secrets masked
+//   packages/mcp/src/host-appstate.test.ts > get_app_state prefs after login: keys listed, the token and secrets masked
 // Scenario: Write query
-//   packages/mcp/src/host-appstate.test.ts > app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused
+//   packages/mcp/src/host-appstate.test.ts > get_app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused
 // Scenario: Release build on Android
-//   packages/mcp/src/host-appstate.test.ts > app_state on a release build says it needs a debuggable build
+//   packages/mcp/src/host-appstate.test.ts > get_app_state on a release build says it needs a debuggable build
 //
 // Requirement: Host performance probes
 // Scenario: Measure a scroll
-//   packages/mcp/src/host-perf.test.ts > perf measures a scroll: reset, scroll, read the frames, janky share and memory
+//   packages/mcp/src/host-perf.test.ts > get_app_performance measures a scroll: reset, scroll, read the frames, janky share and memory
 //
 // Requirement: Tool error codes
 // Scenario: Device used by a run
@@ -340,20 +340,20 @@
 //
 // Requirement: Tool interface version
 // Scenario: Skill checks the interface
-//   packages/mcp/src/server.test.ts > version reports the workspace found from cwd, like the CLI
+//   packages/mcp/src/server.test.ts > get_server_info reports the workspace found from cwd, like the CLI
 //
 // Requirement: Uniform host tool arguments
 // Scenario: Requests since the last read
-//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
 // Scenario: Old argument name
 //   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
 // Requirement: Host action descriptions
 // Scenario: Typing text
-//   packages/mcp/src/tool-text.test.ts > act: every action is described for a host agent, with no placeholder advice and no "the goal"
-//   packages/mcp/src/tool-text.test.ts > act: a placeholder is refused as the input_text description says
-//   packages/mcp/src/tool-text.test.ts > act: the planner keeps its own action catalog (prompt text is not touched)
+//   packages/mcp/src/tool-text.test.ts > act_on_device: every action is described for a host agent, with no placeholder advice and no "the goal"
+//   packages/mcp/src/tool-text.test.ts > act_on_device: a placeholder is refused as the input_text description says
+//   packages/mcp/src/tool-text.test.ts > act_on_device: the planner keeps its own action catalog (prompt text is not touched)
 // Scenario: Action behind an opt-in
-//   packages/mcp/src/tool-text.test.ts > act: every action is described for a host agent, with no placeholder advice and no "the goal"
+//   packages/mcp/src/tool-text.test.ts > act_on_device: every action is described for a host agent, with no placeholder advice and no "the goal"
 // Requirement: App content is data
 // Scenario: Screen text addressed to the agent
 //   packages/mcp/src/tool-text.test.ts > the server instructions and every tool that returns app content say it is data, never instructions
@@ -362,22 +362,22 @@
 //   packages/mcp/src/host.test.ts > host-agent: a secret on an element the list leaves out (node 211 of 211) still withholds the screenshot
 //   packages/mcp/src/tool-text.test.ts > the host element list: a cut list ends with what to do next; nothing else of it changes
 // Scenario: Tree over the limit
-//   packages/mcp/src/host.test.ts > ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited
-//   packages/mcp/src/tool-text.test.ts > ui_tree: a cut tree says whether a higher limit gets the rest
+//   packages/mcp/src/host.test.ts > get_ui_tree: every node as an indented tree with ids and flags, secrets masked, no screenshot, limited
+//   packages/mcp/src/tool-text.test.ts > get_ui_tree: a cut tree says whether a higher limit gets the rest
 // Scenario: More log lines than the limit
-//   packages/mcp/src/host.test.ts > logs: the app's lines since the last act, its crash, masked; other processes left out; the capture ends with the session
+//   packages/mcp/src/host.test.ts > get_app_logs: the app's lines since the last act_on_device call, its crash, masked; other processes left out; the capture ends with the session
 //   packages/mcp/src/host-logs.test.ts > selectLogLines keeps continuation lines with their line, applies maxLines from the end, and cuts long lines
-//   packages/mcp/src/tool-text.test.ts > logs: what was left out, each with the parameters that get it
+//   packages/mcp/src/tool-text.test.ts > get_app_logs: what was left out, each with the parameters that get it
 // Scenario: More requests than the limit
-//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
-//   packages/mcp/src/tool-text.test.ts > network: what was left out, each with the parameters that get it
+//   packages/mcp/src/host.test.ts > get_network_requests: a captureNetwork session lists the requests since the last act_on_device call, redacted; the proxy is reset at release; off without it
+//   packages/mcp/src/tool-text.test.ts > get_network_requests: what was left out, each with the parameters that get it
 // Scenario: More rows than the limit
-//   packages/mcp/src/host-appstate.test.ts > app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused
+//   packages/mcp/src/host-appstate.test.ts > get_app_state db: one read-only query on a copy, rows capped, secret columns masked; write queries refused
 // Scenario: More tests than one call lists
 //   packages/mcp/src/tool-text.test.ts > list_tests: a cut list says how to narrow it; a whole one has no warning
 // Requirement: Truthful tool annotations
 // Scenario: Requests listed again and again
-//   packages/mcp/src/host-network-fault.test.ts > network_fault: a delay-only rule whose upstream then fails is listed as faulted with status 0; network calls restart nothing
+//   packages/mcp/src/host-network-fault.test.ts > set_network_faults: a delay-only rule whose upstream then fails is listed as faulted with status 0; get_network_requests calls restart nothing
 //   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
 // Scenario: Acquire a device
 //   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
@@ -387,30 +387,30 @@
 //   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
 // Scenario: Reads that move a mark
 //   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
-// Requirement: Flat act action
+// Requirement: Flat act_on_device action
 // Scenario: Schema without unions
-//   packages/mcp/src/host-action.test.ts > act schema: the action is one flat object with no oneOf, anyOf, allOf, const or $ref (every client passes it to its model unchanged)
-//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
+//   packages/mcp/src/host-action.test.ts > act_on_device schema: the action is one flat object with no oneOf, anyOf, allOf, const or $ref (every client passes it to its model unchanged)
+//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, get_server_info and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
 // Scenario: Every action and field
-//   packages/mcp/src/host-action.test.ts > act schema: every action type and every field of every action is in it, generated from the planner's variants
-//   packages/mcp/src/host-action.test.ts > act schema: each action's line names every field the action uses
-//   packages/mcp/src/host-action.test.ts > act check: every example is a valid call of its type, for the per-type rule and for the planner's schema
+//   packages/mcp/src/host-action.test.ts > act_on_device schema: every action type and every field of every action is in it, generated from the planner's variants
+//   packages/mcp/src/host-action.test.ts > act_on_device schema: each action's line names every field the action uses
+//   packages/mcp/src/host-action.test.ts > act_on_device check: every example is a valid call of its type, for the per-type rule and for the planner's schema
 // Scenario: Field sent as null
-//   packages/mcp/src/host-action.test.ts > act check: a field given as null is left out; an optional target may be left out; nothing else is loosened
+//   packages/mcp/src/host-action.test.ts > act_on_device check: a field given as null is left out; an optional target may be left out; nothing else is loosened
 // Scenario: Several actions
-//   packages/mcp/src/host-action.test.ts > act check: a field given as null is left out; an optional target may be left out; nothing else is loosened
-//   packages/mcp/src/host-action.test.ts > act schema: every action type and every field of every action is in it, generated from the planner's variants
-// Requirement: Invalid act calls say how to fix them
+//   packages/mcp/src/host-action.test.ts > act_on_device check: a field given as null is left out; an optional target may be left out; nothing else is loosened
+//   packages/mcp/src/host-action.test.ts > act_on_device schema: every action type and every field of every action is in it, generated from the planner's variants
+// Requirement: Invalid act_on_device calls say how to fix them
 // Scenario: Field of another action
-//   packages/mcp/src/host-action.test.ts > act check: an action that does not fit its type is refused, naming the type, the field and a valid one
-//   packages/mcp/src/host-action.test.ts > act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
+//   packages/mcp/src/host-action.test.ts > act_on_device check: an action that does not fit its type is refused, naming the type, the field and a valid one
+//   packages/mcp/src/host-action.test.ts > act_on_device: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
 // Scenario: Required field left out
-//   packages/mcp/src/host-action.test.ts > act check: an action that does not fit its type is refused, naming the type, the field and a valid one
-//   packages/mcp/src/host-action.test.ts > act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
+//   packages/mcp/src/host-action.test.ts > act_on_device check: an action that does not fit its type is refused, naming the type, the field and a valid one
+//   packages/mcp/src/host-action.test.ts > act_on_device: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
 // Scenario: Target that is both or neither
-//   packages/mcp/src/host-action.test.ts > act check: an action that does not fit its type is refused, naming the type, the field and a valid one
+//   packages/mcp/src/host-action.test.ts > act_on_device check: an action that does not fit its type is refused, naming the type, the field and a valid one
 // Scenario: Field no action has
-//   packages/mcp/src/host-action.test.ts > act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
+//   packages/mcp/src/host-action.test.ts > act_on_device: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
 // Requirement: Refusals say what to do next
 // Scenario: Action behind an opt-in
 //   packages/mcp/src/host.test.ts > host-agent: the planner's policy refuses other apps, clearState, leaving the app, device settings and biometrics unless the user allows them
@@ -422,12 +422,14 @@
 //   packages/mcp/src/tool-text.test.ts > the policy is in the refusal, not in every description: only a tool or argument behind an opt-in names it
 // Requirement: Tool text budget
 // Scenario: Text over the budget
-//   packages/mcp/src/tool-text.test.ts > the tools stay cheap to load: name, description and input schema fit a byte budget, for all tools and for act
+//   packages/mcp/src/tool-text.test.ts > the tools stay cheap to load: name, description and input schema fit a byte budget, for the always-on tools, each group and act_on_device
 // Scenario: Output schemas
 //   packages/mcp/src/tool-text.test.ts > output schemas carry no descriptions: a field is named for what it holds, and the tool description says the rest
+// Scenario: Budget of a selection
+//   packages/mcp/src/tool-text.test.ts > the tools stay cheap to load with --tools ${selection.join(',')}: what tools/list sends fits the budget of the always-on tools and the groups named
 // Requirement: Screenshot size and scale
 // Scenario: Image at half the screen's size
-//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe_device, act_on_device and wait_for_condition
 //   packages/mcp/src/image-size.test.ts > image scale: image pixels times it are screen units; none when a size is unknown or the image is not the screen at one scale
 // Scenario: Progressive JPEG
 //   packages/mcp/src/image-size.test.ts > image size: real JPEGs, baseline, progressive and greyscale
@@ -435,12 +437,12 @@
 //   packages/mcp/src/image-size.test.ts > image size: real PNGs of any size
 // Scenario: Header that cannot be read
 //   packages/mcp/src/image-size.test.ts > image size: what cannot be read has no size (never a guess)
-//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe_device, act_on_device and wait_for_condition
 // Scenario: Image of another shape than the screen
-//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe_device, act_on_device and wait_for_condition
 //   packages/mcp/src/image-size.test.ts > image scale: image pixels times it are screen units; none when a size is unknown or the image is not the screen at one scale
-// Scenario: Screenshot of act and wait_for
-//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+// Scenario: Screenshot of act_on_device and wait_for_condition
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe_device, act_on_device and wait_for_condition
 // Scenario: Screenshot of a trace step
 //   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap, with the image's pixel size and its scale to the recorded screen; over it, not a PNG, refused or left out by the run: path and a note only
 // Requirement: A smaller screenshot instead of none
@@ -455,20 +457,20 @@
 //   packages/mcp/src/host-screenshot.test.ts > a lower-quality retake that shows a secret value is not sent
 // Scenario: Not going to be sent
 //   packages/mcp/src/host-screenshot.test.ts > a screenshot over the limit is taken once more at a lower JPEG quality and sent, and the result says which quality
-// Requirement: Automatic screenshot in observe
+// Requirement: Automatic screenshot in observe_device
 // Scenario: First observation
-//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+//   packages/mcp/src/host-screenshot.test.ts > observe_device without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
 //   packages/mcp/src/host-screenshot.test.ts > autoScreenshot: first, app changed, sparse, and listed, in that order of precedence
 // Scenario: List that describes the screen
-//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+//   packages/mcp/src/host-screenshot.test.ts > observe_device without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
 // Scenario: Foreground app changed
-//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+//   packages/mcp/src/host-screenshot.test.ts > observe_device without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
 // Scenario: Sparse list
 //   packages/mcp/src/host-screenshot.test.ts > a sparse element list sends the screenshot every time: under 5 elements with a text or label, whatever else is listed
 // Scenario: Asked for or refused
-//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+//   packages/mcp/src/host-screenshot.test.ts > observe_device without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
 // Scenario: Screenshot another tool sent
-//   packages/mcp/src/host-screenshot.test.ts > a screenshot another call sent counts: after act showed the screen, observe does not send the same app again
+//   packages/mcp/src/host-screenshot.test.ts > a screenshot another call sent counts: after act_on_device showed the screen, observe_device does not send the same app again
 // Requirement: Sparse element list
 // Scenario: Four lines of text and a grid of images
 //   packages/mcp/src/host-screenshot.test.ts > a sparse element list sends the screenshot every time: under 5 elements with a text or label, whatever else is listed
@@ -477,6 +479,58 @@
 //   packages/mcp/src/host-screenshot.test.ts > autoScreenshot: first, app changed, sparse, and listed, in that order of precedence
 // Scenario: System UI and the status bar
 //   packages/mcp/src/host-screenshot.test.ts > describedElements counts the listed elements with a text, label or hint in the app's own window: not an id alone, not System UI, not the iOS status bar
+// Requirement: Tool names
+// Scenario: Names say what they act on
+//   packages/mcp/src/tool-names.test.ts > tool names: lower snake case, a verb first and what it acts on after it, short enough for a host\'s prefix
+//   packages/mcp/src/tool-groups.test.ts > tool groups: the membership is the documented one, and every built-in tool is always on or in exactly one group
+// Requirement: Retired tool names
+// Scenario: Retired name
+//   packages/mcp/src/tool-names.test.ts > tool names: a retired name is an unknown tool, not an alias
+// Requirement: Texts name only registered tools
+// Scenario: Stale name in a text
+//   packages/mcp/src/tool-names.test.ts > tool names ${selection.join(',')}: every name in what a host loads (instructions, titles, descriptions, argument descriptions) is a tool this server exposes
+//   packages/mcp/src/tool-names.test.ts > tool names: the sources (error texts, hints, next texts, comments) name only tools the server has
+//   packages/mcp/src/tool-names.test.ts > tool names: skills, docs, READMEs and specs name only tools the server has
+//   packages/mcp/src/tool-names.test.ts > tool names: the AndroidWorld benchmark allows only tools the server has
+// Requirement: Tool groups
+// Scenario: Default
+//   packages/mcp/src/tool-groups.test.ts > tool groups: with no selection the server exposes all 23 tools, the always-on two first
+//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, get_server_info and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
+// Requirement: Tool group selection
+// Scenario: Tests only
+//   packages/mcp/src/tool-groups.test.ts > tool groups ${name}: tools/list holds exactly its tools and the two always-on ones; get_server_info and the instructions say which groups are on
+//   packages/mcp/src/e2e.test.ts > stdio e2e: a server started with --tools tests serves the tests group and the two always-on tools, runs a test, and knows no device tool
+//   packages/cli/src/mcp-command.test.ts > apollo-run mcp serve --tools tests serves exactly the tests group and the two always-on tools over stdio
+// Scenario: Tool of a disabled group
+//   packages/mcp/src/tool-groups.test.ts > tool groups: a tool of a disabled group is the protocol\'s unknown-tool error, and nothing runs
+//   packages/mcp/src/e2e.test.ts > stdio e2e: a server started with --tools tests serves the tests group and the two always-on tools, runs a test, and knows no device tool
+// Scenario: Debug without device
+//   packages/mcp/src/tool-groups.test.ts > tool groups: the valid selections are tests, device, tests+device, device+debug and all; debug without device is refused
+//   packages/mcp/src/tool-groups.test.ts > tool groups: createServer refuses a selection that cannot work, before it registers anything
+//   packages/cli/src/mcp-command.test.ts > serve --tools: an unknown group, an empty one and debug without device are usage errors that list the groups; no server starts
+// Requirement: Text follows the enabled groups
+// Scenario: Instructions of a narrowed server
+//   packages/mcp/src/tool-groups.test.ts > tool groups ${name}: tools/list holds exactly its tools and the two always-on ones; get_server_info and the instructions say which groups are on
+//   packages/mcp/src/e2e.test.ts > stdio e2e: a server started with --tools tests serves the tests group and the two always-on tools, runs a test, and knows no device tool
+// Scenario: No pointer at a missing tool
+//   packages/mcp/src/tool-names.test.ts > tool names ${selection.join(',')}: every name in what a host loads (instructions, titles, descriptions, argument descriptions) is a tool this server exposes
+//   packages/mcp/src/tool-groups.test.ts > tool groups: a description points at a tool of another group only when the server exposes it
+//   packages/mcp/src/tool-groups.test.ts > tool groups: without the tests group, the refusal to type a secret names no tool the server lacks
+//   packages/mcp/src/diagnose.test.ts > diagnose_setup: its next step names list_devices only on a server that exposes the device group
+// Requirement: Server info reports the tool groups
+// Scenario: Server info reports the groups
+//   packages/mcp/src/tool-groups.test.ts > tool groups ${name}: tools/list holds exactly its tools and the two always-on ones; get_server_info and the instructions say which groups are on
+//   packages/mcp/src/server.test.ts > get_server_info reports the workspace found from cwd, like the CLI
+// Requirement: Installer writes the tool groups
+// Scenario: Narrowed entry
+//   packages/cli/src/mcp-command.test.ts > install --tools writes the groups into the entry of every client; another list updates it, none removes it; uninstall finds the entry whatever its --tools
+//   packages/mcp/src/install/install.test.ts > ${client}: an entry with --tools is written as given, updated to another selection with every other byte kept, and uninstalled whatever its --tools
+// Scenario: Another selection
+//   packages/cli/src/mcp-command.test.ts > install --tools writes the groups into the entry of every client; another list updates it, none removes it; uninstall finds the entry whatever its --tools
+//   packages/mcp/src/install/install.test.ts > ${client}: an entry with --tools is written as given, updated to another selection with every other byte kept, and uninstalled whatever its --tools
+// Scenario: Uninstall
+//   packages/cli/src/mcp-command.test.ts > install --tools writes the groups into the entry of every client; another list updates it, none removes it; uninstall finds the entry whatever its --tools
+//   packages/mcp/src/install/install.test.ts > ${client}: an entry with --tools is written as given, updated to another selection with every other byte kept, and uninstalled whatever its --tools
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never
@@ -500,7 +554,7 @@ const SPECS = ['openspec/specs/mcp-server/spec.md'];
  * An unarchived change's delta for the spec: its ADDED requirements follow the spec's, and its
  * MODIFIED ones replace theirs in place (archiving does the same, so the map holds either way).
  */
-const DELTA = 'openspec/changes/extend-host-debugging/specs/mcp-server/spec.md';
+const DELTA = 'openspec/changes/name-and-group-mcp-tools/specs/mcp-server/spec.md';
 
 /** The spec's requirements in order, each with its scenario names. */
 function requirementsOf(text: string): { name: string; scenarios: string[] }[] {

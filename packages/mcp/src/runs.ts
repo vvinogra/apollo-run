@@ -67,7 +67,7 @@ export interface RunServiceOptions {
   runner?(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult>;
   /** Host-agent sessions (`HostSessionsDeps`): idle timeout, acquire timeout, stability polling. Tests shorten them. */
   host?: Pick<HostSessionsDeps, 'idleMs' | 'acquireTimeoutMs' | 'stable' | 'callTimeoutMs' | 'pendingWaitMs' | 'networkCapture' | 'iosNetwork'>;
-  /** `diagnose`: how its host commands run and what host it believes it is on, and its time limits. Tests inject fakes. */
+  /** `diagnose_setup`: how its host commands run and what host it believes it is on, and its time limits. Tests inject fakes. */
   doctor?: Pick<DoctorOptions, 'run' | 'hostPlatform' | 'nodeVersion' | 'timeoutMs' | 'deadlineMs' | 'helperInstall'>;
 }
 
@@ -550,7 +550,7 @@ export class RunService {
     return this.#deps.options?.userConfigPath ?? defaultUserConfigPath(this.#deps.env, this.#deps.home);
   }
 
-  /** What `runDoctor` (`diagnose`) needs to check the machine as this server's runs see it. */
+  /** What `runDoctor` (`diagnose_setup`) needs to check the machine as this server's runs see it. */
   doctorOptions(): Omit<DoctorOptions, 'platform' | 'signal'> {
     const { cwd, home, env, options } = this.#deps;
     return { cwd, home, env, ...(this.userConfigPath !== undefined ? { userConfigPath: this.userConfigPath } : {}), ...options?.doctor };

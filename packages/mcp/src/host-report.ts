@@ -5,10 +5,10 @@
  *
  *   - the device (platform, name, id, OS) and the app (id, and the version install_app installed),
  *   - the recorded steps (save_as_test's numbered list, host-record.ts),
- *   - crashes and the app's warning and error lines (`logs` since the session began: crashes come
+ *   - crashes and the app's warning and error lines (`get_app_logs` since the session began: crashes come
  *     from there, so whatever logs does to a crash, symbolication included, the report has too),
  *   - failed requests (status 400 and above, or no response) when the session captures the network,
- *     those network_fault made marked as injected, and the fault rules active now,
+ *     those set_network_faults made marked as injected, and the fault rules active now,
  *   - the session's screen recordings (host-recording.ts),
  *   - a final screenshot from a fresh observation, saved next to the report as `<name>-final.png`
  *     (left out, with a warning, when observe would not send it: the screen shows a secret value),
@@ -17,7 +17,7 @@
  * The whole text goes through the session's scrub once more before it is written. The export is
  * one call of the session (HostSessions.run): the tools it calls run inside it (HostCall.inner), so
  * no other call of the session comes between them. Its observation is not the agent's: the
- * session's last observation and element list (act's indices, `observe { changes }`) stay as they were.
+ * session's last observation and element list (the indices act_on_device takes, `observe_device { changes }`) stay as they were.
  */
 import { lstat, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -166,11 +166,11 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
   section(
     'Steps',
     session.recorded.length === 0
-      ? 'No step was recorded (only act calls whose device actions all ran are recorded).'
+      ? 'No step was recorded (only act_on_device calls whose device actions all ran are recorded).'
       : `${dropped > 0 ? `(${dropped} earlier steps were dropped: a session keeps the last ${session.recorded.length}.)\n\n` : ''}${session.recorded.map(recordLine).join('\n')}`,
   );
 
-  // Crashes and the app's warning and error lines: `logs`, since the session began. Its mark for
+  // Crashes and the app's warning and error lines: `get_app_logs`, since the session began. Its mark for
   // `since: last_read` is the agent's: kept as it was.
   const capture = session.logs;
   if (!capture || capture.unavailable !== undefined) {
@@ -211,12 +211,12 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
           ? 'No request failed (status 400 and above, or no response).'
           : [
               ...(net.matched > net.requests.length ? [`The last ${net.requests.length} of ${net.matched}.`, ''] : []),
-              ...(net.requests.some((r) => r.faulted) ? ['Requests marked "injected" failed because a network_fault rule made them fail, not the server.', ''] : []),
+              ...(net.requests.some((r) => r.faulted) ? ['Requests marked "injected" failed because a set_network_faults rule made them fail, not the server.', ''] : []),
               '| Time | Method | URL | Status | ms | Faulted |',
               '| --- | --- | --- | --- | --- | --- |',
               ...net.requests.map(
                 (r) =>
-                  `| ${r.startedMs ? new Date(r.startedMs).toISOString() : ''} | ${cell(r.method)} | ${cell(r.url)} | ${r.status === 0 ? 'no response' : r.status} | ${r.timeMs} | ${r.faulted ? 'injected by network_fault' : ''} |`,
+                  `| ${r.startedMs ? new Date(r.startedMs).toISOString() : ''} | ${cell(r.method)} | ${cell(r.url)} | ${r.status === 0 ? 'no response' : r.status} | ${r.timeMs} | ${r.faulted ? 'injected by set_network_faults' : ''} |`,
               ),
             ].join('\n'),
       );
@@ -224,7 +224,7 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
         section(
           'Network faults',
           [
-            'Fault rules active now (network_fault): matching requests fail on purpose.',
+            'Fault rules active now (set_network_faults): matching requests fail on purpose.',
             '',
             ...net.faults.map((f) => `- Rule ${f.n}: ${f.method ?? 'any method'} matching ${inline(f.match)}: ${faultEffect(f)}`),
           ].join('\n'),
@@ -322,7 +322,7 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
   throw new HostRefusal(`every default report name for this title exists in ${shownDir}; pass file`);
 }
 
-/** One crash of `logs`, with its note (how to add symbols) when it has one. */
+/** One crash of `get_app_logs`, with its note (how to add symbols) when it has one. */
 function crashText(crash: { text: string }, i: number): string {
   const note = (crash as { note?: unknown }).note;
   return `### Crash ${i + 1}\n\n${fenced(crash.text)}${typeof note === 'string' && note.trim() ? `\n\n${note.trim()}` : ''}`;

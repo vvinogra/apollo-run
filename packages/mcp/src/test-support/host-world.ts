@@ -12,6 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { InflightCalls } from '../registry.js';
 import type { McpPool, RunServiceOptions } from '../runs.js';
 import { createServer } from '../server.js';
+import type { ToolGroup } from '../tools/groups.js';
 
 export const EMAIL = 'ada@example.com';
 export const PASSWORD = 'hunter2-very-secret';
@@ -60,6 +61,8 @@ export interface WorldOptions {
   driver?: (app: FakeApp) => void;
   /** Runs options of the server (network capture's mitmdump). */
   runs?: Partial<RunServiceOptions>;
+  /** The tool groups the server exposes (default: every group). */
+  toolGroups?: readonly ToolGroup[];
 }
 
 export const DEV_ENV = 'app:\n  android: com.example.shop\nsecrets:\n  password: ${APP_PASSWORD}\n  unset: ${NOT_SET_HERE}\n';
@@ -131,6 +134,7 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
         ...(opts.host ? { host: opts.host } : {}),
         ...opts.runs,
       },
+      ...(opts.toolGroups ? { toolGroups: opts.toolGroups } : {}),
     },
   );
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();

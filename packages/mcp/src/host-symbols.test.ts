@@ -267,11 +267,11 @@ const crashLog = (): string =>
 
 type Logs = { crashes: { text: string; symbolicated: boolean; note: string | null }[] };
 
-test('logs: an obfuscated Android crash is retraced with the env\'s symbols', async (t) => {
+test('get_app_logs: an obfuscated Android crash is retraced with the env\'s symbols', async (t) => {
   const logs = fakeLogs(crashLog());
   const w = await world(t, { '.apollo/env/dev.yaml': `${APP_ENV}symbols:\n  android: ../../build/mapping.txt\n`, 'build/mapping.txt': MAPPING }, { driver: logs.decorate });
   const session = await acquire(w);
-  const { out } = await call<Logs>(w, 'logs', { session, since: 'session' });
+  const { out } = await call<Logs>(w, 'get_app_logs', { session, since: 'session' });
   assert.equal(out.crashes.length, 1);
   assert.equal(out.crashes[0]!.symbolicated, true);
   assert.equal(out.crashes[0]!.note, null);
@@ -280,11 +280,11 @@ test('logs: an obfuscated Android crash is retraced with the env\'s symbols', as
   await call(w, 'release_device', { session });
 });
 
-test('logs: without symbols the crash is as captured, with a note naming the env symbols: key', async (t) => {
+test('get_app_logs: without symbols the crash is as captured, with a note naming the env symbols: key', async (t) => {
   const logs = fakeLogs(crashLog());
   const w = await world(t, {}, { driver: logs.decorate });
   const session = await acquire(w);
-  const { out } = await call<Logs>(w, 'logs', { session, since: 'session' });
+  const { out } = await call<Logs>(w, 'get_app_logs', { session, since: 'session' });
   assert.equal(out.crashes[0]!.symbolicated, false);
   assert.match(out.crashes[0]!.text, /at a\.b\.c\.a\(SourceFile:4\)/);
   assert.match(out.crashes[0]!.note!, /symbols\.android .*env file \(dev\)/);
@@ -312,7 +312,7 @@ test('install_app symbols: later crashes are retraced with them; a path outside 
   const { out } = await call<{ symbols: string | null }>(w, 'install_app', { session, file: 'build/app.apk', symbols: 'build/r8/map.txt', launch: false });
   assert.equal(out.symbols, path.join('build', 'r8', 'map.txt'));
   await logs.append(crashLog());
-  const { out: after } = await call<Logs>(w, 'logs', { session, since: 'session' });
+  const { out: after } = await call<Logs>(w, 'get_app_logs', { session, since: 'session' });
   assert.equal(after.crashes[0]!.symbolicated, true);
   assert.match(after.crashes[0]!.text, /Checkout\.pay\(Checkout\.kt:23\)/);
   await call(w, 'release_device', { session });

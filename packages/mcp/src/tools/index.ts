@@ -1,67 +1,77 @@
 import type { AnyTool } from '../registry.js';
-import { diagnoseTool } from './diagnose.js';
-import { acquireDeviceTool, actTool, listDevicesTool, observeTool, releaseDeviceTool } from './host.js';
-import { installAppTool, logsTool, networkTool, saveAsTestTool, uiTreeTool } from './host-debug.js';
-import { waitForTool } from './host-wait.js';
-import { exportBugReportTool, recordTool } from './host-report.js';
-import { networkFaultTool } from './host-network-fault.js';
-import { appStateTool, perfTool } from './host-appstate.js';
+import { diagnoseSetupTool } from './diagnose.js';
+import { isToolEnabled, type ToolGroup } from './groups.js';
+import { acquireDeviceTool, actOnDeviceTool, listDevicesTool, observeDeviceTool, releaseDeviceTool } from './host.js';
+import { getAppLogsTool, getNetworkRequestsTool, getUiTreeTool, installAppTool, saveAsTestTool } from './host-debug.js';
+import { waitForConditionTool } from './host-wait.js';
+import { exportBugReportTool, recordScreenTool } from './host-report.js';
+import { setNetworkFaultsTool } from './host-network-fault.js';
+import { getAppPerformanceTool, getAppStateTool } from './host-appstate.js';
 import { inspectTraceTool } from './inspect-trace.js';
 import { listTestsTool } from './list-tests.js';
 import { getRunTool, runTestsTool, stopRunTool } from './run.js';
-import { versionTool } from './version.js';
+import { getServerInfoTool } from './server-info.js';
 
 /**
- * The tools `createServer` exposes, in this order.
+ * Every tool of the server, in the order `tools/list` gives them: the two that are always exposed,
+ * then the tests, device and debug groups (./groups.ts holds which tool is in which).
  */
 export const BUILTIN_TOOLS: readonly AnyTool[] = [
-  versionTool,
+  getServerInfoTool,
+  diagnoseSetupTool,
+  // tests
   listTestsTool,
   runTestsTool,
   getRunTool,
   stopRunTool,
   inspectTraceTool,
+  // device
   listDevicesTool,
   acquireDeviceTool,
-  observeTool,
-  actTool,
-  releaseDeviceTool,
-  logsTool,
-  saveAsTestTool,
-  uiTreeTool,
-  networkTool,
+  observeDeviceTool,
+  actOnDeviceTool,
+  waitForConditionTool,
+  getUiTreeTool,
   installAppTool,
-  waitForTool,
-  recordTool,
+  saveAsTestTool,
+  releaseDeviceTool,
+  // debug
+  getAppLogsTool,
+  getNetworkRequestsTool,
+  setNetworkFaultsTool,
+  getAppStateTool,
+  getAppPerformanceTool,
+  recordScreenTool,
   exportBugReportTool,
-  networkFaultTool,
-  appStateTool,
-  perfTool,
-  diagnoseTool,
 ];
+
+/** The tools of `tools` a server with `groups` enabled exposes: the always-on ones, those of the groups, and any that is in no group. */
+export function enabledTools(groups: readonly ToolGroup[], tools: readonly AnyTool[] = BUILTIN_TOOLS): AnyTool[] {
+  return tools.filter((tool) => isToolEnabled(tool.name, groups));
+}
 
 export {
   acquireDeviceTool,
-  actTool,
-  appStateTool,
-  diagnoseTool,
+  actOnDeviceTool,
+  diagnoseSetupTool,
   exportBugReportTool,
+  getAppLogsTool,
+  getAppPerformanceTool,
+  getAppStateTool,
+  getNetworkRequestsTool,
   getRunTool,
+  getServerInfoTool,
+  getUiTreeTool,
   inspectTraceTool,
   installAppTool,
   listDevicesTool,
   listTestsTool,
-  logsTool,
-  networkFaultTool,
-  networkTool,
-  observeTool,
-  recordTool,
-  perfTool,
+  observeDeviceTool,
+  recordScreenTool,
   releaseDeviceTool,
   runTestsTool,
   saveAsTestTool,
+  setNetworkFaultsTool,
   stopRunTool,
-  uiTreeTool,
-  versionTool,
-  waitForTool,
+  waitForConditionTool,
 };

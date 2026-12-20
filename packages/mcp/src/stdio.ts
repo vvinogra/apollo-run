@@ -6,6 +6,7 @@ import { secretRedactor } from './redaction.js';
 import { DEFAULT_CLOSE_TIMEOUT_MS, InflightCalls } from './registry.js';
 import { RunService } from './runs.js';
 import { createServer, type CreateServerOptions, type ServerBaseDeps } from './server.js';
+import { checkToolGroups, isEveryToolGroup, TOOL_GROUPS } from './tools/groups.js';
 
 /** Exit codes: the host going away (stdin or stdout closed) is a normal end; signals use 128 + signal number. */
 export const EXIT_OK = 0;
@@ -75,9 +76,12 @@ class ObservedStdioTransport extends StdioServerTransport {
  * `EXIT_OK`. A signal resolves 128 + its number. Both protocol eras are served (2025 `initialize`
  * and 2026-07-28). Shutdown aborts every tool's signal, waits for the running tool calls to settle,
  * closes the server and resolves with the exit code; the wait and the close together are bounded
- * by `closeTimeoutMs`. A second signal resolves at once.
+ * by `closeTimeoutMs`. A second signal resolves at once. The tools are those of `options.toolGroups`
+ * (every group by default), the same for every connection until the process ends; a selection that
+ * cannot work throws ToolGroupsError before anything is served.
  */
 export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<number> {
+  const toolGroups = checkToolGroups(options.toolGroups ?? TOOL_GROUPS);
   const redact = deps.redact ?? secretRedactor();
   const log = (line: string): void => {
     try {
@@ -165,12 +169,12 @@ export function runStdio(deps: StdioDeps, options: StdioOptions = {}): Promise<n
     deps.signals.on('SIGTERM', onSigterm);
     if (deps.abort?.aborted) onAbort();
     else deps.abort?.addEventListener('abort', onAbort, { once: true });
-    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight, runs }, options), {
+    const handle = serveStdio(() => createServer({ ...deps, redact, shutdown: shutdown.signal, inflight, runs }, { ...options, toolGroups }), {
       transport: new ObservedStdioTransport(deps.stdin, deps.stdout, onTransportClosed),
       onerror: (err) => log(`stdio: ${err.message}`),
     });
     // Logged after the listeners are attached: a host (or test) may signal as soon as it reads this.
-    log(`${PACKAGE_INFO.name} ${PACKAGE_INFO.version} serving MCP on stdio`);
+    log(`${PACKAGE_INFO.name} ${PACKAGE_INFO.version} serving MCP on stdio${isEveryToolGroup(toolGroups) ? '' : ` (tool groups: ${toolGroups.join(', ')})`}`);
     if (deps.stdin.readableEnded || deps.stdin.destroyed) onStdinClosed();
   });
 }

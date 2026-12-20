@@ -1,5 +1,5 @@
 /**
- * `diagnose`: what keeps this machine from testing, each problem with its fix. The checks are
+ * `diagnose_setup`: what keeps this machine from testing, each problem with its fix. The checks are
  * `runDoctor` from @apollo-run/runner (host tools, devices, drivers, models, workspace), the same
  * `apollo-run doctor` runs, plus this server's own config (`limits:` and `allow:`). Read-only: host commands are
  * version and list calls with argument arrays and timeouts; key variables are named, never shown.
@@ -23,7 +23,7 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
     const summary =
       `limits from ${source}: $${limits.maxRunCostUsd} per run, ${limits.maxConcurrentRuns} concurrent run(s)` +
       `${limits.maxServerCostUsd !== undefined ? `, $${limits.maxServerCostUsd} per server` : ''}; ` +
-      `runs and host-agent act: ${names.length ? `also allowed (allow:): ${names.join(', ')}` : 'the default policy, inside the app (no allow: grants)'}`;
+      `runs and host-agent actions: ${names.length ? `also allowed (allow:): ${names.join(', ')}` : 'the default policy, inside the app (no allow: grants)'}`;
     if (ignored.length) {
       return {
         ...base,
@@ -43,14 +43,14 @@ async function mcpConfigCheck(ctx: ToolContext): Promise<DoctorCheck> {
   }
 }
 
-export const diagnoseTool = defineTool({
-  name: 'diagnose',
+export const diagnoseSetupTool = defineTool({
+  name: 'diagnose_setup',
   title: 'Diagnose the test setup',
   description:
     'Check what testing on this machine needs and say how to fix each problem: Node.js, the workspace config and env files, the ' +
     'models config and provider keys (names only), adb and the Android SDK, devices, the driver apps, scrcpy, Xcode and ' +
     'simulators, mitmdump, and this server\'s limits: and allow: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
-    'Read-only. Call it first when a run or acquire_device fails for a setup reason.',
+    'Read-only. Call it first when a run or a device session fails for a setup reason.',
   input: z.object({ platform: PlatformArg.optional().describe('Only the checks for this platform, plus the common ones') }),
   output: z.object({
     /** The version of this result's shape, the doctor report's (`apollo-run doctor --json` has the same): a new field keeps it, a breaking change increases it. */
@@ -81,11 +81,13 @@ export const diagnoseTool = defineTool({
     const counts: Record<DoctorStatus, number> = { ok: 0, warn: 0, fail: 0, skip: 0 };
     for (const c of checks) counts[c.status]++;
     const failed = checks.filter((c) => c.status === 'fail').map((c) => c.id);
+    // list_devices is in the device group: named only when this server exposes it.
+    const devices = ctx.toolNames.includes('list_devices') ? ' list_devices shows the devices.' : '';
     const next = failed.length
-      ? `Fix the failed checks (${failed.join(', ')}) as each fix says, then call diagnose again.`
+      ? `Fix the failed checks (${failed.join(', ')}) as each fix says, then call diagnose_setup again.`
       : counts.warn
-        ? 'Ready to test; the warnings are optional tools or a partial setup. list_devices shows the devices.'
-        : 'Ready to test. list_devices shows the devices.';
+        ? `Ready to test; the warnings are optional tools or a partial setup.${devices}`
+        : `Ready to test.${devices}`;
     return { schemaVersion: report.schemaVersion, ok: failed.length === 0, counts, checks, next };
   },
 });

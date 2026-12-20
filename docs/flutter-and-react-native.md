@@ -8,7 +8,7 @@ its semantics tree, React Native through the native views it renders.
 
 Both were checked on an Android 14 emulator and an iOS 18 simulator with the sample apps in
 [examples/flutter](../examples/flutter) and [examples/react-native](../examples/react-native),
-in both modes: `apollo-run run` and the MCP host mode (`observe`, `act`, `ui_tree`).
+in both modes: `apollo-run run` and the MCP host mode (`observe_device`, `act_on_device`, `get_ui_tree`).
 
 ## Setting up the workspace
 

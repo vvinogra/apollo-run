@@ -1,6 +1,7 @@
 /**
  * `apollo-run doctor`: what keeps this machine from running tests, each problem with its fix. The
- * checks are `runDoctor` from @apollo-run/runner, the same ones the MCP server's `diagnose` tool runs.
+ * checks are `runDoctor` from @apollo-run/runner, the same ones the MCP server's `diagnose_setup` tool
+ * runs.
  * Read-only: host commands are version and list calls; key variables are named, never shown.
  */
 import type { Platform } from '@apollo-run/devices';

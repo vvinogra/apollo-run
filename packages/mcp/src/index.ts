@@ -1,19 +1,23 @@
 /**
- * @apollo-run/mcp: the apollo-run MCP server (stdio). `createServer` builds a server with every tool
- * in the registry; `runStdio` serves it on stdin/stdout; the `apollo-mcp` bin wires both to the
- * process. Tools so far: `version`, `list_tests`, `run_tests`, `get_run`, `stop_run`,
- * `inspect_trace`, and host-agent `list_devices`, `acquire_device`, `observe`, `act`, `release_device`
- * (no API key needed), and `diagnose` (what the machine lacks, with fixes).
+ * @apollo-run/mcp: the apollo-run MCP server (stdio). `createServer` builds a server with the tools
+ * of the enabled tool groups; `runStdio` serves it on stdin/stdout; the `apollo-mcp` bin wires both
+ * to the process. The tools: `get_server_info` and `diagnose_setup` (always exposed), the tests
+ * group (`list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace`), the device group
+ * (host-agent mode, no API key needed: `list_devices`, `acquire_device`, `observe_device`,
+ * `act_on_device`, ...) and the debug group (`get_app_logs`, `get_network_requests`, ...). See
+ * `tools/groups.ts`.
  */
-export { createServer, MAX_TOOL_INPUT_ELEMENTS, type CreateServerOptions, type Output, type ServerBaseDeps, type ServerDeps } from './server.js';
+export { createServer, MAX_TOOL_INPUT_ELEMENTS, serverInstructions, type CreateServerOptions, type Output, type ServerBaseDeps, type ServerDeps } from './server.js';
 export {
   defineTool,
+  descriptionOf,
   InflightCalls,
   MAX_TOOL_IMAGE_BYTES,
   MAX_TOOL_IMAGES,
   registerTools,
   TOOL_NAME,
   type AnyTool,
+  type HasTool,
   type ProgressUpdate,
   type ToolContext,
   type ToolDefinition,
@@ -23,19 +27,38 @@ export {
 } from './registry.js';
 export {
   acquireDeviceTool,
-  actTool,
-  diagnoseTool,
+  actOnDeviceTool,
   BUILTIN_TOOLS,
+  diagnoseSetupTool,
+  enabledTools,
   getRunTool,
+  getServerInfoTool,
   inspectTraceTool,
   listDevicesTool,
   listTestsTool,
-  observeTool,
+  observeDeviceTool,
   releaseDeviceTool,
   runTestsTool,
   stopRunTool,
-  versionTool,
 } from './tools/index.js';
+export {
+  ALL_TOOL_GROUPS,
+  ALWAYS_ON_TOOLS,
+  checkToolGroups,
+  isEveryToolGroup,
+  isToolEnabled,
+  normalizeToolGroups,
+  parseToolGroups,
+  TOOL_GROUP_NEEDS,
+  TOOL_GROUP_SUMMARIES,
+  TOOL_GROUP_TOOLS,
+  TOOL_GROUPS,
+  toolGroupOf,
+  ToolGroupsError,
+  validToolGroupSelections,
+  type ToolGroup,
+} from './tools/groups.js';
+export { MCP_API_VERSION } from './tools/server-info.js';
 export {
   AERR_BUTTON_ID,
   ANDROID_PACKAGE,
@@ -47,6 +70,7 @@ export {
   HOST_CALL_TIMEOUT_MS,
   HOST_IDLE_TIMEOUT_MS,
   HOST_NO_SECRETS,
+  HOST_NO_SECRETS_NO_RUN_TOOL,
   HOST_PENDING_WAIT_MS,
   HOST_SESSION_ID,
   HOST_SYSTEM_PACKAGES,

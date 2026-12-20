@@ -1,10 +1,10 @@
 /**
  * Host-agent tools: the host's own model drives a device, with no model or API key on this side.
  * `list_devices` shows the devices, `acquire_device` leases one (from the pool the runs use),
- * `observe` returns its screen as the agent's compact element list (and the screenshot when asked
- * for, or when it tells more than the list), `act` performs one action of the planner's schema,
- * given as one flat object (../host-action.ts), under the planner's ActionPolicy, and
- * `release_device` gives the device back. See `../host.ts`.
+ * `observe_device` returns its screen as the agent's compact element list (and the screenshot when
+ * asked for, or when it tells more than the list), `act_on_device` performs one action of the
+ * planner's schema, given as one flat object (../host-action.ts), under the planner's ActionPolicy,
+ * and `release_device` gives the device back. See `../host.ts`.
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
@@ -26,6 +26,7 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
+  toolNames: ctx.toolNames,
 });
 
 const Device = z.object({
@@ -39,10 +40,11 @@ const Device = z.object({
 export const listDevicesTool = defineTool({
   name: 'list_devices',
   title: 'List devices',
-  description:
+  // run_tests is in another group: named only when the server exposes it.
+  description: (has) =>
     'List the Android devices and emulators and the iOS simulators and devices this machine can test on, with their state (ready, ' +
     'offline, booting, ...) and whether a run or the host session is using them. Read-only. Pass a ready device\'s id to ' +
-    'acquire_device, or to run_tests as device.',
+    `acquire_device${has('run_tests') ? ', or to run_tests as device' : ''}.`,
   input: z.object({ platform: PlatformArg.optional().describe('Only devices of this platform') }),
   output: z.object({
     devices: z.array(
@@ -82,9 +84,9 @@ export const listDevicesTool = defineTool({
 
 export const acquireDeviceTool = defineTool({
   name: 'acquire_device',
-  title: 'Acquire a device for observe and act',
+  title: 'Acquire a device to drive yourself',
   description:
-    'Lease a device and start a session on it, for driving it yourself with observe and act. Returns the session id and what the ' +
+    'Lease a device and start a session on it, for driving it yourself with observe_device and act_on_device. Returns the session id and what the ' +
     'session may do (`allowed`: the user\'s opt-ins). One session at a time. `app` is the app the session is for and must stay in: ' +
     'by default the workspace env\'s app for the device\'s platform. Starting a session clears the Android device log buffer; ' +
     'captureNetwork replaces the device\'s HTTP proxy until release. The session ends at release_device, after idleTimeoutS without ' +
@@ -103,9 +105,9 @@ export const acquireDeviceTool = defineTool({
       .boolean()
       .optional()
       .describe(
-        'Capture the device\'s HTTP(S) traffic, for network, wait_for and network_fault (needs mitmdump; on iOS also the user\'s ' +
-          'ios-network-capture opt-in). For a real iPhone the result\'s networkSetup holds the Wi-Fi proxy steps and a proxy password ' +
-          'that is shown only there: give both to the user',
+        'Capture the device\'s HTTP(S) traffic, so its requests can be waited for, listed and made to fail (needs mitmdump; on iOS ' +
+          'also the user\'s ios-network-capture opt-in). For a real iPhone the result\'s networkSetup holds the Wi-Fi proxy steps and a ' +
+          'proxy password that is shown only there: give both to the user',
       ),
   }),
   output: z.object({
@@ -115,7 +117,7 @@ export const acquireDeviceTool = defineTool({
     appIds: z.array(z.string()),
     /** The session's env (its app: is the default app), or null. */
     env: z.string().nullable(),
-    /** What act may do beyond the app (the user's allow: opt-ins), and whether any app may be named (other-apps). */
+    /** What act_on_device may do beyond the app (the user's allow: opt-ins), and whether any app may be named (other-apps). */
     allowed: z.object({
       deepLinks: z.boolean(),
       setPermissions: z.boolean(),
@@ -182,8 +184,8 @@ export const acquireDeviceTool = defineTool({
           ? 'Ask the user to set the iPhone\'s Wi-Fi proxy and trust the certificate (networkSetup.steps) before the app\'s requests can be listed; after the session, to turn the proxy off (networkSetup.undo). '
           : '') +
         (s.appIds.length
-          ? `Call observe with session "${s.id}"; act with action {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
-          : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`),
+          ? `Call observe_device with session "${s.id}"; act_on_device with action {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
+          : `Call observe_device with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`),
     };
   },
 });
@@ -191,7 +193,7 @@ export const acquireDeviceTool = defineTool({
 export const releaseDeviceTool = defineTool({
   name: 'release_device',
   title: 'Release the host session\'s device',
-  description: 'End a host session and give its device back (an observe or act call still running is cancelled). Idempotent.',
+  description: 'End a host session and give its device back (a call still running on it is cancelled). Idempotent.',
   input: z.object({ session: SessionArg }),
   output: z.object({
     session: z.string(),
@@ -209,17 +211,17 @@ export const releaseDeviceTool = defineTool({
   },
 });
 
-/** How a point is aimed: the one sentence observe and act both say. */
+/** How a point is aimed: the one sentence observe_device and act_on_device both say. */
 export const SCREEN_UNITS =
   'Points and element bounds are in `screen` units, not screenshot pixels: multiply a position read off the screenshot by screenshot.scale.';
 
-export const observeTool = defineTool({
-  name: 'observe',
+export const observeDeviceTool = defineTool({
+  name: 'observe_device',
   title: 'Observe the device screen',
   description:
     'The session device\'s screen once it is stable: the foreground app, `screen` (its size) and the element list, one line per ' +
-    'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags. act takes an element by its [index] in the latest ' +
-    'observation. The screenshot comes as an image when it helps (see includeScreenshot); `screenshot` says whether it was sent and ' +
+    'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags. act_on_device takes an element by its [index] in the ' +
+    'latest observation. The screenshot comes as an image when it helps (see includeScreenshot); `screenshot` says whether it was sent and ' +
     `why, with its pixel size. ${SCREEN_UNITS} A known secret value on the screen is masked, and its screenshot is not sent. ` +
     `${appContent('the element list and the screenshot')}`,
   input: z.object({
@@ -236,7 +238,7 @@ export const observeTool = defineTool({
       .boolean()
       .optional()
       .describe(
-        'Compare with the session\'s previous observation (observe, act or wait_for): elements lists only the added elements ' +
+        'Compare with the session\'s previous observation (whichever tool took it): elements lists only the added elements ' +
           '(changes.added) and those whose [index] changed (changes.moved: use the new index), changes.removed the gone ones; every ' +
           'other element keeps its index. The whole list, with changes.full, when there was none or most of the screen changed',
       ),
@@ -252,8 +254,8 @@ export const observeTool = defineTool({
   },
 });
 
-export const actTool = defineTool({
-  name: 'act',
+export const actOnDeviceTool = defineTool({
+  name: 'act_on_device',
   title: 'Perform one action on the device',
   description:
     'Perform one action on the session\'s device. `action` is one flat object: its `type` picks the action, and only the fields that ' +

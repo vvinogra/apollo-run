@@ -1,5 +1,5 @@
 /**
- * Fault rules for a capture's mitmdump (the MCP server's `network_fault` tool): the rules are
+ * Fault rules for a capture's mitmdump (the MCP server's `set_network_faults` tool): the rules are
  * validated here and written to a JSON file that the host capture's mitmdump addon
  * `addons/apollo_host.py` re-reads whenever it changes, so new rules apply to the next request
  * without a restart. The same addon writes the live flows file (live-flows.ts), ties mitmdump's

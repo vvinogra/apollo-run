@@ -89,7 +89,7 @@ enforced by lint and tests:
   neither the iPhone nor a page it loads reaches services that listen only on
   this machine. An authenticated client can still reach other addresses this
   machine can (its LAN, a VPN): that is what a proxy is. Use a trusted
-  network. Fault rules (`network_fault`) apply to every app on a device whose
+  network. Fault rules (`set_network_faults`) apply to every app on a device whose
   whole traffic goes through the proxy (Android, a real iPhone), so there
   each rule must name the server's host (a dotted name or IP address; a file
   name such as `config.json` is refused), and the addon compares it with the
@@ -122,7 +122,7 @@ enforced by lint and tests:
   `apollo.config.yaml`, in a user-level config inside the workspace or its
   git checkout, or in a `--models` file is ignored with a warning. The MCP
   server takes no opt-in from tool input: its runs and its host mode
-  (`acquire_device`, `act`, including `other-apps`, a session for another
+  (`acquire_device`, `act_on_device`, including `other-apps`, a session for another
   app) get only the user-level config's `allow:`, the same list with the
   same names and trust rule. There is no separate `mcp.allow` (a leftover one
   is an error that says where the list moved). When no workspace loads (its

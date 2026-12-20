@@ -303,7 +303,7 @@ function match(a: readonly string[]): Match | null {
       if (sub === 'package' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'input_method' && n === 2) return { pkgs: [] };
       if (sub === 'fingerprint' && n === 2) return { pkgs: [] };
-      // Frame statistics and memory of one app (the host perf probe); `reset` clears the frame statistics.
+      // Frame statistics and memory of one app (the host tool get_app_performance); `reset` clears the frame statistics.
       if (sub === 'gfxinfo' && (n === 3 || (n === 4 && a[3] === 'reset')) && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'meminfo' && n === 3 && isPackageName(a[2]!)) return { pkgs: [a[2]!] };
       if (sub === 'deviceidle' && n === 4 && a[2] === 'whitelist' && /^[+-]/.test(a[3]!) && isPackageName(a[3]!.slice(1))) return { pkgs: [a[3]!.slice(1)] };
@@ -338,9 +338,9 @@ function match(a: readonly string[]): Match | null {
       if ((sub === 'wifi' || sub === 'data') && n === 3 && oneOf('enable', 'disable')(a[2]!)) return { pkgs: [] };
       return null;
     case 'run-as':
-      // Read-only access to a debuggable app's own data (host app_state): list a path, or print a file.
+      // Read-only access to a debuggable app's own data (the host tool get_app_state): list a path, or print a file.
       if (n === 5 && isPackageName(a[1]!) && a[2] === 'ls' && a[3] === '-la' && isAppDataPath(a[4]!)) return { pkgs: [a[1]!] };
-      // `-lad`: the path itself, not a directory's children (app_state checks a file before reading it).
+      // `-lad`: the path itself, not a directory's children (get_app_state checks a file before reading it).
       if (n === 5 && isPackageName(a[1]!) && a[2] === 'ls' && a[3] === '-lad' && isAppDataPath(a[4]!) && a[4] !== '.') return { pkgs: [a[1]!] };
       if (n === 4 && isPackageName(a[1]!) && a[2] === 'cat' && isAppDataPath(a[3]!) && a[3] !== '.') return { pkgs: [a[1]!] };
       return null;

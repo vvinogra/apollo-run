@@ -1,11 +1,11 @@
 /**
- * Host-agent mode: the host's own model drives a device through `observe` and `act`, with no model
+ * Host-agent mode: the host's own model drives a device through `observe_device` and `act_on_device`, with no model
  * configured here (no provider key, no budget). One `HostSessions` per server process, owned by the
  * RunService: a session leases its device from the same pool the runs use, so a run and a host
  * session never hold one device at once. One session at a time; it ends on `release_device`, after
  * HOST_IDLE_TIMEOUT_MS without a call, or at server shutdown.
  *
- * What the agent's live loop does with a planner action, `act` does with the host's: the action is
+ * What the agent's live loop does with a planner action, `act_on_device` does with the host's: the action is
  * the planner's schema (`ACTION_VARIANTS`) with targets named by index or point instead of a
  * description, checked by the planner's ActionPolicy (`policyViolation`; the session's app ids, and
  * the user's opt-ins, the user-level config's `allow:`), turned into device actions by `intentToAction`. An index names an
@@ -15,7 +15,7 @@
  * The host agent never picks its own boundary. A session is for one of the workspace envs' apps; a
  * session with no app needs the user's `other-apps` or `leave-app`, one for any other app
  * `other-apps`, and system apps and browsers (SYSTEM_APP_IDS) are never a session's app without
- * `other-apps`, even when an env names them. Before it performs anything, `act` takes a fresh
+ * `other-apps`, even when an env names them. Before it performs anything, `act_on_device` takes a fresh
  * observation and judges it: once the foreground is outside the session's app only `back` or
  * `launch_app` of that app may follow (the live loop's rule); on a system dialog only tap and back
  * (on a permission prompt only back, without the `set-permissions` opt-in; on iOS, while a
@@ -104,7 +104,7 @@ import { validateFaultRules, type FaultRule, type RunNetworkCaptureOptions } fro
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
 
-/** The opt-ins that widen what `act` may do: each name of ALLOW_NAMES with its ActionPolicy field. */
+/** The opt-ins that widen what `act_on_device` may do: each name of ALLOW_NAMES with its ActionPolicy field. */
 const HOST_POLICY_OPT_INS = Object.entries(ALLOW_NAMES).flatMap(([name, field]) => (field === null ? [] : [[name, field] as const]));
 
 /**
@@ -123,7 +123,7 @@ function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string)
   return HOST_POLICY_OPT_INS.find(([, field]) => policyViolation(intent, { ...policy, [field]: true }) !== violation)?.[0];
 }
 
-/** A session ends after this long without an observe or act call (10 min). */
+/** A session ends after this long without an observe_device or act_on_device call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 /** Longest acquire_device waits for a device and its driver to start. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
@@ -146,7 +146,7 @@ export const HOST_SESSION_ID = /^hs-[0-9a-f]{8}$/;
 export const MAX_ENDED_SESSIONS = 20;
 /** App ids a session may name: Android package names and iOS bundle ids. */
 export const APP_ID = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
-/** Longest one observe or act call may run (60 s); then it is cancelled and the session is free again. */
+/** Longest one observe_device or act_on_device call may run (60 s); then it is cancelled and the session is free again. */
 export const HOST_CALL_TIMEOUT_MS = 60_000;
 /** install_app's time limit: a large build takes a while to push and install. */
 export const HOST_INSTALL_TIMEOUT_MS = 300_000;
@@ -192,7 +192,7 @@ export const HOST_SYSTEM_PACKAGES: readonly string[] = [
   'com.android.packageinstaller',
   'com.google.android.packageinstaller',
 ];
-/** What `act` performs while one of HOST_SYSTEM_PACKAGES is in front (without the user's leave-app opt-in). */
+/** What `act_on_device` performs while one of HOST_SYSTEM_PACKAGES is in front (without the user's leave-app opt-in). */
 export const SYSTEM_DIALOG_ACTIONS: readonly string[] = ['tap', 'back'];
 /** The owner of iOS system alerts: what `systemDialog` says while one is shown. */
 export const SPRINGBOARD = 'com.apple.springboard';
@@ -239,6 +239,8 @@ export const SYSTEM_APP_IDS: readonly RegExp[] = [
 ];
 /** The refusal of an action that holds a `${secrets.*}` or `${memory.*}` placeholder. */
 export const HOST_NO_SECRETS = 'host mode does not type secrets: type a value you already know, or put the step in a test that uses secrets: and run it with run_tests';
+/** The same on a server that does not expose run_tests (the tests group is off): it names no tool. */
+export const HOST_NO_SECRETS_NO_RUN_TOOL = 'host mode does not type secrets: type a value you already know, or put the step in a test that uses secrets: (`apollo-run run` runs it)';
 /** A `${secrets.` or `${memory.` placeholder's start. */
 const PLACEHOLDER = /\$\{\s*(secrets|memory)\s*\./i;
 
@@ -251,21 +253,21 @@ export function isSystemApp(id: string): boolean {
  * Why `action` is refused for a placeholder, or undefined: any `${secrets.*}` or `${memory.*}` in
  * any string of it, nested ones too (input_text's text, a deep link's url, set_permissions' entries, ...).
  */
-export function placeholderRefusal(action: unknown, path = 'action'): string | undefined {
+export function placeholderRefusal(action: unknown, path = 'action', runTool = true): string | undefined {
   if (typeof action === 'string') {
     const kind = PLACEHOLDER.exec(action)?.[1]?.toLowerCase();
-    return kind ? `${path} holds a \${${kind}.*} placeholder: ${HOST_NO_SECRETS}; nothing was performed` : undefined;
+    return kind ? `${path} holds a \${${kind}.*} placeholder: ${runTool ? HOST_NO_SECRETS : HOST_NO_SECRETS_NO_RUN_TOOL}; nothing was performed` : undefined;
   }
   if (Array.isArray(action)) {
     for (const [i, item] of action.entries()) {
-      const found = placeholderRefusal(item, `${path}[${i}]`);
+      const found = placeholderRefusal(item, `${path}[${i}]`, runTool);
       if (found) return found;
     }
     return undefined;
   }
   if (action && typeof action === 'object') {
     for (const [key, value] of Object.entries(action)) {
-      const found = placeholderRefusal(key, `${path} key`) ?? placeholderRefusal(value, `${path}.${key}`);
+      const found = placeholderRefusal(key, `${path} key`, runTool) ?? placeholderRefusal(value, `${path}.${key}`, runTool);
       if (found) return found;
     }
   }
@@ -274,7 +276,7 @@ export function placeholderRefusal(action: unknown, path = 'action'): string | u
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-// The action schema `act` takes lives in host-action.ts; these names are part of this module's surface.
+// The action schema `act_on_device` takes lives in host-action.ts; these names are part of this module's surface.
 export { HOST_ACTION_DESCRIPTIONS, HostAction, hostAction, HostActionArg, HostTarget };
 
 /** What observe and act return about a screen. */
@@ -295,7 +297,7 @@ export const HostObservation = z.object({
   /**
    * The system dialog in front, or null: Android's permission or install prompt or system dialog
    * package (HOST_SYSTEM_PACKAGES) in the foreground, or on iOS `com.apple.springboard` while one of
-   * its alerts is shown (the foreground stays the app). `act` performs only what it allows.
+   * its alerts is shown (the foreground stays the app). `act_on_device` performs only what it allows.
    */
   systemDialog: z.string().nullable(),
 });
@@ -303,7 +305,7 @@ export type HostObservation = z.input<typeof HostObservation>;
 
 /**
  * Whether the screenshot was sent as an image block, and why or why not (`note`). Null when the
- * call did not ask for one (`includeScreenshot: false`, or left out on act and wait_for).
+ * call did not ask for one (`includeScreenshot: false`, or left out on act and wait_for_condition).
  */
 export const HostScreenshot = z
   .object({
@@ -336,6 +338,11 @@ export interface HostCallContext {
   addSecret(value: string): void;
   attachImage(image: ToolImage): void;
   workspace(): Promise<Workspace>;
+  /**
+   * The tools the server exposes (`ToolContext.toolNames`): a refusal names a tool of another
+   * group only when it is among them. Left out: every tool.
+   */
+  toolNames?: readonly string[];
   /**
    * The call this one runs inside (HostCall.inner): it runs as part of that call, which holds the
    * session, without the busy check or a time limit of its own. Any other call is refused as busy.
@@ -396,7 +403,7 @@ export interface AcquireRequest {
   deviceId?: string;
   app?: string;
   env?: string;
-  /** Capture the device's network traffic for `network` (Android, mitmdump). */
+  /** Capture the device's network traffic for `get_network_requests` (Android, mitmdump). */
   captureNetwork?: boolean;
 }
 
@@ -422,7 +429,7 @@ export class HostSession {
   otherApps = false;
   /** Android: the app the driver's device commands are locked to, and the deep link schemes the lock admits. */
   locked: { appId: string; schemes: Set<string> } | undefined;
-  /** The observe or act call running now; one at a time. */
+  /** The observe_device or act_on_device call running now; one at a time. */
   busy: Promise<unknown> | undefined;
   /** What `busy` is (`act tap`), for messages. */
   calling: string | undefined;
@@ -446,9 +453,9 @@ export class HostSession {
    */
   pending: { what: string; settled: Promise<void>; recorderStop?: boolean } | undefined;
   timer: NodeJS.Timeout | undefined;
-  /** The device log capture (`logs`), set once acquire started it. */
+  /** The device log capture (`get_app_logs`), set once acquire started it. */
   logs: HostLogCapture | undefined;
-  /** The network capture (`network`), when acquire was asked for it. */
+  /** The network capture (`get_network_requests`), when acquire was asked for it. */
   network: HostNetworkCapture | undefined;
   /** The user allowed network-faults when the session was acquired. */
   faultsAllowed = false;
@@ -458,7 +465,7 @@ export class HostSession {
   readonly recorded: RecordedAct[] = [];
   /** Acts recorded so far, dropped ones included: the next record's `n` is this plus 1. */
   recordedCount = 0;
-  /** The session's screen recordings (`record`, host-recording.ts), once one was started; stopped at release. */
+  /** The session's screen recordings (`record_screen`, host-recording.ts), once one was started; stopped at release. */
   recordings: HostRecordings | undefined;
   /** What install_app last installed (export_bug_report names the build). */
   installed: { appId: string; version: string | null } | undefined;
@@ -485,7 +492,7 @@ export class HostSession {
   }
 }
 
-/** Why `act` did nothing: the call is a tool error. */
+/** Why `act_on_device` did nothing: the call is a tool error. */
 /**
  * A refusal of a host tool call: nothing was done. Its code defaults to `not_allowed` for a
  * "refused by policy" message (an opt-in the user did not give) and `refused` otherwise.
@@ -611,7 +618,7 @@ export class HostSessions {
       session.mask = secretMask(secrets);
       ctx.signal.throwIfAborted();
       if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
-      // The device log, for `logs`: a driver that cannot capture it leaves a capture saying why.
+      // The device log, for `get_app_logs`: a driver that cannot capture it leaves a capture saying why.
       logs = await HostLogCapture.start(driver, ctx.signal);
       session.logs = logs;
       if (logs.unavailable !== undefined) this.#deps.log(`host session ${id}: ${logs.unavailable}`);
@@ -729,7 +736,7 @@ export class HostSessions {
       throw new HostRefusal(
         req.deviceId
           ? `device ${req.deviceId} is not connected${req.platform ? ` as an ${req.platform} device` : ''}; list_devices shows the devices`
-          : `no ${platform ?? ''}${platform ? ' ' : ''}device is connected; start an emulator or simulator, or plug one in (diagnose says what is missing)`,
+          : `no ${platform ?? ''}${platform ? ' ' : ''}device is connected; start an emulator or simulator, or plug one in (diagnose_setup says what is missing)`,
         'no_device',
       );
     }
@@ -803,7 +810,7 @@ export class HostSessions {
     ctx: HostCallContext,
     changes = false,
   ): Promise<{ observation: HostObservation; screenshot: HostScreenshot; changes?: ObservationChanges }> {
-    return this.#call(session, ctx, 'observe', async (signal, scrub) => {
+    return this.#call(session, ctx, 'observe_device', async (signal, scrub) => {
       const network = session.network;
       if (network && (await this.#device(session, (sig) => network.check(scrub.text, sig), signal))) {
         this.#deps.log(`host session ${session.id}: mitmdump stopped; ${network.stoppedNote}`);
@@ -824,7 +831,7 @@ export class HostSessions {
    * WAIT_POLL_MS (a request reads the capture's live flows: nothing restarts), then
    * return a fresh observation: the one an element condition matched on, else a stable one. A log
    * condition reads the session app's lines (every app's without an app, which needs the leave-app
-   * or other-apps opt-in, as `logs`), a request one needs a captureNetwork session; both see only
+   * or other-apps opt-in, as `get_app_logs`), a request one needs a captureNetwork session; both see only
    * what came after the wait began. Every text is compared after the call's scrub, and what
    * matched is returned masked. Not matched at the timeout is a result, not an error.
    */
@@ -838,7 +845,7 @@ export class HostSessions {
     return this.#call(
       session,
       ctx,
-      `wait_for ${condition.kind}`,
+      `wait_for_condition ${condition.kind}`,
       async (signal, scrub) => {
         const check = await this.#waitCheck(session, condition, signal, scrub.text);
         const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal });
@@ -857,7 +864,7 @@ export class HostSessions {
     );
   }
 
-  /** wait_for's check of `condition` (refused here when the session cannot see it); `final` is the last one, at the timeout. */
+  /** wait_for_condition's check of `condition` (refused here when the session cannot see it); `final` is the last one, at the timeout. */
   async #waitCheck(session: HostSession, condition: WaitCondition, signal: AbortSignal, scrub: (text: string) => string): Promise<(final: boolean) => Promise<WaitHit | undefined>> {
     const text = condition.text;
     if (condition.kind === 'element' || condition.kind === 'gone') {
@@ -953,8 +960,8 @@ export class HostSessions {
     includeScreenshot: boolean,
     ctx: HostCallContext,
   ): Promise<{ action: string; performed: string[]; error: string | null; observation: HostObservation; screenshot: HostScreenshot }> {
-    return this.#call(session, ctx, `act ${action.type}`, async (signal, scrub) => {
-      const placeholder = placeholderRefusal(action);
+    return this.#call(session, ctx, `act_on_device ${action.type}`, async (signal, scrub) => {
+      const placeholder = placeholderRefusal(action, 'action', ctx.toolNames?.includes('run_tests') ?? true);
       if (placeholder !== undefined) throw new HostRefusal(placeholder, 'not_allowed');
       const { intent, targets } = toIntent(action);
       const platform = session.device.platform;
@@ -991,7 +998,7 @@ export class HostSessions {
       }
       const performed: string[] = [];
       let error: string | null = null;
-      // `logs` since the last act reads from here.
+      // `get_app_logs` since the last act reads from here.
       if (session.logs) session.logs.marks.act = await session.logs.size();
       if (session.network) {
         session.network.actMs = Date.now();
@@ -1046,12 +1053,12 @@ export class HostSessions {
   }
 
   /**
-   * The session's device log (see host-logs.ts): since the session began, the last act or the last
-   * logs call; the app's lines unless `scope` is `all`, which needs the leave-app or other-apps
+   * The session's device log (see host-logs.ts): since the session began, the last act_on_device call or
+   * the last get_app_logs call; the app's lines unless `scope` is `all`, which needs the leave-app or other-apps
    * opt-in. Every line is masked (the call's scrub, then maskTokens).
    */
   logs(session: HostSession, query: LogQuery, ctx: HostCallContext): Promise<Omit<LogResult, 'crashes'> & { crashes: SymbolicatedCrash[]; capture: string | null; app: string | null }> {
-    return this.#call(session, ctx, 'logs', async (signal, scrub) => {
+    return this.#call(session, ctx, 'get_app_logs', async (signal, scrub) => {
       const capture = session.logs;
       if (!capture || capture.unavailable !== undefined) {
         return { lines: [], matched: 0, truncated: false, crashes: [], warnings: [], capture: capture?.unavailable ?? 'no device log capture', app: session.appIds[0] ?? null };
@@ -1098,7 +1105,7 @@ export class HostSessions {
     query: NetworkQuery,
     ctx: HostCallContext,
   ): Promise<{ capture: string | null; requests: HostRequest[]; matched: number; problems: string[]; cut: string[]; faults: FaultSummary[] }> {
-    return this.#call(session, ctx, 'network', async (signal, scrub) => {
+    return this.#call(session, ctx, 'get_network_requests', async (signal, scrub) => {
       const capture = session.network;
       if (!capture) {
         return {
@@ -1134,13 +1141,13 @@ export class HostSessions {
    * iOS simulator's local capture, a rule whose match has no host is refused (faultScopeRefusal).
    */
   networkFault(session: HostSession, rules: readonly FaultRule[], ctx: HostCallContext): Promise<{ faults: FaultSummary[] }> {
-    return this.#call(session, ctx, 'network_fault', async (_signal, scrub) => {
+    return this.#call(session, ctx, 'set_network_faults', async (_signal, scrub) => {
       if (!session.faultsAllowed) {
-        throw new HostRefusal('refused by policy: network_fault needs the user\'s opt-in, network-faults in the allow: list of the user-level config (then release_device and acquire_device again)');
+        throw new HostRefusal('refused by policy: set_network_faults needs the user\'s opt-in, network-faults in the allow: list of the user-level config (then release_device and acquire_device again)');
       }
       const capture = session.network;
-      if (!capture) throw new HostRefusal('network_fault needs a captured session: release_device, then acquire_device with captureNetwork: true');
-      if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see network\'s warnings); release_device and acquire again to set faults');
+      if (!capture) throw new HostRefusal('set_network_faults needs a captured session: release_device, then acquire_device with captureNetwork: true');
+      if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see the warnings of get_network_requests); release_device and acquire again to set faults');
       try {
         const scope = faultScopeRefusal(validateFaultRules(rules), capture.setup?.mode === 'simulator');
         if (scope) throw new HostRefusal(`refused: ${scope}`);
@@ -1238,18 +1245,18 @@ export class HostSessions {
 
   /** Read the session app's own data, read-only and masked (host-appstate.ts). */
   appState(session: HostSession, req: AppStateRequest, ctx: HostCallContext): Promise<AppStateResult> {
-    return this.#call(session, ctx, 'app_state', (signal, scrub) => {
+    return this.#call(session, ctx, 'get_app_state', (signal, scrub) => {
       const app = session.appIds[0];
-      if (app === undefined) throw new HostRefusal('this session has no app; app_state reads the session app\'s data');
+      if (app === undefined) throw new HostRefusal('this session has no app; get_app_state reads the session app\'s data');
       return readAppState(session.driver, session.device.platform, app, req, scrub.text, (run) => this.#device(session, run, signal), signal);
     });
   }
 
   /** The session app's frame statistics and memory, `reset` first when asked (host-perf.ts). */
   perf(session: HostSession, reset: boolean, ctx: HostCallContext): Promise<PerfResult> {
-    return this.#call(session, ctx, 'perf', (signal) => {
+    return this.#call(session, ctx, 'get_app_performance', (signal) => {
       const app = session.appIds[0];
-      if (app === undefined) throw new HostRefusal('this session has no app; perf measures the session app');
+      if (app === undefined) throw new HostRefusal('this session has no app; get_app_performance measures the session app');
       return readPerf(session.driver, session.device.platform, app, reset, (run) => this.#device(session, run, signal));
     });
   }
@@ -1260,7 +1267,7 @@ export class HostSessions {
    * from observe. No screenshot.
    */
   uiTree(session: HostSession, maxNodes: number, ctx: HostCallContext): Promise<{ foregroundApp: string; nodes: number; shown: number; tree: string }> {
-    return this.#call(session, ctx, 'ui_tree', async (signal, scrub) => {
+    return this.#call(session, ctx, 'get_ui_tree', async (signal, scrub) => {
       const obs = await this.#stable(session, signal);
       const { text, shown } = uiTreeText(obs, maxNodes, scrub.text);
       return { foregroundApp: obs.foregroundApp, nodes: obs.hierarchy.length, shown, tree: text };
@@ -1277,7 +1284,7 @@ export class HostSessions {
     const scrub = (text: string): string => session.mask(ctx.redact(text));
     const warnings: string[] = [];
     const recorded = session.recorded;
-    if (recorded.length === 0) throw new HostRefusal('nothing recorded yet: only act calls whose device actions all ran are recorded');
+    if (recorded.length === 0) throw new HostRefusal('nothing recorded yet: only act_on_device calls whose device actions all ran are recorded');
     let picked = recorded;
     if (req.steps) {
       const byN = new Map(recorded.map((r) => [r.n, r]));
@@ -1378,7 +1385,7 @@ export class HostSessions {
   }
 
   /**
-   * Run one observe or act call: one at a time per session, the idle timer paused meanwhile, cut
+   * Run one observe_device or act_on_device call: one at a time per session, the idle timer paused meanwhile, cut
    * short after `callTimeoutMs` (HOST_CALL_TIMEOUT_MS) so a device that stops answering frees the
    * session. A call cut short marks the session interrupted: its device is reset when given back.
    * The driver call it was waiting for may still run: the next call waits for it first (#settle).
@@ -1403,7 +1410,7 @@ export class HostSessions {
         throw scrubError(err, scrub.message);
       }
     }
-    if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another observe or act call; wait for it`, 'busy');
+    if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another call; wait for it`, 'busy');
     const base = this.#deps.callTimeoutMs ?? HOST_CALL_TIMEOUT_MS;
     const limitMs = longMs !== undefined ? Math.max(base, longMs) : base;
     const timeout = AbortSignal.timeout(limitMs);
@@ -1424,7 +1431,7 @@ export class HostSessions {
         const limit = limitMs < 1000 ? `${limitMs} ms` : `${Math.round(limitMs / 1000)} s`;
         throw new Error(
           `${what} did not finish within ${limit} and was cancelled (the device or its driver is not answering); ` +
-            `the session can be used again (observe) once the device answers, or release_device gives the device back and resets it`,
+            `the session can be used again (observe_device) once the device answers, or release_device gives the device back and resets it`,
         );
       }
       throw scrubError(err, scrub.message);
@@ -1444,7 +1451,7 @@ export class HostSessions {
     const pending = session.pending;
     if (!pending) return;
     // A recorder stopping at its length cap: record stop returns that stop, record start is refused as stopping.
-    if (pending.recorderStop && session.calling?.startsWith('record ')) return;
+    if (pending.recorderStop && session.calling?.startsWith('record_screen ')) return;
     const stop = new AbortController();
     let settled: boolean;
     try {
@@ -1626,7 +1633,7 @@ export class HostSessions {
     let quality: number | null = null;
     if (bytes > MAX_HOST_SCREENSHOT_BYTES) {
       const over = `the screenshot is ${bytes} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit`;
-      const described = 'the element list and ui_tree describe the screen';
+      const described = 'the element list and get_ui_tree describe the screen';
       if (!session.driver.observeAtQuality) return withheld(`${over}, and this driver cannot take it at a lower quality, so it is not sent; ${described}`);
       let again: Observation;
       try {
@@ -1673,10 +1680,10 @@ export class HostSessions {
 function listedIn(session: HostSession, targets: readonly HostTarget[]): LastObservation | undefined {
   const last = session.last;
   if (!targets.some((t) => 'index' in t)) return last;
-  if (!last) throw new HostRefusal('no observation yet: call observe, then name an element by its [index]');
+  if (!last) throw new HostRefusal('no observation yet: call observe_device, then name an element by its [index]');
   for (const t of targets) {
     if ('index' in t && !last.listed.has(t.index)) {
-      throw new HostRefusal(`element [${t.index}] is not listed in the last observation (#${last.seq}); use an index it lists, a point, or observe again`, 'invalid');
+      throw new HostRefusal(`element [${t.index}] is not listed in the last observation (#${last.seq}); use an index it lists, a point, or call observe_device again`, 'invalid');
     }
   }
   return last;
@@ -1705,7 +1712,7 @@ function groundTargets(
       if (v.status === 'missing') {
         throw new HostRefusal(
           `element ${formatNode(node, 'grounder', scrub)} is no longer on the screen as observation #${last!.seq} showed it ` +
-            `(${v.reason}); nothing was done: observe again`,
+            `(${v.reason}); nothing was done: call observe_device again`,
         );
       }
       let g: TargetGrounding;
@@ -1729,9 +1736,9 @@ function groundTargets(
 
 const inside = (p: Point, b: UiNode['bounds']): boolean => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
 
-/** The longest ui_tree text. */
+/** The longest get_ui_tree text. */
 export const MAX_UI_TREE_CHARS = 200_000;
-/** ui_tree's `limit`: its default and its largest value. */
+/** get_ui_tree's `limit`: its default and its largest value. */
 export const DEFAULT_UI_TREE_NODES = 500;
 export const MAX_UI_TREE_NODES = 3000;
 
@@ -1786,14 +1793,14 @@ export function uiTreeText(obs: Observation, maxNodes: number, scrub: (text: str
   }
   const more = obs.hierarchy.length - lines.length;
   if (more > 0) {
-    // What the agent can do about it, with ui_tree's own `limit` where that helps.
+    // What the agent can do about it, with get_ui_tree's own `limit` where that helps.
     const next = tooLong
-      ? `: the tree is cut at ${MAX_UI_TREE_CHARS} characters, which a higher limit does not change; observe lists the elements on the screen`
+      ? `: the tree is cut at ${MAX_UI_TREE_CHARS} characters, which a higher limit does not change; observe_device lists the elements on the screen`
       : lines.length < maxNodes
         ? ''
         : maxNodes < MAX_UI_TREE_NODES
-          ? `: call ui_tree again with a higher limit (this call: ${maxNodes}, at most ${MAX_UI_TREE_NODES})`
-          : `: limit is at its maximum (${MAX_UI_TREE_NODES}); observe lists the elements on the screen`;
+          ? `: call get_ui_tree again with a higher limit (this call: ${maxNodes}, at most ${MAX_UI_TREE_NODES})`
+          : `: limit is at its maximum (${MAX_UI_TREE_NODES}); observe_device lists the elements on the screen`;
     lines.push(`(${more} more nodes not shown${next})`);
   }
   return { text: lines.join('\n'), shown: lines.length - (more > 0 ? 1 : 0) };
@@ -1877,7 +1884,7 @@ function systemDialogRefusal(session: HostSession, type: string, obs: Observatio
       return (
         `a system alert (${front}) is shown over the app, maybe a permission prompt: without the user's opt-in (allow: ` +
         'set-permissions in the user-level config) nothing is performed while it is shown (iOS has no back that dismisses it, and a tap may ' +
-        `grant the permission); ${type} was not performed (observe still works; the user can answer it on the device)`
+        `grant the permission); ${type} was not performed (observe_device still works; the user can answer it on the device)`
       );
     }
     if (!session.policy.allowLeaveApp && type !== 'tap') {
@@ -1943,7 +1950,7 @@ function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observ
     return (
       `${what} at (${Math.round(point.x)}, ${Math.round(point.y)}) lands on a window of ${JSON.stringify(node.package)} over the app ` +
       `(${formatNode(node, 'grounder', scrub)}: a notification, a bubble or another app's overlay), not on ` +
-      `${session.appIds.join(' or ') || JSON.stringify(obs.foregroundApp)}; nothing was done: observe again once it is gone, or act ` +
+      `${session.appIds.join(' or ') || JSON.stringify(obs.foregroundApp)}; nothing was done: call observe_device again once it is gone, or aim ` +
       "elsewhere (leaving the app needs the user's opt-in, allow: leave-app in the user-level config)"
     );
   }
@@ -2078,7 +2085,7 @@ function maskWords(text: string, forms: readonly string[]): string {
   return out;
 }
 
-/** What one observe or act call masks with. */
+/** What one observe_device or act_on_device call masks with. */
 /**
  * Track `work`, a driver call that may outlive the call that started it (or that runs outside any
  * call: a recording's length cap stop), in `session.pending`, with what was pending already: the
@@ -2087,7 +2094,7 @@ function maskWords(text: string, forms: readonly string[]): string {
 export function trackPending(session: HostSession, what: string, work: Promise<unknown>, opts: { recorderStop?: boolean } = {}): void {
   const before = session.pending;
   const own = work.then(() => undefined, () => undefined);
-  // Only a recorder's stop (and nothing else) pending: `record` calls handle it themselves.
+  // Only a recorder's stop (and nothing else) pending: `record_screen` calls handle it themselves.
   const recorderStop = opts.recorderStop === true && (before === undefined || before.recorderStop === true);
   const pending = { what, settled: before ? Promise.all([before.settled, own]).then(() => undefined) : own, ...(recorderStop ? { recorderStop } : {}) };
   session.pending = pending;
@@ -2252,7 +2259,7 @@ export function autoScreenshot(shownApp: string | undefined, obs: Observation, l
 }
 
 /** What the host's element list says after "(N more elements not listed": how to get at them. */
-export const OMITTED_ELEMENTS_HINT = 'ui_tree lists every node (act on one by a point inside its bounds), or scroll (act swipe) and observe again';
+export const OMITTED_ELEMENTS_HINT = 'get_ui_tree lists every node (aim at one by a point inside its bounds), or scroll (a swipe action) and call observe_device again';
 /** formatObservation's note under a cut element list (the planner reads it as it is). */
 const OMITTED_NOTE = /^\((\d+) more elements not listed\)$/;
 
@@ -2428,7 +2435,7 @@ export function intoSafeArea(p: Point, target: UiNode, bars: SystemBars, obs: Ob
     throw new HostRefusal(
       `element [${target.index}]'s tap point (${Math.round(p.x)}, ${Math.round(p.y)}) is in a system bar, and where it reaches out of the bars, ` +
         `at (${moved.x}, ${moved.y}), a touch lands on ${hit ? formatNode(hit, 'grounder', scrub) : 'no element'}, not on it; nothing was done: ` +
-        'act inside the app\'s content',
+        'aim inside the app\'s content',
     );
   }
   return moved;
@@ -2466,8 +2473,8 @@ export function checkSystemBars(steps: readonly StepAction[], obs: Observation, 
   const touches = steps.flatMap((s) => touchPoints(s, screenSize(obs) ?? { width: 0, height: 0 }));
   if (touches.length === 0) return;
   const bars = systemBars(obs, platform);
-  if (!bars) throw new HostRefusal(`the screen size is unknown, so ${touches[0]!.what} cannot be checked against the system bars; observe again`);
-  const optIn = 'nothing was done; act inside the app\'s content (leaving the app needs the user\'s opt-in, allow: leave-app in the user-level config)';
+  if (!bars) throw new HostRefusal(`the screen size is unknown, so ${touches[0]!.what} cannot be checked against the system bars; call observe_device again`);
+  const optIn = 'nothing was done; aim inside the app\'s content (leaving the app needs the user\'s opt-in, allow: leave-app in the user-level config)';
   for (const { what, point } of touches) {
     const edge = barAt(point, bars);
     if (edge === undefined) continue;

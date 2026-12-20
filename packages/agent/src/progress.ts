@@ -221,8 +221,9 @@ const actionKey = (action: StepAction, selector?: unknown): string => JSON.strin
 
 export interface ProgressOptions {
   /**
-   * Device actions in a row with no screen change after which the step is stuck. Counted like
-   * `maxActions` (a tap with `repeat: 3` counts 3); waits do not count. Default 4.
+   * Device actions in a row with no screen change after which the step is stuck. Each device
+   * action counts (a tap with `repeat: 3` counts 3, typing after a tap counts too); waits do not
+   * count. Default 4.
    */
   maxNoChange?: number;
   /**
@@ -250,8 +251,8 @@ function threshold(name: string, value: number | undefined, fallback: number): n
  * Counts actions that made no progress. Fed once per loop turn with the actions attempted and
  * whether the screen changed (see `screenFingerprint`); a change resets both counts.
  *
- * - no change: device actions attempted while the screen stayed the same, counted like
- *   `maxActions` (each tap of a `repeat`). Waits do not count: a wait is how a step lets a slow
+ * - no change: device actions attempted while the screen stayed the same (deviceActionCount:
+ *   each tap of a `repeat`). Waits do not count: a wait is how a step lets a slow
  *   screen load, and `maxActions` bounds them.
  * - repeats: consecutive identical actions while the screen stayed the same. Waits do not count
  *   and do not break the run (`tap, wait, tap` is two identical taps).

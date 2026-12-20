@@ -124,7 +124,7 @@ Run options:
   --max-cost-usd <usd>     Cap on each test's cost
   --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 2)
   --timeout-s <s>          Cap on each test's time limit
-  --max-actions <n>        Cap on each test's device actions
+  --max-actions <n>        Cap on each test's actions (tapping a field and typing into it is one)
   --platform android|ios   Only use devices of this platform; tests for the other one are skipped
   --device <serial>        Use this device; without --platform, tests for the other platform are skipped
   --models <file>          Models config (trusted unless inside the workspace or its git checkout)

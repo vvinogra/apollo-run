@@ -3,7 +3,7 @@ import type { TestCase } from '@apollo-run/spec';
 
 /**
  * Budget model for a run and the tests in it: how long a test may run, how much it may spend and
- * how many device actions it may take, plus the run-wide spend limit. Actions have two limits:
+ * how many actions it may take (tapping a field and typing into it is one), plus the run-wide spend limit. Actions have two limits:
  * `maxActionsPerStep` (each step's own cap, Flash `maxActions`) and `maxActionsPerTest` (a running
  * total across the test's steps); runTest gives each step `min(perStep, what the test has left)`.
  *

@@ -64,6 +64,12 @@ export interface UiNode {
 }
 
 export interface Observation {
+  /**
+   * The whole screen as a JPEG (PNG from some fakes), at a pixel size the driver chooses: it is
+   * not `screen`, nor a fixed multiple of it. Android sends 0.7 of the screen's pixels; iOS sends
+   * at most 1568 pixels on the long edge (723 x 1568 for a 393 x 852 point iPhone 16). A position
+   * on the image maps to the screen per axis: `x * screen.width / imageWidth`.
+   */
   screenshot: Uint8Array;
   hierarchy: UiNode[];
   foregroundApp: string;

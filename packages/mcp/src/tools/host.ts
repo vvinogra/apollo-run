@@ -253,7 +253,8 @@ export const actTool = defineTool({
     'package, a share chooser or app picker, only back and taps on an app-not-responding or crash dialog\'s buttons; on iOS, while a ' +
     'SpringBoard alert is shown, nothing unless the user allowed set_permissions, then only a tap on the alert); no tap, long press, ' +
     'pinch or swipe/drag start may lie in the status or navigation bar, nor (Android) on another app\'s window over the app, such as ' +
-    'a heads-up notification (the keyboard is fine). input_text with a target taps the field, observes again ' +
+    'a heads-up notification (the keyboard is fine). With a keyboard up, a swipe stays above it, or is refused when too little of its ' +
+    'target is above it (hide_keyboard first). input_text with a target taps the field, observes again ' +
     'and types only if that still holds. Host mode types no secrets: any ${secrets.*} or ${memory.*} placeholder in the action is ' +
     'refused and nothing is performed (type only values you already know; secrets are for tests: run_test). Returns what was ' +
     'performed, any device error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a ' +

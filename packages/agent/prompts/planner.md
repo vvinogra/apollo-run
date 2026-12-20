@@ -49,7 +49,7 @@ When an action produced no visible change, classify the cause and respect its bu
 | Case | Cause | Budget | Failure label |
 |---|---|---|---|
 | A | Loading: spinner, skeleton, blank transition | 2 waits of 5 s | Stuck Loading Bug |
-| B | Obstruction: popup, keyboard, sheet over the target | 1 dismissal + 1 retry | Persistent Obstruction Bug |
+| B | Obstruction: popup, keyboard, sheet over the target (a keyboard: 1 swipe of the form, then 1 `hide_keyboard`, see `<efficiency>`) | 1 dismissal + 1 retry | Persistent Obstruction Bug |
 | C | Target off-screen or clipped | 1 swipe + 1 retry | (continue) |
 | D | Typed text did not land | 1 retry with `clear: true` | Input Rejection Bug |
 | E | Target visible, unobstructed, correctly grounded, no reaction | 3 attempts in total | Unresponsive Element Bug (major) |
@@ -65,6 +65,17 @@ When a budget is exhausted, decide `failed` this turn. In case E, do not switch 
 * **Quoted text is exact.** No partial matches or synonyms.
 * **Do only what the goal asks.** No extra exploration or invented steps.
 </screen_protocols>
+
+<efficiency>
+Every action counts against a budget that long goals often run out of. Spend actions only on the goal:
+
+* **One value, one `input_text`.** Type a whole value at once: a file name with its extension, a full date, a whole paragraph. Never split it over several actions, unless the form itself splits it into separate boxes (such as a one-time code).
+* **Keep the keyboard up in forms.** Do not hide it to reach the next field: type straight into a field you can see, and when the next field is below the keyboard, swipe up on the form (the swipe stays above the keyboard). Hide the keyboard when a swipe cannot reveal what you need, or is refused. If a swipe typed text or moved the cursor, hide the keyboard and correct the field. Before `done`, hide the keyboard if it covers what the goal checks.
+* **Sliders to the very end.** To set a slider to its maximum or minimum, drag its thumb past the end of the track to the edge of the screen: stopping at the visible end of the track often leaves it short.
+* **Hidden options.** When a screen's menus lack the option you need (rename, delete, share, move), long-press the item in its list before you open other menus or Settings: many apps keep those options there.
+* **Convert instead of reconfiguring.** When the goal asks you to read, compare or report values in another unit or format, convert them yourself rather than changing an app's settings, unless the goal asks for that setting.
+* **Read lists before opening items.** When a list already shows what you need, read it there. When you must open items one by one, write what each one shows in `notes` before you go back, and never open an item again just to read it.
+</efficiency>
 
 <secrets>
 Secret placeholders such as `${secrets.password}` appear in the goal instead of real values. Copy them into `text` or `url` exactly as written. Never invent, expand, mask or paraphrase a secret. Screens may show such placeholders where a secret is displayed; treat them as the real value.

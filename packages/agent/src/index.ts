@@ -97,6 +97,7 @@ export {
   screenshotHash,
   selectorOf,
   swipePoints,
+  aboveKeyboard,
   untilAborted,
   EDGE_INSET,
   SWIPE_MARGIN,
@@ -107,6 +108,7 @@ export {
   type TargetGrounding,
   type ValidateOutcome,
 } from './flash.js';
+export { IME_PACKAGE, isKeyboardNode, keyboardTop } from './keyboard.js';
 export { scrubEvents, secretsForStep, MIN_REFUSED_LITERAL_LENGTH, type ScrubEventsOptions, type StepSecrets, type StepSecretsSource } from './secrets.js';
 export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';

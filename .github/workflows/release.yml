@@ -1,31 +1,36 @@
 name: release
-# Publishes the npm package `apollo-run` when a version tag is pushed:
+# Publishes a release of the npm package `apollo-run` when a commit on main
+# changes the version in the root package.json to one that has no tag yet:
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+#   npm version 0.2.0 --no-git-tag-version   # then merge that change to main
 #
-# The tag is the version (v1.2.3, or v1.2.3-rc.1 for a prerelease, published
-# under the `next` dist-tag). The workspace packages (`@apollo-run/*`) stay private
-# and are never published: scripts/pack-npm.mjs bundles them into the one
-# package, together with the Android driver APKs and the iOS simulator runner
-# built here, whose SHA-256 is compiled into the bundle
-# (scripts/pin-helper-checksums.mjs). The iOS runner for real devices is not
-# shipped: it must be signed with the user's own Apple team.
+# Pushes to main that keep the version publish nothing. A release builds and
+# tests the package, publishes it to npm, then tags vX.Y.Z on that commit and
+# creates the GitHub release (generated notes, with the npm tarball attached).
+# A prerelease version such as 1.2.3-rc.1 goes to npm's `next` dist-tag and is
+# marked as a prerelease on GitHub.
+#
+# The workspace packages (`@apollo-run/*`) stay private and are never
+# published: scripts/pack-npm.mjs bundles them into the one package, together
+# with the Android driver APKs and the iOS simulator runner built here, whose
+# SHA-256 is compiled into the bundle (scripts/pin-helper-checksums.mjs). The
+# iOS runner for real devices is not shipped: it must be signed with the user's
+# own Apple team.
 #
 # Auth: npm trusted publishing only (OIDC, `id-token: write`); no npm token is
-# stored. The first version of a new package must be published by hand (see
-# docs/releasing.md). The package gets a provenance statement linking it to
-# this workflow run.
+# stored. npm's trusted publisher names this file, so the publish must stay in
+# it. The package gets a provenance statement linking it to this run.
 #
-# The workflow's parts: `version` checks the version and that a tag points at
-# a commit on main; `ios-runner` (macOS) and `build` have no secrets and no
+# The workflow's parts: `version` reads the version and decides whether this
+# push is a release; `ios-runner` (macOS) and `build` have no secrets and no
 # OIDC token: they build the drivers, test and pack, and on a manual run
-# (workflow_dispatch) `build` stops there with `npm publish --dry-run`. Only
-# `publish`, for a pushed tag, runs in the `npm` environment (restrict it to
-# `v*` tags in the repository settings) with `id-token: write`,
-# and only uploads the tarball `build` made.
+# (workflow_dispatch) `build` stops there with `npm publish --dry-run`.
+# `publish` runs in the `npm` environment (allow `main` in its deployment
+# rules) with `id-token: write` and only uploads the tarball `build` made;
+# `github-release` then tags the commit and creates the GitHub release.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -43,6 +48,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      release: ${{ steps.version.outputs.release }}
       version: ${{ steps.version.outputs.version }}
       dist-tag: ${{ steps.version.outputs.dist-tag }}
     steps:
@@ -51,31 +57,36 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Version from the tag
+      - name: Version, and whether this push releases it
         id: version
         env:
-          REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = workflow_dispatch ]; then v="${INPUT_VERSION#v}"; else v="${REF_NAME#v}"; fi
-          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "::error::not a release version: $v (tag v1.2.3 or v1.2.3-rc.1)"
+          if [ "$EVENT" = workflow_dispatch ]; then
+            v="${INPUT_VERSION#v}"
+            release=true
+          else
+            v="$(node -p 'require("./package.json").version')"
+            if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+              echo "v$v is already tagged: nothing to release"
+              release=false
+            else
+              release=true
+            fi
+          fi
+          if [ "$release" = true ] && ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::not a release version: $v (1.2.3 or 1.2.3-rc.1)"
             exit 1
           fi
           case "$v" in *-*) tag=next ;; *) tag=latest ;; esac
+          echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: The tag points at a commit on main
-        if: github.event_name == 'push'
-        run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::release tags must point at a commit on main"
-            exit 1
-          fi
 
   ios-runner:
     needs: version
+    if: needs.version.outputs.release == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
@@ -222,7 +233,7 @@ jobs:
 
   publish:
     needs: [version, build]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
@@ -246,3 +257,26 @@ jobs:
         run: |
           npm --version
           npm publish ./tarball/apollo-run-*.tgz --provenance --access public --tag "$DIST_TAG"
+
+  github-release:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: tarball
+      - name: Tag the commit and create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          DIST_TAG: ${{ needs.version.outputs.dist-tag }}
+        run: |
+          prerelease=()
+          if [ "$DIST_TAG" = next ]; then prerelease=(--prerelease); fi
+          gh release create "v$VERSION" ./tarball/apollo-run-*.tgz \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --generate-notes ${prerelease[@]+"${prerelease[@]}"}

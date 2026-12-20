@@ -23,19 +23,20 @@ The code finds each asset relative to its own file, so these paths are part of t
 
 ## Cutting a release
 
-1. Make sure `main` is green.
-2. Tag the commit and push the tag:
+A release happens when a commit on `main` changes the version in the root `package.json` to one that has no `v` tag yet. Any other push to `main` publishes nothing.
+
+1. In a PR, bump the version (this also updates `package-lock.json`):
 
    ```bash
-   git tag v0.1.0
-   git push origin v0.1.0
+   npm version 0.2.0 --no-git-tag-version
    ```
 
-   `v1.2.3` publishes under the `latest` dist-tag; a prerelease such as `v1.2.3-rc.1` under `next`.
+   `1.2.3` publishes under the `latest` dist-tag; a prerelease such as `1.2.3-rc.1` under `next`.
+2. Merge the PR. The [release workflow](../.github/workflows/release.yml) then publishes `apollo-run@0.2.0` to npm, tags `v0.2.0` on that commit and creates the [GitHub release](https://github.com/vvinogra/apollo-run/releases), with notes generated from the PRs merged since the last release and the npm tarball attached.
 
-The [release workflow](../.github/workflows/release.yml) then checks that the tag points at a commit on `main`, builds the Android driver APKs (Linux) and the universal iOS simulator runner (macOS, `scripts/build-drivers-ios.sh --universal`), compiles their SHA-256 into the bundle (`scripts/pin-helper-checksums.mjs`), runs `npm test` and packs the package with the tag's version. Those jobs have no secrets. A second job, in the `npm` environment, only runs `npm publish --provenance` on that tarball.
+The workflow builds the Android driver APKs (Linux) and the universal iOS simulator runner (macOS, `scripts/build-drivers-ios.sh --universal`), compiles their SHA-256 into the bundle (`scripts/pin-helper-checksums.mjs`), runs `npm test` and packs the package with that version. Those jobs have no secrets. The `npm` environment job only runs `npm publish --provenance` on that tarball. A last job tags the commit and creates the GitHub release. If a release fails partway, re-run its failed jobs: the version stays untagged until the GitHub release exists.
 
-Each release builds the driver with a new debug signing key. When a device still has a driver from another release or a local build, apollo uninstalls the old helper packages (`app.apollo.android` and `app.apollo.android.test`, which hold no user data) and installs the new ones; the compiled-in SHA-256, not the signing key, is what apollo trusts. The version lives in the tag only; the `version` fields in the repository's `package.json` files stay `0.0.0`.
+Each release builds the driver with a new debug signing key. When a device still has a driver from another release or a local build, apollo uninstalls the old helper packages (`app.apollo.android` and `app.apollo.android.test`, which hold no user data) and installs the new ones; the compiled-in SHA-256, not the signing key, is what apollo trusts. The root `package.json` holds the released version; the workspace packages' `version` fields stay `0.0.0`.
 
 Run the workflow by hand (Actions, release, Run workflow, with a version) for a dry run: it builds, tests and packs, and runs `npm publish --dry-run`, with no secrets.
 
@@ -45,8 +46,8 @@ The workflow publishes only with npm trusted publishing (OIDC): no npm token is 
 
 **First release (once):**
 
-1. In GitHub: the repository's Settings, Environments, New environment `npm`. Under Deployment branches and tags choose Selected branches and tags and add the tag rule `v*`, so only release tags can use it.
-2. Push the tag. The workflow builds and packs the package; its publish job fails because no trusted publisher exists yet.
+1. In GitHub: the repository's Settings, Environments, New environment `npm`. Under Deployment branches and tags choose Selected branches and tags and add the branch rule `main`, so only the release workflow on `main` can use it.
+2. Bump the version on `main`. The workflow builds and packs the package; its publish job fails because no trusted publisher exists yet.
 3. Download the `npm-package` artifact of that run and publish it from your machine, with two-factor authentication:
 
    ```sh
@@ -64,6 +65,6 @@ The workflow publishes only with npm trusted publishing (OIDC): no npm token is 
 
 5. On npmjs.com, in the package's Settings, set Publishing access to require two-factor authentication and disallow tokens.
 
-Every later tag publishes from the workflow, with provenance.
+Every later release publishes from the workflow, with provenance.
 
 For a second pair of eyes, add yourself as a required reviewer on the `npm` environment: each publish then waits for your approval.

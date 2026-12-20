@@ -13,12 +13,8 @@ console.log(report.url); // http://127.0.0.1:<port>/?token=...
 await report.close();
 ```
 
-There is no `apollo-run` command for it yet. From a built checkout, this serves `./artifacts` until
-Ctrl-C and prints the URL to open:
-
-```bash
-node --input-type=module -e "const { serveReport } = await import('./packages/report-web/dist/index.js'); const r = await serveReport({ dir: 'artifacts', port: 0 }); console.log(r.url)"
-```
+From the command line, `apollo-run report [dir]` serves `./artifacts` (or `dir`) until Ctrl-C and
+prints the URL to open.
 
 ## What it reads
 

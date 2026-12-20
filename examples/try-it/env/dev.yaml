@@ -1,0 +1,4 @@
+# The app under test is the device's own Settings app, so there is nothing to build or install.
+app:
+  android: com.android.settings
+  ios: com.apple.Preferences

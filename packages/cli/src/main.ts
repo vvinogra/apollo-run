@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import type { StructuredLlm } from '@apollo-run/agent';
 import { SignalCleanup, createDevicePool, type DevicePool } from '@apollo-run/devices';
 import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
+import type { ReportServer, ServeReportOptions } from '@apollo-run/report-web';
 import { MAX_SHARDS, runFromOptions, type DoctorOptions, type DoctorReport, type RunFromOptions, type RunFromOptionsDeps, type SuiteTestOptions } from '@apollo-run/runner';
 import { MAX_RETRIES, type CompiledTest } from '@apollo-run/spec';
 import { ALLOW_FLAG_NAMES, parseAllowFlag } from './allow.js';
@@ -62,6 +63,8 @@ export interface CliDeps {
   /** For `apollo-run mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
   platform?: NodeJS.Platform;
   nodePath?: string;
+  /** `apollo-run report`'s server. Default: serveReport from @apollo-run/report-web. */
+  serveReport?: (opts: ServeReportOptions) => Promise<ReportServer>;
   /** `apollo-run doctor`'s checks. Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
 }
@@ -98,6 +101,8 @@ Commands:
   doctor           Check this machine (tools, devices, drivers, models, keys) and say how to fix
                    each problem (see "apollo-run doctor --help")
   run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
+  report [dir]     Open a run's reports in the local viewer (default ./artifacts; see
+                   "apollo-run report --help")
   mcp serve        Serve the MCP server on stdio (what a coding agent starts)
   mcp install      Add the MCP server to a coding agent's config: --client claude-code, codex,
                    cursor, vscode, windsurf or gemini (see "apollo-run mcp --help")
@@ -372,6 +377,16 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
       serveMcp: deps.serveMcp ?? (() => Promise.reject(new Error('apollo-run mcp serve: no server'))),
       nodePath: deps.nodePath ?? process.execPath,
       cliBin: CLI_BIN,
+    });
+  }
+  if (command === 'report') {
+    const { reportCommand } = await import('./report-command.js');
+    return reportCommand(rest, {
+      cwd: deps.cwd,
+      stdout: deps.stdout,
+      stderr: deps.stderr,
+      signals: deps.signals,
+      ...(deps.serveReport ? { serveReport: deps.serveReport } : {}),
     });
   }
   if (command === 'doctor' || command === 'init') {

@@ -314,7 +314,7 @@ The server has two modes.
 | Tool | Does |
 | --- | --- |
 | `list_tests` | The workspace's tests, suites, and files that do not compile. |
-| `run_test`, `run_suite` | Start a run, the same run `apollo-run run` makes; returns a run id at once. |
+| `run_tests` | Start a run, the same run `apollo-run run` makes; returns a run id at once. |
 | `get_run` | State, progress, verdicts, cost and problems; can wait for the end. |
 | `stop_run` | Cancel a run; its reports are still written. |
 | `inspect_trace` | One attempt step by step: verdicts, actions, cache use, cost and screenshots. |
@@ -339,7 +339,7 @@ apollo model, provider key or budget:
 | `app_state` | Read, never write, the app's own data: files, preferences, a text file, or one read-only SQLite query. Secret-looking values are masked. Android needs a debuggable build; iOS works on simulators. |
 | `perf` | Frame statistics (Android) and memory, to measure jank or a leak around an action. |
 | `record` | Start and stop a screen recording into `.apollo/recordings/`. |
-| `export_report` | Write the session as one Markdown bug report in `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML. |
+| `export_bug_report` | Write the session as one Markdown bug report in `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML. |
 
 `version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds, consent and model
 keys, each with a fix) work in both modes. Agent opt-ins come only from the user-level config's

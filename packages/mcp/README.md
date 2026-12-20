@@ -126,7 +126,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 - `--with-skills` copies `skills/apollo-generate-test`, `apollo-test-and-fix` and `apollo-use-cli`
   (ported from finalrun's skills), and `apollo-reproduce-bug` and `apollo-fix-app` (host-mode bug
   workflows: reproduce with observe, act, wait_for, logs, network, network_fault, app_state, perf
-  and ui_tree, save it with save_as_test, record and export_report, then fix, install_app and
+  and ui_tree, save it with save_as_test, record and export_bug_report, then fix, install_app and
   re-check) to Claude Code's skills folder: `~/.claude/skills/`
   (`$CLAUDE_CONFIG_DIR/skills`, user) or `.claude/skills/` (project). An edited copy is backed up
   before it is replaced. Nothing is written into the apollo-run checkout the skills come from,
@@ -144,10 +144,9 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 
 | Tool | Does | Hints |
 | --- | --- | --- |
-| `version` | Server and Node.js version, tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
+| `version` | Server and Node.js version, the tool interface version (`apiVersion`, 2 since 0.2.0), tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
 | `list_tests` | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, files that do not compile | read-only, idempotent, closed-world |
-| `run_test` | Start a run of tests (files, ids, directories or globs); returns its run id at once | destructive, open-world |
-| `run_suite` | Start a run of a suite by name, or of every test; `tests` narrows it | destructive, open-world |
+| `run_tests` | Start a run of a suite by name, of tests (files, ids, directories or globs), or of every test; with both `suite` and `tests`, `tests` narrows the suite. Returns its run id at once | destructive, open-world |
 | `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
 | `stop_run` | Cancel a run gracefully (current step ends, reports are written) | not destructive, idempotent, closed-world |
 | `inspect_trace` | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
@@ -162,7 +161,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `network` | The requests a `captureNetwork` session's device made (Android; iOS with the `ios-network-capture` opt-in; mitmdump): method, URL, status, time, sizes, redacted; the active fault rules and which requests they changed | read-only, closed-world |
 | `wait_for` | Wait (up to 60 s) for one condition: a log line of the app, a captured request, an element that appears or is gone; returns whether it matched, what matched (masked), the time it took and a fresh observation | read-only, closed-world |
 | `record` | Start or stop a screen recording of the session's device into `.apollo/recordings/` (one at a time; stopped at its length cap and at release, and kept) | not destructive, closed-world |
-| `export_report` | The host session as one Markdown bug report in `.apollo/reports/`: device and app build, steps, crashes, the app's warning and error lines, failed requests, recordings, a final screenshot and the test YAML, masked, never over a file | not destructive, closed-world |
+| `export_bug_report` | The host session as one Markdown bug report in `.apollo/reports/`: device and app build, steps, crashes, the app's warning and error lines, failed requests, recordings, a final screenshot and the test YAML, masked, never over a file | not destructive, closed-world |
 | `install_app` | Install a build of the session's app (a workspace file or the env's `app_file`), checked to be that app, then launch it; optional `symbols` for crash symbolication | destructive, closed-world |
 | `network_fault` | Make a captured session's matching requests (URL text, method) fail: a status, a delay up to 60 s, a dropped connection or a replaced body; needs the `network-faults` opt-in; cleared at release | not destructive, idempotent, closed-world |
 | `app_state` | Read the session app's own data: list files, shared preferences / preferences plist as keys and values, a text file, or one read-only SQLite query on a copy of a database (Android `run-as`, debuggable builds only; iOS simulators), masked | read-only, idempotent, closed-world |
@@ -170,7 +169,17 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `diagnose` | What testing on this machine needs: each check `ok`, `warn`, `fail` or `skip`, with a fix | read-only, idempotent, closed-world |
 
 To write a test, the agent uses the `apollo-generate-test` skill (`--with-skills`), then
-`list_tests` and `run_test` to check it.
+`list_tests` and `run_tests` to check it.
+
+**Errors.** A failed call is an MCP tool error whose text starts with a code and a colon
+(`busy: host session h1 is busy with another observe or act call; wait for it`), from `errors.ts`:
+`invalid` (an argument is wrong for this call), `not_found` (the session, run, test, step or file
+named does not exist), `not_allowed` (the user's opt-ins or limits refuse it), `busy` (another call,
+a run or a lease holds what it needs: retry later), `no_device`, `unavailable` (not supported here,
+a tool missing, the server shutting down), `refused` (valid, but not in the current state; the
+message says what to do first) and `failed` (anything else). Input that does not match a tool's
+schema is the SDK's `Input validation error`. A call that succeeds but has something to say lists
+it in `warnings` (host tools).
 
 ### Runs
 
@@ -186,7 +195,7 @@ with the user's credentials, so only the user chooses it; runs use the user-leve
 models config, as `apollo-run run` does without the flag). Envs and suites are taken by name only,
 tests by paths that stay inside the tests directory.
 
-- **Asynchronous.** `run_test` / `run_suite` return a run id (`20261214-093000-a1b2c3`) as soon as
+- **Asynchronous.** `run_tests` returns a run id (`20261214-093000-a1b2c3`) as soon as
   the run is started. `get_run` polls it; with `waitS` (0 to 300) it holds the call until the run
   ends or the time is up. While a call waits (`run_*` or `get_run` with `waitS`), the server sends
   MCP progress notifications if the client gave a `progressToken`: an increasing counter and a line
@@ -383,7 +392,7 @@ same way.
 
 The host's own model drives a device: no apollo model, provider key or budget is involved, so it
 works with no models config at all (artemis's host-agent idea, written from scratch here).
-`acquire_device { platform?, deviceId?, app?, env?, captureNetwork? }` leases a device and starts its driver;
+`acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
 `observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
 
@@ -403,9 +412,9 @@ it; `release_device { session }` gives it back.
 - **Logs.** `acquire_device` starts the driver's device log capture (Android `logcat -v threadtime`
   after `logcat -c`, the simulator's `log stream --style compact`, a real iPhone's idevicesyslog)
   into a file in a private temp directory, which `release_device` (or the session's end) stops and
-  deletes. `logs { session, since?, scope?, minLevel?, match?, maxLines? }` reads at most the last
+  deletes. `logs { session, since?, scope?, minLevel?, match?, limit? }` reads at most the last
   4 MiB from `since` (`session`, `last_act` (default: from the start of the last act) or
-  `last_logs`) and keeps the session app's lines: Android by its process ids (`pidof`, and those
+  `last_read`) and keeps the session app's lines: Android by its process ids (`pidof`, and those
   the log names: `Start proc <pid>:<app>/`, `Process: <app>, PID: <pid>`), iOS by the processes
   RunningBoard names for it, and on both lines that name the app id; a line without a header goes
   with the line before it. `scope: "all"` (every app's lines) needs `leave-app` or `other-apps` in
@@ -437,10 +446,10 @@ it; `release_device { session }` gives it back.
   symbols workspace-relative (else by their env key), never by host path, and like the mapped text
   go through the session's scrub and token patterns. `symbolicateCrashes(session, crashes, opts)`
   is the one entry point for every tool that returns crashes.
-- **UI tree.** `ui_tree { session, maxNodes? }` waits for a stable screen and returns every node of
+- **UI tree.** `ui_tree { session, limit? }` waits for a stable screen and returns every node of
   it, children indented under their parent: `[index] role "text" label=".." hint=".." id=".."
   @(x,y,w,h) flags pkg=..`, nothing filtered out (containers, hidden or off-screen nodes, other
-  windows), at most `maxNodes` (default 500, at most 3,000) and 200,000 characters, every string
+  windows), at most `limit` (default 500, at most 3,000) and 200,000 characters, every string
   through the session's scrub and cut at 200 characters, and no screenshot. It is not an
   observation for `act`, whose indices come from the latest `observe`.
 - **Network.** `acquire_device { ..., captureNetwork: true }` (needs mitmdump 10.1+) on Android
@@ -456,11 +465,12 @@ it; `release_device { session }` gives it back.
   `reminder` (also after an idle or shutdown end, and in the server log) says to turn the proxy
   off. mitmdump loads the host addon `packages/network/addons/apollo_host.py`, which appends one
   line per finished request to a private live flows file, so
-  `network { session, since?, match?, failedOnly?, max? }` reads the requests that finished since
+  `network { session, since?, match?, failedOnly?, limit? }` reads the requests that finished since
   its last call, redacted as a run's HAR (env secrets, token-like query keys), without restarting
   mitmdump or touching the device proxy, and keeps them (at most 2,000 per session). It returns
   method, URL (also through the token patterns), status (0: no response), time, sizes and response
-  type, since the last act (default) or the session began. mitmdump is spawned with a stdin pipe
+  type, since the last act (default), the previous `network` call (`last_read`) or the session
+  began; capture problems are in `warnings`. mitmdump is spawned with a stdin pipe
   the server holds: if the server dies, even by SIGKILL, mitmdump exits. `release_device` stops
   the capture, resets the proxy and deletes the CA (Android) and every capture file. Without
   `captureNetwork`, `capture` says how to turn it on. When mitmdump stops on its own, the next
@@ -490,21 +500,21 @@ it; `release_device { session }` gives it back.
   call sends no progress: a client with a 60 s request timeout cancels a long install. Then `launch_app` of the app (unless `launch: false`; `clearState`
   needs `clear-state`), and a fresh observation. Its time limit is 5 minutes, not 60 s. Restarting
   without a new build stays `act {type: "launch_app"}`.
-- **Record.** `record { session, action: "start" | "stop", maxS? }` records the session's screen
+- **Record.** `record { session, command: "start" | "stop", maxDurationS? }` records the session's screen
   with the driver's recorder (Android scrcpy, iOS simulator simctl; a real iPhone cannot be
   recorded and is refused with the driver's reason) into `.apollo/recordings/<session>-<n>.mp4`
   (the first free n; the directory must stay inside the workspace). One recording at a time; it
-  stops at `stop`, after `maxS` seconds (default 180, at most 600; the next `stop` returns it) and
+  stops at `stop`, after `maxDurationS` seconds (default 180, at most 600; the next `stop` returns it) and
   at release, and is kept each way. The video is not masked: whatever the screen shows is in it;
   when an observation masked a secret value while it ran, `stop` returns a warning and
-  `export_report` marks that video as unmasked. A recorder whose stop hangs past 15 s is listed
+  `export_bug_report` marks that video as unmasked. A recorder whose stop hangs past 15 s is listed
   with a problem, and `start` is refused until its stop returns.
-- **Export report.** `export_report { session, title, file? }` writes one Markdown report under
+- **Export report.** `export_bug_report { session, title, file? }` writes one Markdown report under
   `.apollo/reports/` (`file` relative to it, `.md`; default `<yyyy-mm-dd>-<slug>.md`, the first
   free `-2`, `-3`... when taken; a named file that exists, or its screenshot, is refused). It holds
   the device and app (the version `install_app` installed), the recorded steps, crashes and the
   app's warning and error lines as `logs` returns them (since the session began; the agent's
-  `last_logs` mark is kept), failed requests of a `captureNetwork` session, the recordings, a final
+  `last_read` mark is kept), failed requests of a `captureNetwork` session, the recordings, a final
   screenshot from a fresh observation saved as `<name>-final.png` (left out when `observe` would
   withhold it: a secret on screen), and `save_as_test`'s dry-run YAML. It is refused while another
   call of the session runs, and makes no directory or file before its content is gathered. The whole text goes through
@@ -516,7 +526,7 @@ it; `release_device { session }` gives it back.
   names, each cut at 2,000 characters). A field is named by its label or hint, not its contents.
   A recorded step holding a `${variables|secrets|params|memory.*}` reference is left out with a
   warning, since the test would replace it; `name` and the assert texts may use references on purpose.
-  `save_as_test { session, name, file, steps?, visible?, notVisible?, tags?, overwrite?,
+  `save_as_test { session, name, file, steps?, assert?, tags?, overwrite?,
   dryRun? }` turns them into a test: natural-language steps (`Tap the "Log in" button`, `Type
   "ada@example.com" in the "Email" field`), `device: {network: ...}` and `device: {biometric: ...}`
   for set_network and biometric, then `assert: visible` / `not_visible` for the texts given. The
@@ -614,10 +624,10 @@ it; `release_device { session }` gives it back.
   without `set-permissions`) are lifted by `leave-app`. A refused action is a tool error; nothing
   reaches the device.
 - **No secrets.** Host mode types no secrets: the host agent types only values it already knows,
-  and secrets are for tests (`run_test` with a test that declares `secrets:`). A `${secrets.*}` or
+  and secrets are for tests (`run_tests` with a test that declares `secrets:`). A `${secrets.*}` or
   `${memory.*}` placeholder in any string of an action (input_text's text, a deep link's url,
   set_permissions' entries, nested ones too) is refused before anything is observed or performed:
-  "host mode does not type secrets; use a test with secrets: and run_test". Nothing is resolved,
+  "host mode does not type secrets; use a test with secrets: and run_tests". Nothing is resolved,
   so a host session never types a secret, and leaves none on a device. Defence in depth: the
   secret values of every env file of the workspace (not only the session's `env`: a name that does
   not exist is refused, else the workspace's default, dev or the only one), read from the server's
@@ -736,7 +746,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   directory, through `openInside`); processes are spawned with argument
   arrays, never shell strings, and device commands go through the adb allowlist
   (`@apollo-run/security`).
-- **Gating.** `run_test` and `run_suite` drive a real device (launch the app under test, tap,
+- **Gating.** `run_tests` drives a real device (launch the app under test, tap,
   type, change its state) and spend model money, so they declare `destructiveHint: true` and `openWorldHint: true`:
   hosts ask the user before calling them unless the user allowed the tool. That permission is the
   opt-in. There is no `confirm: true` argument: the model fills in arguments, so it would gate

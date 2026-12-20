@@ -375,7 +375,7 @@ class Doctor {
       return {
         ...base,
         status: 'warn',
-        summary: `no model is configured (${where}): runs (run_test, apollo-run run) need one; host-agent observe and act do not`,
+        summary: `no model is configured (${where}): runs (run_tests, apollo-run run) need one; host-agent observe and act do not`,
         fix: 'Set models.default to provider/model in ~/.config/apollo/config.yaml (or APOLLO_MODEL) and export that provider\'s key, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY.',
       };
     }

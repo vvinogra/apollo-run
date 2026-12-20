@@ -146,7 +146,7 @@ VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_serve
 
 | Mode | Tools | What happens |
 | --- | --- | --- |
-| **1. Run YAML tests** | `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then apollo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
+| **1. Run YAML tests** | `list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then apollo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
 | **2. Drive the device itself** (host mode) | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No apollo API key or budget is needed. |
 | Host-mode debugging | `logs`, `ui_tree`, `network`, `install_app`, `save_as_test` | Read the app's own log lines and crashes, the full view tree and the app's HTTP requests; install a new build; save what the agent did as a YAML test. |
 | Both | `diagnose`, `version` | `diagnose` checks the machine and says how to fix each problem. |
@@ -159,7 +159,7 @@ VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_serve
 2. `logs` returns the stack trace, `network` shows the server's reply, and the agent finds the cause in the code.
 3. `save_as_test` writes `.apollo/tests/checkout/promo-code.yaml` from the steps it took.
 4. It fixes the code, rebuilds, `install_app`, repeats the steps and checks the screen and the log.
-5. `release_device`, then `run_test` on the new test: it passes, and it runs in CI from now on.
+5. `release_device`, then `run_tests` on the new test: it passes, and it runs in CI from now on.
 
 The full walkthrough, with the tool calls, is in [docs/mcp.md](docs/mcp.md#example-from-a-bug-report-to-a-tested-fix).
 
@@ -174,7 +174,7 @@ The full walkthrough, with the tool calls, is in [docs/mcp.md](docs/mcp.md#examp
 
 [docs/mcp.md](docs/mcp.md#why-not-let-the-agent-run-adb-or-simctl-itself) compares the two point by point, and covers setup per client and what you control.
 
-Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. Host mode never types secrets: tests that log in run through `run_test`. See [packages/mcp/README.md](packages/mcp/README.md) for every tool's arguments and limits.
+Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. Host mode never types secrets: tests that log in run through `run_tests`. See [packages/mcp/README.md](packages/mcp/README.md) for every tool's arguments and limits.
 
 ## How it compares
 

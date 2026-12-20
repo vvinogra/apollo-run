@@ -87,8 +87,9 @@ test('version reports the workspace found from cwd, like the CLI', async (t) => 
   assert.deepEqual(result.structuredContent, {
     name: PACKAGE_INFO.name,
     version: PACKAGE_INFO.version,
+    apiVersion: 2,
     node: process.versions.node,
-    tools: ['version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run', 'inspect_trace', 'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_report', 'network_fault', 'app_state', 'perf', 'diagnose'],
+    tools: ['version', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace', 'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_bug_report', 'network_fault', 'app_state', 'perf', 'diagnose'],
     workspace: { root, testsDir: path.join(root, '.apollo', 'tests') },
   });
   assert.deepEqual(JSON.parse(text(result)), result.structuredContent);
@@ -126,9 +127,9 @@ test('registry: a tool error is redacted, returned as isError and logged to stde
   const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [boom]);
   const result = await client.callTool({ name: 'boom', arguments: { n: 1 } });
   assert.equal(result.isError, true);
-  assert.equal(text(result), 'provider said: bad key ***');
+  assert.equal(text(result), 'failed: provider said: bad key ***');
   assert.doesNotMatch(stderr.join(''), new RegExp(SECRET));
-  assert.match(stderr.join(''), /tool boom failed: provider said: bad key \*\*\*/);
+  assert.match(stderr.join(''), /tool boom failed \(failed\): provider said: bad key \*\*\*/);
 
   // Bad arguments never reach run (which would answer "provider said: ...").
   for (const args of [{ n: 'one' }, { n: 1, extra: true }]) {
@@ -158,7 +159,7 @@ test('registry: undeclared result keys are dropped; an invalid result is an inte
 
   const invalid = await client.callTool({ name: 'leaky', arguments: { bad: true } });
   assert.equal(invalid.isError, true);
-  assert.equal(text(invalid), 'internal error: leaky produced an invalid result');
+  assert.equal(text(invalid), 'failed: internal error: leaky produced an invalid result');
   assert.match(stderr.join(''), /leaky returned a result that does not match its output schema/);
 });
 
@@ -329,7 +330,7 @@ test('registry: a secret in an object key is never renamed; the call fails with 
   const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [keyed]);
   const result = await client.callTool({ name: 'keyed', arguments: {} });
   assert.equal(result.isError, true);
-  assert.equal(text(result), 'internal error: keyed produced an invalid result');
+  assert.equal(text(result), 'failed: internal error: keyed produced an invalid result');
   assert.match(stderr.join(''), /keyed returned an object key with a secret in it, at result\.byKey\.\*\*\*/);
   assert.doesNotMatch(JSON.stringify(result) + stderr.join(''), new RegExp(SECRET));
 });
@@ -349,7 +350,7 @@ test('registry: the result is redacted before it is validated; a value that no l
   const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [prefixed]);
   const result = await client.callTool({ name: 'prefixed', arguments: {} });
   assert.equal(result.isError, true);
-  assert.equal(text(result), 'internal error: prefixed produced an invalid result');
+  assert.equal(text(result), 'failed: internal error: prefixed produced an invalid result');
   const log = stderr.join('');
   assert.match(log, /tool prefixed returned a result that does not match its output schema/);
   assert.doesNotMatch(JSON.stringify(result) + log, new RegExp(SECRET));
@@ -371,7 +372,7 @@ test("registry: a result the SDK's own output check would refuse is a generic er
   const { client, stderr } = await connect(t, { redact: envSecretRedactor({ OPENAI_API_KEY: SECRET }) }, [transformed]);
   const result = await client.callTool({ name: 'transformed', arguments: {} });
   assert.equal(result.isError, true);
-  assert.equal(text(result), 'internal error: transformed produced an invalid result');
+  assert.equal(text(result), 'failed: internal error: transformed produced an invalid result');
   assert.match(stderr.join(''), /transformed returned a result that does not match its output schema once its secrets are masked/);
   assert.doesNotMatch(JSON.stringify(result), /Output validation error/);
 });
@@ -409,10 +410,10 @@ test('registry: ctx.addSecret masks a value from then on, in results, errors and
   const learned = await client.callTool({ name: 'learn', arguments: {} });
   assert.deepEqual(learned.structuredContent, { note: 'loaded *** and short7c' }, 'values under 8 characters are not added');
   const failed = await client.callTool({ name: 'learn', arguments: { fail: true } });
-  assert.equal(text(failed), 'login failed with ***');
+  assert.equal(text(failed), 'failed: login failed with ***');
   const echoed = await client.callTool({ name: 'echo', arguments: { text: `x ${LOADED} y` } });
   assert.deepEqual(echoed.structuredContent, { text: 'x *** y' });
-  assert.match(stderr.join(''), /tool learn failed: login failed with \*\*\*/);
+  assert.match(stderr.join(''), /tool learn failed \(failed\): login failed with \*\*\*/);
   assert.doesNotMatch(stderr.join(''), new RegExp(LOADED));
 });
 

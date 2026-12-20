@@ -7,6 +7,7 @@
  */
 import type { ActionIntent } from '@apollo-run/agent';
 import type { Point, UiNode } from '@apollo-run/devices';
+import type { Assertion } from '@apollo-run/spec';
 import { REDACTED } from '@apollo-run/security';
 import { stringify } from 'yaml';
 
@@ -202,15 +203,14 @@ export interface TestDraft {
   name: string;
   tags?: readonly string[];
   steps: readonly SavedStep[];
-  visible?: readonly string[];
-  notVisible?: readonly string[];
+  /** assert: checks appended after the steps. */
+  asserts?: readonly Assertion[];
 }
 
 /** The test as YAML: a header comment, name, tags, then steps and asserts. */
 export function testYaml(draft: TestDraft): string {
   const steps: unknown[] = [...draft.steps];
-  for (const v of draft.visible ?? []) steps.push({ assert: { visible: v } });
-  for (const v of draft.notVisible ?? []) steps.push({ assert: { not_visible: v } });
+  for (const a of draft.asserts ?? []) steps.push({ assert: a });
   const doc = { name: draft.name, ...(draft.tags?.length ? { tags: [...draft.tags] } : {}), steps };
   return `# Recorded from a host-agent session by save_as_test. Review the steps before relying on it.\n${stringify(doc, { lineWidth: 0 })}`;
 }

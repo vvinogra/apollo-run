@@ -3,12 +3,12 @@ import { diagnoseTool } from './diagnose.js';
 import { acquireDeviceTool, actTool, listDevicesTool, observeTool, releaseDeviceTool } from './host.js';
 import { installAppTool, logsTool, networkTool, saveAsTestTool, uiTreeTool } from './host-debug.js';
 import { waitForTool } from './host-wait.js';
-import { exportReportTool, recordTool } from './host-report.js';
+import { exportBugReportTool, recordTool } from './host-report.js';
 import { networkFaultTool } from './host-network-fault.js';
 import { appStateTool, perfTool } from './host-appstate.js';
 import { inspectTraceTool } from './inspect-trace.js';
 import { listTestsTool } from './list-tests.js';
-import { getRunTool, runSuiteTool, runTestTool, stopRunTool } from './run.js';
+import { getRunTool, runTestsTool, stopRunTool } from './run.js';
 import { versionTool } from './version.js';
 
 /**
@@ -17,8 +17,7 @@ import { versionTool } from './version.js';
 export const BUILTIN_TOOLS: readonly AnyTool[] = [
   versionTool,
   listTestsTool,
-  runTestTool,
-  runSuiteTool,
+  runTestsTool,
   getRunTool,
   stopRunTool,
   inspectTraceTool,
@@ -34,7 +33,7 @@ export const BUILTIN_TOOLS: readonly AnyTool[] = [
   installAppTool,
   waitForTool,
   recordTool,
-  exportReportTool,
+  exportBugReportTool,
   networkFaultTool,
   appStateTool,
   perfTool,
@@ -46,7 +45,7 @@ export {
   actTool,
   appStateTool,
   diagnoseTool,
-  exportReportTool,
+  exportBugReportTool,
   getRunTool,
   inspectTraceTool,
   installAppTool,
@@ -59,8 +58,7 @@ export {
   recordTool,
   perfTool,
   releaseDeviceTool,
-  runSuiteTool,
-  runTestTool,
+  runTestsTool,
   saveAsTestTool,
   stopRunTool,
   uiTreeTool,

@@ -174,7 +174,7 @@ test('tools/list: the run tools are listed with their hints', async (t) => {
   const { tools } = await w.client.listTools();
   const hints = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
   assert.deepEqual(tools.map((tool) => tool.name), BUILTIN_TOOLS.map((tool) => tool.name));
-  for (const name of ['run_test', 'run_suite']) {
+  for (const name of ['run_tests']) {
     assert.deepEqual(hints[name], { title: hints[name]!.title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
   }
   for (const name of ['list_tests', 'get_run']) assert.equal(hints[name]!.readOnlyHint, true, name);
@@ -215,11 +215,11 @@ test('list_tests: ids, files, tags, platforms, params rows and suites; a broken 
   assert.deepEqual((ios.structuredContent as typeof out).tests, []);
 });
 
-test('run_test: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts', async (t) => {
+test('run_tests: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') });
   let open!: () => void;
   w.gate = new Promise((resolve) => (open = resolve));
-  const started = await call(w, 'run_test', { tests: ['a.yaml', '.apollo/tests/b'] });
+  const started = await call(w, 'run_tests', { tests: ['a.yaml', '.apollo/tests/b'] });
   assert.match(started.runId, RUN_ID);
   assert.equal(started.state, 'running');
   assert.equal(started.outcome, null);
@@ -267,7 +267,7 @@ test('run_test: returns a run id at once; get_run with waitS sends progress noti
   assert.equal((await call(w, 'get_run', {})).runId, status.runId);
 });
 
-test('run_suite: runs a suite by name, narrowed by tests; a failing test is outcome failed, exit 1', async (t) => {
+test('run_tests: runs a suite by name, narrowed by tests; a failing test is outcome failed, exit 1', async (t) => {
   const w = await world(
     t,
     {
@@ -278,22 +278,22 @@ test('run_suite: runs a suite by name, narrowed by tests; a failing test is outc
     },
     { scripts: { b: [failed('error banner shown')] } },
   );
-  const started = await call(w, 'run_suite', { suite: 'smoke', waitS: 30 });
+  const started = await call(w, 'run_tests', { suite: 'smoke', waitS: 30 });
   assert.equal(started.state, 'done');
   assert.equal(started.outcome, 'failed');
   assert.equal(started.exitCode, 1);
   assert.deepEqual(started.tests.map((x) => [x.id, x.status]), [['a', 'passed'], ['b', 'failed']]);
   assert.match(started.tests[1]!.message ?? '', /error banner shown/);
-  assert.deepEqual(started.request, { tool: 'run_suite', tests: [], suite: 'smoke', tags: [], excludeTags: [], profile: 'flash', platform: null, device: null, env: null });
+  assert.deepEqual(started.request, { tests: [], suite: 'smoke', tags: [], excludeTags: [], profile: 'flash', platform: null, device: null, env: null });
 
-  const narrowed = await call(w, 'run_suite', { suite: 'smoke', tests: ['a'], waitS: 30 });
+  const narrowed = await call(w, 'run_tests', { suite: 'smoke', tests: ['a'], waitS: 30 });
   assert.deepEqual(narrowed.tests.map((x) => [x.id, x.status]), [['a', 'passed']]);
-  const all = await call(w, 'run_suite', { waitS: 30, retries: 0 });
+  const all = await call(w, 'run_tests', { waitS: 30, retries: 0 });
   assert.deepEqual(all.tests.map((x) => x.id), ['a', 'b', 'c']);
   assert.notEqual(all.runId, narrowed.runId);
 });
 
-test('run_test and run_suite take tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem', async (t) => {
+test('run_tests takes tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem', async (t) => {
   const w = await world(t, {
     '.apollo/tests/a.yaml': 'name: A\ntags: [smoke, fast]\nsteps:\n  - Tap Next\n',
     '.apollo/tests/b.yaml': 'name: B\ntags: [smoke]\nsteps:\n  - Tap Next\n',
@@ -301,19 +301,19 @@ test('run_test and run_suite take tags and excludeTags, as --tag and --exclude-t
     '.apollo/suites/smoke.yaml': 'name: smoke\ntests: ["**/*.yaml"]\ntags: [smoke]\n',
   });
   // With a suite, a test must match one of the suite's tags and one of `tags`.
-  const fast = await call(w, 'run_suite', { suite: 'smoke', tags: ['fast'], waitS: 30 });
+  const fast = await call(w, 'run_tests', { suite: 'smoke', tags: ['fast'], waitS: 30 });
   assert.deepEqual([fast.exitCode, fast.tests.map((x) => x.id)], [0, ['a']]);
   assert.deepEqual([fast.request.tags, fast.request.excludeTags], [['fast'], []]);
-  const notSlow = await call(w, 'run_test', { tests: ['a', 'b', 'c'], excludeTags: ['slow', 'fast'], waitS: 30 });
+  const notSlow = await call(w, 'run_tests', { tests: ['a', 'b', 'c'], excludeTags: ['slow', 'fast'], waitS: 30 });
   assert.deepEqual([notSlow.exitCode, notSlow.tests.map((x) => x.id)], [0, ['b']]);
-  const either = await call(w, 'run_suite', { tags: ['fast', 'slow'], waitS: 30 });
+  const either = await call(w, 'run_tests', { tags: ['fast', 'slow'], waitS: 30 });
   assert.deepEqual(either.tests.map((x) => x.id), ['a', 'c']);
 
-  const none = await call(w, 'run_test', { tests: ['c'], tags: ['nosuch'], waitS: 30 });
+  const none = await call(w, 'run_tests', { tests: ['c'], tags: ['nosuch'], waitS: 30 });
   assert.deepEqual([none.outcome, none.exitCode, none.tests], ['error', 2, []]);
   assert.deepEqual(none.problems, [{ kind: 'spec', testId: null, message: 'no test matches --tag nosuch (1 left out by tag filters)', warning: false }]);
   for (const args of [{ tags: [] }, { tags: [''] }, { excludeTags: ['a\nb'] }, { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }]) {
-    const result = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], ...args } });
+    const result = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], ...args } });
     assert.equal(result.isError, true, JSON.stringify(args));
     assert.match(text(result), /^Input validation error/);
   }
@@ -321,7 +321,7 @@ test('run_test and run_suite take tags and excludeTags, as --tag and --exclude-t
 
 test('stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') }, { scripts: { a: ['hang'] } });
-  const started = await call(w, 'run_test', { tests: ['a', 'b'] });
+  const started = await call(w, 'run_tests', { tests: ['a', 'b'] });
   await until('the planner to be called', () => w.plannerCalls > 0);
   const running = await call(w, 'get_run', { runId: started.runId });
   assert.equal(running.state, 'running');
@@ -340,22 +340,22 @@ test('stop_run cancels gracefully: the current step ends, reports are written, o
 
 test('one run at a time: a second run is refused while the first runs, and allowed once it ended', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') }, { scripts: { a: ['hang'] } });
-  const first = await call(w, 'run_test', { tests: ['a'] });
-  const second = await w.client.callTool({ name: 'run_suite', arguments: {} });
+  const first = await call(w, 'run_tests', { tests: ['a'] });
+  const second = await w.client.callTool({ name: 'run_tests', arguments: {} });
   assert.equal(second.isError, true);
   assert.match(text(second), new RegExp(`run ${first.runId} is still running and this server runs at most 1 at a time`));
   await call(w, 'stop_run', { runId: first.runId, waitS: 30 });
-  const third = await call(w, 'run_test', { tests: ['b'], waitS: 30 });
+  const third = await call(w, 'run_tests', { tests: ['b'], waitS: 30 });
   assert.equal(third.outcome, 'passed');
 });
 
 test('max_concurrent_runs in the user config allows more runs at once', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_concurrent_runs: 2\n');
-  const first = await call(w, 'run_test', { tests: ['a'] });
-  const second = await call(w, 'run_test', { tests: ['a'] });
+  const first = await call(w, 'run_tests', { tests: ['a'] });
+  const second = await call(w, 'run_tests', { tests: ['a'] });
   assert.notEqual(first.runId, second.runId);
-  const third = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  const third = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.match(text(third), /2 runs are still running/);
 });
 
@@ -367,12 +367,12 @@ test('run cost limit: always set, capped by the server limit unless the user con
   const scripts = { a: [pricey, pricey, done()], b: [pricey, pricey, done()], c: [pricey, pricey, done()] };
   const w = await world(t, files, { scripts, pricing: true });
 
-  const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 50 } });
+  const over = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 50 } });
   assert.equal(over.isError, true);
   assert.match(text(over), /maxRunCostUsd 50 is over this server's run cost limit of 20 USD \(the user can raise it with mcp\.max_run_cost_usd in .*config\.yaml\)/);
 
   // A tool call can lower the limit: a spends $0.04, b's first call takes the run to $0.06, over $0.05.
-  const low = await call(w, 'run_suite', { maxRunCostUsd: 0.05, waitS: 30 });
+  const low = await call(w, 'run_tests', { maxRunCostUsd: 0.05, waitS: 30 });
   assert.equal(low.outcome, 'error');
   assert.equal(low.exitCode, 2);
   assert.deepEqual(low.cost.limitUsd, 0.05);
@@ -381,10 +381,10 @@ test('run cost limit: always set, capped by the server limit unless the user con
 
   // The user (not the caller) raises the ceiling in the user-level config.
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_run_cost_usd: 50\n');
-  const raised = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 50, waitS: 30 });
+  const raised = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 50, waitS: 30 });
   assert.equal(raised.outcome, 'passed');
   assert.equal(raised.cost.limitUsd, 50);
-  const over100 = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 100 } });
+  const over100 = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 100 } });
   assert.match(text(over100), /over this server's run cost limit of 50 USD \(set by mcp\.max_run_cost_usd in /);
 });
 
@@ -427,7 +427,7 @@ test('run limits: the user config mcp: section is validated; one inside the work
 
 test('server shutdown aborts the run, waits for it, then releases the device pool; new calls are refused', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
-  const started = await call(w, 'run_test', { tests: ['a'] });
+  const started = await call(w, 'run_tests', { tests: ['a'] });
   await until('the planner to be called', () => w.plannerCalls > 0);
   assert.equal(w.inflight.size, 1, 'the run is tracked, so shutdown waits for it');
   w.shutdown.abort(new Error('apollo-mcp is shutting down: stdin closed'));
@@ -446,12 +446,12 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: [pricey, pricey, done()] }, pricing: true });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 0.085\n');
 
-  const first = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  const first = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
   assert.equal(first.outcome, 'passed');
   assert.equal(first.cost.limitUsd, 0.085, 'the run limit (20 USD) is lowered to the server total');
   assert.ok(Math.abs(first.cost.usedUsd - 0.0401) < 1e-9, JSON.stringify(first.cost));
 
-  const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 0.05 } });
+  const over = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 0.05 } });
   assert.equal(over.isError, true);
   assert.match(
     text(over),
@@ -459,11 +459,11 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
   );
 
   // The amount suggested is accepted when sent back (what is left may be 0.0449 less float error).
-  const second = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 0.0449, waitS: 30 });
+  const second = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 0.0449, waitS: 30 });
   assert.equal(second.outcome, 'passed');
   assert.ok(Math.abs(second.cost.limitUsd - 0.0449) < 1e-9, JSON.stringify(second.cost));
 
-  const spent = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  const spent = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(spent.isError, true);
   assert.match(text(spent), /this server's total cost limit of 0\.085 USD \(mcp\.max_server_cost_usd in .*\) is used up: its runs have spent or may still spend 0\.0802 USD/);
   assert.equal(w.acquired, 2, 'the refused calls ran nothing');
@@ -472,11 +472,11 @@ test('server cost total: max_server_cost_usd caps what all runs of the server sp
 test('server cost total: a running run counts with its whole cost limit', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 3\n');
-  const first = await call(w, 'run_test', { tests: ['a'] });
+  const first = await call(w, 'run_tests', { tests: ['a'] });
   assert.equal(first.cost.limitUsd, DEFAULT_RUN_LIMITS.maxRunCostUsd);
-  const second = await call(w, 'run_test', { tests: ['a'] });
+  const second = await call(w, 'run_tests', { tests: ['a'] });
   assert.equal(second.cost.limitUsd, 30 - DEFAULT_RUN_LIMITS.maxRunCostUsd, 'what the first run may still spend is reserved');
-  const third = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  const third = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.match(
     text(third),
     new RegExp(
@@ -487,7 +487,7 @@ test('server cost total: a running run counts with its whole cost limit', async 
   assert.doesNotMatch(text(third), /restart the server/);
   // Once a run has ended, only what it spent counts.
   await call(w, 'stop_run', { runId: first.runId, waitS: 30 });
-  const fourth = await call(w, 'run_test', { tests: ['a'] });
+  const fourth = await call(w, 'run_tests', { tests: ['a'] });
   assert.equal(fourth.cost.limitUsd, DEFAULT_RUN_LIMITS.maxRunCostUsd);
 });
 
@@ -499,20 +499,20 @@ test('run directories are reserved: an existing artifacts/mcp/<id> is never reus
   await mkdir(taken, { recursive: true });
   await writeFile(path.join(taken, 'summary.json'), '{"earlier": true}');
 
-  const run = await call(w, 'run_test', { tests: ['a'] });
+  const run = await call(w, 'run_tests', { tests: ['a'] });
   assert.equal(run.runId, ids[1], 'the id whose directory exists was skipped');
   assert.equal(await readFile(path.join(taken, 'summary.json'), 'utf8'), '{"earlier": true}', 'the earlier run is untouched');
   assert.ok(existsSync(path.join(w.root, 'artifacts', 'mcp', ids[1]!)), 'created before the run starts');
 
   // Refused (one run at a time): its reserved directory is removed again.
-  const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  const refused = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.match(text(refused), /still running/);
   assert.ok(!existsSync(path.join(w.root, 'artifacts', 'mcp', ids[2]!)));
   await call(w, 'stop_run', { runId: run.runId, waitS: 30 });
 
   // Every id taken: refused after MAX_RUN_ID_ATTEMPTS tries.
   await mkdir(path.join(w.root, 'artifacts', 'mcp', ids[3]!));
-  const full = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  const full = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(full.isError, true);
   assert.match(text(full), /no free run directory under artifacts\/mcp after 5 tries \(the last was 20261214-093000-aaaaaa\)/);
 });
@@ -522,7 +522,7 @@ test('shutdown releases the device pool before its bound, even while a run is st
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { closeTimeoutMs: 200 });
   let open!: () => void;
   w.gate = new Promise((resolve) => (open = resolve));
-  const started = await call(w, 'run_test', { tests: ['a'] });
+  const started = await call(w, 'run_tests', { tests: ['a'] });
   await until('the run to wait for a device', () => w.acquiring > 0);
   const t0 = Date.now();
   w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGTERM'));
@@ -541,7 +541,7 @@ test('shutdown releases the device pool before its bound, even while a run is st
 
 test('status: per test, only the events.jsonl files are listed, the first attempt\'s and the last two; other artifacts are counted', () => {
   const root = path.join(tmpdir(), 'apollo-mcp-status');
-  const run = new Run('20261214-093000-a1b2c3', { tool: 'run_test', tests: ['a'] }, workspaceAt(root), 20);
+  const run = new Run('20261214-093000-a1b2c3', { tests: ['a'] }, workspaceAt(root), 20);
   const dir = 'artifacts/mcp/20261214-093000-a1b2c3';
   const attempts = [`${dir}/tests/a`, ...[2, 3, 4, 5].map((n) => `${dir}/attempts/${n}/a`)];
   const artifacts = attempts.flatMap((d) => [`${d}/events.jsonl`, ...Array.from({ length: 8 }, (_, i) => `${d}/screenshot-000${i + 1}.png`)]);
@@ -562,7 +562,7 @@ test('status: per test, only the events.jsonl files are listed, the first attemp
   assert.equal(a!.omittedArtifacts, artifacts.length - MAX_ARTIFACTS_LISTED);
   assert.deepEqual([b!.artifacts, b!.omittedArtifacts], [[], 0]);
   // Up to MAX_ARTIFACTS_LISTED attempts: every one, in order.
-  const few = new Run('20261214-093000-a1b2c4', { tool: 'run_test', tests: ['a'] }, workspaceAt(root), 20);
+  const few = new Run('20261214-093000-a1b2c4', { tests: ['a'] }, workspaceAt(root), 20);
   few.end({ result: { ...result, summary: { ...result.summary, tests: [{ ...verdict, artifacts: artifacts.slice(0, 18) }] } } as unknown as RunFromOptionsResult });
   assert.deepEqual(few.status().tests[0]!.artifacts, attempts.slice(0, 2).map((d) => `${d}/events.jsonl`));
   assert.equal(few.status().tests[0]!.omittedArtifacts, 16);
@@ -570,24 +570,24 @@ test('status: per test, only the events.jsonl files are listed, the first attemp
 
 test('server cost total: the amount a refusal suggests is rounded down, so asking for it is accepted', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { runs: { limits: { maxServerCostUsd: 0.966567 } } });
-  const over = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 1 } });
+  const over = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 1 } });
   assert.equal(over.isError, true);
   const asked = /: ([\d.]+) USD; ask for ([\d.]+) or less, or leave maxRunCostUsd out to get the smaller of this server's run cost limit \(20 USD\) and what is left$/.exec(text(over));
   assert.ok(asked, text(over));
   assert.deepEqual([asked[1], asked[2]], ['0.9665', '0.9665'], 'rounded down: 0.9666 would be over the 0.966567 left');
-  const run = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: Number(asked[2]), waitS: 30 });
+  const run = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: Number(asked[2]), waitS: 30 });
   assert.equal(run.outcome, 'passed');
   assert.equal(run.cost.limitUsd, 0.9665);
   // Left out, the run gets the smaller of the run limit and what is left.
-  const rest = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  const rest = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
   assert.ok(Math.abs(rest.cost.limitUsd - 0.966567) < 1e-9, JSON.stringify(rest.cost));
 });
 
 test('server cost total: used up only by a running run, the refusal says to wait for it, not to restart', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 20\n  max_concurrent_runs: 2\n');
-  const first = await call(w, 'run_test', { tests: ['a'] });
-  const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } });
+  const first = await call(w, 'run_tests', { tests: ['a'] });
+  const refused = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } });
   assert.equal(refused.isError, true);
   assert.match(
     text(refused),
@@ -598,7 +598,7 @@ test('server cost total: used up only by a running run, the refusal says to wait
   );
   // What it did not spend is available again once it ended.
   await call(w, 'stop_run', { runId: first.runId, waitS: 30 });
-  assert.equal((await call(w, 'run_test', { tests: ['a'] })).cost.limitUsd, 20);
+  assert.equal((await call(w, 'run_tests', { tests: ['a'] })).cost.limitUsd, 20);
 });
 
 test('server cost total: a run whose runner throws counts with its whole cost limit, or its spend if higher', async (t) => {
@@ -619,15 +619,15 @@ test('server cost total: a run whose runner throws counts with its whole cost li
       },
     },
   });
-  const first = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 4, waitS: 30 });
+  const first = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 4, waitS: 30 });
   assert.equal(first.outcome, 'error');
   assert.equal(first.cost.usedUsd, 0);
-  const second = await call(w, 'run_test', { tests: ['a'], maxRunCostUsd: 2, waitS: 30 });
+  const second = await call(w, 'run_tests', { tests: ['a'], maxRunCostUsd: 2, waitS: 30 });
   assert.equal(second.outcome, 'error');
   assert.equal(second.cost.usedUsd, 2.5, 'over its limit of 2');
   assert.match(w.stderr.join(''), /failed: runner bug after a result/);
   // 30 - 4 (first: its limit, as it spent less) - 2.5 (second: its spend, as it is over its limit).
-  const probe = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], maxRunCostUsd: 24 } });
+  const probe = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], maxRunCostUsd: 24 } });
   assert.equal(probe.isError, true);
   assert.match(text(probe), /maxRunCostUsd 24 is over what is left of this server's total cost limit of 30 USD .*: 23\.5 USD; ask for 23\.5 or less/);
   assert.equal(calls, 2, 'the refused call ran nothing');
@@ -638,13 +638,13 @@ test('opt-ins: a tool call cannot grant one (allow is an unknown argument); a ru
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, {
     runs: { runner: async (opts, deps) => { seen.push(opts); return runFromOptions(opts, deps); } },
   });
-  const refused = await w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], allow: ['clear-state'] } });
+  const refused = await w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], allow: ['clear-state'] } });
   assert.equal(refused.isError, true);
   assert.match(text(refused), /allow/);
   assert.equal(seen.length, 0, 'nothing ran');
 
   await writeFile(path.join(w.home, 'config.yaml'), 'allow: [clear-state]\n');
-  const status = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  const status = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
   assert.equal(status.outcome, 'passed', JSON.stringify(status));
   assert.equal(seen.length, 1);
   assert.equal('allow' in seen[0]!, false, 'the server passes no opt-in of its own');
@@ -671,10 +671,10 @@ test('a run whose first acquire comes after the late pool release is refused; no
       },
     },
   });
-  const first = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  const first = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
   assert.equal(first.outcome, 'passed');
   assert.equal(w.poolsCreated.length, 1, 'the first run created the pool');
-  const second = await call(w, 'run_test', { tests: ['a'] });
+  const second = await call(w, 'run_tests', { tests: ['a'] });
   w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGTERM'));
   await w.inflight.settled();
   assert.equal(refused, 'the device pool was released: the server is shutting down');
@@ -700,7 +700,7 @@ test('a late shutdown with no device pool says so, and creates none', async (t) 
       },
     },
   });
-  await call(w, 'run_test', { tests: ['a'] });
+  await call(w, 'run_tests', { tests: ['a'] });
   w.shutdown.abort(new Error('apollo-mcp is shutting down: SIGTERM'));
   await w.inflight.settled();
   const log = w.stderr.join('');
@@ -713,7 +713,7 @@ test('a late shutdown with no device pool says so, and creates none', async (t) 
 
 test('calls at once: one run at a time holds when run calls arrive together', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
-  const results = await Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_test', arguments: { tests: ['a'] } })));
+  const results = await Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'] } })));
   const started = results.filter((r) => !r.isError).map((r) => (r.structuredContent as RunStatus).runId);
   assert.equal(started.length, 1, results.map((r) => (r.isError ? text(r) : 'started')).join('\n'));
   for (const r of results.filter((x) => x.isError)) {
@@ -726,7 +726,7 @@ test('calls at once: the server cost total holds when run calls arrive together'
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { scripts: { a: ['hang'] } });
   await writeFile(path.join(w.home, 'config.yaml'), 'mcp:\n  max_server_cost_usd: 30\n  max_concurrent_runs: 4\n');
   const runAll = (args: Record<string, unknown>): Promise<CallResult[]> =>
-    Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_test', arguments: { tests: ['a'], ...args } })));
+    Promise.all([1, 2, 3, 4].map(() => w.client.callTool({ name: 'run_tests', arguments: { tests: ['a'], ...args } })));
   const stopAll = async (results: CallResult[]): Promise<void> => {
     for (const r of results.filter((x) => !x.isError)) await call(w, 'stop_run', { runId: (r.structuredContent as RunStatus).runId, waitS: 30 });
   };
@@ -771,7 +771,7 @@ test('secrets: env secret values never appear in results; the server redacts the
   );
   const before = await w.client.callTool({ name: 'echo', arguments: { text: SECRET } });
   assert.deepEqual(before.structuredContent, { text: SECRET }, 'not known to the server before a run loads it');
-  const status = await call(w, 'run_test', { tests: ['a'], waitS: 30 });
+  const status = await call(w, 'run_tests', { tests: ['a'], waitS: 30 });
   assert.equal(status.outcome, 'failed');
   assert.doesNotMatch(JSON.stringify(status), new RegExp(SECRET));
   assert.match(status.tests[0]!.message ?? '', /\$\{secrets\.password\}|\*\*\*/);
@@ -794,7 +794,7 @@ test('status: a test skipped for the platform is listed once with its reason (sc
     },
     { env: { APP_PASSWORD: SECRET } },
   );
-  const status = await call(w, 'run_suite', { platform: 'android', waitS: 30 });
+  const status = await call(w, 'run_tests', { platform: 'android', waitS: 30 });
   assert.equal(status.state, 'done');
   assert.equal(status.outcome, 'passed');
   assert.equal(status.exitCode, 0);
@@ -815,7 +815,7 @@ test('status: a test skipped for the platform is listed once with its reason (sc
   assert.match(await readFile(path.join(w.root, status.reports!.junit), 'utf8'), /<testsuite name="proj" tests="3" failures="0" errors="0" skipped="2"/);
 
   // Only a skipped test: nothing ran, exit 2 as `apollo-run run` (no tests), and the test is still listed.
-  const only = await call(w, 'run_test', { tests: ['face-id'], platform: 'android', waitS: 30 });
+  const only = await call(w, 'run_tests', { tests: ['face-id'], platform: 'android', waitS: 30 });
   assert.deepEqual([only.outcome, only.exitCode], ['error', 2]);
   assert.deepEqual(only.tests.map((x) => [x.id, x.status, x.type, x.message]), [['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android']]);
   assert.deepEqual(only.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
@@ -841,7 +841,7 @@ test('status: without a platform, a test for a platform the pool lists no device
     { runs: { createPool: () => pool } },
   );
   const reason = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
-  const status = await call(w, 'run_suite', { waitS: 30 });
+  const status = await call(w, 'run_tests', { waitS: 30 });
   assert.deepEqual([status.outcome, status.exitCode, lists], ['passed', 0, 1]);
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['face-id', 'skipped', 'platform']]);
   assert.equal(status.tests[1]!.message, reason);
@@ -870,7 +870,7 @@ test('status: a device the server\'s pool quarantined after a failed reset is no
   );
   const reason = 'test runs on ios only; no usable ios device (sim-1 is quarantined: its reset failed; check it, then restart the server to use it again); '
     + 'connect or boot one, or pass --platform android to run only the android tests';
-  const status = await call(w, 'run_suite', { waitS: 30 });
+  const status = await call(w, 'run_tests', { waitS: 30 });
   assert.deepEqual([status.outcome, status.exitCode], ['passed', 0]);
   assert.deepEqual(status.tests.map((x) => [x.id, x.status, x.type, x.message]), [['a', 'passed', null, status.tests[0]!.message], ['face-id', 'skipped', 'platform', reason]]);
   assert.deepEqual(status.problems, []);
@@ -879,19 +879,19 @@ test('status: a device the server\'s pool quarantined after a failed reset is no
 test('arguments: paths, names and numbers are validated before anything runs', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   for (const [name, args] of [
-    ['run_test', { tests: [] }],
-    ['run_test', { tests: ['../outside'] }],
-    ['run_test', { tests: ['/etc/passwd'] }],
-    ['run_test', { tests: ['a'], env: '../../secrets' }],
-    ['run_test', { tests: ['a'], env: 'prod.yaml' }],
-    ['run_test', { tests: ['a'], models: '/tmp/models.yaml' }],
-    ['run_test', { tests: ['a'], retries: 11 }],
-    ['run_test', { tests: ['a'], shards: 0 }],
-    ['run_test', { tests: ['a'], maxRunCostUsd: -1 }],
-    ['run_test', { tests: ['a'], waitS: 301 }],
-    ['run_test', { tests: ['a'], device: 'emulator-5554; reboot' }],
-    ['run_test', { tests: ['a'], install: 'no' }],
-    ['run_suite', { suite: 'smoke/../x' }],
+    ['run_tests', { tests: [] }],
+    ['run_tests', { tests: ['../outside'] }],
+    ['run_tests', { tests: ['/etc/passwd'] }],
+    ['run_tests', { tests: ['a'], env: '../../secrets' }],
+    ['run_tests', { tests: ['a'], env: 'prod.yaml' }],
+    ['run_tests', { tests: ['a'], models: '/tmp/models.yaml' }],
+    ['run_tests', { tests: ['a'], retries: 11 }],
+    ['run_tests', { tests: ['a'], shards: 0 }],
+    ['run_tests', { tests: ['a'], maxRunCostUsd: -1 }],
+    ['run_tests', { tests: ['a'], waitS: 301 }],
+    ['run_tests', { tests: ['a'], device: 'emulator-5554; reboot' }],
+    ['run_tests', { tests: ['a'], install: 'no' }],
+    ['run_tests', { suite: 'smoke/../x' }],
     ['get_run', { runId: '../../etc' }],
     ['stop_run', {}],
   ] as const) {
@@ -901,14 +901,14 @@ test('arguments: paths, names and numbers are validated before anything runs', a
   }
   assert.equal(w.acquired, 0, 'nothing ran');
   const missing = await w.client.callTool({ name: 'get_run', arguments: { runId: '20261214-093000-a1b2c3' } });
-  assert.match(text(missing), /no run 20261214-093000-a1b2c3 on this server/);
+  assert.match(text(missing), /^not_found: no run 20261214-093000-a1b2c3 on this server/);
   const none = await w.client.callTool({ name: 'get_run', arguments: {} });
   assert.match(text(none), /no run has been started/);
 });
 
 test('a spec problem is a finished run with exit code 2 and the problem, not a tool error', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
-  const status = await call(w, 'run_test', { tests: ['nope'], waitS: 30 });
+  const status = await call(w, 'run_tests', { tests: ['nope'], waitS: 30 });
   assert.equal(status.outcome, 'error');
   assert.equal(status.exitCode, 2);
   assert.equal(status.problems[0]!.kind, 'spec');
@@ -932,12 +932,12 @@ test('app install: a run installs the env\'s app_file on each leased device, onc
     'build/Shop.app/Info.plist': 'plist',
   }, { runs: { createPool: () => pool } });
 
-  const first = await call(w, 'run_test', { tests: ['a.yaml', 'b.yaml'], waitS: 30 });
+  const first = await call(w, 'run_tests', { tests: ['a.yaml', 'b.yaml'], waitS: 30 });
   assert.equal(first.outcome, 'passed', JSON.stringify(first));
   assert.deepEqual(installs, [{ path: path.join(w.root, 'build', 'Shop.app'), expectedAppId: SHOP_APP, signal: true }], 'once for both tests');
   assert.ok(first.log.includes('installed com.example.shop 2.4.0 on Sim 1 (sim-1)'), first.log.join('\n'));
 
-  const second = await call(w, 'run_test', { tests: ['a.yaml'], install: false, waitS: 30 });
+  const second = await call(w, 'run_tests', { tests: ['a.yaml'], install: false, waitS: 30 });
   assert.equal(second.outcome, 'passed', JSON.stringify(second));
   assert.equal(installs.length, 1, 'install: false installs nothing');
   assert.ok(!second.log.some((l) => l.startsWith('installed ')), second.log.join('\n'));

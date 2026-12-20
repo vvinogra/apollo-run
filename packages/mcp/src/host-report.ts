@@ -1,5 +1,5 @@
 /**
- * Host bug report (`export_report`): one Markdown file of what the host session saw, under the
+ * Host bug report (`export_bug_report`): one Markdown file of what the host session saw, under the
  * workspace's `.apollo/reports/`, never outside it and never over an existing file. It is built
  * from the other host tools, each called as the agent would call it, so it masks what they mask:
  *
@@ -35,7 +35,7 @@ export const REPORTS_DIR = 'reports';
 export const MAX_REPORT_LOG_LINES = 200;
 /** Failed requests a report keeps (the last ones). */
 export const MAX_REPORT_REQUESTS = 100;
-/** export_report's time limit: it reads the log, the network and the screen in one call. */
+/** export_bug_report's time limit: it reads the log, the network and the screen in one call. */
 export const EXPORT_REPORT_CALL_MS = 180_000;
 
 export interface ExportReportRequest {
@@ -72,9 +72,9 @@ export function fenced(text: string, lang = ''): string {
 
 const extOf = (mimeType: string): string => (mimeType === 'image/jpeg' ? '.jpg' : '.png');
 
-/** The session is busy: export_report would be refused part way (its observe), so it is refused first. */
+/** The session is busy: export_bug_report would be refused part way (its observe), so it is refused first. */
 function refuseBusy(session: HostSession): void {
-  if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with ${session.calling ?? 'another call'}; wait for it, then export_report`);
+  if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with ${session.calling ?? 'another call'}; wait for it, then export_bug_report`);
 }
 
 /**
@@ -86,7 +86,7 @@ function refuseBusy(session: HostSession): void {
  */
 export function exportReport(host: HostSessions, session: HostSession, req: ExportReportRequest, ctx: HostCallContext): Promise<ExportReportResult> {
   refuseBusy(session);
-  return host.run(session, ctx, 'export_report', (call) => gather(host, session, req, call.inner(ctx)), EXPORT_REPORT_CALL_MS);
+  return host.run(session, ctx, 'export_bug_report', (call) => gather(host, session, req, call.inner(ctx)), EXPORT_REPORT_CALL_MS);
 }
 
 /** exportReport's work, inside its call: `ctx` runs the tools it calls inside it. */
@@ -134,7 +134,7 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
       break;
     }
     if (req.file !== undefined) {
-      throw new HostRefusal(`${rel(path.resolve(reportsDir, candidates[i]!))} or its screenshot exists; export_report never replaces a file: pick another file`);
+      throw new HostRefusal(`${rel(path.resolve(reportsDir, candidates[i]!))} or its screenshot exists; export_bug_report never replaces a file: pick another file`);
     }
   }
   if (first < 0) throw new HostRefusal(`every default report name for this title exists in ${shownDir}; pass file`);
@@ -171,7 +171,7 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
   );
 
   // Crashes and the app's warning and error lines: `logs`, since the session began. Its mark for
-  // `since: last_logs` is the agent's: kept as it was.
+  // `since: last_read` is the agent's: kept as it was.
   const capture = session.logs;
   if (!capture || capture.unavailable !== undefined) {
     warnings.push(`no device log: ${capture?.unavailable ?? 'no device log capture'}`);
@@ -180,7 +180,7 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
     warnings.push('the session has no app: its log lines and crashes are left out');
     section('Crashes', 'Left out: the session has no app, so its crashes and log lines cannot be told from those of other apps.');
   } else {
-    const mark = capture.marks.logs;
+    const mark = capture.marks.read;
     try {
       const logs = await host.logs(session, { since: 'session', scope: 'app', minLevel: 'warn', maxLines: MAX_REPORT_LOG_LINES }, ctx);
       section('Crashes', logs.crashes.length === 0 ? 'No crash or app-not-responding report in the device log.' : logs.crashes.map((c, i) => crashText(c, i)).join('\n\n'));
@@ -194,12 +194,14 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
       if (!(err instanceof HostRefusal)) throw err;
       warnings.push(`the device log was not read: ${err.message}`);
     } finally {
-      capture.marks.logs = mark;
+      capture.marks.read = mark;
     }
   }
 
   // Failed requests.
   if (session.network) {
+    // Its mark for `since: last_read` is the agent's too.
+    const readMark = session.network.readMark;
     try {
       const net = await host.network(session, { since: 'session', failedOnly: true, max: MAX_REPORT_REQUESTS }, ctx);
       if (net.capture !== null) warnings.push(`network capture: ${net.capture}`);
@@ -231,6 +233,8 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
     } catch (err) {
       if (!(err instanceof HostRefusal)) throw err;
       warnings.push(`the network capture was not read: ${err.message}`);
+    } finally {
+      session.network.readMark = readMark;
     }
   }
 
@@ -312,7 +316,7 @@ async function gather(host: HostSessions, session: HostSession, req: ExportRepor
     } catch (err) {
       if (wrote) await rm(wrote, { force: true }).catch(() => undefined);
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      if (req.file !== undefined) throw new HostRefusal(`${rel(f)} or its screenshot exists; export_report never replaces a file: pick another file`);
+      if (req.file !== undefined) throw new HostRefusal(`${rel(f)} or its screenshot exists; export_bug_report never replaces a file: pick another file`);
     }
   }
   throw new HostRefusal(`every default report name for this title exists in ${shownDir}; pass file`);

@@ -84,19 +84,19 @@ progress means the cause is elsewhere: re-read the evidence rather than piling o
 
 ### 5. Prove it with a test
 
-1. If there is no regression test yet, save one now: `save_as_test { name, file, steps, visible,
-   notVisible }` from this session's steps, with the expected end state as `visible` /
-   `notVisible` texts (see **apollo-reproduce-bug** step 4).
-2. If the user wants proof to attach to the issue or pull request, `export_report { session,
+1. If there is no regression test yet, save one now: `save_as_test { name, file, steps, assert }`
+   from this session's steps, with the expected end state as `assert` checks (see
+   **apollo-reproduce-bug** step 4).
+2. If the user wants proof to attach to the issue or pull request, `export_bug_report { session,
    title }` before releasing: a Markdown report of the fixed build with its steps, logs and a final
-   screenshot. For a video too, wrap the check in step 4 with `record { action: "start" }` and
-   `record { action: "stop" }`; the report lists the recording.
+   screenshot. For a video too, wrap the check in step 4 with `record { command: "start" }` and
+   `record { command: "stop" }`; the report lists the recording.
 3. `release_device`, so the test run can lease the device.
 4. Ask the user before running: unlike host mode, a test run calls a model (API key, spend). Then
-   run the regression test, and the tests around the changed code: `run_test { tests: [...] }`, and
+   run the regression test, and the tests around the changed code: `run_tests { tests: [...] }`, and
    `get_run { runId, waitS: 45 }` until it is done (see **apollo-use-cli**). A run installs the env's
    `app_file` first. To test the new build, either keep it installed from step 3 and run with
-   `install: false, device: <the deviceId you installed it on>` and the same `env` (a run otherwise
+   `install: false, device: <the device you installed it on>` and the same `env` (a run otherwise
    leases any free device, which may not have the build), or ask the user before pointing the env's `app_file` at it.
 5. If it fails, read the trace (`inspect_trace`) and follow **apollo-test-and-fix**: fix the app,
    or the test only when the evidence says the test is wrong.
@@ -105,7 +105,7 @@ progress means the cause is elsewhere: re-read the evidence rather than piling o
 
 Tell the user, briefly: the cause, the change (files), the build you installed, what you checked on
 the device (including any fault you injected and the perf numbers before and after), and the test
-run's result with its report path, plus the `export_report` path if you wrote one. Name anything left unchecked (the other
+run's result with its report path, plus the `export_bug_report` path if you wrote one. Name anything left unchecked (the other
 platform, a real device, a backend change that is still needed).
 
 ## What this skill does not do

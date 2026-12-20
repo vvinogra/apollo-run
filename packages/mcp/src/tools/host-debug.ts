@@ -35,20 +35,20 @@ export const logsTool = defineTool({
     'Read-only; needs no model or API key.',
   input: z.object({
     session: SessionArg,
-    since: z.enum(['session', 'last_act', 'last_logs']).optional().describe('Where to start reading (default last_act)'),
+    since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Where to start reading: the session start, the last act (default), or the end of the previous logs call'),
     scope: z.enum(['app', 'all']).optional().describe('The session app\'s lines (default) or every app\'s (needs the leave-app or other-apps opt-in)'),
     minLevel: z.enum(LOG_LEVELS).optional().describe('Only lines of this level or above'),
     match: z.string().min(1).max(200).optional().describe('Only lines holding this text (case-insensitive, plain text)'),
-    maxLines: z.number().int().min(1).max(MAX_LOG_LINES).optional().describe(`The last this many matching lines (default ${DEFAULT_LOG_LINES})`),
+    limit: z.number().int().min(1).max(MAX_LOG_LINES).optional().describe(`The last this many matching lines (default ${DEFAULT_LOG_LINES})`),
   }),
   output: z.object({
     session: z.string(),
     /** The session's app (whose lines scope app keeps), or null for a session without one. */
     app: z.string().nullable(),
     lines: z.array(z.string()),
-    /** Lines that matched before the maxLines tail. */
+    /** Lines that matched before the `limit` tail. */
     matched: z.number(),
-    /** Earlier lines were left out (over maxLines, or older than the read window). */
+    /** Earlier lines were left out (over `limit`, or older than the read window). */
     truncated: z.boolean(),
     /**
      * Crash reports; `symbolicated` when frames were mapped back to source with the build's symbols
@@ -69,7 +69,7 @@ export const logsTool = defineTool({
         scope: input.scope ?? 'app',
         ...(input.minLevel ? { minLevel: input.minLevel } : {}),
         ...(input.match ? { match: input.match } : {}),
-        maxLines: input.maxLines ?? DEFAULT_LOG_LINES,
+        maxLines: input.limit ?? DEFAULT_LOG_LINES,
       },
       hostContext(ctx),
     );
@@ -79,6 +79,15 @@ export const logsTool = defineTool({
 
 const Text = z.string().min(1).max(200);
 
+/** One `assert:` of the test DSL (spec Assertion), with bounded texts. */
+const SaveAssertion = z.union([
+  z.strictObject({ visible: Text }),
+  z.strictObject({ not_visible: Text }),
+  z.strictObject({ text_equals: z.strictObject({ target: Text, value: z.string().max(200) }) }),
+  z.strictObject({ app_in_foreground: Text }),
+  z.strictObject({ checked: Text }),
+]);
+
 export const saveAsTestTool = defineTool({
   name: 'save_as_test',
   title: 'Save the host session\'s steps as a test',
@@ -86,17 +95,21 @@ export const saveAsTestTool = defineTool({
     'Write what this host session did as an apollo YAML test, to keep a reproduced bug or a checked flow as a regression test. ' +
     'Every act whose device actions all ran is recorded, with its target described from the screen (text, label or id, and a kind ' +
     'of element): it becomes a natural-language step ("Tap the \\"Sign in\\" button", "Type \\"ada@example.com\\" in the \\"Email\\" field"); ' +
-    'set_network and biometric become deterministic device: steps; a step holding a ${variables|secrets|params|memory.*} reference is left out (a test would replace it); name and the visible/notVisible texts may use such references on purpose. `steps` picks recorded steps by number (dryRun lists them), ' +
-    '`visible` / `notVisible` add assert: checks at the end. The test is compiled first and written only inside the workspace tests ' +
+    'set_network and biometric become deterministic device: steps; a step holding a ${variables|secrets|params|memory.*} reference is left out (a test would replace it); name and the assert texts may use such references on purpose. `steps` picks recorded steps by number (dryRun lists them), ' +
+    '`assert` adds checks at the end, in the test YAML\'s own assert: shape ({visible}, {not_visible}, {text_equals: {target, value}}, {app_in_foreground}, {checked}). The test is compiled first and written only inside the workspace tests ' +
     'directory (not a dot directory, config, env, flows or suites), never over an existing file unless overwrite (which replaces only a test). Masked values stay *** and are listed in warnings (use ${secrets.*} ' +
-    'placeholders there). dryRun returns the YAML without writing. Run it with run_test.',
+    'placeholders there). dryRun returns the YAML without writing. Run it with run_tests.',
   input: z.object({
     session: SessionArg,
     name: Text.describe('The test\'s name'),
     file: z.string().min(1).max(300).describe('Path of the new test file, relative to the tests directory, ending in .yaml or .yml (e.g. bugs/cart-crash.yaml)'),
     steps: z.array(z.number().int().min(1)).min(1).max(500).optional().describe('Recorded step numbers to keep, in order (default all)'),
-    visible: z.array(Text).max(20).optional().describe('Texts that must be visible at the end (assert: visible)'),
-    notVisible: z.array(Text).max(20).optional().describe('Texts that must not be visible at the end (assert: not_visible)'),
+    assert: z
+      .array(SaveAssertion)
+      .min(1)
+      .max(20)
+      .optional()
+      .describe('Checks the test makes at the end, each one assert: of the test YAML, e.g. {"visible": "Order placed"} or {"text_equals": {"target": "Total", "value": "$10"}}'),
     tags: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,40}$/)).max(10).optional(),
     overwrite: z.boolean().optional().describe('Replace an existing file (default false)'),
     dryRun: z.boolean().optional().describe('Return the YAML and the recorded steps without writing'),
@@ -121,8 +134,7 @@ export const saveAsTestTool = defineTool({
         name: input.name,
         file: input.file,
         ...(input.steps ? { steps: input.steps } : {}),
-        ...(input.visible ? { visible: input.visible } : {}),
-        ...(input.notVisible ? { notVisible: input.notVisible } : {}),
+        ...(input.assert ? { assert: input.assert } : {}),
         ...(input.tags ? { tags: input.tags } : {}),
         ...(input.overwrite ? { overwrite: true } : {}),
         ...(input.dryRun ? { dryRun: true } : {}),
@@ -139,19 +151,19 @@ export const uiTreeTool = defineTool({
   description:
     'Every node of the session device\'s screen once it is stable, as an indented tree: `[index] Role "text" label="..." hint="..." ' +
     'id="..." @(x,y,width,height) flags pkg=...` (the Android resource id or iOS accessibility identifier is what to search the ' +
-    'source for). Unlike observe it leaves nothing out (containers, hidden and off-screen nodes, other windows), up to maxNodes, ' +
+    'source for). Unlike observe it leaves nothing out (containers, hidden and off-screen nodes, other windows), up to `limit` nodes, ' +
     'and sends no screenshot. Known secret values are masked. It is not an observation for act: act takes indices from the latest ' +
     'observe. Read-only; needs no model or API key.',
   input: z.object({
     session: SessionArg,
-    maxNodes: z.number().int().min(1).max(3000).optional().describe('At most this many nodes (default 500)'),
+    limit: z.number().int().min(1).max(3000).optional().describe('At most this many nodes (default 500)'),
   }),
   output: z.object({ session: z.string(), foregroundApp: z.string(), nodes: z.number(), shown: z.number(), tree: z.string() }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.uiTree(session, input.maxNodes ?? 500, hostContext(ctx));
+    const result = await host.uiTree(session, input.limit ?? 500, hostContext(ctx));
     return { session: session.id, ...result };
   },
 });
@@ -162,16 +174,16 @@ export const networkTool = defineTool({
   description:
     'The requests the session device made, captured through mitmdump when acquire_device had captureNetwork: true (Android; iOS with the ' +
     'user\'s ios-network-capture opt-in): ' +
-    'method, URL, status (0: no response), time, sizes and response type, since the last act (default) or the session began. ' +
+    'method, URL, status (0: no response), time, sizes and response type, since the last act (default), the previous network call or the session began. ' +
     'Header, query and body values are redacted as in a run\'s HAR (env secrets, token-like keys), and URLs through token patterns. ' +
     'Each call reads what the running capture logged so far: nothing restarts, the device proxy and the app\'s connections are not touched. ' +
     'faults lists the active network_fault rules; faulted marks a request a rule changed. Needs no model.',
   input: z.object({
     session: SessionArg,
-    since: z.enum(['session', 'last_act']).optional().describe('Requests since the last act (default) or the session began'),
+    since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Requests since the session began, the last act (default), or the previous network call'),
     match: z.string().min(1).max(200).optional().describe('Only requests whose method or URL holds this text (case-insensitive)'),
     failedOnly: z.boolean().optional().describe('Only status 400 and above, or no response'),
-    max: z.number().int().min(1).max(MAX_NETWORK_REQUESTS).optional().describe(`The last this many matching requests (default ${DEFAULT_NETWORK_REQUESTS})`),
+    limit: z.number().int().min(1).max(MAX_NETWORK_REQUESTS).optional().describe(`The last this many matching requests (default ${DEFAULT_NETWORK_REQUESTS})`),
   }),
   output: z.object({
     session: z.string(),
@@ -192,7 +204,8 @@ export const networkTool = defineTool({
       }),
     ),
     matched: z.number(),
-    problems: z.array(z.string()),
+    /** Problems of the capture so far (it stopped, records that could not be read). */
+    warnings: z.array(z.string()),
     /** The active network_fault rules. */
     faults: z.array(FaultSummaryOut),
   }),
@@ -206,11 +219,12 @@ export const networkTool = defineTool({
         since: input.since ?? 'last_act',
         ...(input.match ? { match: input.match } : {}),
         ...(input.failedOnly ? { failedOnly: true } : {}),
-        max: input.max ?? DEFAULT_NETWORK_REQUESTS,
+        max: input.limit ?? DEFAULT_NETWORK_REQUESTS,
       },
       hostContext(ctx),
     );
-    return { session: session.id, ...result };
+    const { problems, ...rest } = result;
+    return { session: session.id, ...rest, warnings: problems };
   },
 });
 

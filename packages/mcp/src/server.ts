@@ -1,3 +1,4 @@
+import { TOOL_ERROR_CODES } from './errors.js';
 import { format } from 'node:util';
 import type { Env } from '@apollo-run/providers';
 import { findWorkspace } from '@apollo-run/spec';
@@ -73,12 +74,14 @@ export const MAX_TOOL_INPUT_ELEMENTS = 10_000;
 const INSTRUCTIONS =
   'apollo-run tests Android and iOS apps from plain-language YAML tests. ' +
   'Call `version` to check the server and see which apollo workspace it will use, `list_tests` to see the tests. ' +
-  '`run_test` and `run_suite` start a run on a real device and spend model budget (capped per run); they return a run id at once. ' +
+  '`run_tests` starts a run on a real device and spends model budget (capped per run); it returns a run id at once. ' +
   'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
   '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). ' +
   'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
   '(element list and screenshot) and `act` (one action, an element by its [index] or a point), and `release_device` when done. ' +
-  'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose` says what is wrong and how to fix it.';
+  'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose` says what is wrong and how to fix it. ' +
+  `A failed call's text starts with a code: ${TOOL_ERROR_CODES.join(', ')} (busy: wait and retry; invalid or not_found: fix the call; ` +
+  'not_allowed, no_device or unavailable: tell the user; the message says what to do).';
 
 /** One MCP server with every tool registered. Cheap: `serveStdio` builds one per connection. */
 export function createServer(deps: ServerDeps, options: CreateServerOptions = {}): McpServer {

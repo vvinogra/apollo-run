@@ -58,7 +58,7 @@ function send(port: number | undefined, method: string, url: string): Promise<nu
 }
 
 type Fault = { n: number; match: string; method: string | null; status: number | null; delayMs: number | null; drop: boolean; bodyBytes: number | null; contentType: string | null };
-type Net = { capture: string | null; requests: { method: string; url: string; status: number; faulted: boolean }[]; faults: Fault[]; problems: string[] };
+type Net = { capture: string | null; requests: { method: string; url: string; status: number; faulted: boolean }[]; faults: Fault[]; warnings: string[] };
 
 test('network_fault: POST /checkout returns 500, network lists it as faulted with the active rule; rules are replaced, cleared, and gone at release', async (t) => {
   const up = await upstream(t);

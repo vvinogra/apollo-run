@@ -24,9 +24,9 @@
 //   packages/mcp/src/e2e.test.ts > stdio e2e: the host closes stdin mid-run: the run is cancelled, its device released and the pool shut down before the server exits 0
 // Requirement: Run from an agent
 // Scenario: Agent runs a test
-//   packages/mcp/src/runs.test.ts > run_test: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts
-//   packages/mcp/src/runs.test.ts > run_test and run_suite take tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem
-//   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+//   packages/mcp/src/runs.test.ts > run_tests: returns a run id at once; get_run with waitS sends progress notifications and ends with the verdicts
+//   packages/mcp/src/runs.test.ts > run_tests takes tags and excludeTags, as --tag and --exclude-tag; tags that leave out every test are a spec problem
+//   packages/mcp/src/e2e.test.ts > stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
 // Scenario: Agent stops a run
 //   packages/mcp/src/runs.test.ts > stop_run cancels gracefully: the current step ends, reports are written, outcome cancelled, device released
 //   packages/mcp/src/e2e.test.ts > stdio e2e: stop_run ends a long run cancelled: the step ends, the reports are written, the device is released
@@ -48,7 +48,7 @@
 // Requirement: Trace inspection
 // Scenario: Agent inspects a failed test
 //   packages/mcp/src/trace.test.ts > a failing run: the first step that did not pass is shown; step picks another; an unknown step is an error
-//   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+//   packages/mcp/src/e2e.test.ts > stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
 // Scenario: Retried test
 //   packages/mcp/src/trace.test.ts > a retried test: the reported (here the last) attempt by default, attempt picks an earlier one
 //   packages/mcp/src/trace.test.ts > the default attempt is the one the summary reports, as the viewer picks it, not always the last
@@ -61,7 +61,7 @@
 //   packages/mcp/src/trace.test.ts > invalid ids, traversal and symlinks out of the run are refused
 // Scenario: Screenshot inline
 //   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap; over it, not a PNG, refused or left out by the run: path and a note only
-//   packages/mcp/src/e2e.test.ts > stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
+//   packages/mcp/src/e2e.test.ts > stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
 // Requirement: Trace masking
 // Scenario: Secret on the screen
 //   packages/mcp/src/trace.test.ts > secrets: a value the server knows is masked everywhere in the trace
@@ -263,9 +263,9 @@
 //
 // Requirement: Host bug report
 // Scenario: Report after a crash
-//   packages/mcp/src/host-report.test.ts > export_report: after a crash the report holds the device, steps, crash stack, log errors, recordings, screenshot and test YAML, and no secret
+//   packages/mcp/src/host-report.test.ts > export_bug_report: after a crash the report holds the device, steps, crash stack, log errors, recordings, screenshot and test YAML, and no secret
 // Scenario: Existing report file
-//   packages/mcp/src/host-report.test.ts > export_report: an existing file is refused and left unchanged; paths outside the reports directory are refused
+//   packages/mcp/src/host-report.test.ts > export_bug_report: an existing file is refused and left unchanged; paths outside the reports directory are refused
 //
 // Requirement: Host crash symbolication
 // Scenario: Obfuscated Android crash

@@ -31,7 +31,7 @@ export const listTestsTool = defineTool({
   description:
     'List the tests of the apollo workspace: id, name, file, tags, platforms, device roles and params rows, plus the suite names ' +
     'and any file that does not compile (with the error). Read-only; runs nothing and reads no secret. ' +
-    'Pass a test\'s `file` (or a directory or glob) to run_test, a suite name to run_suite.',
+    'Pass a test\'s `file` (or a directory or glob) as `tests`, or a suite name as `suite`, to run_tests.',
   input: z.object({
     tests: z.array(Selector).max(50).optional().describe('Only these files, directories or globs (relative to the tests dir or the workspace root)'),
     tags: z.array(TagArg).max(20).optional().describe('Only tests with at least one of these tags'),
@@ -48,7 +48,7 @@ export const listTestsTool = defineTool({
       z.object({
         id: z.string(),
         name: z.string(),
-        /** Relative to the workspace root; run_test takes it as is. */
+        /** Relative to the workspace root; run_tests takes it as is. */
         file: z.string(),
         description: z.string().nullable(),
         tags: z.array(z.string()),
@@ -93,7 +93,7 @@ export const listTestsTool = defineTool({
       ...(input.tags?.length ? { tags: input.tags } : {}),
       ...(input.platform ? { platform: input.platform } : {}),
     });
-    // run_suite takes a suite by name: the files directly in the suites dir.
+    // run_tests takes a suite by name: the files directly in the suites dir.
     const suites = (await listYamlFiles(ws.suitesDir, { within: ws.root }))
       .filter((f) => path.dirname(f) === path.resolve(ws.suitesDir))
       .map((f) => path.basename(f).replace(/\.ya?ml$/i, ''));

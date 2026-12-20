@@ -1,6 +1,6 @@
 ---
 name: apollo-use-cli
-description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_test, run_suite, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
+description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_tests, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
 license: Apache-2.0
 ---
 <!--
@@ -20,7 +20,7 @@ that to **apollo-generate-test**.
 ## Two ways in
 
 - **The apollo MCP server** (preferred when its tools are available to you): `list_tests`,
-  `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
+  `run_tests`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
   there is the same run `apollo-run run` makes, with the same options, and its results come back as
   structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
 - **The `apollo-run` CLI**: `apollo-run run [paths...] [options]`. Installed from npm
@@ -55,8 +55,8 @@ assume they are.
 
 ## Running with the MCP tools
 
-- `run_test { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
-  glob under the tests directory. `run_suite { suite: "smoke" }` runs a suite by name (`tests`
+- `run_tests { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
+  glob under the tests directory. `run_tests { suite: "smoke" }` runs a suite by name (`tests`
   narrows it; no suite runs every test).
 - Options (both tools): `tags` / `excludeTags` (only tests with one of these tags / none of
   these; `["smoke"]`, as `--tag` / `--exclude-tag`), `env`, `platform` (`android`/`ios`), `device` (adb serial or simulator
@@ -177,7 +177,7 @@ find artifact files: the paths are in the results.
 Safe without asking: `apollo-run --help`, `version`, `list_tests`, `get_run`, `inspect_trace`, reading
 artifacts, `stop_run` on a run you started.
 
-Ask first: `apollo-run run`, `run_test`, `run_suite` (a real device and model spend), and anything
+Ask first: `apollo-run run`, `run_tests` (a real device and model spend), and anything
 that installs the app or changes the user's config.
 
 Never: print or write secret values, change the user-level config's limits, or work around a cost

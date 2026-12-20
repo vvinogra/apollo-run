@@ -227,9 +227,9 @@ test('real iPhone capture: when mitmdump dies, network says the Wi-Fi proxy stil
   const { w } = await iphoneWorld(t, { mitmMode: 'sigint-300' });
   const { out } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
   await new Promise((r) => setTimeout(r, 600));
-  const { out: net } = await call<{ capture: string | null; problems: string[] }>(w, 'network', { session: out.session });
+  const { out: net } = await call<{ capture: string | null; warnings: string[] }>(w, 'network', { session: out.session });
   assert.match(net.capture ?? '', /^stopped/);
-  const problem = net.problems.find((p) => /mitmdump stopped on its own/.test(p)) ?? '';
+  const problem = net.warnings.find((p) => /mitmdump stopped on its own/.test(p)) ?? '';
   assert.match(problem, /Wi-Fi proxy still points at this Mac.*Configure Proxy > Off/);
   assert.doesNotMatch(problem, /device proxy was reset/);
   assert.ok(w.stderr.some((l) => /mitmdump stopped; .*Configure Proxy > Off/.test(l)), 'the server log says how to undo it too');

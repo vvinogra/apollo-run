@@ -5,6 +5,7 @@
  * @apollo-run/runner, the same run `apollo-run run` makes, with its own artifacts directory under
  * `artifacts/mcp/<run id>` in the workspace, created (reserved) before the run starts.
  */
+import { ToolError } from './errors.js';
 import { randomBytes } from 'node:crypto';
 import { mkdir, rmdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -88,7 +89,6 @@ export interface RunServiceDeps {
 
 /** What a run tool asks for, validated. */
 export interface RunRequest {
-  tool: 'run_test' | 'run_suite';
   /** Test ids, files, directories or globs relative to the tests dir; none runs every test (or the suite's). */
   tests: string[];
   suite?: string;
@@ -176,7 +176,7 @@ const TestVerdict = z.object({
   omittedArtifacts: z.number().int(),
 });
 
-/** What run_test, run_suite, get_run and stop_run return. */
+/** What run_tests, get_run and stop_run return. */
 export const RunStatus = z.object({
   runId: z.string(),
   /** `stopping`: cancelled, finishing the current step and writing the reports. */
@@ -186,7 +186,6 @@ export const RunStatus = z.object({
   /** `apollo-run run`'s exit code, once done. */
   exitCode: z.number().int().nullable(),
   request: z.object({
-    tool: z.enum(['run_test', 'run_suite']),
     tests: z.array(z.string()),
     suite: z.string().nullable(),
     /** The `tags` and `excludeTags` asked for (empty: none). */
@@ -434,7 +433,6 @@ export class Run {
       outcome,
       exitCode,
       request: {
-        tool: r.tool,
         tests: [...r.tests],
         suite: r.suite ?? null,
         tags: [...(r.tags ?? [])],
@@ -566,7 +564,7 @@ export class RunService {
    */
   async start(request: RunRequest, addSecret: (value: string) => void): Promise<Run> {
     const refuseIfStopping = (): void => {
-      if (this.#deps.shutdown.aborted) throw new Error('the server is shutting down; no new run starts');
+      if (this.#deps.shutdown.aborted) throw new ToolError('unavailable', 'the server is shutting down; no new run starts');
     };
     refuseIfStopping();
     const workspace = await findWorkspace(this.#deps.cwd, { home: this.#deps.home });
@@ -575,7 +573,7 @@ export class RunService {
       ? `the user can raise it with mcp.max_run_cost_usd in ${this.userConfigPath ?? '~/.config/apollo/config.yaml'}`
       : `set by mcp.max_run_cost_usd in ${source}`;
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > limits.maxRunCostUsd) {
-      throw new Error(`maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
+      throw new ToolError('not_allowed', `maxRunCostUsd ${request.maxRunCostUsd} is over this server's run cost limit of ${limits.maxRunCostUsd} USD (${raise}); ask for ${limits.maxRunCostUsd} or less`);
     }
     await this.#refuseIfHostHolds(request, workspace);
     const id = await this.#reserveRunDir(workspace.root);
@@ -586,7 +584,8 @@ export class RunService {
       refuseIfStopping();
       const active = [...this.#runs.values()].filter((r) => !r.ended);
       if (active.length >= limits.maxConcurrentRuns) {
-        throw new Error(
+        throw new ToolError(
+          'busy',
           `${active.length === 1 ? `run ${active[0]!.id} is` : `${active.length} runs are`} still running and this server runs at most ` +
             `${limits.maxConcurrentRuns} at a time; wait for it with get_run, or cancel it with stop_run`,
         );
@@ -600,7 +599,7 @@ export class RunService {
     this.#runs.set(run.id, run);
     this.#forgetOldRuns();
     run.done = this.#deps.inflight.track(this.#execute(run, addSecret));
-    this.#deps.log(`run ${run.id} started (${request.tool}, cost limit ${usd(limitUsd)} USD)`);
+    this.#deps.log(`run ${run.id} started (cost limit ${usd(limitUsd)} USD)`);
     return run;
   }
 
@@ -622,7 +621,7 @@ export class RunService {
     if (!held) return;
     const id = held.device.id;
     const release = `call release_device with session "${held.id}" first (or wait for its idle timeout)`;
-    if (request.device === id) throw new Error(`device ${id} is held by host session ${held.id} (acquire_device); ${release}, or run on another device`);
+    if (request.device === id) throw new ToolError('busy', `device ${id} is held by host session ${held.id} (acquire_device); ${release}, or run on another device`);
     if (request.device !== undefined) return;
     let devices: readonly DeviceInfo[];
     let plan: RunPlan;
@@ -724,19 +723,22 @@ export class RunService {
         const which = running.length === 1
           ? `run ${running[0]!.id} may still spend ${reserved} USD of it (up to its cost limit); wait for it to end (get_run with runId "${running[0]!.id}"): `
           : `runs ${running.map((r) => r.id).join(', ')} may still spend ${reserved} USD of it (up to their cost limits); wait for one to end (get_run with its runId): `;
-        throw new Error(
+        throw new ToolError(
+          'busy',
           `this server's total cost limit of ${total} USD (${where}) is used up for now: its ended runs spent ${usd(this.#endedSpentUsd)} USD and ${which}` +
             'what a run does not spend becomes available again',
         );
       }
-      throw new Error(
+      throw new ToolError(
+        'not_allowed',
         `this server's total cost limit of ${total} USD (${where}) is used up: its runs have spent or may still spend ${usd(committed)} USD; ` +
           'the user can raise it, or restart the server',
       );
     }
     if (request.maxRunCostUsd !== undefined && request.maxRunCostUsd > left + USD_TOLERANCE) {
       const most = usdDown(left);
-      throw new Error(
+      throw new ToolError(
+        'not_allowed',
         `maxRunCostUsd ${request.maxRunCostUsd} is over what is left of this server's total cost limit of ${total} USD (${where}): ` +
           `${most} USD; ask for ${most} or less, or leave maxRunCostUsd out to get the smaller of this server's run cost limit ` +
           `(${limits.maxRunCostUsd} USD) and what is left`,
@@ -767,7 +769,7 @@ export class RunService {
   }
 
   #pooled(): McpPool {
-    if (this.#poolClosed) throw new Error('the device pool was released: the server is shutting down');
+    if (this.#poolClosed) throw new ToolError('unavailable', 'the device pool was released: the server is shutting down');
     this.#pool ??= (this.#deps.options?.createPool ?? createDevicePool)({ closeTimeoutMs: poolCloseTimeoutMs(this.#closeTimeoutMs) });
     return this.#pool;
   }

@@ -131,7 +131,7 @@ export function rememberElements(session: object, elements: string): void {
 /** The session's latest element lines, before the observation being taken; undefined before the first. */
 export const previousElements = (session: object): readonly string[] | undefined => previous.get(session);
 
-/** Put back the session's latest element lines as `previousElements` returned them (an observation that is not the agent's: export_report). */
+/** Put back the session's latest element lines as `previousElements` returned them (an observation that is not the agent's: export_bug_report). */
 export function restoreElements(session: object, lines: readonly string[] | undefined): void {
   if (lines === undefined) previous.delete(session);
   else previous.set(session, lines);

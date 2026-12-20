@@ -613,10 +613,79 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         return response
     }
     
-    /// apollo-run: settle and observe in one call. Not implemented on iOS yet: the capability is not
-    /// advertised, so the host polls GetRawScreenshot instead (and falls back on UNIMPLEMENTED).
+    /// apollo-run: settle and observe in one call. Frames are compared on the device (StableScreen:
+    /// greyscale thumbnails with a tolerance, so a blinking caret settles), at least two of them, until
+    /// two in a row match or the cap is reached; the settled frame is the screenshot returned, at the
+    /// requested quality and full size, with the hierarchy read right after it.
     nonisolated func observeWhenStable(request: APObserveWhenStableRequest, context: GRPCCore.ServerContext) async throws -> APObserveWhenStableResponse {
-        throw RPCError(code: .unimplemented, message: "ObserveWhenStable is not implemented on iOS")
+        let quality = request.hasQuality ? Int(request.quality) : Self.defaultScreenshotQuality
+        let pollMs = request.pollMs > 0 ? Int(request.pollMs) : StableScreen.defaultPollMs
+        let capMs = request.capMs > 0 ? Int(request.capMs) : StableScreen.defaultCapMs
+        logRpc("observeWhenStable", params: "poll=\(pollMs) cap=\(capMs) quality=\(quality)")
+
+        // One main-actor turn for the whole wait: XCUI calls are main-actor isolated, and the
+        // frames never leave it (only strings and numbers come back).
+        let result = await MainActor.run { () -> (shot: String, hierarchy: String, size: CGSize, time: String, tz: String, fg: String, stable: Bool, waited: Int, polls: Int, treeMs: Int)? in
+            let started = Date()
+            let elapsedMs = { Int(Date().timeIntervalSince(started) * 1000) }
+            var previous: [UInt8]? = nil
+            var last: XCUIScreenshot? = nil
+            var polls = 0
+            var stable = false
+            while !Task.isCancelled {
+                let frame = XCUIScreen.main.screenshot()
+                let thumb = StableScreen.thumbnail(frame.image)
+                polls += 1
+                last = frame
+                if let p = previous, let t = thumb, StableScreen.same(p, t) {
+                    stable = true
+                    break
+                }
+                previous = thumb
+                if elapsedMs() + pollMs > capMs { break }
+                Thread.sleep(forTimeInterval: Double(pollMs) / 1000.0)
+            }
+            let waited = elapsedMs()
+            guard let settled = last,
+                  let jpeg = settled.image.jpegData(compressionQuality: CGFloat(Double(quality) / 100.0)) else { return nil }
+            let fg = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
+            let app = fg?.app ?? XCViewHierarchyManager.springboardApplication
+            let screenSize = app.frame.size
+            guard screenSize.width > 0, screenSize.height > 0 else { return nil }
+            let treeStarted = Date()
+            let flattened = XCViewHierarchyManager.getFlattenedHierarchy(app: app, screenSize: screenSize)
+            var hierarchyJson = "[]"
+            if let data = try? JSONEncoder().encode(flattened) {
+                hierarchyJson = String(data: data, encoding: .utf8) ?? "[]"
+            }
+            let treeMs = Int(Date().timeIntervalSince(treeStarted) * 1000)
+            let formatter = ISO8601DateFormatter()
+            formatter.timeZone = TimeZone.current
+            return (jpeg.base64EncodedString(), hierarchyJson, screenSize, formatter.string(from: Date()), TimeZone.current.identifier,
+                    fg?.id ?? "", stable, waited, polls, treeMs)
+        }
+
+        var observation = APScreenshotResponse()
+        observation.success = result != nil && result?.hierarchy != "[]"
+        if result == nil { observation.message = "ObserveWhenStable: screenshot capture failed" }
+        else if result?.hierarchy == "[]" { observation.message = "XCTest returned an empty hierarchy" }
+        var response = APObserveWhenStableResponse()
+        if let r = result {
+            observation.screenshot = r.shot
+            observation.hierarchy = r.hierarchy
+            observation.screenWidth = Int32(r.size.width)
+            observation.screenHeight = Int32(r.size.height)
+            observation.deviceTime = r.time
+            observation.timezone = r.tz
+            observation.foregroundApp = r.fg
+            response.stable = r.stable
+            response.waitedMs = Int32(r.waited)
+            response.polls = Int32(r.polls)
+            response.hierarchyMs = Int32(r.treeMs)
+        }
+        response.observation = observation
+        logRpc("observeWhenStable", success: observation.success)
+        return response
     }
 
     /// Get raw screenshot bytes (no base64 encoding).
@@ -687,9 +756,10 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         logRpc("getScreenshotAndHierarchy", params: "quality=\(quality)")
         
         let result = await MainActor.run { () -> (String, String, CGSize, String, String, String)? in
-            // Use getForegroundApp for consistency with streaming
-            let app = XCViewHierarchyManager.getForegroundApp(XCViewHierarchyManager.availableAppIds) 
-                ?? XCViewHierarchyManager.springboardApplication
+            // apollo-run: the foreground app is looked up once per observation (each lookup asks
+            // every known app for its state), and its frame once.
+            let fg = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
+            let app = fg?.app ?? XCViewHierarchyManager.springboardApplication
             let screenSize = app.frame.size
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
@@ -703,7 +773,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let base64 = jpegData.base64EncodedString()
             
             // Get hierarchy (synchronous call)
-            let flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy()
+            let flattenedHierarchy = XCViewHierarchyManager.getFlattenedHierarchy(app: app, screenSize: screenSize)
             var hierarchyJson = "[]"
             if let jsonData = try? JSONEncoder().encode(flattenedHierarchy) {
                 hierarchyJson = String(data: jsonData, encoding: .utf8) ?? "[]"
@@ -714,7 +784,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let deviceTime = formatter.string(from: Date())
             let timezone = TimeZone.current.identifier
             
-            return (base64, hierarchyJson, screenSize, deviceTime, timezone, ApolloActions.foregroundBundleId() ?? "")
+            return (base64, hierarchyJson, screenSize, deviceTime, timezone, fg?.id ?? "")
         }
         
         var response = APScreenshotResponse()
@@ -840,7 +910,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         response.deviceID = env["SIMULATOR_UDID"] ?? env["apolloDeviceId"] ?? ""
         response.capabilities = ["tap", "tap_percent", "long_press", "enter_text", "erase_text", "swipe", "drag",
                                  "pinch", "home", "back", "hide_keyboard", "press_key", "set_orientation",
-                                 "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale"]
+                                 "open_deep_link", "launch_app", "kill_app", "set_appearance", "set_locale",
+                                 // apollo-run: ObserveWhenStable (settle and observe in one call).
+                                 "observe_when_stable"]
         return response
     }
 

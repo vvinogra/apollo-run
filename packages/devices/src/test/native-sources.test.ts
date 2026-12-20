@@ -139,6 +139,16 @@ test('Android: ObserveWhenStable settles on the device with a tolerant frame com
   assert.match(read(android, 'grpc/DriverState.kt'), /"observe_when_stable"/);
 });
 
+test('iOS: ObserveWhenStable settles on the device (tolerant thumbnails) and is advertised; overlays probed in one query', () => {
+  const server = read(ios, 'GrpcDriverServer.swift');
+  assert.match(server, /func observeWhenStable[\s\S]{0,2500}StableScreen\.same\(p, t\)/);
+  assert.match(server, /"observe_when_stable"\]/);
+  assert.doesNotMatch(server, /RPCError\(code: \.unimplemented, message: "ObserveWhenStable/);
+  assert.match(read(ios, 'Utils.swift'), /abs\(Int\(a\[i\]\) - Int\(b\[i\]\)\) > cellThreshold/);
+  const manager = read(ios, 'Managers/XCViewHierarchyManager.swift');
+  assert.match(manager, /if springboardHasOverlay\(\) \{/);
+});
+
 test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown tool (long press in Files)', () => {
   const actions = read(android, 'action/ApolloActions.kt');
   assert.match(actions, /private fun singleTouch[\s\S]{0,400}toolType = MotionEvent\.TOOL_TYPE_FINGER/);

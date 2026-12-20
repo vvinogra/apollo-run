@@ -295,24 +295,31 @@ class XCViewHierarchyManager {
     }
     
     static func getFlattenedHierarchy() -> [XCViewHierarchy] {
-        var flattenedHierarchy = [XCViewHierarchy]()
         let app = self.getForegroundApp(XCViewHierarchyManager.availableAppIds) ?? XCViewHierarchyManager.springboardApplication
-        
-        // Calculate screen dimensions ONCE at the start
-        let screenSize = app.frame.size
+        return getFlattenedHierarchy(app: app, screenSize: app.frame.size)
+    }
+
+    /// apollo-run: the hierarchy of `app` (the foreground app, or SpringBoard) whose frame the caller
+    /// already read, so neither is looked up again.
+    static func getFlattenedHierarchy(app: XCUIApplication, screenSize: CGSize) -> [XCViewHierarchy] {
+        var flattenedHierarchy = [XCViewHierarchy]()
         let screenDimensions = (width: Int(screenSize.width), height: Int(screenSize.height))
         
         do {
             let xcViewElement = try self.getHierarchy(app)
             flattenedHierarchy = self.dfs(xcViewElement: xcViewElement, screenDimensions: screenDimensions)
             
-            if let systemAlerts = self.getSystemAlertHierarchy() {
-                flattenedHierarchy += self.dfs(xcViewElement: systemAlerts, screenDimensions: screenDimensions)
-            }
-            
-            let systemOverlays = self.getSystemOverlayHierarchy()
-            for overlay in systemOverlays {
-                flattenedHierarchy += self.dfs(xcViewElement: overlay, screenDimensions: screenDimensions)
+            // apollo-run: one query for any SpringBoard alert, sheet or popover; the three
+            // separate lookups below run only when there is one (most observations have none).
+            if springboardHasOverlay() {
+                if let systemAlerts = self.getSystemAlertHierarchy() {
+                    flattenedHierarchy += self.dfs(xcViewElement: systemAlerts, screenDimensions: screenDimensions)
+                }
+                
+                let systemOverlays = self.getSystemOverlayHierarchy()
+                for overlay in systemOverlays {
+                    flattenedHierarchy += self.dfs(xcViewElement: overlay, screenDimensions: screenDimensions)
+                }
             }
         } catch let error {
             print("failure due to \(error.localizedDescription)")
@@ -339,9 +346,24 @@ class XCViewHierarchyManager {
     }
     
     static func getForegroundApp(_ runningAppIds: [String]) -> XCUIApplication? {
-        runningAppIds
-            .map { XCUIApplication(bundleIdentifier: $0) }
-            .first { app in app.state == .runningForeground }
+        foreground(runningAppIds)?.app
+    }
+
+    /// apollo-run: the app in the foreground with its bundle id, asking each app's state until one is.
+    static func foreground(_ runningAppIds: [String]) -> (id: String, app: XCUIApplication)? {
+        for id in runningAppIds {
+            let app = XCUIApplication(bundleIdentifier: id)
+            if app.state == .runningForeground { return (id, app) }
+        }
+        return nil
+    }
+
+    /// apollo-run: whether SpringBoard shows an alert, a sheet or a popover, in one query.
+    static private func springboardHasOverlay() -> Bool {
+        let types = [XCUIElement.ElementType.alert, .sheet, .popover].map { NSNumber(value: $0.rawValue) }
+        return springboardApplication.descendants(matching: .any)
+            .matching(NSPredicate(format: "elementType IN %@", types))
+            .firstMatch.exists
     }
     
 //    func getAppViewHierarchy(app: XCUIApplication, excludeKeyboardElements: Bool) throws -> XCViewElement {

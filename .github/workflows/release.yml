@@ -1,30 +1,39 @@
 name: release
-# Publishes the npm package `apollo-run` when a version tag is pushed:
+# Publishes the npm package `apollo-run`.
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+# Normal flow (release-please): every push to main updates a release PR that
+# bumps the version and writes CHANGELOG.md from the Conventional Commit titles
+# merged since the last release (feat: -> minor, fix: -> patch while below 1.0).
+# Merging that release PR makes release-please tag vX.Y.Z and create the GitHub
+# release, and this same run then builds and publishes that version. Everything
+# happens in this one file because npm's trusted publisher names it, and a tag
+# created with GITHUB_TOKEN does not start other workflows.
 #
-# The tag is the version (v1.2.3, or v1.2.3-rc.1 for a prerelease, published
-# under the `next` dist-tag). The workspace packages (`@apollo-run/*`) stay private
-# and are never published: scripts/pack-npm.mjs bundles them into the one
-# package, together with the Android driver APKs and the iOS simulator runner
-# built here, whose SHA-256 is compiled into the bundle
-# (scripts/pin-helper-checksums.mjs). The iOS runner for real devices is not
-# shipped: it must be signed with the user's own Apple team.
+# A version tag pushed by hand (git tag v1.2.3 && git push origin v1.2.3) still
+# publishes, as a fallback. v1.2.3-rc.1 is a prerelease, published under the
+# `next` dist-tag.
+#
+# The workspace packages (`@apollo-run/*`) stay private and are never
+# published: scripts/pack-npm.mjs bundles them into the one package, together
+# with the Android driver APKs and the iOS simulator runner built here, whose
+# SHA-256 is compiled into the bundle (scripts/pin-helper-checksums.mjs). The
+# iOS runner for real devices is not shipped: it must be signed with the user's
+# own Apple team.
 #
 # Auth: npm trusted publishing only (OIDC, `id-token: write`); no npm token is
-# stored. The first version of a new package must be published by hand (see
-# docs/releasing.md). The package gets a provenance statement linking it to
-# this workflow run.
+# stored. The package gets a provenance statement linking it to this run.
 #
-# The workflow's parts: `version` checks the version and that a tag points at
-# a commit on main; `ios-runner` (macOS) and `build` have no secrets and no
-# OIDC token: they build the drivers, test and pack, and on a manual run
-# (workflow_dispatch) `build` stops there with `npm publish --dry-run`. Only
-# `publish`, for a pushed tag, runs in the `npm` environment (restrict it to
-# `v*` tags in the repository settings) with `id-token: write`,
-# and only uploads the tarball `build` made.
+# The workflow's parts: `release-please` (pushes to main only) maintains the
+# release PR and reports whether a release was just created; `version` picks
+# the version and checks the commit is on main; `ios-runner` (macOS) and
+# `build` have no secrets and no OIDC token: they build the drivers, test and
+# pack, and on a manual run (workflow_dispatch) `build` stops there with
+# `npm publish --dry-run`. Only `publish` runs in the `npm` environment (allow
+# `main` and `v*` tags in its deployment rules) with `id-token: write`, and only
+# uploads the tarball `build` made.
 on:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -37,7 +46,34 @@ concurrency:
   group: release
   cancel-in-progress: false
 jobs:
+  release-please:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      # Actions are pinned to full commit SHAs; the comment names the tag.
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        id: rp
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
   version:
+    needs: release-please
+    # Runs for a pushed tag, a manual dry run, or a push to main that just created a release.
+    if: >-
+      !cancelled() && (
+        github.event_name == 'workflow_dispatch' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        needs.release-please.outputs.release_created == 'true'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -46,19 +82,22 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       dist-tag: ${{ steps.version.outputs.dist-tag }}
     steps:
-      # Actions are pinned to full commit SHAs; the comment names the tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Version from the tag
+      - name: Version from the tag, the release or the input
         id: version
         env:
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
           INPUT_VERSION: ${{ inputs.version }}
+          RELEASED_VERSION: ${{ needs.release-please.outputs.version }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = workflow_dispatch ]; then v="${INPUT_VERSION#v}"; else v="${REF_NAME#v}"; fi
+          if [ "$EVENT" = workflow_dispatch ]; then v="${INPUT_VERSION#v}"
+          elif [ "$REF_TYPE" = tag ]; then v="${REF_NAME#v}"
+          else v="$RELEASED_VERSION"; fi
           if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "::error::not a release version: $v (tag v1.2.3 or v1.2.3-rc.1)"
             exit 1
@@ -66,16 +105,17 @@ jobs:
           case "$v" in *-*) tag=next ;; *) tag=latest ;; esac
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "dist-tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: The tag points at a commit on main
+      - name: The commit is on main
         if: github.event_name == 'push'
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::release tags must point at a commit on main"
+            echo "::error::releases must be built from a commit on main"
             exit 1
           fi
 
   ios-runner:
     needs: version
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
@@ -151,6 +191,7 @@ jobs:
 
   build:
     needs: [version, ios-runner]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.ios-runner.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -222,7 +263,7 @@ jobs:
 
   publish:
     needs: [version, build]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm

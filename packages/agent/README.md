@@ -37,8 +37,18 @@ cases the planner first gets one verdict-only turn on the final screen.
 
 `src/context.ts` keeps every prompt under the configured token budget: older planner turns are
 shortened, then folded into a deterministic summary (no model call, so a hostile screen cannot plant
-instructions in it), and the planner, grounder and verifier prompts are each fitted before the call. Every model call takes the step's `AbortSignal` and is charged to the test's budget
-through `@apollo-run/providers`.
+instructions in it), and the planner, grounder and verifier prompts are each fitted before the call.
+Every model call takes the step's `AbortSignal` and is charged to the test's budget through
+`@apollo-run/providers`.
+
+The planner also gets back, on each later turn of a step, its plan from the last turn and its `notes`:
+what it chose to write down from earlier screens (values, names, text to type elsewhere). Blank notes, or
+a "nothing new" placeholder such as "None", keep the earlier notes; other text replaces them. The plan
+and the notes are scrubbed, then cut (2,000 and 4,000 characters), and each is shown as one JSON string
+labelled as data, not instructions. Over the budget, the plan goes right after the history is
+compacted; the notes are cut, then left out, only after every other reduction. Notes are model text
+written from untrusted screens and do outlive them, unlike the history summary: the action policy still
+applies, and the verifier never sees them.
 
 ## Events
 

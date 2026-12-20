@@ -70,12 +70,15 @@ export {
   type Scrub,
 } from './observation.js';
 export {
+  keepsNotes,
   plan,
   plannerMessage,
   plannerSystemPrompt,
   policyViolation,
   DEVICE_SETTINGS_ACTIONS,
   LEAVE_APP_KEYS,
+  NOTES_MAX_CHARS,
+  PLAN_MAX_CHARS,
   PlannerDecision,
   PolicyViolationError,
   type ActionPolicy,
@@ -119,6 +122,7 @@ export {
   DEFAULT_KEEP_RECENT,
   DEFAULT_MAX_PROMPT_TOKENS,
   HISTORY_TEXT_MAX_CHARS,
+  NOTES_CUTS,
   MESSAGE_CHARS_PER_TOKEN,
   MIN_ELEMENTS,
   MIN_KEEP_RECENT,

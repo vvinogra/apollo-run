@@ -129,7 +129,7 @@ export const ERROR_CODES = {
     retryable: false,
     hint: 'Install mitmdump 10.1 or newer (pipx install mitmproxy) and run on Android, or run without --capture-network.',
   },
-  run_config_invalid: {
+  settings_invalid: {
     meaning: 'A setting of the run is invalid: the shards, a cost, time or action limit.',
     exitCode: 2,
     retryable: false,
@@ -213,13 +213,13 @@ export const ERROR_CODES = {
   },
 
   // A stopped run.
-  run_cancelled: {
+  cancelled_by_signal: {
     meaning: 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.',
     exitCode: 4,
     retryable: true,
     hint: 'Run the command again; with --last-failed it runs only what did not pass or did not finish.',
   },
-  run_cost_limit_reached: {
+  cost_limit_reached: {
     meaning: 'The run reached its cost limit before it finished.',
     exitCode: 4,
     retryable: false,

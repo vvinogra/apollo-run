@@ -46,7 +46,7 @@ const PINNED: Record<string, [exitCode: number | null, retryable: boolean]> = {
   model_not_configured: [2, false],
   user_config_invalid: [2, false],
   network_capture_unavailable: [2, false],
-  run_config_invalid: [2, false],
+  settings_invalid: [2, false],
   no_previous_run: [2, false],
   doctor_failed: [2, false],
   no_usable_device: [3, false],
@@ -59,8 +59,8 @@ const PINNED: Record<string, [exitCode: number | null, retryable: boolean]> = {
   reports_write_failed: [3, false],
   network_capture_incomplete: [3, true],
   retry_incomplete: [3, true],
-  run_cancelled: [4, true],
-  run_cost_limit_reached: [4, false],
+  cancelled_by_signal: [4, true],
+  cost_limit_reached: [4, false],
 };
 
 const entries = (): [ErrorCode, ErrorCodeEntry][] => ERROR_CODE_NAMES.map((code) => [code, errorCodeEntry(code)]);
@@ -93,10 +93,10 @@ test('every code is snake_case with a meaning; a hint is a sentence; the exit co
 test('retryable is true only where the same command, with nothing changed, can succeed', () => {
   assert.deepEqual(
     entries().filter(([, e]) => e.retryable).map(([code]) => code),
-    ['device_unavailable', 'device_release_failed', 'device_quarantined', 'network_capture_incomplete', 'retry_incomplete', 'run_cancelled'],
+    ['device_unavailable', 'device_release_failed', 'device_quarantined', 'network_capture_incomplete', 'retry_incomplete', 'cancelled_by_signal'],
   );
   // What the caller must fix first is not: a run with no usable device and a run at its cost limit among them.
-  for (const code of ['no_usable_device', 'device_listing_failed', 'run_cost_limit_reached', 'usage_error', 'workspace_not_found'] as const) {
+  for (const code of ['no_usable_device', 'device_listing_failed', 'cost_limit_reached', 'usage_error', 'workspace_not_found'] as const) {
     assert.equal(ERROR_CODES[code].retryable, false, code);
   }
 });
@@ -111,7 +111,7 @@ test('codedError: the code\'s retryable and hint, or the error\'s own hint; erro
   assert.equal(codedError('no_previous_run', 'm', 'Do this.').hint, 'Do this.');
   assert.equal(codedError('usage_error', 'm').hint, null, 'no hint is null, not absent');
   assert.equal(codedError('test_not_found', 'm', null).hint, null);
-  assert.equal(codedError('run_cancelled', 'm').retryable, true);
+  assert.equal(codedError('cancelled_by_signal', 'm').retryable, true);
 
   const error = codedError('device_listing_failed', 'adb: not found');
   assert.deepEqual(errorDocument(error), { schemaVersion: 1, exitCode: 3, error });
@@ -124,7 +124,7 @@ test('codedError: the code\'s retryable and hint, or the error\'s own hint; erro
 test('a run problem without a code gets its kind\'s; every kind\'s code has the kind\'s exit code', () => {
   const kinds: [RunProblem['kind'], ErrorCode][] = [
     ['spec', 'test_invalid'],
-    ['config', 'run_config_invalid'],
+    ['config', 'settings_invalid'],
     ['no-device', 'no_usable_device'],
     ['device', 'device_release_failed'],
     ['sink', 'artifacts_write_failed'],
@@ -180,7 +180,7 @@ const LOADER_CASES: LoaderCase[] = [
   },
   { name: 'tag filters that leave no test', files: A, opts: { tags: ['nope'] }, code: 'no_test_matched', message: /^no test matches --tag nope/ },
   { name: 'a models file that does not exist', files: A, opts: { models: 'no-models.yaml' }, code: 'models_config_invalid', message: /no-models\.yaml/ },
-  { name: 'shards that are not a positive integer', files: A, opts: { shards: 0 }, code: 'run_config_invalid', message: /shards must be a positive integer/ },
+  { name: 'shards that are not a positive integer', files: A, opts: { shards: 0 }, code: 'settings_invalid', message: /shards must be a positive integer/ },
   { name: '--capture-network without mitmdump', files: A, opts: { captureNetwork: true }, code: 'network_capture_unavailable', message: /network capture needs mitmdump/ },
 ];
 

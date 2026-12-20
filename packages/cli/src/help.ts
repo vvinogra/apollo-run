@@ -71,7 +71,7 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['model_not_configured', 2, false, 'No model is set for the planner.'],
   ['user_config_invalid', 2, false, 'The limits: or allow: section of the user-level config is invalid.'],
   ['network_capture_unavailable', 2, false, '--capture-network cannot work: mitmdump is missing or too old, or the run is for iOS.'],
-  ['run_config_invalid', 2, false, 'A setting of the run is invalid: the shards, a cost, time or action limit.'],
+  ['settings_invalid', 2, false, 'A setting of the run is invalid: the shards, a cost, time or action limit.'],
   ['no_previous_run', 2, false, '--last-failed found no usable summary.json in the artifacts dir.'],
   ['doctor_failed', 2, false, 'The checks of "apollo-run doctor" could not run.'],
   ['no_usable_device', 3, false, 'No usable device is connected for the selected tests.'],
@@ -84,8 +84,8 @@ export const ERROR_CODES_HELP: readonly (readonly [code: string, exitCode: numbe
   ['reports_write_failed', 3, false, 'The reports (junit.xml, summary.md, summary.json) could not be written.'],
   ['network_capture_incomplete', 3, true, 'A test\'s network capture is incomplete or missing; the test\'s own result stands.'],
   ['retry_incomplete', 3, true, 'A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run.'],
-  ['run_cancelled', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
-  ['run_cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
+  ['cancelled_by_signal', 4, true, 'The run was cancelled (Ctrl-C or SIGTERM) before it finished.'],
+  ['cost_limit_reached', 4, false, 'The run reached its cost limit before it finished.'],
 ];
 
 /** The table of `apollo-run help json`: one code per row, its meaning wrapped beside it. */

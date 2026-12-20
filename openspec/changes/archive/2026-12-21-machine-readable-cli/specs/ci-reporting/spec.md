@@ -29,11 +29,11 @@
 
 #### Scenario: A cancelled run
 - **WHEN** a run with `--json` is cancelled with Ctrl-C
-- **THEN** stdout is a result with `outcome: stopped`, `exitCode: 4`, `cancelled: true`, the tests that did not start in `notPassed`, and a problem with code `run_cancelled` that is retryable
+- **THEN** stdout is a result with `outcome: stopped`, `exitCode: 4`, `cancelled: true`, the tests that did not start in `notPassed`, and a problem with code `cancelled_by_signal` that is retryable
 
 #### Scenario: The run cost limit
 - **WHEN** a run reaches its cost limit before its last tests start
-- **THEN** the result has a problem with code `run_cost_limit_reached` that is not retryable
+- **THEN** the result has a problem with code `cost_limit_reached` that is not retryable
 
 #### Scenario: Nothing to rerun
 - **WHEN** `apollo-run run --last-failed --json` runs after a run in which every test passed

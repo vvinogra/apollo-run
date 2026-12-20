@@ -315,7 +315,7 @@ export class DeviceSetupError extends Error {
 /**
  * The settings of a run that are checked before anything else: `shards`, then the run's budget
  * config. Gives the run's budget, or why the configuration is invalid (a `config` problem, code
- * `run_config_invalid`, and nothing runs). runSuite calls it first, and so does a dry run
+ * `settings_invalid`, and nothing runs). runSuite calls it first, and so does a dry run
  * (dry-run.ts), so both report the same problem for the same settings.
  */
 export function openRunBudget(input: { shards?: number; budget?: RunBudgetConfig; signal?: AbortSignal; clock?: Clock }): { run: RunBudget } | { configError: string } {
@@ -521,7 +521,7 @@ type NotRunKind = Extract<RunProblemKind, 'device' | 'no-device' | 'config' | 's
 const NOT_RUN_CODES: Record<NotRunKind, ErrorCode> = {
   device: 'device_setup_failed',
   'no-device': 'device_unavailable',
-  config: 'run_config_invalid',
+  config: 'settings_invalid',
   sink: 'artifacts_write_failed',
 };
 
@@ -767,7 +767,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     const configError = 'configError' in opened ? opened.configError : undefined;
     if ('run' in opened) run = opened.run;
     if (configError !== undefined) {
-      suiteProblems.push({ kind: 'config', code: 'run_config_invalid', message: configError });
+      suiteProblems.push({ kind: 'config', code: 'settings_invalid', message: configError });
       for (const [i, test] of input.tests.entries()) addInfra(i, test, `not run: ${configError}`);
     }
     // --debug: every model call as the run's meter records it. No listener without it.

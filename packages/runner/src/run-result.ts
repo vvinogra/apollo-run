@@ -64,7 +64,7 @@ function stopProblems(run: RunResultSource): RunResultProblem[] {
   const notStarted = (why: string): number => run.notStarted.filter((t) => t.notStarted === why).length;
   if (run.cancelled) {
     const n = notStarted('cancelled');
-    out.push({ ...codedError('run_cancelled', `the run was cancelled${n ? `: ${count(n, 'test')} did not start` : ''}`), testId: null, warning: false });
+    out.push({ ...codedError('cancelled_by_signal', `the run was cancelled${n ? `: ${count(n, 'test')} did not start` : ''}`), testId: null, warning: false });
   }
   const { notStartedByRunLimit, stoppedByRunLimit, cost } = run.budget;
   if (notStartedByRunLimit + stoppedByRunLimit > 0) {
@@ -73,7 +73,7 @@ function stopProblems(run: RunResultSource): RunResultProblem[] {
       ...(notStartedByRunLimit ? [`${count(notStartedByRunLimit, 'test')} did not start`] : []),
     ];
     out.push({
-      ...codedError('run_cost_limit_reached', `the run reached its cost limit${Number.isFinite(cost.limit) ? ` of ${formatUsd(cost.limit)}` : ''}: ${parts.join(', ')}`),
+      ...codedError('cost_limit_reached', `the run reached its cost limit${Number.isFinite(cost.limit) ? ` of ${formatUsd(cost.limit)}` : ''}: ${parts.join(', ')}`),
       testId: null,
       warning: false,
     });
@@ -93,7 +93,7 @@ function sentence(run: RunResultSource, problems: readonly RunResultProblem[]): 
     ...(t.errors ? [count(t.errors, 'error')] : []),
     ...(t.skipped ? [`${t.skipped} skipped`] : []),
   ];
-  const stop = problems.find((p) => p.code === 'run_cancelled') ? '; the run was cancelled' : problems.find((p) => p.code === 'run_cost_limit_reached') ? '; the run reached its cost limit' : '';
+  const stop = problems.find((p) => p.code === 'cancelled_by_signal') ? '; the run was cancelled' : problems.find((p) => p.code === 'cost_limit_reached') ? '; the run reached its cost limit' : '';
   return `${count(t.tests, 'test')}: ${parts.join(', ')}${stop}`;
 }
 

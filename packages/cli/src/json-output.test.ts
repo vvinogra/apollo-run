@@ -235,7 +235,7 @@ test('run --json, a configuration error: a result with outcome config_error and 
   assert.match(w.stderr.text, /^apollo-run run: test not found: nope\.yaml\n(.*\n)*Run "apollo-run list" to see the tests; /m);
 });
 
-test('run --json, a cancelled run: outcome stopped, cancelled true, run_cancelled (retryable); exit 4', async (t) => {
+test('run --json, a cancelled run: outcome stopped, cancelled true, cancelled_by_signal (retryable); exit 4', async (t) => {
   const w = await world(t, THREE);
   // Ctrl-C while the first test starts: it is cut short, the others do not start.
   w.deps.llm = (_config, meter) => {
@@ -246,7 +246,7 @@ test('run --json, a cancelled run: outcome stopped, cancelled true, run_cancelle
   const doc = w.json<ResultDoc>();
   valid(doc, RESULT, 'a cancelled run');
   assert.deepEqual([doc.outcome, doc.exitCode, doc.cancelled], ['stopped', 4, true]);
-  const stop = doc.problems.filter((p) => p.code === 'run_cancelled');
+  const stop = doc.problems.filter((p) => p.code === 'cancelled_by_signal');
   assert.equal(stop.length, 1);
   assert.equal(stop[0]!.retryable, true);
   assert.ok(doc.notPassed.some((x) => x.status === 'skipped' && x.type === 'cancelled'), 'the tests that did not start are listed');

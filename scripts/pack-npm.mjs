@@ -149,7 +149,9 @@ for (const file of result.outputFiles) {
   const name = names.get(path.basename(file.path));
   if (!name || chunks.has(name)) fail(`unexpected bundle output: ${file.path}`);
   const text = renamed.length ? file.text.replace(specifier, (_, quote, old) => `${quote}./${names.get(old)}${quote}`) : file.text;
-  const stale = renamed.find((old) => text.includes(old));
+  // A whole file name only: a new name may end with the old one (`error-codes-<hash>.js` became
+  // `runner-error-codes-<hash>.js`).
+  const stale = renamed.find((old) => new RegExp(`(?<![0-9A-Za-z_-])${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(text));
   if (stale) fail(`${name} still names the chunk ${stale}`);
   chunks.set(name, text);
 }

@@ -145,7 +145,7 @@ export const RunResult = z
       ),
     problems: z
       .array(Problem)
-      .describe('The run\'s problems, each with its code: what failed before or outside a test, and why a stopped run stopped (`run_cancelled`, `run_cost_limit_reached`). Empty when there were none.'),
+      .describe('The run\'s problems, each with its code: what failed before or outside a test, and why a stopped run stopped (`cancelled_by_signal`, `cost_limit_reached`). Empty when there were none.'),
     reports: z
       .strictObject({
         junit: z.string().describe('`junit.xml`.'),

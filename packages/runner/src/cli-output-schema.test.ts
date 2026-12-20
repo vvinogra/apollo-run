@@ -179,7 +179,7 @@ test('a configuration error: outcome config_error, zero totals, no reports, the 
   assert.deepEqual([doc.notPassed, doc.next], [[], []]);
 });
 
-test('a cancelled run: outcome stopped, the tests that did not start are listed, and run_cancelled says why, retryable', async (t) => {
+test('a cancelled run: outcome stopped, the tests that did not start are listed, and cancelled_by_signal says why, retryable', async (t) => {
   const w = await runWorld(t, THREE);
   const controller = new AbortController();
   controller.abort(new Error('cancelled by signal'));
@@ -192,13 +192,13 @@ test('a cancelled run: outcome stopped, the tests that did not start are listed,
     ['b', 'skipped', 'cancelled', null, [], null],
     ['c', 'skipped', 'cancelled', null, [], null],
   ]);
-  assert.deepEqual(doc.problems, [{ ...codedError('run_cancelled', 'the run was cancelled: 3 tests did not start'), testId: null, warning: false }]);
+  assert.deepEqual(doc.problems, [{ ...codedError('cancelled_by_signal', 'the run was cancelled: 3 tests did not start'), testId: null, warning: false }]);
   assert.equal(doc.problems[0]!.retryable, true);
   assert.equal(doc.message, '3 tests: 3 skipped; the run was cancelled');
   assert.equal(doc.next.length, 3, 'the reports were written');
 });
 
-test('the run cost limit: run_cost_limit_reached, not retryable, with the limit and what it stopped', async (t) => {
+test('the run cost limit: cost_limit_reached, not retryable, with the limit and what it stopped', async (t) => {
   const w = await runWorld(t, THREE);
   // $1 per million input tokens: each planner call costs $0.02. a spends $0.04 and passes; the
   // first call of b takes the run to $0.06, over the $0.05 run limit, so b stops and c never starts.
@@ -209,7 +209,7 @@ test('the run cost limit: run_cost_limit_reached, not retryable, with the limit 
   const doc = runResultJson(run, { cwd: w.root, strict: false });
   assertValid(doc, RUN_RESULT_SCHEMA_FILE, 'a run at its cost limit');
   assert.deepEqual([doc.outcome, doc.exitCode, doc.cancelled], ['stopped', 4, false]);
-  assert.deepEqual(doc.problems, [{ ...codedError('run_cost_limit_reached', 'the run reached its cost limit of $0.05: 1 test was stopped, 1 test did not start'), testId: null, warning: false }]);
+  assert.deepEqual(doc.problems, [{ ...codedError('cost_limit_reached', 'the run reached its cost limit of $0.05: 1 test was stopped, 1 test did not start'), testId: null, warning: false }]);
   assert.equal(doc.problems[0]!.retryable, false);
   assert.deepEqual(doc.notPassed.map((x) => [x.id, x.status, x.type]), [['b', 'error', 'budget'], ['c', 'skipped', 'budget']]);
   assert.equal(doc.message, '3 tests: 1 passed, 1 error, 1 skipped; the run reached its cost limit');

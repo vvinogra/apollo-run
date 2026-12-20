@@ -100,7 +100,7 @@ One of three tests failed, after a retry:
 | `cost.usedUsd` | number | What the run spent on model calls, in USD, teardown and every attempt included. |
 | `cost.limitUsd` | number or null | The run's cost limit in USD. Null when it has none. |
 | `notPassed` | array of notPassed | The tests that did not pass, in the run's order: failed and errored tests, tests the run did not start, and with `--strict` the flaky ones. Exactly the tests `apollo-run run --last-failed` would run again. Passed tests are counted in `totals`, not listed. |
-| `problems` | array of problem | The run's problems, each with its code: what failed before or outside a test, and why a stopped run stopped (`run_cancelled`, `run_cost_limit_reached`). Empty when there were none. |
+| `problems` | array of problem | The run's problems, each with its code: what failed before or outside a test, and why a stopped run stopped (`cancelled_by_signal`, `cost_limit_reached`). Empty when there were none. |
 | `reports` | object or null | The report files this run wrote. Paths are relative to the directory the command ran in when they are inside it, else absolute. Null when the run wrote none: its configuration failed, it had nothing to run, or the files could not be written. |
 | `reports.junit` | string | `junit.xml`. |
 | `reports.summary` | string | `summary.md`. |
@@ -150,8 +150,8 @@ How to read it:
 - A run that **did not start** (a configuration error, exit 2) still prints a result: `outcome` is
   `config_error`, the totals are zero, `reports` is null and `problems` says why. Nothing was
   written to disk.
-- A run that was **stopped** (exit 4) has a problem that says why: `run_cancelled` (Ctrl-C or
-  SIGTERM; retryable) or `run_cost_limit_reached` (not retryable: raise the limit or run less).
+- A run that was **stopped** (exit 4) has a problem that says why: `cancelled_by_signal` (Ctrl-C or
+  SIGTERM; retryable) or `cost_limit_reached` (not retryable: raise the limit or run less).
 - `apollo-run run --last-failed --json` with **nothing to rerun** prints a result with `outcome`
   `passed`, zero totals, `durationMs` null and a `message` that says so. With no usable
   `summary.json` it prints the error document, code `no_previous_run`.
@@ -431,7 +431,7 @@ plan, with three more fields:
 | `model_not_configured` | No model is set for the planner. | 2 | no |
 | `user_config_invalid` | The limits: or allow: section of the user-level config is invalid. | 2 | no |
 | `network_capture_unavailable` | --capture-network cannot work: mitmdump is missing or too old, or the run is for iOS. | 2 | no |
-| `run_config_invalid` | A setting of the run is invalid: the shards, a cost, time or action limit. | 2 | no |
+| `settings_invalid` | A setting of the run is invalid: the shards, a cost, time or action limit. | 2 | no |
 | `no_previous_run` | --last-failed found no usable summary.json in the artifacts dir. | 2 | no |
 | `doctor_failed` | The checks of "apollo-run doctor" could not run. | 2 | no |
 | `no_usable_device` | No usable device is connected for the selected tests. | 3 | no |
@@ -444,16 +444,17 @@ plan, with three more fields:
 | `reports_write_failed` | The reports (junit.xml, summary.md, summary.json) could not be written. | 3 | no |
 | `network_capture_incomplete` | A test's network capture is incomplete or missing; the test's own result stands. | 3 | yes |
 | `retry_incomplete` | A retry of a failed test ended in an error, not a verdict, so the failed result stands. Exit 4 when the retry was stopped with the run. | 3 | yes |
-| `run_cancelled` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
-| `run_cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
+| `cancelled_by_signal` | The run was cancelled (Ctrl-C or SIGTERM) before it finished. | 4 | yes |
+| `cost_limit_reached` | The run reached its cost limit before it finished. | 4 | no |
 
 Notes:
 
 - `retry_incomplete` has exit code 4, not 3, when the retry was stopped with the run (its cost
   limit or a cancel).
 - A run's exit code is the worst of its tests and its problems: the first of 2, 4, 3, 1 wins.
-- In `summary.json` a problem has a `kind` (`spec`, `config`, `no-device`, `device`, `sink`,
-  `reports`, `network`, `retry`), not a code: the kinds are coarser. `run --json` gives the code.
+- In `summary.json` a problem has a `kind` (`"spec"`, `"config"`, `"no-device"`, `"device"`,
+  `"sink"`, `"reports"`, `"network"`, `"retry"`), not a code: the kinds are coarser. `run --json`
+  gives the code.
 
 **Stability.** A code is never removed or renamed, and its exit code and `retryable` never change,
 without a breaking release; a test in the repository fails on such a change. New codes may be

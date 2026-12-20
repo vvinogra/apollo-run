@@ -484,10 +484,12 @@ test('--version, --help and usage errors work with no other package installed', 
   ];
   for (const [args, err] of usage) assert.deepEqual(await light(args), { code: 2, out: '', err }, args.join(' '));
   // --debug is checked without loading anything more: a mistyped flag next to it is still two lines.
-  assert.deepEqual(await light(['--debug', 'doctor', '--jsno']), {
+  // The two runs are two processes, so the time on their debug line may differ.
+  const untimed = (r: { code: number; out: string; err: string }) => ({ ...r, err: r.err.replace(/^debug: \+\d+\.\d{3}s /gm, 'debug: +<time> ') });
+  assert.deepEqual(untimed(await light(['--debug', 'doctor', '--jsno'])), {
     code: 2,
     out: '',
-    err: (await light(['doctor', '--jsno', '--debug'])).err,
+    err: untimed(await light(['doctor', '--jsno', '--debug'])).err,
   });
   assert.match((await light(['doctor', '--jsno', '--debug'])).err, /^debug: \+\d+\.\d{3}s apollo-run 9\.8\.7 .*\napollo-run doctor: unknown option "--jsno"\. Did you mean "--json"\?\nRun "apollo-run doctor --help" for usage\.\n$/);
   // --json is checked without loading anything more too: the usage error is also the error document

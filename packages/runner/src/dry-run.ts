@@ -51,7 +51,7 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
   // What runSuite checks before anything else: the shards and the run's budget config.
   const opened = openRunBudget({ ...(opts.shards !== undefined ? { shards: opts.shards } : {}), budget: r.budget });
   if ('configError' in opened) {
-    problems.push({ kind: 'config', code: 'run_config_invalid', message: opened.configError });
+    problems.push({ kind: 'config', code: 'settings_invalid', message: opened.configError });
     tests = [];
   }
   const cancelled = deps.signal?.aborted === true;
@@ -121,7 +121,7 @@ export async function dryRunFromOptions(opts: RunFromOptions, deps: RunFromOptio
   const usable = r.listed ? new Set(usableDevices(r.listed.devices, { quarantinedDevices: () => r.listed!.quarantined }).map((d) => d.id)) : undefined;
   const e = plan?.env;
   const coded = problems.map((p) => resultProblem(p, scrub));
-  if (cancelled) coded.push({ ...codedError('run_cancelled', 'the dry run was cancelled'), testId: null, warning: false });
+  if (cancelled) coded.push({ ...codedError('cancelled_by_signal', 'the dry run was cancelled'), testId: null, warning: false });
   const withoutDevice = planned.filter((t) => !t.device.usable).length;
   const skipped = plan?.skipped ?? [];
   const message = exitCode === EXIT_OK

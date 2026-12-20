@@ -233,13 +233,13 @@ test('the user config\'s limits lower the flags\', and its allow: is merged with
   assert.deepEqual([...plan.options.allow].sort(), ['clear-state', 'deep-links']);
 });
 
-test('a dry run that is cancelled exits 4 with run_cancelled', async (t) => {
+test('a dry run that is cancelled exits 4 with cancelled_by_signal', async (t) => {
   const w = await runWorld(t, { '.apollo/tests/a.yaml': TEST_YAML('a') });
   const controller = new AbortController();
   controller.abort(new Error('cancelled by signal'));
   const { plan, exitCode } = await w.dryRun({}, { signal: controller.signal });
   assert.equal(exitCode, 4);
-  assert.deepEqual(plan.problems.map((p) => [p.code, p.retryable]), [['run_cancelled', true]]);
+  assert.deepEqual(plan.problems.map((p) => [p.code, p.retryable]), [['cancelled_by_signal', true]]);
   assert.equal(plan.ready, false);
 });
 

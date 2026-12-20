@@ -141,7 +141,7 @@ export interface RunProblem {
 /** The code of a problem that carries none: its kind's general one. */
 const KIND_CODES: Record<RunProblemKind, ErrorCode> = {
   spec: 'test_invalid',
-  config: 'run_config_invalid',
+  config: 'settings_invalid',
   'no-device': 'no_usable_device',
   device: 'device_release_failed',
   sink: 'artifacts_write_failed',

@@ -184,8 +184,8 @@ const CONFIG_CASES: ConfigCase[] = [
   { name: 'an unknown allow: name', userConfig: 'allow: [no-such-opt-in]\n', kind: 'config', code: 'user_config_invalid', problem: /no-such-opt-in/ },
   { name: '--capture-network on iOS', opts: { captureNetwork: true, platform: 'ios', paths: ['ios-only.yaml'] }, kind: 'config', code: 'network_capture_unavailable', problem: /--capture-network works on Android devices only/ },
   { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', code: 'network_capture_unavailable', problem: /network capture needs mitmdump/ },
-  { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', code: 'run_config_invalid', problem: /shards must be a positive integer/ },
-  { name: 'a run cost limit that is not a number', opts: { maxRunCostUsd: Number.NaN }, kind: 'config', code: 'run_config_invalid', problem: /./ },
+  { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', code: 'settings_invalid', problem: /shards must be a positive integer/ },
+  { name: 'a run cost limit that is not a number', opts: { maxRunCostUsd: Number.NaN }, kind: 'config', code: 'settings_invalid', problem: /./ },
   {
     name: '--last-failed when every test that did not pass is gone',
     opts: { paths: [], lastFailed: previous([{ id: 'deleted', file: '.apollo/tests/deleted.yaml' }, { id: 'a[3]', file: '.apollo/tests/a.yaml' }]) },

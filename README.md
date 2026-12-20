@@ -54,12 +54,11 @@ The package ships the Android driver and the iOS simulator runner, so there is n
 **2. Set up your project**, from your app's repository:
 
 ```bash
-apollo-run init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo-run init --model anthropic/claude-sonnet-5-5   # in your app's repository
 export ANTHROPIC_API_KEY=...            # the key for the provider you picked
-export APOLLO_ALLOW_HELPER_INSTALL=1    # lets apollo install its driver on the device
 ```
 
-`init` creates `.apollo/env/dev.yaml` (your app) and `.apollo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/apollo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.apollo/cache/` to your `.gitignore`.
+`init` finds your app's Android application id and iOS bundle id in the project (native, Flutter or React Native; `--android` and `--ios` set them by hand), then creates `.apollo/env/dev.yaml` (your app) and `.apollo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/apollo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.apollo/cache/` to your `.gitignore`.
 
 Install your app on the device yourself, or set `app_file:` in `dev.yaml` to your APK or app build. apollo then installs it before the first test, and the replay cache starts working.
 
@@ -124,7 +123,7 @@ apollo-run mcp install --client cursor --dry-run           # show the change fir
 
 This adds an `apollo` entry to your agent's user config and keeps every other entry. It backs the file up first, and running it again changes nothing. Restart the agent afterwards.
 
-**The environment:** set `APOLLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo-run mcp install` keeps an `env` you add to the entry.
+**The environment:** for mode 1 below, set your provider key in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo-run mcp install` keeps an `env` you add to the entry.
 
 Install apollo globally for this (`npm install -g apollo-run`), not through `npx`: the entry points at the installed copy, and a copy `npx` cached can be removed later.
 
@@ -135,8 +134,7 @@ Install apollo globally for this (`npm install -g apollo-run`), not through `npx
   "mcpServers": {
     "apollo": {
       "command": "/usr/local/bin/node",
-      "args": ["/usr/local/lib/node_modules/apollo-run/dist/bin.js", "mcp", "serve"],
-      "env": { "APOLLO_ALLOW_HELPER_INSTALL": "1" }
+      "args": ["/usr/local/lib/node_modules/apollo-run/dist/bin.js", "mcp", "serve"]
     }
   }
 }

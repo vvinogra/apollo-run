@@ -69,7 +69,7 @@ assume they are.
   30 to 60 seconds per call keeps you within client timeouts) until `state` is `done`. Cancel with
   `stop_run { runId }`: the current step finishes and the reports are written.
 - One run at a time by default: a second run is refused while one is running.
-- The run's cost limit and the server's total are the user's to raise (`mcp:` in the user-level
+- The run's cost limit and the server's total are the user's to raise (`limits:` in the user-level
   config). Never try to get around a refused run by splitting it into many runs.
 
 ## Running with the CLI
@@ -110,7 +110,13 @@ of it; when no usable device of that platform is connected (ready, booting or of
 shut-down simulator or an unauthorized phone does not), it is skipped with why and what to do
 (`skipped <id>: ...; no usable ios device (sim-1 is shut down: boot it first); connect or boot
 one, ...`), not failed. A run where nothing is left to run (every test skipped, or left out by the tag
-filters) exits 2 with a problem line that says why.
+filters) exits with a problem line that says why: 2 when the filters or files leave nothing, 3
+when no device can run what is left.
+
+Exit codes: 0 passed, 1 a test failed, 2 usage or config error (fix the command or the files), 3 a
+test errored outside its verdict (device, driver, install, a refused action), 4 stopped (the run
+cost limit or a cancel). `summary.json` has the same as `outcome` and `exitCode`. Discover tests
+with `apollo-run list` (`--json`) and devices with `apollo-run devices` (`--json`).
 
 ## Models and API keys
 

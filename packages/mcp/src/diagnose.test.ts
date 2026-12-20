@@ -64,7 +64,6 @@ async function connect(
   const shutdown = new AbortController();
   const inflight = new InflightCalls();
   const env = {
-    APOLLO_ALLOW_HELPER_INSTALL: '1',
     APOLLO_ANDROID_DRIVER_APK: apk,
     APOLLO_ANDROID_TEST_APK: apk,
     APOLLO_ANDROID_DRIVER_SHA256: 'a'.repeat(64),

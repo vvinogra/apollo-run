@@ -71,7 +71,7 @@ async function doctor(t: { after(fn: () => void): void }, table: Record<string, 
     nodeVersion: '22.14.0',
     userConfigPath: path.join(dir, 'no-config.yaml'),
     ...opts,
-    env: { APOLLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir), ...opts.env },
+    env: { ...builtDriver(dir), ...opts.env },
     run: h.run,
   });
   return { report, byId: Object.fromEntries(report.checks.map((c) => [c.id, c])), h, dir };
@@ -328,7 +328,7 @@ test('doctor: a hung getprop gets the signal and a timeout, and the deadline ret
     hostPlatform: 'linux',
     nodeVersion: '22.14.0',
     userConfigPath: path.join(dir, 'no-config.yaml'),
-    env: { APOLLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir) },
+    env: { ...builtDriver(dir) },
     run,
     timeoutMs: 3_000,
     deadlineMs: 200,

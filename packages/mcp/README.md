@@ -225,21 +225,23 @@ tests by paths that stay inside the tests directory.
   charged: the call that reaches a limit, and calls already in flight (one per running test), are
   still charged, so a run can end somewhat over its limit, and the server's total can be overshot
   by as much. One run at a time: a second `run_*` call is refused while a run is
-  running. Only the user changes these, in the `mcp:`
+  running. Only the user changes these, in the `limits:`
   section of the user-level config (`$XDG_CONFIG_HOME/apollo/config.yaml`, else
   `~/.config/apollo/config.yaml`, the file `apollo-run run` reads its trusted models config from):
 
   ```yaml
-  mcp:
+  limits:                    # also read by apollo-run run
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
+    max_cost_usd: 1          # optional: cap on each test's cost
+    timeout_s: 600           # optional: cap on each test's time limit
+    max_actions: 200         # optional: cap on each test's device actions
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
   allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `apollo-run run` reads)
   ```
 
-  The section is validated strictly (a typo is an error); a leftover `mcp.allow` from before the
-  one list is an error that says the opt-ins moved to the top-level `allow:` with kebab-case names.
-  A user config inside the workspace (HOME in the checkout) is not trusted and its section is
+  The section is validated strictly (a typo is an error). A run tool's `maxCostUsd`, `timeoutS` and
+  `maxActions` may only lower the per-test caps. A user config inside the workspace (HOME in the checkout) is not trusted and its section is
   ignored, also when the workspace config does not load (see Opt-ins); the workspace's
   `apollo.config.yaml` is never read for limits. The limits are read when a run starts, so edits
   apply without a restart.
@@ -259,7 +261,7 @@ tests by paths that stay inside the tests directory.
   so a broken workspace config never makes a config in the checkout trusted; `diagnose` and the
   server's log say why an `allow:` grants nothing. Each host session's log line names the opt-ins
   it got and the file their `allow:` came from (`opt-ins: clear-state (allow: in ...)`), apart from
-  where the `mcp:` limits came from. No tool argument grants any.
+  where the `limits:` came from. No tool argument grants any.
 - **Devices.** One device pool per server, created when the first test (or `list_devices`,
   `acquire_device`) needs a device and shared by every run and the host session; each test
   releases its device when it ends, so an idle server holds none. A run is refused, naming
@@ -674,7 +676,6 @@ yet: ask the agent to call `diagnose`.
 | `node` | Node.js older than 22.12 (fail) |
 | `workspace`, `env-files` | No workspace (warn), `apollo.config.yaml` does not parse (fail), an env file does not load (fail), a secret's variable is unset (warn: the secret and variable names) |
 | `models` | No model configured (warn: runs need one, observe and act do not), a role's provider key is unset (fail: the variable's name), the models config does not load (fail) |
-| `helper-consent` | `APOLLO_ALLOW_HELPER_INSTALL` is not set, so no driver can be installed (fail) |
 | `adb`, `android-sdk` | adb missing, failing or timing out (platform-tools install or `adb kill-server`); `ANDROID_HOME` unset or without an emulator (warn) |
 | `android-devices` | None connected, or none ready: unauthorized (accept the prompt), offline, booting; listed per device |
 | `android-driver` | The driver APKs are not built (`scripts/build-drivers-android.sh`), or no checksum is pinned |
@@ -682,7 +683,7 @@ yet: ask the agent to call `diagnose`.
 | `xcode`, `ios-simulators`, `ios-devices` | macOS only (`skip` elsewhere, `fail` for `xcode` when `platform: ios`): Xcode missing, older than 16, pointed at the Command Line Tools or its license not accepted; no simulator installed or booted (`xcrun simctl boot <udid>`); devicectl missing or a real device not ready (warn) |
 | `ios-runner`, `ios-device-runner` | The XCUITest runner is not built or not pinned; no signed runner for real devices (warn, says whether `APOLLO_IOS_TEAM_ID` is set) |
 | `mitmdump` | Missing or older than 10.1 (warn: only network capture needs it) |
-| `mcp-config` | The user config's `mcp:` section or `allow:` list is invalid (fail), or ignored, or the workspace config has an `allow:` (warn); else the limits and the `allow:` grants in force |
+| `mcp-config` | The user config's `limits:` section or `allow:` list is invalid (fail), or ignored, or the workspace config has an `allow:` (warn); else the limits and the `allow:` grants in force |
 
 A platform's blocking problems (no adb, no ready device, no driver build, checks that timed out)
 fail when that platform was asked for, or for Android off macOS; otherwise they warn, unless no

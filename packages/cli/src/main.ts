@@ -67,6 +67,8 @@ export interface CliDeps {
   serveReport?: (opts: ServeReportOptions) => Promise<ReportServer>;
   /** `apollo-run doctor`'s checks. Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
+  /** `apollo-run init`: which of several found app ids to use (an index). Default: ask on the terminal, if any. */
+  chooseAppId?: (platform: 'android' | 'ios', candidates: readonly { id: string; source: string }[]) => Promise<number>;
 }
 
 function defaultDeps(): CliDeps {
@@ -424,7 +426,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     };
     if (command === 'init') {
       const { initCommand } = await import('./init-command.js');
-      return initCommand(rest, common);
+      return initCommand(rest, { ...common, ...(deps.chooseAppId ? { choose: deps.chooseAppId } : {}) });
     }
     const { doctorCommand } = await import('./doctor-command.js');
     return doctorCommand(rest, { ...common, ...(deps.runDoctor ? { runDoctor: deps.runDoctor } : {}) });

@@ -96,9 +96,8 @@ enforced by lint and tests:
   request's host (exactly or as a subdomain), port and path prefix, never as
   text of the URL. Its CA key stays in `~/.mitmproxy`
   (made 0700, key files 0600).
-- **Helper installs.** Driver helpers are installed only with consent
-  (`APOLLO_ALLOW_HELPER_INSTALL=1` in the environment) and only after their
-  SHA-256 matches the pinned value (artemis #119). Hashes compiled into the
+- **Helper installs.** apollo installs only its own driver helpers, with no
+  opt-in, and only after their SHA-256 matches the pinned value (artemis #119). Hashes compiled into the
   package (or given in the environment) take precedence over the
   `apollo-checksums.json` next to the artifact, which only detects
   corruption. The verified bytes are a private copy, which is what gets

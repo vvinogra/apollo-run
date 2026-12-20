@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import type { Env } from '@apollo-run/providers';
 import { defaultUserConfigPath } from '@apollo-run/runner';
 import { findWorkspace, findWorkspaceRoot, isWithin, realpathOr, workspaceAt, type Workspace } from '@apollo-run/spec';
+import { detectAppIds, type AppIdCandidate } from './app-ids.js';
 
 const EXIT_USAGE = 2;
 /** A file could not be written. */
@@ -22,15 +23,21 @@ Start an apollo workspace in the current directory:
   .apollo/env/dev.yaml               the app under test (app ids per platform), variables, secrets
   .apollo/tests/smoke/app-opens.yaml a first test: the app opens to its first screen
 
-  --android <app id>        The Android application id (e.g. com.example.app)
-  --ios <bundle id>         The iOS bundle id
+  --android <app id>        The Android application id (e.g. com.example.app); default: found in the project
+  --ios <bundle id>         The iOS bundle id; default: found in the project
   --model <provider/model>  Also write the user-level models config ($XDG_CONFIG_HOME/apollo/config.yaml,
                             default ~/.config/apollo/config.yaml) with this default model, when that
                             file does not exist yet (e.g. anthropic/claude-sonnet-5-5)
   -h, --help                Show this help
 
-Files that exist already are kept, never overwritten. Without --android or --ios the env file gets
-the placeholder com.example.app: replace it with your app's id.
+Run it in your app's repository: init reads the Android applicationId from the app module's Gradle
+file and the iOS bundle id from the Xcode project, in native, Flutter (android/app, ios/Runner.xcodeproj)
+and React Native (android/app, ios/<Name>.xcodeproj) layouts. When it finds several (flavors, build
+types, targets), it asks which one to test, or uses the first and lists the others when there is no
+terminal to ask on. --android and --ios override what it finds. With no id found or given, the env
+file gets the placeholder com.example.app: replace it with your app's id.
+
+Files that exist already are kept, never overwritten.
 `;
 
 export interface InitCommandDeps {
@@ -41,6 +48,31 @@ export interface InitCommandDeps {
   userConfigPath?: string;
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
+  /**
+   * Ask which of several found app ids to use; resolves to an index into `candidates`. Default: a
+   * prompt on the terminal when stdin and stdout are one, else none (the first is used).
+   */
+  choose?: (platform: 'android' | 'ios', candidates: readonly AppIdCandidate[]) => Promise<number>;
+}
+
+/** Ask on the terminal; undefined when there is none. */
+function terminalChooser(): InitCommandDeps['choose'] {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return undefined;
+  return async (platform, candidates) => {
+    const { createInterface } = await import('node:readline/promises');
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      process.stdout.write(`Found several ${platform} app ids:\n${candidates.map((c, i) => `  ${i + 1}. ${c.id}  (${c.source})`).join('\n')}\n`);
+      for (;;) {
+        const answer = (await rl.question(`Which one should apollo test? [1-${candidates.length}, default 1] `)).trim();
+        if (answer === '') return 0;
+        const n = Number(answer);
+        if (Number.isInteger(n) && n >= 1 && n <= candidates.length) return n - 1;
+      }
+    } finally {
+      rl.close();
+    }
+  };
 }
 
 /** Android application ids and iOS bundle ids: dot-separated segments, at least two. */
@@ -179,7 +211,26 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     return EXIT_USAGE;
   }
 
-  const apps = { ...(values.android ? { android: values.android } : {}), ...(values.ios ? { ios: values.ios } : {}) };
+  const apps: { android?: string; ios?: string } = { ...(values.android ? { android: values.android } : {}), ...(values.ios ? { ios: values.ios } : {}) };
+  if (!apps.android || !apps.ios) {
+    const found = await detectAppIds(cwd);
+    const choose = deps.choose ?? terminalChooser();
+    for (const platform of ['android', 'ios'] as const) {
+      const list = found[platform];
+      if (apps[platform] || !list.length) continue;
+      let pick = 0;
+      if (list.length > 1) {
+        pick = choose ? await choose(platform, list) : 0;
+        if (!choose) {
+          stdout.write(`found ${list.length} ${platform} app ids, using the first (pass --${platform} to pick another):\n`);
+          for (const c of list) stdout.write(`  ${c.id}  (${c.source})\n`);
+        }
+      }
+      const chosen = list[Math.min(Math.max(pick, 0), list.length - 1)]!;
+      apps[platform] = chosen.id;
+      stdout.write(`${platform} app id: ${chosen.id} (from ${chosen.source})\n`);
+    }
+  }
   const envPath = path.join(workspace.envDir, 'dev.yaml');
   const files: Array<{ file: string; text: string }> = [
     { file: envPath, text: envFile(apps) },
@@ -205,7 +256,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     return EXIT_INIT_FAILED;
   }
 
-  const placeholder = !values.android && !values.ios;
+  const placeholder = !apps.android && !apps.ios;
   const steps = [
     ...(placeholder ? [`Put your app's id in ${path.relative(cwd, envPath)} (now ${PLACEHOLDER_APP}).`] : []),
     ...(values.model === undefined

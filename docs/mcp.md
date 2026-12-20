@@ -40,7 +40,6 @@ server needs in the entry's `env`:
 
 | Variable | Needed for |
 | --- | --- |
-| `APOLLO_ALLOW_HELPER_INSTALL=1` | Lets apollo install its driver on the device the first time. Both modes drive the device through that driver. |
 | Your provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) | Mode 1 only: apollo's own agent runs your YAML tests. Mode 2 needs no key. |
 
 A key in `env` is stored in plain text in that config file. If you'd rather not, use mode 2 only.
@@ -218,10 +217,13 @@ project grants nothing:
 
 ```yaml
 allow: [clear-state, deep-links]   # what act may do beyond tapping inside the app
-mcp:
+limits:                            # apollo-run run and the MCP server; flags and tool arguments may only lower them
   max_run_cost_usd: 20             # the most one run may spend (and its default)
-  max_server_cost_usd: 100         # all runs of one server together
-  max_concurrent_runs: 1
+  max_cost_usd: 1                  # cap on each test's cost
+  timeout_s: 600                   # cap on each test's time limit
+  max_actions: 200                 # cap on each test's device actions
+  max_server_cost_usd: 100         # MCP server: all its runs together
+  max_concurrent_runs: 1           # MCP server: runs at once
 ```
 
 The opt-in names are `clear-state`, `device-settings`, `biometrics`, `deep-links`,

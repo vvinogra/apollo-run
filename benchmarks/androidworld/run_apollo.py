@@ -2,7 +2,7 @@
 
 AndroidWorld (https://github.com/google-research/android_world, Apache-2.0) sets each task up on
 an API 33 emulator and scores it by reading the device state afterwards. This script asks
-AndroidWorld for a task, turns its goal into a one-step apollo test, runs `apollo run` against the
+AndroidWorld for a task, turns its goal into a one-step apollo test, runs `apollo-run run` against the
 same emulator, and then asks AndroidWorld whether the task succeeded. apollo never sees the
 checker; AndroidWorld never sees apollo's own verdict.
 
@@ -84,7 +84,7 @@ _MAX_COST_PER_TASK = flags.DEFINE_float(
 _MAX_TOTAL_COST = flags.DEFINE_float('max_total_cost_usd', 50.0, 'Stop starting tasks past this total.')
 _AGENT = flags.DEFINE_enum(
     'agent', 'apollo', ['apollo', 'claude_mcp'],
-    'apollo: `apollo run` plans and acts with its own agent (needs an LLM key for --model). '
+    'apollo: `apollo-run run` plans and acts with its own agent (needs an LLM key for --model). '
     'claude_mcp: headless Claude Code drives the device through apollo\'s MCP host tools '
     '(observe/act); apollo holds no key, Claude Code needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.',
 )

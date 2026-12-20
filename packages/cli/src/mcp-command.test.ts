@@ -1,5 +1,5 @@
-// `apollo mcp serve | install | uninstall` through main(): argument handling, output and exit codes,
-// plus `apollo mcp serve` end to end over a real pipe (spawned with an argument array, no shell).
+// `apollo-run mcp serve | install | uninstall` through main(): argument handling, output and exit codes,
+// plus `apollo-run mcp serve` end to end over a real pipe (spawned with an argument array, no shell).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -57,7 +57,7 @@ function box(t: { after(fn: () => void): void }): Box {
   };
 }
 
-test('apollo --help lists the mcp commands; apollo mcp alone prints its usage', async (t) => {
+test('apollo-run --help lists the mcp commands; apollo-run mcp alone prints its usage', async (t) => {
   assert.match(USAGE, /mcp serve/);
   assert.match(USAGE, /mcp install/);
   const b = box(t);
@@ -168,7 +168,7 @@ test('usage errors exit 2', async (t) => {
     const b = box(t);
     assert.equal(await main(args, b.deps), 2, args.join(' '));
     assert.match(b.stderr.text, message, args.join(' '));
-    assert.match(b.stderr.text, /Run "apollo mcp --help" for usage/);
+    assert.match(b.stderr.text, /Run "apollo-run mcp --help" for usage/);
     assert.deepEqual(readdirSync(b.proj), []);
   }
 });
@@ -189,7 +189,7 @@ test('serve hands over to the server with the workspace dir', async (t) => {
   assert.equal(b.served.length, 4);
 });
 
-test('apollo mcp serve speaks MCP on stdio and finds the workspace given', { timeout: 30_000 }, async (t) => {
+test('apollo-run mcp serve speaks MCP on stdio and finds the workspace given', { timeout: 30_000 }, async (t) => {
   const b = box(t);
   const ws = path.join(b.home, 'app');
   mkdirSync(path.join(ws, '.apollo'), { recursive: true });

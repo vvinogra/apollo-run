@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Makes dist/bin.js executable after a build (tsc writes it 0644), so the `apollo` bin link
+// Makes dist/bin.js executable after a build (tsc writes it 0644), so the `apollo-run` bin link
 // works when run directly. No shell: fs.chmodSync. On Windows the mode is ignored, which is fine:
 // npm's bin shims run node there.
 import { chmodSync, existsSync } from 'node:fs';

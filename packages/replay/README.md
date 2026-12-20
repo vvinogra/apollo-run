@@ -34,5 +34,5 @@ rewritten under the same key (a heal), after the test's result is reported, so a
 changes the result or the time budget. A cancelled run writes no heal.
 
 The cache is off for multi-device tests and for tests that use `remember` or `${memory.x}`.
-`apollo run --no-cache` neither reads nor writes it; `--update-cache` runs every step live and
+`apollo-run run --no-cache` neither reads nor writes it; `--update-cache` runs every step live and
 rewrites the entries of passing tests.

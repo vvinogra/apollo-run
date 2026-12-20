@@ -1,5 +1,5 @@
 /**
- * The coding agents `apollo mcp install` knows: where each reads its MCP servers (per scope), the
+ * The coding agents `apollo-run mcp install` knows: where each reads its MCP servers (per scope), the
  * file's format and the entry it expects. Paths and formats were checked against `claude mcp add`
  * and against the CodeGraph installer's targets (see packages/mcp/README.md, "Install").
  */

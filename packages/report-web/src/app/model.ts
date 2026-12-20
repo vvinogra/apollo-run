@@ -939,7 +939,7 @@ export interface TimelineResult {
   costByRole: { role: string; usd: number }[];
   /** `healed` is null: the cache write runs after this line. */
   cache: CacheCounts | null;
-  /** The attempt's network capture (`apollo run --capture-network`); null without one. */
+  /** The attempt's network capture (`apollo-run run --capture-network`); null without one. */
   network: NetworkInfo | null;
 }
 

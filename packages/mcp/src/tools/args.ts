@@ -39,7 +39,7 @@ export const SuiteName = fileName('suite');
 export const TagArg = z.string().min(1).max(64).refine((s) => !CONTROL.test(s), 'no control characters');
 export const PlatformArg = z.enum(['android', 'ios']);
 export const RunIdArg = z.string().regex(RUN_ID, 'a run id from run_test or run_suite');
-/** A run id from run_test, run_suite or get_run, or `cli` for the last `apollo run` from the workspace root. */
+/** A run id from run_test, run_suite or get_run, or `cli` for the last `apollo-run run` from the workspace root. */
 export const TraceRunIdArg = z.string().regex(TRACE_RUN_ID, `a run id from run_test, run_suite or get_run, or "${CLI_RUN_ID}"`);
 /**
  * A test id as a run reports it (`login`, `auth/signup[0]`): a path relative to the tests dir, so
@@ -59,7 +59,7 @@ export const WaitS = z
   .describe(`Seconds to wait for the run to end before answering (0 to ${MAX_WAIT_S}, default 0); progress notifications are sent meanwhile when the client asks for them`);
 
 /**
- * The options of `apollo run`, minus `--artifacts` (each run gets its own dir) and `--models` (the
+ * The options of `apollo-run run`, minus `--artifacts` (each run gets its own dir) and `--models` (the
  * user's choice). `tags` and `excludeTags` take one tag per entry (`--tag a,b` is `["a", "b"]`).
  */
 export const runOptionsShape = {

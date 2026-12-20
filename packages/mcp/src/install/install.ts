@@ -1,5 +1,5 @@
 /**
- * `apollo mcp install` / `uninstall`: add the apollo MCP server to a coding agent's config (or take
+ * `apollo-run mcp install` / `uninstall`: add the apollo MCP server to a coding agent's config (or take
  * it out again), and optionally copy the apollo skills where the agent reads skills.
  *
  * Everything is planned before anything is written: a config that does not parse, a symlink that

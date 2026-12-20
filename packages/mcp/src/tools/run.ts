@@ -1,6 +1,6 @@
 /**
  * The run tools: run_test and run_suite start a run in the background and return its id at once
- * (or after `waitS`); get_run polls it, stop_run cancels it. A run is the run `apollo run` makes
+ * (or after `waitS`); get_run polls it, stop_run cancels it. A run is the run `apollo-run run` makes
  * (runFromOptions), on the server's shared device pool, with its reports under
  * `artifacts/mcp/<run id>`. Every run has a cost limit no higher than the server allows
  * (`mcp.max_run_cost_usd` in the user config, default 20 USD) nor than what is left of the server's
@@ -95,7 +95,7 @@ function findRun(runId: string | undefined, ctx: ToolContext): Run {
 
 export const getRunTool = defineTool({
   name: 'get_run',
-  title: 'Get an apollo run',
+  title: 'Get an apollo-run run',
   description:
     'Status of a run started by run_test or run_suite: state (running, stopping, done), outcome and exit code once done, ' +
     'progress (tests finished, the step each running test is on), per-test verdicts with messages and cost, problems, the run\'s ' +
@@ -114,7 +114,7 @@ export const getRunTool = defineTool({
 
 export const stopRunTool = defineTool({
   name: 'stop_run',
-  title: 'Stop an apollo run',
+  title: 'Stop an apollo-run run',
   description:
     'Cancel a run gracefully: the current step finishes, no further test starts, devices are released and the reports are written ' +
     '(outcome cancelled, exit code 2). Stopping a run that has ended changes nothing. waitS waits for it to end.',

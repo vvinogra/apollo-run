@@ -7,7 +7,7 @@ How apollo-run is packaged and released: the one npm package `apollo-run`, its b
 ## Requirements
 
 ### Requirement: One published npm package
-The project SHALL publish exactly one npm package, `apollo-run`, whose bins `apollo-run` and `apollo` run the CLI. The package SHALL NOT depend on any `@apollo-run/*` package: the workspace packages SHALL stay private and be bundled into the package's own code, and its third-party dependencies SHALL be those the bundle imports, at the versions the lockfile installed.
+The project SHALL publish exactly one npm package, `apollo-run`, whose only bin, `apollo-run`, runs the CLI (the MCP server included, as `apollo-run mcp serve`). The package SHALL NOT depend on any `@apollo-run/*` package: the workspace packages SHALL stay private and be bundled into the package's own code, and its third-party dependencies SHALL be those the bundle imports, at the versions the lockfile installed.
 
 #### Scenario: Installing the package
 - **WHEN** a user runs `npm install apollo-run` in an empty project
@@ -21,7 +21,7 @@ The project SHALL publish exactly one npm package, `apollo-run`, whose bins `apo
 The package SHALL ship the agent prompts, the report viewer's page and browser modules, the driver protocol, the agent skills and, in a release, the Android driver APKs and the iOS simulator runner (arm64 and x86_64) with their checksum manifests, at paths the bundled code finds relative to itself; the code SHALL keep finding them in a checkout.
 
 #### Scenario: Skills from the installed package
-- **WHEN** `apollo mcp install --client claude-code --with-skills` runs from an installed package
+- **WHEN** `apollo-run mcp install --client claude-code --with-skills` runs from an installed package
 - **THEN** it copies the skills shipped in the package, and the entry points at the installed `dist/bin.js`
 
 #### Scenario: iOS simulator runner from the package

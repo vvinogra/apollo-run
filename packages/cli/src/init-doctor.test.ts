@@ -1,4 +1,4 @@
-// `apollo init` and `apollo doctor` through main(): files written, flags, output and exit codes.
+// `apollo-run init` and `apollo-run doctor` through main(): files written, flags, output and exit codes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -38,7 +38,7 @@ function box(t: { after(fn: () => void): void }) {
   return { root, proj, home, stdout, stderr, userConfigPath, deps };
 }
 
-test('apollo --help lists init and doctor', async () => {
+test('apollo-run --help lists init and doctor', async () => {
   assert.match(USAGE, /^ {2}init /m);
   assert.match(USAGE, /^ {2}doctor /m);
 });
@@ -50,7 +50,7 @@ test('init writes an env file and a smoke test that load and compile', async (t)
   const testPath = path.join(b.proj, '.apollo', 'tests', 'smoke', 'app-opens.yaml');
   assert.match(b.stdout.text, /created \.apollo\/env\/dev\.yaml/);
   assert.match(b.stdout.text, /created \.apollo\/tests\/smoke\/app-opens\.yaml/);
-  assert.match(b.stdout.text, /apollo doctor/);
+  assert.match(b.stdout.text, /apollo-run doctor/);
   assert.match(b.stdout.text, /Name a model/);
   assert.doesNotMatch(b.stdout.text, /com\.example\.app/);
 
@@ -201,9 +201,9 @@ test('init where .apollo/ exists already fills in what is missing; -h prints usa
   assert.match(b.stdout.text, /\.gitignore/);
   const out = new Capture();
   assert.equal(await main(['init', '-h'], b.deps({ stdout: out })), 0);
-  assert.match(out.text, /^Usage: apollo init/);
+  assert.match(out.text, /^Usage: apollo-run init/);
   assert.equal(await main(['doctor', '-h'], b.deps({ stdout: out })), 0);
-  assert.match(out.text, /Usage: apollo doctor/);
+  assert.match(out.text, /Usage: apollo-run doctor/);
 });
 
 test('init --model rejects a model id that ends in : or /', async (t) => {

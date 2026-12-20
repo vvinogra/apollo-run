@@ -2,7 +2,7 @@
 
 ## Purpose
 
-CI reporting makes a run usable as a CI gate: `apollo run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors.
+CI reporting makes a run usable as a CI gate: `apollo-run run` writes JUnit XML and a JSON and Markdown summary per run, retries failed tests and tags those that pass on a retry as flaky, shards tests across leased devices into one merged report, and exits 0 when every test passed, 1 when a test failed and 2 on config or infrastructure errors.
 
 ## Requirements
 
@@ -142,7 +142,7 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 - **THEN** that test is not run: no device, naming why each reset failed, and exit code is 2
 
 ### Requirement: Agent opt-ins with trust rules
-`apollo run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps); MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. The MCP server SHALL NOT take opt-ins from tool input.
+`apollo-run run --allow <names>` and an `allow:` list in the user-level config SHALL grant the agent's opt-ins, named in one list (clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps). MCP runs and host mode SHALL read that same `allow:`. An `allow:` in the workspace config, a `--models` file, or a user-level config inside the workspace or its git checkout SHALL grant nothing and SHALL be warned about. MCP tool input SHALL NOT grant opt-ins.
 
 #### Scenario: Flag
 - **WHEN** a run uses `--allow clear-state`
@@ -186,4 +186,4 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 
 #### Scenario: Unknown name in the config
 - **WHEN** the user-level `allow:` names something not in the list
-- **THEN** `apollo run`, an MCP run and acquire_device fail with the same message listing the valid names
+- **THEN** `apollo-run run`, an MCP run and acquire_device fail with the same message listing the valid names

@@ -5,7 +5,7 @@ import { insideWorkspace, isFile, type WorkspaceFrom } from './models-config.js'
 
 /**
  * The opt-ins (appolo-va1.10, appolo-n72.8): one list for everything the user can let the agent do
- * beyond the default policy, for `apollo run --allow <list>`, the user-level config's top-level
+ * beyond the default policy, for `apollo-run run --allow <list>`, the user-level config's top-level
  * `allow:` (loadAllowConfig), the MCP server's runs and its host mode (acquire_device / act). Each
  * name maps to the ActionPolicy field it sets, or to null for an opt-in that is no policy field. By
  * default the agent may do none of these. The CLI parses `--allow` with parseAllow and passes the
@@ -119,14 +119,14 @@ export interface LoadAllowConfigOptions {
 /**
  * The opt-ins granted by config: the top-level `allow:` of the user-level config
  * (`$XDG_CONFIG_HOME/apollo/config.yaml` or `~/.config/apollo/config.yaml`), read whichever
- * models config the run uses. `apollo run`, the MCP server's runs and its host mode (loadRunLimits)
+ * models config the run uses. `apollo-run run`, the MCP server's runs and its host mode (loadRunLimits)
  * all read it here, so one list grants both and the names are validated once. Only that file can grant them, and only when it is outside the
  * workspace and its git checkout (insideWorkspace, the `--models` check): the workspace
  * `apollo.config.yaml`, and a user-level config in the checkout (HOME or XDG_CONFIG_HOME pointing
  * into it, or a symlink into it, or a home whose `.apollo/` holds a workspace's directories: a
  * copy of a checkout), arrive through pull requests, so an `allow:` in them is ignored,
  * with a warning (it grants nothing). An `allow:` in a `--models` file is ignored too, with a
- * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source (apollo run
+ * warning: that flag picks models, not opt-ins. `--allow` is the other trusted source (apollo-run run
  * only); the caller merges the two. An invalid `allow:` in the user-level config throws. Without a
  * workspace (none found, or its config does not load), the check is made from where it was looked
  * for (`from`), and without that the `allow:` grants nothing, with a warning saying why.
@@ -142,12 +142,12 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
       } else {
         const inside = await insideWorkspace(opts.workspace, user, opts.from);
         if (inside === 'home') {
-          out.ignored.push(`${user}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (${CONFIG_FILE}, or ${APOLLO_DIR}/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (apollo run also takes --allow)`);
+          out.ignored.push(`${user}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (${CONFIG_FILE}, or ${APOLLO_DIR}/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (apollo-run run also takes --allow)`);
         } else if (inside) {
           out.ignored.push(
             opts.workspace
-              ? `${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo run also takes --allow)`
-              : `${user}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${opts.from!.cwd}, so it is untrusted; move it outside the checkout (apollo run also takes --allow)`,
+              ? `${user}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo-run run also takes --allow)`
+              : `${user}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${opts.from!.cwd}, so it is untrusted; move it outside the checkout (apollo-run run also takes --allow)`,
           );
         } else {
           out.names = allowValue(raw, `${user}: allow`);
@@ -163,7 +163,7 @@ export async function loadAllowConfig(opts: LoadAllowConfigOptions): Promise<All
   const ws = opts.workspace?.configPath;
   // A workspace config that cannot be read is reported by the workspace and models loaders.
   if (ws && ws !== user && ws !== flag && (await isFile(ws)) && (await readAllowKey(ws).catch(() => undefined)) !== undefined) {
-    out.ignored.push(`${ws}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo run also takes --allow)`);
+    out.ignored.push(`${ws}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo-run run also takes --allow)`);
   }
   return out;
 }

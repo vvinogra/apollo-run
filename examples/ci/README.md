@@ -1,6 +1,6 @@
 # Running apollo in CI
 
-[`github-actions-android.yml`](github-actions-android.yml) runs `apollo run` on an Android
+[`github-actions-android.yml`](github-actions-android.yml) runs `apollo-run run` on an Android
 emulator in GitHub Actions, uploads the reports and fails the job on a failed test. Copy it to
 `.github/workflows/` in your app's repository and adjust the lines marked "adjust" (the APK path,
 the API level). Every action in it is pinned to a full commit SHA; `npm run check:actions` checks
@@ -29,10 +29,10 @@ Without the build or the consent, every test fails with `install_failed` (exit 2
 The example installs the APK itself (`adb install -r` in the emulator script) and passes
 `--no-install`. Without that flag, when the env file names the build for a platform
 (`app_file.android` / `app_file.ios`, see [Replay cache](#replay-cache)) and the device's driver can
-install apps (Android emulators and devices, iOS simulators and devices), `apollo run` installs it once on each device it
+install apps (Android emulators and devices, iOS simulators and devices), `apollo-run run` installs it once on each device it
 leases (every role's device in a multi-device test), before that device's first test and outside
 the test's time and cost limits. "Once" assumes nothing else reinstalls or removes the app on that
-device while the run is going: another `apollo run` on this host sharing the device, another job or
+device while the run is going: another `apollo-run run` on this host sharing the device, another job or
 a person breaks it, and apollo does not check again. The build is refused before any device
 command when it does not fit the device (a device build on a simulator, a minimum OS above the
 device's) or, when the env file sets `app.<platform>`, its app id is not that one. A failed install

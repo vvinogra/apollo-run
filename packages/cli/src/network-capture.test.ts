@@ -1,4 +1,4 @@
-// `apollo run --capture-network` end to end with injected deps: a fake mitmdump (@apollo-run/network's
+// `apollo-run run --capture-network` end to end with injected deps: a fake mitmdump (@apollo-run/network's
 // test support), a FakeApp that makes a request through the proxy it is pointed at, and a scripted
 // fake planner (add-network-capture, task 4.3).
 import { test } from 'node:test';

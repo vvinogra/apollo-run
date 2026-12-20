@@ -88,7 +88,7 @@ The runner's bundle id is read from the `.xctestrun`, so a custom prefix needs n
 ## Run tests
 
 ```bash
-APOLLO_ALLOW_HELPER_INSTALL=1 apollo run --platform ios --device <udid>
+APOLLO_ALLOW_HELPER_INSTALL=1 apollo-run run --platform ios --device <udid>
 ```
 
 `APOLLO_ALLOW_HELPER_INSTALL=1` is your consent for apollo-run to install its runner on the device (xcodebuild
@@ -161,7 +161,7 @@ version and Xcode version in the PR.
 1. `xcrun devicectl list devices` lists the device as connected.
 2. `APOLLO_IOS_TEAM_ID=… scripts/build-drivers-ios.sh --device` succeeds and prints the `.xctestrun` path;
    `git status` shows nothing new (signed output is ignored) and `npm run check:signing` passes.
-3. `apollo run --platform ios --device <udid>` on a short test (launch an app, tap, assert text) passes. This proves
+3. `apollo-run run --platform ios --device <udid>` on a short test (launch an app, tap, assert text) passes. This proves
    the runner received its three values from the per-session `.xctestrun`: the **port** (readiness reached the
    runner through iproxy), the **token** (every RPC carries it and the runner rejects others with
    `UNAUTHENTICATED`) and the **device id** (the host compares the id the runner reports with the UDID and fails

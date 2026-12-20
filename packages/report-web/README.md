@@ -1,7 +1,7 @@
 # @apollo-run/report-web
 
-Local report viewer for an `apollo run` artifacts dir: the runs it holds, each run's tests, and a
-test's step timeline with screenshots and, when the run was recorded (`apollo run --record-video`),
+Local report viewer for an `apollo-run run` artifacts dir: the runs it holds, each run's tests, and a
+test's step timeline with screenshots and, when the run was recorded (`apollo-run run --record-video`),
 its video in step with the steps. Requirements: `openspec/specs/report-web/spec.md`.
 
 ```ts
@@ -13,7 +13,7 @@ console.log(report.url); // http://127.0.0.1:<port>/?token=...
 await report.close();
 ```
 
-There is no `apollo` command for it yet. From a built checkout, this serves `./artifacts` until
+There is no `apollo-run` command for it yet. From a built checkout, this serves `./artifacts` until
 Ctrl-C and prints the URL to open:
 
 ```bash
@@ -134,7 +134,7 @@ never guessed.
 
 ## Video
 
-`apollo run --record-video` records each attempt's screen, from before its first step to after its
+`apollo-run run --record-video` records each attempt's screen, from before its first step to after its
 teardown, as `video.mp4` next to its events.jsonl (`video-<role>.mp4` per role of a multi-device
 test). Its `video` event gives the file, `startRequestedAt` (just before the recorder was asked to
 start), `startedAt` (when its start answered) and `stopRequestedAt` (just before it was asked to
@@ -246,7 +246,7 @@ the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
   (no DOM), and the server over HTTP. `src/report-web-spec.test.ts` maps every scenario of the
   report-web spec to the tests that cover it and fails when one is missing or renamed.
 - `npm run test:e2e-report` (after `npm run build`; `npm test` runs it too): the viewer in headless
-  Chromium through Playwright (`scripts/e2e/report-web.test.mjs`). It runs `apollo run` on fake
+  Chromium through Playwright (`scripts/e2e/report-web.test.mjs`). It runs `apollo-run run` on fake
   devices with scripted models into a temp artifacts dir, serves it with `serveReport` and drives
   the page: run list to timeline, a step's screenshot, verdict source, cost and cache, a failed
   test, remembered values and secrets in no page or response, the session token, a recording that
@@ -259,4 +259,4 @@ the whole file (200). Every 200 and 206 says `Accept-Ranges: bytes`.
 
 ## Not yet
 
-Live updates of the run list itself, and `apollo report serve` in the CLI.
+Live updates of the run list itself, and `apollo-run report serve` in the CLI.

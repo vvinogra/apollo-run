@@ -1,12 +1,12 @@
 ---
 name: apollo-use-cli
-description: Run apollo-run mobile UI tests and read their results, with the `apollo` CLI or the apollo MCP server's tools (list_tests, run_test, run_suite, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
+description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_test, run_suite, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
 license: Apache-2.0
 ---
 <!--
 Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 Based on skills/finalrun-use-cli/SKILL.md.
-Changes: rewritten for apollo-run: the `apollo run` command and its flags and exit codes, the apollo
+Changes: rewritten for apollo-run: the `apollo-run run` command and its flags and exit codes, the apollo
 MCP server's tools as the preferred way to run and inspect, the models config and its trust rules,
 the artifacts layout (summary.json, events.jsonl, screenshots), and apollo's troubleshooting.
 -->
@@ -21,10 +21,10 @@ that to **apollo-generate-test**.
 
 - **The apollo MCP server** (preferred when its tools are available to you): `list_tests`,
   `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
-  there is the same run `apollo run` makes, with the same options, and its results come back as
-  structured data. Set it up with `apollo mcp install --client <your client>` (see below).
-- **The `apollo` CLI**: `apollo run [paths...] [options]`. Installed from npm
-  (`npm install -g apollo-run`) the command is `apollo` or `apollo-run` (`npx apollo-run` without
+  there is the same run `apollo-run run` makes, with the same options, and its results come back as
+  structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
+- **The `apollo-run` CLI**: `apollo-run run [paths...] [options]`. Installed from npm
+  (`npm install -g apollo-run`) the command is `apollo-run` (`npx apollo-run` without
   installing); from a checkout of apollo-run, after `npm ci && npm run build`, it is
   `node <checkout>/packages/cli/dist/bin.js`.
 
@@ -34,17 +34,17 @@ assume they are.
 
 ## Source of truth
 
-- `apollo --help` and `apollo mcp --help` for flags; the MCP tools' own descriptions and schemas.
+- `apollo-run --help` and `apollo-run mcp --help` for flags; the MCP tools' own descriptions and schemas.
 - The workspace files: `apollo.config.yaml` (its `paths:`), the tests, flows, env and suites
   directories. Read them before asking a question the repository answers.
-- Do not invent commands. There is no `apollo init`, `apollo check` or `apollo test`.
+- Do not invent commands. There is no `apollo-run init`, `apollo check` or `apollo test`.
 
 ## Core workflow
 
 1. Find the workspace and confirm the tool: `version` (it shows the workspace the server found) or
-   `apollo --help`.
+   `apollo-run --help`.
 2. Validate: `list_tests` lists the tests and every file that does not compile, with
-   `file:line:column: field: message` errors. Without MCP, `apollo run` compiles the selected tests
+   `file:line:column: field: message` errors. Without MCP, `apollo-run run` compiles the selected tests
    and checks their secrets before it touches a device and exits 2 on an error.
 3. Say exactly what you will run: the tests or suite, `env`, `platform`, `device`, and any cost or
    retry options.
@@ -75,11 +75,11 @@ assume they are.
 ## Running with the CLI
 
 ```sh
-apollo run                                    # every test
-apollo run auth/login.yaml checkout/          # files, ids, directories or globs under the tests dir
-apollo run auth --env staging --platform ios
-apollo run --suite smoke --tag fast --exclude-tag slow
-apollo run --retries 2 --shards 2 --strict
+apollo-run run                                    # every test
+apollo-run run auth/login.yaml checkout/          # files, ids, directories or globs under the tests dir
+apollo-run run auth --env staging --platform ios
+apollo-run run --suite smoke --tag fast --exclude-tag slow
+apollo-run run --retries 2 --shards 2 --strict
 ```
 
 | Flag | Meaning |
@@ -174,10 +174,10 @@ find artifact files: the paths are in the results.
 
 ## Safety
 
-Safe without asking: `apollo --help`, `version`, `list_tests`, `get_run`, `inspect_trace`, reading
+Safe without asking: `apollo-run --help`, `version`, `list_tests`, `get_run`, `inspect_trace`, reading
 artifacts, `stop_run` on a run you started.
 
-Ask first: `apollo run`, `run_test`, `run_suite` (a real device and model spend), and anything
+Ask first: `apollo-run run`, `run_test`, `run_suite` (a real device and model spend), and anything
 that installs the app or changes the user's config.
 
 Never: print or write secret values, change the user-level config's limits, or work around a cost
@@ -211,10 +211,10 @@ Diagnose from the actual output first.
 ## Setting up the MCP server for a coding agent
 
 ```sh
-apollo mcp install --client claude-code      # also: codex, cursor, vscode, windsurf, gemini
-apollo mcp install --client codex --dry-run
-apollo mcp install --client claude-code --with-skills   # also copies these skills (Claude Code)
-apollo mcp uninstall --client cursor
+apollo-run mcp install --client claude-code      # also: codex, cursor, vscode, windsurf, gemini
+apollo-run mcp install --client codex --dry-run
+apollo-run mcp install --client claude-code --with-skills   # also copies these skills (Claude Code)
+apollo-run mcp uninstall --client cursor
 ```
 
 The install adds one `apollo` entry to the client's MCP config (user scope by default; `--scope

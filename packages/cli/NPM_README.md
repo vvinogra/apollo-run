@@ -10,7 +10,7 @@ Node 22.12 or newer.
 
 ```bash
 npx apollo-run --help          # run without installing
-npm install -g apollo-run      # or install the `apollo-run` and `apollo` commands
+npm install -g apollo-run      # or install the `apollo-run` command
 ```
 
 For Android you need the Android SDK (`adb` on `PATH`); for iOS simulators Xcode 16+. The Android driver APKs and the iOS simulator runner ship in this package with their SHA-256 checksums compiled in, so nothing has to be built. To use your own Android driver build instead, set `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK` and their checksums (`APOLLO_ANDROID_DRIVER_SHA256`, `APOLLO_ANDROID_TEST_SHA256`). Real iPhones and iPads need a runner signed with your own Apple team, so it cannot ship here: build it on your Mac from a checkout (`scripts/build-drivers-ios.sh --device`) and point to it with `APOLLO_IOS_DEVICE_XCTESTRUN`; see [docs/ios-real-devices.md](https://github.com/vvinogra/apollo-run/blob/main/docs/ios-real-devices.md).
@@ -37,7 +37,7 @@ apollo-run run --suite smoke --platform ios
 
 ```bash
 npm install -g apollo-run
-apollo mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
+apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
 Install globally first: the MCP entry points at this installed copy, and a copy that `npx` cached can be removed later.

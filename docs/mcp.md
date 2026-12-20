@@ -19,17 +19,17 @@ This page is the user guide. The reference for every tool, argument and limit is
 
 ```bash
 npm install -g apollo-run                               # once per machine
-apollo init --android com.acme.shop                     # in your app's repo: .apollo/ with an env file
-apollo mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
+apollo-run init --android com.acme.shop                     # in your app's repo: .apollo/ with an env file
+apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
-Then restart the agent. `apollo mcp install` adds an `apollo` entry to the agent's user config,
+Then restart the agent. `apollo-run mcp install` adds an `apollo` entry to the agent's user config,
 keeps every other entry, backs the file up first, and changes nothing when run again. Add
 `--dry-run` to see the change first. `--with-skills` also copies the apollo skills to Claude Code's
 skills folder (other clients: copy the `skills/apollo-*` folders yourself).
 
 Use a global install, not `npx`: the entry points at the installed copy, and a copy that `npx`
-cached can be removed later. The entry runs `apollo mcp serve` through absolute paths, because the
+cached can be removed later. The entry runs `apollo-run mcp serve` through absolute paths, because the
 agent may not have your `PATH`. [The README](../README.md#use-it-from-your-coding-agent-mcp) shows
 the entry for adding it by hand, and [packages/mcp/README.md](../packages/mcp/README.md#install)
 lists each client's file and format.
@@ -91,7 +91,7 @@ then run the test.
 
 ## Skills
 
-Skills tell the agent how to use the tools for a whole task. `apollo mcp install --with-skills`
+Skills tell the agent how to use the tools for a whole task. `apollo-run mcp install --with-skills`
 adds them to Claude Code; ask for the task and the agent picks the skill.
 
 | Skill | Use it for |

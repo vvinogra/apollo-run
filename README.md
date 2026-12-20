@@ -44,7 +44,7 @@ You need Node 22.12+ and, for Android, the Android SDK (`adb`). For iOS simulato
 **1. Install** (once per machine):
 
 ```bash
-npm install -g apollo-run     # the `apollo` and `apollo-run` commands; or run `npx apollo-run ...`
+npm install -g apollo-run     # the `apollo-run` command; or run `npx apollo-run ...`
 ```
 
 The package ships the Android driver and the iOS simulator runner, so there is nothing to build. Real iPhones and iPads need a runner signed with your own Apple team: see [iOS real devices](docs/ios-real-devices.md). To run unreleased code from a checkout instead, see [CONTRIBUTING.md](CONTRIBUTING.md). Only `apollo-run` is ours on npm: never install `@apollo-run/*` from the registry, that scope is not owned by this project .
@@ -52,7 +52,7 @@ The package ships the Android driver and the iOS simulator runner, so there is n
 **2. Set up your project**, from your app's repository:
 
 ```bash
-apollo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo-run init --android com.acme.shop --model anthropic/claude-sonnet-5-5
 export ANTHROPIC_API_KEY=...            # the key for the provider you picked
 export APOLLO_ALLOW_HELPER_INSTALL=1    # lets apollo install its driver on the device
 ```
@@ -64,8 +64,8 @@ Install your app on the device yourself, or set `app_file:` in `dev.yaml` to you
 **3. Check and run:**
 
 ```bash
-apollo doctor     # checks tools, devices, the driver, the model and keys, and says how to fix each problem
-apollo run        # with an emulator, simulator or phone connected
+apollo-run doctor     # checks tools, devices, the driver, the model and keys, and says how to fix each problem
+apollo-run run        # with an emulator, simulator or phone connected
 ```
 
 Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). The [report viewer](docs/how-it-works.md#8-reports) has no CLI command yet; a one-line `node` command starts it.
@@ -97,14 +97,14 @@ Plain-language steps go to the agent. `assert:` and `device:` steps are determin
 ## Running
 
 ```bash
-apollo run                                   # every test, default env
-apollo run auth/login.yaml --env staging     # one test, another env
-apollo run --suite smoke --platform ios      # a suite on iOS only
-apollo run --tag smoke --shards 2 --retries 1 --record-video
-apollo run --profile pro                     # validate each action, independent verifier
+apollo-run run                                   # every test, default env
+apollo-run run auth/login.yaml --env staging     # one test, another env
+apollo-run run --suite smoke --platform ios      # a suite on iOS only
+apollo-run run --tag smoke --shards 2 --retries 1 --record-video
+apollo-run run --profile pro                     # validate each action, independent verifier
 ```
 
-Exit codes: 0 means passed, 1 means a test failed, 2 means a config or infrastructure error (also a cancelled run, or one where every test was skipped), and 130 means a second Ctrl-C. `apollo --help` lists every flag.
+Exit codes: 0 means passed, 1 means a test failed, 2 means a config or infrastructure error (also a cancelled run, or one where every test was skipped), and 130 means a second Ctrl-C. `apollo-run --help` lists every flag.
 
 **In CI**, [examples/ci](examples/ci/README.md) has a ready GitHub Actions workflow. It boots an Android emulator, runs the tests, uploads the reports and fails the job when a test fails.
 
@@ -115,14 +115,14 @@ apollo-run includes an MCP server, so Claude Code, Codex, Cursor, VS Code, Winds
 **Set it up with one command** (after the Quickstart install):
 
 ```bash
-apollo mcp install --client claude-code                # or codex, cursor, vscode, windsurf, gemini
-apollo mcp install --client claude-code --with-skills  # also add skills for writing and fixing tests
-apollo mcp install --client cursor --dry-run           # show the change first
+apollo-run mcp install --client claude-code                # or codex, cursor, vscode, windsurf, gemini
+apollo-run mcp install --client claude-code --with-skills  # also add skills for writing and fixing tests
+apollo-run mcp install --client cursor --dry-run           # show the change first
 ```
 
 This adds an `apollo` entry to your agent's user config and keeps every other entry. It backs the file up first, and running it again changes nothing. Restart the agent afterwards.
 
-**The environment:** set `APOLLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo mcp install` keeps an `env` you add to the entry.
+**The environment:** set `APOLLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo-run mcp install` keeps an `env` you add to the entry.
 
 Install apollo globally for this (`npm install -g apollo-run`), not through `npx`: the entry points at the installed copy, and a copy `npx` cached can be removed later.
 

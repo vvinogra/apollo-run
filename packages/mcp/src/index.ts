@@ -151,6 +151,6 @@ export {
   type Redactor,
 } from './redaction.js';
 export { PACKAGE_INFO, type PackageInfo } from './package-info.js';
-/** The `apollo-mcp` process (`apollo mcp serve`): owns stdio, signals and the exit. */
+/** The `apollo-mcp` process (`apollo-run mcp serve`): owns stdio, signals and the exit. */
 export { EXIT_CRASH, FLUSH_TIMEOUT_MS, main as serveMcpProcess, type MainOptions } from './main.js';
 export * from './install/index.js';

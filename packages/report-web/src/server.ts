@@ -23,7 +23,7 @@ import { EVENT_STREAM, LiveHub, liveOptions, type LiveOptions } from './live.js'
 import { READ_FLAGS, RunListCache, listRuns, resolveRun } from './runs.js';
 
 export interface ServeReportOptions {
-  /** The artifacts dir (`apollo run --artifacts`): its summary.json, or its subdirectories' ones. */
+  /** The artifacts dir (`apollo-run run --artifacts`): its summary.json, or its subdirectories' ones. */
   dir: string;
   /** Default 0: a free port. */
   port?: number;

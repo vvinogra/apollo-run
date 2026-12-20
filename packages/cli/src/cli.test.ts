@@ -1,4 +1,4 @@
-// `apollo run` end to end with injected deps: a temp workspace, fake devices and a scripted fake
+// `apollo-run run` end to end with injected deps: a temp workspace, fake devices and a scripted fake
 // planner (@apollo-run/agent/testing), plus the models-config trust rules (SECURITY.md, "LLM credentials").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -639,7 +639,7 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   await rm(userConfigPath);
   await writeFile(wsConfig, 'allow: [clear-state, biometrics]\n');
   assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
-    names: [], ignored: [`${wsConfig}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo run also takes --allow)`],
+    names: [], ignored: [`${wsConfig}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo-run run also takes --allow)`],
   });
 
   // Nor does a user-level config inside the workspace (HOME in the checkout), or one that links into it.
@@ -648,7 +648,7 @@ test('loadAllowConfig: only the user-level config outside the workspace grants o
   await writeFile(inside, 'allow: [clear-state]\n');
   await rm(wsConfig);
   assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, workspace }), {
-    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo run also takes --allow)`],
+    names: [], ignored: [`${inside}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo-run run also takes --allow)`],
   });
   const link = path.join(w.home, 'xdg', 'apollo', 'config.yaml');
   await mkdir(path.dirname(link), { recursive: true });
@@ -688,7 +688,7 @@ test('loadAllowConfig without a workspace: a user config in the cwd\'s git check
     const from = { cwd, home: path.join(checkout, 'home') };
     assert.deepEqual(await loadAllowConfig({ userConfigPath: inside, from }), {
       names: [],
-      ignored: [`${inside}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${cwd}, so it is untrusted; move it outside the checkout (apollo run also takes --allow)`],
+      ignored: [`${inside}: allow: is ignored: no workspace loaded, and this user-level config is inside the directory it would be loaded from or the git checkout of ${cwd}, so it is untrusted; move it outside the checkout (apollo-run run also takes --allow)`],
     }, cwd);
     const models = await loadModelsConfig({ userConfigPath: inside, env: {}, cwd, home: from.home });
     assert.deepEqual([models.source.kind, models.source.trusted], ['user', false]);
@@ -713,7 +713,7 @@ test('loadAllowConfig: a home that is part of a workspace (a copy of a checkout 
   const userConfigPath = defaultUserConfigPath({}, image)!;
   await mkdir(path.dirname(userConfigPath), { recursive: true });
   await writeFile(userConfigPath, 'allow: [clear-state, other-apps]\nmodels:\n  default: openai/gpt-x\n');
-  const whyOf = (file: string) => `${file}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (apollo.config.yaml, or .apollo/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (apollo run also takes --allow)`;
+  const whyOf = (file: string) => `${file}: allow: is ignored: this user-level config is in a home directory that is part of a workspace (apollo.config.yaml, or .apollo/ with tests, flows, env or suites, in it or above it: a copy of a checkout, such as a container whose HOME is the repository), so it is untrusted; set XDG_CONFIG_HOME outside it (apollo-run run also takes --allow)`;
   const why = whyOf(userConfigPath);
   assert.deepEqual(await loadAllowConfig({ userConfigPath, from: { cwd: image, home: image } }), { names: [], ignored: [why] });
   assert.equal((await loadModelsConfig({ userConfigPath, env: {}, cwd: image, home: image })).source.trusted, false);
@@ -763,7 +763,7 @@ const CLEAR_STATE_FILES = {
   '.apollo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n',
 };
 
-/** Runs `apollo run --no-cache ...args` on CLEAR_STATE_FILES (plus `files`); returns the world and the clearState launches the device saw. */
+/** Runs `apollo-run run --no-cache ...args` on CLEAR_STATE_FILES (plus `files`); returns the world and the clearState launches the device saw. */
 async function runClearState(t: { after(fn: () => Promise<void>): void }, args: string[], files: Record<string, string> = {}, userConfig?: string) {
   const w = await world(t, { ...CLEAR_STATE_FILES, ...files }, { fresh: [relaunchFresh(), done()] });
   if (userConfig !== undefined) {
@@ -813,7 +813,7 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   assert.equal(ws.code, 2, ws.w.stderr.text + ws.w.stdout.text);
   assert.equal(ws.cleared, 0);
   assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
-  assert.match(ws.w.stderr.text, /^warning: .*apollo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use the user-level config \(apollo run also takes --allow\)$/m);
+  assert.match(ws.w.stderr.text, /^warning: .*apollo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use the user-level config \(apollo-run run also takes --allow\)$/m);
 
   // An invalid allow: in the user-level config is a config problem: nothing runs.
   const bad = await runClearState(t, [], {}, 'allow: [clear-state, everything]\n');
@@ -855,7 +855,7 @@ test('trust: a user-level config anywhere in the git checkout that holds the wor
     await mkdir(path.dirname(userConfigPath), { recursive: true });
     await writeFile(userConfigPath, 'allow: [clear-state]\ndefault: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
     assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
-      names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo run also takes --allow)`],
+      names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo-run run also takes --allow)`],
     });
     await assert.rejects(loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root }), /untrusted/, 'the models config is untrusted too');
   }
@@ -904,7 +904,7 @@ test('usage errors exit 2 with a message; --help exits 0', async () => {
   assert.equal(await main([], { stdout: out, stderr: err }), 2);
   assert.equal(await main(['--help'], { stdout: out, stderr: err }), 0);
   assert.equal(await main(['run', '--help'], { stdout: out, stderr: err }), 0);
-  assert.match(out.text, /apollo <command>/);
+  assert.match(out.text, /apollo-run <command>/);
 });
 
 test('--version prints the package version and exits 0', async () => {
@@ -2069,13 +2069,13 @@ test('models config: --models is untrusted when its path or realpath is in the w
 test('bin: dist/bin.js runs directly through its shebang (built executable)', { skip: process.platform === 'win32' }, () => {
   const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bin.js');
   const out = execFileSync(bin, ['--help'], { encoding: 'utf8' });
-  assert.match(out, /Usage: apollo/);
+  assert.match(out, /Usage: apollo-run/);
 });
 
 test('bin: node dist/bin.js --help exits 0', () => {
   const bin = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bin.js');
   const out = execFileSync(process.execPath, [bin, '--help'], { encoding: 'utf8' });
-  assert.match(out, /Usage: apollo/);
+  assert.match(out, /Usage: apollo-run/);
 });
 
 // ---- test-dsl spec scenarios, end to end through `main` (the spec package tests cover planRun) ----

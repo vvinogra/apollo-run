@@ -8,7 +8,7 @@ npm run lint && npm run spec:validate
 npm i -g @beads/bd @fission-ai/openspec @colbymchenry/codegraph   # project tooling, once per machine
 ```
 
-The device drivers build separately: `scripts/build-drivers-android.sh` (JDK 17, Android SDK) and `scripts/build-drivers-ios.sh` (macOS, Xcode 16+). [drivers/README.md](drivers/README.md) has the details. Inside the checkout, `npm exec --no -- apollo run ...` runs the CLI once `npm ci` has run again after the first build: npm links the `apollo` bin only when `dist/bin.js` exists, and `--no` keeps npm from fetching an unrelated `apollo` package from the registry.
+The device drivers build separately: `scripts/build-drivers-android.sh` (JDK 17, Android SDK) and `scripts/build-drivers-ios.sh` (macOS, Xcode 16+). [drivers/README.md](drivers/README.md) has the details. Inside the checkout, `npm exec --no -- apollo-run run ...` runs the CLI once `npm ci` has run again after the first build: npm links the `apollo-run` bin only when `dist/bin.js` exists, and `--no` keeps npm from fetching the published `apollo-run` package from the registry.
 
 ## Repository layout
 
@@ -22,7 +22,7 @@ The device drivers build separately: `scripts/build-drivers-android.sh` (JDK 17,
 | `packages/replay` | replay cache |
 | `packages/runner` | runs, budgets, retries, sharding, reports, exit codes |
 | `packages/otp`, `packages/network`, `packages/security` | one-time codes, network capture, secure defaults |
-| `packages/cli`, `packages/mcp`, `packages/report-web` | the `apollo` command, the MCP server, the report viewer |
+| `packages/cli`, `packages/mcp`, `packages/report-web` | the `apollo-run` command, the MCP server, the report viewer |
 | `drivers/`, `proto/apollo` | native on-device gRPC drivers and their protocol |
 | `openspec/specs` | the requirements each part implements |
 

@@ -404,7 +404,7 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   await runFresh(ws);
   assert.equal(clearStateLaunches(ws), 0, 'neither host mode nor the run cleared the app');
   const limits = await loadRunLimits(path.join(ws.home, 'config.yaml'), await findWorkspace(ws.root, { home: ws.home }));
-  assert.deepEqual(limits.ignored, [`${path.join(ws.root, 'apollo.config.yaml')}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo run also takes --allow)`]);
+  assert.deepEqual(limits.ignored, [`${path.join(ws.root, 'apollo.config.yaml')}: allow: is ignored: the workspace config is untrusted; use the user-level config (apollo-run run also takes --allow)`]);
 
   // The names are validated once, by the runner: an unknown one stops the run and the session alike, with the same message.
   const bad = await world(t, files, { scripts: { fresh: [done()] }, userConfig: 'allow: [clear-state, wipe]\n' });

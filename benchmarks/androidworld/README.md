@@ -9,7 +9,7 @@ random parameters, and AndroidWorld checks the device state afterwards to decide
 1. asks AndroidWorld to set the task up on the emulator;
 2. writes a one-step apollo test whose step is the task's goal, with an action cap of
    `complexity x 10` (AndroidWorld's own step budget);
-3. runs `apollo run` on that emulator (apollo's own agent, `--profile flash` by default);
+3. runs `apollo-run run` on that emulator (apollo's own agent, `--profile flash` by default);
 4. asks AndroidWorld whether the task succeeded (apollo's own verdict is recorded but not used).
 
 Information-retrieval tasks (25 of the 116) expect a typed answer. The goal asks the agent to end

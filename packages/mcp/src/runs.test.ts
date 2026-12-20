@@ -814,7 +814,7 @@ test('status: a test skipped for the platform is listed once with its reason (sc
   assert.deepEqual(summary.tests.map((x) => [x.id, x.type]), [['a', null], ['face-id', 'platform'], ['pair', 'platform']]);
   assert.match(await readFile(path.join(w.root, status.reports!.junit), 'utf8'), /<testsuite name="proj" tests="3" failures="0" errors="0" skipped="2"/);
 
-  // Only a skipped test: nothing ran, exit 2 as `apollo run` (no tests), and the test is still listed.
+  // Only a skipped test: nothing ran, exit 2 as `apollo-run run` (no tests), and the test is still listed.
   const only = await call(w, 'run_test', { tests: ['face-id'], platform: 'android', waitS: 30 });
   assert.deepEqual([only.outcome, only.exitCode], ['error', 2]);
   assert.deepEqual(only.tests.map((x) => [x.id, x.status, x.type, x.message]), [['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android']]);

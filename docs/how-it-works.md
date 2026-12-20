@@ -18,7 +18,7 @@ and `openspec/specs/` holds the requirements each part implements.
 
 ## 1. The workspace
 
-A workspace is the nearest directory, walking up from where you run `apollo`, that holds `.apollo/`
+A workspace is the nearest directory, walking up from where you run `apollo-run`, that holds `.apollo/`
 or `apollo.config.yaml`:
 
 ```
@@ -130,7 +130,7 @@ Details: [packages/spec/README.md](../packages/spec/README.md).
 
 ## 3. Devices and drivers
 
-`apollo run` finds devices through the device pool in `@apollo-run/devices`. Each one is driven by a
+`apollo-run run` finds devices through the device pool in `@apollo-run/devices`. Each one is driven by a
 small gRPC server that runs on the device and speaks `proto/apollo/driver.proto`:
 
 | Device | Driver | Started with | Notes |
@@ -148,14 +148,14 @@ How a device is chosen:
   connected it is skipped, with a reason that says what to connect or boot.
 - `--shards N` runs up to N tests at once, each on its own device, with one merged report.
 
-Leases use lock files, so two `apollo` processes on one machine never drive the same device. A
+Leases use lock files, so two `apollo-run` processes on one machine never drive the same device. A
 test that stopped part-way (a timeout, a cancel, an error) resets its device when it gives it
 back; a device whose reset fails is not used again in that run.
 
 The driver is installed on the device only with your consent: set `APOLLO_ALLOW_HELPER_INSTALL=1`.
 Its SHA-256 must match the pinned value before it is installed. Build the drivers with
 `scripts/build-drivers-android.sh` and `scripts/build-drivers-ios.sh`
-([drivers/README.md](../drivers/README.md)). When the env file names `app_file`, `apollo run`
+([drivers/README.md](../drivers/README.md)). When the env file names `app_file`, `apollo-run run`
 installs that build once on each device it leases (skip it with `--no-install`).
 
 Details: [packages/devices/README.md](../packages/devices/README.md).
@@ -243,7 +243,7 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 
 ## 8. Reports
 
-`apollo run` writes to `--artifacts` (default `./artifacts`):
+`apollo-run run` writes to `--artifacts` (default `./artifacts`):
 
 | File | What |
 | --- | --- |
@@ -280,15 +280,15 @@ Details: [packages/report-web/README.md](../packages/report-web/README.md),
 ## 9. The CLI
 
 ```bash
-apollo run                                   # every test, default env (dev)
-apollo run auth/login.yaml --env staging     # one test
-apollo run --suite smoke --platform android  # a suite on Android only
-apollo run --tag smoke --exclude-tag slow --shards 2 --retries 1
-apollo run --profile pro --record-video --capture-network
-apollo run --allow biometrics,deep-links     # agent opt-ins for this run
+apollo-run run                                   # every test, default env (dev)
+apollo-run run auth/login.yaml --env staging     # one test
+apollo-run run --suite smoke --platform android  # a suite on Android only
+apollo-run run --tag smoke --exclude-tag slow --shards 2 --retries 1
+apollo-run run --profile pro --record-video --capture-network
+apollo-run run --allow biometrics,deep-links     # agent opt-ins for this run
 ```
 
-`apollo --help` lists every flag. Install it with `npm install -g apollo-run` (or `npx apollo-run`),
+`apollo-run --help` lists every flag. Install it with `npm install -g apollo-run` (or `npx apollo-run`),
 or build from a checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
 checkout `npm exec --no -- apollo` works once `npm ci` has run again after the first build, which links the
 bin.
@@ -296,13 +296,13 @@ For CI, see [examples/ci](../examples/ci/README.md).
 
 ## 10. The MCP server
 
-`apollo mcp serve` runs an MCP server on stdio that a coding agent (Claude Code, Codex, Cursor, VS
+`apollo-run mcp serve` runs an MCP server on stdio that a coding agent (Claude Code, Codex, Cursor, VS
 Code, Windsurf, Gemini CLI) starts. Install it into the agent's config from a built checkout:
 
 ```bash
-apollo mcp install --client claude-code                  # or codex, cursor, vscode, windsurf, gemini
-apollo mcp install --client claude-code --with-skills    # also copy the skills/ for tests and host-mode bug fixing
-apollo mcp uninstall --client claude-code
+apollo-run mcp install --client claude-code                  # or codex, cursor, vscode, windsurf, gemini
+apollo-run mcp install --client claude-code --with-skills    # also copy the skills/ for tests and host-mode bug fixing
+apollo-run mcp uninstall --client claude-code
 ```
 
 The entry points at this machine's node and checkout, so it goes in your user config by default.
@@ -314,7 +314,7 @@ The server has two modes.
 | Tool | Does |
 | --- | --- |
 | `list_tests` | The workspace's tests, suites, and files that do not compile. |
-| `run_test`, `run_suite` | Start a run, the same run `apollo run` makes; returns a run id at once. |
+| `run_test`, `run_suite` | Start a run, the same run `apollo-run run` makes; returns a run id at once. |
 | `get_run` | State, progress, verdicts, cost and problems; can wait for the end. |
 | `stop_run` | Cancel a run; its reports are still written. |
 | `inspect_trace` | One attempt step by step: verdicts, actions, cache use, cost and screenshots. |

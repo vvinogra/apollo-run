@@ -1,5 +1,5 @@
 /**
- * `apollo init`: start an apollo workspace in the current directory: an env file with the app ids
+ * `apollo-run init`: start an apollo workspace in the current directory: an env file with the app ids
  * and one smoke test. With `--model`, also the user-level models config, when there is none yet.
  * Never overwrites a file: one that exists is kept and reported.
  */
@@ -15,7 +15,7 @@ const EXIT_USAGE = 2;
 /** A file could not be written. */
 export const EXIT_INIT_FAILED = 1;
 
-export const INIT_USAGE = `Usage: apollo init [--android <app id>] [--ios <bundle id>] [--model <provider/model>]
+export const INIT_USAGE = `Usage: apollo-run init [--android <app id>] [--ios <bundle id>] [--model <provider/model>]
 
 Start an apollo workspace in the current directory:
 
@@ -37,7 +37,7 @@ export interface InitCommandDeps {
   cwd: string;
   home: string;
   env: Env;
-  /** The user-level models config. Default: as `apollo run` finds it. */
+  /** The user-level models config. Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
@@ -52,7 +52,7 @@ const PLACEHOLDER_APP = 'com.example.app';
 export function envFile(apps: { android?: string; ios?: string }): string {
   const placeholder = !apps.android && !apps.ios;
   const lines = [
-    '# The app under test. `apollo run` uses this env by default (--env dev).',
+    '# The app under test. `apollo-run run` uses this env by default (--env dev).',
     '# Docs: https://github.com/vvinogra/apollo-run/blob/main/docs/how-it-works.md#env-files-and-suites',
     'app:',
   ];
@@ -78,7 +78,7 @@ export function envFile(apps: { android?: string; ios?: string }): string {
   return lines.join('\n');
 }
 
-export const SMOKE_TEST = `# Run it with: apollo run   (or: apollo run --tag smoke)
+export const SMOKE_TEST = `# Run it with: apollo-run run   (or: apollo-run run --tag smoke)
 # Steps are plain language; assert: checks are deterministic and win over the model's verdict.
 name: The app opens to its first screen
 tags: [smoke]
@@ -136,7 +136,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       strict: true,
     }));
   } catch (err) {
-    deps.stderr.write(`apollo init: ${err instanceof Error ? err.message : String(err)}\n\n${INIT_USAGE}`);
+    deps.stderr.write(`apollo-run init: ${err instanceof Error ? err.message : String(err)}\n\n${INIT_USAGE}`);
     return EXIT_USAGE;
   }
   if (values.help) {
@@ -146,12 +146,12 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   for (const flag of ['android', 'ios'] as const) {
     const id = values[flag];
     if (id !== undefined && !APP_ID.test(id)) {
-      deps.stderr.write(`apollo init: --${flag} must be an app id like com.example.app, got "${id}"\n`);
+      deps.stderr.write(`apollo-run init: --${flag} must be an app id like com.example.app, got "${id}"\n`);
       return EXIT_USAGE;
     }
   }
   if (values.model !== undefined && !MODEL.test(values.model)) {
-    deps.stderr.write(`apollo init: --model must be provider/model, like anthropic/claude-sonnet-5-5, got "${values.model}"\n`);
+    deps.stderr.write(`apollo-run init: --model must be provider/model, like anthropic/claude-sonnet-5-5, got "${values.model}"\n`);
     return EXIT_USAGE;
   }
 
@@ -159,13 +159,13 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   const cwd = path.resolve(deps.cwd);
   const realCwd = await realpathOr(cwd);
   if (deps.home && path.isAbsolute(deps.home) && samePath(await realpathOr(path.resolve(deps.home)), realCwd)) {
-    deps.stderr.write('apollo init: run it in your project\'s directory, not your home directory (~/.apollo holds user-level state).\n');
+    deps.stderr.write('apollo-run init: run it in your project\'s directory, not your home directory (~/.apollo holds user-level state).\n');
     return EXIT_USAGE;
   }
   const existing = await findWorkspaceRoot(cwd, { home: deps.home }).catch(() => undefined);
   if (existing && existing.root !== cwd) {
     deps.stderr.write(
-      `apollo init: ${cwd} is inside the workspace at ${existing.root}; run "apollo init" there, ` +
+      `apollo-run init: ${cwd} is inside the workspace at ${existing.root}; run "apollo-run init" there, ` +
         `or add tests to that workspace instead.\n`,
     );
     return EXIT_USAGE;
@@ -175,7 +175,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
     // An apollo.config.yaml here may move the tests and env folders (paths:): write where runs read.
     workspace = existing ? await findWorkspace(cwd, { home: deps.home }) : workspaceAt(cwd);
   } catch (err) {
-    deps.stderr.write(`apollo init: ${err instanceof Error ? err.message : String(err)}\n`);
+    deps.stderr.write(`apollo-run init: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_USAGE;
   }
 
@@ -201,7 +201,7 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
       }
     }
   } catch (err) {
-    deps.stderr.write(`apollo init: ${err instanceof Error ? err.message : String(err)}\n`);
+    deps.stderr.write(`apollo-run init: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_INIT_FAILED;
   }
 
@@ -209,12 +209,12 @@ export async function initCommand(args: readonly string[], deps: InitCommandDeps
   const steps = [
     ...(placeholder ? [`Put your app's id in ${path.relative(cwd, envPath)} (now ${PLACEHOLDER_APP}).`] : []),
     ...(values.model === undefined
-      ? ['Name a model: apollo init --model anthropic/claude-sonnet-5-5, or APOLLO_MODEL=... in the environment.']
+      ? ['Name a model: apollo-run init --model anthropic/claude-sonnet-5-5, or APOLLO_MODEL=... in the environment.']
       : []),
     'Set your provider\'s key (e.g. ANTHROPIC_API_KEY) and APOLLO_ALLOW_HELPER_INSTALL=1 (consent to install the on-device driver).',
     'Keep run output out of git: add artifacts/ (and .apollo/cache/ unless you want to share it) to .gitignore.',
-    'Check the machine: apollo doctor',
-    'Run the test: apollo run',
+    'Check the machine: apollo-run doctor',
+    'Run the test: apollo-run run',
   ];
   stdout.write(`\nNext:\n${steps.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}\n`);
   return 0;

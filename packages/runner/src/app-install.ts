@@ -10,7 +10,7 @@ import { DeviceSetupError } from './run-suite.js';
  * install (`adoptInstalledApp`, where the driver has it: a real iOS device's `clearState`
  * reinstalls from the file); a driver that refuses it fails that lease like a failed install.
  * "Once per run" assumes nothing else reinstalls or removes the app on the device between two
- * leases (another `apollo run` on this host sharing the device, another job, a person): the
+ * leases (another `apollo-run run` on this host sharing the device, another job, a person): the
  * Driver API cannot list a device's installed apps, so apollo does not check it again.
  * Every platform takes this path: an Android build (`app_file.android`) is installed through
  * `Driver.installApp` when the device's driver implements it, as an iOS one is. Only a driver

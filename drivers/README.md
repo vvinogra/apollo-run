@@ -33,7 +33,7 @@ Without the variables, the host looks in the default build output folders
 Both scripts write `apollo-checksums.json` (file name -> SHA-256; for the
 `.app` bundle a tree hash) next to every copy of the artifacts. The host
 installs a helper only with explicit consent (`APOLLO_ALLOW_HELPER_INSTALL=1`
-in the environment `apollo` or the MCP server runs in; library callers can pass
+in the environment `apollo-run` or the MCP server runs in; library callers can pass
 `helperInstall.consent`) and only when its hash matches the pinned
 value (artemis #119). A dev build without a manifest additionally needs
 `APOLLO_ALLOW_UNVERIFIED_HELPERS=1`; a mismatching hash always fails.

@@ -10,6 +10,7 @@ import { hashAppBuild } from './app-hash.js';
 import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
 import { loadUserLimits, lowerOf, type UserLimits } from './limits.js';
 import { appInstaller } from './app-install.js';
+import { withBuildAppIds } from './build-app-ids.js';
 import { formatBudgetSummary } from './budget-report.js';
 import type { RunProblem } from './exit-codes.js';
 import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
@@ -338,6 +339,8 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   let workspace: Workspace | undefined;
   let plan: RunPlan | undefined;
+  /** Why an app id could not be read from its build (printed once the run's scrubber exists). */
+  let buildNotes: string[] = [];
   // The run's platform: --platform, else the --device's (see the top of this file).
   let platform = opts.platform;
   try {
@@ -359,6 +362,11 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       cwd,
       processEnv: env,
     });
+    // An env file that names a build but no app id takes the id from the build (only the run's
+    // platform's build when the run has one).
+    const built = withBuildAppIds(plan.env, platform ? [platform] : undefined);
+    buildNotes = built.notes;
+    plan = { ...plan, env: built.env };
   } catch (err) {
     problems.push({ kind: 'spec', message: messageOf(err) });
   }
@@ -400,6 +408,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   const vault = plan?.env.vault;
   const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
+  for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) stdout.write(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
 

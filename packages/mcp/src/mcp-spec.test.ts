@@ -60,7 +60,7 @@
 // Scenario: Path outside the run
 //   packages/mcp/src/trace.test.ts > invalid ids, traversal and symlinks out of the run are refused
 // Scenario: Screenshot inline
-//   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap; over it, not a PNG, refused or left out by the run: path and a note only
+//   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap, with the image's pixel size and its scale to the recorded screen; over it, not a PNG, refused or left out by the run: path and a note only
 //   packages/mcp/src/e2e.test.ts > stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline
 // Requirement: Trace masking
 // Scenario: Secret on the screen
@@ -387,6 +387,96 @@
 //   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
 // Scenario: Reads that move a mark
 //   packages/mcp/src/tool-text.test.ts > annotations: every tool's four hints are what the tool really does
+// Requirement: Flat act action
+// Scenario: Schema without unions
+//   packages/mcp/src/host-action.test.ts > act schema: the action is one flat object with no oneOf, anyOf, allOf, const or $ref (every client passes it to its model unchanged)
+//   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
+// Scenario: Every action and field
+//   packages/mcp/src/host-action.test.ts > act schema: every action type and every field of every action is in it, generated from the planner's variants
+//   packages/mcp/src/host-action.test.ts > act schema: each action's line names every field the action uses
+//   packages/mcp/src/host-action.test.ts > act check: every example is a valid call of its type, for the per-type rule and for the planner's schema
+// Scenario: Field sent as null
+//   packages/mcp/src/host-action.test.ts > act check: a field given as null is left out; an optional target may be left out; nothing else is loosened
+// Scenario: Several actions
+//   packages/mcp/src/host-action.test.ts > act check: a field given as null is left out; an optional target may be left out; nothing else is loosened
+//   packages/mcp/src/host-action.test.ts > act schema: every action type and every field of every action is in it, generated from the planner's variants
+// Requirement: Invalid act calls say how to fix them
+// Scenario: Field of another action
+//   packages/mcp/src/host-action.test.ts > act check: an action that does not fit its type is refused, naming the type, the field and a valid one
+//   packages/mcp/src/host-action.test.ts > act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
+// Scenario: Required field left out
+//   packages/mcp/src/host-action.test.ts > act check: an action that does not fit its type is refused, naming the type, the field and a valid one
+//   packages/mcp/src/host-action.test.ts > act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
+// Scenario: Target that is both or neither
+//   packages/mcp/src/host-action.test.ts > act check: an action that does not fit its type is refused, naming the type, the field and a valid one
+// Scenario: Field no action has
+//   packages/mcp/src/host-action.test.ts > act: over the wire, a flat action drives the device, and one that does not fit its type is an invalid: error with a valid call
+// Requirement: Refusals say what to do next
+// Scenario: Action behind an opt-in
+//   packages/mcp/src/host.test.ts > host-agent: the planner's policy refuses other apps, clearState, leaving the app, device settings and biometrics unless the user allows them
+// Scenario: Another app
+//   packages/mcp/src/host.test.ts > host-agent: the planner's policy refuses other apps, clearState, leaving the app, device settings and biometrics unless the user allows them
+// Scenario: Install with clearState
+//   packages/mcp/src/host.test.ts > install_app: installs a workspace build or the env app_file as the session app, then launches it; paths and clearState are guarded
+// Scenario: Descriptions without policy
+//   packages/mcp/src/tool-text.test.ts > the policy is in the refusal, not in every description: only a tool or argument behind an opt-in names it
+// Requirement: Tool text budget
+// Scenario: Text over the budget
+//   packages/mcp/src/tool-text.test.ts > the tools stay cheap to load: name, description and input schema fit a byte budget, for all tools and for act
+// Scenario: Output schemas
+//   packages/mcp/src/tool-text.test.ts > output schemas carry no descriptions: a field is named for what it holds, and the tool description says the rest
+// Requirement: Screenshot size and scale
+// Scenario: Image at half the screen's size
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+//   packages/mcp/src/image-size.test.ts > image scale: image pixels times it are screen units; none when a size is unknown or the image is not the screen at one scale
+// Scenario: Progressive JPEG
+//   packages/mcp/src/image-size.test.ts > image size: real JPEGs, baseline, progressive and greyscale
+//   packages/mcp/src/image-size.test.ts > image size: the frame header's own size, whatever it says and whatever comes before it
+//   packages/mcp/src/image-size.test.ts > image size: real PNGs of any size
+// Scenario: Header that cannot be read
+//   packages/mcp/src/image-size.test.ts > image size: what cannot be read has no size (never a guess)
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+// Scenario: Image of another shape than the screen
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+//   packages/mcp/src/image-size.test.ts > image scale: image pixels times it are screen units; none when a size is unknown or the image is not the screen at one scale
+// Scenario: Screenshot of act and wait_for
+//   packages/mcp/src/host-screenshot.test.ts > a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for
+// Scenario: Screenshot of a trace step
+//   packages/mcp/src/trace.test.ts > screenshots: inline up to the cap, with the image's pixel size and its scale to the recorded screen; over it, not a PNG, refused or left out by the run: path and a note only
+// Requirement: A smaller screenshot instead of none
+// Scenario: Taken again smaller
+//   packages/mcp/src/host-screenshot.test.ts > a screenshot over the limit is taken once more at a lower JPEG quality and sent, and the result says which quality
+//   packages/devices/src/test/contract.test.ts > observeAtQuality asks the driver for the same observation at the JPEG quality it is given (1 to 100); observe keeps the driver's own
+// Scenario: Driver without a lower quality
+//   packages/mcp/src/host-screenshot.test.ts > a screenshot over the limit is not sent when it cannot be made smaller: no lower-quality call in the driver, still too big, a failed retake
+// Scenario: Still over the limit
+//   packages/mcp/src/host-screenshot.test.ts > a screenshot over the limit is not sent when it cannot be made smaller: no lower-quality call in the driver, still too big, a failed retake
+// Scenario: Secret on the screen taken again
+//   packages/mcp/src/host-screenshot.test.ts > a lower-quality retake that shows a secret value is not sent
+// Scenario: Not going to be sent
+//   packages/mcp/src/host-screenshot.test.ts > a screenshot over the limit is taken once more at a lower JPEG quality and sent, and the result says which quality
+// Requirement: Automatic screenshot in observe
+// Scenario: First observation
+//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+//   packages/mcp/src/host-screenshot.test.ts > autoScreenshot: first, app changed, sparse, and listed, in that order of precedence
+// Scenario: List that describes the screen
+//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+// Scenario: Foreground app changed
+//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+// Scenario: Sparse list
+//   packages/mcp/src/host-screenshot.test.ts > a sparse element list sends the screenshot every time: under 5 elements with a text or label, whatever else is listed
+// Scenario: Asked for or refused
+//   packages/mcp/src/host-screenshot.test.ts > observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image
+// Scenario: Screenshot another tool sent
+//   packages/mcp/src/host-screenshot.test.ts > a screenshot another call sent counts: after act showed the screen, observe does not send the same app again
+// Requirement: Sparse element list
+// Scenario: Four lines of text and a grid of images
+//   packages/mcp/src/host-screenshot.test.ts > a sparse element list sends the screenshot every time: under 5 elements with a text or label, whatever else is listed
+// Scenario: Canvas
+//   packages/mcp/src/host-screenshot.test.ts > a sparse element list sends the screenshot every time: under 5 elements with a text or label, whatever else is listed
+//   packages/mcp/src/host-screenshot.test.ts > autoScreenshot: first, app changed, sparse, and listed, in that order of precedence
+// Scenario: System UI and the status bar
+//   packages/mcp/src/host-screenshot.test.ts > describedElements counts the listed elements with a text, label or hint in the app's own window: not an id alone, not System UI, not the iOS status bar
 //
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never

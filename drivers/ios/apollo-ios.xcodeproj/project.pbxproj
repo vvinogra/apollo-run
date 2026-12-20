@@ -28,6 +28,7 @@
 		0CF7B0942BA70ADB002FB33F /* EventTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF7B0932BA70ADB002FB33F /* EventTarget.swift */; };
 		0CF86C102BB1B41200AC4919 /* Utils.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF86C0F2BB1B41200AC4919 /* Utils.swift */; };
 		A9A9A9A9000000000000B001 /* ApolloActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F001 /* ApolloActions.swift */; };
+		A9A9A9A9000000000000B002 /* ScreenshotScaling.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A9A9A9000000000000F002 /* ScreenshotScaling.swift */; };
 		A1GRPC00002D28243A00000021 /* GRPCCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1GRPC00002D28243A00000011 /* GRPCCore */; };
 		A1GRPC00002D28243A00000022 /* GRPCNIOTransportHTTP2 in Frameworks */ = {isa = PBXBuildFile; productRef = A1GRPC00002D28243A00000012 /* GRPCNIOTransportHTTP2 */; };
 		A1GRPC00002D28243A00000023 /* GRPCProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = A1GRPC00002D28243A00000013 /* GRPCProtobuf */; };
@@ -71,6 +72,7 @@
 		0CF7B0932BA70ADB002FB33F /* EventTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventTarget.swift; sourceTree = "<group>"; };
 		0CF86C0F2BB1B41200AC4919 /* Utils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Utils.swift; sourceTree = "<group>"; };
 		A9A9A9A9000000000000F001 /* ApolloActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApolloActions.swift; sourceTree = "<group>"; };
+		A9A9A9A9000000000000F002 /* ScreenshotScaling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotScaling.swift; sourceTree = "<group>"; };
 		A1GRPC00002D28243A00000031 /* GrpcDriverServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrpcDriverServer.swift; sourceTree = "<group>"; };
 		A1GRPC00002D28243A00000032 /* driver.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = driver.pb.swift; sourceTree = "<group>"; };
 		A1GRPC00002D28243A00000033 /* driver.grpc.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = driver.grpc.swift; sourceTree = "<group>"; };
@@ -136,6 +138,7 @@
 				A1GRPC00002D28243A00000031 /* GrpcDriverServer.swift */,
 				0CF86C0F2BB1B41200AC4919 /* Utils.swift */,
 				A9A9A9A9000000000000F001 /* ApolloActions.swift */,
+				A9A9A9A9000000000000F002 /* ScreenshotScaling.swift */,
 				A1GRPC00002D28243A00000040 /* Generated */,
 				0C9EDC202C0769EA00023FD2 /* XCView Models */,
 				0C9EDC1E2C07691200023FD2 /* XCTest Models */,
@@ -331,6 +334,7 @@
 				0CD1B3702B877FE400A05C5C /* XCTestManager.swift in Sources */,
 				0CF86C102BB1B41200AC4919 /* Utils.swift in Sources */,
 				A9A9A9A9000000000000B001 /* ApolloActions.swift in Sources */,
+				A9A9A9A9000000000000B002 /* ScreenshotScaling.swift in Sources */,
 				0C66DCB92B7515C000BFA060 /* XCViewElement.swift in Sources */,
 				0C1CB0322B88D02700BAAE87 /* EventRecord.swift in Sources */,
 				0C9D63CF2AC9602B00E388BA /* ApolloDriverTest.swift in Sources */,

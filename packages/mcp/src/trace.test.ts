@@ -18,6 +18,7 @@ import { secretRedactor } from './redaction.js';
 import { defineTool, InflightCalls, MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGES, type AnyTool } from './registry.js';
 import type { McpPool, RunStatus } from './runs.js';
 import { createServer } from './server.js';
+import { jpegSaying, PROGRESSIVE_JPEG, png } from './test-support/images.js';
 import { BUILTIN_TOOLS } from './tools/index.js';
 import {
   MAX_CONCURRENT_TRACES,
@@ -550,7 +551,7 @@ test('secrets are masked before any text is cut: a secret straddling a length li
   }
 });
 
-test('screenshots: inline up to the cap; over it, not a PNG, refused or left out by the run: path and a note only', async (t) => {
+test('screenshots: inline up to the cap, with the image\'s pixel size and its scale to the recorded screen; over it, not a PNG, refused or left out by the run: path and a note only', async (t) => {
   const w = await world(t);
   const big = Buffer.concat([PNG, Buffer.alloc(MAX_INLINE_SCREENSHOT_BYTES + 1 - PNG.length)]);
   const outside = path.join(w.dir, 'outside.png');
@@ -561,13 +562,20 @@ test('screenshots: inline up to the cap; over it, not a PNG, refused or left out
     start(2, 'Not an image'), observe(2, shot(3)), end(2, 'Not an image', 'passed'),
     start(3, 'Symlink'), observe(3, shot(4)), end(3, 'Symlink', 'passed'),
     start(4, 'Secret on screen'), observe(4, { omitted: 'secret', bytes: 15 }), end(4, 'Secret on screen', 'passed'),
+    start(5, 'A real PNG'), observe(5, shot(5)), end(5, 'A real PNG', 'passed'),
+    start(6, 'A real JPEG'), observe(6, shot(6)), end(6, 'A real JPEG', 'passed'),
     resultLine('login', 'passed', 'ok'),
   ];
+  // The recorded screen is 1080 x 1920: a PNG at half its size and a JPEG at a third.
+  const halfPng = Buffer.from(png(540, 960));
+  const thirdJpeg = Buffer.from(jpegSaying(PROGRESSIVE_JPEG, 360, 640));
   const dir = await writeRun(w.root, `artifacts/mcp/${RUN_A}`, {
     'tests/login/events.jsonl': jsonl(events),
     'tests/login/screenshot-0001.png': PNG,
     'tests/login/screenshot-0002.png': big,
     'tests/login/screenshot-0003.png': 'GIF89a not a png',
+    'tests/login/screenshot-0005.png': halfPng,
+    'tests/login/screenshot-0006.png': thirdJpeg,
   }, { status: 'passed', message: 'ok' });
   await symlink(outside, path.join(dir, 'tests', 'login', 'screenshot-0004.png'));
   const shotOf = async (step: number): Promise<{ shot: TraceStepDetail['screenshot']; blocks: number }> => {
@@ -575,10 +583,27 @@ test('screenshots: inline up to the cap; over it, not a PNG, refused or left out
     return { shot: out.step!.screenshot, blocks: result.content.length };
   };
 
+  // A file with a PNG signature and no header to read: sent, without a size or a scale.
   const small = await shotOf(0);
   assert.equal(small.shot?.inline, true);
   assert.equal(small.shot?.bytes, PNG.length);
+  assert.deepEqual([small.shot?.width, small.shot?.height, small.shot?.scale], [null, null, null]);
   assert.equal(small.blocks, 2);
+
+  const real = await shotOf(5);
+  assert.deepEqual(real.shot, {
+    path: `artifacts/mcp/${RUN_A}/tests/login/screenshot-0005.png`,
+    omitted: false,
+    inline: true,
+    bytes: halfPng.length,
+    width: 540,
+    height: 960,
+    scale: 2,
+    note: null,
+  });
+  assert.equal(real.blocks, 2);
+  const jpeg = await shotOf(6);
+  assert.deepEqual([jpeg.shot?.inline, jpeg.shot?.width, jpeg.shot?.height, jpeg.shot?.scale], [true, 360, 640, 3]);
 
   const large = await shotOf(1);
   assert.deepEqual(large.shot, {
@@ -586,6 +611,9 @@ test('screenshots: inline up to the cap; over it, not a PNG, refused or left out
     omitted: false,
     inline: false,
     bytes: MAX_INLINE_SCREENSHOT_BYTES + 1,
+    width: null,
+    height: null,
+    scale: null,
     note: `not sent inline: ${MAX_INLINE_SCREENSHOT_BYTES + 1} bytes is over the ${MAX_INLINE_SCREENSHOT_BYTES} byte cap; read the file at path`,
   });
   assert.equal(large.blocks, 1);
@@ -595,7 +623,16 @@ test('screenshots: inline up to the cap; over it, not a PNG, refused or left out
   assert.equal(linked.shot?.inline, false);
   assert.match(linked.shot?.note ?? '', /refused/);
   assert.equal(linked.blocks, 1);
-  assert.deepEqual((await shotOf(4)).shot, { path: null, omitted: true, inline: false, bytes: null, note: 'the run left it out: a secret or remembered value may have been on screen' });
+  assert.deepEqual((await shotOf(4)).shot, {
+    path: null,
+    omitted: true,
+    inline: false,
+    bytes: null,
+    width: null,
+    height: null,
+    scale: null,
+    note: 'the run left it out: a secret or remembered value may have been on screen',
+  });
 });
 
 test('invalid ids, traversal and symlinks out of the run are refused', async (t) => {

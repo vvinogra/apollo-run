@@ -596,9 +596,8 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let screenSize = app.frame.size
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
-            let screenshot = XCUIScreen.main.screenshot()
-            let compressionQuality = CGFloat(Double(quality) / 100.0)
-            guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+            // apollo-run: scaled by ScreenshotSize, like every screenshot the driver sends.
+            guard let jpegData = ScreenshotEncoder.jpegData(from: XCUIScreen.main.screenshot().image, quality: quality) else {
                 return nil
             }
             let base64 = jpegData.base64EncodedString()
@@ -647,7 +646,7 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             }
             let waited = elapsedMs()
             guard let settled = last,
-                  let jpeg = settled.image.jpegData(compressionQuality: CGFloat(Double(quality) / 100.0)) else { return nil }
+                  let jpeg = ScreenshotEncoder.jpegData(from: settled.image, quality: quality) else { return nil }
             let fg = XCViewHierarchyManager.foreground(XCViewHierarchyManager.availableAppIds)
             let app = fg?.app ?? XCViewHierarchyManager.springboardApplication
             let screenSize = app.frame.size
@@ -707,9 +706,10 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let screenSize = app.frame.size
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
-            let screenshot = XCUIScreen.main.screenshot()
-            let compressionQuality = CGFloat(Double(quality) / 100.0)
-            guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+            // apollo-run: the same size as the observation's screenshot (ScreenshotSize), so the
+            // host's stability check compares the pixels the agent is then shown, and there are
+            // fewer of them to encode, send and hash on every poll.
+            guard let jpegData = ScreenshotEncoder.jpegData(from: XCUIScreen.main.screenshot().image, quality: quality) else {
                 return nil
             }
             return (jpegData, screenSize)
@@ -763,11 +763,9 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
             let screenSize = app.frame.size
             guard screenSize.width > 0, screenSize.height > 0 else { return nil }
             
-            // Capture screenshot (synchronous UIKit call)
-            let screenshot = XCUIScreen.main.screenshot()
-
-            let compressionQuality = CGFloat(Double(quality) / 100.0)
-            guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+            // Capture screenshot (synchronous UIKit call).
+            // apollo-run: scaled by ScreenshotSize; screenWidth/screenHeight below stay in points.
+            guard let jpegData = ScreenshotEncoder.jpegData(from: XCUIScreen.main.screenshot().image, quality: quality) else {
                 return nil
             }
             let base64 = jpegData.base64EncodedString()
@@ -978,9 +976,8 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
                     // Also update the static cache for other methods that use it
                     XCViewHierarchyManager.screenSize = screenSize
                     
-                    let screenshot = XCUIScreen.main.screenshot()
-                    let compressionQuality = CGFloat(Double(quality) / 100.0)
-                    guard let jpegData = screenshot.image.jpegData(compressionQuality: compressionQuality) else {
+                    // apollo-run: scaled by ScreenshotSize, like every screenshot the driver sends.
+                    guard let jpegData = ScreenshotEncoder.jpegData(from: XCUIScreen.main.screenshot().image, quality: quality) else {
                         return nil
                     }
 

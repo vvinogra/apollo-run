@@ -54,10 +54,22 @@ export interface UiNode {
    * iOS snapshots carry none.
    */
   package?: string;
+  /**
+   * The node only repeats its parent (same role, names, bounds and state); parsing empties its
+   * names, and element lists leave it out. React Native's new architecture on iOS does this for
+   * every `<Text>`.
+   */
+  echo?: true;
   children: number[];
 }
 
 export interface Observation {
+  /**
+   * The whole screen as a JPEG (PNG from some fakes), at a pixel size the driver chooses: it is
+   * not `screen`, nor a fixed multiple of it. Android sends 0.7 of the screen's pixels; iOS sends
+   * at most 1568 pixels on the long edge (723 x 1568 for a 393 x 852 point iPhone 16). A position
+   * on the image maps to the screen per axis: `x * screen.width / imageWidth`.
+   */
   screenshot: Uint8Array;
   hierarchy: UiNode[];
   foregroundApp: string;
@@ -227,6 +239,13 @@ export interface AppPerf {
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
+  /**
+   * One observation whose screenshot is taken at JPEG `quality` (1 to 100) instead of the driver's
+   * default: for a caller with a size limit, which asks again at a lower one. The hierarchy comes
+   * with it, as in `observe` (the screen may have changed since the caller's last look). Optional:
+   * the gRPC drivers implement it (the on-device drivers take a quality with every screenshot request).
+   */
+  observeAtQuality?(quality: number, signal?: AbortSignal): Promise<Observation>;
   /** Wait until consecutive screenshots stop changing, or the cap is hit. */
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
   perform(action: DriverAction, signal?: AbortSignal): Promise<void>;

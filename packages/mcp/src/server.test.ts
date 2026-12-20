@@ -87,7 +87,7 @@ test('version reports the workspace found from cwd, like the CLI', async (t) => 
   assert.deepEqual(result.structuredContent, {
     name: PACKAGE_INFO.name,
     version: PACKAGE_INFO.version,
-    apiVersion: 2,
+    apiVersion: 3,
     node: process.versions.node,
     tools: ['version', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace', 'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_bug_report', 'network_fault', 'app_state', 'perf', 'diagnose'],
     workspace: { root, testsDir: path.join(root, '.apollo', 'tests') },

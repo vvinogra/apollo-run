@@ -86,7 +86,7 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
   const indexByUuid = new Map<string, number>();
   flat.forEach((n, i) => { const u = str(n['uuid']); if (u) indexByUuid.set(u, i); });
 
-  return flat.map((json, index) => {
+  const nodes = flat.map((json, index) => {
     const clazz = first(json, ['class', 'clazz', 'className'], str);
     let id = first(json, ['id', 'identifier', 'resource_id'], str);
     if (id?.includes(':id/')) id = id.split(':id/').at(-1);
@@ -136,6 +136,97 @@ export function parseHierarchy(payload: string, platform: Platform): UiNode[] {
     }
     return node;
   });
+  liftWrapperIds(nodes, platform);
+  silenceEchoes(nodes);
+  return nodes;
+}
+
+function sameBounds(a: UiNode['bounds'], b: UiNode['bounds']): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+/**
+ * Roles a wrapper may have: Flutter's semantics nodes are `android.view.View` on Android and
+ * `other` on iOS. Images, buttons and layouts keep their ids. Jetpack Compose nodes are
+ * `android.view.View` too, so a bare `Modifier.testTag` box whose only content has exactly its
+ * bounds also hands its id to that content: taps on `id:` land on the same spot either way.
+ */
+const WRAPPER_ROLES: Record<Platform, string> = { android: 'view', ios: 'other' };
+
+/** A node that carries nothing but its id: no text, label, hint, state or interaction flag. */
+function bareWrapper(n: UiNode, platform: Platform): boolean {
+  return n.role === WRAPPER_ROLES[platform] && !n.text && !n.label && !n.hint && n.checked === undefined
+    && !n.editable && !n.clickable && !n.scrollable && !n.selected && !n.focused;
+}
+
+function parentsOf(nodes: readonly UiNode[]): Map<number, number> {
+  const parent = new Map<number, number>();
+  for (const n of nodes) for (const c of n.children) if (!parent.has(c) && c !== n.index) parent.set(c, n.index);
+  return parent;
+}
+
+/**
+ * Move an id from a bare wrapper to the named control it wraps. Flutter puts
+ * `Semantics(identifier: 'remember', child: CheckboxListTile(...))` on a node of its own: an
+ * unnamed view with the id, and right after it, with the same bounds, the checkbox with its label
+ * and state but no id: its child on Android, its next sibling on iOS. Without the move,
+ * `id:remember` finds the wrapper, which is never checked and has no text. Only the run of nodes
+ * that directly follow the wrapper in document order with exactly its bounds and visibility is
+ * looked at, stopping at one with an id of its own, and only inside the wrapper (Android) or its
+ * parent (iOS), so an id never moves to another branch of the screen.
+ */
+function liftWrapperIds(nodes: UiNode[], platform: Platform): void {
+  const parent = parentsOf(nodes);
+  const within = (i: number, root: number): boolean => {
+    const seen = new Set<number>();
+    for (let p = parent.get(i); p !== undefined && !seen.has(p); p = parent.get(p)) {
+      if (p === root) return true;
+      seen.add(p);
+    }
+    return false;
+  };
+  for (const w of nodes) {
+    if (!w.id || !bareWrapper(w, platform) || !(w.bounds.width > 0 && w.bounds.height > 0)) continue;
+    const scope = platform === 'ios' ? parent.get(w.index) : w.index;
+    if (scope === undefined) continue;
+    for (let i = w.index + 1; i < nodes.length; i++) {
+      const c = nodes[i]!;
+      if (!sameBounds(c.bounds, w.bounds) || c.visibleToUser !== w.visibleToUser || !within(c.index, scope)) break;
+      if (c.id) break;
+      if (c.text || c.label || c.hint || c.checked !== undefined || c.editable) {
+        c.id = w.id;
+        delete w.id;
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Empty the text, label and hint of a node that only repeats its parent: the same role, text,
+ * label, hint, bounds and state, and no id of its own. React Native's new architecture on iOS
+ * reports every `<Text>` as a text element with a text child exactly like it, so each line of
+ * text would be listed twice and match every selector twice. With its names gone the echo is an
+ * unnamed node marked `echo`: selectors, the element list, the validator and the replay cache see
+ * the text once, on the parent.
+ */
+function silenceEchoes(nodes: UiNode[]): void {
+  const byIndex = new Map(nodes.map((n) => [n.index, n]));
+  const echoes: UiNode[] = [];
+  for (const p of nodes) {
+    for (const ci of p.children) {
+      const c = byIndex.get(ci);
+      if (!c || c === p || !(c.text || c.label)) continue;
+      if (c.id !== undefined && c.id !== p.id) continue;
+      if (c.role !== p.role || c.text !== p.text || c.label !== p.label || c.hint !== p.hint) continue;
+      if (!sameBounds(c.bounds, p.bounds) || c.enabled !== p.enabled || c.visibleToUser !== p.visibleToUser) continue;
+      if (c.checked !== p.checked || !!c.editable !== !!p.editable || !!c.selected !== !!p.selected
+        || !!c.focused !== !!p.focused || !!c.clickable !== !!p.clickable || !!c.scrollable !== !!p.scrollable) continue;
+      echoes.push(c);
+    }
+  }
+  // Emptied after the scan, so a chain of three repeats empties both children against their names.
+  for (const c of echoes) { delete c.text; delete c.label; delete c.hint; delete c.id; c.echo = true; }
 }
 
 function flattenTree(node: Json, parentUuid: string | undefined, out: Json[]): string {

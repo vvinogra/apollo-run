@@ -1,0 +1,8 @@
+# The React Native sample app. Build it first (see README.md); app_file lets
+# `apollo-run run` install the build and use the replay cache.
+app:
+  android: app.apollo.rnsample
+  ios: app.apollo.rnsample
+app_file:
+  android: ../app/android/app/build/outputs/apk/release/app-release.apk
+  ios: ../app/ios/build/Build/Products/Release-iphonesimulator/ApolloRnSample.app

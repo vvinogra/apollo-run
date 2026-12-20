@@ -83,7 +83,7 @@ export function insideClickable(
   const out = new Set<number>();
   const seen = new Set<number>();
   const screenArea = screen ? screen.width * screen.height : 0;
-  const roots = hierarchy.filter((n) => n.clickable === true && !named(n)
+  const roots = hierarchy.filter((n) => n.clickable === true && !named(n) && !n.echo
     && !(screenArea > 0 && area(n) >= screenArea * MAX_CLICKABLE_AREA_SHARE));
   const stack = roots.flatMap((n) => n.children);
   while (stack.length > 0) {
@@ -102,14 +102,14 @@ export function insideClickable(
 }
 
 /**
- * Hidden (`visibleToUser: false`) and zero-size nodes are never listed.
+ * Hidden (`visibleToUser: false`), zero-size and echo nodes are never listed.
  * Planner: named elements that look interactive (finalrun kept only accessible images and buttons;
  * we also keep fields, toggles, scroll containers, clickable elements and the labels inside them).
  * Grounder: every visible element with something to match on, so the index answer is reliable.
  * iOS reports no clickable flag, so there interactivity is still guessed from the role.
  */
 export function keepNode(n: UiNode, mode: ObservationMode, ctx: { insideClickable?: boolean } = {}): boolean {
-  if (area(n) === 0 || n.visibleToUser === false) return false;
+  if (area(n) === 0 || n.visibleToUser === false || n.echo) return false;
   if (mode === 'planner') return named(n) && interactive(n, ctx.insideClickable);
   return named(n) || Boolean(n.id) || interactive(n, ctx.insideClickable);
 }

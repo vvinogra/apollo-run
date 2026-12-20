@@ -23,21 +23,17 @@ export const waitForTool = defineTool({
   name: 'wait_for',
   title: 'Wait for a log line, a request or an element',
   description:
-    'Wait until one condition holds on the host session\'s device, up to timeoutS (default 15, at most 60): `log`, a line of the ' +
-    'session app\'s device log holding this text (as logs reads it; every app\'s for a session without an app); `request`, a captured ' +
-    'request whose method or URL holds it (needs a session acquired with captureNetwork: true; the capture\'s live flows are read, ' +
-    'nothing restarts, and the wait is refused as soon as the capture stops); `element`, an element the element list shows whose text, label, hint or id holds it appears; `gone`, no element holds it any more. ' +
-    'Give exactly one. Only what happens after the call starts counts for log and request. Texts are compared case-insensitively ' +
-    'after masking, and what matched is returned masked. Returns matched, what matched (detail), the time it took and a fresh ' +
-    'observation (its [index] values are valid for act; the screenshot only with includeScreenshot). Not matched by the timeout is a ' +
-    `normal result, not an error. Read-only; needs no model or API key. ${appContent('what matched and the observation')}`,
+    'Wait, up to timeoutS, until one condition holds on the session\'s device: give exactly one of `log`, `request`, `element` and ' +
+    '`gone`. Only log lines and requests after the call starts count; texts are compared case-insensitively. Returns `matched`, ' +
+    'what matched (`detail`), the time it took and a fresh observation whose [index] values act takes. Running out of time is a ' +
+    `normal result (matched: false), not an error. Read-only. ${appContent('what matched and the observation')}`,
   input: z.object({
     session: SessionArg,
-    log: Text.optional().describe('Wait for a log line of the session app holding this text'),
-    request: Text.optional().describe('Wait for a request whose method or URL holds this text (captureNetwork sessions)'),
-    element: Text.optional().describe('Wait for an element whose text, label, hint or id holds this text'),
-    gone: Text.optional().describe('Wait until no element\'s text, label, hint or id holds this text'),
-    timeoutS: z.number().min(1).max(MAX_WAIT_S).optional().describe(`Seconds to wait at most (default ${DEFAULT_WAIT_S})`),
+    log: Text.optional().describe('A line of the session app\'s device log holds this text'),
+    request: Text.optional().describe('A captured request\'s method or URL holds this text (needs a session acquired with captureNetwork: true)'),
+    element: Text.optional().describe('An element of the element list holds this text in its text, label, hint or id'),
+    gone: Text.optional().describe('No element of the element list holds this text any more'),
+    timeoutS: z.number().min(1).max(MAX_WAIT_S).optional().describe(`Seconds to wait at most (default ${DEFAULT_WAIT_S}, at most ${MAX_WAIT_S})`),
     includeScreenshot: z.boolean().optional().describe('Also send the screenshot of the observation (default false)'),
   }),
   output: z.object({

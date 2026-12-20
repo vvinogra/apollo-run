@@ -26,12 +26,15 @@ function descriptions(schema: unknown, found: string[] = []): string[] {
   return found;
 }
 
-/** The variants of act's `action` argument as tools/list gives them, by action type. */
-function actionVariants(actSchema: Record<string, unknown>): Map<string, Record<string, unknown>> {
-  const action = (actSchema.properties as Record<string, Record<string, unknown>>).action!;
-  const variants = (action.oneOf ?? action.anyOf) as Record<string, unknown>[];
-  assert.ok(Array.isArray(variants) && variants.length > 0, 'act.action lists its variants');
-  return new Map(variants.map((v) => [((v.properties as Record<string, { const?: string }>).type!.const)!, v]));
+/** act's action catalog as tools/list gives it: the lines of the description of `action.type`, by action type. */
+function actionCatalogLines(actSchema: Record<string, unknown>): Map<string, string> {
+  const action = (actSchema.properties as Record<string, { properties?: Record<string, { enum?: string[]; description?: string }> }>).action!;
+  const type = action.properties!.type!;
+  assert.ok(Array.isArray(type.enum) && type.enum.length > 0, 'act.type lists the action types');
+  const lines = (type.description ?? '').split('\n').slice(1);
+  const catalog = new Map(lines.map((line) => [line.slice(0, line.indexOf(': ')), line.slice(line.indexOf(': ') + 2)]));
+  assert.deepEqual([...catalog.keys()], type.enum, 'one line per action type, in the enum\'s order');
+  return catalog;
 }
 
 // ---- 1. act: host descriptions ----
@@ -40,12 +43,12 @@ test('act: every action is described for a host agent, with no placeholder advic
   const w = await world(t);
   const { tools } = await w.client.listTools();
   const act = tools.find((tool) => tool.name === 'act')!;
-  const variants = actionVariants(act.inputSchema as Record<string, unknown>);
+  const catalog = actionCatalogLines(act.inputSchema as Record<string, unknown>);
   // The planner's catalog, action for action: a new one reaches the host with its own description.
-  assert.deepEqual([...variants.keys()].sort(), ACTION_VARIANTS.map((v) => v.shape.type.value).sort());
-  assert.deepEqual(Object.keys(HOST_ACTION_DESCRIPTIONS).sort(), [...variants.keys()].sort());
-  for (const [type, variant] of variants) {
-    assert.equal(variant.description, HOST_ACTION_DESCRIPTIONS[type as keyof typeof HOST_ACTION_DESCRIPTIONS], `${type}: the host description is what tools/list shows`);
+  assert.deepEqual([...catalog.keys()].sort(), ACTION_VARIANTS.map((v) => v.shape.type.value).sort());
+  assert.deepEqual(Object.keys(HOST_ACTION_DESCRIPTIONS).sort(), [...catalog.keys()].sort());
+  for (const [type, line] of catalog) {
+    assert.equal(line, HOST_ACTION_DESCRIPTIONS[type as keyof typeof HOST_ACTION_DESCRIPTIONS], `${type}: the host description is what tools/list shows`);
   }
   // Everything a host shows its model about act: the tool description and every description in its schema.
   const texts = [act.description ?? '', ...descriptions(act.inputSchema)];
@@ -182,7 +185,53 @@ test('list_tests: a cut list says how to narrow it; a whole one has no warning',
   assert.deepEqual(out.warnings, []);
 });
 
-// ---- 4. annotations ----
+// ---- 4. what the tools cost to load ----
+
+/**
+ * The bytes a host loads to offer the tools to its model: each tool's name, description and input
+ * schema, as tools/list sends them. The ceilings sit just above what the tools take now
+ * (36,441 bytes in all, 6,540 for act; 49,397 and 13,157 before the tool text was shortened; act's
+ * `actions` batch added 316).
+ */
+const MAX_TOOL_TEXT_BYTES = 36_500;
+const MAX_ACT_TEXT_BYTES = 6_600;
+
+test('the tools stay cheap to load: name, description and input schema fit a byte budget, for all tools and for act', async (t) => {
+  const w = await world(t);
+  const { tools } = await w.client.listTools();
+  const bytes = (value: unknown): number => Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value), 'utf8');
+  const loaded = (tool: (typeof tools)[number]): number => bytes(tool.name) + bytes(tool.description ?? '') + bytes(tool.inputSchema);
+  const how = 'shorten the tool text (descriptions and argument descriptions), or raise the ceiling in tool-text.test.ts on purpose';
+  const all = tools.reduce((sum, tool) => sum + loaded(tool), 0);
+  const largest = [...tools].sort((a, b) => loaded(b) - loaded(a)).slice(0, 5).map((tool) => `${tool.name} ${loaded(tool)}`).join(', ');
+  assert.ok(all <= MAX_TOOL_TEXT_BYTES, `the tools take ${all} bytes to load, over the ${MAX_TOOL_TEXT_BYTES} byte budget (largest: ${largest}): ${how}`);
+  const act = loaded(tools.find((tool) => tool.name === 'act')!);
+  assert.ok(act <= MAX_ACT_TEXT_BYTES, `act takes ${act} bytes to load, over its ${MAX_ACT_TEXT_BYTES} byte budget: ${how}`);
+  // A ceiling far above the tools is no budget: lower it when the text gets shorter.
+  assert.ok(all > MAX_TOOL_TEXT_BYTES * 0.9, `the tools take ${all} bytes: lower MAX_TOOL_TEXT_BYTES (${MAX_TOOL_TEXT_BYTES}) to just above it`);
+  assert.ok(act > MAX_ACT_TEXT_BYTES * 0.9, `act takes ${act} bytes: lower MAX_ACT_TEXT_BYTES (${MAX_ACT_TEXT_BYTES}) to just above it`);
+});
+
+test('output schemas carry no descriptions: a field is named for what it holds, and the tool description says the rest', async (t) => {
+  const w = await world(t);
+  const { tools } = await w.client.listTools();
+  for (const tool of tools) assert.deepEqual(descriptions(tool.outputSchema), [], tool.name);
+});
+
+test('the policy is in the refusal, not in every description: only a tool or argument behind an opt-in names it', async (t) => {
+  const w = await world(t);
+  const { tools } = await w.client.listTools();
+  for (const tool of tools) {
+    const texts = [tool.description ?? '', ...descriptions(tool.inputSchema)];
+    for (const text of texts) {
+      assert.doesNotMatch(text, /user-level config|allow: list/, `${tool.name}: where an opt-in is set is said by the refusal`);
+      assert.doesNotMatch(text, /no model|API key/i, `${tool.name}: the server instructions say once that host mode needs no model`);
+    }
+  }
+  assert.match(w.client.getInstructions() ?? '', /To drive a device yourself \(no apollo model or API key needed\)/);
+});
+
+// ---- 5. annotations ----
 
 type Row = [readOnly: boolean, destructive: boolean, idempotent: boolean, openWorld: boolean, why: string];
 const R = true; // read-only

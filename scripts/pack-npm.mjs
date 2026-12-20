@@ -4,11 +4,22 @@
 // The workspace packages (`@apollo-run/*`) stay private: the `@apollo-run` scope on npm
 // is not owned by this project , so nothing here may ever install them from
 // the registry. Instead the CLI and every workspace package it uses are bundled
-// into one file, dist/bin.js. Third-party dependencies stay external and are
-// pinned in the package's own dependencies to the exact versions the lockfile tested.
-// Runtime assets that the code finds relative to its own file sit next to dist/:
+// into dist/: bin.js and the chunks it loads. Third-party dependencies stay
+// external and are pinned in the package's own dependencies to the exact versions
+// the lockfile tested.
 //
-//   dist/bin.js        the CLI (bin `apollo-run`), from packages/cli
+// The bundle is split at every dynamic import(), so a command loads only its own
+// chunks and the dependencies they import. What dist/bin.js loads before it runs
+// must be Node's own modules: `--version`, `--help` and a usage error load no
+// third-party package (packing fails otherwise, see scripts/bundle-graph.mjs).
+// Every chunk sits in dist/ itself, next to bin.js, never in a folder below it:
+// the code finds its runtime assets relative to its own file, and those sit next
+// to dist/:
+//
+//   dist/bin.js        the CLI's entry (bin `apollo-run`), from packages/cli
+//   dist/<name>-<hash>.js  the rest of the code, named after what a chunk holds: the module a
+//                      dynamic import() loads (run-command, mcp), its one module (help, args)
+//                      or the workspace package most of its code comes from (runner, devices)
 //   dist/app/          the report viewer's browser modules (packages/report-web)
 //   static/            the report viewer's page and CSS
 //   prompts/           the agent prompts (packages/agent)
@@ -30,6 +41,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statS
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { describeEager, eagerExternals } from './bundle-graph.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { values: args } = parseArgs({
@@ -49,16 +61,21 @@ function fail(message) {
 const entry = path.join(root, 'packages/cli/dist/bin.js');
 if (!existsSync(entry)) fail('packages/cli/dist/bin.js is missing: run `npm run build` first');
 
+const dist = path.join(out, 'dist');
 rmSync(out, { recursive: true, force: true });
-mkdirSync(path.join(out, 'dist'), { recursive: true });
+mkdirSync(dist, { recursive: true });
 
 // 1. Bundle. `@apollo-run/*` resolve through the workspace links; every other bare import stays external.
+// Splitting makes a chunk of each module a dynamic import() loads and of the code two of them share.
 const isWorkspace = (spec) => spec === '@apollo-run' || spec.startsWith('@apollo-run/');
 const externals = new Set();
 const result = await build({
+  absWorkingDir: root,
   entryPoints: [entry],
-  outfile: path.join(out, 'dist/bin.js'),
+  outdir: dist,
   bundle: true,
+  splitting: true,
+  write: false,
   platform: 'node',
   format: 'esm',
   target: 'node22',
@@ -82,13 +99,84 @@ function packageName(spec) {
   return spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
 }
 
+// esbuild calls a chunk `chunk-<hash>.js`, or `<name>-<hash>.js` after the file an import() loads
+// (`dist-<hash>.js` for a package's dist/index.js). Name each after what it holds instead, so a stack
+// trace reads `dist/devices-<hash>.js`. The hash is esbuild's, of the chunk's content: the same code, the same name.
+const entryModule = path.relative(root, entry).split(path.sep).join('/');
+const names = new Map();
+for (const [key, output] of Object.entries(result.metafile.outputs)) {
+  const given = path.basename(key);
+  if (output.entryPoint === entryModule) {
+    names.set(given, 'bin.js');
+    continue;
+  }
+  const hash = /-([0-9A-Z]{8})\.js$/.exec(given)?.[1];
+  if (!hash) fail(`esbuild named a chunk ${given}: expected <name>-<hash>.js`);
+  names.set(given, `${chunkLabel(output)}-${hash}.js`);
+}
+if (new Set(names.values()).size !== names.size || [...names.values()].filter((n) => n === 'bin.js').length !== 1) fail('the chunk names are not unique');
+
+/** `packages/spec/dist/index.js` is spec, `packages/cli/dist/run-command.js` run-command, `packages/devices/dist/grpc/client.js` devices-client. */
+function moduleLabel(file) {
+  const m = /^packages\/([^/]+)\/dist\/(.+)\.js$/.exec(file);
+  if (!m) return 'chunk';
+  const stem = m[2].split('/').filter((part) => part !== 'index').pop();
+  return [m[1] === 'cli' && stem ? '' : m[1], stem].filter(Boolean).join('-').replace(/[^0-9A-Za-z_-]/g, '-');
+}
+
+/** What a chunk is named after: the module an import() loads, its one module, or the workspace package most of its code is from. */
+function chunkLabel(output) {
+  if (output.entryPoint) return moduleLabel(output.entryPoint);
+  const sources = Object.entries(output.inputs).filter(([, input]) => input.bytesInOutput > 0);
+  if (sources.length === 1) return moduleLabel(sources[0][0]);
+  const bytes = new Map();
+  for (const [file, input] of sources) {
+    const pkg = /^packages\/([^/]+)\//.exec(file)?.[1] ?? 'chunk';
+    bytes.set(pkg, (bytes.get(pkg) ?? 0) + input.bytesInOutput);
+  }
+  return [...bytes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? 'chunk';
+}
+
+// The chunks under those names, with the imports between them renamed too. All are files of one
+// folder, dist/ (see the top of this file).
+if (new Set(Object.keys(result.metafile.outputs).map((key) => path.dirname(key))).size !== 1) fail('esbuild put a chunk outside dist/');
+const renamed = [...names.keys()].filter((name) => names.get(name) !== name);
+const specifier = new RegExp(`(["'])\\./(${renamed.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\1`, 'g');
+const chunks = new Map();
+for (const file of result.outputFiles) {
+  const name = names.get(path.basename(file.path));
+  if (!name || chunks.has(name)) fail(`unexpected bundle output: ${file.path}`);
+  const text = renamed.length ? file.text.replace(specifier, (_, quote, old) => `${quote}./${names.get(old)}${quote}`) : file.text;
+  const stale = renamed.find((old) => text.includes(old));
+  if (stale) fail(`${name} still names the chunk ${stale}`);
+  chunks.set(name, text);
+}
+if (chunks.size !== names.size) fail('esbuild wrote fewer files than its metafile lists');
+
 // esbuild keeps the entry's `#!/usr/bin/env node`.
-const bin = path.join(out, 'dist/bin.js');
-if (!readFileSync(bin, 'utf8').startsWith('#!')) fail('the bundle lost its #! line');
+if (!chunks.get('bin.js')?.startsWith('#!')) fail('the bundle lost its #! line');
 
 // A workspace package that leaked through as an import would make npm fetch `@apollo-run/*` from the registry.
-const leaked = [...readFileSync(bin, 'utf8').matchAll(/(?:from\s*|import\s*\(\s*)["'](@apollo-run\/[^"']+)["']/g)].map((m) => m[1]);
+const leaked = [...chunks.values()].flatMap((text) => [...text.matchAll(/(?:from\s*|import\s*\(\s*)["'](@apollo-run\/[^"']+)["']/g)].map((m) => m[1]));
 if (leaked.length) fail(`the bundle still imports workspace packages: ${[...new Set(leaked)].join(', ')}`);
+
+// The start-up rule: what dist/bin.js loads before it runs (its static imports, and theirs) is Node's
+// own modules only. The metafile, with the chunks under the names they ship with:
+const shipped = (key) => `dist/${names.get(path.basename(key))}`;
+const metafile = {
+  inputs: result.metafile.inputs,
+  outputs: Object.fromEntries(Object.entries(result.metafile.outputs).map(([key, output]) => [
+    shipped(key),
+    { ...output, imports: output.imports.map((imp) => (imp.external ? imp : { ...imp, path: shipped(imp.path) })) },
+  ])),
+};
+const eager = eagerExternals(metafile, 'dist/bin.js');
+if (eager.length) {
+  fail(`dist/bin.js would load third-party packages before it runs, on every start (--version, --help, a mistyped flag):
+${eager.map(describeEager).join('\n')}
+Load each with import() in the command that needs it, as packages/cli/src/main.ts does.`);
+}
+for (const [name, text] of chunks) writeFileSync(path.join(dist, name), text, { mode: name === 'bin.js' ? 0o755 : 0o644 });
 
 // 2. Dependencies: the externals the bundle imports, at the versions installed (and tested) here.
 const builtins = new Set((await import('node:module')).builtinModules);
@@ -149,7 +237,7 @@ for (const input of Object.keys(result.metafile.inputs)) {
 const notice = readFileSync(path.join(root, 'NOTICE'), 'utf8').trimEnd();
 writeFileSync(path.join(out, 'NOTICE'), `${notice}
 
-dist/bin.js bundles code from the files below (in the apollo-run repository,
+The files in dist/ bundle code from the files below (in the apollo-run repository,
 https://github.com/vvinogra/apollo-run). Their original headers follow.
 ${ported.map((p) => `\n--- ${p.file}\n${p.header.join('\n')}`).join('\n')}
 `);
@@ -194,6 +282,7 @@ function walk(dir) {
     return e.isFile() ? [p] : [];
   });
 }
-console.log(`apollo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files, ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
+for (const name of chunks.keys()) if (!inTarball.has(`dist/${name}`)) fail(`npm pack would leave out dist/${name}, a part of the bundle`);
+console.log(`apollo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files (dist/bin.js and ${chunks.size - 1} chunks), ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
 if (!readdirSync(path.join(out, 'skills')).length) fail('no skills copied');
 if (!inTarball.has('schemas/summary.v2.schema.json')) fail('the summary.json schema (schemas/summary.v2.schema.json) is not in the package');

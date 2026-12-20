@@ -26,23 +26,19 @@ export const appStateTool = defineTool({
   name: 'app_state',
   title: 'Read the host session app\'s own data',
   description:
-    'Read (never write) the session app\'s data, to check what it stored: kind "files" lists a path of its data directory ' +
-    '(default the directory itself); "prefs" returns preference keys and values (Android: every shared_prefs/*.xml, or the one ' +
-    'path names; iOS: Library/Preferences/<bundle id>.plist, or the plist path names); "file" returns a text file (maxBytes, default ' +
-    `${DEFAULT_APP_STATE_BYTES / 1024} KiB); "db" copies a SQLite database (path; on Android a bare name is under databases/) and runs ` +
-    'one read-only query on the copy: a single SELECT, WITH ... SELECT or PRAGMA table_info(<table>), anything else is refused ' +
-    `(default: list its tables; at most ${MAX_DB_ROWS} rows). Paths are relative to the app's data directory, without "..". ` +
-    'Android uses run-as and needs a debuggable build of the app; on iOS it reads a simulator\'s data container (not a real ' +
-    'iPhone). Values are masked: env secret values, tokens, and the value of every key or column whose name looks secret ' +
-    '(token, password, session id...). When a result is cut (truncated), warnings says which parameter gets the rest. ' +
-    `Read-only; needs no model. ${appContent('file names, values, text and rows')}`,
+    'Read (never write) what the session\'s app stored. `kind` files lists a directory of its data directory (default: the ' +
+    'directory itself); prefs returns preference keys and values (default: all of them); file returns a text file; db runs one ' +
+    'read-only query on a copy of a SQLite database (a SELECT, WITH ... SELECT or PRAGMA table_info(<table>); default: list its ' +
+    'tables). Android needs a debuggable build of the app; on iOS only a simulator is read. Secret values, and the values of ' +
+    'keys and columns whose name looks secret, are masked. When a result is cut, warnings says which parameter gets the rest. ' +
+    `Read-only. ${appContent('file names, values, text and rows')}`,
   input: z.object({
     session: SessionArg,
-    kind: z.enum(APP_STATE_KINDS).describe('files, prefs, file or db'),
-    path: z.string().min(1).max(512).optional().describe('Relative to the app\'s data directory (e.g. shared_prefs/auth.xml, files/log.txt, databases/app.db); for prefs a preferences file name'),
+    kind: z.enum(APP_STATE_KINDS),
+    path: z.string().min(1).max(512).optional().describe('Relative to the app\'s data directory, without "..": e.g. shared_prefs/auth.xml, files/log.txt, databases/app.db (Android: a bare database name is under databases/)'),
     query: z.string().min(1).max(4000).optional().describe('kind db: one read-only SQL statement'),
     maxBytes: z.number().int().min(1).max(MAX_APP_STATE_BYTES).optional().describe(`kind file: at most this many bytes (default ${DEFAULT_APP_STATE_BYTES})`),
-    limit: z.number().int().min(1).max(MAX_DB_ROWS).optional().describe(`kind db: at most this many rows (default ${DEFAULT_DB_ROWS})`),
+    limit: z.number().int().min(1).max(MAX_DB_ROWS).optional().describe(`kind db: at most this many rows (default ${DEFAULT_DB_ROWS}, at most ${MAX_DB_ROWS})`),
   }),
   output: z.object({
     session: z.string(),
@@ -84,10 +80,9 @@ export const perfTool = defineTool({
   name: 'perf',
   title: 'Frame statistics and memory of the host session app',
   description:
-    'The session app\'s rendering and memory. Android: frames rendered, janky frames and their share, 50th/90th/95th/99th ' +
-    'percentile frame times (dumpsys gfxinfo), and total PSS memory in KB (dumpsys meminfo). iOS simulator: memory only (the ' +
-    'app process\'s physical footprint when vmmap can read it, and its RSS, which overstates it); frames is null. `since` says whether the frames count from the last reset or the app\'s start. To ' +
-    'measure an interaction: perf with reset: true, act (scroll, open a screen), then perf. Needs no model.',
+    'The session app\'s rendering and memory. Android: frames rendered, janky frames and their share, frame-time percentiles, ' +
+    'and total PSS memory in KB. iOS simulator: memory only (frames is null). To measure an interaction: perf with reset: true, ' +
+    'act (scroll, open a screen), then perf.',
   input: z.object({
     session: SessionArg,
     reset: z.boolean().optional().describe('Clear the frame statistics first; the result is the new baseline (default false)'),

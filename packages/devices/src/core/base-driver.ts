@@ -203,9 +203,17 @@ export abstract class GrpcDriverBase implements Driver {
    */
   protected abstract assertLaunchable(appId: string): void;
 
-  async observe(signal?: AbortSignal): Promise<Observation> {
+  observe(signal?: AbortSignal): Promise<Observation> {
+    return this.observeWith(this.quality, signal);
+  }
+
+  observeAtQuality(quality: number, signal?: AbortSignal): Promise<Observation> {
+    return this.observeWith(Number.isFinite(quality) ? Math.min(100, Math.max(1, Math.round(quality))) : this.quality, signal);
+  }
+
+  private async observeWith(quality: number, signal?: AbortSignal): Promise<Observation> {
     signal = this.withLease(signal);
-    const res = await this.read('getScreenshotAndHierarchy', { quality: this.quality }, { timeoutMs: OBSERVE_TIMEOUT_MS, signal });
+    const res = await this.read('getScreenshotAndHierarchy', { quality }, { timeoutMs: OBSERVE_TIMEOUT_MS, signal });
     return this.toObservation(res, 'observe');
   }
 

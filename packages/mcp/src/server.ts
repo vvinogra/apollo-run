@@ -79,7 +79,8 @@ const INSTRUCTIONS =
   'Poll it with `get_run` (waitS waits for progress), cancel it with `stop_run`. ' +
   '`inspect_trace` shows what happened in a test of a run, step by step (by default its first step that did not pass, with the screen it saw). ' +
   'To drive a device yourself (no apollo model or API key needed): `list_devices`, `acquire_device` for a session, then `observe` ' +
-  '(element list and screenshot) and `act` (one action, an element by its [index] or a point), and `release_device` when done. ' +
+  '(the element list, and the screenshot when it helps) and `act` (one action, an element by its [index] or a point), and ' +
+  '`release_device` when done. ' +
   `${APP_CONTENT_INSTRUCTION} ` +
   'When a run or a device fails for a setup reason (no device, adb or Xcode missing, a key unset), `diagnose` says what is wrong and how to fix it. ' +
   `A failed call's text starts with a code: ${TOOL_ERROR_CODES.join(', ')} (busy: wait and retry; invalid or not_found: fix the call; ` +

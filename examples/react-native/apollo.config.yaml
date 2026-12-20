@@ -1,0 +1,4 @@
+# A workspace for the React Native sample app in ./app (see README.md).
+paths:
+  tests: tests
+  env: env

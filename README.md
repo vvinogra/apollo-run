@@ -38,7 +38,7 @@ Your agent can work in two ways, and it picks whichever fits the task. In host m
 | --- | --- |
 | `list_devices` | Lists devices and simulators, whether they are ready, and who is using them |
 | `acquire_device` | Leases a device for the session and starts capturing logs (and network traffic, if asked) |
-| `observe` | Returns the screen as a numbered list of elements, plus a screenshot |
+| `observe` | Returns the screen as a numbered list of elements, with a screenshot when it helps |
 | `act` | Performs one action: tap, type, swipe, back, launch. Anything beyond your app needs your opt-in |
 | `wait_for` | Waits up to 60 s for a log line, a request, or an element to appear or go away |
 | `logs` | Returns the app's own log lines, with crashes and ANRs pulled out and secrets masked |
@@ -109,6 +109,7 @@ apollo-run report              # opens the results in the report viewer
 - [QA testing](docs/testing.md): the test format, the CLI and CI
 - [How it works](docs/how-it-works.md): the system from a YAML test to the reports
 - [How it compares](docs/comparison.md) to Maestro, Appium and other tools
+- [Flutter and React Native](docs/flutter-and-react-native.md): ids, custom-drawn widgets, builds, with sample apps
 - [iOS real devices](docs/ios-real-devices.md): signing the runner for an iPhone or iPad
 - [CLI reference](packages/cli/README.md), [MCP reference](packages/mcp/README.md), [drivers](drivers/README.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)

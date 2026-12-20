@@ -206,6 +206,10 @@ path itself, or any link inside an `.app` directory), and an unreadable file onl
 for that platform. Without `app_file` for a platform the replay cache is written but never read
 there, and steps recorded without it are not reused once it is set (the hash changes the key).
 
+`app:` may be left out for a platform whose `app_file:` is set: `apollo-run run` and the MCP host
+session read the id from the build (the APK's package name, the bundle id in the `.app` or
+`.ipa`'s `Info.plist`). With both set, the install checks that the build is that app.
+
 `symbols:` names the build's debug symbols per platform, resolved like `app_file`: Android the
 R8 / ProGuard `mapping.txt`, iOS the `<App>.app.dSYM` directory. The MCP host agent's `logs` maps
 crash stack traces back to the original classes, methods and lines with them (iOS through `atos`,

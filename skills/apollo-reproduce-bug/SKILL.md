@@ -1,6 +1,6 @@
 ---
 name: apollo-reproduce-bug
-description: Reproduce a mobile app bug yourself on a real device, emulator or simulator through the apollo MCP server's host-mode tools (acquire_device, observe, act, wait_for, logs, network, network_fault, app_state, perf, ui_tree), find where it comes from, keep it as a regression test with save_as_test, and hand over a recording and a Markdown bug report (record, export_report). Use for "reproduce this bug report", "why does the app crash when ...", "find out what the app does on this screen", or to turn a bug report into a failing apollo test before fixing it.
+description: Reproduce a mobile app bug yourself on a real device, emulator or simulator through the apollo MCP server's host-mode tools (acquire_device, observe, act, wait_for, logs, network, network_fault, app_state, perf, ui_tree), find where it comes from, keep it as a regression test with save_as_test, and hand over a recording and a Markdown bug report (record, export_bug_report). Use for "reproduce this bug report", "why does the app crash when ...", "find out what the app does on this screen", or to turn a bug report into a failing apollo test before fixing it.
 license: Apache-2.0
 ---
 
@@ -42,7 +42,7 @@ run them, **apollo-use-cli**.
 
 1. Read the bug report: the steps, the expected and the actual result, the platform and build.
 2. `list_devices` to see what is free. Pick the platform the report names.
-3. `acquire_device { env, platform | deviceId, app, captureNetwork }` (`app` only when the env names
+3. `acquire_device { env, platform | device, app, captureNetwork }` (`app` only when the env names
    several apps). Its result's `allowed` lists the user's opt-ins for this session. Pass
    `captureNetwork: true` when the bug may involve the backend: a wrong value, an error banner, a
    spinner that never ends, an empty list. It routes the device through a local proxy for the
@@ -54,7 +54,7 @@ run them, **apollo-use-cli**.
    fit the device, and works only for a session app that a workspace env names (not a system app).
    For a release build, pass `symbols` (its `mapping.txt` or `.app.dSYM`, inside the workspace) so
    crashes come back with real class, method and line names.
-5. To hand over a video of the reproduction, `record { session, action: "start" }` before the
+5. To hand over a video of the reproduction, `record { session, command: "start" }` before the
    steps (not on a real iPhone). The video is not masked, so don't record while secret values are
    on screen.
 
@@ -128,8 +128,9 @@ fails now and passes once the bug is fixed:
 
 1. `save_as_test { name, file, dryRun: true }` lists the recorded steps with their numbers.
 2. Pick the steps that reproduce the bug (`steps: [...]`, leave out exploration and dead ends) and
-   add `visible` / `notVisible` texts for the expected end state, for example `notVisible:
-   ["Something went wrong"]` or `visible: ["Order placed"]`.
+   add `assert` checks for the expected end state, in the test YAML's `assert:` shape, for example
+   `assert: [{ "not_visible": "Something went wrong" }]` or
+   `assert: [{ "text_equals": { "target": "Total", "value": "$18.00" } }]`.
    Read the dryRun YAML before writing: only env secrets are masked, so a password, token or
    personal value you typed (a test account from the chat) is still there as a literal. Leave those
    steps out with `steps: [...]`; never write a typed credential to a file, not even to edit it
@@ -141,8 +142,8 @@ fails now and passes once the bug is fixed:
 4. Read the warnings: masked values stay `***` (replace them with `${secrets.*}` placeholders in the
    file), and steps that held placeholders were left out of it (add them back by hand). See
    **apollo-generate-test** for placeholders.
-5. If you started a recording, `record { session, action: "stop" }`; it returns the video's path.
-6. `export_report { session, title }` writes one Markdown bug report under `.apollo/reports/`:
+5. If you started a recording, `record { session, command: "stop" }`; it returns the video's path.
+6. `export_bug_report { session, title }` writes one Markdown bug report under `.apollo/reports/`:
    device and build, steps, crashes, warning and error lines, failed requests (injected ones
    marked), recordings, a final screenshot and the test YAML, all masked. Do this before you
    release the device; the report is what you hand to the user or attach to the issue.
@@ -175,7 +176,7 @@ Tell the user, briefly:
 - whether it reproduced, on which device and build;
 - the steps, and the evidence (crash trace, failed request, log lines) with the cause in code;
 - the saved test's path and that it fails until the bug is fixed;
-- the bug report's path from `export_report`, and the recording's, if you made one;
+- the bug report's path from `export_bug_report`, and the recording's, if you made one;
 - what you could not do (an opt-in you did not have, a platform without a device).
 
 Then `release_device`. To fix the bug, continue with **apollo-fix-app**.

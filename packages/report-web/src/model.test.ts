@@ -101,7 +101,7 @@ test('parseSummary reads what runSummaryJson writes', () => {
 test('parseSummary refuses other JSON and cleans bad fields', () => {
   assert.equal(parseSummary(null), undefined);
   assert.equal(parseSummary([]), undefined);
-  assert.equal(parseSummary({ schemaVersion: 2, tests: [] }), undefined);
+  assert.equal(parseSummary({ schemaVersion: 3, tests: [] }), undefined);
   assert.equal(parseSummary({ schemaVersion: 1 }), undefined);
   const s = parseSummary({ schemaVersion: 1, totals: { tests: -1, passed: 'x' }, tests: [{ id: 'a', status: 'weird', artifacts: ['x', 3], durationMs: 'NaN' }, { name: 'no id' }, 7] });
   assert.ok(s);

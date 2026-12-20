@@ -19,8 +19,8 @@ This page is the user guide. The reference for every tool, argument and limit is
 ## Set it up
 
 ```bash
-npm install -g apollo-run                               # once per machine
-apollo-run init --android com.acme.shop                     # in your app's repo: .apollo/ with an env file
+npm install -g apollo-run                                   # once per machine
+apollo-run init                                             # in your app's repo: finds your app ids, writes .apollo/
 apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
@@ -58,7 +58,6 @@ server needs in the entry's `env`:
 
 | Variable | Needed for |
 | --- | --- |
-| `APOLLO_ALLOW_HELPER_INSTALL=1` | Lets apollo install its driver on the device the first time. Both modes drive the device through that driver. |
 | Your provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) | Mode 1 only: apollo's own agent runs your YAML tests. Mode 2 needs no key. |
 
 A key in `env` is stored in plain text in that config file. If you'd rather not, use mode 2 only.
@@ -73,7 +72,7 @@ the driver, the models config and keys, and says how to fix each problem.
 | Who decides each tap | apollo's agent, with the model you configured | Your coding agent, with its own model |
 | API key and budget | Your provider key; each run is capped (20 USD by default) | None. apollo calls no model |
 | Good for | Writing a test and running it, running a suite after a change, finding out why a test fails | Reproducing a bug, exploring a screen, checking a fix by hand, turning what was done into a test |
-| Main tools | `run_test`, `get_run`, `inspect_trace` | `acquire_device`, `observe`, `act`, `release_device` |
+| Main tools | `run_tests`, `get_run`, `inspect_trace` | `acquire_device`, `observe`, `act`, `release_device` |
 
 You don't pick a mode in the config: both are always there, and the agent uses whichever fits the
 task. A typical session uses both: drive the device to find a bug, save it as a test, fix the code,
@@ -86,7 +85,7 @@ then run the test.
 | Tool | What it does |
 | --- | --- |
 | `list_tests` | The workspace's tests, suites, and files that don't compile |
-| `run_test`, `run_suite` | Start a run in the background and return its id at once |
+| `run_tests` | Start a run of a suite, some tests or every test, in the background, and return its id at once |
 | `get_run` | A run's progress and per-test verdicts; `waitS` waits for it to end |
 | `stop_run` | Cancel a run; the current step ends and the reports are written |
 | `inspect_trace` | One test attempt step by step: what the agent saw, did and why, cost, and the screenshot |
@@ -109,10 +108,15 @@ then run the test.
 | `install_app` | Install a new build of the app (checked to be the same app), then relaunch it. `symbols` names the build's mapping file or dSYM |
 | `record` | Start and stop a screen recording of the device, saved under `.apollo/recordings/` |
 | `save_as_test` | Write what this session did as a YAML test, with `assert:` checks you name |
-| `export_report` | Write the session as one Markdown bug report under `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML, all masked |
+| `export_bug_report` | Write the session as one Markdown bug report under `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML, all masked |
 | `release_device` | Give the device back |
 
 **Both:** `diagnose` (what's missing on this machine and how to fix it) and `version`.
+
+When a call fails, its message starts with a code that says what to do: `busy` (wait and retry),
+`invalid` or `not_found` (fix the call), `not_allowed`, `no_device` or `unavailable` (something
+only you can change: an opt-in, a device, a tool), `refused` (do what the message says first) or
+`failed`.
 
 ## Skills
 
@@ -143,7 +147,7 @@ observe { session }
 act { session, action: { type: "tap", target: { index: 3 } } }
 act { session, action: { type: "tap", target: { index: 9 } } }
 act { session, action: { type: "input_text", target: { index: 5 }, text: "SAVE10" } }
-record { session, action: "start" }
+record { session, command: "start" }
 act { session, action: { type: "tap", target: { index: 6 } } }      # "Apply"
   → leftApp: the app is gone from the foreground
 logs { session }
@@ -153,9 +157,9 @@ network { session }
 save_as_test { session, name: "Apply a promo code", file: "checkout/promo-code.yaml",
                visible: ["Discount"] }
   → .apollo/tests/checkout/promo-code.yaml written (5 steps, 1 check)
-record { session, action: "stop" }
+record { session, command: "stop" }
   → .apollo/recordings/hs-7f3a91c2-1.mp4
-export_report { session, title: "Crash applying a promo code" }
+export_bug_report { session, title: "Crash applying a promo code" }
   → .apollo/reports/2026-12-20-crash-applying-a-promo-code.md
 ```
 
@@ -168,7 +172,7 @@ install_app { session }                       # the env's app_file, checked to b
 wait_for { session, element: "Discount" }  → matched after 0.8 s: [11] Text "Discount -10%"
 logs { session }                           → no crashes
 release_device { session }
-run_test { tests: ["checkout/promo-code.yaml"], waitS: 300 }
+run_tests { tests: ["checkout/promo-code.yaml"], waitS: 300 }
   → passed
 ```
 
@@ -178,7 +182,7 @@ in `.apollo/tests/` that runs in CI from now on.
 ## Crash symbols
 
 A release build's crash trace is obfuscated (Android, R8 / ProGuard) or shows only addresses (iOS).
-`logs` and `export_report` map crashes back to class, method, file and line when they know the
+`logs` and `export_bug_report` map crashes back to class, method, file and line when they know the
 build's symbols, so the agent can jump straight to the source. They look, in this order:
 
 1. `install_app { file, symbols }`: the symbols of the build the agent just installed, a path
@@ -216,7 +220,7 @@ time, money or a device:
 | `adb logcat` is every app's noise, and it may hold tokens and passwords. | `logs` keeps your app's lines, pulls crashes and ANRs out with their stack traces, and masks your env secrets, bearer tokens and JWTs. |
 | Seeing the app's requests means setting up a proxy and a certificate by hand, and cleaning up after. | `acquire_device { captureNetwork: true }` sets up `mitmdump` with a private certificate. `network` lists the requests with tokens redacted. Release resets the proxy and deletes the certificate. |
 | Android and iOS need different commands and different tools. | The same tools and the same actions work on Android emulators and phones, iOS simulators and real iPhones. A few things differ by platform: network capture on iOS needs an opt-in and some setup, biometrics need an emulator or simulator, real iPhones can't set permissions or be recorded, and frame statistics are Android only. |
-| When the bug is found, the steps live only in the chat. | `save_as_test` turns the session into a YAML test that runs in CI, and `run_test` proves the fix. |
+| When the bug is found, the steps live only in the chat. | `save_as_test` turns the session into a YAML test that runs in CI, and `run_tests` proves the fix. |
 | Output is unbounded: one dump can fill the agent's context. | Every result has a size limit, and the screenshot is left out when a secret is on screen. |
 
 Generic "phone control" MCP servers that only expose tap, type and screenshot solve the first row
@@ -231,10 +235,13 @@ project grants nothing:
 
 ```yaml
 allow: [clear-state, deep-links]   # what act may do beyond tapping inside the app
-mcp:
+limits:                            # apollo-run run and the MCP server; flags and tool arguments may only lower them
   max_run_cost_usd: 20             # the most one run may spend (and its default)
-  max_server_cost_usd: 100         # all runs of one server together
-  max_concurrent_runs: 1
+  max_cost_usd: 1                  # cap on each test's cost
+  timeout_s: 600                   # cap on each test's time limit
+  max_actions: 200                 # cap on each test's device actions
+  max_server_cost_usd: 100         # MCP server: all its runs together
+  max_concurrent_runs: 1           # MCP server: runs at once
 ```
 
 The opt-in names are `clear-state`, `device-settings`, `biometrics`, `deep-links`,
@@ -253,4 +260,4 @@ masks secret-looking values, needs a debuggable build on Android, and works on i
 real iPhones. Screen recordings are not masked: whatever the screen shows is in the video.
 
 Host mode never types secrets: an action with `${secrets.*}` is refused. Tests that log in with
-secrets run through `run_test`, which keeps the values away from the model.
+secrets run through `run_tests`, which keeps the values away from the model.

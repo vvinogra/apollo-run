@@ -3,7 +3,7 @@
  * Android driver APKs, the iOS runner bundle), and the manifest the driver
  * build scripts write next to them (`apollo-checksums.json`, mapping the
  * artifact's file name to its SHA-256). See artemis #119: a helper is only
- * installed with consent and after its checksum matches.
+ * installed after its checksum matches.
  *
  * A file hashes to its plain SHA-256. A directory (an `.app` bundle) hashes to
  * the SHA-256 of the lines `<sha256 of file>  <relative path>\n` for every
@@ -114,11 +114,6 @@ function copyTree(src: string, dest: string): void {
 
 export interface HelperInstallOptions {
   /**
-   * Explicit consent to install apollo-run's helper on the device.
-   * Default: `APOLLO_ALLOW_HELPER_INSTALL=1` in the environment.
-   */
-  consent?: boolean;
-  /**
    * Install a helper that has no pinned checksum (a local dev build without
    * `apollo-checksums.json`). Off unless set; default:
    * `APOLLO_ALLOW_UNVERIFIED_HELPERS=1`. A mismatching checksum always fails.
@@ -129,11 +124,11 @@ export interface HelperInstallOptions {
 const truthy = (v: string | undefined): boolean => v === '1' || v === 'true';
 
 export function helperInstallFromEnv(env: NodeJS.ProcessEnv = process.env): Required<HelperInstallOptions> {
-  return { consent: truthy(env['APOLLO_ALLOW_HELPER_INSTALL']), allowUnverified: truthy(env['APOLLO_ALLOW_UNVERIFIED_HELPERS']) };
+  return { allowUnverified: truthy(env['APOLLO_ALLOW_UNVERIFIED_HELPERS']) };
 }
 
 /**
- * Install one helper: consent first, then the checksum, then `install`.
+ * Install one helper: only our own, then the checksum, then `install`.
  * With a pinned checksum, the artifact is copied to a private temp dir, the
  * copy is hashed (files through InstallPolicy.installVerified, an `.app`
  * directory with the tree hash) and the copy is installed, so the artifact

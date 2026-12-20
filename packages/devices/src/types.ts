@@ -308,7 +308,13 @@ export interface ReleaseOptions {
   reset?: boolean;
 }
 
-export interface DeviceFilter { platform?: Platform; id?: string }
+export interface DeviceFilter {
+  platform?: Platform;
+  /** This device only. */
+  id?: string;
+  /** One of these devices (`--device a --device b`); with `id` too, both must hold. */
+  ids?: readonly string[];
+}
 
 /** Hands out drivers; one lease per device at a time. */
 export interface DevicePool {

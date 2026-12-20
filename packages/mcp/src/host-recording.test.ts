@@ -15,8 +15,6 @@ interface Recorded {
   running: boolean;
   durationMs: number | null;
   stoppedBy: string | null;
-  problem: string | null;
-  note: string;
   warnings: string[];
 }
 
@@ -48,36 +46,35 @@ test('record: start, act and stop leave a video under .apollo/recordings and ret
   const rec = fakeRecorder();
   const w = await world(t, {}, { driver: rec.decorate });
   const session = await acquire(w);
-  await refused(w, 'record', { session, action: 'stop' }, /no recording is running/);
+  await refused(w, 'record', { session, command: 'stop' }, /no recording is running/);
 
-  const { out: started } = await call<Recorded>(w, 'record', { session, action: 'start' });
+  const { out: started } = await call<Recorded>(w, 'record', { session, command: 'start' });
   assert.equal(started.recording, `.apollo/recordings/${session}-1.mp4`);
   assert.equal(started.running, true);
   assert.equal(started.durationMs, null);
-  assert.match(started.note, /not masked/);
   assert.equal(rec.starts[0], path.join(w.root, started.recording));
-  await refused(w, 'record', { session, action: 'start' }, /already running .*one at a time/);
+  await refused(w, 'record', { session, command: 'start' }, /already running .*one at a time/);
 
   const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   assert.ok(obs.observation.listed > 0);
   await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
 
-  const { out: stopped } = await call<Recorded>(w, 'record', { session, action: 'stop' });
+  const { out: stopped } = await call<Recorded>(w, 'record', { session, command: 'stop' });
   assert.equal(stopped.recording, started.recording);
   assert.equal(stopped.running, false);
   assert.equal(stopped.stoppedBy, 'stop');
-  assert.equal(stopped.problem, null);
+  assert.deepEqual(stopped.warnings, []);
   assert.ok((stopped.durationMs ?? -1) >= 0);
   assert.equal(await readFile(path.join(w.root, stopped.recording), 'utf8'), 'mp4-start mp4-end');
-  await refused(w, 'record', { session, action: 'stop' }, /no recording is running/);
+  await refused(w, 'record', { session, command: 'stop' }, /no recording is running/);
 
   // A file already at the next name is left alone: the recording takes the next free one.
   const taken = path.join(w.root, '.apollo', 'recordings', `${session}-2.mp4`);
   await writeFile(taken, 'not ours');
-  const { out: again } = await call<Recorded>(w, 'record', { session, action: 'start' });
+  const { out: again } = await call<Recorded>(w, 'record', { session, command: 'start' });
   assert.equal(again.recording, `.apollo/recordings/${session}-3.mp4`);
   assert.equal(await readFile(taken, 'utf8'), 'not ours');
-  await call(w, 'record', { session, action: 'stop' });
+  await call(w, 'record', { session, command: 'stop' });
   await call(w, 'release_device', { session });
   assert.equal(rec.stops(), 2, 'release stops nothing more');
 });
@@ -86,7 +83,7 @@ test('record: release while recording stops the recording and keeps it', async (
   const rec = fakeRecorder();
   const w = await world(t, {}, { driver: rec.decorate });
   const session = await acquire(w);
-  const { out } = await call<Recorded>(w, 'record', { session, action: 'start' });
+  const { out } = await call<Recorded>(w, 'record', { session, command: 'start' });
   await call(w, 'release_device', { session });
   assert.equal(rec.stops(), 1);
   assert.equal(await readFile(path.join(w.root, out.recording), 'utf8'), 'mp4-start mp4-end');
@@ -97,16 +94,16 @@ test('record: the length cap stops a recording, and the next stop returns it', a
   const rec = fakeRecorder();
   const w = await world(t, {}, { driver: rec.decorate });
   const session = await acquire(w);
-  await refused(w, 'record', { session, action: 'start', maxS: 601 }, /600|too_big|less than/i);
-  const { out } = await call<Recorded>(w, 'record', { session, action: 'start', maxS: 1 });
+  await refused(w, 'record', { session, command: 'start', maxDurationS: 601 }, /600|too_big|less than/i);
+  const { out } = await call<Recorded>(w, 'record', { session, command: 'start', maxDurationS: 1 });
   await until('the length cap', () => rec.stops() === 1);
-  const { out: stopped } = await call<Recorded>(w, 'record', { session, action: 'stop' });
+  const { out: stopped } = await call<Recorded>(w, 'record', { session, command: 'stop' });
   assert.equal(stopped.recording, out.recording);
   assert.equal(stopped.stoppedBy, 'length cap');
   assert.ok((stopped.durationMs ?? 0) >= 900);
-  await refused(w, 'record', { session, action: 'stop' }, /no recording is running/);
+  await refused(w, 'record', { session, command: 'stop' }, /no recording is running/);
   // The cap stopped it: a new one may start.
-  await call(w, 'record', { session, action: 'start' });
+  await call(w, 'record', { session, command: 'start' });
   await call(w, 'release_device', { session });
 });
 
@@ -115,7 +112,7 @@ test('record: a driver that cannot record is refused with its reason and leaves 
     driver: (app) => Object.assign(app, { startRecording: () => Promise.reject(new Error('not supported on real iOS devices: there is no supported screen capture path')) }),
   });
   const session = await acquire(w);
-  await refused(w, 'record', { session, action: 'start' }, /did not start on emulator-5554: not supported on real iOS devices/);
+  await refused(w, 'record', { session, command: 'start' }, /did not start on emulator-5554: not supported on real iOS devices/);
   await assert.rejects(stat(path.join(w.root, '.apollo', 'recordings', `${session}-1.mp4`)), /ENOENT/);
   await call(w, 'release_device', { session });
 
@@ -126,35 +123,35 @@ test('record: a driver that cannot record is refused with its reason and leaves 
   await mkdir(path.join(w2.root, '.apollo'), { recursive: true });
   await symlink(outside, path.join(w2.root, '.apollo', 'recordings'));
   const s2 = await acquire(w2, { app: SHOP_APP });
-  await refused(w2, 'record', { session: s2, action: 'start' }, /must stay inside/);
+  await refused(w2, 'record', { session: s2, command: 'start' }, /must stay inside/);
   assert.deepEqual(rec.starts, []);
   await call(w2, 'release_device', { session: s2 });
 });
 
-test('record: a secret value on screen during a recording makes its stop warn, and export_report marks the video unmasked', async (t) => {
+test('record: a secret value on screen during a recording makes its stop warn, and export_bug_report marks the video unmasked', async (t) => {
   const rec = fakeRecorder();
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD }, driver: rec.decorate });
   const session = await acquire(w);
   // A secret shown before the recording does not mark it.
   w.drivers[0]!.fields.email = PASSWORD;
   await call(w, 'observe', { session, includeScreenshot: false });
-  const { out: started } = await call<Recorded>(w, 'record', { session, action: 'start' });
+  const { out: started } = await call<Recorded>(w, 'record', { session, command: 'start' });
   assert.deepEqual(started.warnings, []);
   w.drivers[0]!.fields.email = '';
   await call(w, 'observe', { session, includeScreenshot: false });
-  const { out: clean } = await call<Recorded>(w, 'record', { session, action: 'stop' });
+  const { out: clean } = await call<Recorded>(w, 'record', { session, command: 'stop' });
   assert.deepEqual(clean.warnings, [], 'no secret was on screen while it ran');
 
-  await call(w, 'record', { session, action: 'start' });
+  await call(w, 'record', { session, command: 'start' });
   w.drivers[0]!.fields.email = PASSWORD;
   await call(w, 'observe', { session, includeScreenshot: false });
   w.drivers[0]!.fields.email = '';
-  const { out: stopped, result } = await call<Recorded>(w, 'record', { session, action: 'stop' });
+  const { out: stopped, result } = await call<Recorded>(w, 'record', { session, command: 'stop' });
   assert.equal(stopped.warnings.length, 1);
   assert.match(stopped.warnings[0]!, /a secret value was on screen during this recording/);
   assert.ok(!JSON.stringify(result).includes(PASSWORD));
 
-  const { out: report } = await call<{ file: string; warnings: string[] }>(w, 'export_report', { session, title: 'Secret video', file: 'secret.md' });
+  const { out: report } = await call<{ file: string; warnings: string[] }>(w, 'export_bug_report', { session, title: 'Secret video', file: 'secret.md' });
   const md = await readFile(path.join(w.root, report.file), 'utf8');
   assert.match(md, /Videos are not masked/);
   assert.match(md, new RegExp(`- \\.apollo/recordings/${session}-2\\.mp4 \\(\\d+ s, stopped by stop; unmasked video: a secret value was on screen\\)`));
@@ -187,20 +184,20 @@ test('record: a recorder whose stop throws, or hangs past the stop timeout, is l
       }),
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, action: 'start' });
-  const { out: thrown } = await call<Recorded>(w, 'record', { session, action: 'stop' });
-  assert.match(thrown.problem ?? '', /scrcpy exited with code 1; the video may be cut short or unplayable/);
+  await call(w, 'record', { session, command: 'start' });
+  const { out: thrown } = await call<Recorded>(w, 'record', { session, command: 'stop' });
+  assert.match(thrown.warnings.join('; '), /scrcpy exited with code 1; the video may be cut short or unplayable/);
 
   mode = 'hang';
-  await call(w, 'record', { session, action: 'start' });
-  const { out: hung } = await call<Recorded>(w, 'record', { session, action: 'stop' });
-  assert.match(hung.problem ?? '', /did not stop within 50 ms/);
-  await refused(w, 'record', { session, action: 'start' }, /did not stop in time and its stop has not returned yet: no new recording until it does/);
+  await call(w, 'record', { session, command: 'start' });
+  const { out: hung } = await call<Recorded>(w, 'record', { session, command: 'stop' });
+  assert.match(hung.warnings.join('; '), /did not stop within 50 ms/);
+  await refused(w, 'record', { session, command: 'start' }, /did not stop in time and its stop has not returned yet: no new recording until it does/);
   assert.equal(stops, 2);
   finish!();
   await new Promise((r) => setTimeout(r, 10));
   mode = 'throw';
-  const { out: again } = await call<Recorded>(w, 'record', { session, action: 'start' });
+  const { out: again } = await call<Recorded>(w, 'record', { session, command: 'start' });
   assert.equal(again.recording, `.apollo/recordings/${session}-3.mp4`);
   await call(w, 'release_device', { session });
 });
@@ -225,7 +222,7 @@ test('record: release while the driver start is still pending stops and keeps th
       }),
   });
   const session = await acquire(w);
-  const pending = w.client.callTool({ name: 'record', arguments: { session, action: 'start' } });
+  const pending = w.client.callTool({ name: 'record', arguments: { session, command: 'start' } });
   await until('the driver start', () => starts.length === 1);
   await call(w, 'release_device', { session });
   const result = await pending;
@@ -250,17 +247,17 @@ test('record: record stop while the length cap stops it returns that stop; start
       }),
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, action: 'start', maxS: 1 });
+  await call(w, 'record', { session, command: 'start', maxDurationS: 1 });
   await until('the length cap', () => stops === 1);
-  await refused(w, 'record', { session, action: 'start' }, /is stopping: try again in a moment/);
-  const pending = call<Recorded>(w, 'record', { session, action: 'stop' });
+  await refused(w, 'record', { session, command: 'start' }, /is stopping: try again in a moment/);
+  const pending = call<Recorded>(w, 'record', { session, command: 'stop' });
   await new Promise((r) => setTimeout(r, 20));
   finish!();
   const { out } = await pending;
   assert.equal(out.stoppedBy, 'length cap');
-  assert.equal(out.problem, null);
+  assert.deepEqual(out.warnings.filter((w) => !/secret value/.test(w)), []);
   assert.equal(stops, 1, 'one driver stop');
-  await refused(w, 'record', { session, action: 'stop' }, /no recording is running/);
+  await refused(w, 'record', { session, command: 'stop' }, /no recording is running/);
   await call(w, 'release_device', { session });
 });
 
@@ -272,10 +269,10 @@ test('record: a dangling symlink at the next recording name is left alone and th
   await mkdir(dir, { recursive: true });
   const target = path.join(w.root, 'elsewhere.mp4');
   await symlink(target, path.join(dir, `${session}-1.mp4`));
-  const { out } = await call<Recorded>(w, 'record', { session, action: 'start' });
+  const { out } = await call<Recorded>(w, 'record', { session, command: 'start' });
   assert.equal(out.recording, `.apollo/recordings/${session}-2.mp4`);
   assert.equal(await readlink(path.join(dir, `${session}-1.mp4`)), target);
   await assert.rejects(stat(target), /ENOENT/);
-  await call(w, 'record', { session, action: 'stop' });
+  await call(w, 'record', { session, command: 'stop' });
   await call(w, 'release_device', { session });
 });

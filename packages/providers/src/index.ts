@@ -10,6 +10,8 @@ export {
   MAX_TIMEOUT_MS,
   SECRET_HEADER_NAMES,
   loadProvidersConfig,
+  modelsConfigFromFile,
+  fileSpelling,
   parseModelId,
   resolveRoleModel,
   configTrust,

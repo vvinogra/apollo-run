@@ -46,7 +46,7 @@ export interface WorldOptions {
   devices?: DeviceInfo[];
   /** No env file (by default the workspace has `.apollo/env/dev.yaml` naming the shop app). */
   noEnv?: boolean;
-  /** Write the user config inside the workspace (a checkout's HOME): its mcp: section is not trusted. */
+  /** Write the user config inside the workspace (a checkout's HOME): its limits: section is not trusted. */
   userConfigInWorkspace?: boolean;
   /** Make the directory holding the workspace and the home directory one git checkout (HOME in the checkout). */
   checkout?: boolean;
@@ -85,7 +85,7 @@ export async function world(t: { after(fn: () => Promise<void>): void }, files: 
   const devices = opts.devices ?? [{ id: 'emulator-5554', platform: 'android', kind: 'emulator', name: 'Pixel', osVersion: '14', state: 'ready' }];
   const w: World = { root, home, client: undefined as unknown as Client, shutdown, inflight, stderr, drivers: [], releases: [], resets: [], devices, locks: [], quarantined: new Map() };
   const leases = new Map<string, FakeApp>();
-  const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id);
+  const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id) && (!f.ids || f.ids.includes(d.id));
   const pool: McpPool = {
     list: async () => devices,
     leased: () => [...leases.keys()],

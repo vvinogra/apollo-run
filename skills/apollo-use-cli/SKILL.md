@@ -1,6 +1,6 @@
 ---
 name: apollo-use-cli
-description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_test, run_suite, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
+description: Run apollo-run mobile UI tests and read their results, with the `apollo-run` CLI or the apollo MCP server's tools (list_tests, run_tests, get_run, stop_run, inspect_trace). Use for requests to run, re-run or check apollo tests or suites, pick flags (env, platform, device, retries, shards, cost limits, replay cache), set up models and API keys, read reports and traces, or troubleshoot a run.
 license: Apache-2.0
 ---
 <!--
@@ -20,7 +20,7 @@ that to **apollo-generate-test**.
 ## Two ways in
 
 - **The apollo MCP server** (preferred when its tools are available to you): `list_tests`,
-  `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
+  `run_tests`, `get_run`, `stop_run`, `inspect_trace`, and `version`. A run started
   there is the same run `apollo-run run` makes, with the same options, and its results come back as
   structured data. Set it up with `apollo-run mcp install --client <your client>` (see below).
 - **The `apollo-run` CLI**: `apollo-run run [paths...] [options]`. Installed from npm
@@ -55,8 +55,8 @@ assume they are.
 
 ## Running with the MCP tools
 
-- `run_test { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
-  glob under the tests directory. `run_suite { suite: "smoke" }` runs a suite by name (`tests`
+- `run_tests { tests: ["auth/login.yaml"] }`: tests by file, id (from `list_tests`), directory or
+  glob under the tests directory. `run_tests { suite: "smoke" }` runs a suite by name (`tests`
   narrows it; no suite runs every test).
 - Options (both tools): `tags` / `excludeTags` (only tests with one of these tags / none of
   these; `["smoke"]`, as `--tag` / `--exclude-tag`), `env`, `platform` (`android`/`ios`), `device` (adb serial or simulator
@@ -69,7 +69,7 @@ assume they are.
   30 to 60 seconds per call keeps you within client timeouts) until `state` is `done`. Cancel with
   `stop_run { runId }`: the current step finishes and the reports are written.
 - One run at a time by default: a second run is refused while one is running.
-- The run's cost limit and the server's total are the user's to raise (`mcp:` in the user-level
+- The run's cost limit and the server's total are the user's to raise (`limits:` in the user-level
   config). Never try to get around a refused run by splitting it into many runs.
 
 ## Running with the CLI
@@ -98,7 +98,7 @@ apollo-run run --retries 2 --shards 2 --strict
 | `--max-run-cost-usd <usd>` | Cost limit for the whole run (default 20); reaching it stops the run |
 | `--artifacts <dir>` | Reports and per-test artifacts (default `./artifacts`) |
 | `--models <file>` | Models config (trusted only when outside the workspace) |
-| `--no-cache` / `--update-cache` | Skip the replay cache / run every step live and rewrite it |
+| `--cache replay\|update\|off` | Replay cache mode: `off` skips it, `update` runs every step live and rewrites it |
 | `--no-install` | Do not install the env's `app_file` (the app is already installed) |
 
 Exit codes: **0** passed, **1** a test failed, **2** config or infrastructure error (also a
@@ -110,7 +110,13 @@ of it; when no usable device of that platform is connected (ready, booting or of
 shut-down simulator or an unauthorized phone does not), it is skipped with why and what to do
 (`skipped <id>: ...; no usable ios device (sim-1 is shut down: boot it first); connect or boot
 one, ...`), not failed. A run where nothing is left to run (every test skipped, or left out by the tag
-filters) exits 2 with a problem line that says why.
+filters) exits with a problem line that says why: 2 when the filters or files leave nothing, 3
+when no device can run what is left.
+
+Exit codes: 0 passed, 1 a test failed, 2 usage or config error (fix the command or the files), 3 a
+test errored outside its verdict (device, driver, install, a refused action), 4 stopped (the run
+cost limit or a cancel). `summary.json` has the same as `outcome` and `exitCode`. Discover tests
+with `apollo-run list` (`--json`) and devices with `apollo-run devices` (`--json`).
 
 ## Models and API keys
 
@@ -177,7 +183,7 @@ find artifact files: the paths are in the results.
 Safe without asking: `apollo-run --help`, `version`, `list_tests`, `get_run`, `inspect_trace`, reading
 artifacts, `stop_run` on a run you started.
 
-Ask first: `apollo-run run`, `run_test`, `run_suite` (a real device and model spend), and anything
+Ask first: `apollo-run run`, `run_tests` (a real device and model spend), and anything
 that installs the app or changes the user's config.
 
 Never: print or write secret values, change the user-level config's limits, or work around a cost
@@ -203,8 +209,8 @@ Diagnose from the actual output first.
   simulators and devices) or install it yourself (Android: `adb install`), then run with
   `--no-install` / `install: false` if it is already there.
 - **Replay cache:** cached steps replay without a model call only when the env names the build
-  (`app_file`). If the app changed and replays fail, rerun with `--update-cache` /
-  `cache: "update"`; to rule the cache out, `--no-cache` / `cache: "off"`.
+  (`app_file`). If the app changed and replays fail, rerun with `--cache update` /
+  `cache: "update"`; to rule the cache out, `--cache off` / `cache: "off"`.
 - **Budget stops:** raise the test's `max_cost_usd` / `timeout_s` / `max_actions` only when the flow
   really needs it; a step that loops is usually a test or app problem.
 

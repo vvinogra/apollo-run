@@ -126,11 +126,11 @@ addresses (and malformed ones such as `127.999.0.1`) unless
 
 ## Helper installs
 
-The apollo CLI and MCP server take consent only from `APOLLO_ALLOW_HELPER_INSTALL=1`; `config` and
-`cliFlag` are for other callers of the library.
+The policy installs and uninstalls only the packages it is given as its own, and only after the
+pinned checksum matches. There is no opt-in: the driver is part of apollo-run.
 
 ```ts
-const policy = new InstallPolicy({ ownPackages: ['dev.apollo.driver'], config, cliFlag: argv.allowHelperInstall });
+const policy = new InstallPolicy({ ownPackages: ['dev.apollo.driver'] });
 await policy.installVerified({ packageId, file, sha256: PINNED }, (f) => runChecked('adb', ['-s', serial, 'install', '-r', f]));
 policy.assertMayUninstall(pkg); // throws for anything that is not ours
 ```

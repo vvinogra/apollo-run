@@ -20,7 +20,7 @@ export const SECRET_HEADER_NAMES: ReadonlySet<string> = new Set(['authorization'
 const headers = z.record(z.string(), z.string()).superRefine((h, ctx) => {
   for (const name of Object.keys(h)) {
     if (SECRET_HEADER_NAMES.has(name.toLowerCase())) {
-      ctx.addIssue({ code: 'custom', path: [name], message: `header "${name}" carries a credential; name the env var that holds it under headersEnv instead` });
+      ctx.addIssue({ code: 'custom', path: [name], message: `header "${name}" carries a credential; name the env var that holds it under headers_env instead` });
     }
   }
 });
@@ -101,9 +101,9 @@ export type RetryConfig = z.infer<typeof RetryConfig>;
  * models:
  *   default: anthropic/claude-sonnet-5-5
  *   roles:
- *     grounder: { model: google/gemini-2.5-flash, reasoningEffort: low, timeoutMs: 30000 }
+ *     grounder: { model: google/gemini-2.5-flash, reasoning_effort: low, timeout_ms: 30000 }
  *   providers:
- *     openrouter: { type: openai-compatible, baseUrl: https://openrouter.ai/api/v1, apiKeyEnv: OPENROUTER_API_KEY }
+ *     openrouter: { type: openai-compatible, base_url: https://openrouter.ai/api/v1, api_key_env: OPENROUTER_API_KEY }
  * ```
  */
 export const ProvidersConfig = z.object({
@@ -242,8 +242,8 @@ function sameUrl(a: string, b: string): boolean {
 function checkCredentialNames(provider: string, settings: ProviderSettings, trust: ConfigTrust): void {
   if (trust.trusted) return;
   const refs: Array<[string, string]> = [];
-  if (settings.apiKeyEnv) refs.push([`models.providers.${provider}.apiKeyEnv`, settings.apiKeyEnv]);
-  for (const [h, v] of Object.entries(settings.headersEnv ?? {})) refs.push([`models.providers.${provider}.headersEnv.${h}`, v]);
+  if (settings.apiKeyEnv) refs.push([`models.providers.${provider}.api_key_env`, settings.apiKeyEnv]);
+  for (const [h, v] of Object.entries(settings.headersEnv ?? {})) refs.push([`models.providers.${provider}.headers_env.${h}`, v]);
   for (const [where, varName] of refs) {
     if (!trust.credentialEnvs.has(varName)) {
       throw new ConfigError(
@@ -282,13 +282,13 @@ export function resolveProvider(name: string, cfg: ProvidersConfig, env: Env): R
   checkCredentialNames(name, settings, trust);
   const baseUrl = settings.baseUrl ?? envBaseUrl(kind, name, env) ?? DEFAULT_BASE_URLS[kind];
   if (kind === 'openai-compatible' && !baseUrl) {
-    throw new ConfigError(`Provider "${name}" is OpenAI-compatible and needs a baseUrl (config or OPENAI_BASE_URL).`);
+    throw new ConfigError(`Provider "${name}" is OpenAI-compatible and needs a base_url (config or OPENAI_BASE_URL).`);
   }
   const fileUrl = settings.baseUrl;
   const ambientCredentials = trust.trusted || !fileUrl || (VENDOR_BASE_URLS[kind] ?? []).some((u) => sameUrl(u, fileUrl));
   if (!ambientCredentials && (kind === 'google-vertex' || kind === 'amazon-bedrock')) {
     throw new ConfigError(
-      `models.providers.${name}.baseUrl: the workspace config is untrusted and may not send ${kind} credentials to ${fileUrl}; ` +
+      `models.providers.${name}.base_url: the workspace config is untrusted and may not send ${kind} credentials to ${fileUrl}; ` +
       'set the endpoint in your user config (~/.config/apollo/config.yaml) or the environment instead. See SECURITY.md.',
     );
   }
@@ -340,8 +340,55 @@ function resolveHeaders(provider: string, settings: ProviderSettings, env: Env):
   const out: Record<string, string> = { ...settings.headers };
   for (const [name, varName] of Object.entries(settings.headersEnv ?? {})) {
     const v = env[varName];
-    if (!v) throw new ConfigError(`models.providers.${provider}.headersEnv.${name}: env var ${varName} is not set`);
+    if (!v) throw new ConfigError(`models.providers.${provider}.headers_env.${name}: env var ${varName} is not set`);
     out[name] = v;
   }
   return out;
+}
+
+/** The keys of a models config file, in their file (snake_case) spelling, per level. */
+const FILE_KEYS = {
+  top: ['default', 'timeout_ms', 'roles', 'providers', 'pricing', 'retry'],
+  role: ['model', 'reasoning_effort', 'timeout_ms', 'max_output_tokens', 'temperature'],
+  provider: ['type', 'base_url', 'headers', 'headers_env', 'api_key_env', 'api', 'project', 'location', 'region', 'prompt_cache', 'structured_outputs'],
+  price: ['input', 'output', 'cached_input', 'cache_write', 'long_context'],
+  longContext: ['above_input_tokens', 'input', 'output', 'cached_input', 'cache_write'],
+  retry: ['max_attempts', 'base_delay_ms', 'max_delay_ms'],
+} as const;
+
+const camel = (key: string): string => key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+const snake = (key: string): string => key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * A models config as written in a YAML file (snake_case keys: `timeout_ms`, `base_url`,
+ * `api_key_env`, ...) in the form `loadProvidersConfig` takes. A camelCase key is an error that
+ * names its snake_case spelling; an unknown key is left for the schema to reject. Keys the user
+ * names (roles, provider names, header names, model ids) are kept as written.
+ */
+export function modelsConfigFromFile(raw: unknown): unknown {
+  const level = (value: unknown, keys: readonly string[], where: string, inner?: (k: string, v: unknown, at: string) => unknown): unknown => {
+    if (!isRecord(value)) return value;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const at = where ? `${where}.${k}` : k;
+      if (/[A-Z]/.test(k) && keys.includes(snake(k))) throw new ConfigError(`${at}: config keys are snake_case; write ${snake(k)}`);
+      out[keys.includes(k) ? camel(k) : k] = inner ? inner(k, v, at) : v;
+    }
+    return out;
+  };
+  const each = (value: unknown, where: string, keys: readonly string[], inner?: (k: string, v: unknown, at: string) => unknown): unknown =>
+    isRecord(value) ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, level(v, keys, `${where}.${k}`, inner)])) : value;
+  return level(raw, FILE_KEYS.top, 'models', (k, v, at) => {
+    if (k === 'roles') return each(v, at, FILE_KEYS.role);
+    if (k === 'providers') return each(v, at, FILE_KEYS.provider);
+    if (k === 'pricing') return each(v, at, FILE_KEYS.price, (pk, pv, pat) => (pk === 'long_context' ? level(pv, FILE_KEYS.longContext, pat) : pv));
+    if (k === 'retry') return level(v, FILE_KEYS.retry, at);
+    return v;
+  });
+}
+
+/** An error text from the models config schema with its key names in the file's snake_case spelling. */
+export function fileSpelling(text: string): string {
+  return text.replace(/\b(timeoutMs|reasoningEffort|maxOutputTokens|baseUrl|headersEnv|apiKeyEnv|promptCache|structuredOutputs|cachedInput|cacheWrite|longContext|aboveInputTokens|maxAttempts|baseDelayMs|maxDelayMs)\b/g, snake);
 }

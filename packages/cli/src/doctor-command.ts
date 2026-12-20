@@ -15,8 +15,8 @@ const EXIT_USAGE = 2;
 export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json]
 
 Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
-workspace and its env files, the models config and provider keys (variable names only), driver
-install consent, adb, the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
+workspace and its env files, the models config and provider keys (variable names only), adb,
+the Android SDK and devices, the driver builds, scrcpy, Xcode, iOS
 simulators and devices, and mitmdump. Nothing is changed: every check is a version or list call.
 
   --platform android|ios  Only the checks for this platform, plus the common ones

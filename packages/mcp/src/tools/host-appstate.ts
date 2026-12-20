@@ -39,7 +39,7 @@ export const appStateTool = defineTool({
     path: z.string().min(1).max(512).optional().describe('Relative to the app\'s data directory (e.g. shared_prefs/auth.xml, files/log.txt, databases/app.db); for prefs a preferences file name'),
     query: z.string().min(1).max(4000).optional().describe('kind db: one read-only SQL statement'),
     maxBytes: z.number().int().min(1).max(MAX_APP_STATE_BYTES).optional().describe(`kind file: at most this many bytes (default ${DEFAULT_APP_STATE_BYTES})`),
-    maxRows: z.number().int().min(1).max(MAX_DB_ROWS).optional().describe(`kind db: at most this many rows (default ${DEFAULT_DB_ROWS})`),
+    limit: z.number().int().min(1).max(MAX_DB_ROWS).optional().describe(`kind db: at most this many rows (default ${DEFAULT_DB_ROWS})`),
   }),
   output: z.object({
     session: z.string(),
@@ -54,7 +54,8 @@ export const appStateTool = defineTool({
     rows: z.array(z.array(z.union([z.string(), z.number(), z.null()]))).nullable(),
     /** More bytes, rows or files than returned. */
     truncated: z.boolean(),
-    note: z.string().nullable(),
+    /** What the result leaves out or why it is empty. */
+    warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
@@ -67,11 +68,12 @@ export const appStateTool = defineTool({
         ...(input.path !== undefined ? { path: input.path } : {}),
         ...(input.query !== undefined ? { query: input.query } : {}),
         ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-        ...(input.maxRows !== undefined ? { maxRows: input.maxRows } : {}),
+        ...(input.limit !== undefined ? { maxRows: input.limit } : {}),
       },
       hostContext(ctx),
     );
-    return { session: session.id, ...result };
+    const { note, ...rest } = result;
+    return { session: session.id, ...rest, warnings: note ? [note] : [] };
   },
 });
 
@@ -101,14 +103,15 @@ export const perfTool = defineTool({
       p99Ms: z.number().nullable(),
     }).nullable(),
     memory: z.object({ totalPssKb: z.number().nullable(), rssKb: z.number().nullable(), footprintKb: z.number().nullable().optional() }).nullable(),
-    since: z.enum(['reset', 'app start']),
-    note: z.string().nullable(),
+    since: z.enum(['reset', 'app_start']),
+    /** What could not be measured, or why the numbers may surprise. */
+    warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.perf(session, input.reset ?? false, hostContext(ctx));
-    return { session: session.id, ...result };
+    const { note, ...result } = await host.perf(session, input.reset ?? false, hostContext(ctx));
+    return { session: session.id, ...result, warnings: note ? note.split('; ') : [] };
   },
 });

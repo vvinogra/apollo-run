@@ -22,10 +22,10 @@ The `apollo-mcp` bin SHALL serve MCP over stdio for the 2025 and 2026-07-28 prot
 - **THEN** the server aborts running tool calls, waits at most 5 seconds for them to finish their cleanup, and exits 0
 
 ### Requirement: Run from an agent
-The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `run_suite`, with the CLI's run options, tag filters included), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `apollo-run run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
+The MCP server SHALL expose tools to list the tests, start a run (`run_tests`, of a suite, some tests or every test, with the CLI's run options, tag filters included), poll it (`get_run`), stop it (`stop_run`) and read its trace. A run SHALL be the run `apollo-run run` makes, SHALL start in the background and return its run id at once, and SHALL report exit code, per-test verdicts, cost and an artifacts dir relative to the workspace, with no secret value.
 
 #### Scenario: Agent runs a test
-- **WHEN** the agent calls run_test
+- **WHEN** the agent calls run_tests
 - **THEN** it gets a run id and can poll status until done
 
 #### Scenario: Agent stops a run
@@ -36,11 +36,11 @@ The MCP server SHALL expose tools to list the tests, start a run (`run_test`, `r
 Every run started from MCP SHALL have a run cost limit, by default the CLI's, and a call SHALL be refused when it asks for a higher limit than the user-level config allows. The server SHALL run one run at a time unless the user-level config allows more, SHALL share one device pool between runs, and at shutdown SHALL cancel its runs and release the pool.
 
 #### Scenario: Cost limit over the cap
-- **WHEN** run_test asks for a run cost limit above the server's limit
+- **WHEN** run_tests asks for a run cost limit above the server's limit
 - **THEN** the call is a tool error and nothing runs
 
 #### Scenario: Second run while one runs
-- **WHEN** a run is running and the agent calls run_suite
+- **WHEN** a run is running and the agent calls run_tests
 - **THEN** the call is refused, naming the running run
 
 #### Scenario: Server shuts down mid-run
@@ -51,7 +51,7 @@ Every run started from MCP SHALL have a run cost limit, by default the CLI's, an
 When the user-level config sets a cost total for the server, the runs of one server process SHALL NOT together be given more than it: a run's limit SHALL be lowered to what is left, and a call SHALL be refused when it asks for more than is left or nothing is left. Model calls in flight when a limit is reached are still charged, so a run MAY end over its limit and the runs over the total by as much.
 
 #### Scenario: Server total used up
-- **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_test
+- **WHEN** the runs of the server have spent the total the user-level config sets and the agent calls run_tests
 - **THEN** the call is a tool error and nothing runs
 
 ### Requirement: Trace inspection
@@ -237,7 +237,7 @@ Host mode SHALL NOT resolve or type secrets: `act` SHALL refuse an action holdin
 
 #### Scenario: Placeholder refused
 - **WHEN** act's input_text text, deep_link url or a nested field holds a `${secrets.*}` or `${memory.*}` placeholder
-- **THEN** the call is refused, saying to use a test with secrets and run_test, and nothing is typed or performed
+- **THEN** the call is refused, saying to use a test with secrets and run_tests, and nothing is typed or performed
 
 ### Requirement: Diagnose
 `diagnose` SHALL check host tools, devices and drivers and return each problem with a fix. Each check SHALL have a status (ok, warn, fail or skip); provider keys SHALL be named, never shown; host commands SHALL run with argument arrays and a timeout, and change nothing.
@@ -301,7 +301,7 @@ Every line `logs` returns SHALL go through the server's redactor, the session's 
 - **THEN** logs says so, and the other host tools still work
 
 ### Requirement: Save a host session as a test
-The host session SHALL record every act whose device actions all ran, describing each target from the observation it was grounded on. `save_as_test` SHALL turn the recorded actions (all, or those picked) into a YAML test of natural-language steps, `device:` steps for network and biometric actions, and the `assert: visible` / `not_visible` checks given, validated by the test DSL before anything is written. A recorded step holding a placeholder reference SHALL be left out with a warning.
+The host session SHALL record every act whose device actions all ran, describing each target from the observation it was grounded on. `save_as_test` SHALL turn the recorded actions (all, or those picked) into a YAML test of natural-language steps, `device:` steps for network and biometric actions, and the `assert:` checks given (any assertion of the test DSL), validated by the test DSL before anything is written. A recorded step holding a placeholder reference SHALL be left out with a warning.
 
 #### Scenario: Reproduction kept as a test
 - **WHEN** the agent taps "Sign in", types into the Email field and calls save_as_test with an assert
@@ -394,18 +394,18 @@ The host session SHALL record every act whose device actions all ran, describing
 - **THEN** the full element list is returned and the result says so
 
 ### Requirement: Host bug report
-`export_report` SHALL write one Markdown report of the host session under the workspace's reports directory, never outside the workspace and never over an existing file. It SHALL include the device and app build, the recorded steps, crashes (symbolicated when symbols are known), the session app's warning and error log lines, failed requests when capture is on, recordings, a final screenshot, and the session as test YAML. Every value SHALL be masked as the other host tools mask it.
+`export_bug_report` SHALL write one Markdown report of the host session under the workspace's reports directory, never outside the workspace and never over an existing file. It SHALL include the device and app build, the recorded steps, crashes (symbolicated when symbols are known), the session app's warning and error log lines, failed requests when capture is on, recordings, a final screenshot, and the session as test YAML. Every value SHALL be masked as the other host tools mask it.
 
 #### Scenario: Report after a crash
 - **WHEN** the app crashed during the session and the agent exports a report
 - **THEN** the report holds the steps, the crash stack and the test YAML, and no env secret value
 
 #### Scenario: Existing report file
-- **WHEN** export_report names a file that exists
+- **WHEN** export_bug_report names a file that exists
 - **THEN** the call is refused and the file is unchanged
 
 ### Requirement: Host crash symbolication
-Crashes returned by `logs` and `export_report` SHALL be mapped back to source when the build's symbols are known: an Android `mapping.txt` retraces names and lines, an iOS dSYM symbolicates the app's frames through `atos` on macOS. Symbols SHALL come from the env's `symbols:`, from next to its `app_file`, or from `install_app`'s `symbols`. Without symbols the trace SHALL be returned as captured, with a note on how to add them.
+Crashes returned by `logs` and `export_bug_report` SHALL be mapped back to source when the build's symbols are known: an Android `mapping.txt` retraces names and lines, an iOS dSYM symbolicates the app's frames through `atos` on macOS. Symbols SHALL come from the env's `symbols:`, from next to its `app_file`, or from `install_app`'s `symbols`. Without symbols the trace SHALL be returned as captured, with a note on how to add them.
 
 #### Scenario: Obfuscated Android crash
 - **WHEN** a release build crashes with an obfuscated trace and its mapping.txt is known
@@ -509,3 +509,36 @@ A real iPhone's Wi-Fi proxy is set by the user and the server cannot change it, 
 #### Scenario: Measure a scroll
 - **WHEN** the agent resets perf, scrolls a list, and reads perf
 - **THEN** the result holds the frames of that scroll, the janky share and memory
+
+### Requirement: Tool error codes
+Every failed tool call SHALL be an MCP tool error whose text starts with one code and a colon: `invalid`, `not_found`, `not_allowed`, `busy`, `no_device`, `unavailable`, `refused` or `failed` (anything else). The server instructions SHALL list the codes and what each asks of the agent.
+
+#### Scenario: Device used by a run
+- **WHEN** the agent acquires a device that a run of the server is using
+- **THEN** the call fails with text starting `busy:` and naming the run tools to wait or stop it
+
+#### Scenario: Policy refusal
+- **WHEN** an action needs an opt-in the user did not give
+- **THEN** the call fails with text starting `not_allowed:` and nothing is performed
+
+#### Scenario: Unknown run
+- **WHEN** get_run names a run the server does not have
+- **THEN** the call fails with text starting `not_found:`
+
+### Requirement: Tool interface version
+`version` SHALL return `apiVersion`, a number that changes only when a tool is renamed or removed or an argument or result field changes incompatibly. It SHALL be 2 from apollo-run 0.2.0.
+
+#### Scenario: Skill checks the interface
+- **WHEN** an agent calls version
+- **THEN** the result holds apiVersion 2 next to the package version
+
+### Requirement: Uniform host tool arguments
+Host tools SHALL name the same idea the same way: the device to use is `device`; a cap on returned items is `limit`; a duration in seconds ends in `S`; where to start reading is `since` with `session`, `last_act` or `last_read` (since the previous call of the same tool) for both `logs` and `network`. A host tool that succeeds with something to report SHALL list it in `warnings`.
+
+#### Scenario: Requests since the last read
+- **WHEN** the agent calls network, the app makes one more request, and the agent calls network with since last_read
+- **THEN** only that request is returned
+
+#### Scenario: Old argument name
+- **WHEN** the agent calls logs with maxLines
+- **THEN** the call is an input validation error

@@ -32,7 +32,7 @@ with Xcode 16+.
 
 ```bash
 npm install -g apollo-run
-apollo-run init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo-run init --model anthropic/claude-sonnet-5-5
 export ANTHROPIC_API_KEY=...    # the key for the provider you picked
 ```
 
@@ -42,7 +42,9 @@ device the first time. Real iPhones and iPads need a runner signed with your own
 [CONTRIBUTING.md](../CONTRIBUTING.md). Only `apollo-run` is ours on npm, so don't install
 `@apollo-run/*` packages from the registry.
 
-`init` creates `.apollo/env/dev.yaml` for your app and a first test in
+`init` finds your app's Android application id and iOS bundle id in the project (native, Flutter
+or React Native; `--android` and `--ios` set them by hand). It creates `.apollo/env/dev.yaml` for
+your app and a first test in
 `.apollo/tests/smoke/app-opens.yaml`, and saves the model in `~/.config/apollo/config.yaml` (or
 under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.apollo/cache/` to
 your `.gitignore`.
@@ -51,6 +53,7 @@ Install your app on the device yourself, or set `app_file:` in `dev.yaml` to you
 apollo then installs it before the first test, and the replay cache starts working.
 
 ```bash
+apollo-run devices  # lists the devices you can test on
 apollo-run doctor   # checks tools, devices, the driver, the model and keys, and says how to fix each problem
 apollo-run run      # with an emulator, simulator or phone connected
 apollo-run report   # opens the results in the report viewer
@@ -97,10 +100,14 @@ apollo-run run auth/login.yaml --env staging     # one test, another env
 apollo-run run --suite smoke --platform ios      # a suite on iOS only
 apollo-run run --tag smoke --shards 2 --retries 1 --record-video
 apollo-run run --profile pro                     # check each action, independent verifier
+apollo-run run --device emulator-5554            # only this device (repeat the flag for more)
+apollo-run list                                  # list the tests without running them
 ```
 
-Exit codes: 0 means everything passed, 1 means a test failed, 2 means a config or infrastructure
-error (also a cancelled run, or one where every test was skipped), and 130 means a second Ctrl-C.
+Exit codes: 0 means everything passed, 1 means a test failed, 2 means a usage or config error, 3
+means a test errored (no device, a device, driver or install failure, or an action you haven't
+allowed), 4 means the run stopped (its cost limit or a cancel), and 130 means a second Ctrl-C.
+`--cache replay|update|off` sets how the replay cache is used.
 `apollo-run --help` lists every flag, and the [CLI reference](../packages/cli/README.md) has the
 details.
 

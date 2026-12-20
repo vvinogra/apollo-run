@@ -14,18 +14,18 @@ The router SHALL resolve each role's model from config, falling back to a defaul
 - **THEN** grounder calls use it and planner calls do not
 
 ### Requirement: Custom endpoints
-An OpenAI-compatible model SHALL accept `baseUrl` and extra headers from config or `OPENAI_BASE_URL`.
+An OpenAI-compatible model SHALL accept `base_url` and extra headers from config or `OPENAI_BASE_URL`.
 
 #### Scenario: Local Ollama
-- **WHEN** baseUrl points to a local Ollama server
+- **WHEN** base_url points to a local Ollama server
 - **THEN** calls go there with no API key
 
 #### Scenario: Key stays with its host
-- **WHEN** `OPENAI_API_KEY` is set and a model uses an OpenAI-compatible endpoint or a named endpoint without `apiKeyEnv`
+- **WHEN** `OPENAI_API_KEY` is set and a model uses an OpenAI-compatible endpoint or a named endpoint without `api_key_env`
 - **THEN** the request carries no `OPENAI_API_KEY`
 
 #### Scenario: Untrusted workspace config
-- **WHEN** the workspace `apollo.config.yaml` names an env var in `apiKeyEnv` or `headersEnv` that is not allowlisted by `APOLLO_TRUSTED_CREDENTIAL_ENVS` or the CLI, or moves a built-in provider to a non-vendor `baseUrl`
+- **WHEN** the workspace `apollo.config.yaml` names an env var in `api_key_env` or `headers_env` that is not allowlisted by `APOLLO_TRUSTED_CREDENTIAL_ENVS` or the CLI, or moves a built-in provider to a non-vendor `base_url`
 - **THEN** the named variable is refused with a config error, and no built-in key or ambient credential is sent to that URL
 
 ### Requirement: Bounded calls

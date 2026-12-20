@@ -1,6 +1,6 @@
 /**
  * Host-agent tools that keep what a session showed: `record` screen-records the session's device
- * (`../host-recording.ts`), `export_report` writes the session as a Markdown bug report
+ * (`../host-recording.ts`), `export_bug_report` writes the session as a Markdown bug report
  * (`../host-report.ts`). Both write only under the workspace's `.apollo/`, never over a file.
  */
 import { z } from 'zod';
@@ -25,14 +25,14 @@ export const recordTool = defineTool({
   description:
     'Start or stop a screen recording of the host session\'s device (Android through scrcpy, iOS simulators through simctl; ' +
     'real iPhones cannot be recorded), to keep a reproduction as a video. start saves to .apollo/recordings/<session>-<n>.mp4 ' +
-    'in the workspace (never over a file) and returns that path; one recording at a time. A recording stops at stop, after maxS ' +
+    'in the workspace (never over a file) and returns that path; one recording at a time. A recording stops at stop, after maxDurationS ' +
     `seconds (default ${DEFAULT_RECORDING_S}, at most ${MAX_RECORDING_S}; a later stop returns it), and when the session is released; ` +
-    'it is kept either way, and export_report lists it. The video is not masked: whatever the screen shows is in it, and stop ' +
+    'it is kept either way, and export_bug_report lists it. The video is not masked: whatever the screen shows is in it (review it before sharing), and stop ' +
     'warns when an observation masked a secret value while it ran. Needs no model.',
   input: z.object({
     session: SessionArg,
-    action: z.enum(['start', 'stop']).describe('start a recording, or stop the running one'),
-    maxS: z.number().int().min(1).max(MAX_RECORDING_S).optional().describe(`start: stop on its own after this many seconds (default ${DEFAULT_RECORDING_S})`),
+    command: z.enum(['start', 'stop']).describe('start a recording, or stop the running one'),
+    maxDurationS: z.number().int().min(1).max(MAX_RECORDING_S).optional().describe(`start: stop on its own after this many seconds (default ${DEFAULT_RECORDING_S})`),
   }),
   output: z.object({
     session: z.string(),
@@ -42,10 +42,7 @@ export const recordTool = defineTool({
     durationMs: z.number().nullable(),
     /** Why it stopped (stop, length cap, release); null while it runs. */
     stoppedBy: z.string().nullable(),
-    /** The recorder did not stop cleanly or left no file, else null. */
-    problem: z.string().nullable(),
-    note: z.string(),
-    /** stop: a secret value was on screen during the recording (the video shows it). */
+    /** The recorder did not stop cleanly or left no file; stop: a secret value was on screen during the recording (the video shows it). */
     warnings: z.array(z.string()),
   }),
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -53,15 +50,16 @@ export const recordTool = defineTool({
     const host = ctx.runs.host;
     const session = host.get(input.session);
     const result =
-      input.action === 'start'
-        ? await startRecording(host, session, input.maxS ?? DEFAULT_RECORDING_S, hostContext(ctx))
+      input.command === 'start'
+        ? await startRecording(host, session, input.maxDurationS ?? DEFAULT_RECORDING_S, hostContext(ctx))
         : await stopRecording(host, session, hostContext(ctx));
-    return { session: session.id, ...result };
+    const { problem, note: _note, warnings, ...rest } = result;
+    return { session: session.id, ...rest, warnings: [...(problem ? [problem] : []), ...warnings] };
   },
 });
 
-export const exportReportTool = defineTool({
-  name: 'export_report',
+export const exportBugReportTool = defineTool({
+  name: 'export_bug_report',
   title: 'Write the host session as a Markdown bug report',
   description:
     'Write one Markdown bug report of the host session under the workspace\'s .apollo/reports/: the device and app build, the ' +

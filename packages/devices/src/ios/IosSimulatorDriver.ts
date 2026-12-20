@@ -7,7 +7,7 @@
 // runner binds 127.0.0.1 and checks a per-session token, the host verifies the
 // driver's udid after readiness and moves to another port on a mismatch, one
 // shared readiness deadline, app ids re-sent after every (re)start and launch,
-// and the runner is installed only with consent and a pinned SHA-256.
+// and the runner is installed only with a pinned SHA-256.
 //
 // Copyright 2025 FinalRun authors. Licensed under the Apache License, Version 2.0.
 import { existsSync, readdirSync, rmSync } from 'node:fs';
@@ -92,7 +92,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? readinessTimeoutFromEnv();
     this.readinessPollMs = opts.readinessPollMs ?? 500;
     const env = helperInstallFromEnv();
-    this.helperInstall = { consent: opts.helperInstall?.consent ?? env.consent, allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
+    this.helperInstall = { allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
   }
 
   private get udid(): string { return this.device.id; }
@@ -102,7 +102,7 @@ export class IosSimulatorDriver extends GrpcDriverBase {
       throw new DriverNotReadyError('install_failed', `iOS runner app not found: ${this.artifacts.runnerApp} (run scripts/build-drivers-ios.sh or set APOLLO_IOS_RUNNER_APP)`);
     }
     try {
-      const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID], cliFlag: this.helperInstall.consent });
+      const installs = new InstallPolicy({ ownPackages: [IOS_DRIVER_RUNNER_BUNDLE_ID] });
       await installHelper(installs, { packageId: IOS_DRIVER_RUNNER_BUNDLE_ID, file: this.artifacts.runnerApp, sha256: this.artifacts.runnerSha256 },
         this.helperInstall.allowUnverified, async (f) => { await this.simctl.install(this.udid, f, signal); }, signal);
     } catch (e) {

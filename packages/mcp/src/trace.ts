@@ -37,6 +37,7 @@
  * MAX_EVENTS_BYTES of an events.jsonl, a screenshot only when it is at most
  * MAX_INLINE_SCREENSHOT_BYTES. At most MAX_CONCURRENT_TRACES calls read at once.
  */
+import { ToolError } from './errors.js';
 import { constants as fsConstants } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
@@ -866,10 +867,11 @@ async function runDirOf(root: string, runId: string): Promise<RunDir> {
     st = await lstat(path.join(root, ...parts));
   } catch (err) {
     if (!isMissing(err)) throw new Error(`run ${runId}: ${rel}: ${whyUnreadable(err)}`);
-    throw new Error(
+    throw new ToolError(
+      'not_found',
       source === 'cli'
         ? `no ${CLI_ARTIFACTS_DIR}/ directory in this workspace: runId "${CLI_RUN_ID}" reads the last \`apollo-run run\` started from the workspace root with the default --artifacts`
-        : `no run ${runId} in this workspace (no ${rel}); run ids come from run_test, run_suite or get_run`,
+        : `no run ${runId} in this workspace (no ${rel}); run ids come from run_tests or get_run`,
     );
   }
   if (st.isSymbolicLink() || !st.isDirectory()) throw new Error(`run ${runId}: ${rel} is not a directory (a symlink is refused)`);
@@ -1516,7 +1518,7 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     if (summary && !test) {
       const ids = summary.tests.slice(0, 20).map((t) => JSON.stringify(clip(t.id, 100)));
       const more = summary.tests.length - ids.length;
-      throw new Error(`run ${req.runId} has no test ${JSON.stringify(req.testId)}; its tests: ${ids.join(', ') || 'none'}${more > 0 ? ` and ${more} more` : ''}`);
+      throw new ToolError('not_found', `run ${req.runId} has no test ${JSON.stringify(req.testId)}; its tests: ${ids.join(', ') || 'none'}${more > 0 ? ` and ${more} more` : ''}`);
     }
     const attempts: Attempt[] = test
       ? testAttempts(test).filter((a) => a.events.split('/').every(isSafeSegment))
@@ -1524,7 +1526,8 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
         ? (probed ?? []).filter((p) => p.mtimeMs >= read!.mtimeMs).map(({ n, events }) => ({ n, events }))
         : (await probeAttempts(run, req.testId)).map(({ n, events }) => ({ n, events }));
     if (!test && attempts.length === 0) {
-      throw new Error(
+      throw new ToolError(
+        'not_found',
         runState === 'running' || runState === 'stopping'
           ? `run ${req.runId} is still running and test ${JSON.stringify(req.testId)} has no trace yet (it has not started, or it is not in this run)`
           : `run ${req.runId} has no summary.json and no trace for test ${JSON.stringify(req.testId)}`,
@@ -1538,7 +1541,8 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     if (req.attempt !== undefined) {
       attempt = attempts.find((a) => a.n === req.attempt);
       if (!attempt) {
-        throw new Error(
+        throw new ToolError(
+          'not_found',
           `test ${JSON.stringify(req.testId)} in run ${req.runId} has no attempt ${req.attempt}; ` +
             (attempts.length ? `its attempts: ${attempts.map((a) => a.n).join(', ')}` : 'it has no trace'),
         );
@@ -1611,7 +1615,8 @@ async function readTraceNow(req: TraceRequest, ctx: TraceContext): Promise<{ res
     selected = timeline?.steps.find((s) => s.index === req.step);
     if (!selected) {
       const steps = timeline?.steps ?? [];
-      throw new Error(
+      throw new ToolError(
+        'not_found',
         `attempt ${attempt?.n ?? '-'} of test ${JSON.stringify(req.testId)} has no step ${req.step}; ` +
           (steps.length ? `its steps: ${steps[0]!.index}-${steps.at(-1)!.index}` : 'it has no steps yet'),
       );

@@ -17,14 +17,15 @@ import { formatObservation, screenSize, type ObservationLimits, type Scrub } fro
 import { keepsNotes, plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
+import { keyboardTop } from './keyboard.js';
 import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
-import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+import { actionCost, actionsCost, changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@apollo-run/spec';
 import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
-export { deviceActionCount };
+export { actionCost, actionsCost, deviceActionCount };
 
 /** Fraction of the scrolled region kept clear at each end of a swipe, so it never starts on a system edge. */
 export const SWIPE_MARGIN = 0.2;
@@ -52,6 +53,31 @@ const clamp = (v: number, lo: number, hi: number): number => Math.round(Math.min
 
 function clampToScreen(p: Point, screen: ScreenSize): Point {
   return { x: clamp(p.x, EDGE_INSET, screen.width - 1 - EDGE_INSET), y: clamp(p.y, EDGE_INSET, screen.height - 1 - EDGE_INSET) };
+}
+
+/**
+ * The least height above the keyboard of a region a swipe up or down still scrolls by (a shorter one
+ * moves too little, or taps), and of one a swipe left or right runs through.
+ */
+export const minSwipeHeight = (screen: ScreenSize, direction: 'up' | 'down' | 'left' | 'right'): number =>
+  direction === 'up' || direction === 'down' ? screen.height / 8 : screen.height / 40;
+
+/**
+ * The part of `region` above the keyboard's top edge `kb`, when the keyboard covers its lower part.
+ * A swipe that starts or ends on a keyboard types (glide typing) or moves the cursor instead of
+ * scrolling, so with a keyboard up a form is scrolled in the space above it. When the region reaches
+ * under the keyboard and too little of it is above (minSwipeHeight), a GroundingError asks to hide
+ * the keyboard first: nothing reaches the device.
+ */
+export function aboveKeyboard(
+  region: UiNode['bounds'], kb: number | undefined, screen: ScreenSize, direction: 'up' | 'down' | 'left' | 'right' = 'up',
+): UiNode['bounds'] {
+  if (kb === undefined || region.y + region.height <= kb) return region;
+  const left = kb - region.y;
+  if (left < minSwipeHeight(screen, direction)) {
+    throw new GroundingError('off-screen', `only ${Math.max(0, Math.round(left))} px of the swipe's target is above the keyboard: hide the keyboard first`);
+  }
+  return { ...region, height: left };
 }
 
 /**
@@ -127,12 +153,20 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
     case 'erase_text': return [{ type: 'erase_text', ...(intent.count !== undefined ? { count: intent.count } : {}) }];
     case 'swipe': {
       const screen = requireScreen(observation);
-      if (!intent.target) return [{ type: 'swipe', ...swipePoints(intent.direction, screen) }];
+      const kb = keyboardTop(observation.hierarchy, screen, observation.foregroundApp);
+      if (!intent.target) {
+        // Above a keyboard, the screen below the status bar's reach (a swipe down from near the
+        // top edge would open the notification shade).
+        const whole = kb === undefined
+          ? undefined
+          : { x: 0, y: Math.round(screen.height * SWIPE_MARGIN / 2), width: screen.width, height: kb - Math.round(screen.height * SWIPE_MARGIN / 2) };
+        return [{ type: 'swipe', ...swipePoints(intent.direction, screen, whole) }];
+      }
       // A named container that was not found is a failure, not a swipe of the whole screen.
       const at = point(0);
       const bounds = nodeOf(grounding[0])?.bounds;
       const region = bounds && bounds.width > 0 && bounds.height > 0 ? bounds : regionAround(at, screen);
-      return [{ type: 'swipe', ...swipePoints(intent.direction, screen, region) }];
+      return [{ type: 'swipe', ...swipePoints(intent.direction, screen, aboveKeyboard(region, kb, screen, intent.direction)) }];
     }
     case 'drag': return [{ type: 'drag', from: point(0), to: point(1) }];
     case 'pinch': {
@@ -232,9 +266,10 @@ export interface FlashStepInput {
   llm: StructuredLlm;
   signal: AbortSignal;
   /**
-   * Most device actions in this step. Required: there is no unlimited default. Every action sent
-   * to the device counts (the tap that focuses a field before typing, each tap of a `repeat`, a
-   * wait), and so does a planned action whose target could not be located.
+   * Most actions in this step. Required: there is no unlimited default. Every action sent to the
+   * device counts (each tap of a `repeat`, a wait) except typing right after a single tap, which
+   * counts with that tap (actionCost: tapping a field and typing into it is one action), and so does
+   * a planned action whose target could not be located.
    */
   maxActions: number;
   /**
@@ -273,7 +308,7 @@ export interface FlashStepInput {
   stable?: { pollMs?: number; capMs?: number };
   /**
    * No-progress guard (see NoProgressGuard): it trips after `maxNoChange` device actions (default
-   * 4, counted like `maxActions`, waits excluded) with no screen change, or `maxRepeats` identical
+   * 4, each tap of a repeat counted, waits excluded; unlike `maxActions`, typing after a tap counts too) with no screen change, or `maxRepeats` identical
    * actions (default 4, waits excluded, at most `maxNoChange`) with no change in between. The
    * screen is compared by `screenFingerprint` (the status-bar clock and progress indicators left
    * out; the screenshot included when the hierarchy is opaque), and after `set_appearance` by the
@@ -663,9 +698,10 @@ const needsValidation = (groundings: readonly TargetGrounding[]): boolean => gro
 
 /**
  * The Flash profile: observe, plan, ground if needed, act, until the planner gives a verdict or
- * `maxActions` device actions were used. After the last allowed action the planner still gets one
- * turn to judge the final screen; if it wants to act again, or its action needs more device
- * actions than are left (a tap and the typing, a repeated tap), the step fails with `max actions`.
+ * `maxActions` actions were used (actionCost). After the last allowed action the planner still gets
+ * one turn to judge the final screen, or to type into the field its last tap focused; if it wants to
+ * act otherwise, or its action needs more actions than are left (a repeated tap), the step fails
+ * with `max actions`.
  *
  * A planner or model error ends the step with status `error` (never retried here: plan() already
  * ran the providers repair retry); the usage the error reports is kept. A target that cannot be
@@ -762,6 +798,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   checkContextOptions(input.context);
   let used = 0;
+  /** The step's last device action, for actionCost: typing right after a tap counts with the tap. */
+  let lastAction: StepAction | undefined;
   /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
   let stuck: Stuck | undefined;
   let previous: Observation | undefined;
@@ -879,10 +917,12 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       // overruling a failed verdict from one screenshot would turn real bugs into passes.
       if (d.status === 'failed') return result('failed', d.reason);
       if (stuck) return result('failed', stuck.reason, 'stuck');
-      if (used >= maxActions) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
+      const intent = d.action;
+      // Typing right after a tap counts with the tap (actionCost), so it may follow a tap that used the last action.
+      const free = intent.type === 'input_text' && !intent.target && actionCost({ type: 'input_text', text: intent.text }, lastAction) === 0;
+      if (used >= maxActions && !free) return result('failed', `max actions (${maxActions}) reached without completing the goal`, 'max-actions');
       signal.throwIfAborted();
 
-      const intent = d.action;
       if (outside && !relaunches(intent)) {
         return result('failed', `${outside}; only launch_app of ${allowedApps.join(' or ')} may follow, the planner chose ${intent.type}`);
       }
@@ -963,9 +1003,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         input.onEvent?.({ type: 'action-failed', intent, error: err.message, cause: 'grounding' });
         continue; // plan again, on the latest screen
       }
-      const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
+      const needed = actionsCost(steps, lastAction);
       if (used + needed > maxActions) {
-        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} device action(s) and ${maxActions - used} are left`, 'max-actions');
+        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} action(s) and ${maxActions - used} are left`, 'max-actions');
       }
       const node = nodeOf(groundings[0]);
       const done: StepAction[] = [];
@@ -974,7 +1014,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let failed: StepAction | undefined;
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
-        used += deviceActionCount(action);
+        used += actionCost(action, lastAction);
+        lastAction = action;
         /** Set once the action is handed to the driver: from then on part of it may have run. */
         let sent = false;
         try {

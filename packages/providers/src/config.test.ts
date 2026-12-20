@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_TIMEOUT_MS, loadProvidersConfig, parseModelId, resolveRoleModel, ProvidersConfig } from './config.js';
+import { fileSpelling, MAX_TIMEOUT_MS, loadProvidersConfig, modelsConfigFromFile, parseModelId, resolveRoleModel, ProvidersConfig } from './config.js';
 import { ConfigError } from './errors.js';
 
 test('roles fall back to the default model', () => {
@@ -53,7 +53,7 @@ test('custom endpoint: OPENAI_BASE_URL applies to openai and openai-compatible',
 
 test('openai-compatible without a baseUrl is a config error', () => {
   const cfg = loadProvidersConfig({ default: 'openai-compatible/m' }, {});
-  assert.throws(() => resolveRoleModel('planner', cfg, {}), /baseUrl/);
+  assert.throws(() => resolveRoleModel('planner', cfg, {}), /base_url/);
 });
 
 test('ollama defaults to localhost and honours OLLAMA_BASE_URL', () => {
@@ -86,11 +86,31 @@ test('credential headers cannot be literal values in the file; headersEnv names 
   for (const name of ['Authorization', 'api-key', 'X-API-Key', 'proxy-authorization']) {
     assert.throws(
       () => loadProvidersConfig({ providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headers: { [name]: 'Bearer sk-123' } } } }, {}),
-      (e: unknown) => e instanceof ConfigError && /headersEnv/.test(e.message),
+      (e: unknown) => e instanceof ConfigError && /headers_env/.test(e.message),
     );
   }
   assert.throws(() => loadProvidersConfig({ providers: { gw: { headersEnv: { Authorization: 'not a var' } } } }, {}), ConfigError);
   const cfg = loadProvidersConfig({ default: 'gw/m', providers: { gw: { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', headersEnv: { Authorization: 'GW_AUTH' } } } }, { APOLLO_TRUSTED_CREDENTIAL_ENVS: 'OTHER, GW_AUTH' });
   assert.deepEqual(resolveRoleModel('planner', cfg, { GW_AUTH: 'Bearer t' }).headers, { Authorization: 'Bearer t' });
   assert.throws(() => resolveRoleModel('planner', cfg, {}), /GW_AUTH is not set/);
+});
+
+test('a config file is snake_case: its keys become the loaded form, and a camelCase key names its file spelling', () => {
+  const file = {
+    default: 'openai/gpt-x',
+    timeout_ms: 30_000,
+    roles: { grounder: { model: 'google/gemini-2.5-flash', reasoning_effort: 'low', max_output_tokens: 100 } },
+    providers: { gw: { type: 'openai-compatible', base_url: 'https://gw.example/v1', api_key_env: 'GW_KEY', headers_env: { 'X-Team': 'TEAM' }, prompt_cache: false } },
+    pricing: { 'gw/m': { input: 1, output: 2, cached_input: 0.5, long_context: { above_input_tokens: 1000, input: 2, output: 4 } } },
+    retry: { max_attempts: 2, base_delay_ms: 10, max_delay_ms: 20 },
+  };
+  const cfg = loadProvidersConfig(modelsConfigFromFile(file), {}, { trusted: true });
+  assert.equal(cfg.timeoutMs, 30_000);
+  assert.deepEqual(cfg.roles.grounder, { model: 'google/gemini-2.5-flash', reasoningEffort: 'low', maxOutputTokens: 100 });
+  assert.deepEqual(cfg.providers.gw, { type: 'openai-compatible', baseUrl: 'https://gw.example/v1', apiKeyEnv: 'GW_KEY', headersEnv: { 'X-Team': 'TEAM' }, promptCache: false });
+  assert.deepEqual(cfg.pricing['gw/m'], { input: 1, output: 2, cachedInput: 0.5, longContext: { aboveInputTokens: 1000, input: 2, output: 4 } });
+  assert.deepEqual(cfg.retry, { maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20 });
+  assert.throws(() => modelsConfigFromFile({ timeoutMs: 1 }), /models\.timeoutMs: config keys are snake_case; write timeout_ms/);
+  assert.throws(() => modelsConfigFromFile({ providers: { gw: { baseUrl: 'x' } } }), /models\.providers\.gw\.baseUrl: .*write base_url/);
+  assert.equal(fileSpelling('roles.grounder.maxOutputTokens: bad'), 'roles.grounder.max_output_tokens: bad');
 });

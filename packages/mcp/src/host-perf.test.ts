@@ -5,7 +5,7 @@ import { SHOP_APP, type FakeApp } from '@apollo-run/agent/testing';
 import type { AppPerf } from '@apollo-run/devices';
 import { acquire, call, refused, world, type Acted } from './test-support/host-world.js';
 
-type Perf = { app: string; platform: string; frames: { totalFrames: number; jankyFrames: number; jankyPercent: number; p50Ms: number | null; p90Ms: number | null; p95Ms: number | null; p99Ms: number | null } | null; memory: { totalPssKb: number | null; rssKb: number | null } | null; since: string; note: string | null };
+type Perf = { app: string; platform: string; frames: { totalFrames: number; jankyFrames: number; jankyPercent: number; p50Ms: number | null; p90Ms: number | null; p95Ms: number | null; p99Ms: number | null } | null; memory: { totalPssKb: number | null; rssKb: number | null } | null; since: string; warnings: string[] };
 
 /** A fake gfxinfo: frames accumulate with every act; a reset zeroes them and moves Stats since. */
 function fakePerf(): { decorate: (app: FakeApp) => void; frames: (n: number, janky: number) => void; restart: () => void; resets: () => number } {
@@ -39,7 +39,7 @@ test('perf measures a scroll: reset, scroll, read the frames, janky share and me
   const session = await acquire(w);
   perf.frames(500, 40);
   const before = await call<Perf>(w, 'perf', { session });
-  assert.equal(before.out.since, 'app start');
+  assert.equal(before.out.since, 'app_start');
   assert.equal(before.out.frames!.totalFrames, 500);
   const baseline = await call<Perf>(w, 'perf', { session, reset: true });
   assert.equal(perf.resets(), 1);
@@ -55,8 +55,8 @@ test('perf measures a scroll: reset, scroll, read the frames, janky share and me
   perf.restart();
   perf.frames(10, 0);
   const restarted = await call<Perf>(w, 'perf', { session });
-  assert.equal(restarted.out.since, 'app start');
-  assert.match(restarted.out.note!, /restarted since the last reset/);
+  assert.equal(restarted.out.since, 'app_start');
+  assert.match(restarted.out.warnings.join('; '), /restarted since the last reset/);
 });
 
 test('perf on an iOS simulator: memory only, frames not available', async (t) => {
@@ -73,7 +73,7 @@ test('perf on an iOS simulator: memory only, frames not available', async (t) =>
   assert.equal(out.platform, 'ios');
   assert.equal(out.frames, null);
   assert.deepEqual(out.memory, { totalPssKb: null, rssKb: 51234 });
-  assert.match(out.note!, /not available on iOS/);
+  assert.match(out.warnings.join('; '), /not available on iOS/);
 });
 
 test('perf on a driver without probes is refused as not supported', async (t) => {

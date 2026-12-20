@@ -20,7 +20,7 @@ You need Node 22.12+. For Android you need the Android SDK (`adb`), and for iOS 
 
 ```bash
 npm install -g apollo-run                                   # once per machine
-apollo-run init --android com.acme.shop                     # in your app's repo
+apollo-run init                                             # in your app's repo; finds your app ids
 apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 

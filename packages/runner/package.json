@@ -21,6 +21,7 @@
     "@apollo-run/spec": "0.0.0",
     "@apollo-run/providers": "0.0.0",
     "@apollo-run/security": "0.0.0",
-    "@apollo-run/otp": "0.0.0"
+    "@apollo-run/otp": "0.0.0",
+    "zod": "^4.6.7"
   }
 }

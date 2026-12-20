@@ -93,7 +93,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * Nothing is recorded when `budget.dispose()` threw. The screen in the key is the one the
  * driver reports with the observation (`Observation.screen`); without one nothing is recorded.
  *
- * Replay: in the cache's `replay` mode (the default; never with `--no-cache` or `--update-cache`,
+ * Replay: in the cache's `replay` mode (the default; never with `--cache off` or `--cache update`,
  * nor with `cache.requireAppBinaryHash` and no build hash for the test's platform),
  * before each action step of the main sequence (setup and steps; never the check-only step,
  * assertions or teardown) runTest builds the recorder's scope and chained key and looks the step
@@ -108,7 +108,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * carries the expected-state check replays its actions and then runs the check live, as a
  * check-only step ("Verify (observe only): …", pro: with the verifier), whose verdict is the
  * step's; if that check acts, the step is not recorded; if it does not pass, its message says the
- * actions were replayed from the cache and suggests `--update-cache`. A miss at any action (no entry, selector
+ * actions were replayed from the cache and suggests `--cache update`. A miss at any action (no entry, selector
  * missing or ambiguous, screen mismatch, policy, unresolved secret, driver failure, too few actions
  * left) stops the replay and the step runs live from the current screen with what is left of its
  * action cap; its result holds the replayed actions, then the live ones. Caveat: after a partial
@@ -144,7 +144,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * `replay` `heal-queued` event when the heal is queued, `TestResult.cache.healQueued` in the result
  * the sink gets, and `cache.healed` (how many the write stored) only in the result runTest returns,
  * since the write runs after `finish`; a `StepRecord` is never changed after its `step-end`. A
- * failed check after a replay hit is not retried live: it fails the step with the `--update-cache`
+ * failed check after a replay hit is not retried live: it fails the step with the `--cache update`
  * hint (re-running the step's actions from a screen they already changed is not safe).
  *
  * Multi-device tests (`test.devices`, see the add-multi-device-flows change): `input.devices` gives
@@ -582,7 +582,7 @@ export interface RunTestInput {
   teardownTimeoutMs?: number;
   /** Teardown's own dollar cap (under `<testId>#teardown`). Default: the test's `maxCostUsd`. */
   teardownMaxCostUsd?: number;
-  /** The replay cache. Omitted: nothing is recorded (`--no-cache`). */
+  /** The replay cache. Omitted: nothing is recorded (`--cache off`). */
   cache?: TestCacheOptions;
   /** `driver.waitForStable` settings for every step: the live loop's, replay's and the replay scope's first observation. */
   stable?: { pollMs?: number; capMs?: number };
@@ -906,7 +906,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   };
   /** The main sequence as the recorder sees it (teardown excluded). */
   const recorded: RecordedStep[] = [];
-  /** The cache is read (replay mode): never with `--no-cache` (no cache) or `--update-cache`. */
+  /** The cache is read (replay mode): never with `--cache off` (no cache) or `--cache update`. */
   const cachePlatform = input.platform ?? input.driver.device?.platform;
   const cacheReads = !!cacheInput && (cacheInput.mode ?? 'replay') === 'replay'
     && (!cacheInput.requireAppBinaryHash || (!!cachePlatform && !!appBinaryHashFor(cacheInput, cachePlatform)));
@@ -1070,7 +1070,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
       if (check.actions.length) detoured.add(index);
       const reason = check.status === 'passed'
         ? check.reason
-        : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --update-cache to record the step live again)`;
+        : `${check.reason} (the step's actions were replayed from the replay cache without the model, then this check ran live; if the app or the step changed, rerun with --cache update to record the step live again)`;
       return { ...check, reason: scrub(reason), actions: [...outcome.actions, ...check.actions], actionsUsed: used + (check.actionsUsed ?? check.actions.length) };
     }
     note('miss', outcome.actions.length, outcome.reason);

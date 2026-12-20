@@ -115,12 +115,12 @@ test('host-agent: with no provider key or models config, acquire, observe and ac
   await call(w, 'act', { session, action: { type: 'back' } });
   assert.deepEqual(w.drivers[0]!.performed.map((a) => a.type), ['tap', 'input_text', 'tap', 'swipe', 'back']);
 
-  const released = await call<{ deviceId: string | null; alreadyEnded: string | null }>(w, 'release_device', { session });
-  assert.deepEqual(released.out, { session, deviceId: 'emulator-5554', alreadyEnded: null });
+  const released = await call<{ device: string | null; alreadyEnded: string | null }>(w, 'release_device', { session });
+  assert.deepEqual(released.out, { session, device: 'emulator-5554', alreadyEnded: null });
   assert.deepEqual(w.releases, [w.drivers[0]]);
-  const twice = await call<{ deviceId: string | null; alreadyEnded: string | null }>(w, 'release_device', { session });
-  assert.deepEqual(twice.out, { session, deviceId: null, alreadyEnded: 'released by release_device' });
-  await refused(w, 'observe', { session }, /has ended \(released by release_device\)/);
+  const twice = await call<{ device: string | null; alreadyEnded: string | null }>(w, 'release_device', { session });
+  assert.deepEqual(twice.out, { session, device: null, alreadyEnded: 'released by release_device' });
+  await refused(w, 'observe', { session }, /^not_found: host session \S+ has ended \(released by release_device\)/);
 });
 
 test('host-agent: an index must be listed in the last observation and still be on the screen', async (t) => {
@@ -203,7 +203,7 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   const clearStateLaunches = (w: World): number =>
     w.drivers.flatMap((d) => d.performed).filter((a) => a.type === 'launch_app' && a.clearState === true).length;
   const runFresh = async (w: World): Promise<void> => {
-    const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['fresh.yaml'] });
+    const { out } = await call<{ runId: string }>(w, 'run_tests', { tests: ['fresh.yaml'] });
     const { out: status } = await call<{ state: string }>(w, 'get_run', { runId: out.runId, waitS: 10 });
     assert.equal(status.state, 'done');
   };
@@ -233,18 +233,18 @@ test('opt-ins: one allow: list in the user config grants a run\'s and host mode\
   const bad = await world(t, files, { scripts: { fresh: [done()] }, userConfig: 'allow: [clear-state, wipe]\n' });
   const message = /allow: unknown name "wipe"; valid names: clear-state, device-settings, biometrics, deep-links, set-permissions, leave-app, other-apps/;
   await refused(bad, 'acquire_device', {}, message);
-  await refused(bad, 'run_test', { tests: ['fresh.yaml'] }, message);
+  await refused(bad, 'run_tests', { tests: ['fresh.yaml'] }, message);
   assert.equal(bad.drivers.length, 0, 'no device was leased');
 });
 
-test('host-agent: an invalid allow: is an error, not a silent default; mcp.allow is not a key', async (t) => {
+test('host-agent: an invalid allow: is an error, not a silent default; limits.allow is not a key', async (t) => {
   const w = await world(t, {}, { userConfig: 'allow: [everything]\n' });
   await refused(w, 'acquire_device', { app: SHOP_APP }, /allow: unknown name "everything"; valid names: clear-state, .*other-apps/);
-  // The old snake_case names are not names, and opt-ins are not an mcp: key.
+  // The old snake_case names are not names, and opt-ins are not a limits: key.
   const snake = await world(t, {}, { userConfig: 'allow: [leave_app]\n' });
   await refused(snake, 'acquire_device', { app: SHOP_APP }, /allow: unknown name "leave_app"/);
-  const nested = await world(t, {}, { userConfig: 'mcp:\n  allow:\n    leave_app: true\n' });
-  await refused(nested, 'acquire_device', { app: SHOP_APP }, /invalid mcp: section/);
+  const nested = await world(t, {}, { userConfig: 'limits:\n  allow:\n    leave_app: true\n' });
+  await refused(nested, 'acquire_device', { app: SHOP_APP }, /invalid limits: section/);
   assert.equal(snake.drivers.length + nested.drivers.length, 0, 'no device leased');
   assert.equal(w.drivers.length, 0, 'no device leased');
 });
@@ -260,7 +260,7 @@ test('host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} plac
   const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   const email = indexOf(observed.out.observation.elements, 'hint="Email"');
   const refusal = (field: string, kind = 'secrets'): RegExp =>
-    new RegExp(`${field.replaceAll('.', '\\.').replaceAll('[', '\\[').replaceAll(']', '\\]')} holds a \\$\\{${kind}\\.\\*\\} placeholder: host mode does not type secrets; use a test with secrets: and run_test; nothing was performed`);
+    new RegExp(`${field.replaceAll('.', '\\.').replaceAll('[', '\\[').replaceAll(']', '\\]')} holds a \\$\\{${kind}\\.\\*\\} placeholder: host mode does not type secrets; use a test with secrets: and run_tests; nothing was performed`);
   const cases: [Record<string, unknown>, RegExp][] = [
     [{ type: 'input_text', text: '${secrets.password}', target: { index: email } }, refusal('action.text')],
     [{ type: 'input_text', text: 'pw: ${secrets.not_in_the_env}' }, refusal('action.text')],
@@ -329,19 +329,19 @@ test('host-agent: a device a run is using is refused; another one is leased', as
     { id: 'emulator-5556', platform: 'android', kind: 'emulator', name: 'Pixel 2', osVersion: '14', state: 'ready' },
   ];
   const w = await world(t, files, { scripts: { a: ['hang'] }, devices });
-  const { out: run } = await call<{ runId: string }>(w, 'run_test', { tests: ['a.yaml'], device: 'emulator-5554' });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml'], device: 'emulator-5554' });
   await until('the run to lease its device', () => w.drivers.length === 1);
   const listed = await call<{ devices: { id: string; inUse: string | null }[] }>(w, 'list_devices', {});
   assert.deepEqual(listed.out.devices.map((d) => [d.id, d.inUse]), [['emulator-5554', 'run'], ['emulator-5556', null]]);
-  await refused(w, 'acquire_device', { deviceId: 'emulator-5554', app: SHOP_APP }, /device emulator-5554 is in use by a run of this server; wait for the run to end \(get_run\) or stop it \(stop_run\)/);
+  await refused(w, 'acquire_device', { device: 'emulator-5554', app: SHOP_APP }, /^busy: device emulator-5554 is in use by a run of this server; wait for the run to end \(get_run\) or stop it \(stop_run\)/);
   const { out } = await call<{ session: string; device: { id: string } }>(w, 'acquire_device', { platform: 'android', app: SHOP_APP });
   assert.equal(out.device.id, 'emulator-5556', 'the free device');
   await call(w, 'release_device', { session: out.session });
   await call(w, 'stop_run', { runId: run.runId });
   await call(w, 'get_run', { runId: run.runId, waitS: 10 });
-  await refused(w, 'acquire_device', { deviceId: 'emulator-9999' }, /device emulator-9999 is not connected/);
-  await refused(w, 'acquire_device', { platform: 'ios' }, /env dev names no ios app/);
-  await refused(w, 'acquire_device', { platform: 'ios', app: SHOP_APP }, /not the ios app of any env/);
+  await refused(w, 'acquire_device', { device: 'emulator-9999' }, /^no_device: device emulator-9999 is not connected/);
+  await refused(w, 'acquire_device', { platform: 'ios' }, /^not_allowed: .*env dev names no ios app/);
+  await refused(w, 'acquire_device', { platform: 'ios', app: SHOP_APP }, /^not_allowed: .*not the ios app of any env/);
 });
 
 test('host-agent: a device error is reported and the rest of the action is not performed', async (t) => {
@@ -433,18 +433,6 @@ test('host-agent: the log says which opt-ins a session has and where allow: came
   const none = await world(t);
   await acquire(none);
   assert.match(none.stderr.find((l) => /leased/.test(l)) ?? '', /opt-ins: none\)/);
-});
-
-test('host-agent: a legacy mcp.allow is an error that says where the opt-ins went and how they are named now', async (t) => {
-  const legacy = await world(t, {}, { userConfig: 'mcp:\n  max_run_cost_usd: 2\n  allow:\n    leave_app: true\n    clear_state: true\n    biometrics: false\n' });
-  await refused(
-    legacy, 'acquire_device', { app: SHOP_APP },
-    /invalid mcp: section: mcp\.allow is no longer read: opt-ins moved to the top-level allow: list of the user-level config, and their names are kebab-case now \(clear_state is clear-state\); write allow: \[leave-app, clear-state\] at the top level instead/,
-  );
-  assert.equal(legacy.drivers.length, 0, 'still an error: no device leased');
-  // A list or a value that names nothing gets the example.
-  const list = await world(t, {}, { userConfig: 'mcp:\n  allow: [leave_app]\n' });
-  await refused(list, 'acquire_device', { app: SHOP_APP }, /mcp\.allow is no longer read: .*write allow: \[clear-state, leave-app\] at the top level instead/);
 });
 
 test('host-agent: a named env that does not exist is refused before any device is leased', async (t) => {
@@ -572,12 +560,12 @@ test('host-agent: an acquire cancelled while the device is being leased gives th
 test('host-agent: a run is refused when the host session holds every device it could use', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nsteps:\n  - Tap Next\n' });
   const session = await acquire(w);
-  await refused(w, 'run_test', { tests: ['a.yaml'] }, new RegExp(`the only android device \\(the env's app is android only\\), emulator-5554, is held by host session ${session} \\(acquire_device\\).*release_device with session "${session}"`));
-  await refused(w, 'run_test', { tests: ['a.yaml'], platform: 'android' }, /the only android device, emulator-5554, is held by host session/);
-  await refused(w, 'run_test', { tests: ['a.yaml'], device: 'emulator-5554' }, /device emulator-5554 is held by host session .*release_device/);
+  await refused(w, 'run_tests', { tests: ['a.yaml'] }, new RegExp(`the only android device \\(the env's app is android only\\), emulator-5554, is held by host session ${session} \\(acquire_device\\).*release_device with session "${session}"`));
+  await refused(w, 'run_tests', { tests: ['a.yaml'], platform: 'android' }, /the only android device, emulator-5554, is held by host session/);
+  await refused(w, 'run_tests', { tests: ['a.yaml'], device: 'emulator-5554' }, /device emulator-5554 is held by host session .*release_device/);
   assert.equal(w.drivers.length, 1, 'no run leased a device');
   await call(w, 'release_device', { session });
-  const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['a.yaml'] });
+  const { out } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml'] });
   assert.ok(out.runId);
 });
 
@@ -629,7 +617,7 @@ test('host-agent: a session needs an app: an env with only an ios app on an Andr
   const w = await world(t, { '.apollo/env/dev.yaml': 'app:\n  ios: com.example.shop\n' });
   await refused(w, 'acquire_device', {}, /the session's env names only an ios app \(its app:\), and no ios device is connected/);
   await refused(w, 'acquire_device', { platform: 'android' }, /needs the app the session is for, and env dev names no android app.*allow: other-apps or leave-app/);
-  await refused(w, 'acquire_device', { deviceId: 'emulator-5554' }, /names only an ios app.*device emulator-5554 is android/);
+  await refused(w, 'acquire_device', { device: 'emulator-5554' }, /names only an ios app.*device emulator-5554 is android/);
   assert.equal(w.drivers.length, 0, 'nothing was leased');
 
   // Env files come with the workspace: a system app or browser they name is still refused as the session's app.
@@ -856,10 +844,10 @@ test('host-agent: a run without a platform is refused when the host session hold
   const w = await world(t, files, { devices, scripts: { a: ['hang'] } });
   const session = await acquire(w, { app: SHOP_APP, platform: 'android' });
   // The dev env names only an Android app: the free simulator is no device for it.
-  await refused(w, 'run_test', { tests: ['a.yaml'] }, new RegExp(`the only android device \\(the env's app is android only\\), emulator-5554, is held by host session ${session}`));
-  await refused(w, 'run_test', { tests: ['a.yaml'], env: 'dev' }, /the only android device/);
+  await refused(w, 'run_tests', { tests: ['a.yaml'] }, new RegExp(`the only android device \\(the env's app is android only\\), emulator-5554, is held by host session ${session}`));
+  await refused(w, 'run_tests', { tests: ['a.yaml'], env: 'dev' }, /the only android device/);
   // An env with apps for both platforms may use the simulator.
-  const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['a.yaml'], env: 'both' });
+  const { out } = await call<{ runId: string }>(w, 'run_tests', { tests: ['a.yaml'], env: 'both' });
   await call(w, 'stop_run', { runId: out.runId });
   await call(w, 'get_run', { runId: out.runId, waitS: 10 });
 });
@@ -880,15 +868,15 @@ test('host-agent: a run is refused when the host session holds the only device o
   const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
   const heldBy = `sim-1, is held by host session ${session} \\(acquire_device\\), so the run would wait for it; call release_device with session "${session}"`;
   // The env names apps for both platforms, so the free emulator would do for a test of any platform; not for b, which runs on iOS only.
-  await refused(w, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), ${heldBy}`));
-  await refused(w, 'run_test', { tests: ['a.yaml', 'b.yaml'] }, /the only ios device \(test b runs on ios only\), sim-1, is held/);
-  await refused(w, 'run_test', { tests: ['pair.yaml'] }, /the only ios device \(device role "bob" of test pair runs on ios\), sim-1, is held/);
+  await refused(w, 'run_tests', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), ${heldBy}`));
+  await refused(w, 'run_tests', { tests: ['a.yaml', 'b.yaml'] }, /the only ios device \(test b runs on ios only\), sim-1, is held/);
+  await refused(w, 'run_tests', { tests: ['pair.yaml'] }, /the only ios device \(device role "bob" of test pair runs on ios\), sim-1, is held/);
   // The tests the run selects decide: its tags, and its platform (b is skipped on android).
-  await refused(w, 'run_suite', { suite: 'all', tags: ['ios'] }, /test b runs on ios only/);
-  await refused(w, 'run_suite', { suite: 'all', excludeTags: ['pair'] }, /test b runs on ios only/);
+  await refused(w, 'run_tests', { suite: 'all', tags: ['ios'] }, /test b runs on ios only/);
+  await refused(w, 'run_tests', { suite: 'all', excludeTags: ['pair'] }, /test b runs on ios only/);
   assert.equal(w.drivers.length, 1, 'no run leased a device');
   for (const args of [{ tests: ['a.yaml'] }, { suite: 'all', excludeTags: ['ios', 'pair'] }, { suite: 'all', platform: 'android', excludeTags: ['pair'] }]) {
-    const { out } = await call<{ runId: string }>(w, 'run_suite', args);
+    const { out } = await call<{ runId: string }>(w, 'run_tests', args);
     await call(w, 'stop_run', { runId: out.runId });
     await call(w, 'get_run', { runId: out.runId, waitS: 10 });
   }
@@ -909,12 +897,12 @@ test('host-agent: a shut-down simulator or an unauthorized phone is no alternati
   const w = await world(t, files, { devices });
   const session = await acquire(w, { app: SHOP_APP, platform: 'ios' });
   assert.equal(w.drivers[0]!.device.id, 'sim-1');
-  await refused(w, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${session}`));
-  await refused(w, 'run_test', { tests: ['b.yaml'], platform: 'ios' }, /the only ios device, sim-1, is held by host session/);
+  await refused(w, 'run_tests', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${session}`));
+  await refused(w, 'run_tests', { tests: ['b.yaml'], platform: 'ios' }, /the only ios device, sim-1, is held by host session/);
   assert.equal(w.drivers.length, 1, 'no run leased a device');
   // A booting simulator is one the run waits for: the run is not refused.
   devices.push({ id: 'sim-3', platform: 'ios', kind: 'simulator', name: 'iPhone 15', osVersion: '18.2', state: 'booting' });
-  const { out } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
+  const { out } = await call<{ runId: string }>(w, 'run_tests', { tests: ['b.yaml'] });
   await call(w, 'stop_run', { runId: out.runId });
   await call(w, 'get_run', { runId: out.runId, waitS: 10 });
 });
@@ -945,7 +933,7 @@ test('host-agent: a device the pool quarantined after a failed reset is no usabl
   w2.quarantined.set('sim-2', 'reset of sim-2 failed: simctl: timed out');
   const held = await acquire(w2, { app: SHOP_APP, platform: 'ios' });
   assert.equal(w2.drivers[0]!.device.id, 'sim-1');
-  await refused(w2, 'run_test', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${held}`));
+  await refused(w2, 'run_tests', { tests: ['b.yaml'] }, new RegExp(`the only ios device \\(test b runs on ios only\\), sim-1, is held by host session ${held}`));
   assert.equal(w2.drivers.length, 1, 'no run leased a device');
 });
 
@@ -960,7 +948,7 @@ test('host-agent: acquire_device is refused when a run uses the only usable devi
     '.apollo/tests/b.yaml': 'name: B\nplatforms: [ios]\nsteps:\n  - Tap Next\n',
   };
   const w = await world(t, files, { devices, scripts: { b: ['hang'] } });
-  const { out: run } = await call<{ runId: string }>(w, 'run_test', { tests: ['b.yaml'] });
+  const { out: run } = await call<{ runId: string }>(w, 'run_tests', { tests: ['b.yaml'] });
   await until('the run to lease its device', () => w.drivers.length === 1);
   assert.equal(w.drivers[0]!.device.id, 'sim-1');
   await refused(w, 'acquire_device', { platform: 'ios', app: SHOP_APP }, /device sim-1 is in use by a run of this server; wait for the run to end \(get_run\) or stop it \(stop_run\)/);
@@ -1435,9 +1423,9 @@ test('logs: the app\'s lines since the last act, its crash, masked; other proces
   assert.match(filtered.lines[0]!, /cart is null/);
   assert.match(filtered.lines[1]!, /Cart\.kt:42/);
   await logs.append('ne\n');
-  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['half a line'], 'the rest of the line, from the second process the log named earlier');
-  const { out: none } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  const { out: none } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(none.lines, []);
 
   await refused(w, 'logs', { session, scope: 'all' }, /leave-app or other-apps opt-in/);
@@ -1475,13 +1463,13 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
   await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } } });
   await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } } });
   // Refused (an index never listed): not recorded.
-  await refused(w, 'act', { session, action: { type: 'tap', target: { index: 9999 } } }, /not listed/);
+  await refused(w, 'act', { session, action: { type: 'tap', target: { index: 9999 } } }, /^invalid: .*not listed/);
   const { out: tapped } = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(el, 'Log in') } } });
   assert.match(tapped.observation.elements, /Welcome/);
   await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
 
   const { out: dry } = await call<{ file: string; written: boolean; yaml: string; warnings: string[]; recorded: string[] }>(
-    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', visible: [`Welcome, ${EMAIL}`], tags: ['bug'], dryRun: true },
+    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', assert: [{ visible: `Welcome, ${EMAIL}` }], tags: ['bug'], dryRun: true },
   );
   assert.equal(dry.written, false);
   assert.equal(dry.file, path.join('.apollo', 'tests', 'bugs', 'sign-in.yaml'));
@@ -1492,8 +1480,24 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
   assert.ok(dry.warnings.some((x) => /step 2: the typed text held a secret value/.test(x)), dry.warnings.join('\n'));
   await assert.rejects(stat(path.join(w.root, dry.file)), /ENOENT/, 'dryRun writes nothing');
 
+  // assert takes every check of the test YAML's assert:, masked like the rest.
+  const { out: checks } = await call<{ yaml: string; warnings: string[] }>(w, 'save_as_test', {
+    session,
+    name: 'Checks',
+    file: 'bugs/checks.yaml',
+    assert: [{ text_equals: { target: 'Greeting', value: `Welcome, ${EMAIL}` } }, { not_visible: 'Error' }, { checked: 'Remember me' }, { app_in_foreground: 'com.acme.shop' }],
+    dryRun: true,
+  });
+  assert.match(checks.yaml, /- assert:\n\s+text_equals:\n\s+target: Greeting\n\s+value: Welcome, ada@example\.com/);
+  assert.match(checks.yaml, /- assert:\n\s+not_visible: Error/);
+  assert.match(checks.yaml, /- assert:\n\s+checked: Remember me/);
+  assert.match(checks.yaml, /- assert:\n\s+app_in_foreground: com\.acme\.shop/);
+  await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/x.yaml', visible: ['Welcome'] }, /Input validation error/);
+  // The old argument names are gone (0.2): logs takes limit, not maxLines.
+  await refused(w, 'logs', { session, maxLines: 5 }, /Input validation error/);
+
   const { out } = await call<{ file: string; written: boolean; yaml: string }>(
-    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', steps: [1, 3], visible: [`Welcome, ${EMAIL}`] },
+    w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', steps: [1, 3], assert: [{ visible: `Welcome, ${EMAIL}` }] },
   );
   assert.equal(out.written, true);
   const written = await readFile(path.join(w.root, out.file), 'utf8');
@@ -1569,7 +1573,7 @@ test('ui_tree: every node as an indented tree with ids and flags, secrets masked
   assert.match(out.tree, /\[\d+\] button "Log in" id="login" @\(60,900,960,140\) clickable pkg=com\.example\.shop/);
   assert.match(out.tree, /\n {4}\[\d+\] text_field hint="Password"/, 'children are indented under their parent');
   assert.doesNotMatch(out.tree, new RegExp(PASSWORD));
-  const { out: few } = await call<{ tree: string; shown: number }>(w, 'ui_tree', { session, maxNodes: 2 });
+  const { out: few } = await call<{ tree: string; shown: number }>(w, 'ui_tree', { session, limit: 2 });
   assert.equal(few.shown, 2);
   assert.match(few.tree, /more nodes not shown\)$/);
   await call(w, 'release_device', { session });
@@ -1618,9 +1622,9 @@ test('network: a captureNetwork session lists the requests since the last act, r
   await call(w, 'act', { session, action: { type: 'wait', seconds: 0.01 } });
   await fetchVia('/api/profile?access_token=s3cr3tvalue&q=1');
   await fetchVia('/missing');
-  type Net = { capture: string | null; requests: { method: string; url: string; status: number }[]; matched: number; problems: string[] };
+  type Net = { capture: string | null; requests: { method: string; url: string; status: number }[]; matched: number; warnings: string[] };
   const { out } = await call<Net>(w, 'network', { session });
-  assert.equal(out.capture, null, out.problems.join('; '));
+  assert.equal(out.capture, null, out.warnings.join('; '));
   assert.deepEqual(out.requests.map((r) => [r.method, r.url.replace(base, ''), r.status]), [['GET', '/api/profile?access_token=***&q=1', 200], ['GET', '/missing', 404]]);
   assert.doesNotMatch(JSON.stringify(out), /s3cr3tvalue|abcdefghijkl/);
   assert.ok(proxyPort, 'the capture runs again after the call');
@@ -1629,6 +1633,12 @@ test('network: a captureNetwork session lists the requests since the last act, r
   assert.deepEqual(all.requests.map((r) => new URL(r.url).pathname), ['/before', '/api/profile', '/missing', '/after']);
   const { out: failed } = await call<Net>(w, 'network', { session, since: 'session', failedOnly: true });
   assert.deepEqual(failed.requests.map((r) => r.status), [404]);
+  // last_read: only what was logged after the previous network call (the two above read everything).
+  const { out: none } = await call<Net>(w, 'network', { session, since: 'last_read' });
+  assert.deepEqual(none.requests, []);
+  await fetchVia('/later');
+  const { out: later } = await call<Net>(w, 'network', { session, since: 'last_read' });
+  assert.deepEqual(later.requests.map((r) => new URL(r.url).pathname), ['/later']);
   const before = detaches.length;
   await call(w, 'release_device', { session });
   assert.equal(detaches.length, before + 1, 'the proxy is reset at release');
@@ -1665,9 +1675,9 @@ test('network: when mitmdump dies, the next act resets the device proxy and netw
   await new Promise((r) => setTimeout(r, 600));
   await call(w, 'act', { session: out.session, action: { type: 'wait', seconds: 0.01 } });
   assert.equal(proxyPort, undefined, 'the device proxy was reset');
-  const { out: net } = await call<{ capture: string | null; problems: string[] }>(w, 'network', { session: out.session });
+  const { out: net } = await call<{ capture: string | null; warnings: string[] }>(w, 'network', { session: out.session });
   assert.match(net.capture ?? '', /^stopped/);
-  assert.ok(net.problems.some((p) => /mitmdump stopped on its own/.test(p)), net.problems.join('; '));
+  assert.ok(net.warnings.some((p) => /mitmdump stopped on its own/.test(p)), net.warnings.join('; '));
   await call(w, 'release_device', { session: out.session });
 });
 

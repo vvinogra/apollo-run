@@ -63,7 +63,8 @@ export interface HostRequest {
 }
 
 export interface NetworkQuery {
-  since: 'session' | 'last_act';
+  /** `last_read`: requests logged after the previous `network` call of the session. */
+  since: 'session' | 'last_act' | 'last_read';
   /** Case-insensitive substring of the method and URL. */
   match?: string;
   failedOnly?: boolean;
@@ -99,12 +100,22 @@ export function harRequests(har: Har, scrub: (text: string) => string): HostRequ
   });
 }
 
-/** Pick `query`'s requests: since `actMs` (last_act), matching, failed only; the last `max`. */
-export function selectRequests(all: readonly HostRequest[], query: NetworkQuery, actMs: number): { requests: HostRequest[]; matched: number } {
+/**
+ * Pick `query`'s requests: since `actMs` (last_act) or after the request numbered `readMark`
+ * (last_read; `all[0]` is request number `firstNumber`), matching, failed only; the last `max`.
+ */
+export function selectRequests(
+  all: readonly HostRequest[],
+  query: NetworkQuery,
+  actMs: number,
+  marks: { firstNumber: number; readMark: number } = { firstNumber: 0, readMark: 0 },
+): { requests: HostRequest[]; matched: number } {
   const needle = query.match?.toLowerCase();
+  const sinceOk = (r: HostRequest, i: number): boolean =>
+    query.since === 'session' ? true : query.since === 'last_read' ? marks.firstNumber + i >= marks.readMark : r.startedMs === 0 || r.startedMs >= actMs;
   const kept = all.filter(
-    (r) =>
-      (query.since === 'session' || r.startedMs === 0 || r.startedMs >= actMs) &&
+    (r, i) =>
+      sinceOk(r, i) &&
       (!query.failedOnly || r.status >= 400 || r.status <= 0) &&
       (!needle || `${r.method} ${r.url}`.toLowerCase().includes(needle)),
   );
@@ -115,6 +126,10 @@ export class HostNetworkCapture {
   readonly requests: HostRequest[] = [];
   /** When the last act began (epoch ms): `last_act` keeps requests that started at or after it. */
   actMs = 0;
+  /** Requests read from the capture so far, including those dropped past MAX_HOST_REQUESTS. */
+  logged = 0;
+  /** `logged` at the agent's previous `network` call: `last_read` keeps the requests after it. */
+  readMark = 0;
   /** Problems of the capture so far (scrubbed), latest last; at most 10. */
   readonly problems: string[] = [];
   #segment: CaptureSession | undefined;
@@ -254,7 +269,9 @@ export class HostNetworkCapture {
     if (this.#closed) return this.requests;
     try {
       const skipped = this.#flows.skipped;
-      this.requests.push(...harRequests(this.#flows.read({ scrub }, MAX_HOST_REQUESTS), scrub));
+      const read = harRequests(this.#flows.read({ scrub }, MAX_HOST_REQUESTS), scrub);
+      this.logged += read.length;
+      this.requests.push(...read);
       if (this.requests.length > MAX_HOST_REQUESTS) this.requests.splice(0, this.requests.length - MAX_HOST_REQUESTS);
       if (this.#flows.skipped > skipped) this.#problem(`${this.#flows.skipped - skipped} captured request record(s) could not be read`);
     } catch (err) {

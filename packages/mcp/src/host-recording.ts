@@ -8,7 +8,7 @@
  * A video cannot be masked as the element list is: whatever the screen shows is in it. Host mode
  * types no secrets, but a screen may still show one; the result says so (RECORDING_NOTE), and an
  * observation that masked a secret value while a recording ran marks it (`secretSeen`, set by
- * HostSessions #record and by the observations act and wait_for take): its stop and export_report
+ * HostSessions #record and by the observations act and wait_for take): its stop and export_bug_report
  * warn about it.
  */
 import { lstat, mkdir, open, rm } from 'node:fs/promises';

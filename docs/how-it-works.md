@@ -152,7 +152,7 @@ Leases use lock files, so two `apollo-run` processes on one machine never drive 
 test that stopped part-way (a timeout, a cancel, an error) resets its device when it gives it
 back; a device whose reset fails is not used again in that run.
 
-The driver is installed on the device only with your consent: set `APOLLO_ALLOW_HELPER_INSTALL=1`.
+apollo installs its driver on the device when it first uses it, with no opt-in.
 Its SHA-256 must match the pinned value before it is installed. Build the drivers with
 `scripts/build-drivers-android.sh` and `scripts/build-drivers-ios.sh`
 ([drivers/README.md](../drivers/README.md)). When the env file names `app_file`, `apollo-run run`
@@ -216,11 +216,13 @@ short summary (with no model call), and each step has an action limit.
 | Test time | `timeout_s` | `--timeout-s` | the test stops with reason `timeout` (exit 1) |
 | Test cost | `max_cost_usd` | `--max-cost-usd` | the test stops with reason `budget` (exit 1) |
 | Device actions | `max_actions` | `--max-actions` | the test stops with reason `budget`, scope `actions` (exit 1) |
-| Run cost | | `--max-run-cost-usd` (default $20) | running tests stop and no new test starts (exit 2) |
+| Run cost | | `--max-run-cost-usd` (default $20, or `limits.max_run_cost_usd`) | running tests stop and no new test starts (exit 4) |
 
 A CLI cap only lowers a test's own limit, never raises it. Each step also has its own limit of 25
 actions; in a test with a single step and a larger `max_actions`, that step may use the test's
-whole total, so a long task written as one goal is not cut off at 25.
+whole total, so a long task written as one goal is not cut off at 25. Each tap counts as an action
+(a repeated tap once per tap), and typing right after a single tap counts with it: tapping a field
+and typing into it is one action.
 
 Teardown runs under its own budget. Spend against each limit is in the reports.
 
@@ -236,7 +238,7 @@ that chains the step texts with the test, platform, screen size and the sha256 o
   that step's entry is rewritten. This is the self-heal.
 - Editing a step's text invalidates that step and the steps after it.
 - The cache is read only when the env file names `app_file`, so a cached step never replays on a
-  different build. `--no-cache` turns it off and `--update-cache` re-records every step live.
+  different build. `--cache off` turns it off and `--cache update` re-records every step live.
 - A step that typed a real secret value is never stored. A bad or unwritable cache only warns.
 
 Details: [packages/replay/README.md](../packages/replay/README.md).
@@ -287,7 +289,27 @@ apollo-run run --suite smoke --platform android  # a suite on Android only
 apollo-run run --tag smoke --exclude-tag slow --shards 2 --retries 1
 apollo-run run --profile pro --record-video --capture-network
 apollo-run run --allow biometrics,deep-links     # agent opt-ins for this run
+apollo-run run --device emulator-5554 --device emulator-5556 --cache update
+apollo-run list --tag smoke --json               # what would run, without running it
+apollo-run devices --platform android            # what it can run on
 ```
+
+Exit codes: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored outside its
+verdict (no device, a device, driver or install failure, a refused action), 4 stopped (the run cost
+limit or a cancel), 130 a second Ctrl-C. `summary.json` carries the same as `outcome` and `exitCode`.
+
+Environment variables. These are the public ones; any other `APOLLO_*` variable is internal and
+may change without notice.
+
+| Variable | What it does |
+| --- | --- |
+| `APOLLO_MODEL`, `APOLLO_MODEL_<ROLE>` | The default model, or one role's (`PLANNER`, `GROUNDER`, `VERIFIER`, `SUMMARIZER`), over the models config |
+| `APOLLO_LLM_TIMEOUT_MS` | The default timeout of one model request |
+| `APOLLO_TRUSTED_CREDENTIAL_ENVS` | Env var names the workspace config may name as credentials (comma-separated) |
+| `APOLLO_ANDROID_DRIVER_APK`, `APOLLO_ANDROID_TEST_APK` (+ `_SHA256`) | Your own Android driver build and its checksums |
+| `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |
+| `APOLLO_IOS_DEVICE_XCTESTRUN`, `APOLLO_IOS_TEAM_ID` | The signed runner for real iPhones and iPads, and the team that signs it |
+| `APOLLO_ALLOW_UNVERIFIED_HELPERS=1` | Install a local driver build that has no pinned checksum (a mismatching checksum always fails) |
 
 `apollo-run --help` lists every flag. Install it with `npm install -g apollo-run` (or `npx apollo-run`),
 or build from a checkout (`npm ci && npm run build`) and run `node <checkout>/packages/cli/dist/bin.js`. Inside the
@@ -315,7 +337,7 @@ The server has two modes.
 | Tool | Does |
 | --- | --- |
 | `list_tests` | The workspace's tests, suites, and files that do not compile. |
-| `run_test`, `run_suite` | Start a run, the same run `apollo-run run` makes; returns a run id at once. |
+| `run_tests` | Start a run, the same run `apollo-run run` makes; returns a run id at once. |
 | `get_run` | State, progress, verdicts, cost and problems; can wait for the end. |
 | `stop_run` | Cancel a run; its reports are still written. |
 | `inspect_trace` | One attempt step by step: verdicts, actions, cache use, cost and screenshots. |
@@ -340,9 +362,9 @@ apollo model, provider key or budget:
 | `app_state` | Read, never write, the app's own data: files, preferences, a text file, or one read-only SQLite query. Secret-looking values are masked. Android needs a debuggable build; iOS works on simulators. |
 | `perf` | Frame statistics (Android) and memory, to measure jank or a leak around an action. |
 | `record` | Start and stop a screen recording into `.apollo/recordings/`. |
-| `export_report` | Write the session as one Markdown bug report in `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML. |
+| `export_bug_report` | Write the session as one Markdown bug report in `.apollo/reports/`: device and build, steps, crashes, errors, failed requests, recordings, a final screenshot and the test YAML. |
 
-`version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds, consent and model
+`version` and `diagnose` (checks for Node, adb, Xcode, devices, driver builds and model
 keys, each with a fix) work in both modes. Agent opt-ins come only from the user-level config's
 `allow:` list, never from tool input.
 
@@ -352,5 +374,5 @@ Details: [packages/mcp/README.md](../packages/mcp/README.md).
 
 No shell strings (processes get argument arrays), an allowlist for every `adb shell` command,
 artifact paths that cannot leave the artifacts root, a token and loopback binding for every local
-HTTP server, driver installs only with consent and a matching hash, and an untrusted workspace
+HTTP server, driver installs only with a matching hash, and an untrusted workspace
 config. See [SECURITY.md](../SECURITY.md).

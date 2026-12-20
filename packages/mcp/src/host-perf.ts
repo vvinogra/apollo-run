@@ -16,7 +16,7 @@ export interface PerfResult {
   frames: Omit<FrameStats, 'statsSince'> | null;
   memory: { totalPssKb: number | null; rssKb: number | null; footprintKb?: number | null } | null;
   /** What the frame statistics count from: the last reset of this session, or the app's start. */
-  since: 'reset' | 'app start';
+  since: 'reset' | 'app_start';
   note: string | null;
 }
 
@@ -28,7 +28,7 @@ export async function readPerf(driver: Driver, platform: Platform, app: string, 
   if (!appPerf) throw new HostRefusal(`perf is not supported on this device (${driver.device.kind} ${platform}): it reads Android dumpsys and an iOS simulator's app process`);
   const perf = await device((signal) => appPerf(app, { reset, signal }));
   const statsSince = perf.frames?.statsSince ?? null;
-  let since: PerfResult['since'] = 'app start';
+  let since: PerfResult['since'] = 'app_start';
   if (reset) {
     resets.set(driver, { statsSince });
     since = 'reset';
@@ -42,6 +42,6 @@ export async function readPerf(driver: Driver, platform: Platform, app: string, 
     frames = rest;
   }
   const notes = [...perf.notes];
-  if (!reset && since === 'app start' && resets.has(driver) && perf.frames) notes.push('the app restarted since the last reset: the frame statistics count from its start');
+  if (!reset && since === 'app_start' && resets.has(driver) && perf.frames) notes.push('the app restarted since the last reset: the frame statistics count from its start');
   return { app, platform, frames, memory: perf.memory, since, note: notes.length ? notes.join('; ') : null };
 }

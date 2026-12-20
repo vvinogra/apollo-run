@@ -18,8 +18,9 @@ export interface StepResult {
   cause?: 'stuck' | 'verifier' | 'max-actions';
   actions: ResolvedAction[];
   /**
-   * Device actions the step used, counted as for `maxActions` (each tap of a repeat, waits, and
-   * attempts whose target could not be located). Optional so other Agent implementations need not set it.
+   * Actions the step used, counted as for `maxActions` (actionCost: each tap of a repeat, waits,
+   * typing only when it does not directly follow a single tap, and attempts whose target could not
+   * be located). Optional so other Agent implementations need not set it.
    */
   actionsUsed?: number;
   reason: string;
@@ -89,6 +90,8 @@ export {
 export { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
 export {
+  actionCost,
+  actionsCost,
   deviceActionCount,
   flashPolicy,
   intentToAction,
@@ -97,6 +100,7 @@ export {
   screenshotHash,
   selectorOf,
   swipePoints,
+  aboveKeyboard,
   untilAborted,
   EDGE_INSET,
   SWIPE_MARGIN,
@@ -107,6 +111,7 @@ export {
   type TargetGrounding,
   type ValidateOutcome,
 } from './flash.js';
+export { IME_PACKAGE, isKeyboardNode, keyboardTop } from './keyboard.js';
 export { scrubEvents, secretsForStep, MIN_REFUSED_LITERAL_LENGTH, type ScrubEventsOptions, type StepSecrets, type StepSecretsSource } from './secrets.js';
 export { verify, verifierActionLine, verifierMessage, verifierSystemPrompt, VerifierVerdict, VERIFIER_HISTORY_LINES, type VerifierAction, type VerifyInput, type VerifyResult } from './verifier.js';
 export { sameBounds, sameElement, contextSignature, roleOnly, validateTarget, BOUNDS_TOLERANCE, type Validation } from './validator.js';

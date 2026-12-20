@@ -6,7 +6,7 @@ license: Apache-2.0
 <!--
 Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 Based on skills/finalrun-test-and-fix/SKILL.md.
-Changes: rewritten for apollo-run: runs and diagnosis through the apollo MCP server (run_test,
+Changes: rewritten for apollo-run: runs and diagnosis through the apollo MCP server (run_tests,
 get_run, inspect_trace and its verdict sources) or `apollo-run run` and its artifacts, triage by
 verdict source (assertion, verifier, step, replay, budget, infra), and apollo's replay cache.
 -->
@@ -55,7 +55,7 @@ Use **apollo-use-cli**. In short:
 - **Ask whether to rebuild the app or use the existing build** before running, and where the build
   is. With a fresh build, point the env file's `app_file` at it (iOS simulators and devices get it
   installed; on Android install it, then run with `install: false` / `--no-install`).
-- **Run only the tests you touched**: `run_test { tests: [...] }` (or `apollo-run run <files>`), so the
+- **Run only the tests you touched**: `run_tests { tests: [...] }` (or `apollo-run run <files>`), so the
   first failure shows up fast. Run a suite only when the user asks, for example before sign-off.
 - Pass `env` when there are several env files and no `dev`, and `platform` or `device` when it
   matters.
@@ -89,7 +89,7 @@ For a CLI run from the workspace root, `runId` is `"cli"`. Without the MCP serve
 | `step`: the element really is missing, the app shows an error or crashed | App bug | **App code** |
 | `step` with a refused action (home screen, deep link, permissions, device settings) | The step asks for something the runner does not allow | **Test**: reach the state through the app's UI, or use a `device:` step |
 | A check on a toast or snackbar that comes and goes | Ephemeral UI | **Test**: check the lasting result instead |
-| Steps before the failure have source `replay` (from the cache, no model call) and the failing step starts on a screen they should not have led to | A cached action that the changed app no longer means (a miss is re-run live and healed, a wrong hit is not) | Re-run with `cache: "update"` (`--update-cache`) to rule the cache out |
+| Steps before the failure have source `replay` (from the cache, no model call) and the failing step starts on a screen they should not have led to | A cached action that the changed app no longer means (a miss is re-run live and healed, a wrong hit is not) | Re-run with `cache: "update"` (`--cache update`) to rule the cache out |
 | `budget`: the time, cost or action limit was hit | A loop (often a test or app problem), or a limit too tight for a long flow | Read the steps first; raise `timeout_s` / `max_cost_usd` / `max_actions` only for a genuinely long flow |
 | `infra`, or an error before the test started (no device, install failed, missing secret or API key) | Environment | **Neither**: hand off with the exact command or variable |
 

@@ -80,10 +80,10 @@
 //   runner/src/recorder.test.ts > a step typing ${secrets.x} stores only the placeholder
 //   runner/src/recorder.test.ts > a step with a non-replayable action or a secret value is not stored
 //
-// Requirement text with no scenario of its own: `--no-cache` and `--update-cache`
-// (recorder.test.ts > without cache (--no-cache) nothing is written; update mode (--update-cache)
-// drops entries past the last step; record mode keeps them; replayer.test.ts > --no-cache, record
-// and --update-cache never read the cache) and a failed write (recorder.test.ts > a cache that
+// Requirement text with no scenario of its own: `--cache off` and `--cache update`
+// (recorder.test.ts > without cache (--cache off) nothing is written; update mode (--cache update)
+// drops entries past the last step; record mode keeps them; replayer.test.ts > --cache off, record
+// and --cache update never read the cache) and a failed write (recorder.test.ts > a cache that
 // cannot be written never fails the test).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

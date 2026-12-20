@@ -8,6 +8,7 @@ import { FileReplayCache } from '@apollo-run/replay';
 import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SkippedTest, type Workspace } from '@apollo-run/spec';
 import { hashAppBuild } from './app-hash.js';
 import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
+import { loadUserLimits, lowerOf, type UserLimits } from './limits.js';
 import { appInstaller } from './app-install.js';
 import { formatBudgetSummary } from './budget-report.js';
 import type { RunProblem } from './exit-codes.js';
@@ -26,7 +27,7 @@ import { jsonlSink } from './sink.js';
  * Text goes to `stdout` and `stderr` exactly as `apollo-run run` prints it (the models source, skipped
  * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
  * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
- * are `problems` and exit code 2, as runSuite reports them; only a programmer error rejects.
+ * are `problems` and exit code 2 or 3, as runSuite reports them; only a programmer error rejects.
  *
  * Which tests run on which platform:
  * - `--platform` plans the run for it: planRun skips a test whose `platforms:` (or a pinned role)
@@ -45,7 +46,7 @@ import { jsonlSink } from './sink.js';
  *   A pool that cannot list skips nothing; its leases say what is wrong. The listing is cancelled
  *   with the run (`signal`): the run then ends cancelled, as when it is cancelled later.
  * - A run that has nothing left to run (every test skipped, or left out by tag filters) has a
- *   problem that says why, and exits 2 as an empty suite does.
+ *   problem that says why: exit 3 when no usable device is connected, else 2 as an empty suite.
  */
 
 /** Most tests one run drives at once (`--shards`). */
@@ -80,8 +81,12 @@ export interface RunFromOptions {
   maxActions?: number;
   /** Only devices of this platform; planRun skips the tests for the other one. */
   platform?: 'android' | 'ios';
-  /** Only this device; without `platform`, the run is planned for its platform (as the pool lists it). */
-  device?: string;
+  /**
+   * Only these devices (`--device`, repeatable). Without `platform`, the run is planned for their
+   * platform when they share one (as the pool lists them). A multi-device test leases its roles
+   * among them.
+   */
+  devices?: readonly string[];
   /** A models config file (trusted unless inside the workspace or its git checkout), resolved against `cwd`. */
   models?: string;
   /**
@@ -269,7 +274,7 @@ function noDeviceSkip(test: CompiledTest, needs: readonly DeviceNeed[], listed: 
 }
 
 /**
- * The problem of a run that has no test left to run (exit 2, as an empty suite): why. `platform` is
+ * The problem of a run that has no test left to run (exit 2 or 3 by its kind): why. `platform` is
  * the run's, `noDevice` the tests skipped because no usable device of their platform is connected.
  */
 function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | undefined, noDevice: readonly NoDeviceSkip[]): RunProblem {
@@ -283,7 +288,7 @@ function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | 
     };
   }
   if (plan.skipped.length) {
-    const why = opts.platform ? ` (--platform ${platform})` : `, the platform of --device ${opts.device}`;
+    const why = opts.platform ? ` (--platform ${platform})` : `, the platform of --device ${opts.devices?.join(', ')}`;
     return { kind: 'spec', message: `no test ran: every selected test was skipped, as none runs on ${platform}${why}` };
   }
   const filters = [
@@ -326,7 +331,12 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   let platform = opts.platform;
   try {
     workspace = await findWorkspace(cwd, { home: deps.home });
-    if (!platform && opts.device !== undefined) platform = (await listDevices())?.devices.find((d) => d.id === opts.device)?.platform;
+    if (!platform && opts.devices?.length) {
+      const listed = (await listDevices())?.devices ?? [];
+      const platforms = new Set(opts.devices.map((id) => listed.find((d) => d.id === id)?.platform));
+      // One platform for every device named (and every one listed): the run's. Mixed: none.
+      if (platforms.size === 1) platform = [...platforms][0];
+    }
     plan = await planRun({
       workspace,
       selectors: opts.paths,
@@ -366,7 +376,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   // --platform skip. The pool is listed once, before any lease, and only when a test needs one
   // platform. A --device the pool does not list keeps its "not found" lease error instead.
   let noDevice: NoDeviceSkip[] = [];
-  if (plan && !platform && opts.device === undefined && !problems.length) {
+  if (plan && !platform && !opts.devices?.length && !problems.length) {
     const selected = plan.selected.map((test) => ({ test, needs: deviceNeeds(test) }));
     const listed = selected.some(({ needs }) => needs.some((n) => n.platform)) ? await listDevices() : undefined;
     if (listed && !deps.signal?.aborted) {
@@ -381,6 +391,20 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
   for (const s of plan?.skipped ?? []) stdout.write(scrub(`skipped ${s.test.id}: ${s.reason}\n`));
+
+  // The user-level config's limits: (never the workspace's): ceilings a flag or argument may only lower.
+  let limits: UserLimits = {};
+  try {
+    const loaded = await loadUserLimits(userConfigPath, workspace, { cwd, ...(deps.home !== undefined ? { home: deps.home } : {}) });
+    for (const m of loaded.ignored) stderr.write(`warning: ${scrub(m)}\n`);
+    limits = loaded.limits;
+  } catch (err) {
+    problems.push({ kind: 'config', message: messageOf(err) });
+  }
+  const maxCostUsd = lowerOf(opts.maxCostUsd, limits.maxCostUsd);
+  const timeoutS = lowerOf(opts.timeoutS, limits.timeoutS);
+  const maxActions = lowerOf(opts.maxActions, limits.maxActions);
+  const maxRunCostUsd = lowerOf(opts.maxRunCostUsd, limits.maxRunCostUsd);
 
   // The live agent's opt-ins: the caller's (--allow) and the user-level config's allow: (never the workspace's).
   let allow: AllowName[] = [...(opts.allow ?? [])];
@@ -515,15 +539,17 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
    * gets the app id of its leased device's platform. No build is hashed: the replay cache is
    * off for multi-device tests. The build is installed on every role's device, as for one device
    * (once per device per run, before the test's budget starts); a failed install on any of them
-   * makes the test an infra error. `--device` picks one device, so it cannot serve several roles.
+   * makes the test an infra error. With `--device`, each role leases one of the devices named.
    */
   const leaseRoles = async (p: DevicePool, test: CompiledTest, signal?: AbortSignal): Promise<DriverLease> => {
     const roles = test.devices!;
-    if (opts.device !== undefined) {
-      throw new Error(`--device selects one device, but test ${test.id} declares devices: (${roles.map((r) => r.role).join(', ')}); run it without --device`);
+    if (opts.devices?.length && opts.devices.length < roles.length) {
+      throw new Error(
+        `test ${test.id} declares ${roles.length} devices (${roles.map((r) => r.role).join(', ')}), but --device names ${opts.devices.length}; name one --device per role, or none`,
+      );
     }
     if (!p.acquireMany) throw new Error('this device pool cannot lease several devices for one test');
-    const filters: DeviceFilter[] = deviceNeeds(test, platform).map((n) => (n.platform ? { platform: n.platform } : {}));
+    const filters: DeviceFilter[] = deviceNeeds(test, platform).map((n) => ({ ...(n.platform ? { platform: n.platform } : {}), ...(opts.devices?.length ? { ids: opts.devices } : {}) }));
     const drivers = await p.acquireMany(filters, signal).catch((err: unknown) => { throw leaseError(err); });
     // Every device is released (and, with `reset`, reset), even if one of them fails.
     const releaseAll = async (reset: boolean): Promise<ReleaseOutcome> => {
@@ -598,7 +624,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
 
   // With a spec or config problem nothing runs; runSuite still writes the reports.
   let tests = problems.length || !plan || !config ? [] : plan.selected;
-  // Nothing left to run: exit 2 as an empty suite, with a problem that says why.
+  // Nothing left to run: a problem that says why (no-device 3, spec 2).
   if (plan && config && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
   // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
   // run's CA exists before shards start at once.
@@ -637,7 +663,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       const need = deviceNeeds(test, platform)[0]!;
       const filter: DeviceFilter = {
         ...(need.platform ? { platform: need.platform } : {}),
-        ...(opts.device !== undefined ? { id: opts.device } : {}),
+        ...(opts.devices?.length ? { ids: opts.devices } : {}),
       };
       const driver = await p.acquire(filter, signal).catch((err: unknown) => { throw leaseError(err); });
       // Hash this platform's build and install it before the test (and its budget) starts.
@@ -661,11 +687,11 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     llm,
     budget: {
       caps: {
-        ...(opts.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
-        ...(opts.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}),
-        ...(opts.maxActions !== undefined ? { maxActionsPerTest: opts.maxActions } : {}),
+        ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+        ...(timeoutS !== undefined ? { timeoutS } : {}),
+        ...(maxActions !== undefined ? { maxActionsPerTest: maxActions } : {}),
       },
-      ...(opts.maxRunCostUsd !== undefined ? { maxCostUsdPerRun: opts.maxRunCostUsd } : {}),
+      ...(maxRunCostUsd !== undefined ? { maxCostUsdPerRun: maxRunCostUsd } : {}),
     },
     ...(deps.signal ? { signal: deps.signal } : {}),
     artifactsDir,

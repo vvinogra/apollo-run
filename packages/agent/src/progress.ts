@@ -8,8 +8,26 @@ import type { StepAction } from './index.js';
 export const DEFAULT_MAX_NO_CHANGE = 4;
 export const DEFAULT_MAX_REPEATS = 4;
 
-/** Device actions one step action stands for: each tap of a repeat counts (as for `maxActions`). */
+/** Device actions one step action stands for: each tap of a repeat counts. */
 export const deviceActionCount = (a: StepAction): number => (a.type === 'tap' ? Math.max(1, a.repeat ?? 1) : 1);
+
+/**
+ * What `action` costs against `maxActions` when `prev` was the step's action before it: typing right
+ * after a single tap counts with that tap, so tapping a field and typing into it is one action (as
+ * AndroidWorld counts its own agents' steps); any other action costs its deviceActionCount.
+ */
+export const actionCost = (action: StepAction, prev: StepAction | undefined): number =>
+  action.type === 'input_text' && prev?.type === 'tap' && (prev.repeat ?? 1) <= 1 ? 0 : deviceActionCount(action);
+
+/** What `actions`, in order after `prev`, cost against `maxActions` (actionCost). */
+export function actionsCost(actions: readonly StepAction[], prev?: StepAction): number {
+  let cost = 0;
+  for (const action of actions) {
+    cost += actionCost(action, prev);
+    prev = action;
+  }
+  return cost;
+}
 
 /**
  * Roles of progress indicators, as the hierarchy parser normalises them (`progress_bar`, iOS
@@ -203,8 +221,9 @@ const actionKey = (action: StepAction, selector?: unknown): string => JSON.strin
 
 export interface ProgressOptions {
   /**
-   * Device actions in a row with no screen change after which the step is stuck. Counted like
-   * `maxActions` (a tap with `repeat: 3` counts 3); waits do not count. Default 4.
+   * Device actions in a row with no screen change after which the step is stuck. Each device
+   * action counts (a tap with `repeat: 3` counts 3, typing after a tap counts too); waits do not
+   * count. Default 4.
    */
   maxNoChange?: number;
   /**
@@ -232,8 +251,8 @@ function threshold(name: string, value: number | undefined, fallback: number): n
  * Counts actions that made no progress. Fed once per loop turn with the actions attempted and
  * whether the screen changed (see `screenFingerprint`); a change resets both counts.
  *
- * - no change: device actions attempted while the screen stayed the same, counted like
- *   `maxActions` (each tap of a `repeat`). Waits do not count: a wait is how a step lets a slow
+ * - no change: device actions attempted while the screen stayed the same (deviceActionCount:
+ *   each tap of a `repeat`). Waits do not count: a wait is how a step lets a slow
  *   screen load, and `maxActions` bounds them.
  * - repeats: consecutive identical actions while the screen stayed the same. Waits do not count
  *   and do not break the run (`tap, wait, tap` is two identical taps).

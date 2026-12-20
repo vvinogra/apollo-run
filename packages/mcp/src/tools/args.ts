@@ -38,9 +38,9 @@ export const EnvName = fileName('env');
 export const SuiteName = fileName('suite');
 export const TagArg = z.string().min(1).max(64).refine((s) => !CONTROL.test(s), 'no control characters');
 export const PlatformArg = z.enum(['android', 'ios']);
-export const RunIdArg = z.string().regex(RUN_ID, 'a run id from run_test or run_suite');
-/** A run id from run_test, run_suite or get_run, or `cli` for the last `apollo-run run` from the workspace root. */
-export const TraceRunIdArg = z.string().regex(TRACE_RUN_ID, `a run id from run_test, run_suite or get_run, or "${CLI_RUN_ID}"`);
+export const RunIdArg = z.string().regex(RUN_ID, 'a run id from run_tests');
+/** A run id from run_tests or get_run, or `cli` for the last `apollo-run run` from the workspace root. */
+export const TraceRunIdArg = z.string().regex(TRACE_RUN_ID, `a run id from run_tests or get_run, or "${CLI_RUN_ID}"`);
 /**
  * A test id as a run reports it (`login`, `auth/signup[0]`): a path relative to the tests dir, so
  * every `/` segment is a plain name (not empty, not starting with `.`: no `..`, no absolute path).

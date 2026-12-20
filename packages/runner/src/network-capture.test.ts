@@ -288,7 +288,7 @@ test('runSuite: the capture gets the sink dir; a problem is a network run proble
   assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'passed', undefined], ['b', 'passed', undefined], ['c', 'error', 'infra']]);
   assert.match(out.results[2]!.message, /network capture could not start: no free port/);
   assert.deepEqual(out.problems, [{ kind: 'network', testId: 'b', message: 'network capture of test b: mitmdump exited during the test' }]);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 });
 
 test('runSuite: a retry captures into its attempt dir and its problem names the attempt', async (t) => {

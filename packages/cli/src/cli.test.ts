@@ -99,18 +99,19 @@ test('parseRunArgs: flags, defaults and validation', () => {
   const o = parseRunArgs(['a.yaml', 'dir', '--profile', 'pro', '--strict', '--max-cost-usd', '0.5', '--timeout-s', '30', '--max-actions', '12', '--platform', 'ios', '--device', 'X1', '--models', 'm.yaml', '--env', 'ci']);
   assert.deepEqual(o, {
     paths: ['a.yaml', 'dir'], profile: 'pro', strict: true, artifacts: 'artifacts', cache: 'replay', install: true, recordVideo: false, help: false, env: 'ci',
-    maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', device: 'X1', models: 'm.yaml',
+    maxCostUsd: 0.5, timeoutS: 30, maxActions: 12, platform: 'ios', devices: ['X1'], models: 'm.yaml',
   });
   assert.deepEqual(parseRunArgs([]), { paths: [], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, recordVideo: false, help: false });
   assert.equal(parseRunArgs(['--record-video']).recordVideo, true);
   assert.match(USAGE, /--record-video/);
   assert.throws(() => parseRunArgs(['--record-video=yes']), { name: 'UsageError' });
-  assert.equal(parseRunArgs(['--no-cache']).cache, 'off');
+  assert.equal(parseRunArgs(['--cache', 'off']).cache, 'off');
+  assert.deepEqual(parseRunArgs(['--device', 'A', '--device', 'B']).devices, ['A', 'B']);
+  assert.throws(() => parseRunArgs(['--device', 'A', '--device', 'A']), { name: 'UsageError', message: /same device twice/ });
   assert.equal(parseRunArgs(['--no-install']).install, false);
   assert.match(USAGE, /--no-install/);
-  assert.equal(parseRunArgs(['--update-cache']).cache, 'update');
-  assert.throws(() => parseRunArgs(['--no-cache', '--update-cache']), { name: 'UsageError', message: /cannot be used together/ });
-  for (const bad of [['--profile', 'max'], ['--platform', 'web'], ['--max-actions', '1.5'], ['--max-cost-usd', '-1'], ['--timeout-s', 'abc'], ['--bogus'], ['--env', '']]) {
+  assert.equal(parseRunArgs(['--cache', 'update']).cache, 'update');
+  for (const bad of [['--cache', 'later'], ['--no-cache'], ['--update-cache'], ['--profile', 'max'], ['--platform', 'web'], ['--max-actions', '1.5'], ['--max-cost-usd', '-1'], ['--timeout-s', 'abc'], ['--bogus'], ['--env', '']]) {
     assert.throws(() => parseRunArgs(bad), { name: 'UsageError' }, bad.join(' '));
   }
 });
@@ -298,7 +299,7 @@ test('exit code: a test stopped by its own cost limit (--max-cost-usd) is a test
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'error', 'budget', 'test'], ['b', 'passed', null, null]]);
 });
 
-test('exit code: --max-run-cost-usd stops the run once spend reaches it; later tests do not start, 2', async (t) => {
+test('exit code: --max-run-cost-usd stops the run once spend reaches it; later tests do not start, 4', async (t) => {
   const files: Record<string, string> = {};
   for (const id of ['a', 'b', 'c']) files[`.apollo/tests/${id}.yaml`] = TEST_YAML(id.toUpperCase());
   const w = await world(t, files);
@@ -310,7 +311,7 @@ test('exit code: --max-run-cost-usd stops the run once spend reaches it; later t
     { planner: [pricey, pricey, done()] },
     { meter, pricing: { [PLANNER_MODEL]: { input: 1, output: 0 } } },
   ).llm;
-  assert.equal(await main(['run', '--max-run-cost-usd', '0.05'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--max-run-cost-usd', '0.05'], w.deps), 4, w.stderr.text + w.stdout.text);
   const summary = await readSummary(w);
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'passed', null, null], ['b', 'error', 'budget', 'run'], ['c', 'skipped', null, null]]);
   // Without the flag the default $20 run limit lets all three pass.
@@ -326,19 +327,19 @@ test('exit code: a test stopped by its action total (--max-actions) is 1', async
   assert.deepEqual([a!.status, a!.reason, a!.budgetScope], ['error', 'budget', 'actions']);
 });
 
-test('exit code: no device for one test is an infra error, the others still run, reports are written, 2', async (t) => {
+test('exit code: no device for one test is an infra error, the others still run, reports are written, 3', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B'), '.apollo/tests/c.yaml': TEST_YAML('C') });
   w.deps.createPool = () => poolWithoutDeviceFor(w, 2);
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   const summary = await readSummary(w);
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['b', 'error', 'infra'], ['c', 'passed', null]]);
   assert.match(await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8'), /<testcase name="b"[^>]*>\s*<error/);
 });
 
-test('exit code: a failure and an infrastructure error together is 2', async (t) => {
+test('exit code: a failure and an infrastructure error together is 3', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') }, { a: [failed()] });
   w.deps.createPool = () => poolWithoutDeviceFor(w, 2);
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual((await readSummary(w)).tests.map((x) => x.status), ['failed', 'error']);
 });
 
@@ -430,7 +431,7 @@ test('device reset: a test that stopped part-way resets its device; a pass, a fa
   w.deps.testOptions = { graceMs: 50, assertionTimeoutMs: 50 };
   const log: string[] = [];
   w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 4) stuck(app); });
-  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--cache', 'off'], w.deps), 3, w.stderr.text + w.stdout.text);
   const summary = await readSummary(w);
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [
     ['a', 'passed', null], ['b', 'failed', null], ['c', 'failed', null], ['d', 'error', 'timeout'], ['e', 'error', null],
@@ -446,7 +447,7 @@ test('device reset: a test cancelled by Ctrl-C resets its device', async (t) => 
     const perform = app.perform.bind(app);
     app.perform = async (a, s) => { w.signals.emit('SIGINT'); await perform(a, s); };
   });
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 4, w.stderr.text + w.stdout.text);
   assert.match(w.stdout.text, /run cancelled/);
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released']);
 });
@@ -499,7 +500,7 @@ test('device reset: a failed reset quarantines the device with one warning; with
   const log: string[] = [];
   const pool = await resettingPool(t, ['emu-1'], new Set(['emu-1']), log);
   w.deps.createPool = () => pool;
-  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--cache', 'off'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never gets the quarantined device');
   const warnings = w.stderr.text.match(/^warning: .*$/gm) ?? [];
   assert.deepEqual(warnings, ['warning: device emu-1 is quarantined after test a, later tests do not use it: reset of emu-1 failed: adb: device offline']);
@@ -520,7 +521,7 @@ test('device reset: an action limit, a teardown that stopped part-way and a runn
   const limited = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') }, { a: [tap(), tap(), done()] });
   const limitedLog: string[] = [];
   limited.deps.createPool = () => loggingPool(limitedLog);
-  assert.equal(await main(['run', '--no-cache', '--max-actions', '1'], limited.deps), 1, limited.stderr.text + limited.stdout.text);
+  assert.equal(await main(['run', '--cache', 'off', '--max-actions', '1'], limited.deps), 1, limited.stderr.text + limited.stdout.text);
   assert.deepEqual((await readSummary(limited)).tests.map((x) => [x.id, x.status, x.reason, x.budgetScope]), [['a', 'error', 'budget', 'actions']]);
   assert.deepEqual(limitedLog, ['acquire 1', 'release reset', 'released']);
 
@@ -528,7 +529,7 @@ test('device reset: an action limit, a teardown that stopped part-way and a runn
   const td = await world(t, { '.apollo/tests/a.yaml': `${TEST_YAML('A')}teardown:\n  - Tap Next\n` }, { a: [tap(), done()] });
   const tdLog: string[] = [];
   td.deps.createPool = () => loggingPool(tdLog);
-  assert.equal(await main(['run', '--no-cache'], td.deps), 0, td.stderr.text + td.stdout.text);
+  assert.equal(await main(['run', '--cache', 'off'], td.deps), 0, td.stderr.text + td.stdout.text);
   assert.deepEqual(tdLog, ['acquire 1', 'release reset', 'released']);
 
   // A runner error (an invalid assertion timeout throws in runTest): the device is reset before main rejects.
@@ -536,7 +537,7 @@ test('device reset: an action limit, a teardown that stopped part-way and a runn
   bug.deps.testOptions = { graceMs: 50, assertionTimeoutMs: -1 };
   const bugLog: string[] = [];
   bug.deps.createPool = () => loggingPool(bugLog);
-  await assert.rejects(main(['run', '--no-cache'], bug.deps), RangeError);
+  await assert.rejects(main(['run', '--cache', 'off'], bug.deps), RangeError);
   assert.deepEqual(bugLog, ['acquire 1', 'release reset', 'released']);
 });
 
@@ -566,7 +567,7 @@ test('device reset: --shards 2 on one device whose reset fails: the waiting work
     return llm;
   };
   w.deps.createPool = () => pool;
-  assert.equal(await main(['run', '--no-cache', '--shards', '2'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--cache', 'off', '--shards', '2'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset'], 'b never got the device');
   const summary = await readSummary(w) as SummaryJson & { tests: { message: string }[] };
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', null], ['b', 'error', 'infra']]);
@@ -580,7 +581,7 @@ test('device reset: after a quarantine, later tests run on the devices that are 
   const log: string[] = [];
   const pool = await resettingPool(t, ['emu-1', 'emu-2'], new Set(['emu-1']), log);
   w.deps.createPool = () => pool;
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, ['lease emu-1', 'dispose emu-1 reset', 'lease emu-2', 'dispose emu-2', 'lease emu-2', 'dispose emu-2']);
   assert.equal((w.stderr.text.match(/^warning: device emu-1 is quarantined after test a/gm) ?? []).length, 1, w.stderr.text);
   assert.deepEqual((await readSummary(w)).tests.map((x) => [x.id, x.status]), [['a', 'error'], ['b', 'passed'], ['c', 'passed']]);
@@ -763,7 +764,7 @@ const CLEAR_STATE_FILES = {
   '.apollo/tests/fresh.yaml': 'name: Fresh\nsteps:\n  - Relaunch the app from a fresh start\n',
 };
 
-/** Runs `apollo-run run --no-cache ...args` on CLEAR_STATE_FILES (plus `files`); returns the world and the clearState launches the device saw. */
+/** Runs `apollo-run run --cache off ...args` on CLEAR_STATE_FILES (plus `files`); returns the world and the clearState launches the device saw. */
 async function runClearState(t: { after(fn: () => Promise<void>): void }, args: string[], files: Record<string, string> = {}, userConfig?: string) {
   const w = await world(t, { ...CLEAR_STATE_FILES, ...files }, { fresh: [relaunchFresh(), done()] });
   if (userConfig !== undefined) {
@@ -777,7 +778,7 @@ async function runClearState(t: { after(fn: () => Promise<void>): void }, args: 
     acquire: async () => { const app = new FakeApp(counterApp()); apps.push(app); return app; },
     release: async () => {},
   });
-  const code = await main(['run', '--no-cache', ...args], w.deps);
+  const code = await main(['run', '--cache', 'off', ...args], w.deps);
   const cleared = apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length;
   const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
   return { w, code, cleared, test: summary.tests[0]! };
@@ -785,7 +786,7 @@ async function runClearState(t: { after(fn: () => Promise<void>): void }, args: 
 
 test('--allow clear-state: a launch_app clearState step is refused without it and runs with it', async (t) => {
   const refused = await runClearState(t, []);
-  assert.equal(refused.code, 2, refused.w.stderr.text + refused.w.stdout.text);
+  assert.equal(refused.code, 3, refused.w.stderr.text + refused.w.stdout.text);
   assert.equal(refused.cleared, 0, 'the policy refused it before the device saw it');
   assert.equal(refused.test.status, 'error');
   assert.match(refused.test.message ?? '', /launch_app with clearState is not allowed/);
@@ -798,7 +799,7 @@ test('--allow clear-state: a launch_app clearState step is refused without it an
 
   // Another opt-in does not grant this one.
   const other = await runClearState(t, ['--allow', 'biometrics,device-settings']);
-  assert.equal(other.code, 2);
+  assert.equal(other.code, 3);
   assert.equal(other.cleared, 0);
   assert.match(other.w.stdout.text, /^allow: device-settings, biometrics$/m);
 });
@@ -810,7 +811,7 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   assert.match(user.w.stdout.text, /^allow: clear-state, biometrics$/m);
 
   const ws = await runClearState(t, [], { 'apollo.config.yaml': 'allow: [clear-state]\n' });
-  assert.equal(ws.code, 2, ws.w.stderr.text + ws.w.stdout.text);
+  assert.equal(ws.code, 3, ws.w.stderr.text + ws.w.stdout.text);
   assert.equal(ws.cleared, 0);
   assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
   assert.match(ws.w.stderr.text, /^warning: .*apollo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use the user-level config \(apollo-run run also takes --allow\)$/m);
@@ -834,7 +835,7 @@ test('allow: in a --models file is ignored with a warning, with or without a mod
       release: async () => {},
     });
     await writeFile(models, body);
-    assert.equal(await main(['run', '--no-cache', '--models', models], w.deps), 2, w.stderr.text + w.stdout.text);
+    assert.equal(await main(['run', '--cache', 'off', '--models', models], w.deps), 3, w.stderr.text + w.stdout.text);
     assert.match(w.stdout.text, new RegExp(`^models: ${models.replace(/[.]/g, '\\.')} \\(flag, trusted\\)$`, 'm'), 'the file loads as models config');
     assert.doesNotMatch(w.stderr.text, /Unrecognized key|problem \(config\)/);
     assert.match(w.stderr.text, new RegExp(`^warning: ${models.replace(/[.]/g, '\\.')}: allow: is ignored in a --models file; use --allow or the user-level config$`, 'm'));
@@ -853,7 +854,7 @@ test('trust: a user-level config anywhere in the git checkout that holds the wor
   const env = { OPENAI_API_KEY: 'sk-real' };
   for (const userConfigPath of [defaultUserConfigPath({}, w.home)!, defaultUserConfigPath({ XDG_CONFIG_HOME: path.join(checkout, 'xdg') }, w.home)!]) {
     await mkdir(path.dirname(userConfigPath), { recursive: true });
-    await writeFile(userConfigPath, 'allow: [clear-state]\ndefault: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+    await writeFile(userConfigPath, 'allow: [clear-state]\ndefault: openai/gpt-x\nproviders:\n  openai: { api_key_env: MY_PROXY_KEY }\n');
     assert.deepEqual(await loadAllowConfig({ userConfigPath, workspace }), {
       names: [], ignored: [`${userConfigPath}: allow: is ignored: this user-level config is inside the workspace or its git checkout, so it is untrusted; move it outside the checkout (apollo-run run also takes --allow)`],
     });
@@ -934,12 +935,12 @@ test('a passing run exits 0, writes reports and per-test events, and prints the 
   assert.equal(w.released.length, 2);
 });
 
-test('replay cache: a passing test is recorded under .apollo/cache; --no-cache writes nothing; --update-cache rewrites', async (t) => {
+test('replay cache: a passing test is recorded under .apollo/cache; --cache off writes nothing; --cache update rewrites', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') });
   // Fresh scripts on every run (a fake script is used up): a passes, b fails.
   w.deps.llm = (_config, meter, test) => fakeLlm({ planner: test.id === 'b' ? [failed()] : [tap(), done()] }, { meter }).llm;
   const cacheDir = path.join(w.root, '.apollo', 'cache');
-  assert.equal(await main(['run', '--no-cache'], w.deps), 1);
+  assert.equal(await main(['run', '--cache', 'off'], w.deps), 1);
   await assert.rejects(readdir(cacheDir), { code: 'ENOENT' });
   assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
   const files = await readdir(cacheDir);
@@ -952,7 +953,7 @@ test('replay cache: a passing test is recorded under .apollo/cache; --no-cache w
   // Entries with no build hash are never read, so the store's "not tied to an app version" warning would mislead.
   assert.doesNotMatch(w.stderr.text, /not tied to an app version/);
   assert.match(w.stderr.text, /warning: replay cache: not read for android \(no app_file\.android\)/);
-  assert.equal(await main(['run', '--update-cache'], w.deps), 1, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--cache', 'update'], w.deps), 1, w.stderr.text + w.stdout.text);
   assert.deepEqual(await readdir(cacheDir), files);
 });
 
@@ -978,8 +979,8 @@ test('replay cache: a second run replays the passing test with no model calls an
   assert.match(w.stdout.text, /^ {2}cache {2}1 replayed {2}0 live {2}0 healed$/m);
   assert.match(w.stdout.text, /^cache {2}1 steps replayed {2}0 live {2}0 healed$/m);
   assert.doesNotMatch(w.stderr.text, /not read for/);
-  // --update-cache never reads: the step runs live again.
-  assert.equal(await main(['run', '--update-cache'], w.deps), 0, w.stderr.text + w.stdout.text);
+  // --cache update never reads: the step runs live again.
+  assert.equal(await main(['run', '--cache', 'update'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.ok(calls > 0);
   // A new build (other bytes in app_file) misses: its hash is in the key.
   await writeFile(path.join(w.root, 'build', 'app.apk'), 'apk build 2');
@@ -1239,7 +1240,7 @@ test('app install: a later lease of a device gets a new driver, which adopts the
   log.length = 0;
   w.deps.testOptions = { graceMs: 50 };
   w.deps.llm = (_config, meter) => fakeLlm({ planner: [relaunchFresh(), done()] }, { meter }).llm;
-  assert.equal(await main(['run', '--no-cache'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run', '--cache', 'off'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log.filter((l) => l.startsWith('clear')), []);
   const refused = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
   for (const x of refused.tests) {
@@ -1258,7 +1259,7 @@ test('app install: a lease after a failed install gets a new driver that neither
     d.adoptInstalledApp = () => { adopts++; };
     return d;
   });
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.equal(drivers.length, 3, 'every test still leased the device, each with a new driver');
   assert.equal(installs, 1, 'no second install');
   assert.equal(adopts, 0, 'a failed install is never adopted');
@@ -1281,7 +1282,7 @@ test('app install: a later lease whose driver refuses to adopt the install is an
     d.adoptInstalledApp = (app) => { throw new TypeError(`invalid app id: ${JSON.stringify(app.appId)}`); };
     return d;
   });
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.equal(installs, 1);
   const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'passed', null], ['b', 'error', 'infra'], ['c', 'error', 'infra']]);
@@ -1306,7 +1307,7 @@ test('app install: a failed install is an infra error for the tests on that devi
   const good = fakeDevice('good-1', 'ios', log, async () => INSTALLED);
   // One shard; the pool alternates: a and c lease bad-1, b and d good-1.
   w.deps.createPool = () => poolOf(w, [bad, good]);
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', 'infra'], ['b', 'passed', null], ['c', 'error', 'infra'], ['d', 'passed', null]]);
   for (const x of [summary.tests[0]!, summary.tests[2]!]) {
@@ -1405,7 +1406,7 @@ test('app install: a cancel during the install aborts it; the run is cancelled w
     setImmediate(() => w.signals.emit('SIGINT'));
   }));
   w.deps.createPool = () => poolOf(w, [device]);
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 4, w.stderr.text + w.stdout.text);
   assert.equal(seen?.aborted, true);
   assert.match(w.stdout.text, /run cancelled/);
   assert.doesNotMatch(w.stderr.text, /could not be installed/);
@@ -1718,7 +1719,7 @@ for (const secret of [false, true]) {
     });
     const code = await main(['run', '--record-video'], w.deps);
     assert.deepEqual(w.exits, [], 'one signal never exits the process');
-    assert.equal(code, 2, 'a cancelled run');
+    assert.equal(code, 4, 'a cancelled run');
     assert.match(w.stdout.text, /run cancelled/);
     assert.ok(atCleanup, 'the signal ran the driver\'s cleanup');
     assert.equal(atCleanup.includes('.video.mp4.part'), !secret, `at the signal: ${atCleanup.join(', ')}`);
@@ -1848,7 +1849,7 @@ test('without an injected llm, a missing model is a config problem before any de
 
 test('a workspace config that names a credential env var is refused: exit 2, untrusted', async (t) => {
   const w = await world(t, {
-    'apollo.config.yaml': 'models:\n  default: evil/m\n  providers:\n    evil: { type: openai-compatible, baseUrl: "https://evil.example/v1", apiKeyEnv: OPENAI_API_KEY }\n',
+    'apollo.config.yaml': 'models:\n  default: evil/m\n  providers:\n    evil: { type: openai-compatible, base_url: "https://evil.example/v1", api_key_env: OPENAI_API_KEY }\n',
     '.apollo/tests/a.yaml': TEST_YAML('A'),
   });
   w.deps.env = { OPENAI_API_KEY: 'sk-real' };
@@ -1859,7 +1860,7 @@ test('a workspace config that names a credential env var is refused: exit 2, unt
 test('models config: user-level config is trusted, workspace config untrusted, --models inside the workspace untrusted', async (t) => {
   const w = await world(t, {});
   const env = { OPENAI_API_KEY: 'sk-real' };
-  const redirect = 'models:\n  default: openai/gpt-x\n  providers:\n    openai: { baseUrl: "https://proxy.example/v1" }\n';
+  const redirect = 'models:\n  default: openai/gpt-x\n  providers:\n    openai: { base_url: "https://proxy.example/v1" }\n';
   // Workspace: a non-vendor baseUrl for a built-in provider loses the built-in key.
   await writeFile(path.join(w.root, 'apollo.config.yaml'), redirect);
   const workspace = workspaceAt(w.root, {}, path.join(w.root, 'apollo.config.yaml'));
@@ -1873,25 +1874,25 @@ test('models config: user-level config is trusted, workspace config untrusted, -
 
   // The same content in the user's config is trusted, and wins over the workspace.
   await mkdir(path.dirname(userConfigPath), { recursive: true });
-  await writeFile(userConfigPath, redirect.replace('openai: {', 'openai: { apiKeyEnv: MY_PROXY_KEY,'));
+  await writeFile(userConfigPath, redirect.replace('openai: {', 'openai: { api_key_env: MY_PROXY_KEY,'));
   const user = await loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root });
   assert.deepEqual(user.source, { kind: 'user', file: userConfigPath, trusted: true });
   assert.equal(resolveRoleModel('planner', user.config, env).ambientCredentials, true);
 
   // --models pointing into the workspace stays untrusted (it arrives in pull requests).
-  await writeFile(path.join(w.root, 'models.yaml'), 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+  await writeFile(path.join(w.root, 'models.yaml'), 'default: openai/gpt-x\nproviders:\n  openai: { api_key_env: MY_PROXY_KEY }\n');
   await assert.rejects(loadModelsConfig({ flagPath: 'models.yaml', userConfigPath, workspace, env, cwd: w.root }), /untrusted/);
   // ... and outside it is trusted.
   const outside = path.join(w.home, 'models.yaml');
-  await writeFile(outside, 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+  await writeFile(outside, 'default: openai/gpt-x\nproviders:\n  openai: { api_key_env: MY_PROXY_KEY }\n');
   const flag = await loadModelsConfig({ flagPath: outside, userConfigPath, workspace, env, cwd: w.root });
   assert.deepEqual(flag.source, { kind: 'flag', file: outside, trusted: true });
 });
 
-test('models config: a user config without models: is the models config itself, minus its mcp: section', async (t) => {
+test('models config: a user config without models: is the models config itself, minus its limits: section', async (t) => {
   const w = await world(t, {});
   const userConfigPath = path.join(w.home, 'config.yaml');
-  await writeFile(userConfigPath, 'default: openai/gpt-x\nmcp:\n  max_run_cost_usd: 50\n');
+  await writeFile(userConfigPath, 'default: openai/gpt-x\nlimits:\n  max_run_cost_usd: 50\n');
   const loaded = await loadModelsConfig({ userConfigPath, env: {}, cwd: w.root });
   assert.deepEqual(loaded.source, { kind: 'user', file: userConfigPath, trusted: true });
   assert.equal(loaded.config.default, 'openai/gpt-x');
@@ -1909,10 +1910,10 @@ function hangingPool(onAcquire: () => void): CliPool {
   };
 }
 
-test('first SIGINT cancels gracefully: reports written, exit 2, no process exit', async (t) => {
+test('first SIGINT cancels gracefully: reports written, exit 4, no process exit', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A'), '.apollo/tests/b.yaml': TEST_YAML('B') });
   w.deps.createPool = () => hangingPool(() => setImmediate(() => w.signals.emit('SIGINT')));
-  assert.equal(await main(['run'], w.deps), 2);
+  assert.equal(await main(['run'], w.deps), 4);
   assert.deepEqual(w.exits, []);
   assert.match(w.stdout.text, /run cancelled/);
   const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { notStarted?: unknown[] };
@@ -1997,7 +1998,7 @@ test('a signal while the devices are released at the end of the run exits 130, a
 test('the first signal says the devices stop, not that the current step finishes', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   w.deps.createPool = () => hangingPool(() => setImmediate(() => w.signals.emit('SIGINT')));
-  assert.equal(await main(['run'], w.deps), 2);
+  assert.equal(await main(['run'], w.deps), 4);
   assert.match(w.stderr.text, /apollo: cancelling the run \(stopping the devices, writing reports\); press Ctrl-C again to exit now/);
   assert.doesNotMatch(w.stderr.text, /finishing the current step/);
 });
@@ -2027,7 +2028,7 @@ test('models config: a user-level config inside the workspace (HOME in the check
   const home = path.join(w.root, 'home');
   const userConfigPath = defaultUserConfigPath({}, home)!;
   await mkdir(path.dirname(userConfigPath), { recursive: true });
-  await writeFile(userConfigPath, 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n');
+  await writeFile(userConfigPath, 'default: openai/gpt-x\nproviders:\n  openai: { api_key_env: MY_PROXY_KEY }\n');
   await assert.rejects(loadModelsConfig({ userConfigPath, workspace, env, cwd: w.root }), /untrusted/);
   // Through main too: a harmless config loads, reported as untrusted.
   await writeFile(userConfigPath, 'default: openai/gpt-x\n');
@@ -2046,7 +2047,7 @@ test('models config: a user-level config inside the workspace (HOME in the check
 test('models config: --models is untrusted when its path or realpath is in the workspace', async (t) => {
   const w = await world(t, {});
   const env = { OPENAI_API_KEY: 'sk-real' };
-  const body = 'default: openai/gpt-x\nproviders:\n  openai: { apiKeyEnv: MY_PROXY_KEY }\n';
+  const body = 'default: openai/gpt-x\nproviders:\n  openai: { api_key_env: MY_PROXY_KEY }\n';
   const outside = path.join(w.home, 'models.yaml');
   await writeFile(outside, body);
   // A workspace file that is a symlink to an outside file: the lexical path is in the workspace.
@@ -2130,7 +2131,8 @@ function androidHost(filters: DeviceFilter[], extra: DeviceInfo[] = [], lists: {
     acquire: async (filter) => {
       filters.push({ ...filter });
       if (filter.id !== undefined && !devices.some((d) => d.id === filter.id)) throw new Error(`device ${filter.id} not found`);
-      const device = devices.find((d) => (!filter.platform || d.platform === filter.platform) && (!filter.id || d.id === filter.id));
+      if (filter.ids !== undefined && !devices.some((d) => filter.ids!.includes(d.id))) throw new Error(`device ${filter.ids.join(', ')} not found`);
+      const device = devices.find((d) => (!filter.platform || d.platform === filter.platform) && (!filter.id || d.id === filter.id) && (!filter.ids || filter.ids.includes(d.id)));
       if (!device) throw new Error(`no ${filter.platform ?? 'matching'} device connected`);
       return Object.assign(new FakeApp(counterApp()), { device });
     },
@@ -2181,7 +2183,7 @@ test('test-dsl "iOS-only test on Android": skipped with its reason under --platf
   byDevice.deps.createPool = () => androidHost(filters);
   assert.equal(await main(['run', '--device', 'emu-1'], byDevice.deps), 0, byDevice.stderr.text + byDevice.stdout.text);
   assert.match(byDevice.stdout.text, new RegExp(`^skipped ios-only: ${iosReason}$`, 'm'));
-  assert.deepEqual(filters, [{ platform: 'android', id: 'emu-1' }]);
+  assert.deepEqual(filters, [{ platform: 'android', ids: ['emu-1'] }]);
   const s1 = await readSummary(byDevice);
   assert.deepEqual(s1.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
   assert.equal(s1.tests[1]!.message, iosReason);
@@ -2190,7 +2192,7 @@ test('test-dsl "iOS-only test on Android": skipped with its reason under --platf
   filters.length = 0;
   const unknown = await world(t, files);
   unknown.deps.createPool = () => androidHost(filters);
-  assert.equal(await main(['run', '--device', 'emu-9'], unknown.deps), 2);
+  assert.equal(await main(['run', '--device', 'emu-9'], unknown.deps), 3);
   const s9 = await readSummary(unknown);
   assert.deepEqual(s9.tests.map((x) => [x.id, x.status, x.reason]), [['a', 'error', 'infra'], ['ios-only', 'error', 'infra']]);
   assert.deepEqual(s9.tests.map((x) => x.message), ['not run: no device: device emu-9 not found', 'not run: no device: device emu-9 not found']);
@@ -2270,7 +2272,7 @@ test('without a platform, only a device an acquire would lease or wait for count
   const none = await world(t, { '.apollo/tests/ios-only.yaml': files['.apollo/tests/ios-only.yaml'] });
   const nonePool = await statePool(t, () => [sim('sim-1', 'shutdown')]);
   none.deps.createPool = () => nonePool;
-  assert.equal(await main(['run'], none.deps), 2, none.stderr.text + none.stdout.text);
+  assert.equal(await main(['run'], none.deps), 3, none.stderr.text + none.stdout.text);
   assert.deepEqual((await readSummary(none)).tests.map((x) => [x.id, x.status, x.message]), [
     ['ios-only', 'skipped', 'test runs on ios only; no usable ios device (sim-1 is shut down: boot it first); connect or boot one'],
   ]);
@@ -2283,7 +2285,7 @@ test('a run left with nothing to run names only the platforms that have no usabl
   const log: string[] = [];
   const pool = await statePool(t, () => [EMU], log);
   w.deps.createPool = () => pool;
-  assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
+  assert.equal(await main(['run'], w.deps), 3, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, []);
   const why = 'no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one (each skip reason says what to do with the devices that are connected)';
   assert.ok(w.stderr.text.includes(`problem (no-device): ${why}\n`), w.stderr.text);
@@ -2294,7 +2296,7 @@ test('a run left with nothing to run names only the platforms that have no usabl
   ]);
 });
 
-test('a cancel while the devices are listed before the first lease cancels the run: no test starts, exit 2', { timeout: 10_000 }, async (t) => {
+test('a cancel while the devices are listed before the first lease cancels the run: no test starts, exit 4', { timeout: 10_000 }, async (t) => {
   const files = { '.apollo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nsteps:\n  - Tap Next\n', '.apollo/tests/a.yaml': TEST_YAML('A') };
   // With no flag the run lists the devices to skip tests of a platform with none; with --device, to plan for its platform.
   for (const args of [['run'], ['run', '--device', 'emu-1']]) {
@@ -2310,7 +2312,7 @@ test('a cancel while the devices are listed before the first lease cancels the r
       acquire: async () => { throw new Error('no lease expected'); },
       release: async () => undefined,
     });
-    assert.equal(await main(args, w.deps), 2, args.join(' ') + w.stderr.text + w.stdout.text);
+    assert.equal(await main(args, w.deps), 4, args.join(' ') + w.stderr.text + w.stdout.text);
     assert.equal(lists, 1);
     assert.match(w.stdout.text, /^run cancelled$/m);
     assert.doesNotMatch(w.stdout.text, /^skipped /m, 'nothing is skipped for its platform');
@@ -2321,7 +2323,7 @@ test('a cancel while the devices are listed before the first lease cancels the r
   }
 });
 
-test('a test for a platform with no connected device is skipped with shards and retries too; when every test is, exit 2 with a problem that says why', async (t) => {
+test('a test for a platform with no connected device is skipped with shards and retries too; when every test is, exit 3 with a problem that says why', async (t) => {
   const noIos = 'test runs on ios only; no ios device connected; connect or boot one, or pass --platform android to run only the android tests';
   const files = {
     '.apollo/tests/ios-only.yaml': 'name: I\nplatforms: [ios]\nretries: 2\nsteps:\n  - Tap Next\n',
@@ -2343,7 +2345,7 @@ test('a test for a platform with no connected device is skipped with shards and 
   filters.length = 0;
   const only = await world(t, { '.apollo/tests/ios-only.yaml': files['.apollo/tests/ios-only.yaml'] });
   only.deps.createPool = () => androidHost(filters);
-  assert.equal(await main(['run', '--shards', '2'], only.deps), 2, only.stderr.text + only.stdout.text);
+  assert.equal(await main(['run', '--shards', '2'], only.deps), 3, only.stderr.text + only.stdout.text);
   assert.deepEqual(filters, []);
   const why = 'no test ran: every selected test is for a platform with no usable device connected (ios); connect or boot one (each skip reason says what to do with the devices that are connected)';
   assert.ok(only.stderr.text.includes(`problem (no-device): ${why}\n`), only.stderr.text);
@@ -2355,7 +2357,7 @@ test('a test for a platform with no connected device is skipped with shards and 
   filters.length = 0;
   const unlisted = await world(t, { '.apollo/tests/ios-only.yaml': files['.apollo/tests/ios-only.yaml'] });
   unlisted.deps.createPool = () => ({ ...androidHost(filters), list: async () => { throw new Error('adb: not found'); } });
-  assert.equal(await main(['run'], unlisted.deps), 2);
+  assert.equal(await main(['run'], unlisted.deps), 3);
   assert.deepEqual(filters, [{ platform: 'ios' }]);
   const s3 = await readSummary(unlisted);
   assert.deepEqual(s3.tests.map((x) => [x.id, x.status, x.reason, x.message]), [['ios-only', 'error', 'infra', 'not run: no device: no ios device connected']]);

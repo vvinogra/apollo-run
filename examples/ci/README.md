@@ -19,10 +19,9 @@ workspace is. Pin `ref:` to a commit you have reviewed and bump it deliberately.
 `@apollo-run/cli` (or any `@apollo-run/*` package) from npm: the `@apollo-run` scope on the registry
 is not owned by this project , so whatever is published there is not apollo-run.
 
-The job also builds apollo's Android driver (`scripts/build-drivers-android.sh`, with JDK 17) and
-sets `APOLLO_ALLOW_HELPER_INSTALL=1`, your consent for apollo to install that driver on the
-emulator. apollo installs it only when its SHA-256 matches the checksum manifest the build writes.
-Without the build or the consent, every test fails with `install_failed` (exit 2).
+The job also builds apollo's Android driver (`scripts/build-drivers-android.sh`, with JDK 17).
+apollo installs it on the emulator only when its SHA-256 matches the checksum manifest the build
+writes. Without the build, every test fails with `install_failed` (exit 3).
 
 ## Installing the app
 
@@ -36,7 +35,7 @@ device while the run is going: another `apollo-run run` on this host sharing the
 a person breaks it, and apollo does not check again. The build is refused before any device
 command when it does not fit the device (a device build on a simulator, a minimum OS above the
 device's) or, when the env file sets `app.<platform>`, its app id is not that one. A failed install
-makes the tests leased on that device infrastructure errors (exit 2), with one warning per device.
+makes the tests leased on that device infrastructure errors (exit 3), with one warning per device.
 The device stays in the pool, so a later test that leases it fails right after the driver starts,
 without a second install; tests on other devices still run. With `--no-install`, apollo expects
 the app to be installed already, as the example does.
@@ -47,10 +46,13 @@ the app to be installed already, as the example does.
 | --- | --- |
 | 0 | Every test passed (flaky tests count as passed unless `--strict` is set). |
 | 1 | A test failed: a step verdict, a failed assertion, a stuck agent, or the test's own time, cost or action limit. With `--strict`, a flaky test. |
-| 2 | Config or infrastructure error: spec or config problem, no device, a failed app install, an empty selection, the run's cost limit (`--max-run-cost-usd`, default $20), a cancelled run, a report that could not be written. |
-| 130 | Interrupted: a second SIGINT or SIGTERM arrived while apollo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 2. |
+| 2 | Usage or config error: a bad flag, a test, env, suite or models file that does not load, or a selection that leaves no test. Fix the repository or the command. |
+| 3 | A test errored outside its verdict: no device, a device or driver failure, a failed app install, a refused action, a report or artifact that could not be written. Usually the CI machine, not the app. |
+| 4 | Stopped: the run's cost limit (`--max-run-cost-usd`, default $20) was reached, or the run was cancelled (the first SIGINT or SIGTERM). |
+| 130 | Interrupted: a second SIGINT or SIGTERM arrived while apollo was cancelling, so it exited at once without finishing the reports. The first signal (a cancelled job, or a newer push to the pull request) cancels the run gracefully, writes the reports and exits 4. |
 
-When both 1 and 2 apply, the run exits 2. The example records the code and fails the job in its
+When several apply, the run exits with the first of 2, 4, 3, 1. `summary.json` has the same as
+`outcome` (`passed`, `failed`, `config_error`, `infra_error`, `stopped`) and `exitCode`. The example records the code and fails the job in its
 last step, after the reports are summarised and uploaded, with a message that says which kind of
 failure it was.
 
@@ -88,8 +90,8 @@ app_file:
 ```
 
 On a fresh CI checkout the cache is empty unless you commit `.apollo/cache/` or restore it with a
-cache action, so a fresh checkout records but does not replay. Pass `--no-cache` to neither read
-nor write it. Pass `--update-cache` to run every step live and rewrite the entries of passing
+cache action, so a fresh checkout records but does not replay. Pass `--cache off` to neither read
+nor write it. Pass `--cache update` to run every step live and rewrite the entries of passing
 tests, for example after a deliberate UI change or when a failure message says the step was
 replayed from the cache.
 
@@ -101,7 +103,7 @@ that hits its own limit fails (exit 1). Set the job's `timeout-minutes` above th
 
 The whole run also has a cost limit: $20 by default, set with `--max-run-cost-usd <usd>` (the
 example uses 5). When the run's spend reaches it, the tests still running stop and no new test
-starts; the run exits 2. Set it to what you are willing to spend on one CI run.
+starts; the run exits 4. Set it to what you are willing to spend on one CI run.
 
 ## Flaky tests and `--strict`
 

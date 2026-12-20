@@ -88,11 +88,10 @@ The runner's bundle id is read from the `.xctestrun`, so a custom prefix needs n
 ## Run tests
 
 ```bash
-APOLLO_ALLOW_HELPER_INSTALL=1 apollo-run run --platform ios --device <udid>
+apollo-run run --platform ios --device <udid>
 ```
 
-`APOLLO_ALLOW_HELPER_INSTALL=1` is your consent for apollo-run to install its runner on the device (xcodebuild
-installs it on start). Without it the run stops with `install_failed`. Physical devices are listed only once the
+apollo-run installs its runner on the device (xcodebuild installs it on start). Physical devices are listed only once the
 device build exists. Install the app under test first, for example
 `xcrun devicectl device install app --device <udid> MyApp.ipa`. An app installed by hand cannot be reset with
 `clearState`: that needs apollo-run to have installed it from the file itself.

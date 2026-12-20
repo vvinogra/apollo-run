@@ -13,8 +13,7 @@ export interface CreateDevicePoolOptions {
   adb?: Adb;
   lockDir?: string;
   /**
-   * Consent and checksum rules for installing the driver helpers.
-   * Default: APOLLO_ALLOW_HELPER_INSTALL / APOLLO_ALLOW_UNVERIFIED_HELPERS.
+   * Checksum rule for installing the driver helpers. Default: APOLLO_ALLOW_UNVERIFIED_HELPERS.
    */
   helperInstall?: HelperInstallOptions;
   /** List physical iOS devices. Default: only when the device runner build exists. */

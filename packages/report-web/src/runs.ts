@@ -8,6 +8,7 @@ import {
   ROOT_RUN_ID,
   SUMMARY_FILE,
   compareRuns,
+  isRunningSummary,
   isSafeSegment,
   isTestId,
   parseSummary,
@@ -281,9 +282,12 @@ async function readLiveRunCached(dir: string, id: string, parts: readonly string
   return cache.set(id, key, now, await readLiveRun(dir, id, parts, opts));
 }
 
-function parseRunEntry(id: string, text: Buffer): RunListEntry | undefined {
+/** The run a summary.json describes; `running` for one written while the run was still going (isRunningSummary). */
+function parseRunEntry(id: string, text: Buffer): RunListEntry | 'running' | undefined {
   try {
-    const summary = parseSummary(JSON.parse(text.toString('utf8')));
+    const value: unknown = JSON.parse(text.toString('utf8'));
+    if (isRunningSummary(value)) return 'running';
+    const summary = parseSummary(value);
     return summary ? toRunListEntry(id, summary) : undefined;
   } catch {
     return undefined;
@@ -307,6 +311,8 @@ async function readRun(dir: string, id: string, parts: readonly string[], opts: 
     const hit = opts.cache?.get(id, key, now);
     if (hit) return hit.entry;
     const entry = parseRunEntry(id, await fh.readFile());
+    // Not the run's result yet: listed like a run with no summary.json (with that case's own cache key).
+    if (entry === 'running') return await readLiveRunCached(dir, id, parts, opts, now);
     return opts.cache ? opts.cache.set(id, key, now, entry) : entry;
   } catch {
     return undefined;

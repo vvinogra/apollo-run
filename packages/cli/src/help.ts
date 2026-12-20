@@ -47,6 +47,8 @@ export const ENVIRONMENT_HELP = `Environment:
                                    The signed runner for real iPhones and iPads, and its team
   APOLLO_ALLOW_UNVERIFIED_HELPERS  Set to 1 to install a local driver build that has no pinned
                                    checksum (a mismatching checksum always fails)
+  APOLLO_DEBUG                     Set to 1 for what --debug gives, on any command: diagnostic lines
+                                   on stderr, and the stack trace of an unexpected error
   ANTHROPIC_API_KEY, OPENAI_API_KEY, ...
                                    Your model provider's key: the provider's usual variable, or
                                    the one the models config names (api_key_env)
@@ -63,6 +65,7 @@ export const ENVIRONMENT_SUMMARY = `Environment (details: apollo-run help enviro
   APOLLO_ANDROID_DRIVER_APK, APOLLO_ANDROID_TEST_APK, APOLLO_IOS_RUNNER_APP,
   APOLLO_IOS_DEVICE_XCTESTRUN, APOLLO_IOS_TEAM_ID, APOLLO_ALLOW_UNVERIFIED_HELPERS
                                           Your own driver builds (and their *_SHA256 checksums)
+  APOLLO_DEBUG                            Set to 1 for debug lines on stderr (as --debug)
   ANTHROPIC_API_KEY, OPENAI_API_KEY, ...  Your model provider's key
   XDG_CONFIG_HOME                         Where the user config is (default ~/.config)
 `;
@@ -227,6 +230,7 @@ Commands:
 Options:
   -h, --help       Show this help; after a command, that command's help
   -V, --version    Print the version
+  --debug          With any command: diagnostic lines on stderr (what was loaded, what was run)
 
 Examples:
   apollo-run init --model anthropic/claude-sonnet-5-5   Set this project up
@@ -248,6 +252,11 @@ Run tests on a connected emulator, simulator or device, and write junit.xml, sum
 summary.json and each test's events and screenshots to the artifacts dir. Paths are test files,
 directories or globs under the tests dir; with none, every test runs.
 
+While the tests run, stderr gets one line when a test starts, is retried and finishes
+([3/12] auth/login: passed in 42s, $0.01 on emulator-5554 (android)), and summary.json is rewritten
+after every test ("state": "running" until the run ends). junit.xml and summary.md are written at
+the end.
+
 Which tests:
   --suite <name|file>      Run a suite: a name in the suites dir (smoke: .apollo/suites/smoke.yaml), or a
                            suite file path relative to the current directory (with a / or .yaml/.yml:
@@ -255,6 +264,11 @@ Which tests:
   --tag <list>             Only tests with one of these tags, comma-separated (repeat to add)
   --exclude-tag <list>     Leave out tests with any of these tags, comma-separated (repeat to add);
                            wins over --tag
+  --last-failed            Only the tests that did not pass in the previous run, read from summary.json
+                           in the artifacts dir: failed or errored, never finished or never started,
+                           and with --strict the flaky ones. Paths, --suite, --tag and --exclude-tag
+                           narrow it. The rerun writes new reports, so the next --last-failed reruns
+                           what still does not pass
   --env <name>             Env name or file (default: dev, or the only env)
 
 Which devices:
@@ -290,6 +304,12 @@ Output:
   --record-video           Record each device's screen per test attempt, for the report viewer
   --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
+  -q, --quiet              No progress lines and no informational lines (models:, allow:, skipped ...);
+                           warnings, problems, the totals, the report paths and the exit code stay
+  --debug                  Diagnostic lines on stderr, each starting with "debug:" and the elapsed time:
+                           what was loaded and from where, the model of each role, devices and leases,
+                           each step, model call, retry and report write. Never a prompt, a screenshot
+                           or a secret. Wins over --quiet; APOLLO_DEBUG=1 does the same
   -h, --help               Show this help
 
 Examples:
@@ -298,8 +318,8 @@ Examples:
   apollo-run run --suite smoke --platform android    A suite, on Android devices only
   apollo-run run --tag checkout --exclude-tag slow --shards 2 --retries 1
                                                      By tag, two tests at a time, one retry each
-  apollo-run run --profile pro --record-video --artifacts out/nightly
-                                                     The careful profile, with video, to another dir
+  apollo-run run --last-failed --profile pro --record-video
+                                                     What did not pass last time, carefully, with video
   apollo-run run --device emulator-5554 --cache update --allow deep-links
                                                      On one device, re-recording the replay cache
 
@@ -309,7 +329,7 @@ More: apollo-run help <topic> (${HELP_TOPIC_NAMES.join(', ')})
 Docs: ${DOCS_URL}
 `;
 
-export const INIT_USAGE = `Usage: apollo-run init [--android <app id>] [--ios <bundle id>] [--model <provider/model>]
+export const INIT_USAGE = `Usage: apollo-run init [--android <app id>] [--ios <bundle id>] [--model <provider/model>] [--debug]
 
 Start an apollo workspace in the current directory:
 
@@ -321,6 +341,8 @@ Start an apollo workspace in the current directory:
   --model <provider/model>  Also write the user-level models config ($XDG_CONFIG_HOME/apollo/config.yaml,
                             default ~/.config/apollo/config.yaml) with this default model, when that
                             file does not exist yet (e.g. anthropic/claude-sonnet-5-5)
+  --debug                   Diagnostic lines on stderr: the workspace, the app ids found and where, each
+                            file written or kept (also: APOLLO_DEBUG=1)
   -h, --help                Show this help
 
 Run it in your app's repository: init reads the Android applicationId from the app module's Gradle
@@ -342,7 +364,7 @@ Exit codes: 0 done, 1 a file could not be written, 2 usage error or a directory 
 (your home directory, or one inside another workspace).
 `;
 
-export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json]
+export const DOCTOR_USAGE = `Usage: apollo-run doctor [--platform android|ios] [--json] [--debug]
 
 Check what running tests on this machine needs, and say how to fix each problem: Node.js, the
 workspace and its env files, the models config and provider keys (variable names only), adb,
@@ -351,6 +373,9 @@ simulators and devices, and mitmdump. Nothing is changed: every check is a versi
 
   --platform android|ios  Only the checks for this platform, plus the common ones
   --json                  Print the report as JSON
+  --debug                 Diagnostic lines on stderr: the workspace and models config that were loaded,
+                          and every host command the checks ran, with its exit code and time (also:
+                          APOLLO_DEBUG=1)
   -h, --help              Show this help
 
 Examples:
@@ -362,6 +387,7 @@ Exit codes: 0 no check failed (warnings allowed), 1 a check failed, 2 usage erro
 `;
 
 export const LIST_USAGE = `Usage: apollo-run list [paths...] [--tag <list>] [--platform android|ios] [--env <name>] [--json]
+       [--debug]
 
 List the workspace's tests as "apollo-run run" would compile them: id, file, tags, platforms and
 device roles, plus the suites. Runs nothing and reads no secret. A file that does not compile is
@@ -371,6 +397,8 @@ listed with its error.
   --platform android|ios  Only tests that can run on this platform
   --env <name>            Env name or file the tests are compiled with (default: dev, or the only env)
   --json                  Print the listing as JSON
+  --debug                 Diagnostic lines on stderr: the workspace that was found and what was read
+                          from it (also: APOLLO_DEBUG=1)
   -h, --help              Show this help
 
 Examples:
@@ -381,13 +409,15 @@ Examples:
 Exit codes: 0 listed, 2 usage error, no workspace, or a file that does not compile.
 `;
 
-export const DEVICES_USAGE = `Usage: apollo-run devices [--platform android|ios] [--json]
+export const DEVICES_USAGE = `Usage: apollo-run devices [--platform android|ios] [--json] [--debug]
 
 List the Android devices and emulators (adb) and the iOS simulators and devices this machine can
 test on, with their state. Pass a ready device's id to "apollo-run run --device".
 
   --platform android|ios  Only devices of this platform (the other platform's tools are not called)
   --json                  Print the devices as JSON
+  --debug                 Diagnostic lines on stderr: each adb command of the listing with its exit
+                          code and time, and the iOS tools it calls (also: APOLLO_DEBUG=1)
   -h, --help              Show this help
 
 Examples:
@@ -397,12 +427,13 @@ Examples:
 Exit codes: 0 listed, 2 usage error, 3 the devices could not be listed.
 `;
 
-export const REPORT_USAGE = `Usage: apollo-run report [dir] [--port <n>]
+export const REPORT_USAGE = `Usage: apollo-run report [dir] [--port <n>] [--debug]
 
 Open a run's reports in the local report viewer: steps, screenshots, verdicts, cost, video.
 
   dir           The artifacts dir of a run (default ./artifacts, what "apollo-run run" writes)
   --port <n>    Serve on this port, 1 to 65535 (default: a free one)
+  --debug       Diagnostic lines on stderr: the directory and the port served (also: APOLLO_DEBUG=1)
   -h, --help    Show this help
 
 The viewer listens on 127.0.0.1 only and needs the token in the printed URL. Ctrl-C stops it.
@@ -421,6 +452,8 @@ const MCP_INSTALL_OPTIONS = `  --client <client>     ${MCP_CLIENTS_HELP} (requir
                         Windsurf: user only
   --dry-run             Show what would change, write nothing
   --with-skills         Also copy the apollo skills to the client's skills folder (Claude Code)
+  --debug               Diagnostic lines on stderr: the client, the scope and each file touched
+                        (also: APOLLO_DEBUG=1)
   -h, --help            Show this help
 `;
 
@@ -451,17 +484,20 @@ Examples:
   apollo-run mcp install --client cursor --dry-run
   apollo-run mcp uninstall --client claude-code
 
-Run "apollo-run mcp <subcommand> --help" for a subcommand's options and config files.
+Run "apollo-run mcp <subcommand> --help" for a subcommand's options and config files. Every
+subcommand takes --debug (diagnostic lines on stderr).
 The @apollo-run npm scope is not ours: never install @apollo-run/* from the npm registry (the npm
 package is apollo-run).
 `;
 
-export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir>]
+export const MCP_SERVE_USAGE = `Usage: apollo-run mcp serve [--workspace <dir>] [--debug]
 
 Serve the apollo MCP server on stdio: what a coding agent starts, from the entry
 "apollo-run mcp install" writes. It serves until the client closes the connection.
 
   --workspace <dir>  Look for the workspace upward from this directory (default: the current one)
+  --debug            Diagnostic lines on stderr before the server takes over: the directory the
+                     workspace is looked for from, and the server start (also: APOLLO_DEBUG=1)
   -h, --help         Show this help
 
 Examples:
@@ -470,6 +506,7 @@ Examples:
 `;
 
 export const MCP_INSTALL_USAGE = `Usage: apollo-run mcp install --client <client> [--scope user|project] [--dry-run] [--with-skills]
+       [--debug]
 
 Add the apollo MCP server to a coding agent's MCP config, keeping every other entry; the file is
 backed up to ~/.apollo/backups/ first. Running it again changes nothing. The entry runs this
@@ -489,6 +526,7 @@ package is apollo-run).
 ${MCP_EXIT_CODES}`;
 
 export const MCP_UNINSTALL_USAGE = `Usage: apollo-run mcp uninstall --client <client> [--scope user|project] [--dry-run] [--with-skills]
+       [--debug]
 
 Remove the apollo MCP server from a coding agent's MCP config (and, with --with-skills, the
 unedited apollo skills), keeping every other entry; the file is backed up to ~/.apollo/backups/

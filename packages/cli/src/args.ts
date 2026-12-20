@@ -14,6 +14,10 @@ export class UsageError extends Error {
 
 export interface Output {
   write(text: string): unknown;
+  /** A terminal (process.stdout and process.stderr say so): colour and the run's status line are for one only. */
+  isTTY?: boolean;
+  /** The terminal's width, when it is one. */
+  columns?: number;
 }
 
 /**

@@ -390,6 +390,15 @@ export function parseSummary(value: unknown): RunSummary | undefined {
   };
 }
 
+/**
+ * Whether a parsed summary.json is one `apollo-run run` wrote while its run was still going
+ * (`state: "running"`): what was known so far, not the run's result. The viewer treats such a run
+ * as it treats one that has no summary.json yet (in progress, or unfinished once nothing changes).
+ */
+export function isRunningSummary(value: unknown): boolean {
+  return isRec(value) && value.state === 'running';
+}
+
 export function toRunListEntry(id: string, s: RunSummary): RunListEntry {
   return { id, suiteName: s.suiteName, startedAt: s.startedAt, durationMs: s.durationMs, totals: s.totals, costUsd: s.costUsd, budget: s.budget };
 }

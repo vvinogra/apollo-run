@@ -256,12 +256,21 @@ Details: [packages/replay/README.md](../packages/replay/README.md).
 | `video.mp4` | With `--record-video`, next to the attempt's `events.jsonl`: its screen, in step with the events (`video-<role>.mp4` per role of a multi-device test). |
 | `network.har` | With `--capture-network` (Android), next to the attempt's `events.jsonl`: its HTTP(S) traffic through mitmdump, redacted. |
 
-The reports are written once, when the run ends, whatever its outcome. The exception is a run
-whose configuration fails (exit `2`: no workspace, a test, env, suite or models file that does not
-load, no test matched): it writes nothing. No artifacts directory is created and an earlier run's
-reports stay as they were; the problem is on stderr. The exit codes are in
-[9. The CLI](#9-the-cli). A test that passes on a retry is reported as
-flaky; `--strict` counts it as failed.
+`junit.xml` and `summary.md` are written once, when the run ends, whatever its outcome.
+`apollo-run run` also keeps `summary.json` up to date while the run goes: it is written when the run's first test
+asks for a device, with every test listed as not finished, and again after every test finishes,
+each time as a whole file put in place atomically. Until the run ends it says `"state": "running"`
+and has no `outcome` or `exitCode`; the final file says `"state": "done"`. So a watcher can poll
+it, and a run that is killed leaves a summary that says how far it got. When a run starts, the
+previous run's `junit.xml` and `summary.md` are removed (neither can say "still running"), so the
+directory never holds one run's `summary.json` next to another run's reports. A run the MCP
+server starts writes its three reports once, at the end (`get_run` is how it is followed).
+
+The exception is a run whose configuration fails (exit `2`: no workspace, a test, env, suite or
+models file that does not load, no test matched): it writes nothing. No artifacts directory is
+created and an earlier run's reports stay as they were; the problem is on stderr. The exit codes
+are in [9. The CLI](#9-the-cli). A test that passes on a retry is reported as flaky; `--strict`
+counts it as failed.
 
 **Report viewer.** `@apollo-run/report-web` serves an artifacts directory on 127.0.0.1 with a random
 token: the runs, each test's step timeline with screenshots, the video in step with the steps, the
@@ -293,6 +302,8 @@ apollo-run run --tag smoke --exclude-tag slow --shards 2 --retries 1
 apollo-run run --profile pro --record-video --capture-network
 apollo-run run --allow biometrics,deep-links     # agent opt-ins for this run
 apollo-run run --device emulator-5554 --device emulator-5556 --cache update
+apollo-run run --last-failed                     # only what did not pass in the previous run
+apollo-run run --quiet                           # no progress lines; or --debug for diagnostics
 apollo-run list --tag smoke --json               # what would run, without running it
 apollo-run devices --platform android            # what it can run on
 ```
@@ -316,6 +327,46 @@ A mistyped command or flag is one line with the closest match
 (`apollo-run run: unknown option "--platfrom". Did you mean "--platform"?`) and exit code 2.
 `apollo-run -V` (or `--version`) prints the version.
 
+**Watching a run.** While the tests run, `apollo-run run` writes one line to stderr when a test
+starts, when a failed attempt is retried and when a test finishes:
+
+```text
+running 12 tests, up to 2 at once
+[3/12] auth/login: started on emulator-5554 (android)
+[3/12] auth/login: retry 1 of 2 on emulator-5554 (android); attempt 1 failed after 40s: no Sign in button
+[3/12] auth/login: flaky (passed on attempt 2) in 1m25s, $0.03 on emulator-5554 (android)
+[4/12] cart/add: failed (assertion) in 12s, $0.01 on emulator-5556 (android): expected "2 items", got "1 item"
+[5/12] cart/pay: error (infra): not run: no device: none connected
+```
+
+Every line stands on its own (the test's place in the run's order and the total, its id, what
+happened, where), so the lines of shards running at once can be told apart. They are plain text:
+a colour for the status word, and one transient last line with the step each running test is on,
+are written only when stderr is a terminal (`NO_COLOR` turns the colour off, `TERM=dumb` both).
+stdout is unchanged: the `models:` and `skipped` lines before the tests, the totals, the report
+paths and `exit code <n>` after them. `--quiet` (`-q`) drops the progress lines and the
+informational lines, never a warning, a problem or the result. To follow a run from a script, read
+`summary.json` ([8](#8-reports)).
+
+**Rerunning failures.** `apollo-run run --last-failed` runs only the tests that did not pass in
+the previous run, which it reads from `summary.json` in the artifacts directory (`--artifacts`):
+the failed and errored ones, the ones a killed or stopped run never finished or started, and with
+`--strict` the flaky ones. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
+rerun writes its own reports, so the next `--last-failed` reruns what still does not pass; when
+nothing is left it says so and exits 0 without touching the reports. With no usable `summary.json`
+(none, or one another version wrote) it is a usage error. A test that has been deleted since is a
+warning.
+
+**Debugging.** `--debug` on any command (or `APOLLO_DEBUG=1`) writes diagnostic lines to stderr,
+each starting with `debug:` and the time since the command started. For a run: which workspace,
+env file, models config, limits and allow config were loaded and from where, the model of each
+role, the devices and each lease, every step with its actions and verdict and whether the replay
+cache hit, every model call (role, model, time, tokens, cost), retries and report writes. Never a
+prompt, the model's reasoning, a screenshot or what a step types, and every line goes through the
+run's secret scrubber. `doctor --debug` logs each host command it runs with its exit code;
+`devices`, `list`, `init` and `mcp serve` log what they loaded. With it, an unexpected error also
+prints its stack trace (without it: the message, and how to get the trace).
+
 Ctrl-C (or SIGTERM) cancels the run: the devices stop at once, so the step in progress is cut
 short, the reports are still written and the run exits 4. A second one, or one while the devices
 are released at the end, exits 130.
@@ -336,6 +387,7 @@ may change without notice.
 | `APOLLO_IOS_RUNNER_APP`, `APOLLO_IOS_RUNNER_SHA256` | Your own iOS simulator runner build and its checksum |
 | `APOLLO_IOS_DEVICE_XCTESTRUN`, `APOLLO_IOS_TEAM_ID` | The signed runner for real iPhones and iPads, and the team that signs it |
 | `APOLLO_ALLOW_UNVERIFIED_HELPERS=1` | Install a local driver build that has no pinned checksum (a mismatching checksum always fails) |
+| `APOLLO_DEBUG=1` | What `--debug` gives, on any command: diagnostic lines on stderr, and the stack trace of an unexpected error |
 
 Next to those, apollo-run reads your model provider's key from the provider's usual variable
 (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) or the one the models config names (`api_key_env`), and

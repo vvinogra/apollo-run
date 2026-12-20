@@ -1,17 +1,48 @@
 # summary.json
 
 `apollo-run run` writes three reports to its artifacts directory (`--artifacts`, default
-`./artifacts`) when a run ends: `junit.xml`, `summary.md` and `summary.json`. This page describes
-`summary.json`, the run as data: what each field means, the JSON Schema it conforms to, and what
-may change without notice and what may not.
+`./artifacts`): `junit.xml` and `summary.md` when a run ends, and `summary.json` from the moment
+the run starts its tests. This page describes `summary.json`, the run as data: what each field
+means, the JSON Schema it conforms to, and what may change without notice and what may not.
 
-A run started by the MCP server (`run_tests`) writes the same file to `artifacts/mcp/<run id>/`.
+A run started by the MCP server (`run_tests`) writes the same file to `artifacts/mcp/<run id>/`,
+once, when the run ends: follow such a run with `get_run`.
 
 ## When it is written
 
-Once, when the run ends, whatever the outcome: passed, failed, an infrastructure error, stopped by
-its cost limit or cancelled. The file is replaced in one step, so a reader sees the previous run's
-summary or the new one, never half of one.
+By `apollo-run run`: three times or more per run, each time as a whole file that replaces the one before in one step
+(a temporary file, then a rename), so a reader sees one complete summary or the next, never half
+of one:
+
+1. **When the run starts its tests**: the moment its first test asks for a device. `state` is
+   `running`, `outcome` and `exitCode` are null, and every test is listed as not finished (status
+   `skipped`, type `not-finished`).
+2. **After every test finishes**: that test now has its verdict, the others are still listed as
+   not finished. Writes are at least 200 ms apart, so tests that end at the same moment share one;
+   the file catches up within that time.
+3. **When the run ends**, whatever the outcome: passed, failed, an infrastructure error, stopped
+   by its cost limit or cancelled. `state` is `done`, and `outcome` and `exitCode` are set.
+
+So while a run goes, and after it was killed, `summary.json` says how far it got:
+
+```bash
+jq -r '"\(.state): \(.totals.tests - .totals.notFinished - .totals.platformSkipped) of \(.totals.tests - .totals.platformSkipped) tests done, \(.totals.failed + .totals.errors) not passed"' artifacts/summary.json
+```
+
+Check `state` before you trust `outcome`: a file whose `state` is `running` describes a run that
+is still going or was killed (the file cannot tell which), and has no verdict on the run. The
+report viewer (`apollo-run report`) does the same: it shows such a run as in progress, and as
+unfinished once nothing in it has changed for 10 minutes.
+
+`junit.xml` and `summary.md` are written only when the run ends. Neither format can say that a run
+is still going, so there is none until then: when a run starts its tests it removes the previous
+run's `junit.xml` and `summary.md`, and only then puts its own `summary.json` in place. The
+directory therefore never holds one run's `summary.json` next to another run's reports. A killed
+run leaves `summary.json` (`state: running`) and no `junit.xml` or `summary.md`.
+
+`apollo-run run --last-failed` reads this file to pick the tests to run again: the ones with status
+`failed` or `error`, the skipped ones whose type is not `platform` (not finished, or not started),
+and with `--strict` the `flaky` ones.
 
 **A run whose configuration fails writes nothing.** No `summary.json`, `junit.xml` or `summary.md`,
 no artifacts directory, and nothing is deleted: reports of an earlier run stay as they were. The
@@ -25,8 +56,9 @@ test asks for a device:
 - what `--capture-network` needs (an Android run, a usable mitmdump);
 - a selection that leaves no test: nothing matched, or `--platform` skipped every test.
 
-So after exit code 2, do not read `summary.json`: if one is there, it is an earlier run's. In CI,
-check the exit code first, or that the file exists in a fresh checkout.
+So after exit code 2, do not read `summary.json`: if one is there, it is an earlier run's (with
+its `junit.xml` and `summary.md`, all three untouched). In CI, check the exit code first, or that
+the file exists in a fresh checkout.
 
 Two cases that look similar are not configuration errors, and do write the reports: every selected
 test was skipped because no usable device of its platform is connected (exit 3, the tests are
@@ -38,12 +70,13 @@ as not started).
 ```json
 {
   "schemaVersion": 2,
+  "state": "done",
   "outcome": "failed",
   "exitCode": 1,
   "suiteName": "shop-app",
   "startedAt": "2026-12-20T09:30:00Z",
   "durationMs": 151200,
-  "totals": { "tests": 3, "passed": 1, "flaky": 0, "failed": 1, "errors": 0, "skipped": 1, "platformSkipped": 1 },
+  "totals": { "tests": 3, "passed": 1, "flaky": 0, "failed": 1, "errors": 0, "skipped": 1, "platformSkipped": 1, "notFinished": 0 },
   "costUsd": 0.1588,
   "cache": { "hits": 3, "misses": 1, "healQueued": 0, "healed": 0 },
   "tests": [
@@ -114,6 +147,48 @@ jq -r '.outcome' artifacts/summary.json
 jq -r '.tests[] | select(.status == "failed" or .status == "error") | "\(.id): \(.message)"' artifacts/summary.json
 ```
 
+The same run a little earlier, while `checkout` was running (the first test has its verdict, the
+second has none yet):
+
+```json
+{
+  "schemaVersion": 2,
+  "state": "running",
+  "outcome": null,
+  "exitCode": null,
+  "suiteName": "shop-app",
+  "startedAt": "2026-12-20T09:30:00Z",
+  "durationMs": 41900,
+  "totals": { "tests": 3, "passed": 1, "flaky": 0, "failed": 0, "errors": 0, "skipped": 2, "platformSkipped": 1, "notFinished": 1 },
+  "costUsd": 0.0312,
+  "cache": { "hits": 3, "misses": 1, "healQueued": 0, "healed": 0 },
+  "tests": [
+    { "id": "auth/login", "status": "passed", "type": null, "message": "all steps passed", "...": "as above" },
+    {
+      "id": "checkout",
+      "name": "checkout",
+      "file": ".apollo/tests/checkout.yaml",
+      "params": null,
+      "status": "skipped",
+      "type": "not-finished",
+      "reason": null,
+      "budgetScope": null,
+      "message": "not finished: it had not started when this summary was written",
+      "durationMs": null,
+      "costUsd": null,
+      "retriedCostUsd": null,
+      "attempts": null,
+      "cache": null,
+      "artifacts": [],
+      "flakyFailures": []
+    },
+    { "id": "face-id", "status": "skipped", "type": "platform", "...": "as above" }
+  ],
+  "problems": [],
+  "budget": { "costUsd": 0.0312, "limitUsd": 20, "exceeded": false, "actionsUsed": 4 }
+}
+```
+
 ## Fields
 
 Every field is always present unless the table says otherwise; a value that does not apply is
@@ -124,15 +199,16 @@ Every field is always present unless the table says otherwise; a value that does
 | Field | Type | What |
 | --- | --- | --- |
 | `schemaVersion` | `2` | The version of this format. See [Compatibility](#compatibility). |
-| `outcome` | string or null | The name of `exitCode`: `passed`, `failed`, `config_error`, `infra_error` or `stopped`. Null only from a writer that did not know it; `apollo-run run` always does. `config_error` is rare in a file, as a run whose configuration fails before its first test writes none. |
-| `exitCode` | `0` to `4`, or null | The exit code of `apollo-run run`: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. A failure to write the reports themselves is in the process exit code only. |
+| `state` | `running` or `done` | `running`: the run was still going when the file was written, so this is what was known so far. `done`: the run ended, and this is its final summary. In every file `apollo-run run` writes since the field was added; a file without it is a final summary of an older apollo-run. |
+| `outcome` | string or null | The name of `exitCode`: `passed`, `failed`, `config_error`, `infra_error` or `stopped`. Null while `state` is `running`; otherwise null only from a writer that did not know it, and `apollo-run run` always does. `config_error` is rare in a file, as a run whose configuration fails before its first test writes none. |
+| `exitCode` | `0` to `4`, or null | The exit code of `apollo-run run`: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`. A failure to write the reports themselves is in the process exit code only. |
 | `suiteName` | string | The run's name: the name of the workspace directory. |
 | `startedAt` | string or null | When the run started: ISO 8601, UTC, to the second (`2026-12-20T09:30:00Z`). |
-| `durationMs` | number or null | How long the run took, in milliseconds. |
+| `durationMs` | number or null | How long the run took, in milliseconds (so far, while `state` is `running`). |
 | `totals` | object | How many tests ended how; see below. |
-| `costUsd` | number | The tests' model spend in USD: the sum of their `costUsd`. |
+| `costUsd` | number | The tests' model spend in USD: the sum of their `costUsd` (of the tests that have finished, while `state` is `running`). |
 | `cache` | object or null | The tests' replay-cache counts, summed; null when no test read the cache. |
-| `tests` | array | The tests in suite order, then the tests the run did not start, then the tests skipped for their platform. |
+| `tests` | array | The tests that have a result in suite order, then the tests the run did not start, then (while `state` is `running`) the tests not finished yet, then the tests skipped for their platform. Every test of the run is in every file. |
 | `problems` | array | The run's problems: its own first, then each test's in suite order. Empty when there were none. |
 | `budget` | object | The run's spend against its cost limit. In every file `apollo-run run` writes; the schema marks it optional for other writers. |
 
@@ -147,8 +223,9 @@ All are whole numbers, 0 or more.
 | `flaky` | Of the passed tests, those that failed first and passed on a retry. |
 | `failed` | Tests with status `failed`. |
 | `errors` | Tests with status `error`. |
-| `skipped` | Tests with status `skipped`: those the run did not start (they make the exit code 4) and the `platformSkipped` ones. |
+| `skipped` | Tests with status `skipped`: those the run did not start (they make the exit code 4), the `notFinished` ones and the `platformSkipped` ones. |
 | `platformSkipped` | Of the skipped tests, those skipped for their platform. They never change the exit code. |
+| `notFinished` | Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. Added with `state`; absent from a file of an older apollo-run. |
 
 ### `tests[]`
 
@@ -179,7 +256,7 @@ One entry per test, or per params row of a test with `params`.
 | --- | --- |
 | `failed` | `assertion` (an `assert:` did not hold), `stuck`, `verifier`, `max-actions`, or `step` (the agent's verdict on a step). |
 | `error` | The `reason` (`timeout`, `budget`, `setup`, `cancelled`, `infra`), else `assertion` (an assert could not be evaluated) or `error`. |
-| `skipped` | `budget`, `cancelled` or `aborted` (the run stopped before the test started), or `platform` (skipped for its platform: the run's excludes it, or no usable device of it is connected; `message` says why). |
+| `skipped` | `budget`, `cancelled` or `aborted` (the run stopped before the test started), `not-finished` (the run was still going when the file was written, so only while `state` is `running`; `message` says whether the test was running or had not started), or `platform` (skipped for its platform: the run's excludes it, or no usable device of it is connected; `message` says why). |
 
 ### `cache`
 
@@ -262,6 +339,14 @@ Read `schemaVersion` first. For a given `schemaVersion`:
 
 A new version gets a new schema file beside the old one (`summary.v3.schema.json`), and the release
 notes say what changed. Version 1 (apollo-run 0.1) had no `outcome` or `exitCode`, and no schema.
+
+Added to version 2 since it was first published, each as an addition under the rule above:
+
+- `state`, `totals.notFinished` and the `type` value `not-finished`, when `summary.json` began to
+  be written while a run goes. A test without a result yet is `skipped`, as "it did not run, and
+  `type` says why" is what `skipped` already meant; a reader that does not know `state` reads a
+  file of a run in progress as a run with skipped tests and no `outcome`. The schema marks `state`
+  and `totals.notFinished` optional, so a file written before them still validates.
 
 ## The doctor report
 

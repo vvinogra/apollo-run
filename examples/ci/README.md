@@ -66,6 +66,12 @@ failure it was.
 - `summary.json`: the same run as data;
 - `tests/<id>/`: per-test `events.jsonl` and screenshots; `attempts/<n>/<id>/` for retries.
 
+`junit.xml` and `summary.md` are written when the run ends. `summary.json` is there from the moment
+the run starts its tests and is rewritten after every test, with `"state": "running"` until the run
+ends (then `"done"`). So a job that is killed outright (a runner that disappears, a hard timeout)
+still uploads a `summary.json` that says which tests had finished and how, and no `junit.xml` or
+`summary.md`. A step that reads `summary.json` should check `state` before `outcome`.
+
 A run that exits 2 because its configuration failed (a test, env, suite or models file that does
 not load, no test matched) writes none of these and does not create the directory: the error is in
 the step's log. The example's job summary step runs only when `summary.md` exists, and its upload
@@ -75,6 +81,39 @@ by field, with its JSON Schema, in [docs/summary-json.md](../../docs/summary-jso
 Known secret values are replaced with `***` in these files, and screenshots taken after a secret
 was used are not written. The example uploads the directory with `if: always()`, so failed and
 cancelled runs keep their reports.
+
+## The job log
+
+While the tests run, the step's log gets one line when each test starts, is retried and finishes,
+so a long job shows where it is:
+
+```text
+running 12 tests
+[1/12] auth/login: started on emulator-5554 (android)
+[1/12] auth/login: passed in 42s, $0.01 on emulator-5554 (android)
+[2/12] cart/add: started on emulator-5554 (android)
+[2/12] cart/add: failed (assertion) in 12s, $0.01 on emulator-5554 (android): expected "2 items", got "1 item"
+```
+
+These go to stderr as plain text (no colour or cursor movement in a CI log); the totals, the report
+paths and `exit code <n>` are on stdout as before. `--quiet` leaves the progress lines out.
+When a job fails in its setup and the log does not say why, add `--debug` (or set `APOLLO_DEBUG=1`
+on the step): it logs which workspace, env file and models config were loaded, the devices and
+each lease, every step and model call. It never prints a prompt, a screenshot or a secret.
+
+## Rerunning failures
+
+`apollo-run run --last-failed` runs only the tests that did not pass in the previous run. It reads
+`summary.json` from the artifacts directory, so on a developer machine it works after any run, and
+in CI after you download the earlier job's artifacts into `artifacts/`:
+
+```bash
+gh run download <run id> --name apollo-artifacts --dir artifacts
+apollo-run run --last-failed --artifacts artifacts
+```
+
+It reruns the failed and errored tests, and the ones a killed or stopped run never got to (add
+`--strict` to include the flaky ones). When nothing is left to rerun it says so and exits 0.
 
 ## Replay cache
 

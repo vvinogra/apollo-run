@@ -22,8 +22,19 @@ See `openspec/specs/` for the requirements this package implements.
   `apollo-run run: unknown option "--platfrom". Did you mean "--platform"?`); a missing value
   (`--env needs a value`), a value on a flag that takes none and an unexpected argument each say so.
 - Every message starts with `apollo-run` or `apollo-run <command>:`.
-- The entry (`main.ts`) imports only node's own modules, the help pages (`help.ts`) and the argument
-  parser (`args.ts`). `--version`, the help pages and a mistyped command or flag start as fast as
+- Every command takes `--debug`, also before the command (`apollo-run --debug doctor`), and
+  `APOLLO_DEBUG=1` does the same: diagnostic lines on stderr, each `debug: +<seconds>s <text>` with
+  the time since the command started. A run logs what it loaded and from where, the model of each
+  role, devices and leases, each step, model call, retry and report write (never a prompt, a
+  screenshot or a secret: every line goes through the run's scrubber). `doctor` logs every host
+  command with its exit code and time, `devices` the adb commands of the listing, `list`, `init`
+  and `mcp serve` what they loaded. stdout is the same with and without it.
+- An unexpected error (a bug, not a usage error) prints its message, how to get the stack trace
+  (`--debug` or `APOLLO_DEBUG=1`) and where to report it, and exits 2; with debug on it prints the
+  stack trace and its causes.
+- The entry (`main.ts`) imports only node's own modules, the help pages (`help.ts`), the argument
+  parser (`args.ts`) and the output helpers (`output.ts`: the debug log, the run's progress
+  output). `--version`, the help pages and a mistyped command or flag start as fast as
   node does; each command imports the runner, the device drivers or the MCP server only after its
   flags are checked. Keep it that way: add what a command needs as an `import()` inside its path, and
   keep the lists `help.ts` copies from other packages in step (help.test.ts checks them).
@@ -82,6 +93,27 @@ first of 2, 4, 3, 1 wins. `summary.json` (`schemaVersion: 2`) carries it as `exi
 are in [docs/summary-json.md](../../docs/summary-json.md). A run whose configuration fails (exit 2
 before any test starts) writes nothing: no artifacts directory is created, and an earlier run's
 reports are left as they were.
+
+While the tests run, one line goes to stderr when a test starts, when a failed attempt is retried
+and when a test finishes: `[3/12] auth/login: passed in 42s, $0.01 on emulator-5554 (android)`. The
+position is the test's place in the run's order, so the lines of shards can be told apart. They
+are plain text; when stderr is a terminal the status word is coloured (not with `NO_COLOR`) and a
+transient last line shows the step each running test is on (`output.ts` erases it before any other
+line is written and draws it again after; neither with `TERM=dumb`). `--quiet` (`-q`) drops the
+progress lines and the informational lines on stdout (`models:`, `allow:`, `skipped <id>:`), never
+a warning, a problem, the totals, the report paths or `exit code <n>`.
+
+`summary.json` is written when the run's first test asks for a device and again after every test,
+with `"state": "running"` until the final file (`"done"`); `junit.xml` and `summary.md` are removed
+at that first write and written at the end.
+
+`--last-failed` runs only the tests that did not pass in the previous run, read from `summary.json`
+in the artifacts dir: status `failed` or `error`, `skipped` for any reason but the platform (not
+finished by a killed run, not started by a stopped one), and `flaky` with `--strict`. The other
+selectors narrow it. No usable summary is a usage error (exit 2); nothing left to rerun is a line
+on stdout and exit 0, with the previous reports untouched; a test that no longer exists is a
+warning. The rerun's reports replace the previous ones, so the next `--last-failed` reruns what
+still does not pass.
 
 `--cache replay|update|off` sets the replay cache mode (default `replay`). `--device <id>` may be
 repeated: the run leases only those devices, shards share them, and a multi-device test leases one

@@ -14,6 +14,8 @@ type StopSignal = 'SIGINT' | 'SIGTERM';
 
 export interface ReportCommandDeps {
   cwd: string;
+  /** `--debug` / APOLLO_DEBUG: gets each debug line (main writes it to stderr). */
+  debug?: (message: string) => void;
   stdout: { write(s: string): unknown };
   stderr: { write(s: string): unknown };
   signals: {
@@ -25,12 +27,12 @@ export interface ReportCommandDeps {
 }
 
 export async function reportCommand(args: string[], deps: ReportCommandDeps): Promise<number> {
-  let values: { port?: string; help?: boolean };
+  let values: { port?: string; debug?: boolean; help?: boolean };
   let positionals: string[];
   try {
     ({ values, positionals } = parseFlags({
       args,
-      options: { port: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { port: { type: 'string' }, debug: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
       allowPositionals: true,
       strict: true,
     }));
@@ -61,6 +63,7 @@ export async function reportCommand(args: string[], deps: ReportCommandDeps): Pr
     return EXIT_USAGE;
   }
 
+  deps.debug?.(`report: serving ${dir} on ${port ? `port ${port}` : 'a free port'} of 127.0.0.1`);
   const serve = deps.serveReport ?? (await import('@apollo-run/report-web')).serveReport;
   let server: ReportServer;
   try {

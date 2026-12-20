@@ -15,9 +15,29 @@ import {
   type TestBudget,
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
+import { debugCallLine, type DebugLog } from './debug.js';
 import { EXIT_CONFIG, EXIT_FAILED, EXIT_OK, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
-import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportSkipped, type ReportTest, type RunSummaryJson } from './reports.js';
+import {
+  errorType,
+  failureType,
+  notStartedText,
+  runSummaryJson,
+  startReports,
+  statusLabel,
+  testCost,
+  testDuration,
+  writeReports,
+  writeSummaryJson,
+  type ReportNotFinished,
+  type ReportNotStarted,
+  type ReportOptions,
+  type ReportRun,
+  type ReportSkipped,
+  type ReportTest,
+  type RunSummaryJson,
+} from './reports.js';
 import { redactDeep, TestMemory } from './memory.js';
+import type { AttemptStarted, RunProgress } from './progress.js';
 import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
 
 /**
@@ -38,7 +58,28 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * devices than shards makes the extra workers wait there; LocalDevicePool waits for a release). The
  * run budget (cost limit, cancel) is shared, so once `canStartTest()` is false no worker starts a
  * test. Results, not-started tests and the reports keep suite order whatever order the tests end
- * in, and the reports are written once, at the end.
+ * in. `junit.xml` and `summary.md` are written once, at the end; `summary.json` is also written
+ * while the run goes (below).
+ *
+ * While the run goes, when the caller asks for it with `liveSummary` (openspec/specs/ci-reporting,
+ * "summary.json during the run"): when the first
+ * test asks for a device the run is past configuration, and while that lease is made (so before
+ * any test starts) the artifacts dir is created, the previous run's `junit.xml` and `summary.md`
+ * are removed and `summary.json` is replaced with this run's, `state: running`: every test listed
+ * as not finished, `outcome` and `exitCode` null. After each test finishes it is rewritten, atomically, before the
+ * worker takes its next test: that test with its verdict, the others still not finished. Two
+ * writes are at least `liveSummaryIntervalMs` apart; one held back for that is made when the time
+ * is up. A write that fails does not fail the run (the final write reports a `reports` problem if
+ * the dir cannot be written). The final reports are written last, `state: done`. So a run that is
+ * killed leaves a `summary.json` that is true of the moment it was written, and no `junit.xml` or
+ * `summary.md` (neither can say that a run is still going). A run that never asks for a device
+ * (its configuration failed, it was cancelled first, or every test was skipped) writes nothing
+ * while it goes.
+ *
+ * `progress` is told what happens as it happens (progress.ts): the run started (at that same first
+ * device request), each attempt that starts on its leased device, each test that finished or did
+ * not start. `debug` gets a line for each lease, attempt, retry, model call and report write
+ * (debug.ts); without it nothing is formatted and the meter has no listener.
  *
  * Test ids must be unique: the second and later tests with an id already used are `infra` errors
  * ("duplicate test id") and get no device, budget or sink. Per test, in order:
@@ -214,6 +255,20 @@ export interface RunSuiteInput {
    * Anything but a positive safe integer is a `config` problem and runs nothing.
    */
   shards?: number;
+  /** Told what the run does as it does it: see the top of this file and progress.ts. A throw is ignored. */
+  progress?: RunProgress;
+  /** Gets a line per lease, attempt, retry, model call and report write (`--debug`). The caller scrubs it. A throw is ignored. */
+  debug?: DebugLog;
+  /**
+   * Keep `summary.json` up to date while the run goes (the top of this file). Default false: the
+   * reports are written once, at the end, and nothing in the artifacts dir is touched before that.
+   * `apollo-run run` asks for it. The MCP server does not: it reads a run's progress from memory
+   * (`get_run`) and from the events (`inspect_trace`), and both, like the report viewer before it
+   * knew `state`, take a `summary.json` in a run's own dir to mean that the run is over.
+   */
+  liveSummary?: boolean;
+  /** Least time between two writes of `summary.json` while the run goes. Default LIVE_SUMMARY_INTERVAL_MS; 0 writes after every test. */
+  liveSummaryIntervalMs?: number;
 }
 
 export interface RunSuiteResult {
@@ -253,7 +308,104 @@ export class DeviceSetupError extends Error {
 /** How long runSuite waits, before writing the reports, for leases that arrived after a cancel to be released. */
 export const LATE_LEASE_WAIT_MS = 5_000;
 
+/** Least time between two writes of `summary.json` while a run goes, so tests that end at once do not each rewrite it. */
+export const LIVE_SUMMARY_INTERVAL_MS = 200;
+
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** A leased device as progress and debug lines name it: `<id> (<platform>)`, per role for a multi-device lease. */
+function deviceLabel(lease: DriverLease): string {
+  const one = (driver: Driver, platform?: Platform): string => `${driver.device.id} (${platform ?? driver.device.platform})`;
+  if (lease.devices) return Object.entries(lease.devices).map(([role, d]) => `${role}=${one(d.driver, d.platform)}`).join(', ');
+  return one(lease.driver, lease.platform);
+}
+
+/**
+ * `summary.json` while a run goes: `start` once the run is past configuration, `update` after each
+ * test, `stop` before the final reports. One write at a time, each of the state at the moment it
+ * starts (`build`), at least `intervalMs` after the one before. Nothing here rejects: a failed
+ * write is a debug line, and the final write is the one that reports.
+ */
+class LiveSummary {
+  #started: Promise<void> | undefined;
+  #writing: Promise<void> = Promise.resolve();
+  #lastWriteAt = Number.NEGATIVE_INFINITY;
+  #timer: NodeJS.Timeout | undefined;
+  #dirty = false;
+  #stopped = false;
+
+  constructor(
+    /** False: nothing is written or removed while the run goes (`RunSuiteInput.liveSummary`). */
+    private readonly enabled: boolean,
+    private readonly dir: string,
+    private readonly build: () => ReportRun & { budget?: RunBudgetReport },
+    private readonly intervalMs: number,
+    private readonly debug: DebugLog | undefined,
+  ) {}
+
+  get started(): boolean {
+    return this.#started !== undefined;
+  }
+
+  /** Make the artifacts dir this run's: see `startReports`. The same promise for every caller. */
+  start(): Promise<void> {
+    if (!this.enabled) return Promise.resolve();
+    this.#started ??= (async () => {
+      try {
+        this.#lastWriteAt = performance.now();
+        const file = await startReports(this.dir, this.build());
+        this.debug?.(`reports: the run is past configuration: removed the previous junit.xml and summary.md, wrote ${file} (state running)`);
+      } catch (err) {
+        this.debug?.(`reports: writing the first summary.json to ${this.dir} failed: ${messageOf(err)}`);
+      }
+    })();
+    return this.#started;
+  }
+
+  /** A test finished: write now, or when the last write was under `intervalMs` ago, once that time is up. */
+  async update(): Promise<void> {
+    if (!this.#started || this.#stopped) return;
+    await this.#started;
+    this.#dirty = true;
+    const wait = this.#lastWriteAt + this.intervalMs - performance.now();
+    if (wait > 0) {
+      if (this.#timer === undefined && !this.#stopped) {
+        this.#timer = setTimeout(() => {
+          this.#timer = undefined;
+          void this.#flush();
+        }, wait);
+        this.#timer.unref();
+      }
+      return;
+    }
+    await this.#flush();
+  }
+
+  #flush(): Promise<void> {
+    this.#writing = this.#writing.then(async () => {
+      if (!this.#dirty || this.#stopped) return;
+      this.#dirty = false;
+      this.#lastWriteAt = performance.now();
+      try {
+        const run = this.build();
+        const file = await writeSummaryJson(this.dir, run);
+        this.debug?.(`reports: wrote ${file} (state running, ${run.tests.length + (run.notStarted?.length ?? 0)} of ${run.tests.length + (run.notStarted?.length ?? 0) + (run.notFinished?.length ?? 0)} tests finished)`);
+      } catch (err) {
+        this.debug?.(`reports: writing summary.json to ${this.dir} failed: ${messageOf(err)}`);
+      }
+    });
+    return this.#writing;
+  }
+
+  /** No more writes: one held back is dropped, one in flight is awaited. */
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    await this.#started;
+    await this.#writing;
+  }
+}
 
 /** What the meter already charged an attempt that ended in a runner error. */
 interface Spent {
@@ -390,6 +542,99 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   let programmerError: { error: unknown } | undefined;
   /** Set once a test asks for a device: from then on the run is past configuration and writes its reports. */
   let deviceAsked = false;
+  /** Per test: a worker took it; its outcome is in its slot (or it was left as not started). */
+  const taken = input.tests.map(() => false);
+  const finished = input.tests.map(() => false);
+  /** Per test: the device of its last attempt that leased one, as the progress lines name it. */
+  const lastDevice: (string | undefined)[] = input.tests.map(() => undefined);
+  const total = input.tests.length;
+  const { debug } = input;
+  /** Tell `progress` something; whatever it throws never changes the run. */
+  const tell = <K extends keyof RunProgress>(what: K, e: Parameters<NonNullable<RunProgress[K]>>[0]): void => {
+    try {
+      (input.progress?.[what] as ((arg: typeof e) => void) | undefined)?.(e);
+    } catch {
+      // A watcher never changes the run.
+    }
+  };
+  const say = (message: () => string): void => {
+    if (!debug) return;
+    try {
+      debug(message());
+    } catch {
+      // Nor does a debug log.
+    }
+  };
+  let run: RunBudget | undefined;
+
+  /**
+   * The run as far as it is known: the outcome of every finished test, and (while the run goes)
+   * the others as not finished. A test's entry, its problems and its not-started note are read only
+   * once it has finished: its problems are masked with every attempt's remembered values by then.
+   */
+  const snapshot = () => {
+    const known = slots.filter((_, i) => finished[i]);
+    const problems: RunProblem[] = [...suiteProblems, ...known.flatMap((s) => s.problems)];
+    const entries = known.flatMap((s) => s.entries);
+    const notStarted = known.flatMap((s) => s.notStarted);
+    const notFinished = input.tests.flatMap((test, i): ReportNotFinished[] => (finished[i] ? [] : [{ testId: test.id, running: taken[i]!, ...where(test) }]));
+    const results = entries.map((e) => e.result);
+    const budgetEntries: (TestBudgetReport | NotStartedTest)[] = [
+      ...entries.flatMap((e) => (e.limits ? [testBudgetReport(e.result, e.limits)] : [])),
+      ...notStarted,
+    ];
+    const skipped = (input.skipped ?? []).map(({ test, reason }): ReportSkipped => ({ testId: test.id, reason: scrub(reason), ...where(test) }));
+    const budget: RunBudgetReport = {
+      ...runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity }),
+      ...(skipped.length ? { platformSkipped: skipped.length } : {}),
+    };
+    const reportRun = {
+      suiteName: input.suiteName,
+      tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
+      notStarted,
+      skipped,
+      // Every problem known so far (a failed report write is added after): CI sees them in the reports.
+      problems: [...problems],
+      startedAt,
+      durationMs: clock.now() - startedAt,
+      ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
+      budget,
+      ...(notFinished.length ? { state: 'running' as const, notFinished } : {}),
+    };
+    return { reportRun, results, notStarted, problems, skipped, budget };
+  };
+  const live = new LiveSummary(
+    input.liveSummary === true,
+    input.artifactsDir,
+    // While the run goes the summary says so, also in the moment between its last test and its final reports.
+    () => ({ ...snapshot().reportRun, state: 'running' }),
+    input.liveSummaryIntervalMs ?? LIVE_SUMMARY_INTERVAL_MS,
+    debug ? (message) => say(() => message) : undefined,
+  );
+
+  /** Tell `progress` how test `i` ended: its reported result over every attempt, or why it did not start. */
+  const tellFinished = (i: number): void => {
+    if (!input.progress?.testFinished) return;
+    const test = input.tests[i]!;
+    const at = { test, position: i + 1, total };
+    const entry = slots[i]!.entries[0];
+    if (entry) {
+      const r = entry.result;
+      tell('testFinished', {
+        ...at,
+        status: statusLabel(r),
+        type: r.status === 'failed' ? failureType(r) : r.status === 'error' ? errorType(r) : null,
+        message: r.message,
+        durationMs: testDuration(r),
+        costUsd: testCost(r),
+        attempts: r.attempts ?? 1,
+        ...(lastDevice[i] !== undefined ? { device: lastDevice[i] } : {}),
+      });
+      return;
+    }
+    const not = slots[i]!.notStarted[0];
+    if (not) tell('testFinished', { ...at, status: 'skipped', type: not.notStarted, message: notStartedText(not), durationMs: null, costUsd: null, attempts: null });
+  };
 
   /**
    * What the run budget, acquires and tests watch: the caller's signal, plus an abort of the tests
@@ -421,7 +666,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     /** `acquireDriver`, raced against the run signal; a lease that arrives after a cancel is released. */
     const acquire = async (test: CompiledTest): Promise<Acquired> => {
       if (runSignal.aborted) return { cancelled: true };
-      deviceAsked = true;
+      if (!deviceAsked) {
+        deviceAsked = true;
+        tell('runStarted', { total, shards: input.shards ?? 1 });
+      }
+      // Past configuration: the artifacts dir becomes this run's while the device is asked for, and
+      // is this run's before the lease is handed on (so before any test starts).
+      const dirReady = live.start();
+      const askedAt = clock.now();
+      say(() => `lease: test ${test.id} asks for a device`);
       const pending: Promise<Acquired> = (async () => ({ lease: await input.acquireDriver(test, runSignal) }))()
         .catch((error: unknown) => ({ error }));
       let onAbort!: () => void;
@@ -434,7 +687,15 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         if ('cancelled' in first) {
           // Nobody will use this lease: give it back when (if) it arrives.
           lateReleases.push(pending.then((a) => ('lease' in a ? a.lease.release({ reset: false }) : undefined)).catch(() => {}));
+          say(() => `lease: test ${test.id} gave up waiting for a device: the run was cancelled`);
+        } else if ('lease' in first) {
+          const { lease } = first;
+          say(() => `lease: test ${test.id} got ${deviceLabel(lease)} after ${formatMs(clock.now() - askedAt)} (driver started)`);
+        } else if ('error' in first) {
+          const { error } = first;
+          say(() => `lease: test ${test.id} got no device after ${formatMs(clock.now() - askedAt)}: ${messageOf(error)}`);
         }
+        await dirReady;
         return first;
       } finally {
         runSignal.removeEventListener('abort', onAbort);
@@ -442,8 +703,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     };
 
     const shards = input.shards ?? 1;
-    let run: RunBudget | undefined;
     let configError: string | undefined;
+    say(() => `run: ${total} test${total === 1 ? '' : 's'}, ${String(shards)} at once, artifacts in ${input.artifactsDir}`);
     if (!Number.isSafeInteger(shards) || shards < 1) {
       configError = `shards must be a positive integer, got ${String(shards)}`;
     } else {
@@ -458,6 +719,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       suiteProblems.push({ kind: 'config', message: configError });
       for (const [i, test] of input.tests.entries()) addInfra(i, test, `not run: ${configError}`);
     }
+    // --debug: every model call as the run's meter records it. No listener without it.
+    const unsubscribe = debug && run ? run.meter.onRecord((record) => say(() => debugCallLine(record))) : undefined;
 
     /**
      * One attempt at `test`: lease a device, start a fresh test budget (under `budgetId`), open the
@@ -472,6 +735,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       dir: () => string,
       /** Masks the values earlier attempts of the test remembered (undefined when they remembered none). */
       earlier: ((text: string) => string) | undefined,
+      /** Called once the attempt will run: its device is leased, its budget started and its sink made. */
+      starting: (lease: DriverLease, budget: TestBudget) => void,
     ): Promise<Attempt> => {
       const acquired = await acquire(test);
       if ('cancelled' in acquired) return { kind: 'not-started', why: 'cancelled' };
@@ -531,6 +796,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         // The attempt's memory: still here after a runner error, and for the other attempts' sinks (remask).
         const memory = new TestMemory();
         const saved: Saved = { sink, memory };
+        starting(lease, budget);
         let result: TestResult;
         try {
           result = await runTest({
@@ -589,11 +855,13 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         reset = needsDeviceReset(result);
         return { kind: 'ran', result, artifacts: [...(artifacts ?? [])], saved };
       } finally {
+        say(() => `release: ${deviceLabel(lease)} after test ${test.id}${reset ? ', with a reset' : ''}`);
         try {
           const released = await lease.release({ reset });
           for (const w of released?.warnings ?? []) slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(w), warning: true });
         } catch (err) {
           slots[i]!.problems.push({ kind: 'device', testId: test.id, message: scrub(`releasing the device for test ${test.id} failed: ${messageOf(err)}`) });
+          say(() => `release: ${deviceLabel(lease)} failed: ${messageOf(err)}`);
         }
       }
     };
@@ -692,7 +960,25 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         const dir = (): string =>
           n === 1 ? safeJoin(path.join(input.artifactsDir, 'tests'), ...segments) : safeJoin(path.join(input.artifactsDir, 'attempts', String(n)), ...segments);
         const before = TestMemory.union(done.map((d) => d.saved.memory));
-        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir, before.size ? (text) => before.redact(text) : undefined);
+        const previous = ran.at(-1);
+        const starting = (lease: DriverLease, budget: TestBudget): void => {
+          const started: AttemptStarted = {
+            test, position: i + 1, total, attempt: n, maxAttempts, device: deviceLabel(lease),
+            ...(previous ? { previous: { status: previous.status, message: previous.message, durationMs: previous.durationMs } } : {}),
+          };
+          lastDevice[i] = started.device;
+          say(() => `test ${test.id}: attempt ${n} of ${maxAttempts} starts on ${started.device} `
+            + `(limits: ${formatMs(limits.timeoutMs)}, $${String(limits.maxCostUsd)}, ${String(limits.maxActionsPerTest)} actions; meter id ${budget.testId})`);
+          tell('attemptStarted', started);
+        };
+        const attempt = await runAttempt(run, i, test, n === 1 ? test.id : `${test.id}#${n}`, dir, before.size ? (text) => before.redact(text) : undefined, starting);
+        if (attempt.kind === 'ran' || attempt.kind === 'runner-error') {
+          const r = attempt.result;
+          say(() => `test ${test.id}: attempt ${n} ended: ${r.status}${r.reason ? ` (${r.reason}${r.budgetScope ? `: ${r.budgetScope}` : ''})` : ''} `
+            + `in ${formatMs(r.durationMs)}, ${r.actionsUsed} actions, $${(r.meteredCostUsd + (r.teardown?.costUsd ?? 0)).toFixed(4)}: ${r.message}`);
+        } else {
+          say(() => `test ${test.id}: attempt ${n} did not run: ${attempt.kind === 'not-started' ? attempt.why : attempt.message}`);
+        }
         if (attempt.kind === 'runner-error') {
           // Earlier attempts' messages, spend and artifacts stay with the test; the workers stop
           // taking tests and the ones not reached are recorded as `aborted` below.
@@ -734,6 +1020,9 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         kept = ran.length - 1;
         // runAttempt has already released (and, if needed, reset) this attempt's device.
         if (!retryable(attempt.result)) break;
+        say(() => (n < maxAttempts
+          ? `test ${test.id}: attempt ${n} failed, retrying (retry ${n} of ${maxAttempts - 1})`
+          : `test ${test.id}: attempt ${n} failed and no retry is left${maxAttempts > 1 ? '' : ' (retries: 0)'}`));
       }
       const redact = await remaskAll();
       if (kept < 0) return;
@@ -750,44 +1039,37 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       const worker = async (): Promise<void> => {
         while (!programmerError && next < input.tests.length) {
           const i = next++;
+          taken[i] = true;
           try {
             await runOne(rb, i, input.tests[i]!);
           } catch (err) {
             recordProgrammerError(err);
           }
+          finished[i] = true;
+          tellFinished(i);
+          // The test's verdict is on disk before this worker takes its next test.
+          await live.update();
         }
       };
       await Promise.all(Array.from({ length: Math.min(shards, input.tests.length) }, worker));
-      for (let i = next; i < input.tests.length; i++) skip(i, input.tests[i]!, 'aborted');
+      for (let i = next; i < input.tests.length; i++) {
+        skip(i, input.tests[i]!, 'aborted');
+        finished[i] = true;
+        tellFinished(i);
+      }
+    } else {
+      // An invalid run configuration: every test already has its `infra` result, and nothing ran.
+      finished.fill(true);
     }
     await settleLateReleases(lateReleases);
+    unsubscribe?.();
+    // No write of the live summary after this: the final reports are the last thing written.
+    await live.stop();
 
-    const problems: RunProblem[] = [...suiteProblems, ...slots.flatMap((s) => s.problems)];
-    const entries = slots.flatMap((s) => s.entries);
-    const notStarted = slots.flatMap((s) => s.notStarted);
-    const results = entries.map((e) => e.result);
+    const { reportRun: knownRun, results, notStarted, problems, skipped, budget } = snapshot();
     const cancelled = signal?.aborted ?? false;
-    const budgetEntries: (TestBudgetReport | NotStartedTest)[] = [
-      ...entries.flatMap((e) => (e.limits ? [testBudgetReport(e.result, e.limits)] : [])),
-      ...notStarted,
-    ];
-    const skipped = (input.skipped ?? []).map(({ test, reason }): ReportSkipped => ({ testId: test.id, reason: scrub(reason), ...where(test) }));
-    const budget: RunBudgetReport = {
-      ...runBudgetReport(budgetEntries, run ?? { maxCostUsd: input.budget?.maxCostUsdPerRun ?? Infinity }),
-      ...(skipped.length ? { platformSkipped: skipped.length } : {}),
-    };
-
     const reportRun = {
-      suiteName: input.suiteName,
-      tests: entries.map((e): ReportTest => ({ ...e.result, ...where(e.test), ...(e.artifacts ? { artifacts: e.artifacts } : {}) })),
-      notStarted,
-      skipped,
-      // Every problem known so far (a failed report write is added after): CI sees them in the reports.
-      problems: [...problems],
-      startedAt,
-      durationMs: clock.now() - startedAt,
-      ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
-      budget,
+      ...knownRun,
       // What the run's exit code is unless writing these reports fails.
       exitCode: exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false }),
     };
@@ -797,11 +1079,19 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     const configFailed = !deviceAsked && reportRun.exitCode === EXIT_CONFIG;
     let reports: RunSuiteResult['reports'];
     if (!configFailed) {
+      // A run that never asked for a device (cancelled before its first test, or with no test to
+      // start) makes the directory its own here, the same way: the previous junit.xml and summary.md
+      // go before anything of this run is written. A no-op for a run that did.
+      await live.start();
       try {
         reports = await writeReports(input.artifactsDir, reportRun, input.reportOptions);
+        say(() => `reports: wrote ${reports!.junit}, ${reports!.summary} and ${reports!.json} (state done, exit code ${reportRun.exitCode})`);
       } catch (err) {
         problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
+        say(() => `reports: writing to ${input.artifactsDir} failed: ${messageOf(err)}`);
       }
+    } else {
+      say(() => 'reports: none written (the configuration failed before any test asked for a device)');
     }
 
     if (programmerError) throw programmerError.error;
@@ -810,5 +1100,13 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     return { results, notStarted, skipped, problems, ...(reports ? { reports } : {}), configFailed, summary, budget, cancelled, exitCode };
   } finally {
     signal?.removeEventListener('abort', onCallerAbort);
+    // Also on a throw: no timer of the live summary outlives the run.
+    void live.stop();
   }
+}
+
+/** A duration for a debug line: milliseconds under a second, else seconds to one decimal. */
+function formatMs(ms: number): string {
+  if (!Number.isFinite(ms)) return 'no limit';
+  return ms < 1000 ? `${Math.max(0, Math.round(ms))}ms` : `${(ms / 1000).toFixed(1)}s`;
 }

@@ -284,7 +284,7 @@ test('exit code: one of ten tests fails is 1, every test runs', async (t) => {
   for (let i = 0; i < 10; i++) files[`.apollo/tests/t${i}.yaml`] = TEST_YAML(`T${i}`);
   const w = await world(t, files, { t3: [failed()] });
   assert.equal(await main(['run'], w.deps), 1, w.stderr.text + w.stdout.text);
-  assert.deepEqual((await readSummary(w)).totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
+  assert.deepEqual((await readSummary(w)).totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0, notFinished: 0 });
   assert.equal(w.released.length, 10);
 });
 
@@ -364,7 +364,7 @@ test('retries exhausted: every attempt fails, the last is reported failed with r
   assert.equal(w.released.length, 3, 'three attempts, three leases');
   const junit = await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
   assert.equal([...junit.matchAll(/<rerunFailure/g)].length, 2, junit);
-  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 0, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 0, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0, notFinished: 0 });
 });
 
 test('--shards 2 with one free device: every test still runs, one at a time', async (t) => {
@@ -462,7 +462,7 @@ test('device reset: a timed-out attempt is reset before the retry leases a devic
   w.deps.createPool = () => loggingPool(log, (app, n) => { if (n === 1) stuck(app); });
   assert.equal(await main(['run', '--retries', '1'], w.deps), 0, w.stderr.text + w.stdout.text);
   assert.deepEqual(log, ['acquire 1', 'release reset', 'released', 'acquire 2', 'release']);
-  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 1, flaky: 1, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
+  assert.deepEqual((await readSummary(w)).totals, { tests: 1, passed: 1, flaky: 1, failed: 0, errors: 0, skipped: 0, platformSkipped: 0, notFinished: 0 });
 });
 
 test('device reset: a cleanup error on release (AggregateError) is a warning; the run goes on', async (t) => {
@@ -2359,7 +2359,7 @@ test('a test for a platform with no connected device is skipped with shards and 
   const s = await readSummary(w);
   assert.deepEqual(s.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['b', 'passed', null], ['ios-only', 'skipped', 'platform'], ['pair', 'skipped', 'platform']]);
   assert.deepEqual(s.tests.slice(2).map((x) => x.message), [noIos, 'device role "bob" runs on ios; no ios device connected; connect or boot one, or pass --platform android to run only the android tests']);
-  assert.deepEqual(s.totals, { tests: 4, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
+  assert.deepEqual(s.totals, { tests: 4, passed: 2, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2, notFinished: 0 });
 
   // Every selected test is for iOS: no test ran, exit 2 as for an empty suite, and the problem says why.
   filters.length = 0;
@@ -2413,7 +2413,7 @@ test('--platform android with an iOS-only test: junit.xml, summary.json, summary
   assert.match(junit, /<testsuite name="proj" tests="2" failures="0" errors="0" skipped="1"/);
   assert.ok(junit.includes(`<testcase name="ios-only" classname="ios-only" file=".apollo/tests/ios-only.yaml" time="0.000">\n      <skipped message="${reason}"/>`), junit);
   const summary = await readSummary(w);
-  assert.deepEqual(summary.totals, { tests: 2, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.deepEqual(summary.totals, { tests: 2, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1, notFinished: 0 });
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status, x.type]), [['a', 'passed', null], ['ios-only', 'skipped', 'platform']]);
   assert.equal(summary.tests[1]!.message, reason);
   const md = await readFile(path.join(art, 'summary.md'), 'utf8');

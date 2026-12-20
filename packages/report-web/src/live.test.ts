@@ -358,6 +358,62 @@ test('summary.json written: run-updated says complete, and the run is no longer 
   }
 });
 
+test('a summary.json written while the run goes (state: running) is not its result: the run stays in progress until the final one', async () => {
+  const run = await liveRun('live-summary');
+  // What `apollo-run run` writes when its tests start and after each one: this run's summary so far.
+  const sofar = { ...runSummaryJson({ ...RUN, suiteName: 'so far' }), state: 'running', outcome: null, exitCode: null };
+  await writeFile(path.join(run, 'summary.json'), JSON.stringify(sofar));
+
+  const listed = async (): Promise<[boolean, string] | undefined> => {
+    const r = parseRunList(JSON.parse((await get(server.port, '/api/runs')).body)).find((x) => x.id === 'live-summary');
+    return r && [r.inProgress ?? false, r.suiteName];
+  };
+  // Listed as a run with no summary.json: in progress, with the tests started so far, not as a finished run.
+  assert.deepEqual(await listed(), [true, '']);
+  const progress = JSON.parse((await get(server.port, '/api/progress?run=live-summary')).body) as { complete: boolean; unfinished: boolean; tests: { id: string }[] };
+  assert.deepEqual([progress.complete, progress.unfinished, progress.tests.map((t) => t.id)], [false, false, ['auth/signup[0]', 'login']]);
+
+  const s = await stream(server.port, '/api/events?run=live-summary');
+  try {
+    await s.until(() => s.events.some((e) => e.event === 'run-updated'), 'the first run-updated');
+    assert.equal(s.events.find((e) => e.event === 'run-updated')!.data, '{"complete":false,"unfinished":false}');
+    // Rewritten after a test finished: still going, so nothing says the run is complete.
+    await writeFile(path.join(run, 'summary.tmp'), JSON.stringify({ ...sofar, durationMs: 123_456 }));
+    await rename(path.join(run, 'summary.tmp'), path.join(run, 'summary.json'));
+    await appendFile(path.join(run, 'tests', 'login', 'events.jsonl'), line(stepEnd(1)));
+    await s.until(() => s.progress().some((e) => e.testId === 'login' && e.steps === 2), 'the step that finished');
+    assert.ok(!s.events.some((e) => e.event === 'run-updated' && e.data.includes('"complete":true')));
+    assert.deepEqual(await listed(), [true, '']);
+    // The final summary (state: done) replaces it: now the run is complete, and listed as finished.
+    await writeFile(path.join(run, 'summary.tmp'), JSON.stringify(runSummaryJson({ ...RUN, suiteName: 'the end' })));
+    await rename(path.join(run, 'summary.tmp'), path.join(run, 'summary.json'));
+    await s.until(() => s.events.some((e) => e.event === 'run-updated' && e.data === '{"complete":true,"unfinished":false}'), 'run-updated: complete');
+    assert.deepEqual(await listed(), [false, 'the end']);
+  } finally {
+    s.close();
+  }
+
+  // A run that was killed leaves its last summary (state: running): unfinished once nothing changes, like one that left none.
+  const killed = await liveRun('live-killed');
+  await writeFile(path.join(killed, 'summary.json'), JSON.stringify(sofar));
+  const muchLater = Date.now() + 11 * 60_000;
+  assert.equal((await listRuns(dir, { now: muchLater })).find((r) => r.id === 'live-killed')!.unfinished, true);
+  const later = new RunTracker(dir, ['live-killed'], { now: () => muchLater });
+  assert.deepEqual((await later.poll())[0], { event: 'run-updated', data: { complete: false, unfinished: true } });
+  // The summary's text is read once per change, not on every look.
+  const tracker = new RunTracker(dir, ['live-killed']);
+  await tracker.poll();
+  assert.deepEqual([tracker.snapshot().complete, tracker.snapshot().unfinished], [false, false]);
+  await writeFile(path.join(killed, 'summary.json'), JSON.stringify(runSummaryJson({ ...RUN, suiteName: 'done after all' })));
+  await tracker.poll();
+  assert.equal(tracker.snapshot().complete, true);
+  // One that is not JSON is taken as before: a summary.json that is there.
+  await writeFile(path.join(killed, 'summary.json'), '{"state":"running"');
+  const broken = new RunTracker(dir, ['live-killed']);
+  await broken.poll();
+  assert.equal(broken.snapshot().complete, true);
+});
+
 test('idle streams get a heartbeat comment', async () => {
   await liveRun('live-heartbeat');
   const s = await stream(server.port, '/api/events?run=live-heartbeat');

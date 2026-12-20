@@ -22,6 +22,8 @@ export interface DoctorCommandDeps {
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
   signal?: AbortSignal;
+  /** `--debug` / APOLLO_DEBUG: gets each debug line (main writes it to stderr). */
+  debug?: (message: string) => void;
   /** Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
 }
@@ -48,11 +50,11 @@ export function formatReport(report: DoctorReport): string {
 }
 
 export async function doctorCommand(args: readonly string[], deps: DoctorCommandDeps): Promise<number> {
-  let values: { platform?: string; json?: boolean; help?: boolean };
+  let values: { platform?: string; json?: boolean; debug?: boolean; help?: boolean };
   try {
     ({ values } = parseFlags({
       args: [...args],
-      options: { platform: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+      options: { platform: { type: 'string' }, json: { type: 'boolean' }, debug: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
       allowPositionals: false,
       strict: true,
     }));
@@ -80,11 +82,13 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
       ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
       ...(platform ? { platform } : {}),
       ...(deps.signal ? { signal: deps.signal } : {}),
+      ...(deps.debug ? { debug: deps.debug } : {}),
     });
   } catch (err) {
     deps.stderr.write(`apollo-run doctor: the checks could not run: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_USAGE;
   }
+  deps.debug?.(`doctor: ${report.checks.length} checks: ${report.counts.ok} ok, ${report.counts.warn} warn, ${report.counts.fail} fail, ${report.counts.skip} skipped`);
   deps.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : formatReport(report));
   return report.ok ? 0 : EXIT_DOCTOR_FAILED;
 }

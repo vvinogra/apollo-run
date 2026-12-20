@@ -124,7 +124,9 @@ With Sonnet 5.5 for every role a task spends about $0.03 an action, under the de
 pricier planner needs a higher `--cost_per_action_usd`, or tasks stop on the cost cap before their action
 cap. The models a run used are in `summary.md` and on every line of `results.jsonl`. Use a new
 `--output_dir` for each model setup: resuming skips tasks already scored, so the harness refuses to add a
-run to results from other models unless you pass `--allow_mixed_models`. Outside the
+run to results from other models unless you pass `--allow_mixed_models` (results written before the
+harness recorded models are kept as they are). With `--models_file`, the label holds the file's name and
+a hash of its content, so an edited file counts as another setup. Outside the
 benchmark, apollo takes the same setting as `models.roles.planner.model` in `apollo.config.yaml`, or the
 `APOLLO_MODEL_PLANNER` environment variable.
 

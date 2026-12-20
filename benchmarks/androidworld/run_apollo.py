@@ -276,16 +276,23 @@ def _models_yaml(default: str, roles: dict[str, str]) -> str:
   return '\n'.join(lines) + '\n'
 
 
+# The variables apollo reads over its models config (packages/providers config.ts); empty ones are ignored.
+_MODEL_ENV = ('APOLLO_MODEL', *(f'APOLLO_MODEL_{r}' for r in ('PLANNER', 'GROUNDER', 'VERIFIER', 'SUMMARIZER')))
+
+
 def _models_label(roles: dict[str, str]) -> str:
-  """Which models a run used, for results.jsonl and summary.md."""
+  """Which models a run used, for results.jsonl and summary.md; the same setup gives the same label."""
   if _AGENT.value != 'apollo':
     return f'{_AGENT.value}: {_CLAUDE_MODEL.value}'
   if _MODELS_FILE.value:
-    label = f'models file {pathlib.Path(_MODELS_FILE.value).name}'
+    digest = hashlib.sha256(pathlib.Path(_MODELS_FILE.value).read_bytes()).hexdigest()[:12]
+    label = f'models file {pathlib.Path(_MODELS_FILE.value).name} (sha256 {digest})'
   else:
-    label = ', '.join([_MODEL.value, *(f'{role}: {model}' for role, model in roles.items())])
+    # Only roles that change something: not the default model again, not the verifier flash never calls.
+    used = {r: m for r, m in roles.items() if m != _MODEL.value and not (r == 'verifier' and _PROFILE.value != 'pro')}
+    label = ', '.join([_MODEL.value, *(f'{role}: {model}' for role, model in used.items())])
   # apollo lets these override its models config; the harness passes its environment through.
-  env = [f'{k}={os.environ[k]}' for k in sorted(os.environ) if k == 'APOLLO_MODEL' or k.startswith('APOLLO_MODEL_')]
+  env = [f'{k}={os.environ[k]}' for k in _MODEL_ENV if os.environ.get(k)]
   return f'{label} (env {" ".join(env)})' if env else label
 
 
@@ -782,19 +789,22 @@ def _main() -> None:
   out.mkdir(parents=True, exist_ok=True)
   models = out / 'models.yaml'
   roles = _role_models()
-  if _MODELS_FILE.value:
-    shutil.copyfile(_MODELS_FILE.value, models)
-  else:
-    models.write_text(_models_yaml(_MODEL.value, roles), encoding='utf-8')
   label = _models_label(roles)
   print(f'Models: {label}', flush=True)
   results_path = out / 'results.jsonl'
   previous = _read_results(results_path)
   # Resume skips episodes already scored, so other models' results would count as this run's.
-  earlier = sorted({r.get('models') or 'not recorded' for r in previous})
-  if previous and earlier != [label] and not _ALLOW_MIXED_MODELS.value:
+  earlier = sorted({r['models'] for r in previous if r.get('models')})
+  if earlier and earlier != [label] and not _ALLOW_MIXED_MODELS.value:
     raise app.UsageError(f'{out} holds results from other models ({"; ".join(earlier)}), and this run uses '
                          f'{label}: use a new --output_dir, or --allow_mixed_models to add to it.')
+  if any(not r.get('models') for r in previous):
+    print(f'Note: some results in {out} were written before the harness recorded models; they are '
+          'kept and counted as they are.', flush=True)
+  if not _MODELS_FILE.value:
+    models.write_text(_models_yaml(_MODEL.value, roles), encoding='utf-8')
+  elif pathlib.Path(_MODELS_FILE.value).resolve() != models.resolve():
+    shutil.copyfile(_MODELS_FILE.value, models)
 
   env = env_launcher.load_and_setup_env(
       console_port=_CONSOLE_PORT.value,
@@ -979,8 +989,8 @@ def _write_summary(out: pathlib.Path) -> None:
     lines.append(f'- Action tasks: {sum(r["success"] for r in other) / len(other):.1%} of {len(other)}')
   if ir:
     lines.append(f'- Information-retrieval tasks: {sum(r["success"] for r in ir) / len(ir):.1%} of {len(ir)}')
-  used = sorted({r['models'] for r in rows if r.get('models')})
-  if used:
+  if any(r.get('models') for r in rows):
+    used = sorted({r.get('models') or 'not recorded' for r in rows})
     lines.append(f'- Models: {"; ".join(used)}')
   lines += [f'- Harness errors: {errors}', f'- LLM cost: ${cost:.2f}', '',
             '| Task | Result | apollo | Actions cap | Cost | Note |', '|---|---|---|---|---|---|']

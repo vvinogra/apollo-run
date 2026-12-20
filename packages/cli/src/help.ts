@@ -36,6 +36,7 @@ export const ENVIRONMENT_HELP = `Environment:
   APOLLO_MODEL                     The default model, as provider/model, over the models config;
                                    APOLLO_MODEL_<ROLE> sets one role's (PLANNER, GROUNDER, VERIFIER,
                                    SUMMARIZER)
+  APOLLO_SPEED                     fast or default, over the models config's speed
   APOLLO_LLM_TIMEOUT_MS            The default timeout of one model request, in milliseconds
   APOLLO_TRUSTED_CREDENTIAL_ENVS   Env var names the workspace config may name as credentials
                                    (comma-separated)
@@ -58,6 +59,7 @@ Any other APOLLO_* variable is internal and may change without notice.
 /** The same variables in a few lines, for `apollo-run --help`. */
 export const ENVIRONMENT_SUMMARY = `Environment (details: apollo-run help environment):
   APOLLO_MODEL, APOLLO_MODEL_<ROLE>       The default model, or one role's, as provider/model
+  APOLLO_SPEED                            fast for quicker model calls (default: default)
   APOLLO_LLM_TIMEOUT_MS                   The timeout of one model request, in milliseconds
   APOLLO_TRUSTED_CREDENTIAL_ENVS          Key variables the workspace config may name
   APOLLO_ANDROID_DRIVER_APK, APOLLO_ANDROID_TEST_APK, APOLLO_IOS_RUNNER_APP,

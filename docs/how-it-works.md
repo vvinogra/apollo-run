@@ -260,12 +260,13 @@ is reported as flaky; `--strict` counts it as failed.
 
 **Report viewer.** `@apollo-run/report-web` serves an artifacts directory on 127.0.0.1 with a random
 token: the runs, each test's step timeline with screenshots, the video in step with the steps, the
-Network panel, and live progress of a run still going. There is no CLI command for it yet; start
-it from a built checkout:
+Network panel, and live progress of a run still going. Open it with:
 
 ```bash
-node --input-type=module -e "const { serveReport } = await import('./packages/report-web/dist/index.js'); const r = await serveReport({ dir: 'artifacts', port: 0 }); console.log(r.url)"
+apollo-run report               # ./artifacts; or name a dir: apollo-run report ci-artifacts/run-42
 ```
+
+It prints the URL to open (with the token) and serves until Ctrl-C. `--port <n>` picks the port.
 
 **Secret masking.** Secret values are replaced with their placeholders in prompts, logs, events,
 JUnit, summaries and HAR files, including URL-encoded, JSON-escaped, HTML-escaped and base64 forms.

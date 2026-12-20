@@ -21,7 +21,7 @@ steps:
 - **Cheap to run again.** Steps that passed last time replay with no model call (once the env file names your app build).
 - **Made for CI.** It writes JUnit, exits with the right code, retries flaky tests, splits tests across devices, and stops at a cost limit.
 
-[Quickstart](#quickstart) · [Why apollo-run](#why-apollo-run) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
+[Quickstart](#quickstart) · [Try it with no app](examples/try-it) · [Why apollo-run](#why-apollo-run) · [How it compares](docs/comparison.md) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
 
 ## Why apollo-run
 
@@ -40,6 +40,8 @@ steps:
 ## Quickstart
 
 You need Node 22.12+ and, for Android, the Android SDK (`adb`). For iOS simulators you need a Mac with Xcode 16+.
+
+Want to see a run before you point it at your app? [examples/try-it](examples/try-it) runs two tests on the Settings app every emulator and simulator already has.
 
 **1. Install** (once per machine):
 
@@ -68,7 +70,7 @@ apollo-run doctor     # checks tools, devices, the driver, the model and keys, a
 apollo-run run        # with an emulator, simulator or phone connected
 ```
 
-Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). The [report viewer](docs/how-it-works.md#8-reports) has no CLI command yet; a one-line `node` command starts it.
+Results land in `./artifacts`: `junit.xml`, `summary.md`, `summary.json`, and per-test events and screenshots (and videos with `--record-video`). `apollo-run report` opens them in the [report viewer](docs/how-it-works.md#8-reports): step timelines, screenshots and video.
 
 ## Writing tests
 

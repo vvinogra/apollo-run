@@ -1,0 +1,58 @@
+name: Bug report
+description: apollo-run did something wrong, crashed, or a test result looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please remove secrets, API keys and private app data from anything you paste.
+        Security problems go to the private process in SECURITY.md, not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: test
+    attributes:
+      label: The test
+      description: The test YAML (or the smallest one that shows the problem).
+      render: yaml
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The end of the `apollo-run run` output, and `summary.md` or the failing step from the report if you have it.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: apollo-run version
+      description: "`apollo-run --version`"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Device
+      options:
+        - Android emulator
+        - Android phone or tablet
+        - iOS simulator
+        - iPhone or iPad
+        - Not device-related
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Model and machine
+      description: The model (for example anthropic/claude-sonnet-5-5), your OS, and the device's OS version.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: apollo-run doctor
+      description: Output of `apollo-run doctor`, if the problem is about setup.
+      render: text

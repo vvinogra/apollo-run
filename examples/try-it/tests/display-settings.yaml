@@ -1,0 +1,11 @@
+name: Find the dark theme setting
+tags: [try-it]
+timeout_s: 180
+max_cost_usd: 0.30
+steps:
+  - Open the Settings app
+  - Open the display settings (on iOS, Display & Brightness)
+  - assert:
+      visible: "contains:dark"   # "Dark theme" on Android, "Dark" on iOS
+expected_state:
+  - The display settings are on screen with the dark theme option

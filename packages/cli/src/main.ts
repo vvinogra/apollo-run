@@ -13,7 +13,7 @@ import type { CostMeter, Env, ProvidersConfig } from '@apollo-run/providers';
 import type { ReportServer, ServeReportOptions } from '@apollo-run/report-web';
 import type { DoctorOptions, DoctorReport, RunFromOptionsDeps, SuiteTestOptions } from '@apollo-run/runner';
 import type { CompiledTest } from '@apollo-run/spec';
-import { EXIT_USAGE, UsageError, closest, didYouMean, parseFlags, usageError, wantsHelp, type Output } from './args.js';
+import { ENTRY_ERROR_CODES, EXIT_USAGE, UsageError, closest, didYouMean, errorDocumentText, parseFlags, usageError, wantsHelp, wantsJson, type Output } from './args.js';
 import { COMMANDS, HELP_TOPIC_NAMES, ISSUES_URL, MCP_SUBCOMMANDS, USAGE, commandHelp, helpPage, type Command } from './help.js';
 import { createDebugLog, debugRequested, type DebugLog } from './output.js';
 import { RUN_FLAGS } from './run-flags.js';
@@ -121,22 +121,35 @@ function stackOf(err: unknown): string {
   return parts.join('\n');
 }
 
+/** The hint of an unexpected error (the catalogue's, for `internal_error`: a test holds the two equal). */
+export const UNEXPECTED_ERROR_HINT = `Run it again with --debug (or APOLLO_DEBUG=1) for the stack trace, and please report it: ${ISSUES_URL}`;
+
 /**
  * What bin.ts prints when `main` rejects (a bug, not a usage error): the error's message and how to
  * get its stack trace, or with `debug` (`--debug`, `APOLLO_DEBUG=1`) the stack trace and its causes.
- * Returns the exit code.
+ * With `json` (the command was given `--json`: its stdout) the error document goes there too, code
+ * `internal_error`. Returns the exit code.
  */
-export function unexpectedError(err: unknown, stderr: Output, opts: { debug?: boolean } = {}): number {
-  if (opts.debug) {
-    stderr.write(`apollo-run: unexpected error: ${stackOf(err)}\nPlease report it: ${ISSUES_URL}\n`);
-    return EXIT_USAGE;
-  }
+export function unexpectedError(err: unknown, stderr: Output, opts: { debug?: boolean; json?: Output } = {}): number {
   const message = err instanceof Error ? `${err.name && err.name !== 'Error' ? `${err.name}: ` : ''}${err.message}` : String(err);
-  stderr.write(
-    `apollo-run: unexpected error: ${message}\n` +
-      `Run it again with --debug (or APOLLO_DEBUG=1) for the stack trace, and please report it: ${ISSUES_URL}\n`,
-  );
+  const hint = opts.debug ? `Please report it: ${ISSUES_URL}` : UNEXPECTED_ERROR_HINT;
+  stderr.write(`apollo-run: unexpected error: ${opts.debug ? stackOf(err) : message}\n${hint}\n`);
+  opts.json?.write(errorDocumentText({ code: 'internal_error', message: `unexpected error: ${message}`, hint, retryable: ENTRY_ERROR_CODES.internal_error.retryable }, EXIT_USAGE));
   return EXIT_USAGE;
+}
+
+/** The commands that take `--json`: with it, stdout is one JSON document, an error included. */
+const JSON_COMMANDS: readonly string[] = ['run', 'list', 'devices', 'doctor'];
+
+/**
+ * Whether this invocation's stdout is one JSON document: `--json` given to a command that takes it
+ * (and no `--help`, which wins). bin.ts needs it for an error `main` did not catch.
+ */
+export function jsonRequested(argv: readonly string[]): boolean {
+  let args = argv;
+  while (args[0] === '--debug') args = args.slice(1);
+  const [command, ...rest] = args;
+  return command !== undefined && JSON_COMMANDS.includes(command) && wantsJson(rest) && !wantsHelp(rest);
 }
 
 /** Whether this invocation asked for debug output: bin.ts needs it for an error `main` did not catch. */
@@ -283,7 +296,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     opts = parseRunArgs(rest);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    return usageError(deps.stderr, 'run', err.message);
+    return usageError(deps.stderr, 'run', err.message, 'run', wantsJson(rest) ? deps.stdout : undefined);
   }
   const { runCommand } = await import('./run-command.js');
   return runCommand(opts, deps, debug);

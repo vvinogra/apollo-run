@@ -1,16 +1,24 @@
 /**
  * `apollo-run list` and `apollo-run devices`: the read-only listings the MCP server's `list_tests`
- * and `list_devices` tools give, for a shell or a CI script.
+ * and `list_devices` tools give, for a shell or a CI script. With `--json` stdout is one JSON
+ * document, the listing or, when there is none to print, the error document.
  */
 import type { DeviceInfo } from '@apollo-run/devices';
 import type { TestListing } from '@apollo-run/spec';
-import { EXIT_USAGE, UsageError, parseFlags, usageError } from './args.js';
+import { EXIT_USAGE, UsageError, commandError, parseFlags, usageError, wantsJson } from './args.js';
 import { DEVICES_USAGE, LIST_USAGE } from './help.js';
 
 export { DEVICES_USAGE, LIST_USAGE };
 
 /** A file did not compile or the env could not be loaded (the listing is still printed). */
 export const EXIT_LIST_PROBLEMS = 2;
+
+/** `schemaVersion` of `apollo-run list --json`: the listing's shape (TestListing of @apollo-run/spec). */
+export const LIST_SCHEMA_VERSION = 1;
+/** `schemaVersion` of `apollo-run devices --json`. */
+export const DEVICES_SCHEMA_VERSION = 1;
+/** The devices could not be listed. */
+export const EXIT_DEVICES_FAILED = 3;
 
 export interface ListCommandDeps {
   cwd: string;
@@ -60,6 +68,8 @@ export function formatListing(listing: TestListing): string {
 }
 
 export async function listCommand(args: readonly string[], deps: ListCommandDeps): Promise<number> {
+  // With --json stdout is one JSON document, also for an error (a mistyped flag among them).
+  const json = wantsJson(args) ? deps.stdout : undefined;
   let values: { tag?: string[]; platform?: string; env?: string; json?: boolean; debug?: boolean; help?: boolean };
   let positionals: string[];
   let platform: 'android' | 'ios' | undefined;
@@ -80,7 +90,7 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     platform = platformOf(values.platform);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    return usageError(deps.stderr, 'list', err.message);
+    return usageError(deps.stderr, 'list', err.message, 'list', json);
   }
   if (values.help) {
     deps.stdout.write(LIST_USAGE);
@@ -88,11 +98,13 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
   }
   const tags = values.tag?.flatMap((t) => t.split(',')).map((t) => t.trim()).filter(Boolean);
   let listing: TestListing;
+  // Loaded here, after the flags are checked: a usage error does not wait for the test compiler.
+  const { findWorkspace, listWorkspaceTests } = await import('@apollo-run/spec');
+  let stage: 'workspace' | 'plan' = 'workspace';
   try {
-    // Loaded here, after the flags are checked: a usage error does not wait for the test compiler.
-    const { findWorkspace, listWorkspaceTests } = await import('@apollo-run/spec');
     const ws = await findWorkspace(deps.cwd, { home: deps.home });
     deps.debug?.(`list: workspace ${ws.root} (tests ${ws.testsDir}, suites ${ws.suitesDir}, env ${ws.envDir}, config ${ws.configPath ?? 'none'}), found from ${deps.cwd}`);
+    stage = 'plan';
     listing = await listWorkspaceTests(ws, {
       ...(positionals.length ? { tests: positionals } : {}),
       ...(tags?.length ? { tags } : {}),
@@ -100,18 +112,21 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
       ...(values.env !== undefined ? { env: values.env } : {}),
     });
   } catch (err) {
-    deps.stderr.write(`apollo-run list: ${messageOf(err)}\n`);
-    return EXIT_USAGE;
+    // The code a run gives the same error (no workspace, a path that names no test): the catalogue
+    // is one small module, loaded only now.
+    const { loaderError } = await import('@apollo-run/runner/error-codes');
+    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'list', loaderError(stage, err), EXIT_USAGE);
   }
   if (deps.debug) {
     const files = new Set(listing.tests.map((t) => t.file));
     deps.debug(`list: read ${files.size} test file${files.size === 1 ? '' : 's'} under ${listing.testsDir} with env ${listing.env ?? 'not loaded'}: ${listing.tests.length} tests, ${listing.suites.length} suites, ${listing.problems.length} problems`);
   }
-  deps.stdout.write(values.json ? `${JSON.stringify(listing, null, 2)}\n` : formatListing(listing));
+  deps.stdout.write(values.json ? `${JSON.stringify({ schemaVersion: LIST_SCHEMA_VERSION, ...listing }, null, 2)}\n` : formatListing(listing));
   return listing.problems.length ? EXIT_LIST_PROBLEMS : 0;
 }
 
 export async function devicesCommand(args: readonly string[], deps: DevicesCommandDeps): Promise<number> {
+  const json = wantsJson(args) ? deps.stdout : undefined;
   let values: { platform?: string; json?: boolean; debug?: boolean; help?: boolean };
   let platform: 'android' | 'ios' | undefined;
   try {
@@ -124,7 +139,7 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
     platform = platformOf(values.platform);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    return usageError(deps.stderr, 'devices', err.message);
+    return usageError(deps.stderr, 'devices', err.message, 'devices', json);
   }
   if (values.help) {
     deps.stdout.write(DEVICES_USAGE);
@@ -136,8 +151,8 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
     devices = (await deps.listDevices(platform)).filter((d) => !platform || d.platform === platform);
   } catch (err) {
     deps.debug?.(`devices: the listing failed: ${messageOf(err)}`);
-    deps.stderr.write(`apollo-run devices: ${messageOf(err)}\n`);
-    return 3;
+    const { codedError } = await import('@apollo-run/runner/error-codes');
+    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'devices', codedError('device_listing_failed', messageOf(err)), EXIT_DEVICES_FAILED);
   }
   deps.debug?.(`devices: ${devices.length} found${devices.length ? `: ${devices.map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}` : ''}`);
   const rows = devices.map((d) => ({
@@ -150,7 +165,7 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
     stateReason: d.stateReason ?? null,
   }));
   if (values.json) {
-    deps.stdout.write(`${JSON.stringify({ devices: rows }, null, 2)}\n`);
+    deps.stdout.write(`${JSON.stringify({ schemaVersion: DEVICES_SCHEMA_VERSION, devices: rows }, null, 2)}\n`);
   } else if (!rows.length) {
     deps.stdout.write(`No ${platform ? `${platform} ` : ''}devices found. Run "apollo-run doctor" to see why.\n`);
   } else {

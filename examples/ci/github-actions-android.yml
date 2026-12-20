@@ -89,6 +89,9 @@ jobs:
           disable-animations: true
           # Each line runs in its own `sh -c`. The apollo line records its exit code instead of
           # failing here, so the reports are still summarised and the last step fails the job.
+          #   --json              stdout is one JSON document, the run's result (apollo-result.json):
+          #                       the outcome, the tests that did not pass, each problem with a
+          #                       stable code. The progress lines still go to this step's log (stderr).
           #   --max-cost-usd      caps each test's model spend (a test over it fails)
           #   --max-run-cost-usd  caps the whole run's spend (default 20); reaching it stops the run
           #                       and the tests not yet started (exit 4)
@@ -100,7 +103,7 @@ jobs:
           #                       apollo does not install app_file on the device
           script: |
             adb install -r app/build/outputs/apk/debug/app-debug.apk
-            node apollo/packages/cli/dist/bin.js run --profile flash --max-cost-usd 0.50 --max-run-cost-usd 5 --retries 1 --no-install --artifacts artifacts; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+            node apollo/packages/cli/dist/bin.js run --profile flash --max-cost-usd 0.50 --max-run-cost-usd 5 --retries 1 --no-install --artifacts artifacts --json > apollo-result.json; echo "exit-code=$?" >> "$GITHUB_OUTPUT"
       - name: Job summary
         if: ${{ always() && hashFiles('artifacts/summary.md') != '' }}
         run: cat artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -112,14 +115,25 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14
-      # 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored (no device, a driver or
-      # install failure, ...), 4 stopped (the run's cost limit or a cancel), 130 interrupted (a second
-      # SIGINT/SIGTERM while cancelling; the first one writes the reports and exits 4).
+      # The exit code decides: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored
+      # (no device, a driver or install failure, ...), 4 stopped (the run's cost limit or a cancel),
+      # 130 interrupted (a second SIGINT/SIGTERM while cancelling; the first one writes the reports
+      # and exits 4). The result says why, as annotations: each test that did not pass, and each
+      # problem with its code and hint. A usage error or `--last-failed` with no summary prints the
+      # error document (`.error`) instead of a result. docs/machine-readable-output.md has both.
       - name: Fail the job on the apollo exit code
         if: ${{ always() }}
         env:
           EXIT_CODE: ${{ steps.apollo.outputs.exit-code }}
         run: |
+          if [ -s apollo-result.json ]; then
+            jq -r '
+              def line: gsub("\r?\n"; "%0A");
+              (.error // empty | "::error::apollo (\(.code)): \(.message) \(.hint // "")" | line),
+              (.notPassed[]? | "::error file=\(.file)::\(.id) \(.status): \(.message)" | line),
+              (.problems[]? | "::\(if .warning then "warning" else "error" end)::apollo (\(.code)): \(.message) \(.hint // "")" | line)
+            ' apollo-result.json
+          fi
           case "$EXIT_CODE" in
             0) echo "apollo: all tests passed" ;;
             1) echo "::error::apollo: a test failed (exit code 1)"; exit 1 ;;

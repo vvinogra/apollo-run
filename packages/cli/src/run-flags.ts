@@ -27,6 +27,8 @@ export const RUN_FLAGS = {
   allow: { type: 'string', multiple: true },
   'record-video': { type: 'boolean' },
   'last-failed': { type: 'boolean' },
+  json: { type: 'boolean' },
+  'dry-run': { type: 'boolean' },
   quiet: { type: 'boolean', short: 'q' },
   debug: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },

@@ -1,0 +1,342 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/vvinogra/apollo-run/main/packages/runner/schemas/run-result.v1.schema.json",
+  "title": "apollo-run run --json (schemaVersion 1)",
+  "description": "What `apollo-run run --json` writes to stdout when the run ends, and nothing else: what a program needs to decide its next step. `summary.json` in the artifacts directory has the rest. A command that could not make a run at all (a usage error, an unexpected error) writes the error document instead.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1,
+      "description": "The version of this format. A change that only adds fields or values keeps it; a change that breaks a reader increases it."
+    },
+    "message": {
+      "type": "string",
+      "description": "The run in one sentence, for a log line: `3 tests: 2 passed, 1 failed`. For a person: its wording may change."
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "config_error",
+        "infra_error",
+        "stopped"
+      ],
+      "description": "The run's outcome, the name of `exitCode`: `passed` (0), `failed` (1), `config_error` (2), `infra_error` (3), `stopped` (4)."
+    },
+    "exitCode": {
+      "type": "number",
+      "enum": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "description": "The exit code of the command: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), 4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins."
+    },
+    "cancelled": {
+      "type": "boolean",
+      "description": "Whether the run was cancelled (Ctrl-C or SIGTERM)."
+    },
+    "totals": {
+      "type": "object",
+      "properties": {
+        "tests": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Every test of the run: `passed` + `failed` + `errors` + `skipped`."
+        },
+        "passed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tests that passed, the flaky ones included."
+        },
+        "flaky": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Of the passed tests, those that failed first and passed on a retry."
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tests with status `failed`."
+        },
+        "errors": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tests with status `error`."
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tests that did not run: those the run did not start, and the `platformSkipped` ones."
+        },
+        "platformSkipped": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Of the skipped tests, those skipped for their platform. They never change the exit code and are not in `notPassed`."
+        }
+      },
+      "required": [
+        "tests",
+        "passed",
+        "flaky",
+        "failed",
+        "errors",
+        "skipped",
+        "platformSkipped"
+      ],
+      "description": "How many tests ended how. The same numbers as `totals` in `summary.json`."
+    },
+    "durationMs": {
+      "description": "How long the run took, in milliseconds. Null when there was no run: `--last-failed` with nothing to rerun.",
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "cost": {
+      "type": "object",
+      "properties": {
+        "usedUsd": {
+          "type": "number",
+          "description": "What the run spent on model calls, in USD, teardown and every attempt included."
+        },
+        "limitUsd": {
+          "description": "The run's cost limit in USD. Null when it has none.",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "usedUsd",
+        "limitUsd"
+      ],
+      "description": "The run's model spend against its cost limit."
+    },
+    "notPassed": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/notPassed"
+      },
+      "description": "The tests that did not pass, in the run's order: failed and errored tests, tests the run did not start, and with `--strict` the flaky ones. Exactly the tests `apollo-run run --last-failed` would run again. Passed tests are counted in `totals`, not listed."
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/problem"
+      },
+      "description": "The run's problems, each with its code: what failed before or outside a test, and why a stopped run stopped (`cancelled_by_signal`, `cost_limit_reached`). Empty when there were none."
+    },
+    "reports": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "junit": {
+              "type": "string",
+              "description": "`junit.xml`."
+            },
+            "summary": {
+              "type": "string",
+              "description": "`summary.md`."
+            },
+            "json": {
+              "type": "string",
+              "description": "`summary.json`: every test's verdict, cost and artifacts (docs/summary-json.md)."
+            }
+          },
+          "required": [
+            "junit",
+            "summary",
+            "json"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The report files this run wrote. Paths are relative to the directory the command ran in when they are inside it, else absolute. Null when the run wrote none: its configuration failed, it had nothing to run, or the files could not be written."
+    },
+    "artifactsDir": {
+      "type": "string",
+      "description": "The run's artifacts directory (`--artifacts`), as a path like those in `reports`. It may not exist when `reports` is null."
+    },
+    "next": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What to do next, at most three lines: where the summary is, the command that opens the report, the command that reruns what did not pass. Empty after a run that passed or did not start."
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "message",
+    "outcome",
+    "exitCode",
+    "cancelled",
+    "totals",
+    "durationMs",
+    "cost",
+    "notPassed",
+    "problems",
+    "reports",
+    "artifactsDir",
+    "next"
+  ],
+  "$defs": {
+    "notPassed": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The test id, as in `summary.json`: the test file's path under the tests dir without its extension, with `[n]` for row n of a test with `params`."
+        },
+        "file": {
+          "description": "The test file, relative to the workspace root, with `/` separators. Null when it is not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "flaky",
+            "failed",
+            "error",
+            "skipped"
+          ],
+          "description": "`failed`: a verdict against the test or the app; `error`: no verdict (a limit, a cancel, a device, driver or model problem); `skipped`: the run did not start it (`type` says why); `flaky`: failed, then passed on a retry, listed only when the run was `--strict`."
+        },
+        "type": {
+          "description": "What decided the status: the same value as the test's `type` in `summary.json`. For `failed`: `assertion`, `stuck`, `verifier`, `max-actions` or `step`. For `error`: `timeout`, `budget`, `setup`, `cancelled`, `infra`, `assertion` or `error`. For `skipped`: `budget`, `cancelled` or `aborted`. Null for `flaky`. New values may be added.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "description": "The result in one line, secrets masked: the verdict's reason, the error, or why the test did not start. Cut at 500 characters; `summary.json` has it whole."
+        },
+        "attempts": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many attempts ran: 1 unless the test was retried. Null when it did not start."
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/device"
+          },
+          "description": "The devices of the test's last attempt that leased any, one per role. Empty when it never got a device."
+        },
+        "artifactsDir": {
+          "description": "The directory of the test's last attempt that ran: its `events.jsonl`, screenshots and video. Null when no attempt ran. `summary.json` lists every attempt's files.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "file",
+        "status",
+        "type",
+        "message",
+        "attempts",
+        "devices",
+        "artifactsDir"
+      ],
+      "description": "A test that did not pass."
+    },
+    "device": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The device id, as `apollo-run devices` lists it and `--device` takes it."
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "android",
+            "ios"
+          ],
+          "description": "The device's platform."
+        },
+        "role": {
+          "description": "The device role, for a multi-device test. Null for a one-device test.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "role"
+      ],
+      "description": "A device a test ran on."
+    },
+    "problem": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "The stable code of what went wrong. One of the catalogue's codes (docs/machine-readable-output.md): `usage_error`, `internal_error`, `workspace_not_found`, `workspace_invalid`, `env_not_found`, `env_invalid`, `secret_not_set`, `suite_invalid`, `test_not_found`, `test_selection_invalid`, `no_test_matched`, `test_invalid`, `models_config_invalid`, `model_not_configured`, `user_config_invalid`, `network_capture_unavailable`, `settings_invalid`, `no_previous_run`, `doctor_failed`, `no_usable_device`, `device_listing_failed`, `device_unavailable`, `device_setup_failed`, `device_release_failed`, `device_quarantined`, `artifacts_write_failed`, `reports_write_failed`, `network_capture_incomplete`, `retry_incomplete`, `cancelled_by_signal`, `cost_limit_reached`. New codes may be added: treat one you do not know by `retryable` and the exit code."
+        },
+        "message": {
+          "type": "string",
+          "description": "What went wrong, in a sentence or a few lines, secrets masked. For a person: its wording may change."
+        },
+        "hint": {
+          "description": "What to do next: a command to run or a file to fix. Null when there is nothing to say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": "boolean",
+          "description": "true: running the same command again, with nothing changed, can succeed (a device that dropped, a cancelled run). false: something must be fixed first."
+        },
+        "testId": {
+          "description": "The test it happened in. Null for a problem of the run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warning": {
+          "type": "boolean",
+          "description": "true: the run recovered (a device set aside after its reset failed), and the exit code did not change for it. false: it is counted in the exit code."
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "hint",
+        "retryable",
+        "testId",
+        "warning"
+      ],
+      "description": "A problem of the run that is not one test's result."
+    }
+  }
+}

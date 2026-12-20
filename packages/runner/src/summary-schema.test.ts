@@ -1,7 +1,7 @@
 // The published JSON Schema of summary.json (openspec/specs/ci-reporting, "summary.json schema"):
 // the checked-in file is what the model generates, every field has a description, and the
 // summaries runSummaryJson and a real run produce validate against the file, so the schema, the
-// types and the runner cannot drift.
+// types and the runner cannot drift. The validator is testing/index.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -14,93 +14,10 @@ import { runBudgetReport, testBudgetReport } from './budget-report.js';
 import { runSummaryJson, type ReportRun, type ReportTest, type RunSummaryJson } from './reports.js';
 import { runSuite, type DriverLease } from './run-suite.js';
 import type { TestResult } from './run-test.js';
+import { schemaViolations as violations, type JsonSchema } from './testing/index.js';
 import { RunSummary, SUMMARY_SCHEMA_FILE, SUMMARY_SCHEMA_ID, SUMMARY_SCHEMA_VERSION, summaryJsonSchema, summaryJsonSchemaText } from './summary-schema.js';
 
-// ---- A small JSON Schema validator: the keywords the summary schema uses, and no others ----
-
-type Schema = Record<string, unknown>;
-
-/** Keywords that describe and do not constrain. */
-const ANNOTATIONS = new Set(['$schema', '$id', '$defs', 'title', 'description', 'examples']);
-const ISO_SECONDS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-
-const typeOf = (v: unknown): string =>
-  v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'number' ? 'number' : typeof v;
-const isType = (v: unknown, type: string): boolean =>
-  type === 'integer' ? typeof v === 'number' && Number.isInteger(v) : type === 'number' ? typeof v === 'number' && Number.isFinite(v) : typeOf(v) === type;
-
-/**
- * The reasons `value` does not match `schema` (empty: it validates). `root` resolves `$ref`. A
- * keyword this validator does not know throws, so no constraint of the schema is skipped in
- * silence. With `closed`, a property the schema does not declare is an error too: the published
- * schema is open (it accepts fields added later), and the tests use `closed` to catch a field the
- * runner writes that the schema does not describe.
- */
-function violations(value: unknown, schema: Schema, root: Schema, options: { closed?: boolean } = {}, at = '$'): string[] {
-  const out: string[] = [];
-  const sub = (v: unknown, s: unknown, where: string): string[] => violations(v, s as Schema, root, options, where);
-  for (const [keyword, arg] of Object.entries(schema)) {
-    if (ANNOTATIONS.has(keyword)) continue;
-    switch (keyword) {
-      case '$ref': {
-        const name = /^#\/\$defs\/([A-Za-z]+)$/.exec(String(arg))?.[1];
-        const target = name === undefined ? undefined : (root.$defs as Record<string, Schema> | undefined)?.[name];
-        if (!target) throw new Error(`${at}: cannot resolve $ref ${String(arg)}`);
-        out.push(...sub(value, target, at));
-        break;
-      }
-      case 'type': {
-        const types = Array.isArray(arg) ? (arg as string[]) : [String(arg)];
-        if (!types.some((t) => isType(value, t))) out.push(`${at}: expected ${types.join(' or ')}, got ${typeOf(value)}`);
-        break;
-      }
-      case 'const':
-        if (value !== arg) out.push(`${at}: expected ${JSON.stringify(arg)}, got ${JSON.stringify(value)}`);
-        break;
-      case 'enum':
-        if (!(arg as unknown[]).includes(value)) out.push(`${at}: ${JSON.stringify(value)} is not one of ${JSON.stringify(arg)}`);
-        break;
-      case 'anyOf': {
-        const tries = (arg as Schema[]).map((s) => sub(value, s, at));
-        if (!tries.some((v) => v.length === 0)) out.push(`${at}: matches none of anyOf (${tries.map((v) => v[0]).join(' | ')})`);
-        break;
-      }
-      case 'minimum':
-        if (typeof value === 'number' && value < (arg as number)) out.push(`${at}: ${value} is under ${String(arg)}`);
-        break;
-      case 'format':
-        if (arg !== 'date-time') throw new Error(`${at}: unknown format ${String(arg)}`);
-        if (typeof value === 'string' && (!ISO_SECONDS.test(value) || Number.isNaN(Date.parse(value)))) out.push(`${at}: ${JSON.stringify(value)} is not a date-time`);
-        break;
-      case 'required':
-        if (typeOf(value) === 'object') for (const key of arg as string[]) if (!(key in (value as object))) out.push(`${at}: missing ${key}`);
-        break;
-      case 'properties':
-        if (typeOf(value) === 'object') {
-          for (const [key, s] of Object.entries(arg as Record<string, Schema>)) if (key in (value as object)) out.push(...sub((value as Record<string, unknown>)[key], s, `${at}.${key}`));
-          if (options.closed && schema.additionalProperties === undefined) {
-            for (const key of Object.keys(value as object)) if (!(key in (arg as object))) out.push(`${at}: ${key} is not in the schema`);
-          }
-        }
-        break;
-      case 'additionalProperties':
-        if (typeOf(value) === 'object') {
-          const declared = (schema.properties ?? {}) as Record<string, unknown>;
-          for (const [key, v] of Object.entries(value as object)) if (!(key in declared)) out.push(...sub(v, arg, `${at}.${key}`));
-        }
-        break;
-      case 'propertyNames':
-        if (typeOf(value) === 'object') for (const key of Object.keys(value as object)) out.push(...sub(key, arg, `${at} key ${key}`));
-        break;
-      case 'items':
-        if (Array.isArray(value)) value.forEach((v, i) => out.push(...sub(v, arg, `${at}[${i}]`)));
-        break;
-      default:
-        throw new Error(`${at}: the test's validator does not know the keyword "${keyword}"; teach it before the schema uses it`);
-    }
-  }
-  return out;
-}
+type Schema = JsonSchema;
 
 const schemaFile = new URL(`../schemas/${SUMMARY_SCHEMA_FILE}`, import.meta.url);
 const readSchema = async (): Promise<Schema> => JSON.parse(await readFile(schemaFile, 'utf8')) as Schema;

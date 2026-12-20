@@ -138,7 +138,7 @@ test('--capture-network without mitmdump: a config problem before any device is 
   const w = await world(t, '/nonexistent/mitmdump');
   const code = await main(['run', '--capture-network'], w.deps);
   assert.equal(code, 2);
-  assert.match(w.stderr.text, /problem \(config\): network capture needs mitmdump: .*was not found\. Install mitmproxy/);
+  assert.match(w.stderr.text, /apollo-run run: network capture needs mitmdump: .*was not found\. Install mitmproxy/);
   assert.equal(w.acquired(), 0);
 });
 
@@ -146,7 +146,7 @@ test('--capture-network --platform ios is a config problem: an iOS simulator sha
   const w = await world(t);
   const code = await main(['run', '--capture-network', '--platform', 'ios'], w.deps);
   assert.equal(code, 2);
-  assert.match(w.stderr.text, /problem \(config\): --capture-network works on Android devices only/);
+  assert.match(w.stderr.text, /apollo-run run: --capture-network works on Android devices only/);
   assert.equal(w.acquired(), 0);
 });
 
@@ -165,7 +165,7 @@ test('--capture-network: mitmdump crashing mid-test is a network problem (exit 3
   w.app.afterRequest = () => new Promise((r) => setTimeout(r, 800));
   const code = await main(['run', '--capture-network'], w.deps);
   assert.equal(code, 3, w.stderr.text);
-  assert.match(w.stderr.text, /problem \(network\): network capture of test a: /);
+  assert.match(w.stderr.text, /apollo-run run: network capture of test a: /);
   await assert.rejects(readFile(stale), 'the stale HAR is gone');
   const summary = JSON.parse(await readFile(path.join(w.root, 'artifacts', 'summary.json'), 'utf8')) as { tests: { status: string; artifacts: string[] }[] };
   assert.equal(summary.tests[0]!.status, 'passed', 'the test keeps its status');
@@ -179,7 +179,8 @@ test('--capture-network: Ctrl-C mid-test cancels the run, resets the proxy and r
   w.app.afterRequest = async () => { w.signals.emit('SIGINT'); };
   const code = await main(['run', '--capture-network'], w.deps);
   assert.equal(code, 4, w.stderr.text + w.stdout.text);
-  assert.match(w.stdout.text, /run cancelled/);
+  assert.match(w.stderr.text, /^apollo-run run: the run was cancelled/m);
+  assert.doesNotMatch(w.stdout.text, /run cancelled|exit code/);
   assert.deepEqual(w.app.log, ['attach:ca', 'detach']);
   assert.deepEqual(await readdir(w.tmpRoot), [], 'nothing left in tmp');
 });

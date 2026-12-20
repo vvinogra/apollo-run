@@ -1,4 +1,5 @@
 import type { NotStartedTest } from './budget-report.js';
+import type { ErrorCode } from './error-codes.js';
 import type { TestResult } from './run-test.js';
 
 /**
@@ -127,6 +128,32 @@ export interface RunProblem {
   warning?: boolean;
   /** The exit code it stands for, when not its kind's (a retry stopped by the run cost limit: 4). */
   exitCode?: ExitCode;
+  /**
+   * Its code in the catalogue (error-codes.ts): finer than `kind`, and what `apollo-run run --json`
+   * reports. The runner sets it on every problem it makes; `problemCode` gives a problem without
+   * one its kind's general code. The reports (summary.json, JUnit) carry `kind` only.
+   */
+  code?: ErrorCode;
+  /** What to do about it, when this problem knows better than its code's own hint. */
+  hint?: string;
+}
+
+/** The code of a problem that carries none: its kind's general one. */
+const KIND_CODES: Record<RunProblemKind, ErrorCode> = {
+  spec: 'test_invalid',
+  config: 'settings_invalid',
+  'no-device': 'no_usable_device',
+  device: 'device_release_failed',
+  sink: 'artifacts_write_failed',
+  reports: 'reports_write_failed',
+  network: 'network_capture_incomplete',
+  retry: 'retry_incomplete',
+};
+
+/** A problem's code: its own, else its kind's general one (a quarantine warning: `device_quarantined`). */
+export function problemCode(p: Pick<RunProblem, 'kind' | 'code' | 'warning'>): ErrorCode {
+  if (p.code) return p.code;
+  return p.kind === 'device' && p.warning ? 'device_quarantined' : KIND_CODES[p.kind];
 }
 
 export interface ExitRun {

@@ -270,7 +270,12 @@ test('apollo-run run --help is a page for run only: usage, flags, examples, envi
   assert.ok(examples(RUN_USAGE).some((l) => l.startsWith('  apollo-run run --last-failed')), 'an example uses --last-failed');
   assert.match(RUN_USAGE, /^While the tests run, stderr gets one line when a test starts, is retried and finishes$/m);
   const shown = examples(RUN_USAGE).filter((l) => l.startsWith('  apollo-run run'));
-  assert.ok(shown.length >= 4 && shown.length <= 6, `4 to 6 examples, got ${shown.length}`);
+  assert.ok(shown.length >= 4 && shown.length <= 8, `4 to 8 examples, got ${shown.length}`);
+  // --json and --dry-run: what each prints, and an example of each.
+  assert.match(RUN_USAGE, /^ {2}--json +Print one JSON document on stdout when the run ends, and nothing else$/m);
+  assert.match(RUN_USAGE, /^ {2}--dry-run +Print what the run would do, and do none of it/m);
+  for (const flag of ['--json', '--dry-run']) assert.ok(shown.some((l) => l.split(/\s{2,}/)[1]!.split(' ').includes(flag)), `an example uses ${flag}`);
+  assert.doesNotMatch(RUN_USAGE, /the exit code stay/, 'the exit code is no longer a line of the output');
   assert.ok(RUN_USAGE.includes(ENVIRONMENT_HELP), 'the Environment section');
   assert.match(RUN_USAGE, /^Exit codes:\n {2}0 .*\n {2}1 .*\n {2}2 .*\n {2}3 .*\n {2}4 .*\n {2}130 /m);
   assert.ok(RUN_USAGE.includes(`1 to ${MAX_SHARDS} `), 'the --shards limit');
@@ -332,7 +337,7 @@ test('the help for list, devices and doctor mentions --json', () => {
 });
 
 test('the long explanations left the default help and are topics: apollo-run help <topic>', async () => {
-  assert.deepEqual(HELP_TOPIC_NAMES, ['cache', 'install', 'allow', 'reset', 'video', 'signals', 'exit-codes', 'environment']);
+  assert.deepEqual(HELP_TOPIC_NAMES, ['cache', 'install', 'allow', 'reset', 'video', 'signals', 'exit-codes', 'json', 'environment']);
   const marks: Record<string, RegExp> = {
     cache: /later runs replay them\s+with no model call/,
     install: /installs it\s+once on each device the run leases/,
@@ -341,6 +346,7 @@ test('the long explanations left the default help and are topics: apollo-run hel
     video: /Android records with scrcpy/,
     signals: /The first one cancels the run/,
     'exit-codes': /130 {2}interrupted \(a second Ctrl-C\)/,
+    json: /stdout is exactly one JSON document/,
     environment: /APOLLO_MODEL/,
   };
   for (const topic of HELP_TOPIC_NAMES) {
@@ -410,7 +416,8 @@ test('with no workspace, the error says to run apollo-run init in the project ro
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const r = await cli(['list'], { cwd: dir, home: dir });
   assert.equal(r.code, 2);
-  assert.match(r.err, /^apollo-run list: No apollo workspace found from .*: run "apollo-run init" in the project root to start one \(or create \.apollo\/ or apollo\.config\.yaml there yourself\)\.\n$/);
+  // The error, then its hint on a line of its own: what to do is said once.
+  assert.match(r.err, /^apollo-run list: No apollo workspace found from [^\n:]*\nRun "apollo-run init" in the project root to start one \(or create \.apollo\/ or apollo\.config\.yaml there yourself\), or run the command from inside the project\.\n$/);
 });
 
 // ---- 7. Startup: what the entry loads ----
@@ -477,12 +484,29 @@ test('--version, --help and usage errors work with no other package installed', 
   ];
   for (const [args, err] of usage) assert.deepEqual(await light(args), { code: 2, out: '', err }, args.join(' '));
   // --debug is checked without loading anything more: a mistyped flag next to it is still two lines.
-  assert.deepEqual(await light(['--debug', 'doctor', '--jsno']), {
+  // The two runs are two processes, so the time on their debug line may differ.
+  const untimed = (r: { code: number; out: string; err: string }) => ({ ...r, err: r.err.replace(/^debug: \+\d+\.\d{3}s /gm, 'debug: +<time> ') });
+  assert.deepEqual(untimed(await light(['--debug', 'doctor', '--jsno'])), {
     code: 2,
     out: '',
-    err: (await light(['doctor', '--jsno', '--debug'])).err,
+    err: untimed(await light(['doctor', '--jsno', '--debug'])).err,
   });
   assert.match((await light(['doctor', '--jsno', '--debug'])).err, /^debug: \+\d+\.\d{3}s apollo-run 9\.8\.7 .*\napollo-run doctor: unknown option "--jsno"\. Did you mean "--json"\?\nRun "apollo-run doctor --help" for usage\.\n$/);
+  // --json is checked without loading anything more too: the usage error is also the error document
+  // on stdout (the catalogue is in @apollo-run/runner, which cannot be resolved here).
+  for (const [args, command, message] of [
+    [['run', '--platfrom', 'ios', '--json'], 'run', 'unknown option "--platfrom". Did you mean "--platform"?'],
+    [['list', '--json', '--bogus'], 'list', 'unknown option "--bogus"'],
+    [['devices', '--json', 'extra'], 'devices', 'unexpected argument "extra"'],
+    [['doctor', '--jsno', '--json'], 'doctor', 'unknown option "--jsno". Did you mean "--json"?'],
+  ] as [string[], string, string][]) {
+    const r = await light(args);
+    const hint = `Run "apollo-run ${command} --help" for usage.`;
+    assert.equal(r.code, 2, args.join(' '));
+    assert.equal(r.err, `apollo-run ${command}: ${message}\n${hint}\n`, args.join(' '));
+    assert.deepEqual(JSON.parse(r.out), { schemaVersion: 1, exitCode: 2, error: { code: 'usage_error', message, hint, retryable: false } }, args.join(' '));
+  }
+  assert.deepEqual(await light(['help', 'json']), { code: 0, out: HELP_TOPICS.json.text, err: '' });
   // The check itself: a command that does need the runner fails here, as an unexpected error:
   // its message and how to get the stack trace, and the stack trace with --debug or APOLLO_DEBUG.
   const needsRunner = await light(['run', '--profile', 'max']);
@@ -490,6 +514,14 @@ test('--version, --help and usage errors work with no other package installed', 
   assert.match(needsRunner.err, /\nRun it again with --debug \(or APOLLO_DEBUG=1\) for the stack trace, and please report it: /);
   assert.doesNotMatch(needsRunner.err, /\n\s+at /);
   assert.equal(needsRunner.code, 2);
+  // With --json, stdout is the error document for it (code internal_error), and stderr the same lines.
+  const asJson = await light(['run', '--profile', 'max', '--json']);
+  assert.equal(asJson.code, 2);
+  assert.equal(asJson.err, needsRunner.err);
+  const doc = JSON.parse(asJson.out) as { schemaVersion: number; exitCode: number; error: { code: string; message: string; hint: string; retryable: boolean } };
+  assert.deepEqual([doc.schemaVersion, doc.exitCode, doc.error.code, doc.error.retryable], [1, 2, 'internal_error', false]);
+  assert.match(doc.error.message, /^unexpected error: .*Cannot find package '@apollo-run\//);
+  assert.match(doc.error.hint, /^Run it again with --debug /);
   const withStack = await light(['run', '--profile', 'max', '--debug']);
   assert.match(withStack.err, /apollo-run: unexpected error: .*Cannot find package '@apollo-run\/[^]*\n\s+at /);
   assert.doesNotMatch(withStack.err, /Run it again with --debug/);

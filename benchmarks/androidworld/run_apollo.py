@@ -261,6 +261,8 @@ def _role_models() -> dict[str, str]:
     raise app.UsageError(f'{given} only apply to --agent=apollo (claude_mcp uses --claude_model)')
   if roles and _MODELS_FILE.value:
     raise app.UsageError(f'give per-role models in the roles section of --models_file, not with {given}')
+  if _MODELS_FILE.value and not pathlib.Path(_MODELS_FILE.value).is_file():
+    raise app.UsageError(f'--models_file {_MODELS_FILE.value} is not a file')
   if 'verifier' in roles and _PROFILE.value != 'pro':
     print('Note: --verifier_model has no effect with --profile=flash, which makes no verifier calls.', flush=True)
   return roles
@@ -276,8 +278,10 @@ def _models_yaml(default: str, roles: dict[str, str]) -> str:
   return '\n'.join(lines) + '\n'
 
 
-# The variables apollo reads over its models config (packages/providers config.ts); empty ones are ignored.
-_MODEL_ENV = ('APOLLO_MODEL', *(f'APOLLO_MODEL_{r}' for r in ('PLANNER', 'GROUNDER', 'VERIFIER', 'SUMMARIZER')))
+# apollo's roles, and the variables it reads over its models config (packages/providers config.ts);
+# empty ones are ignored. The harness passes its environment through to apollo.
+_APOLLO_ROLES = ('planner', 'grounder', 'verifier', 'summarizer')
+_MODEL_ENV = ('APOLLO_MODEL', *(f'APOLLO_MODEL_{r.upper()}' for r in _APOLLO_ROLES))
 
 
 def _models_label(roles: dict[str, str]) -> str:
@@ -285,15 +289,19 @@ def _models_label(roles: dict[str, str]) -> str:
   if _AGENT.value != 'apollo':
     return f'{_AGENT.value}: {_CLAUDE_MODEL.value}'
   if _MODELS_FILE.value:
+    # The content, not the name: the same file under another path is the same setup.
     digest = hashlib.sha256(pathlib.Path(_MODELS_FILE.value).read_bytes()).hexdigest()[:12]
-    label = f'models file {pathlib.Path(_MODELS_FILE.value).name} (sha256 {digest})'
-  else:
-    # Only roles that change something: not the default model again, not the verifier flash never calls.
-    used = {r: m for r, m in roles.items() if m != _MODEL.value and not (r == 'verifier' and _PROFILE.value != 'pro')}
-    label = ', '.join([_MODEL.value, *(f'{role}: {model}' for role, model in used.items())])
-  # apollo lets these override its models config; the harness passes its environment through.
-  env = [f'{k}={os.environ[k]}' for k in _MODEL_ENV if os.environ.get(k)]
-  return f'{label} (env {" ".join(env)})' if env else label
+    env = [f'{k}={os.environ[k]}' for k in _MODEL_ENV if os.environ.get(k)]
+    return f'models file (sha256 {digest})' + (f' (env {" ".join(env)})' if env else '')
+  # The model each role gets (environment over flag over default), listed only where it differs from the
+  # default, and not for the verifier, which flash never calls.
+  default = os.environ.get('APOLLO_MODEL') or _MODEL.value
+  used = {}
+  for role in _APOLLO_ROLES:
+    model = os.environ.get(f'APOLLO_MODEL_{role.upper()}') or roles.get(role) or default
+    if model != default and not (role == 'verifier' and _PROFILE.value != 'pro'):
+      used[role] = model
+  return ', '.join([default, *(f'{role}: {model}' for role, model in used.items())])
 
 
 def _task_cost_cap(max_actions: int) -> float:
@@ -799,6 +807,10 @@ def _main() -> None:
     raise app.UsageError(f'{out} holds results from other models ({"; ".join(earlier)}), and this run uses '
                          f'{label}: use a new --output_dir, or --allow_mixed_models to add to it.')
   if any(not r.get('models') for r in previous):
+    # Those runs had no per-role flags, so a run with them cannot be their resume.
+    if roles and not _ALLOW_MIXED_MODELS.value:
+      raise app.UsageError(f'{out} holds results written before the harness recorded models, and per-role '
+                           'models are new: use a new --output_dir, or --allow_mixed_models to add to it.')
     print(f'Note: some results in {out} were written before the harness recorded models; they are '
           'kept and counted as they are.', flush=True)
   if not _MODELS_FILE.value:

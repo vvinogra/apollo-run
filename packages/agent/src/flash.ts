@@ -17,6 +17,7 @@ import { formatObservation, screenSize, type ObservationLimits, type Scrub } fro
 import { keepsNotes, plan, PolicyViolationError, type ActionPolicy, type PlannerDecision, type PlanResult, type StructuredLlm } from './planner.js';
 import { ground, toGrounding, type Grounding } from './grounder.js';
 import { GroundingError, type ScreenSize } from './grounding-converter.js';
+import { keyboardTop } from './keyboard.js';
 import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
@@ -52,6 +53,15 @@ const clamp = (v: number, lo: number, hi: number): number => Math.round(Math.min
 
 function clampToScreen(p: Point, screen: ScreenSize): Point {
   return { x: clamp(p.x, EDGE_INSET, screen.width - 1 - EDGE_INSET), y: clamp(p.y, EDGE_INSET, screen.height - 1 - EDGE_INSET) };
+}
+
+/**
+ * The part of `region` above the keyboard's top edge `kb`, when the keyboard covers its lower part.
+ * A swipe that starts or ends on a keyboard types (glide typing) or moves the cursor instead of
+ * scrolling, so with a keyboard up a form is scrolled in the space above it.
+ */
+export function aboveKeyboard(region: UiNode['bounds'], kb: number | undefined): UiNode['bounds'] {
+  return kb !== undefined && region.y < kb && region.y + region.height > kb ? { ...region, height: kb - region.y } : region;
 }
 
 /**
@@ -108,9 +118,8 @@ export function permissionsAction(intent: PermissionsIntent): PermissionsAction 
 
 /**
  * Turn a planner intent plus the groundings of its targets (in `targetsOf(intent)` order) into
- * the actions to perform, in order. Usually one; `input_text` with a target taps the field first,
- * unless the grounded field already has the focus: that tap would only move the cursor and cost
- * an action. Throws GroundingError when a needed target was not found or the screen size is unknown.
+ * the actions to perform, in order. Usually one; `input_text` with a target taps the field first.
+ * Throws GroundingError when a needed target was not found or the screen size is unknown.
  */
 export function intentToAction(intent: ActionIntent, grounding: readonly TargetGrounding[], observation: Observation): StepAction[] {
   const point = (i: number): Point => {
@@ -123,19 +132,18 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
     case 'long_press': return [{ type: 'long_press', target: point(0), ...(intent.durationMs !== undefined ? { durationMs: intent.durationMs } : {}) }];
     case 'input_text': {
       const type: DriverAction = { type: 'input_text', text: intent.text, ...(intent.clear !== undefined ? { clear: intent.clear } : {}) };
-      if (!intent.target) return [type];
-      const field = nodeOf(grounding[0]);
-      return field?.focused && field.editable ? [type] : [{ type: 'tap', target: point(0) }, type];
+      return intent.target ? [{ type: 'tap', target: point(0) }, type] : [type];
     }
     case 'erase_text': return [{ type: 'erase_text', ...(intent.count !== undefined ? { count: intent.count } : {}) }];
     case 'swipe': {
       const screen = requireScreen(observation);
-      if (!intent.target) return [{ type: 'swipe', ...swipePoints(intent.direction, screen) }];
+      const kb = keyboardTop(observation.hierarchy, screen);
+      if (!intent.target) return [{ type: 'swipe', ...swipePoints(intent.direction, screen, aboveKeyboard({ x: 0, y: 0, width: screen.width, height: screen.height }, kb)) }];
       // A named container that was not found is a failure, not a swipe of the whole screen.
       const at = point(0);
       const bounds = nodeOf(grounding[0])?.bounds;
       const region = bounds && bounds.width > 0 && bounds.height > 0 ? bounds : regionAround(at, screen);
-      return [{ type: 'swipe', ...swipePoints(intent.direction, screen, region) }];
+      return [{ type: 'swipe', ...swipePoints(intent.direction, screen, aboveKeyboard(region, kb)) }];
     }
     case 'drag': return [{ type: 'drag', from: point(0), to: point(1) }];
     case 'pinch': {

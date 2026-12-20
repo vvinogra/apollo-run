@@ -67,13 +67,13 @@ On each later turn of a step, the planner SHALL be shown the plan it wrote on it
 - **WHEN** a later reply's notes are empty
 - **THEN** the next prompt shows the earlier notes again
 
-### Requirement: Typing into a focused field
-When the planner's `input_text` names a target that grounds to an element the hierarchy marks focused and editable, the agent SHALL type without tapping it first, so the action costs one device action. Any other target SHALL be tapped before typing, as before.
+### Requirement: Swipes stay above the keyboard
+When the hierarchy shows an on-screen keyboard docked in the lower part of the screen, a swipe SHALL start and end above the keyboard's top edge: its region SHALL be the part of the target's region, or of the whole screen when it names no target, above that edge. Without a keyboard, swipes SHALL be unchanged.
 
-#### Scenario: Field already focused
-- **WHEN** the planner types into the Name field, which the element list marks focused
-- **THEN** only the typing reaches the device
+#### Scenario: Form under the keyboard
+- **WHEN** the planner swipes up on a form whose lower part the keyboard covers
+- **THEN** the swipe runs in the part of the form above the keyboard
 
-#### Scenario: Field not focused
-- **WHEN** the planner types into a field that is not focused, or that only a point locates
-- **THEN** the field is tapped first, then the text is typed
+#### Scenario: No keyboard
+- **WHEN** no keyboard is shown
+- **THEN** the swipe runs over the whole target region, as before

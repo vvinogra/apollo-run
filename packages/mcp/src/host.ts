@@ -49,6 +49,7 @@ import {
   ActionIntent,
   formatNode,
   formatObservation,
+  IME_PACKAGE,
   intentToAction,
   NORMALIZED_MAX,
   policyViolation,
@@ -174,13 +175,10 @@ export const SPRINGBOARD = 'com.apple.springboard';
  */
 export const IOS_SYSTEM_ALERT_ROLE = /^(alert|sheet|popover|element_5|element_18)$/;
 /**
- * Android: packages of keyboards (input methods), whose window may lie over the app's: a touch on
- * one is not a touch on another app (foreignTouchRefusal). Gboard, AOSP, Samsung, SwiftKey, Baidu
- * (`com.baidu.input` and its OEM builds, `com.baidu.input_huawei`, ...: a prefix), OpenWnn
- * (`jp.co.omronsoft.openwnn`), and any package naming itself an input method or a keyboard. The
- * device's default input method is not read: the driver does not report it.
+ * Android keyboards' packages (input methods), whose window may lie over the app's: a touch on one
+ * is not a touch on another app (foreignTouchRefusal). Shared with the agent's swipe geometry.
  */
-export const IME_PACKAGE = /inputmethod|honeyboard|swiftkey|keyboard|(^|\.)ime($|\.)|^com\.baidu\.input|^jp\.co\.omronsoft\.openwnn($|\.)/i;
+export { IME_PACKAGE };
 /**
  * The `android` package shows the app-not-responding and crash dialogs, but also, up to API 33,
  * the share chooser and the app picker (ResolverActivity, ChooserActivity), which send the app's

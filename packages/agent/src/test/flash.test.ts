@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import type { DeviceInfo, Driver, DriverAction, Observation, StableObservation, UiNode } from '@apollo-run/devices';
-import { flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
+import { aboveKeyboard, flashPolicy, intentToAction, regionAround, runFlashStep, selectorOf, swipePoints, EDGE_INSET, type FlashEvent } from '../flash.js';
+import { keyboardTop } from '../keyboard.js';
 import { ActionIntent } from '../intents.js';
 import { GroundingError } from '../grounding-converter.js';
 import { NOTES_MAX_CHARS, PLAN_MAX_CHARS } from '../planner.js';
@@ -152,6 +153,37 @@ test('swipe conversion stays inside the screen, and inside a scroll container wh
   assert.throws(() => intentToAction({ type: 'swipe', direction: 'up', target: null }, [], observation([], null)), GroundingError);
 });
 
+test('swipes stay above an on-screen keyboard', () => {
+  const screen = { width: 1080, height: 2400 };
+  const ime = (y: number, extra: Partial<UiNode> = {}) => node({ index: 50, role: 'android.widget.FrameLayout', package: 'com.google.android.inputmethod.latin', bounds: { x: 0, y, width: 1080, height: 2400 - y }, ...extra });
+  const form = node({ index: 3, role: 'android.widget.ScrollView', scrollable: true, package: 'com.example.app', bounds: { x: 0, y: 200, width: 1080, height: 2200 } });
+  assert.equal(keyboardTop([form, ime(1500)], screen), 1500);
+  assert.equal(keyboardTop([form], screen), undefined);
+  // iOS: the keyboard role, no package.
+  assert.equal(keyboardTop([node({ index: 9, role: 'keyboard', bounds: { x: 0, y: 1600, width: 1080, height: 800 } })], screen), 1600);
+  // A window that claims most of the screen is no docked keyboard; nor is one with no size or off screen.
+  assert.equal(keyboardTop([ime(300)], screen), undefined);
+  assert.equal(keyboardTop([ime(1500, { bounds: { x: 0, y: 1500, width: 0, height: 900 } }), ime(2400)], screen), undefined);
+
+  const swipe = (target: boolean, hierarchy: UiNode[]) => intentToAction(
+    { type: 'swipe', direction: 'up', target: target ? { description: 'the form', index: 3 } : null },
+    target ? [{ kind: 'planner-index', point: { x: 540, y: 1300 }, index: 3, node: form }] : [],
+    observation(hierarchy, screen),
+  )[0] as { from: { y: number }; to: { y: number } };
+  // The form reaches under the keyboard: the swipe runs in the 1300 px above it (200..1500).
+  const up = swipe(true, [form, ime(1500)]);
+  assert.deepEqual([up.from.y, up.to.y], [200 + 1300 * 0.8, 200 + 1300 * 0.2]);
+  assert.ok(up.from.y < 1500);
+  // No target: the screen above the keyboard.
+  const whole = swipe(false, [form, ime(1500)]);
+  assert.deepEqual([whole.from.y, whole.to.y], [1500 * 0.8, 1500 * 0.2]);
+  // No keyboard: as before.
+  const free = swipe(true, [form]);
+  assert.deepEqual([free.from.y, free.to.y], [200 + 2200 * 0.8, 200 + 2200 * 0.2]);
+  // A region wholly above the keyboard is left alone.
+  assert.deepEqual(aboveKeyboard({ x: 0, y: 100, width: 10, height: 100 }, 1500), { x: 0, y: 100, width: 10, height: 100 });
+});
+
 test('intentToAction covers drag, pinch, wait and pass-through actions', () => {
   const obs = observation([]);
   const at = (x: number, y: number) => ({ kind: 'point' as const, point: { x, y }, normalized: { x: 0, y: 0 }, reason: '' });
@@ -160,22 +192,6 @@ test('intentToAction covers drag, pinch, wait and pass-through actions', () => {
   assert.deepEqual(intentToAction({ type: 'wait', seconds: 1.5 }, [], obs), [{ type: 'wait', ms: 1500 }]);
   assert.deepEqual(intentToAction({ type: 'deep_link', url: 'app://x' }, [], obs), [{ type: 'deep_link', url: 'app://x' }]);
   assert.throws(() => intentToAction({ type: 'tap', target: { description: 'a', index: null } }, [{ kind: 'not_found', reason: 'gone' }], obs), /not found: gone/);
-});
-
-test('input_text taps its field first unless the field already has the focus', () => {
-  const bounds = { x: 0, y: 400, width: 1080, height: 120 };
-  const field = (extra: Partial<UiNode>) => node({ index: 4, role: 'android.widget.EditText', editable: true, bounds, ...extra });
-  const typed = { type: 'input_text', text: 'ana', clear: true } as const;
-  const intent = { type: 'input_text', text: 'ana', clear: true, target: { description: 'the Name field', index: 4 } } as const;
-  const on = (n: UiNode) => [{ kind: 'planner-index' as const, point: { x: 540, y: 460 }, index: 4, node: n }];
-  assert.deepEqual(intentToAction(intent, on(field({})), observation([])), [{ type: 'tap', target: { x: 540, y: 460 } }, typed]);
-  assert.deepEqual(intentToAction(intent, on(field({ focused: true })), observation([])), [typed]);
-  // A focused element that takes no text (a focused button) still gets the tap.
-  assert.deepEqual(intentToAction(intent, on(field({ focused: true, editable: false })), observation([])), [{ type: 'tap', target: { x: 540, y: 460 } }, typed]);
-  // A field found by a point alone carries no focus state: tapped as before.
-  const point = [{ kind: 'point' as const, point: { x: 540, y: 460 }, normalized: { x: 0.5, y: 0.2 }, reason: '' }];
-  assert.deepEqual(intentToAction(intent, point, observation([])), [{ type: 'tap', target: { x: 540, y: 460 } }, typed]);
-  assert.throws(() => intentToAction(intent, [{ kind: 'not_found', reason: 'gone' }], observation([])), /not found: gone/);
 });
 
 test('abort during a wait ends the step as aborted', async () => {

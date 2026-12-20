@@ -115,6 +115,11 @@
 //   packages/report-web/src/live-hub.test.ts > one more stream than maxClients is answered 503; close() ends the streams and refuses progress
 // Scenario: Hidden tab
 //   packages/report-web/src/live-feed.test.ts > a hidden tab holds no stream; shown again, it opens one and reloads the page
+// Requirement: Report command
+// Scenario: Open the last run
+//   packages/cli/src/report-command.test.ts > report serves ./artifacts by default, prints the URL, and stops on Ctrl-C
+// Scenario: No run yet
+//   packages/cli/src/report-command.test.ts > report without an artifacts dir says what to do and exits 2
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';

@@ -105,7 +105,7 @@ test('network_fault: POST /checkout returns 500, network lists it as faulted wit
 test('network_fault: refused without the network-faults opt-in (naming it), without capture, and for invalid rules', async (t) => {
   const plain = await captureWorld(t, undefined);
   const s1 = await acquire(plain.w, { app: SHOP_APP, captureNetwork: true });
-  await refused(plain.w, 'network_fault', { session: s1, rules: [{ match: '/checkout', status: 500 }] }, /network-faults/);
+  await refused(plain.w, 'network_fault', { session: s1, rules: [{ match: '/checkout', status: 500 }] }, /^not_allowed: refused by policy: network_fault needs the user's opt-in, network-faults in the allow: list of the user-level config \(then release_device and acquire_device again\)$/);
   const { out } = await call<Net>(plain.w, 'network', { session: s1 });
   assert.deepEqual(out.faults, []);
   await call(plain.w, 'release_device', { session: s1 });

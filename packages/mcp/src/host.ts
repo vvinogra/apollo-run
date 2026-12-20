@@ -45,7 +45,6 @@ import { mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  ACTION_VARIANTS,
   ActionIntent,
   formatNode,
   formatObservation,
@@ -69,6 +68,8 @@ import { ALLOW_NAMES, withBuildAppIds } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
 import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type Assertion, type LoadedEnv, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
+import { HOST_ACTION_DESCRIPTIONS, HostAction, hostAction, HostActionArg, HostTarget, invalidAction, issueText } from './host-action.js';
+import { imageScale, imageSize, imageType } from './image-size.js';
 import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
 import { ToolError, type ToolErrorCode } from './errors.js';
 import { HostNetworkCapture, networkCutNotes, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
@@ -103,15 +104,42 @@ import { validateFaultRules, type FaultRule, type RunNetworkCaptureOptions } fro
 import type { HostAllow, LoadedRunLimits } from './run-config.js';
 import type { McpPool } from './runs.js';
 
-/** The opt-in names that widen what `act` may do (ALLOW_NAMES with an ActionPolicy field), for refusals. */
-const HOST_POLICY_NAMES = Object.entries(ALLOW_NAMES).flatMap(([name, field]) => (field === null ? [] : [name]));
+/** The opt-ins that widen what `act` may do: each name of ALLOW_NAMES with its ActionPolicy field. */
+const HOST_POLICY_OPT_INS = Object.entries(ALLOW_NAMES).flatMap(([name, field]) => (field === null ? [] : [[name, field] as const]));
+
+/**
+ * How a refusal says what the user must do: opt-ins are theirs alone to give, in the `allow:` list
+ * of the user-level config, and a session reads them when it is acquired.
+ */
+export const optInHint = (name: string): string =>
+  `only the user can allow it: \`${name}\` in the allow: list of their user-level apollo config, then release_device and acquire_device again`;
+
+/**
+ * The opt-in that would lift `violation` (policyViolation's answer for `intent` under `policy`), or
+ * undefined when none does (an app other than the session's is never acted on): the first one
+ * whose grant alone changes the answer, so this follows the policy without repeating its rules.
+ */
+function optInFor(intent: ActionIntent, policy: ActionPolicy, violation: string): string | undefined {
+  return HOST_POLICY_OPT_INS.find(([, field]) => policyViolation(intent, { ...policy, [field]: true }) !== violation)?.[0];
+}
 
 /** A session ends after this long without an observe or act call (10 min). */
 export const HOST_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 /** Longest acquire_device waits for a device and its driver to start. */
 export const HOST_ACQUIRE_TIMEOUT_MS = 180_000;
-/** Largest screenshot sent inline (1.5 MiB, as inspect_trace); a bigger one is not sent. */
+/** Largest screenshot sent inline (1.5 MiB, as inspect_trace); a bigger one is taken once more at HOST_SMALLER_SCREENSHOT_QUALITY, and not sent when still bigger. */
 export const MAX_HOST_SCREENSHOT_BYTES = 1.5 * 1024 * 1024;
+/**
+ * The JPEG quality a screenshot over MAX_HOST_SCREENSHOT_BYTES is asked for once more (the drivers'
+ * default is 80): about half the bytes, and text on it stays readable.
+ */
+export const HOST_SMALLER_SCREENSHOT_QUALITY = 40;
+/**
+ * observe's automatic screenshot: an element list with fewer elements than this that carry a text,
+ * label or hint in the foreground app's own window (describedElements) is sparse, and the
+ * screenshot is sent with it. See autoScreenshot.
+ */
+export const MIN_DESCRIBED_ELEMENTS = 5;
 /** Session ids: `hs-` and 8 hex digits. */
 export const HOST_SESSION_ID = /^hs-[0-9a-f]{8}$/;
 /** Ended sessions remembered, so a call on one says why it ended. */
@@ -210,7 +238,7 @@ export const SYSTEM_APP_IDS: readonly RegExp[] = [
   /^(com\.microsoft\.msedge|com\.brave\.ios\.browser|com\.duckduckgo\.mobile\.ios|org\.mozilla\.ios\.firefox|com\.google\.chrome\.ios)$/i,
 ];
 /** The refusal of an action that holds a `${secrets.*}` or `${memory.*}` placeholder. */
-export const HOST_NO_SECRETS = 'host mode does not type secrets; use a test with secrets: and run_tests';
+export const HOST_NO_SECRETS = 'host mode does not type secrets: type a value you already know, or put the step in a test that uses secrets: and run it with run_tests';
 /** A `${secrets.` or `${memory.` placeholder's start. */
 const PLACEHOLDER = /\$\{\s*(secrets|memory)\s*\./i;
 
@@ -246,82 +274,8 @@ export function placeholderRefusal(action: unknown, path = 'action'): string | u
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** A target as the host names it: an element of the last observation, or a point on the screen. */
-export const HostTarget = z.union([
-  z.strictObject({
-    index: z.number().int().min(0).max(1_000_000).describe('The element\'s [index] in the last observation (from observe, or act\'s fresh one)'),
-  }),
-  z
-    .strictObject({ x: z.number().min(0).max(100_000), y: z.number().min(0).max(100_000) })
-    .describe('A point in screen coordinates, the units of the observation\'s Screen line and @(x,y,width,height) bounds'),
-]);
-export type HostTarget = z.output<typeof HostTarget>;
-
-/** set_permissions entries, strict (the planner's are plain objects). */
-const PermissionEntries = z
-  .array(z.strictObject({ permission: z.string().min(1).max(200), state: z.enum(['grant', 'deny', 'unset']) }))
-  .min(1)
-  .max(50);
-
-/**
- * What `act`'s schema says about each action. The planner's own descriptions (ACTION_VARIANTS) are
- * prompt text for a model that works toward a test's goal and copies `${secrets.*}` placeholders;
- * the host agent drives the device itself, has no goal on this side and may use no placeholder
- * (placeholderRefusal), so it gets its own: what the action does, how its target is named, and the
- * user opt-in it needs (policyViolation). Keyed by every action type, so a new planner action does
- * not build until it has a host description.
- */
-export const HOST_ACTION_DESCRIPTIONS: Readonly<Record<ActionIntentType, string>> = {
-  tap: 'Tap an element or a point. `repeat` (1-10) taps it that many times.',
-  long_press: 'Long-press an element or a point (`durationMs`, at most 10 000).',
-  input_text:
-    'Type `text`: the only way to enter text (do not tap keyboard keys). `target` is the field to tap first; null or left out when the field is ' +
-    'already focused. `clear` empties the field first. Type only values you already know: a ${secrets.*} or ${memory.*} placeholder is refused.',
-  erase_text: 'Delete characters before the cursor of the focused field (all when `count` is omitted; at most 500).',
-  swipe:
-    'Scroll. `direction` is the finger movement: to see content below, swipe up. `target` is the element (or point) to swipe on, such as a list; ' +
-    'null or left out to swipe the whole screen.',
-  drag: 'Drag from `target` to `to`, each an element or a point.',
-  pinch: 'Pinch: `scale` above 1 zooms in, below 1 zooms out. `target` is its centre; null or left out for the middle of the screen.',
-  back: 'Go back one screen (Android system back).',
-  home: 'Go to the device home screen. It leaves the app: needs the user\'s leave-app opt-in.',
-  hide_keyboard: 'Close the on-screen keyboard.',
-  press_key: 'Press a hardware or keyboard key, e.g. "enter". A key that leaves the app (home, app_switch, search, lock, ...) needs the leave-app opt-in.',
-  rotate: 'Rotate the device. A device setting: needs the user\'s device-settings opt-in.',
-  deep_link: 'Open a URL or deep link (on Android in the session\'s app only). Needs the user\'s deep-links opt-in.',
-  launch_app: 'Launch or restart the session\'s app (`appId`: one of acquire_device\'s appIds). `clearState` wipes its data first and needs the clear-state opt-in.',
-  kill_app: 'Force-stop the session\'s app (`appId`).',
-  set_location: 'Set the device GPS location. A device setting: needs the device-settings opt-in.',
-  set_appearance: 'Switch light or dark mode. A device setting: needs the device-settings opt-in.',
-  set_locale: 'Change the device locale, e.g. "es-ES". A device setting: needs the device-settings opt-in.',
-  set_permissions:
-    'Grant, deny or unset (back to never asked, so the app prompts again) permissions of the session\'s app, e.g. ' +
-    '[{"permission":"camera","state":"grant"}]. Needs the set-permissions opt-in.',
-  set_network: 'Turn the device network off (`offline`) or back on (`online`). A device setting: needs the device-settings opt-in.',
-  biometric: 'Answer a fingerprint / Face ID prompt on an emulator or simulator: `match` succeeds, `no_match` fails. Needs the biometrics opt-in.',
-  wait: 'Wait, at most 30 s (not a device action). To wait for a log line, a request or an element, use wait_for.',
-};
-
-/** One planner action variant with host targets and the host's description: same fields and checks, strict. */
-function hostVariant(variant: (typeof ACTION_VARIANTS)[number]): z.ZodObject {
-  const shape: Record<string, z.ZodType> = {};
-  for (const [key, field] of Object.entries(variant.shape) as [string, z.ZodType][]) {
-    // An optional target (input_text, swipe, pinch) accepts undefined; a required one does not.
-    if (key === 'target' || key === 'to') shape[key] = field.safeParse(undefined).success ? HostTarget.nullable().optional() : HostTarget;
-    else if (key === 'permissions') shape[key] = PermissionEntries;
-    else shape[key] = field;
-  }
-  return z.strictObject(shape).describe(HOST_ACTION_DESCRIPTIONS[variant.shape.type.value]);
-}
-
-/**
- * What `act` takes: the planner's action schema (ACTION_VARIANTS, so a new action reaches the host
- * too) with each `target` / `to` an element index or a point, every object strict, and each action
- * described for the host (HOST_ACTION_DESCRIPTIONS).
- */
-export const HostAction = z.discriminatedUnion('type', ACTION_VARIANTS.map(hostVariant) as unknown as [z.ZodObject, ...z.ZodObject[]]);
-/** A validated host action, before it becomes an ActionIntent. */
-export type HostAction = { type: string; target?: HostTarget | null; to?: HostTarget } & Record<string, unknown>;
+// The action schema `act` takes lives in host-action.ts; these names are part of this module's surface.
+export { HOST_ACTION_DESCRIPTIONS, HostAction, hostAction, HostActionArg, HostTarget };
 
 /** What observe and act return about a screen. */
 export const HostObservation = z.object({
@@ -347,9 +301,30 @@ export const HostObservation = z.object({
 });
 export type HostObservation = z.input<typeof HostObservation>;
 
-/** Whether the screenshot was sent as an image block, and if not why. Null when it was not asked for. */
+/**
+ * Whether the screenshot was sent as an image block, and why or why not (`note`). Null when the
+ * call did not ask for one (`includeScreenshot: false`, or left out on act and wait_for).
+ */
 export const HostScreenshot = z
-  .object({ sent: z.boolean(), mimeType: z.string().nullable(), bytes: z.number().int(), note: z.string().nullable() })
+  .object({
+    sent: z.boolean(),
+    mimeType: z.string().nullable(),
+    /** The size of the image sent, else of the one taken. */
+    bytes: z.number().int(),
+    /** The sent image's size in pixels, read from its header; null when none was sent or the header could not be read. */
+    width: z.number().int().nullable(),
+    height: z.number().int().nullable(),
+    /**
+     * Image pixels times `scale` are `screen` units (the observation's `screen`, what act's points
+     * and the element bounds use); null when none was sent, a size is unknown, or the image is not
+     * the screen at one scale.
+     */
+    scale: z.number().nullable(),
+    /** The JPEG quality the image was taken at when it was taken again to fit the size limit; else null (the driver's default). */
+    quality: z.number().int().nullable(),
+    /** Why it was not sent and how to get it, or why observe sent it on its own; null for a screenshot the call asked for. */
+    note: z.string().nullable(),
+  })
   .nullable();
 export type HostScreenshot = z.input<typeof HostScreenshot>;
 
@@ -439,6 +414,8 @@ export class HostSession {
   seq = 0;
   /** Why the foreground is outside the session's app, as the latest observation showed it (see HostObservation.leftApp). */
   leftApp: string | undefined;
+  /** The foreground app of the last screenshot a call of this session sent; undefined until one was (autoScreenshot). */
+  shownApp: string | undefined;
   /** A call was cut short (cancelled or over its time limit): the device is reset when it is given back. */
   interrupted = false;
   /** The user allowed any app for a session (`other-apps`), not only the envs' apps. */
@@ -814,14 +791,15 @@ export class HostSessions {
   }
 
   /**
-   * Take an observation, with the screenshot unless `includeScreenshot` is false. With `changes`,
-   * compared with the session's previous one (elementChanges): unless most of the screen changed,
-   * `elements` lists only the added elements and the kept ones whose index changed (their indices
-   * valid for act, as always), with the list's header and notes (changedElements).
+   * Take an observation. `includeScreenshot` true sends the screenshot, false none, and left out
+   * the call decides (autoScreenshot: when the image tells what the element list does not). With
+   * `changes`, compared with the session's previous one (elementChanges): unless most of the screen
+   * changed, `elements` lists only the added elements and the kept ones whose index changed (their
+   * indices valid for act, as always), with the list's header and notes (changedElements).
    */
   observe(
     session: HostSession,
-    includeScreenshot: boolean,
+    includeScreenshot: boolean | undefined,
     ctx: HostCallContext,
     changes = false,
   ): Promise<{ observation: HostObservation; screenshot: HostScreenshot; changes?: ObservationChanges }> {
@@ -832,8 +810,9 @@ export class HostSessions {
       }
       const before = previousElements(session);
       const obs = await this.#stable(session, signal);
-      const { observation, masked } = this.#record(session, obs, scrub.text);
-      const screenshot = includeScreenshot ? this.#screenshot(obs, masked, ctx) : null;
+      const { observation, masked, listed } = this.#record(session, obs, scrub.text);
+      const screenshot =
+        includeScreenshot === false ? null : await this.#screenshot(session, obs, { masked, listed }, includeScreenshot === true ? 'asked' : 'auto', ctx, signal, scrub);
       if (!changes) return { observation, screenshot };
       const diff = elementChanges(before, elementLines(observation.elements));
       return { observation: diff.full ? observation : { ...observation, elements: changedElements(observation.elements, diff) }, screenshot, changes: diff };
@@ -864,14 +843,14 @@ export class HostSessions {
         const check = await this.#waitCheck(session, condition, signal, scrub.text);
         const { hit, elapsedMs } = await pollUntil(check, { timeoutMs, pollMs: WAIT_POLL_MS, signal });
         const obs = hit?.obs ?? (await this.#stable(session, signal));
-        const { observation, masked } = this.#record(session, obs, scrub.text);
+        const { observation, masked, listed } = this.#record(session, obs, scrub.text);
         return {
           matched: hit !== undefined,
           condition: describeCondition(condition, scrub.text),
           detail: hit?.detail ?? null,
           elapsedMs,
           observation,
-          screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null,
+          screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
         };
       },
       timeoutMs + WAIT_CALL_MARGIN_MS,
@@ -981,9 +960,13 @@ export class HostSessions {
       const platform = session.device.platform;
       const violation = policyViolation(intent, session.policy);
       if (violation !== undefined) {
+        const optIn = optInFor(intent, session.policy, violation);
         throw new HostRefusal(
-          `refused by policy: ${violation} (this session's apps: ${session.appIds.join(', ') || 'none'}; ` +
-            `actions beyond them need the user's opt-in, in the allow: list of the user-level config: ${HOST_POLICY_NAMES.join(', ')})`,
+          `refused by policy: ${violation}; nothing was performed. ` +
+            (optIn !== undefined
+              ? `${intent.type}${intent.type === 'launch_app' ? ' with clearState' : ''} needs the ${optIn} opt-in: ${optInHint(optIn)}`
+              : `This session's app is ${session.appIds.join(', ') || 'none'}: to drive another app, release_device and acquire_device with its app id ` +
+                "(an app no workspace env names needs the user's other-apps opt-in)"),
         );
       }
       const last = listedIn(session, targets);
@@ -1051,8 +1034,14 @@ export class HostSessions {
         if (session.recorded.length > MAX_RECORDED_ACTS) session.recorded.shift();
       }
       const obs = await this.#stable(session, signal);
-      const { observation, masked } = this.#record(session, obs, scrub.text);
-      return { action: intent.type, performed, error, observation, screenshot: includeScreenshot ? this.#screenshot(obs, masked, ctx) : null };
+      const { observation, masked, listed } = this.#record(session, obs, scrub.text);
+      return {
+        action: intent.type,
+        performed,
+        error,
+        observation,
+        screenshot: includeScreenshot ? await this.#screenshot(session, obs, { masked, listed }, 'asked', ctx, signal, scrub) : null,
+      };
     });
   }
 
@@ -1188,7 +1177,10 @@ export class HostSessions {
         if (!install) throw new HostRefusal(`the ${session.device.platform} driver of ${session.device.id} cannot install apps`, 'unavailable');
         if (req.clearState && !req.launch) throw new HostRefusal('clearState applies to the launch: drop it, or launch', 'invalid');
         if (req.clearState && !session.policy.allowClearState) {
-          throw new HostRefusal('refused by policy: clearState needs the clear-state opt-in (in the allow: list of the user-level config)');
+          throw new HostRefusal(
+            'refused by policy: clearState wipes the app\'s data, which needs the clear-state opt-in (in the allow: list of the user-level config); ' +
+              'nothing was installed: leave clearState out to install over the app\'s data',
+          );
         }
         // The build's symbols (host-symbols.ts): inside the workspace, checked before anything is installed.
         let symbols: FoundSymbols | undefined;
@@ -1551,8 +1543,9 @@ export class HostSessions {
    * An observation now, without waiting for the screen to settle (act judges the screen on it). With
    * `scrub`, a recording running now is marked when the screen shows a secret value (as #record does).
    */
-  #observeNow(session: HostSession, signal: AbortSignal, scrub?: (text: string) => string): Promise<Observation> {
-    return this.#device(session, (s) => session.driver.observe(s), signal).then((obs) => {
+  #observeNow(session: HostSession, signal: AbortSignal, scrub?: (text: string) => string, quality?: number): Promise<Observation> {
+    const atQuality = quality === undefined ? undefined : session.driver.observeAtQuality?.bind(session.driver);
+    return this.#device(session, (s) => (atQuality && quality !== undefined ? atQuality(quality, s) : session.driver.observe(s)), signal).then((obs) => {
       const running = session.recordings?.current;
       if (scrub && running && !running.secretSeen && hostElements(obs, scrub, session.device.platform).masked) running.secretSeen = true;
       return session.saw(obs);
@@ -1565,7 +1558,7 @@ export class HostSessions {
    * whether the session has left its app, and the system dialog in front. The foreground app,
    * `leftApp` and `systemDialog` are package names (and fixed words): not scanned.
    */
-  #record(session: HostSession, obs: Observation, scrub: (text: string) => string): { observation: HostObservation; masked: boolean } {
+  #record(session: HostSession, obs: Observation, scrub: (text: string) => string): { observation: HostObservation; masked: boolean; listed: ReadonlyMap<number, UiNode> } {
     const { formatted, masked } = hostElements(obs, scrub, session.device.platform);
     rememberElements(session, formatted.text);
     // A recording running now shows that secret value unmasked (host-recording.ts).
@@ -1589,19 +1582,87 @@ export class HostSessions {
         systemDialog: dialog ?? null,
       },
       masked,
+      listed,
     };
   }
 
-  /** Attach the screenshot unless a value in the observation's text was masked, or it is too big or not an image. */
-  #screenshot(obs: Observation, masked: boolean, ctx: HostCallContext): HostScreenshot {
+  /**
+   * The screenshot of `obs` for a result, attached as an image when it is sent. Never sent when a
+   * value in the observation's text was masked (pixels cannot be), or it is not an image. In `auto`
+   * mode (observe without includeScreenshot) it is sent only when autoScreenshot says the image
+   * tells what the element list does not; the note says which way it went and how to get it.
+   *
+   * One over MAX_HOST_SCREENSHOT_BYTES is taken once more at HOST_SMALLER_SCREENSHOT_QUALITY: a
+   * second observation, a moment later, so its own texts are checked for a masked value before its
+   * image is sent, and the result says the quality. Still too big, or the driver ignores the
+   * quality: not sent.
+   *
+   * What is sent comes with its pixel size (from the image header) and the factor that turns image
+   * pixels into `screen` units (imageScale): an agent that reads a position off the image needs it.
+   */
+  async #screenshot(
+    session: HostSession,
+    obs: Observation,
+    shown: { masked: boolean; listed: ReadonlyMap<number, UiNode> },
+    mode: 'asked' | 'auto',
+    ctx: HostCallContext,
+    signal: AbortSignal,
+    scrub: CallScrub,
+  ): Promise<HostScreenshot> {
     const bytes = obs.screenshot.byteLength;
     const mimeType = imageType(obs.screenshot);
-    const withheld = (note: string): HostScreenshot => ({ sent: false, mimeType: mimeType ?? null, bytes, note });
-    if (masked) return withheld('the screen shows a secret value (masked in the element list, or on an element it does not list), so its screenshot is not sent');
-    if (!mimeType) return withheld('the screenshot is not a PNG or JPEG');
-    if (bytes > MAX_HOST_SCREENSHOT_BYTES) return withheld(`the screenshot is ${bytes} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit`);
-    ctx.attachImage({ data: obs.screenshot, mimeType });
-    return { sent: true, mimeType, bytes, note: null };
+    const withheld = (note: string): HostScreenshot => ({ sent: false, mimeType: mimeType ?? null, bytes, width: null, height: null, scale: null, quality: null, note });
+    if (shown.masked) return withheld('the screen shows a secret value (masked in the element list, or on an element it does not list), so its screenshot is not sent');
+    if (!mimeType) return withheld('the screenshot is not a PNG or JPEG, so it is not sent');
+    const notes: string[] = [];
+    if (mode === 'auto') {
+      const auto = autoScreenshot(session.shownApp, obs, shown.listed, session.device.platform);
+      if (!auto.send) return withheld(auto.note);
+      notes.push(auto.note);
+    }
+    let image = obs.screenshot;
+    let type = mimeType;
+    let from = obs;
+    let quality: number | null = null;
+    if (bytes > MAX_HOST_SCREENSHOT_BYTES) {
+      const over = `the screenshot is ${bytes} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit`;
+      const described = 'the element list and ui_tree describe the screen';
+      if (!session.driver.observeAtQuality) return withheld(`${over}, and this driver cannot take it at a lower quality, so it is not sent; ${described}`);
+      let again: Observation;
+      try {
+        again = await this.#observeNow(session, signal, scrub.text, HOST_SMALLER_SCREENSHOT_QUALITY);
+      } catch (err) {
+        if (signal.aborted) throw err;
+        return withheld(`${over}, and taking it again at JPEG quality ${HOST_SMALLER_SCREENSHOT_QUALITY} failed (${scrub.message(messageOf(err))}), so it is not sent; ${described}`);
+      }
+      const againType = imageType(again.screenshot);
+      if (hostElements(again, scrub.text, session.device.platform).masked) {
+        return withheld(`${over}, and when it was taken again the screen showed a secret value, so it is not sent; ${described}`);
+      }
+      if (!againType || again.screenshot.byteLength > MAX_HOST_SCREENSHOT_BYTES) {
+        return withheld(
+          `${over}, and still ${again.screenshot.byteLength} bytes when taken again at JPEG quality ${HOST_SMALLER_SCREENSHOT_QUALITY}, so it is not sent; ${described}`,
+        );
+      }
+      image = again.screenshot;
+      type = againType;
+      from = again;
+      quality = HOST_SMALLER_SCREENSHOT_QUALITY;
+      notes.push(`the first screenshot was ${bytes} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit: this one was taken again at JPEG quality ${quality}`);
+    }
+    ctx.attachImage({ data: image, mimeType: type });
+    session.shownApp = from.foregroundApp;
+    const size = imageSize(image);
+    return {
+      sent: true,
+      mimeType: type,
+      bytes: image.byteLength,
+      width: size?.width ?? null,
+      height: size?.height ?? null,
+      scale: imageScale(screenSize(from), size) ?? null,
+      quality,
+      note: notes.length ? notes.join('; ') : null,
+    };
   }
 }
 
@@ -1777,7 +1838,7 @@ function lineage(node: UiNode, obs: Observation): UiNode[] {
 function foregroundRefusal(session: HostSession, action: { type: string; appId?: string }, obs: Observation): string | undefined {
   const left = outsideApp(session, obs);
   if (left !== undefined && action.type !== 'back' && !(action.type === 'launch_app' && action.appId !== undefined && session.appIds.includes(action.appId))) {
-    return `${left}; ${action.type} was not performed (staying outside the app needs the user's opt-in, allow: leave-app)`;
+    return `${left}; ${action.type} was not performed (staying outside the app needs the user's opt-in, allow: leave-app in the user-level config)`;
   }
   return systemDialogRefusal(session, action.type, obs);
 }
@@ -1814,8 +1875,8 @@ function systemDialogRefusal(session: HostSession, type: string, obs: Observatio
   if (session.device.platform === 'ios') {
     if (!session.policy.allowSetPermissions) {
       return (
-        `a system alert (${front}) is shown over the app, maybe a permission prompt: without the user's opt-in, ` +
-        'allow: set-permissions, nothing is performed while it is shown (iOS has no back that dismisses it, and a tap may ' +
+        `a system alert (${front}) is shown over the app, maybe a permission prompt: without the user's opt-in (allow: ` +
+        'set-permissions in the user-level config) nothing is performed while it is shown (iOS has no back that dismisses it, and a tap may ' +
         `grant the permission); ${type} was not performed (observe still works; the user can answer it on the device)`
       );
     }
@@ -1826,7 +1887,7 @@ function systemDialogRefusal(session: HostSession, type: string, obs: Observatio
   }
   if (PERMISSION_PACKAGES.includes(front) && !session.policy.allowSetPermissions && type !== 'back') {
     return (
-      `a permission prompt (${front}) is in the foreground: without the user's opt-in, allow: set-permissions, only back (which dismisses ` +
+      `a permission prompt (${front}) is in the foreground: without the user's opt-in (allow: set-permissions in the user-level config) only back (which dismisses ` +
       `it, denying the permission) is performed on it; ${type} was not performed`
     );
   }
@@ -1883,7 +1944,7 @@ function foreignTouchRefusal(session: HostSession, step: StepAction, obs: Observ
       `${what} at (${Math.round(point.x)}, ${Math.round(point.y)}) lands on a window of ${JSON.stringify(node.package)} over the app ` +
       `(${formatNode(node, 'grounder', scrub)}: a notification, a bubble or another app's overlay), not on ` +
       `${session.appIds.join(' or ') || JSON.stringify(obs.foregroundApp)}; nothing was done: observe again once it is gone, or act ` +
-      "elsewhere (leaving the app needs the user's opt-in, allow: leave-app)"
+      "elsewhere (leaving the app needs the user's opt-in, allow: leave-app in the user-level config)"
     );
   }
   return undefined;
@@ -1903,7 +1964,7 @@ function dialogTapRefusal(session: HostSession, step: StepAction, obs: Observati
     `the android system package is in the foreground (a share chooser or app picker, or an app-not-responding or crash dialog): only back, ` +
     `and a tap on an app-not-responding or crash dialog's button (android:id/aerr_*), are performed on it, and a tap at ${at} lands on ` +
     `${hit ? formatNode(hit, 'grounder', scrub) : 'no element'}; tap was not performed (back dismisses it; leaving the app needs the ` +
-    "user's opt-in, allow: leave-app)"
+    "user's opt-in, allow: leave-app in the user-level config)"
   );
 }
 
@@ -2116,6 +2177,80 @@ export function hostElements(obs: Observation, scrub: (text: string) => string, 
   return { formatted: { ...formatted, text: withOmittedHint(formatted.text) }, masked };
 }
 
+/**
+ * How many elements of the list tell an agent what is on the app's screen: the listed ones (`listed`,
+ * hostElements) that carry a text, a label or a hint, in the foreground app's own window.
+ *
+ * This follows how the list is built (formatObservation, grounder mode): it keeps every shown,
+ * on-screen node that has a name, an id or looks interactive. Of those, a node with only an id or
+ * only a role names nothing an agent can read (Android's framework containers all have ids:
+ * `content`, `statusBarBackground`), so an id alone does not count. Nor does a node of another
+ * window, which says nothing about the app's content: on Android one whose package is not the
+ * foreground app's (System UI's clock and battery, the navigation buttons, the keyboard's keys), on
+ * iOS one inside the status bar element. A canvas, a game, a map, a camera preview, or a WebView or
+ * Flutter screen without semantics leaves few or none.
+ */
+export function describedElements(obs: Observation, listed: ReadonlyMap<number, UiNode>, platform: Platform): number {
+  const statusBars = platform === 'ios' ? obs.hierarchy.filter((n) => IOS_STATUS_BAR_ROLE.test(n.role)).map((n) => n.bounds) : [];
+  const within = (b: UiNode['bounds'], bar: UiNode['bounds']): boolean =>
+    b.x >= bar.x && b.y >= bar.y && b.x + b.width <= bar.x + bar.width && b.y + b.height <= bar.y + bar.height;
+  let count = 0;
+  for (const n of listed.values()) {
+    if (!(n.text || n.label || n.hint)) continue;
+    if (n.package !== undefined && n.package !== obs.foregroundApp) continue;
+    if (statusBars.some((bar) => within(n.bounds, bar))) continue;
+    count++;
+  }
+  return count;
+}
+
+/** What observe's automatic screenshot decided, and the note its result carries. */
+export interface AutoScreenshot {
+  send: boolean;
+  /** `first`: none sent yet; `app`: another app than the last one sent showed; `sparse`: the list says little; `listed`: not needed. */
+  why: 'first' | 'app' | 'sparse' | 'listed';
+  note: string;
+}
+
+/**
+ * Whether observe sends the screenshot when the call did not say (`includeScreenshot` left out).
+ * The element list is what an agent acts on, and an image costs it about 1,500 tokens, so the image
+ * is sent only when it tells what the list does not:
+ *
+ * - `first`: the session has sent no screenshot yet (`shownApp` undefined): the first look;
+ * - `app`: the foreground app is not the one the last screenshot sent showed (another app came to
+ *   the front since, whichever call observed it meanwhile);
+ * - `sparse`: fewer than MIN_DESCRIBED_ELEMENTS elements describe the screen (describedElements).
+ *
+ * Otherwise (`listed`) it is left out, and the note says how to get it.
+ */
+export function autoScreenshot(shownApp: string | undefined, obs: Observation, listed: ReadonlyMap<number, UiNode>, platform: Platform): AutoScreenshot {
+  const how = 'includeScreenshot: true always sends it, false never';
+  if (shownApp === undefined) {
+    return { send: true, why: 'first', note: `sent as the session's first screenshot; later ones come when the foreground app changes or the element list is sparse (${how})` };
+  }
+  if (shownApp !== obs.foregroundApp) {
+    return { send: true, why: 'app', note: `sent because the foreground app changed since the last screenshot (${JSON.stringify(shownApp)} then)` };
+  }
+  const described = describedElements(obs, listed, platform);
+  if (described < MIN_DESCRIBED_ELEMENTS) {
+    return {
+      send: true,
+      why: 'sparse',
+      note:
+        `sent because the element list is sparse (${described} element${described === 1 ? '' : 's'} with a text or label in the app's window, under ` +
+        `${MIN_DESCRIBED_ELEMENTS}): aim by the image where the list names nothing, multiplying its pixels by scale`,
+    };
+  }
+  return {
+    send: false,
+    why: 'listed',
+    note:
+      `not sent: the element list describes this screen (${described} elements with a text or label, and the app is the one the last ` +
+      'screenshot showed); pass includeScreenshot: true to get the image',
+  };
+}
+
 /** What the host's element list says after "(N more elements not listed": how to get at them. */
 export const OMITTED_ELEMENTS_HINT = 'ui_tree lists every node (act on one by a point inside its bounds), or scroll (act swipe) and observe again';
 /** formatObservation's note under a cut element list (the planner reads it as it is). */
@@ -2137,7 +2272,9 @@ function scrubError(err: unknown, scrub: (text: string) => string): unknown {
   if (!(err instanceof Error)) return err;
   const message = scrub(err.message);
   if (message === err.message) return err;
-  if (err instanceof HostRefusal) return new HostRefusal(message);
+  // The code stays: masking a message does not change what the agent should do about it.
+  if (err instanceof HostRefusal) return new HostRefusal(message, err.code);
+  if (err instanceof ToolError) return new ToolError(err.code, message);
   const out = new Error(message);
   out.name = err.name;
   return out;
@@ -2330,7 +2467,7 @@ export function checkSystemBars(steps: readonly StepAction[], obs: Observation, 
   if (touches.length === 0) return;
   const bars = systemBars(obs, platform);
   if (!bars) throw new HostRefusal(`the screen size is unknown, so ${touches[0]!.what} cannot be checked against the system bars; observe again`);
-  const optIn = 'nothing was done; act inside the app\'s content (leaving the app needs the user\'s opt-in, allow: leave-app)';
+  const optIn = 'nothing was done; act inside the app\'s content (leaving the app needs the user\'s opt-in, allow: leave-app in the user-level config)';
   for (const { what, point } of touches) {
     const edge = barAt(point, bars);
     if (edge === undefined) continue;
@@ -2375,7 +2512,8 @@ export function toIntent(action: HostAction): { intent: ActionIntent; targets: H
     raw[key] = 'index' in t ? { description: `element [${t.index}]`, index: t.index } : { description: `point (${t.x}, ${t.y})`, index: null };
   }
   const parsed = ActionIntent.safeParse(raw);
-  if (!parsed.success) throw new HostRefusal(`invalid action: ${z.prettifyError(parsed.error)}`, 'invalid');
+  // What the per-type rule (hostAction) lets through and the planner's schema still refuses: its checks across a list's entries.
+  if (!parsed.success) throw invalidAction(action.type as ActionIntentType, issueText(parsed.error.issues));
   const intent = parsed.data;
   const targets = intent.type === 'drag' ? [action.target!, action.to!] : action.target ? [action.target] : [];
   return { intent, targets };
@@ -2393,10 +2531,4 @@ function roundPoints(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(roundPoints);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, roundPoints(v)]));
   return value;
-}
-
-function imageType(data: Uint8Array): ToolImage['mimeType'] | undefined {
-  if (data.length >= 4 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'image/png';
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
-  return undefined;
 }

@@ -21,12 +21,11 @@ export const listTestsTool = defineTool({
   name: 'list_tests',
   title: 'List apollo tests',
   description:
-    'List the tests of the apollo workspace: id, name, file, tags, platforms, device roles and params rows, plus the suite names ' +
-    'and any file that does not compile (with the error). Read-only; runs nothing and reads no secret. ' +
-    'Pass a test\'s `file` (or a directory or glob) as `tests`, or a suite name as `suite`, to run_tests. ' +
-    `At most ${MAX_TESTS_LISTED} tests a call: when more match, omittedTests counts the rest and warnings says how to narrow the list.`,
+    'List the workspace\'s tests (id, name, file, tags, platforms, device roles, params rows), its suites, and the files that do ' +
+    'not compile, with the error. Read-only; runs nothing. Pass a test\'s `file`, a directory or a glob as `tests`, or a suite ' +
+    `name as \`suite\`, to run_tests. At most ${MAX_TESTS_LISTED} tests a call: warnings says how to narrow a longer list.`,
   input: z.object({
-    tests: z.array(Selector).max(50).optional().describe('Only these files, directories or globs (relative to the tests dir or the workspace root)'),
+    tests: z.array(Selector).max(50).optional().describe('Only these (default: every test)'),
     tags: z.array(TagArg).max(20).optional().describe('Only tests with at least one of these tags'),
     platform: PlatformArg.optional().describe('Only tests that can run on this platform'),
     env: EnvName.optional().describe('Env name whose variables the tests are compiled with (default: dev, or the only env)'),

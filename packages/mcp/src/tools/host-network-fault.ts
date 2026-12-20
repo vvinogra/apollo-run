@@ -48,17 +48,11 @@ export const networkFaultTool = defineTool({
   name: 'network_fault',
   title: 'Make the host session\'s requests fail',
   description:
-    'Set fault rules on a host session acquired with captureNetwork: true, to see how the app handles failures. Each rule matches ' +
-    'requests to `match`\'s host or a subdomain of it (its scheme and port when given) whose path starts with `match`\'s path ' +
-    '(and whose method is `method`, when given); the first matching rule applies: wait delayMs ' +
-    `(at most ${MAX_FAULT_DELAY_MS / 1000} s), then drop the connection (drop), or answer with status and/or body without contacting ` +
-    'the server, or (delayMs alone) let the request through late. The call replaces every active rule; an empty list clears them; ' +
-    'release_device clears them too. network lists the active rules (faults) and marks each request a rule changed (faulted). ' +
-    'The rules apply to every app on the device, not only the session app: on Android the device proxy and on a real iPhone the ' +
-    'Wi-Fi proxy send the whole device\'s traffic through them, so each match must start with the app server\'s host (e.g. ' +
-    'api.example.com/checkout; config.json or v1.users/list are read as paths, write https://host/path to name any host), or the call is refused; ' +
-    'only on an iOS simulator (local capture of the app\'s process) may a match be a path alone, matched as text the URL holds. ' +
-    `At most ${MAX_FAULT_RULES} rules. Needs the user's opt-in, network-faults in the allow: list of the user-level config. Needs no model.`,
+    'Make requests of a session acquired with captureNetwork: true fail, to see how the app handles it. The call replaces every ' +
+    'active rule; [] clears them, and so does release_device. The first rule a request matches applies: after delayMs it drops the ' +
+    'connection (drop), or answers with status and/or body without contacting the server, or (delayMs alone) lets the request ' +
+    'through late. The rules apply to every app on the device, so each `match` starts with the app server\'s host. network lists ' +
+    'the active rules (faults) and marks each request one changed (faulted). Needs the user\'s network-faults opt-in.',
   input: z.object({
     session: SessionArg,
     rules: z.array(FaultRuleArg).max(MAX_FAULT_RULES).describe('The rules, in order (first match wins); [] clears them'),

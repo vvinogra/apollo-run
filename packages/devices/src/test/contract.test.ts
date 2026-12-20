@@ -65,6 +65,28 @@ test('observe never returns a placeholder screenshot (artemis 1x1 PNG): missing 
   await driver.dispose();
 });
 
+test('observeAtQuality asks the driver for the same observation at the JPEG quality it is given (1 to 100); observe keeps the driver\'s own', async () => {
+  for (const make of [makeAndroid, makeIos]) {
+    const { driver, rpc } = make();
+    await driver.start();
+    const asked = (): unknown[] => rpc.calls.filter((c) => c.method === 'getScreenshotAndHierarchy').map((c) => c.req);
+    const before = asked().length;
+    const plain = await driver.observe();
+    const smaller = await driver.observeAtQuality(40);
+    await driver.observeAtQuality(0);
+    await driver.observeAtQuality(250);
+    await driver.observeAtQuality(40.6);
+    await driver.observeAtQuality(Number.NaN);
+    await driver.observe();
+    assert.deepEqual(asked().slice(before), [{ quality: 80 }, { quality: 40 }, { quality: 1 }, { quality: 100 }, { quality: 41 }, { quality: 80 }, { quality: 80 }]);
+    // The same observation in every other way: hierarchy, screen and foreground app.
+    assert.deepEqual(smaller.hierarchy, plain.hierarchy);
+    assert.deepEqual(smaller.screen, plain.screen);
+    assert.equal(smaller.foregroundApp, plain.foregroundApp);
+    await driver.dispose();
+  }
+});
+
 test('driver-reported failure is an error, never a silent success', async () => {
   const { driver, rpc } = makeIos();
   await driver.start();

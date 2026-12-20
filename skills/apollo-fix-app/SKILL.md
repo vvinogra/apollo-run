@@ -77,7 +77,7 @@ Then:
   needs a debuggable build on Android.
 - `perf` when the fix is about jank or memory: `perf { reset: true }`, repeat the action, `perf`,
   and compare janky frames, frame-time percentiles and memory with the numbers from before.
-- `observe` (it sends the screenshot by default) or `ui_tree`: the screen shows the expected state.
+- `observe` (`includeScreenshot: true` when you need to see it) or `ui_tree`: the screen shows the expected state.
 
 If the bug is still there, go back to step 2 with the new evidence. Two or three rounds without
 progress means the cause is elsewhere: re-read the evidence rather than piling on changes.

@@ -1,12 +1,14 @@
 /**
  * Host-agent tools: the host's own model drives a device, with no model or API key on this side.
  * `list_devices` shows the devices, `acquire_device` leases one (from the pool the runs use),
- * `observe` returns its screen as the agent's compact element list plus the screenshot, `act`
- * performs one action of the planner's schema under the planner's ActionPolicy, and
+ * `observe` returns its screen as the agent's compact element list (and the screenshot when asked
+ * for, or when it tells more than the list), `act` performs one action of the planner's schema,
+ * given as one flat object (../host-action.ts), under the planner's ActionPolicy, and
  * `release_device` gives the device back. See `../host.ts`.
  */
 import { z } from 'zod';
-import { HOST_SESSION_ID, HostAction, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
+import { HOST_SESSION_ID, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
+import { HostActionArg, hostAction } from '../host-action.js';
 import { ObservationChanges } from '../host-wait.js';
 import { defineTool, type ToolContext } from '../registry.js';
 import { appContent } from './app-content.js';
@@ -38,9 +40,9 @@ export const listDevicesTool = defineTool({
   name: 'list_devices',
   title: 'List devices',
   description:
-    'List the Android devices and emulators (adb) and iOS simulators and devices this machine can test on, with their state ' +
-    '(ready, offline, unauthorized, booting, shutdown, ...) and whether a run or the host session of this server is using them. ' +
-    'Read-only. Pass a ready device\'s id to acquire_device, or to run_tests as device.',
+    'List the Android devices and emulators and the iOS simulators and devices this machine can test on, with their state (ready, ' +
+    'offline, booting, ...) and whether a run or the host session is using them. Read-only. Pass a ready device\'s id to ' +
+    'acquire_device, or to run_tests as device.',
   input: z.object({ platform: PlatformArg.optional().describe('Only devices of this platform') }),
   output: z.object({
     devices: z.array(
@@ -82,15 +84,11 @@ export const acquireDeviceTool = defineTool({
   name: 'acquire_device',
   title: 'Acquire a device for observe and act',
   description:
-    'Lease a device and start its driver, for driving it yourself with observe and act (host-agent mode: no model or API key ' +
-    'is needed on the apollo side). Returns a session id. One session at a time; a device a run is using is refused. ' +
-    '`app` is the app the session is for (it may launch, stop and grant permissions to it, and must stay in it): one of the workspace ' +
-    'envs\' app: ids (default: the env\'s app for the device\'s platform). A session needs an app: with none known it is refused unless ' +
-    'the user allowed other-apps or leave-app; any other app, and system apps and browsers even when an env names them, are refused ' +
-    'unless the user allowed it (other-apps, in the allow: list of the user-level config). `env` names the workspace env whose app: is the default app (default: dev, ' +
-    'or the only env). Host mode types no secrets: act refuses ${secrets.*} and ${memory.*} placeholders (secrets are for tests: ' +
-    'run_tests). Starting the session clears the Android device log buffer; captureNetwork replaces the device\'s HTTP proxy until ' +
-    'release. The device is released by release_device, after 10 minutes without a call on the session, or when the server stops.',
+    'Lease a device and start a session on it, for driving it yourself with observe and act. Returns the session id and what the ' +
+    'session may do (`allowed`: the user\'s opt-ins). One session at a time. `app` is the app the session is for and must stay in: ' +
+    'by default the workspace env\'s app for the device\'s platform. Starting a session clears the Android device log buffer; ' +
+    'captureNetwork replaces the device\'s HTTP proxy until release. The session ends at release_device, after idleTimeoutS without ' +
+    'a call, or when the server stops.',
   input: z.object({
     platform: PlatformArg.optional().describe('Lease a device of this platform'),
     device: DeviceIdArg.optional(),
@@ -99,17 +97,15 @@ export const acquireDeviceTool = defineTool({
       .min(3)
       .max(200)
       .optional()
-      .describe('The app under test, one of the workspace envs\' app: ids (default: the env\'s app): launch_app, kill_app and set_permissions may name only it'),
+      .describe('The app\'s id: one of the workspace envs\' app: ids (default: the env\'s app for the platform)'),
     env: EnvName.optional().describe('Env whose app: is the session\'s default app (default: dev, or the only env)'),
     captureNetwork: z
       .boolean()
       .optional()
       .describe(
-        'Capture the device\'s HTTP(S) traffic for the network tool (needs mitmdump). Android: the device proxy is set, and reset at release. ' +
-          'iOS only with the user\'s ios-network-capture opt-in: a simulator is captured on this Mac; a real iPhone needs its Wi-Fi proxy set by ' +
-          'hand, following networkSetup in the result (docs/ios-network-capture.md). A real iPhone\'s proxy requires authentication: ' +
-          'networkSetup.proxyPassword (new each session) is shown once, in this result only (masked in every other result); give it to the user ' +
-          'with the steps',
+        'Capture the device\'s HTTP(S) traffic, for network, wait_for and network_fault (needs mitmdump; on iOS also the user\'s ' +
+          'ios-network-capture opt-in). For a real iPhone the result\'s networkSetup holds the Wi-Fi proxy steps and a proxy password ' +
+          'that is shown only there: give both to the user',
       ),
   }),
   output: z.object({
@@ -186,7 +182,7 @@ export const acquireDeviceTool = defineTool({
           ? 'Ask the user to set the iPhone\'s Wi-Fi proxy and trust the certificate (networkSetup.steps) before the app\'s requests can be listed; after the session, to turn the proxy off (networkSetup.undo). '
           : '') +
         (s.appIds.length
-          ? `Call observe with session "${s.id}"; act {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
+          ? `Call observe with session "${s.id}"; act with action {type: "launch_app", appId: "${s.appIds[0]}"} starts the app.`
           : `Call observe with session "${s.id}". No app id (the user's opt-in allows a session without one): launch_app is refused.`),
     };
   },
@@ -213,27 +209,37 @@ export const releaseDeviceTool = defineTool({
   },
 });
 
+/** How a point is aimed: the one sentence observe and act both say. */
+export const SCREEN_UNITS =
+  'Points and element bounds are in `screen` units, not screenshot pixels: multiply a position read off the screenshot by screenshot.scale.';
+
 export const observeTool = defineTool({
   name: 'observe',
   title: 'Observe the device screen',
   description:
-    'The session device\'s screen once it is stable: the foreground app, the screen size and the element list (one line per ' +
-    'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags), plus the screenshot as an image unless includeScreenshot ' +
-    'is false. Name an element in act by its [index] in the latest observation. Known secret values are masked, and then no ' +
-    'screenshot is sent (screenshot.note says why). observation.leftApp says when the screen is outside the session\'s app, and ' +
-    'observation.systemDialog when a system dialog is in front (an iOS SpringBoard alert: com.apple.springboard). With changes: ' +
-    'true, compared with the session\'s previous observation (observe, act or wait_for): elements lists only the added elements ' +
-    '(changes.added) and the unchanged ones whose [index] changed (changes.moved: use their new index), with its header and notes, ' +
-    'and changes.removed the gone ones; every other element keeps its index. The whole list with changes.full when there was none ' +
-    'or most of the screen changed. A list too long to show whole ends with how many elements are not listed and what to do ' +
-    `(ui_tree, or scroll). Needs no model or API key. ${appContent('the element list and the screenshot')}`,
+    'The session device\'s screen once it is stable: the foreground app, `screen` (its size) and the element list, one line per ' +
+    'element: `[index] Role "text" id="..." @(x,y,width,height)` and flags. act takes an element by its [index] in the latest ' +
+    'observation. The screenshot comes as an image when it helps (see includeScreenshot); `screenshot` says whether it was sent and ' +
+    `why, with its pixel size. ${SCREEN_UNITS} A known secret value on the screen is masked, and its screenshot is not sent. ` +
+    `${appContent('the element list and the screenshot')}`,
   input: z.object({
     session: SessionArg,
-    includeScreenshot: z.boolean().optional().describe('Send the screenshot as an image (default true)'),
+    includeScreenshot: z
+      .boolean()
+      .optional()
+      .describe(
+        'true: always send the screenshot; false: never. Left out: send it on the session\'s first observation, when the foreground app ' +
+          'changed since the last screenshot, and when the element list is sparse (few elements with a text or label, as on a canvas, a ' +
+          'game or a map); otherwise the list alone, and screenshot.note says so',
+      ),
     changes: z
       .boolean()
       .optional()
-      .describe('Only what changed since the previous observation: elements lists the added and re-indexed elements, changes.removed the gone ones (the whole list on a new screen: changes.full)'),
+      .describe(
+        'Compare with the session\'s previous observation (observe, act or wait_for): elements lists only the added elements ' +
+          '(changes.added) and those whose [index] changed (changes.moved: use the new index), changes.removed the gone ones; every ' +
+          'other element keeps its index. The whole list, with changes.full, when there was none or most of the screen changed',
+      ),
   }),
   output: z.object({ session: z.string(), observation: HostObservation, screenshot: HostScreenshot, changes: ObservationChanges.optional() }),
   // Not idempotent: `changes` reads against the session's previous observation, which every call replaces.
@@ -241,7 +247,7 @@ export const observeTool = defineTool({
   async run(input, ctx) {
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.observe(session, input.includeScreenshot ?? true, hostContext(ctx), input.changes ?? false);
+    const result = await host.observe(session, input.includeScreenshot, hostContext(ctx), input.changes ?? false);
     return { session: session.id, ...result };
   },
 });
@@ -250,26 +256,13 @@ export const actTool = defineTool({
   name: 'act',
   title: 'Perform one action on the device',
   description:
-    'Perform one action on the session\'s device: the apollo planner\'s actions (tap, long_press, input_text, erase_text, swipe to ' +
-    'scroll, drag, pinch, back, home, hide_keyboard, press_key, launch_app, kill_app, deep_link, set_permissions, wait, ...; the ' +
-    'schema describes each), with ' +
-    'each target an element {index} from the latest observation or a point {x, y}. An index is checked against the screen first: if ' +
-    'the element is gone, nothing is done. The same policy as the planner applies: launch_app, kill_app and set_permissions only for ' +
-    'the session\'s app; deep links, clearState, leaving the app (home), device settings and biometrics only when the user allowed ' +
-    'them. Before anything is performed the screen is observed afresh: outside the app only back or launch_app of the app may follow; ' +
-    'on a system dialog only tap and back (on a permission prompt only back, unless the user allowed set_permissions; on the android ' +
-    'package, a share chooser or app picker, only back and taps on an app-not-responding or crash dialog\'s buttons; on iOS, while a ' +
-    'SpringBoard alert is shown, nothing unless the user allowed set_permissions, then only a tap on the alert); no tap, long press, ' +
-    'pinch or swipe/drag start may lie in the status or navigation bar, nor (Android) on another app\'s window over the app, such as ' +
-    'a heads-up notification (the keyboard is fine). With a keyboard up, a swipe stays above it, or is refused when too little of its ' +
-    'target is above it (hide_keyboard first). input_text with a target taps the field, observes again ' +
-    'and types only if that still holds. Host mode types no secrets: any ${secrets.*} or ${memory.*} placeholder in the action is ' +
-    'refused and nothing is performed (type only values you already know; secrets are for tests: run_tests). Returns what was ' +
-    'performed, any device error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a ' +
-    `call is cancelled after 60 s, and the next call waits briefly for its device action, else is refused. ${appContent('the observation it returns')}`,
+    'Perform one action on the session\'s device. `action` is one flat object: its `type` picks the action, and only the fields that ' +
+    `type uses may be given. A target is an element, {index} from the latest observation, or a point, {x, y}. ${SCREEN_UNITS} A ` +
+    'refused call performs nothing and says why and what to do instead. Returns what was performed, any device error and a fresh ' +
+    `observation (its screenshot only with includeScreenshot). ${appContent('the observation it returns')}`,
   input: z.object({
     session: SessionArg,
-    action: HostAction,
+    action: HostActionArg,
     includeScreenshot: z.boolean().optional().describe('Also send the screenshot after the action (default false)'),
   }),
   output: z.object({
@@ -284,9 +277,11 @@ export const actTool = defineTool({
   }),
   hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   async run(input, ctx) {
+    // The action is checked against its type's rule before the session is looked at: an invalid call is the caller's to fix either way.
+    const action = hostAction(input.action, input.session);
     const host = ctx.runs.host;
     const session = host.get(input.session);
-    const result = await host.act(session, input.action as Parameters<typeof host.act>[1], input.includeScreenshot ?? false, hostContext(ctx));
+    const result = await host.act(session, action, input.includeScreenshot === true, hostContext(ctx));
     return { session: session.id, ...result };
   },
 });

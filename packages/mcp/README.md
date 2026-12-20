@@ -144,7 +144,7 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 
 | Tool | Does | Hints |
 | --- | --- | --- |
-| `version` | Server and Node.js version, the tool interface version (`apiVersion`, 2 since 0.2.0), tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
+| `version` | Server and Node.js version, the tool interface version (`apiVersion`: 3 since `observe` no longer sends a screenshot with every call, 2 in 0.2.0), tool names, the workspace found (or why none was) | read-only, idempotent, closed-world |
 | `list_tests` | The workspace's tests (id, name, file, tags, platforms, device roles, params rows), suite names, files that do not compile | read-only, idempotent, closed-world |
 | `run_tests` | Start a run of a suite by name, of tests (files, ids, directories or globs), or of every test; with both `suite` and `tests`, `tests` narrows the suite. Returns its run id at once | destructive, open-world |
 | `get_run` | A run's state, progress, per-test verdicts, cost, problems, artifacts dir and log; `waitS` waits for it to end | read-only, idempotent, closed-world |
@@ -152,8 +152,8 @@ spaces in either path need no quoting, and no `npx` or `cmd /c` wrapper is invol
 | `inspect_trace` | One test attempt of a run, step by step: verdicts and their source, actions, cache use, cost, the screen a step saw, its screenshot (optionally inline) | read-only, idempotent, closed-world |
 | `list_devices` | Android devices and emulators, iOS simulators and devices: state, why not ready, and whether a run or the host session uses them | read-only, idempotent, closed-world |
 | `acquire_device` | Host-agent mode: lease a device for `observe` / `act` (from the runs' pool); returns a session id | destructive (the device log buffer, the device proxy), closed-world |
-| `observe` | The session's screen: the agent's compact element list and the screenshot as an image; `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
-| `act` | One action of the planner's schema (an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
+| `observe` | The session's screen: the agent's compact element list, and the screenshot as an image when asked for or when it tells more than the list (with its pixel size and the scale to screen units); `changes: true` returns only the elements added, re-indexed (`moved`, with their new index) and removed since the previous observation (the whole list on a new screen) | read-only, closed-world |
+| `act` | One action of the planner's schema, as one flat object (`type` and its fields; an element by `[index]` or a point), under the planner's policy; returns a fresh observation | destructive, open-world |
 | `release_device` | End the host session and give its device back | not destructive, idempotent, closed-world |
 | `logs` | The host session device's log since the session, the last act or the last `logs` call: the session app's lines, crashes and ANRs on their own (mapped back to source with the build's symbols), masked | read-only, closed-world |
 | `save_as_test` | The host session's performed actions as a YAML test (natural-language steps, `device:` steps, `assert:` checks), compiled, written only inside the tests directory | destructive (overwrite), closed-world |
@@ -380,7 +380,10 @@ same way.
   more.
 - **Screenshots.** With `includeScreenshot: true` the selected step's last screenshot is sent as an
   MCP image content block after the JSON, when it is a PNG or JPEG of at most 1.5 MiB; otherwise
-  `screenshot.note` says why and the path is all there is. A screenshot the run left out (a secret
+  `screenshot.note` says why and the path is all there is. One that is sent comes with its pixel
+  `width` and `height` and `scale`, the factor from image pixels to the units of the step's
+  recorded `screen` and element bounds (as host mode's screenshots; null when it cannot be told).
+  A screenshot the run left out (a secret
   may have been on screen) stays left out. Pixels cannot be masked, and a value can be on screen in
   a form text masking does not see (a code typed one digit per box, shown as `493 817`), so it is
   not sent either when the step's records hold a secret or remembered value (masked here or by the
@@ -442,7 +445,7 @@ same way.
 The host's own model drives a device: no apollo model, provider key or budget is involved, so it
 works with no models config at all (artemis's host-agent idea, written from scratch here).
 `acquire_device { platform?, device?, app?, env?, captureNetwork? }` leases a device and starts its driver;
-`observe { session, includeScreenshot? }` and `act { session, action, includeScreenshot? }` drive
+`observe { session, includeScreenshot?, changes? }` and `act { session, action, includeScreenshot? }` drive
 it; `release_device { session }` gives it back.
 
 - **Sessions.** One at a time per server (a second `acquire_device` is refused, naming the session
@@ -595,18 +598,52 @@ it; `release_device { session }` gives it back.
   and the agent's own element list (`formatObservation`, grounder mode: every visible element with
   text, a label, an id or a role worth acting on, at most 200 lines and 12,000 characters, then
   `(n more elements not listed: ...)` with what to do next: `ui_tree`, or scroll), as
-  `[12] Button "Sign in" id="login" @(40,900,1000,120)`. The
-  screenshot follows as an image block (PNG or JPEG, at most 1.5 MiB; otherwise `screenshot.note`
-  says why). Every observation has a `seq`; indices refer to the latest one. `leftApp` says when
+  `[12] Button "Sign in" id="login" @(40,900,1000,120)`. Every observation has a `seq`; indices
+  refer to the latest one. `leftApp` says when
   the foreground is outside the session's app, and `systemDialog` when a system dialog is in front
   (Android: the permission, install or system dialog package in the foreground; iOS:
   `com.apple.springboard` while a SpringBoard alert, sheet or popover is shown).
-- **Act.** `action` is the planner's action schema (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
+- **Screenshots.** A screenshot is an image block after the result (PNG or JPEG), and `screenshot`
+  says what was done with it: `sent`, `mimeType`, `bytes`, the image's pixel `width` and `height`
+  (read from its PNG or JPEG header, baseline or progressive; null when it cannot be read),
+  `scale`, `quality` and a `note`. `scale` turns a position in the image into `screen` units, the
+  units of element bounds and of `act`'s points: `screen` size over image size (an image with
+  three pixels to a screen unit has 0.3333; one scaled down to half the screen's size has 2).
+  It is computed for each image, never a constant, and is null when the size is unknown or the
+  two axes disagree by more than 1% (an image taken in the other orientation). `observe` with
+  `includeScreenshot` left out decides for itself (`autoScreenshot` in `host.ts`): it sends the
+  image when the session has sent none yet, when the foreground app is not the one the last
+  screenshot it sent showed (whichever tool sent it, so an `act` between two observations does
+  not use the change up), and when the element list is sparse: fewer than 5 listed elements with
+  a text, a label or a hint in the foreground app's own window (`describedElements`: an id alone
+  does not count, since Android's framework containers all have one, nor does a System UI or
+  keyboard element, nor one inside the iOS status bar). Otherwise only the element list is sent,
+  and `screenshot.note` says so and names `includeScreenshot: true`. `true` always sends it,
+  `false` never; `act` and `wait_for` send one only when asked, and `install_app` none. A
+  screenshot is never sent when a value on the screen was masked. One over 1.5 MiB is taken once
+  more at JPEG quality 40 (`Driver.observeAtQuality`, the drivers' existing `quality` field) and
+  sent with `quality: 40` when that one fits and its screen shows no masked value; otherwise
+  `screenshot.note` says why none was sent.
+- **Act.** `action` is one flat object, `type` and that action's fields
+  (`act { session, action: { type: "tap", target: { index: 12 } } }`). The actions are the planner's (`ACTION_VARIANTS` in `@apollo-run/agent`: tap,
   long_press, input_text, erase_text, swipe (a scroll: the finger's direction), drag, pinch, back,
   home, hide_keyboard, press_key, rotate, deep_link, launch_app, kill_app, set_location,
-  set_appearance, set_locale, set_permissions, set_network, biometric, wait), strict, with each
-  `target` / `to` an element `{ index }` or a point `{ x, y }` in screen units. The fields and checks
-  are the planner's; the descriptions are the host's own (`HOST_ACTION_DESCRIPTIONS` in `host.ts`,
+  set_appearance, set_locale, set_permissions, set_network, biometric, wait), with each `target` /
+  `to` an element `{ index }` or a point `{ x, y }` in screen units. Its schema
+  (`HostActionArg` in `host-action.ts`) is generated from those variants as one flat object
+  with no `oneOf`, `anyOf`, `allOf`, `const` or `$ref`: `type` is an enum whose description has
+  one line per action, and every other field is defined once, optional, with the actions that use
+  it. A `null` in an optional field counts as left out. The action is then checked against its
+  type's own strict rule (`hostAction`, the `HostAction` union): a field the type does
+  not use, a missing one or a target that is not one element or one point fails with `invalid:`,
+  naming the action and the field, with a valid call of that type
+  (`act tap: \`text\` is not a field of tap (it takes \`target\`, \`repeat\`); leave it out. A valid
+  tap call: {"session":"hs-…","action":{"type":"tap","target":{"index":12}}}`). A field no action
+  has, or an action's field next to `session`, is an input validation error. The schema and the
+  check are the two pieces a tool that takes actions is built from (both exported from `host.ts`;
+  `hostAction` reads no session and no device), so a list of actions is an array of the same
+  object, each checked the same way. The fields and checks
+  are the planner's; the descriptions are the host's own (`HOST_ACTION_DESCRIPTIONS`,
   one per action, so a new planner action does not build without one): the planner's catalog is
   prompt text for a model that works toward a test's goal and copies `${secrets.*}` placeholders,
   and a host agent has no goal on this side and may use no placeholder. It becomes device
@@ -858,6 +895,16 @@ device, a model key or the network.
   close and SIGTERM with every device and the pool released (the fake pool logs to a file).
 - `tool-text.test.ts` checks the text an agent reads through `tools/list`: `act`'s action
   descriptions, the app-content clause, the notes on cut results, and the four hints of every tool.
+  It also holds the byte budget: the name, description and input schema of every tool together
+  (36,500 bytes) and of `act` alone (6,300) must fit, and a description that grows past it fails
+  with the size and the largest tools. Shorten the text, or raise the ceiling on purpose. Policy
+  belongs in the refusal (what was refused, why, and which opt-in in the user-level config's
+  `allow:` lifts it), not in every description.
+- `host-action.test.ts` checks the flat schema of `act`'s `action` (no union keyword; every planner
+  action type and field in it), the per-type check behind it, and the two used together on a list
+  of actions; `image-size.test.ts` reads real PNG and JPEG
+  headers; `host-screenshot.test.ts` covers the size and scale a screenshot comes with, the
+  automatic screenshot of `observe` and the lower-quality retake.
 - `mcp-spec.test.ts` maps every scenario of the spec to the tests that prove it and fails when a
   scenario or a named test is missing.
 

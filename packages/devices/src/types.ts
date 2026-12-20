@@ -228,6 +228,13 @@ export interface AppPerf {
 export interface Driver {
   readonly device: DeviceInfo;
   observe(signal?: AbortSignal): Promise<Observation>;
+  /**
+   * One observation whose screenshot is taken at JPEG `quality` (1 to 100) instead of the driver's
+   * default: for a caller with a size limit, which asks again at a lower one. The hierarchy comes
+   * with it, as in `observe` (the screen may have changed since the caller's last look). Optional:
+   * the gRPC drivers implement it (the on-device drivers take a quality with every screenshot request).
+   */
+  observeAtQuality?(quality: number, signal?: AbortSignal): Promise<Observation>;
   /** Wait until consecutive screenshots stop changing, or the cap is hit. */
   waitForStable(opts?: WaitForStableOptions): Promise<StableObservation>;
   perform(action: DriverAction, signal?: AbortSignal): Promise<void>;

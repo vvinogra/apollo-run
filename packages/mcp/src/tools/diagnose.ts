@@ -47,11 +47,10 @@ export const diagnoseTool = defineTool({
   name: 'diagnose',
   title: 'Diagnose the test setup',
   description:
-    'Check what testing on this machine needs, and say how to fix each problem: Node.js, the workspace config and env files ' +
-    '(secrets whose variable is unset), the models config and provider keys (variable names only), ' +
-    'adb, the Android SDK and emulator, Android devices (online, authorized), the driver APKs, scrcpy, Xcode, iOS simulators, ' +
-    'devicectl, the iOS runners, mitmdump, and this server\'s limits: and allow: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
-    'Read-only: runs only version and list commands. Call it first when a run or acquire_device fails for a setup reason.',
+    'Check what testing on this machine needs and say how to fix each problem: Node.js, the workspace config and env files, the ' +
+    'models config and provider keys (names only), adb and the Android SDK, devices, the driver apps, scrcpy, Xcode and ' +
+    'simulators, mitmdump, and this server\'s limits: and allow: config. Each check has a status (ok, warn, fail, skip) and a fix. ' +
+    'Read-only. Call it first when a run or acquire_device fails for a setup reason.',
   input: z.object({ platform: PlatformArg.optional().describe('Only the checks for this platform, plus the common ones') }),
   output: z.object({
     /** The version of this result's shape, the doctor report's (`apollo-run doctor --json` has the same): a new field keeps it, a breaking change increases it. */

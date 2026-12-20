@@ -87,7 +87,11 @@ test('host-agent: with no provider key or models config, acquire, observe and ac
   assert.deepEqual(observed.out.observation.screen, { width: 1080, height: 2400 });
   assert.match(observed.out.observation.elements, /"Sign in to Shop"/);
   assert.match(observed.out.observation.elements, /hint="Email"/);
-  assert.deepEqual(observed.out.screenshot, { sent: true, mimeType: 'image/png', bytes: w.drivers[0]!.snapshot().screenshot.byteLength, note: null });
+  // The session's first observation sends the screenshot without being asked, and says why. (The fake's
+  // 12-byte image has no readable header: its size and scale are left out; host-screenshot.test.ts has real ones.)
+  const { note, ...shot } = observed.out.screenshot!;
+  assert.deepEqual(shot, { sent: true, mimeType: 'image/png', bytes: w.drivers[0]!.snapshot().screenshot.byteLength, width: null, height: null, scale: null, quality: null });
+  assert.match(note ?? '', /^sent as the session's first screenshot/);
   assert.equal(images(observed.result).length, 1, 'the screenshot is an image block');
 
   const email = indexOf(observed.out.observation.elements, 'hint="Email"');
@@ -108,6 +112,7 @@ test('host-agent: with no provider key or models config, acquire, observe and ac
   const tapped = await call<Acted>(w, 'act', { session, action: { type: 'tap', target: point }, includeScreenshot: true });
   assert.equal(w.drivers[0]!.focused, 'password');
   assert.equal(tapped.out.screenshot?.sent, true);
+  assert.equal(tapped.out.screenshot?.note, null, 'a screenshot the call asked for needs no note');
   assert.equal(images(tapped.result).length, 1);
   const swiped = await call<Acted>(w, 'act', { session, action: { type: 'swipe', direction: 'up' } });
   assert.match(swiped.out.performed[0]!, /^swipe from=/);
@@ -152,18 +157,36 @@ test('host-agent: an index must be listed in the last observation and still be o
 test('host-agent: the planner\'s policy refuses other apps, clearState, leaving the app, device settings and biometrics unless the user allows them', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
-  const cases: [Record<string, unknown>, RegExp][] = [
-    [{ type: 'launch_app', appId: OTHER_APP }, /launch_app on "com\.example\.other" is not allowed: only com\.example\.shop/],
-    [{ type: 'launch_app', appId: SHOP_APP, clearState: true }, /launch_app with clearState is not allowed/],
-    [{ type: 'home' }, /home is not allowed: leaving the app/],
-    [{ type: 'set_location', lat: 1, lon: 2 }, /set_location is not allowed: device settings/],
-    [{ type: 'biometric', result: 'match' }, /biometric is not allowed/],
-    [{ type: 'deep_link', url: 'shop://cart' }, /deep_link is not allowed/],
-    [{ type: 'set_permissions', appId: SHOP_APP, permissions: [{ permission: 'camera', state: 'grant' }] }, /set_permissions is not allowed/],
+  // Each refusal says what was refused, that nothing was performed, and the one opt-in that would allow it.
+  const cases: [Record<string, unknown>, RegExp, string][] = [
+    [{ type: 'launch_app', appId: SHOP_APP, clearState: true }, /launch_app with clearState is not allowed/, 'launch_app with clearState needs the clear-state opt-in'],
+    [{ type: 'home' }, /home is not allowed: leaving the app/, 'home needs the leave-app opt-in'],
+    [{ type: 'press_key', key: 'Home' }, /press_key "Home" is not allowed: leaving the app/, 'press_key needs the leave-app opt-in'],
+    [{ type: 'set_location', lat: 1, lon: 2 }, /set_location is not allowed: device settings/, 'set_location needs the device-settings opt-in'],
+    [{ type: 'rotate', orientation: 'landscape' }, /rotate is not allowed: device settings/, 'rotate needs the device-settings opt-in'],
+    [{ type: 'biometric', result: 'match' }, /biometric is not allowed/, 'biometric needs the biometrics opt-in'],
+    [{ type: 'deep_link', url: 'shop://cart' }, /deep_link is not allowed/, 'deep_link needs the deep-links opt-in'],
+    [{ type: 'set_permissions', appId: SHOP_APP, permissions: [{ permission: 'camera', state: 'grant' }] }, /set_permissions is not allowed/, 'set_permissions needs the set-permissions opt-in'],
   ];
-  for (const [action, pattern] of cases) {
-    await refused(w, 'act', { session, action }, new RegExp(`refused by policy: ${pattern.source}.*in the allow: list of the user-level config: clear-state, .*leave-app\\)$`));
+  for (const [action, pattern, needs] of cases) {
+    const optIn = /the (\S+) opt-in$/.exec(needs)![1]!;
+    await refused(
+      w,
+      'act',
+      { session, action },
+      new RegExp(
+        `^not_allowed: refused by policy: ${pattern.source}; nothing was performed\\. ${needs}: only the user can allow it: \`${optIn}\` in the allow: list ` +
+          'of their user-level apollo config, then release_device and acquire_device again$',
+      ),
+    );
   }
+  // Another app is no opt-in of act's: the refusal says whose it is.
+  await refused(
+    w,
+    'act',
+    { session, action: { type: 'launch_app', appId: OTHER_APP } },
+    /^not_allowed: refused by policy: launch_app on "com\.example\.other" is not allowed: only com\.example\.shop; nothing was performed\. This session's app is com\.example\.shop: to drive another app, release_device and acquire_device with its app id \(an app no workspace env names needs the user's other-apps opt-in\)$/,
+  );
   assert.deepEqual(w.drivers[0]!.performed, [], 'nothing refused reached the device');
   const launched = await call<Acted>(w, 'act', { session, action: { type: 'launch_app', appId: SHOP_APP } });
   assert.deepEqual(launched.out.performed, [`launch_app appId="${SHOP_APP}"`]);
@@ -261,7 +284,10 @@ test('host-agent: host mode types no secrets: a ${secrets.*} or ${memory.*} plac
   const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   const email = indexOf(observed.out.observation.elements, 'hint="Email"');
   const refusal = (field: string, kind = 'secrets'): RegExp =>
-    new RegExp(`${field.replaceAll('.', '\\.').replaceAll('[', '\\[').replaceAll(']', '\\]')} holds a \\$\\{${kind}\\.\\*\\} placeholder: host mode does not type secrets; use a test with secrets: and run_tests; nothing was performed`);
+    new RegExp(
+      `^not_allowed: ${field.replaceAll('.', '\\.').replaceAll('[', '\\[').replaceAll(']', '\\]')} holds a \\$\\{${kind}\\.\\*\\} placeholder: host mode does not type secrets: ` +
+        'type a value you already know, or put the step in a test that uses secrets: and run it with run_tests; nothing was performed$',
+    );
   const cases: [Record<string, unknown>, RegExp][] = [
     [{ type: 'input_text', text: '${secrets.password}', target: { index: email } }, refusal('action.text')],
     [{ type: 'input_text', text: 'pw: ${secrets.not_in_the_env}' }, refusal('action.text')],
@@ -448,7 +474,7 @@ test('host-agent: touches in the system bars are refused; outside the app only b
   const session = await acquire(w);
   await call(w, 'observe', { session, includeScreenshot: false });
   const app = w.drivers[0]!;
-  const status = /is in the status bar \(above y=192: 8% of the screen height, at least 60: the observation shows no such bar\), where a drag opens the notification shade/;
+  const status = /is in the status bar \(above y=192: 8% of the screen height, at least 60: the observation shows no such bar\), where a drag opens the notification shade or quick settings; nothing was done; act inside the app's content \(leaving the app needs the user's opt-in, allow: leave-app in the user-level config\)$/;
   const nav = /is in the navigation bar or home indicator \(from y=2208: 8% of the screen height.*goes home or to the app switcher/;
   await refused(w, 'act', { session, action: { type: 'drag', target: { x: 540, y: 20 }, to: { x: 540, y: 1500 } } }, new RegExp(`a drag starting at \\(540, 20\\) ${status.source}`));
   await refused(w, 'act', { session, action: { type: 'drag', target: { x: 540, y: 2300 }, to: { x: 540, y: 1200 } } }, new RegExp(`a drag starting at \\(540, 2300\\) ${nav.source}`));
@@ -660,7 +686,7 @@ test('host-agent: act judges the foreground on a fresh observation before it per
   // The tap that focuses the field brings another app, or a system dialog, to the front: nothing is typed.
   const typed = app.performed.filter((a) => a.type === 'input_text').length;
   const cases: [string, RegExp][] = [
-    ['com.android.chrome', /^after tap target=\{.*\} the screen was observed again: the session has left its app: "com\.android\.chrome" is in the foreground.*; input_text was not performed/],
+    ['com.android.chrome', /^after tap target=\{.*\} the screen was observed again: the session has left its app: "com\.android\.chrome" is in the foreground.*; input_text was not performed \(staying outside the app needs the user's opt-in, allow: leave-app in the user-level config\)$/],
     ['android', /^after tap target=\{.*\} the screen was observed again: a system dialog \(android\) is in the foreground: only tap and back are performed on it; input_text was not performed/],
   ];
   for (const [front, pattern] of cases) {
@@ -691,7 +717,7 @@ test('host-agent: on a system dialog only tap and back; on a permission prompt o
   app.foreground = 'com.android.permissioncontroller';
   await refused(
     w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1500 } } },
-    /a permission prompt \(com\.android\.permissioncontroller\) is in the foreground: without the user's opt-in, allow: set-permissions, only back .*denying the permission.*; tap was not performed/,
+    /a permission prompt \(com\.android\.permissioncontroller\) is in the foreground: without the user's opt-in \(allow: set-permissions in the user-level config\) only back .*denying the permission.*; tap was not performed/,
   );
   assert.equal(app.performed.length, 0);
   await call(w, 'act', { session, action: { type: 'back' } });
@@ -996,7 +1022,7 @@ test('host-agent: an iOS SpringBoard alert is a system dialog: nothing is perfor
   assert.equal(shown.out.observation.leftApp, null);
   assert.equal(shown.out.observation.systemDialog, 'com.apple.springboard');
   const allow = indexOf(shown.out.observation.elements, '"Allow"');
-  const noOptIn = /a system alert \(com\.apple\.springboard\) is shown over the app, maybe a permission prompt: without the user's opt-in, allow: set-permissions, nothing is performed while it is shown \(iOS has no back that dismisses it, and a tap may grant the permission\)/;
+  const noOptIn = /a system alert \(com\.apple\.springboard\) is shown over the app, maybe a permission prompt: without the user's opt-in \(allow: set-permissions in the user-level config\) nothing is performed while it is shown \(iOS has no back that dismisses it, and a tap may grant the permission\)/;
   for (const action of [
     { type: 'tap', target: { index: allow } },
     { type: 'tap', target: { x: 196, y: 625 } },
@@ -1187,7 +1213,7 @@ test('host-agent: Android: a touch on another app\'s window over the app (a head
   const observed = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   assert.equal(observed.out.observation.leftApp, null, 'the app keeps the focus');
   const email = indexOf(observed.out.observation.elements, 'hint="Email"');
-  const heads = /lands on a window of "com\.android\.systemui" over the app \(.*"Ada: lunch\?".*: a notification, a bubble or another app's overlay\), not on com\.example\.shop; nothing was done/;
+  const heads = /lands on a window of "com\.android\.systemui" over the app \(.*"Ada: lunch\?".*: a notification, a bubble or another app's overlay\), not on com\.example\.shop; nothing was done: observe again once it is gone, or act elsewhere \(leaving the app needs the user's opt-in, allow: leave-app in the user-level config\)$/;
   await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 570 } } }, new RegExp(`a tap at \\(540, 570\\) ${heads.source}`));
   await refused(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: email } } }, heads);
   await refused(w, 'act', { session, action: { type: 'long_press', target: { x: 540, y: 300 } } }, /a long press at \(540, 300\) lands on a window of "com\.android\.systemui"/);
@@ -1317,7 +1343,7 @@ test('host-agent: a secret value under 8 characters is masked only as a whole wo
   const left = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   assert.match(left.out.observation.leftApp ?? '', /launch_app of com\.example\.shop, may follow/);
   await refused(w, 'act', { session, action: { type: 'tap', target: { x: 540, y: 1000 } } }, /not com\.example\.shop; only back, or launch_app of com\.example\.shop, may follow/);
-  await refused(w, 'act', { session, action: { type: 'launch_app', appId: OTHER_APP } }, /this session's apps: com\.example\.shop;/);
+  await refused(w, 'act', { session, action: { type: 'launch_app', appId: OTHER_APP } }, /This session's app is com\.example\.shop:/);
 
   // In a message the package names are kept, and the text around them is masked.
   const packages = new Set([SHOP_APP, 'com.android.systemui']);
@@ -1445,7 +1471,7 @@ test('logs: the app\'s lines since the last act, its crash, masked; other proces
   const { out: none } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(none.lines, []);
 
-  await refused(w, 'logs', { session, scope: 'all' }, /leave-app or other-apps opt-in/);
+  await refused(w, 'logs', { session, scope: 'all' }, /^not_allowed: refused by policy: every app's log lines need the leave-app or other-apps opt-in \(in the allow: list of the user-level config\); scope "app" returns com\.example\.shop's lines$/);
   const file = logs.file()!;
   await call(w, 'release_device', { session });
   assert.equal(logs.stopped(), 1);
@@ -1744,7 +1770,7 @@ test('install_app: installs a workspace build or the env app_file as the session
   assert.equal(other.isError, true);
   assert.match(text(other), /not the expected com\.example\.shop/);
   await refused(w, 'install_app', { session, file: '../outside.apk' }, /must stay inside/);
-  await refused(w, 'install_app', { session, file: 'build/app.apk', clearState: true }, /clear-state opt-in/);
+  await refused(w, 'install_app', { session, file: 'build/app.apk', clearState: true }, /^not_allowed: refused by policy: clearState wipes the app's data, which needs the clear-state opt-in \(in the allow: list of the user-level config\); nothing was installed: leave clearState out to install over the app's data$/);
   await refused(w, 'install_app', { session, file: 'build/missing.apk' }, /does not exist/);
   await call(w, 'release_device', { session });
 

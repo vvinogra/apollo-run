@@ -70,6 +70,7 @@ import {
 } from '@apollo-run/report-web';
 import { openInside, PathEscapeError, REDACTED, safeJoin, secretForms } from '@apollo-run/security';
 import { z } from 'zod';
+import { imageScale, imageSize, imageType } from './image-size.js';
 import { RUN_ID, RUNS_DIR } from './runs.js';
 
 /** The run id that names the last `apollo-run run` started from the workspace root (CLI_ARTIFACTS_DIR). */
@@ -204,6 +205,11 @@ export const TraceStepDetail = z.object({
       inline: z.boolean(),
       /** Its size, once read. */
       bytes: z.number().int().nullable(),
+      /** The pixel size of the image sent inline, read from its header; null when not sent or not readable. */
+      width: z.number().int().nullable(),
+      height: z.number().int().nullable(),
+      /** What turns a position in the image sent inline into the units of observation.screen and the elements' bounds (image-size.ts imageScale); null when unknown. */
+      scale: z.number().nullable(),
       /** Why it was not sent inline, when asked for. */
       note: z.string().nullable(),
     })
@@ -1192,12 +1198,6 @@ function observationSummary(obs: Rec): NonNullable<TraceStepDetail['observation'
   return { foregroundApp, screen: screenSize(observation) ?? null, elements, omittedElements: formatted.omitted };
 }
 
-function imageType(data: Buffer): TraceImage['mimeType'] | undefined {
-  if (data.length >= 4 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'image/png';
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
-  return undefined;
-}
-
 async function stepDetail(
   s: TimelineStep,
   why: TraceStepDetail['why'],
@@ -1209,14 +1209,24 @@ async function stepDetail(
   withheld: string | undefined,
 ): Promise<{ detail: TraceStepDetail; image?: TraceImage }> {
   const obs = lastObservation(records, s.index);
+  const observation = obs ? observationSummary(obs) : null;
   const shot = s.shots.at(-1);
   let image: TraceImage | undefined;
   let screenshot: TraceStepDetail['screenshot'] = null;
   if (shot && 'omitted' in shot) {
-    screenshot = { path: null, omitted: true, inline: false, bytes: null, note: includeScreenshot ? 'the run left it out: a secret or remembered value may have been on screen' : null };
+    screenshot = {
+      path: null,
+      omitted: true,
+      inline: false,
+      bytes: null,
+      width: null,
+      height: null,
+      scale: null,
+      note: includeScreenshot ? 'the run left it out: a secret or remembered value may have been on screen' : null,
+    };
   } else if (shot) {
     const parts = [...attemptDir(attempt).split('/'), shot.file];
-    screenshot = { path: `${run.rel}/${parts.join('/')}`, omitted: false, inline: false, bytes: null, note: null };
+    screenshot = { path: `${run.rel}/${parts.join('/')}`, omitted: false, inline: false, bytes: null, width: null, height: null, scale: null, note: null };
     if (includeScreenshot && withheld !== undefined) {
       screenshot.note = withheld;
     } else if (includeScreenshot) {
@@ -1229,6 +1239,11 @@ async function stepDetail(
         else {
           image = { data: read.data, mimeType };
           screenshot.inline = true;
+          // An agent that reads a position off the image needs its size, and the factor to the recorded screen's units.
+          const size = imageSize(read.data);
+          screenshot.width = size?.width ?? null;
+          screenshot.height = size?.height ?? null;
+          screenshot.scale = imageScale(observation?.screen, size) ?? null;
         }
       } catch (err) {
         screenshot.note = `not sent inline: ${whyUnreadable(err)}`;
@@ -1256,7 +1271,7 @@ async function stepDetail(
       message: clip(a.message, TEXT.reason),
     })),
     omittedAssertions: Math.max(0, s.assertions.length - MAX_STEP_ASSERTIONS),
-    observation: obs ? observationSummary(obs) : null,
+    observation,
     screenshot,
   };
   return { detail, ...(image ? { image } : {}) };

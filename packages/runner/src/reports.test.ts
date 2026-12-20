@@ -530,12 +530,12 @@ test('summary.json: deterministic run data from the same input, no step text', (
   ];
   const limits = { timeoutMs: 1000, maxCostUsd: 1, maxActionsPerStep: 1, maxActionsPerTest: 1 };
   const budget = runBudgetReport(tests.map((t) => testBudgetReport(t, limits)), { maxCostUsd: Number.POSITIVE_INFINITY });
-  const input = { ...run(tests, { notStarted: [{ testId: 'later', notStarted: 'cancelled' as const }], filePathPrefix: 'e2e' }), budget };
+  const input = { ...run(tests, { notStarted: [{ testId: 'later', notStarted: 'cancelled' as const }], filePathPrefix: 'e2e' }), budget, exitCode: 4 as const };
   const json = runSummaryJson(input);
   assert.equal(JSON.stringify(json), JSON.stringify(runSummaryJson(structuredClone(input))));
   assert.ok(!JSON.stringify(json).includes('must not appear'));
   assert.deepEqual({ ...json, tests: undefined }, {
-    schemaVersion: 1, suiteName: 'apollo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
+    schemaVersion: 2, outcome: 'stopped', exitCode: 4, suiteName: 'apollo', startedAt: '2026-12-13T10:00:00Z', durationMs: 5000,
     totals: { tests: 4, passed: 1, flaky: 1, failed: 1, errors: 1, skipped: 1, platformSkipped: 0 },
     costUsd: 0.36, cache: null, tests: undefined, problems: [], budget: { costUsd: budget.cost.used, limitUsd: null, exceeded: false, actionsUsed: budget.actionsUsed },
   });

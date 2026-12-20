@@ -39,7 +39,7 @@ export const listDevicesTool = defineTool({
   description:
     'List the Android devices and emulators (adb) and iOS simulators and devices this machine can test on, with their state ' +
     '(ready, offline, unauthorized, booting, shutdown, ...) and whether a run or the host session of this server is using them. ' +
-    'Read-only. Pass a ready device\'s id to acquire_device, or to run_test as device.',
+    'Read-only. Pass a ready device\'s id to acquire_device, or to run_tests as device.',
   input: z.object({ platform: PlatformArg.optional().describe('Only devices of this platform') }),
   output: z.object({
     devices: z.array(
@@ -51,7 +51,7 @@ export const listDevicesTool = defineTool({
         inUse: z.enum(['run', 'host']).nullable(),
       }),
     ),
-    hostSession: z.object({ session: z.string(), deviceId: z.string() }).nullable(),
+    hostSession: z.object({ session: z.string(), device: z.string() }).nullable(),
   }),
   hints: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
@@ -72,7 +72,7 @@ export const listDevicesTool = defineTool({
           stateReason: d.stateReason ?? null,
           inUse: host?.device.id === d.id ? ('host' as const) : leased.has(d.id) ? ('run' as const) : null,
         })),
-      hostSession: host ? { session: host.id, deviceId: host.device.id } : null,
+      hostSession: host ? { session: host.id, device: host.device.id } : null,
     };
   },
 });
@@ -88,10 +88,10 @@ export const acquireDeviceTool = defineTool({
     'the user allowed other-apps or leave-app; any other app, and system apps and browsers even when an env names them, are refused ' +
     'unless the user allowed it (other-apps, in the allow: list of the user-level config). `env` names the workspace env whose app: is the default app (default: dev, ' +
     'or the only env). Host mode types no secrets: act refuses ${secrets.*} and ${memory.*} placeholders (secrets are for tests: ' +
-    'run_test). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
+    'run_tests). The device is released by release_device, after 10 minutes without an observe or act call, or when the server stops.',
   input: z.object({
     platform: PlatformArg.optional().describe('Lease a device of this platform'),
-    deviceId: DeviceIdArg.optional(),
+    device: DeviceIdArg.optional(),
     app: z
       .string()
       .min(3)
@@ -151,7 +151,7 @@ export const acquireDeviceTool = defineTool({
     const s = await ctx.runs.host.acquire(
       {
         ...(input.platform ? { platform: input.platform } : {}),
-        ...(input.deviceId ? { deviceId: input.deviceId } : {}),
+        ...(input.device ? { deviceId: input.device } : {}),
         ...(input.app ? { app: input.app } : {}),
         ...(input.env ? { env: input.env } : {}),
         ...(input.captureNetwork ? { captureNetwork: true } : {}),
@@ -195,7 +195,7 @@ export const releaseDeviceTool = defineTool({
   output: z.object({
     session: z.string(),
     /** The device given back now; null when the session had already ended. */
-    deviceId: z.string().nullable(),
+    device: z.string().nullable(),
     /** Why the session had already ended (idle, server shutdown, an earlier release), else null. */
     alreadyEnded: z.string().nullable(),
     /** What the user must undo by hand (a real iPhone's Wi-Fi proxy); absent when nothing. */
@@ -204,7 +204,7 @@ export const releaseDeviceTool = defineTool({
   hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   async run(input, ctx) {
     const { deviceId, alreadyEnded, reminder } = await ctx.runs.host.release(input.session);
-    return { session: input.session, deviceId, alreadyEnded, ...(reminder ? { reminder } : {}) };
+    return { session: input.session, device: deviceId, alreadyEnded, ...(reminder ? { reminder } : {}) };
   },
 });
 
@@ -256,7 +256,7 @@ export const actTool = defineTool({
     'a heads-up notification (the keyboard is fine). With a keyboard up, a swipe stays above it, or is refused when too little of its ' +
     'target is above it (hide_keyboard first). input_text with a target taps the field, observes again ' +
     'and types only if that still holds. Host mode types no secrets: any ${secrets.*} or ${memory.*} placeholder in the action is ' +
-    'refused and nothing is performed (type only values you already know; secrets are for tests: run_test). Returns what was ' +
+    'refused and nothing is performed (type only values you already know; secrets are for tests: run_tests). Returns what was ' +
     'performed, any device error and a fresh observation (its screenshot only with includeScreenshot). Needs no model or API key; a ' +
     'call is cancelled after 60 s, and the next call waits briefly for its device action, else is refused.',
   input: z.object({

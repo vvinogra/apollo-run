@@ -1,7 +1,7 @@
 /**
  * @apollo-run/mcp: the apollo-run MCP server (stdio). `createServer` builds a server with every tool
  * in the registry; `runStdio` serves it on stdin/stdout; the `apollo-mcp` bin wires both to the
- * process. Tools so far: `version`, `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`,
+ * process. Tools so far: `version`, `list_tests`, `run_tests`, `get_run`, `stop_run`,
  * `inspect_trace`, and host-agent `list_devices`, `acquire_device`, `observe`, `act`, `release_device`
  * (no API key needed), and `diagnose` (what the machine lacks, with fixes).
  */
@@ -32,8 +32,7 @@ export {
   listTestsTool,
   observeTool,
   releaseDeviceTool,
-  runSuiteTool,
-  runTestTool,
+  runTestsTool,
   stopRunTool,
   versionTool,
 } from './tools/index.js';
@@ -151,6 +150,7 @@ export {
   type Redactor,
 } from './redaction.js';
 export { PACKAGE_INFO, type PackageInfo } from './package-info.js';
+export { errorCode, TOOL_ERROR_CODES, ToolError, type ToolErrorCode } from './errors.js';
 /** The `apollo-mcp` process (`apollo-run mcp serve`): owns stdio, signals and the exit. */
 export { EXIT_CRASH, FLUSH_TIMEOUT_MS, main as serveMcpProcess, type MainOptions } from './main.js';
 export * from './install/index.js';

@@ -31,11 +31,11 @@ curl -fsS "http://127.0.0.1:$PORT/health" > /dev/null
 status=0
 (
   cd "$ROOT/examples/e2e-android"
-  APOLLO_ALLOW_HELPER_INSTALL=1 node "$ROOT/packages/cli/dist/bin.js" run \
+  node "$ROOT/packages/cli/dist/bin.js" run \
     --models "$ROOT/scripts/e2e/models.yaml" \
     --artifacts "$ARTIFACTS/run" \
     --device "$SERIAL" --platform android \
-    --profile flash --no-cache \
+    --profile flash --cache off \
     --max-cost-usd 1 --max-run-cost-usd 1 --timeout-s 300
 ) || status=$?
 

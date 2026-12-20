@@ -271,7 +271,7 @@ def _role_models() -> dict[str, str]:
 def _models_yaml(default: str, roles: dict[str, str]) -> str:
   """The apollo models config the harness writes when no --models_file is given."""
   # 120 s per call: 60 s planner calls timed out now and then and ended the task.
-  lines = ['models:', f'  default: {json.dumps(default)}', '  timeoutMs: 120000', '  retry: { maxAttempts: 3 }']
+  lines = ['models:', f'  default: {json.dumps(default)}', '  timeout_ms: 120000', '  retry: { max_attempts: 3 }']
   if roles:
     lines.append('  roles:')
     lines += [f'    {role}: {{ model: {json.dumps(model)} }}' for role, model in roles.items()]
@@ -344,7 +344,7 @@ def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path,
       '--artifacts', str(artifacts),
       '--device', serial, '--platform', 'android',
       '--profile', _PROFILE.value,
-      '--no-cache',
+      '--cache', 'off',
       '--retries', '0',
       '--max-actions', str(max_actions),
       '--timeout-s', str(timeout_s),

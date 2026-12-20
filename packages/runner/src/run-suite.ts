@@ -15,7 +15,7 @@ import {
   type TestBudget,
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
-import { EXIT_FAILED, EXIT_INFRA, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
+import { EXIT_FAILED, EXIT_OK, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportSkipped, type ReportTest, type RunSummaryJson } from './reports.js';
 import { redactDeep, TestMemory } from './memory.js';
 import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
@@ -77,7 +77,7 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * Tests the plan skipped for the run's platform (`skipped`, planRun's) never run: the reports list
  * them as skipped, after the tests that did not start, with their reason scrubbed with the vault
  * (it quotes the test file), and they never change the exit code. A run whose every test was
- * skipped so has no tests: exit 2, as an empty suite.
+ * skipped so has no tests: exit 2 or 3, by the problem that says why (exit-codes.ts).
  *
  * Per-test artifacts live in `<artifactsDir>/tests/<id>` (the id's `/` are subdirectories), apart
  * from the run's report files; a retry's in `<artifactsDir>/attempts/<n>/<id>` (n = 2, 3, ...), a
@@ -105,7 +105,7 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * budget, a reused id or a duplicate test id make that test `error` with reason `infra`; an acquire
  * that fails because the run was cancelled makes it not started. A SinkError keeps the test's
  * result and adds a `sink` problem; a failing `release` adds a `device` problem; a failing report
- * write adds a `reports` problem. Each problem is exit 2. `problems` lists the run's own (the
+ * write adds a `reports` problem. Each problem is exit 2 or 3 (exit-codes.ts). `problems` lists the run's own (the
  * caller's `problems`, then `config`) first, then each test's in suite order (also with shards),
  * then `reports`. An invalid run budget config adds a
  * `config` problem and runs nothing (every test is `infra`).
@@ -697,7 +697,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
         }
         ran.push(attempt.result);
         done.push({ saved: attempt.saved, artifacts: [...attempt.artifacts] });
-        if (n > 1 && testExitCode(attempt.result) === EXIT_INFRA) {
+        if (n > 1 && ![EXIT_OK, EXIT_FAILED].includes(testExitCode(attempt.result))) {
           // Not a verdict on the test (cancel, run cost limit, driver or model error): the failed
           // result stands, like a retry that could not start, and the run is incomplete. The
           // problem's message also goes in the test's rerun failures, so the reports say why the
@@ -708,7 +708,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
             ? 'was cancelled, the failed result stands'
             : runLimit ? 'was stopped by the run cost limit, the failed result stands' : `ended in an error, the failed result stands: ${r.message}`;
           retryStop = { message: scrub(`retry ${n - 1} of test ${test.id} ${what}`), runLimit };
-          slots[i]!.problems.push({ kind: 'retry', testId: test.id, message: retryStop.message });
+          slots[i]!.problems.push({ kind: 'retry', testId: test.id, message: retryStop.message, exitCode: testExitCode(r) });
           break;
         }
         kept = ran.length - 1;
@@ -768,6 +768,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       durationMs: clock.now() - startedAt,
       ...(input.filePathPrefix !== undefined ? { filePathPrefix: input.filePathPrefix } : {}),
       budget,
+      // What the run's exit code is unless writing these reports fails.
+      exitCode: exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false }),
     };
     const summary = runSummaryJson(reportRun);
     let reports: RunSuiteResult['reports'];

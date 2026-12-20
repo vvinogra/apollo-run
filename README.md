@@ -54,12 +54,11 @@ The package ships the Android driver and the iOS simulator runner, so there is n
 **2. Set up your project**, from your app's repository:
 
 ```bash
-apollo-run init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo-run init --model anthropic/claude-sonnet-5-5   # in your app's repository
 export ANTHROPIC_API_KEY=...            # the key for the provider you picked
-export APOLLO_ALLOW_HELPER_INSTALL=1    # lets apollo install its driver on the device
 ```
 
-`init` creates `.apollo/env/dev.yaml` (your app) and `.apollo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/apollo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.apollo/cache/` to your `.gitignore`.
+`init` finds your app's Android application id and iOS bundle id in the project (native, Flutter or React Native; `--android` and `--ios` set them by hand), then creates `.apollo/env/dev.yaml` (your app) and `.apollo/tests/smoke/app-opens.yaml` (a first test), and saves the model in `~/.config/apollo/config.yaml` (or under `$XDG_CONFIG_HOME`). It never overwrites a file. Add `artifacts/` and `.apollo/cache/` to your `.gitignore`.
 
 Install your app on the device yourself, or set `app_file:` in `dev.yaml` to your APK or app build. apollo then installs it before the first test, and the replay cache starts working.
 
@@ -124,7 +123,7 @@ apollo-run mcp install --client cursor --dry-run           # show the change fir
 
 This adds an `apollo` entry to your agent's user config and keeps every other entry. It backs the file up first, and running it again changes nothing. Restart the agent afterwards.
 
-**The environment:** set `APOLLO_ALLOW_HELPER_INSTALL=1` (and, for mode 1 below, your provider key) in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo-run mcp install` keeps an `env` you add to the entry.
+**The environment:** for mode 1 below, set your provider key in the entry's `env`. Many agents don't pass your shell's exports on to MCP servers, and an app started from the dock never sees them. A key in `env` is stored in plain text in that config file (for example `~/.claude.json`). If you'd rather not, use mode 2, which needs no key. `apollo-run mcp install` keeps an `env` you add to the entry.
 
 Install apollo globally for this (`npm install -g apollo-run`), not through `npx`: the entry points at the installed copy, and a copy `npx` cached can be removed later.
 
@@ -135,8 +134,7 @@ Install apollo globally for this (`npm install -g apollo-run`), not through `npx
   "mcpServers": {
     "apollo": {
       "command": "/usr/local/bin/node",
-      "args": ["/usr/local/lib/node_modules/apollo-run/dist/bin.js", "mcp", "serve"],
-      "env": { "APOLLO_ALLOW_HELPER_INSTALL": "1" }
+      "args": ["/usr/local/lib/node_modules/apollo-run/dist/bin.js", "mcp", "serve"]
     }
   }
 }
@@ -148,7 +146,7 @@ VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_serve
 
 | Mode | Tools | What happens |
 | --- | --- | --- |
-| **1. Run YAML tests** | `list_tests`, `run_test`, `run_suite`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then apollo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
+| **1. Run YAML tests** | `list_tests`, `run_tests`, `get_run`, `stop_run`, `inspect_trace` | Your agent writes or edits tests, then apollo's agent runs them with your model, within your budgets. `inspect_trace` shows a failed attempt step by step with screenshots, so the agent can fix the test or the app. |
 | **2. Drive the device itself** (host mode) | `list_devices`, `acquire_device`, `observe`, `act`, `release_device` | Your coding agent uses its own model to tap through the app: it reproduces a bug, explores a screen or checks a fix. No apollo API key or budget is needed. |
 | Host-mode debugging | `logs`, `ui_tree`, `network`, `install_app`, `save_as_test` | Read the app's own log lines and crashes, the full view tree and the app's HTTP requests; install a new build; save what the agent did as a YAML test. |
 | Both | `diagnose`, `version` | `diagnose` checks the machine and says how to fix each problem. |
@@ -161,7 +159,7 @@ VS Code uses `servers` instead of `mcpServers`, and Codex uses TOML (`[mcp_serve
 2. `logs` returns the stack trace, `network` shows the server's reply, and the agent finds the cause in the code.
 3. `save_as_test` writes `.apollo/tests/checkout/promo-code.yaml` from the steps it took.
 4. It fixes the code, rebuilds, `install_app`, repeats the steps and checks the screen and the log.
-5. `release_device`, then `run_test` on the new test: it passes, and it runs in CI from now on.
+5. `release_device`, then `run_tests` on the new test: it passes, and it runs in CI from now on.
 
 The full walkthrough, with the tool calls, is in [docs/mcp.md](docs/mcp.md#example-from-a-bug-report-to-a-tested-fix).
 
@@ -176,7 +174,7 @@ The full walkthrough, with the tool calls, is in [docs/mcp.md](docs/mcp.md#examp
 
 [docs/mcp.md](docs/mcp.md#why-not-let-the-agent-run-adb-or-simctl-itself) compares the two point by point, and covers setup per client and what you control.
 
-Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. Host mode never types secrets: tests that log in run through `run_test`. See [packages/mcp/README.md](packages/mcp/README.md) for every tool's arguments and limits.
+Opt-ins such as clearing app data or answering Face ID prompts come only from your user config's `allow:` list, never from the agent. Host mode never types secrets: tests that log in run through `run_tests`. See [packages/mcp/README.md](packages/mcp/README.md) for every tool's arguments and limits.
 
 ## How it compares
 

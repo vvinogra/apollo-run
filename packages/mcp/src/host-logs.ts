@@ -239,7 +239,7 @@ function maskKeyValues(text: string): string {
  */
 export class HostLogCapture {
   /** File offsets: where the last act began, and where the last logs call ended. */
-  readonly marks = { act: 0, logs: 0 };
+  readonly marks = { act: 0, read: 0 };
   /** The app's process ids and (iOS) process names learned so far, and the offset scanned up to. */
   readonly learned = { pids: new Set<number>(), processes: new Set<string>(), scanned: 0 };
   /** The driver's start call, which may still run after a start that timed out. */
@@ -379,7 +379,7 @@ export class HostLogCapture {
 }
 
 export interface LogQuery {
-  since: 'session' | 'last_act' | 'last_logs';
+  since: 'session' | 'last_act' | 'last_read';
   scope: 'app' | 'all';
   minLevel?: LogLevel;
   /** Case-insensitive substring a returned line must hold (after masking). */

@@ -1,4 +1,4 @@
-// Review fixes of the host debugging tools: export_report holds the session for the whole export and
+// Review fixes of the host debugging tools: export_bug_report holds the session for the whole export and
 // leaves the agent's last observation alone, marks requests network_fault made; wait_for reads
 // requests at the normal poll; recordings see secrets wait_for polls show, their length cap stop is
 // tracked, and a recorder that did not stop at release resets the device.
@@ -70,13 +70,13 @@ async function captured(t: Parameters<typeof world>[0], userConfig?: string): Pr
   return { w, send, host: new URL(base).host };
 }
 
-test('export_report: requests a network_fault rule failed are marked injected, and the active rules are listed', async (t) => {
+test('export_bug_report: requests a network_fault rule failed are marked injected, and the active rules are listed', async (t) => {
   const { w, send, host } = await captured(t, 'allow: [network-faults]\n');
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
   await call(w, 'network_fault', { session, rules: [{ match: `${host}/checkout`, method: 'POST', status: 500 }, { match: `${host}/feed`, drop: true, delayMs: 10 }] });
   assert.equal(await send('POST', '/checkout'), 500);
   assert.equal(await send('GET', '/missing'), 404);
-  const { out } = await call<Reported>(w, 'export_report', { session, title: 'Faults', file: 'faults.md' });
+  const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'Faults', file: 'faults.md' });
   assert.deepEqual(out.sections.filter((s) => /request|fault/i.test(s)), ['Failed requests', 'Network faults']);
   const md = await readFile(path.join(w.root, out.file), 'utf8');
   assert.match(md, /\| Time \| Method \| URL \| Status \| ms \| Faulted \|/);
@@ -88,13 +88,13 @@ test('export_report: requests a network_fault rule failed are marked injected, a
   await call(w, 'release_device', { session });
 });
 
-test('export_report: its observation leaves the agent\'s last one: act indices and observe changes are as before the export', async (t) => {
+test('export_bug_report: its observation leaves the agent\'s last one: act indices and observe changes are as before the export', async (t) => {
   const w = await world(t, {}, { app: bannerApp });
   const session = await acquire(w);
   const { out: first } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   const oldGamma = indexOf(first.observation.elements, 'Gamma');
   w.drivers[0]!.data.banner = 'New offer';
-  await call(w, 'export_report', { session, title: 'Banner', file: 'banner.md' });
+  await call(w, 'export_bug_report', { session, title: 'Banner', file: 'banner.md' });
   // The report saw the banner, the agent did not: an index only the new screen lists is refused.
   await refused(w, 'act', { session, action: { type: 'tap', target: { index: oldGamma + 1 } } }, /not listed in the last observation/);
   const { out } = await call<Changed>(w, 'observe', { session, includeScreenshot: false, changes: true });
@@ -105,7 +105,7 @@ test('export_report: its observation leaves the agent\'s last one: act indices a
   await call(w, 'release_device', { session });
 });
 
-test('export_report: holds the session for the whole export, so another call (or export) meanwhile is refused as busy with export_report', async (t) => {
+test('export_bug_report: holds the session for the whole export, so another call (or export) meanwhile is refused as busy with export_bug_report', async (t) => {
   let block: Promise<void> | undefined;
   let blocked = 0;
   let open: (() => void) | undefined;
@@ -127,9 +127,9 @@ test('export_report: holds the session for the whole export, so another call (or
   block = new Promise<void>((resolve) => {
     open = resolve;
   });
-  const pending = call<Reported>(w, 'export_report', { session, title: 'Held', file: 'held.md' });
+  const pending = call<Reported>(w, 'export_bug_report', { session, title: 'Held', file: 'held.md' });
   await until('the report\'s observation', () => blocked === 1);
-  await refused(w, 'export_report', { session, title: 'Again', file: 'again.md' }, /is busy with export_report/);
+  await refused(w, 'export_bug_report', { session, title: 'Again', file: 'again.md' }, /is busy with export_bug_report/);
   await refused(w, 'act', { session, action: { type: 'back' } }, /is busy/);
   block = undefined;
   open!();
@@ -172,12 +172,12 @@ test('record: a secret value a wait_for poll sees while recording marks the reco
     },
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, action: 'start' });
+  await call(w, 'record', { session, command: 'start' });
   w.drivers[0]!.data.secret = true;
   const { out } = await call<Waited>(w, 'wait_for', { session, element: 'Done', timeoutS: 5 });
   assert.equal(out.matched, true);
   assert.doesNotMatch(out.observation.elements, /Code/);
-  const { out: stopped } = await call<{ warnings: string[] }>(w, 'record', { session, action: 'stop' });
+  const { out: stopped } = await call<{ warnings: string[] }>(w, 'record', { session, command: 'stop' });
   assert.equal(stopped.warnings.length, 1);
   assert.match(stopped.warnings[0]!, /a secret value was on screen during this recording/);
   await call(w, 'release_device', { session });
@@ -200,7 +200,7 @@ test('record: the length cap\'s driver stop is tracked: the next call waits for 
       }),
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, action: 'start', maxS: 1 });
+  await call(w, 'record', { session, command: 'start', maxDurationS: 1 });
   await until('the length cap', () => stops === 1);
   await refused(w, 'observe', { session, includeScreenshot: false }, /still running on the device \(record stop at the length cap/);
   finish!();
@@ -227,7 +227,7 @@ test('release: a recorder whose stop does not return in time resets the device i
       }),
   });
   const session = await acquire(w);
-  await call(w, 'record', { session, action: 'start' });
+  await call(w, 'record', { session, command: 'start' });
   await call(w, 'release_device', { session });
   assert.deepEqual(w.resets, [w.drivers[0]], 'the recorder may still run: the device is reset');
   finish!();

@@ -1,7 +1,7 @@
 import { lstat, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { loadProvidersConfig, type Env, type ProvidersConfig } from '@apollo-run/providers';
+import { fileSpelling, loadProvidersConfig, modelsConfigFromFile, type Env, type ProvidersConfig } from '@apollo-run/providers';
 import { APOLLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@apollo-run/spec';
 
 /**
@@ -153,10 +153,10 @@ export async function isFile(p: string): Promise<boolean> {
 const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
- * Top-level sections of the user-level config that belong to other tools, not to the models config:
- * `mcp:` holds the MCP server's run limits (@apollo-run/mcp).
+ * Top-level sections of the user-level config that are not models config: `limits:` holds the run
+ * limits of `apollo-run run` and the MCP server (loadUserLimits).
  */
-export const OTHER_CONFIG_SECTIONS: readonly string[] = ['mcp'];
+export const OTHER_CONFIG_SECTIONS: readonly string[] = ['limits'];
 
 /**
  * The `models:` section of a file; with `wholeFileFallback`, a file without one is the section
@@ -176,9 +176,9 @@ export async function loadModelsConfig(opts: LoadModelsConfigOptions): Promise<{
   const load = async (file: string, trusted: boolean, kind: ModelsConfigSourceKind, wholeFile: boolean, otherKeys: readonly string[] = []) => {
     const raw = await readModelsSection(file, wholeFile, otherKeys);
     try {
-      return { config: loadProvidersConfig(raw, opts.env, { trusted }), source: { kind, file, trusted } };
+      return { config: loadProvidersConfig(modelsConfigFromFile(raw), opts.env, { trusted }), source: { kind, file, trusted } };
     } catch (err) {
-      throw new Error(`${file}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      throw new Error(`${file}: ${fileSpelling(err instanceof Error ? err.message : String(err))}`, { cause: err });
     }
   };
   const from: WorkspaceFrom = { cwd: opts.cwd, ...(opts.home !== undefined ? { home: opts.home } : {}) };

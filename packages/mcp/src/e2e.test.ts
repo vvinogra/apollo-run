@@ -29,8 +29,8 @@ const POSIX_SIGNALS = { ...TIMEOUT, skip: process.platform === 'win32' && 'no PO
 
 /** Every tool a host sees, in order (BUILTIN_TOOLS is checked against it too). */
 const EXPECTED_TOOLS = [
-  'version', 'list_tests', 'run_test', 'run_suite', 'get_run', 'stop_run', 'inspect_trace',
-  'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_report', 'network_fault', 'app_state', 'perf', 'diagnose',
+  'version', 'list_tests', 'run_tests', 'get_run', 'stop_run', 'inspect_trace',
+  'list_devices', 'acquire_device', 'observe', 'act', 'release_device', 'logs', 'save_as_test', 'ui_tree', 'network', 'install_app', 'wait_for', 'record', 'export_bug_report', 'network_fault', 'app_state', 'perf', 'diagnose',
 ];
 
 const FILES: Record<string, string> = {
@@ -219,7 +219,7 @@ test('stdio e2e: initialize, tools/list with strict schemas, version and list_te
     assert.equal(typeof tool.annotations?.readOnlyHint, 'boolean', `${tool.name}: hints`);
   }
   const byName = Object.fromEntries(tools.map((x) => [x.name, x]));
-  assert.deepEqual(byName.run_test!.inputSchema.required, ['tests']);
+  assert.equal(byName.run_tests!.inputSchema.required, undefined);
   assert.deepEqual(byName.inspect_trace!.inputSchema.required, ['runId', 'testId']);
   assert.deepEqual(byName.act!.inputSchema.required, ['session', 'action']);
 
@@ -244,10 +244,10 @@ test('stdio e2e: initialize, tools/list with strict schemas, version and list_te
   assertNoSecret(s);
 });
 
-test('stdio e2e: run_suite returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline', TIMEOUT, async (t) => {
+test('stdio e2e: run_tests returns a run id at once, get_run polls it to done, inspect_trace picks the failing step and sends its screenshot inline', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  const { out: started } = await call<RunStatus>(s, 'run_suite', { suite: 'smoke' });
+  const { out: started } = await call<RunStatus>(s, 'run_tests', { suite: 'smoke' });
   assert.match(started.runId, RUN_ID);
   assert.equal(started.state, 'running', 'it returns before the run ends');
   assert.equal(started.exitCode, null);
@@ -300,7 +300,7 @@ test('stdio e2e: run_suite returns a run id at once, get_run polls it to done, i
 test('stdio e2e: a step that typed a secret: its screenshot is withheld and the value is in no result', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  const { out: started } = await call<RunStatus>(s, 'run_test', { tests: ['secret'] });
+  const { out: started } = await call<RunStatus>(s, 'run_tests', { tests: ['secret'] });
   const status = await untilDone(s, started.runId);
   assert.equal(status.outcome, 'passed', JSON.stringify(status.tests));
   const { out: trace, result } = await call<TraceResult>(s, 'inspect_trace', { runId: status.runId, testId: 'secret', step: 0, includeScreenshot: true });
@@ -317,7 +317,7 @@ test('stdio e2e: a step that typed a secret: its screenshot is withheld and the 
 test('stdio e2e: an unknown argument is a tool error and the tool does not run', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  await refused(s, 'run_test', { tests: ['pass'], allow: { other_apps: true } }, /allow|nrecognized|unknown/i);
+  await refused(s, 'run_tests', { tests: ['pass'], allow: { other_apps: true } }, /allow|nrecognized|unknown/i);
   await refused(s, 'version', { verbose: true }, /verbose|nrecognized|unknown/i);
   await refused(s, 'acquire_device', { app: SHOP_APP, force: true }, /force|nrecognized|unknown/i);
   // Nothing ran: no run, no device, no run dir.
@@ -331,12 +331,12 @@ test('stdio e2e: an unknown argument is a tool error and the tool does not run',
 test('stdio e2e: stop_run ends a long run cancelled: the step ends, the reports are written, the device is released', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  const { out: started } = await call<RunStatus>(s, 'run_test', { tests: ['slow', 'pass'] });
+  const { out: started } = await call<RunStatus>(s, 'run_tests', { tests: ['slow', 'pass'] });
   const running = await untilRun(s, started.runId, 'the slow step to run', (x) => x.progress.running.length > 0);
   assert.deepEqual(running.progress.running.map((r) => [r.id, r.step, r.text]), [['slow', 0, 'Wait for the slow screen']]);
   const { out: stopped } = await call<RunStatus>(s, 'stop_run', { runId: started.runId, waitS: 10 });
   assert.equal(stopped.state, 'done');
-  assert.equal(stopped.outcome, 'cancelled');
+  assert.equal(stopped.outcome, 'stopped');
   assert.deepEqual(stopped.tests.map((x) => [x.id, x.status]), [['slow', 'error'], ['pass', 'skipped']], 'no other test started');
   assert.ok(stopped.reports && existsSync(path.join(ws.root, stopped.reports.json)), 'the reports are written');
   assert.deepEqual(s.pool().map((e) => e.event), ['createPool', 'acquire', 'release'], 'the device is released, the pool kept');
@@ -408,15 +408,15 @@ test('stdio e2e: host mode drives the fake device with no model: acquire, observ
 
   // Host mode types no secrets: refused before anything reaches the device.
   const pin = indexOf(tapped.observation.elements, 'hint="PIN"');
-  await refused(s, 'act', { session, action: { type: 'input_text', text: '${secrets.pin}', target: { index: pin } } }, /run_test/);
+  await refused(s, 'act', { session, action: { type: 'input_text', text: '${secrets.pin}', target: { index: pin } } }, /run_tests/);
   const { out: after } = await call<Observed>(s, 'observe', { session, includeScreenshot: false });
   assert.doesNotMatch(after.observation.elements, /secrets|\*\*\*/, 'nothing was typed');
 
   // A run cannot take the device the session holds.
-  await refused(s, 'run_test', { tests: ['pass'] }, /release_device/);
+  await refused(s, 'run_tests', { tests: ['pass'] }, /release_device/);
 
-  const { out: released } = await call<{ deviceId: string | null }>(s, 'release_device', { session });
-  assert.equal(released.deviceId, 'emulator-5554');
+  const { out: released } = await call<{ device: string | null }>(s, 'release_device', { session });
+  assert.equal(released.device, 'emulator-5554');
   assert.deepEqual(s.pool().map((e) => e.event), ['createPool', 'acquire', 'release']);
   await refused(s, 'observe', { session }, /has ended/);
   await s.client.close();
@@ -428,7 +428,7 @@ test('stdio e2e: host mode drives the fake device with no model: acquire, observ
 test('stdio e2e: the host closes stdin mid-run: the run is cancelled, its device released and the pool shut down before the server exits 0', TIMEOUT, async (t) => {
   const ws = workspace(t);
   const s = await serve(t, ws);
-  const { out: started } = await call<RunStatus>(s, 'run_test', { tests: ['slow'] });
+  const { out: started } = await call<RunStatus>(s, 'run_tests', { tests: ['slow'] });
   await untilRun(s, started.runId, 'the slow step to run', (x) => x.progress.running.length > 0);
   const closedAt = Date.now();
   s.proc.stdin.end();
@@ -436,7 +436,7 @@ test('stdio e2e: the host closes stdin mid-run: the run is cancelled, its device
   assert.ok(Date.now() - closedAt < 6_000, 'it waited at most 5 s for the run to clean up');
   assert.deepEqual(s.pool().map((e) => e.event), ['createPool', 'acquire', 'release', 'releaseAll'], 'released before the pool, the pool before the exit');
   assert.deepEqual(s.pool().at(-1)?.leased, []);
-  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 4 \\(stopped, cancelled\\)`));
   const summary = JSON.parse(readFileSync(path.join(ws.root, started.artifactsDir, 'summary.json'), 'utf8')) as { tests: { id: string; status: string }[] };
   assert.deepEqual(summary.tests.map((x) => [x.id, x.status]), [['slow', 'error']]);
 });
@@ -447,7 +447,7 @@ test('stdio e2e: SIGTERM with a run and a host session open: both end, their dev
   const s = await serve(t, ws, 2);
   const { out: acquired } = await call<{ session: string; device: { id: string } }>(s, 'acquire_device', { app: SHOP_APP });
   await call<Observed>(s, 'observe', { session: acquired.session, includeScreenshot: false });
-  const { out: started } = await call<RunStatus>(s, 'run_test', { tests: ['slow'] });
+  const { out: started } = await call<RunStatus>(s, 'run_tests', { tests: ['slow'] });
   await untilRun(s, started.runId, 'the slow step to run', (x) => x.progress.running.length > 0);
   s.proc.kill('SIGTERM');
   assert.deepEqual(await s.exited, { code: EXIT_SIGTERM, signal: null });
@@ -456,6 +456,6 @@ test('stdio e2e: SIGTERM with a run and a host session open: both end, their dev
   assert.deepEqual(pool.filter((e) => e.event === 'release').map((e) => e.device).sort(), ['emulator-5554', 'emulator-5556']);
   assert.deepEqual(pool.at(-1)?.leased, [], 'nothing was still leased when the pool was released');
   assert.match(s.stderr(), /shutting down: SIGTERM/);
-  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 2 \\(cancelled\\)`));
+  assert.match(s.stderr(), new RegExp(`run ${started.runId} ended: exit code 4 \\(stopped, cancelled\\)`));
   assertNoSecret(s);
 });

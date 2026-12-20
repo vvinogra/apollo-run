@@ -71,7 +71,7 @@ const logFile = values.log;
 const record = (entry: Record<string, unknown>): void => appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
 
 const leases = new Map<string, FakeApp>();
-const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id);
+const matches = (d: DeviceInfo, f: DeviceFilter): boolean => (!f.platform || d.platform === f.platform) && (!f.id || d.id === f.id) && (!f.ids || f.ids.includes(d.id));
 const pool: McpPool = {
   list: async () => DEVICES,
   leased: () => [...leases.keys()],

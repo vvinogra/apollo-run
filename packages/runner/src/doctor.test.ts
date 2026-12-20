@@ -71,7 +71,7 @@ async function doctor(t: { after(fn: () => void): void }, table: Record<string, 
     nodeVersion: '22.14.0',
     userConfigPath: path.join(dir, 'no-config.yaml'),
     ...opts,
-    env: { APOLLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir), ...opts.env },
+    env: { ...builtDriver(dir), ...opts.env },
     run: h.run,
   });
   return { report, byId: Object.fromEntries(report.checks.map((c) => [c.id, c])), h, dir };
@@ -230,9 +230,8 @@ test('doctor: workspace config, env files with unset secrets, consent and driver
   assert.equal(outside.byId.workspace!.status, 'warn');
   assert.match(outside.byId.workspace!.summary, /No apollo workspace found/);
 
-  const noConsent = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APOLLO_ALLOW_HELPER_INSTALL: '' } });
-  assert.equal(noConsent.byId['helper-consent']!.status, 'fail');
-  assert.match(noConsent.byId['helper-consent']!.fix ?? '', /APOLLO_ALLOW_HELPER_INSTALL=1/);
+  // The driver installs with no opt-in: doctor has no consent check.
+  assert.equal(outside.byId['helper-consent'], undefined);
 
   const notBuilt = await doctor(t, adb({ 'emulator-5554': 'device' }), { env: { APOLLO_ANDROID_DRIVER_APK: path.join(dir, 'nope.apk') } });
   assert.equal(notBuilt.byId['android-driver']!.status, 'fail');
@@ -329,7 +328,7 @@ test('doctor: a hung getprop gets the signal and a timeout, and the deadline ret
     hostPlatform: 'linux',
     nodeVersion: '22.14.0',
     userConfigPath: path.join(dir, 'no-config.yaml'),
-    env: { APOLLO_ALLOW_HELPER_INSTALL: '1', ...builtDriver(dir) },
+    env: { ...builtDriver(dir) },
     run,
     timeoutMs: 3_000,
     deadlineMs: 200,

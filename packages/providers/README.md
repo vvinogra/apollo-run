@@ -24,41 +24,41 @@ Model ids are `provider/model`. The model part may contain slashes.
 | `google/gemini-2.5-flash` | Gemini API | `GOOGLE_GENERATIVE_AI_API_KEY` or `GEMINI_API_KEY` |
 | `google-vertex/gemini-2.5-pro`, `google-vertex/claude-sonnet-5-5` | Vertex AI (Gemini, or Claude on Vertex) | Application Default Credentials (`gcloud auth application-default login`, `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server). Never an API key: `GOOGLE_VERTEX_API_KEY` is ignored with a warning. Project and location from config or `GOOGLE_VERTEX_PROJECT` / `GOOGLE_VERTEX_LOCATION` |
 | `amazon-bedrock/us.anthropic.claude-sonnet-5-5-v1:0` | Bedrock Converse | `AWS_REGION` plus `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`[/`AWS_SESSION_TOKEN`] or `AWS_BEARER_TOKEN_BEDROCK` |
-| `<name>/<model>` | Any named endpoint declared under `models.providers.<name>` with a `type` | `apiKeyEnv` only: a named endpoint never falls back to `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or any other built-in key |
+| `<name>/<model>` | Any named endpoint declared under `models.providers.<name>` with a `type` | `api_key_env` only: a named endpoint never falls back to `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or any other built-in key |
 
 ## Config
 
 The `models:` section of `apollo.config.yaml` is validated by the exported Zod
-schema `ProvidersConfig`. API keys never go in the file; `apiKeyEnv` names the env
+schema `ProvidersConfig`. API keys never go in the file; `api_key_env` names the env
 var that holds one. Credential headers (`Authorization`, `Proxy-Authorization`,
-`api-key`, `x-api-key`) are rejected under `headers`; put them under `headersEnv`,
+`api-key`, `x-api-key`) are rejected under `headers`; put them under `headers_env`,
 which maps a header name to the env var holding its value. Timeouts and retry
 delays are capped at 30 minutes (`MAX_TIMEOUT_MS`).
 
 ```yaml
 models:
   default: anthropic/claude-sonnet-5-5   # any role without its own model
-  timeoutMs: 60000                       # per request, including transient retries
+  timeout_ms: 60000                       # per request, including transient retries
   roles:
-    planner:   { model: anthropic/claude-opus-5-5, reasoningEffort: medium, timeoutMs: 120000 }
-    grounder:  { model: google/gemini-2.5-flash, reasoningEffort: low, timeoutMs: 30000, maxOutputTokens: 2048 }
-    verifier:  { reasoningEffort: high }
+    planner:   { model: anthropic/claude-opus-5-5, reasoning_effort: medium, timeout_ms: 120000 }
+    grounder:  { model: google/gemini-2.5-flash, reasoning_effort: low, timeout_ms: 30000, max_output_tokens: 2048 }
+    verifier:  { reasoning_effort: high }
   providers:
-    anthropic: { promptCache: true }
+    anthropic: { prompt_cache: true }
     google-vertex: { project: my-gcp-project, location: global }
     openrouter:
       type: openai-compatible
-      baseUrl: https://openrouter.ai/api/v1
-      apiKeyEnv: OPENROUTER_API_KEY
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
       headers: { X-Title: apollo-run }
-      headersEnv: { X-Gateway-Token: OPENROUTER_GATEWAY_TOKEN }   # value read from the env
+      headers_env: { X-Gateway-Token: OPENROUTER_GATEWAY_TOKEN }   # value read from the env
     azure:
       type: openai
-      baseUrl: https://my-resource.openai.azure.com/openai/v1
-      apiKeyEnv: AZURE_OPENAI_API_KEY
+      base_url: https://my-resource.openai.azure.com/openai/v1
+      api_key_env: AZURE_OPENAI_API_KEY
   pricing:                               # USD per 1M tokens; overrides the built-in table
-    openrouter/anthropic/claude-sonnet-5-5: { input: 2, output: 10, cachedInput: 0.1 }
-  retry: { maxAttempts: 3, baseDelayMs: 500, maxDelayMs: 10000 }
+    openrouter/anthropic/claude-sonnet-5-5: { input: 2, output: 10, cached_input: 0.1 }
+  retry: { max_attempts: 3, base_delay_ms: 500, max_delay_ms: 10000 }
 ```
 
 ### Trust: which credentials a config may reach
@@ -66,16 +66,16 @@ models:
 The workspace `apollo.config.yaml` arrives through pull requests, like test specs,
 so it is **untrusted** by default. An untrusted `models:` config:
 
-- may name an env var in `apiKeyEnv` or `headersEnv` only if that name is
+- may name an env var in `api_key_env` or `headers_env` only if that name is
   allowlisted by a trusted source: `APOLLO_TRUSTED_CREDENTIAL_ENVS` (comma-separated,
   e.g. `APOLLO_TRUSTED_CREDENTIAL_ENVS=OPENROUTER_API_KEY,MY_GATEWAY_KEY`) or the
   `trustedCredentialEnvs` load option. Anything else is a `ConfigError`, so a PR
   cannot send `GITHUB_TOKEN` or another provider's key to a host it picks;
 - loses the built-in key fallbacks (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
   `GOOGLE_GENERATIVE_AI_API_KEY`, `OLLAMA_API_KEY`, ...) when it sets a built-in
-  provider's `baseUrl` to anything but the vendor's own endpoint
+  provider's `base_url` to anything but the vendor's own endpoint
   (`ModelRef.ambientCredentials` is then `false`);
-- may not set `baseUrl` for `google-vertex` or `amazon-bedrock` at all, since
+- may not set `base_url` for `google-vertex` or `amazon-bedrock` at all, since
   those authenticate with ambient credentials (ADC, AWS keys).
 
 Base URLs from the environment (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`,
@@ -89,10 +89,10 @@ Env overrides: `APOLLO_MODEL` (default model), `APOLLO_MODEL_PLANNER`,
 `APOLLO_MODEL_GROUNDER`, `APOLLO_MODEL_VERIFIER`, `APOLLO_MODEL_SUMMARIZER`,
 `APOLLO_LLM_TIMEOUT_MS`.
 
-`reasoningEffort` is one of `none | minimal | low | medium | high | xhigh | max` and
+`reasoning_effort` is one of `none | minimal | low | medium | high | xhigh | max` and
 is passed through the AI SDK's portable `reasoning` option; providers that do not
 support it ignore it with a warning. Settings a model rejects with HTTP 400 are
-dropped with a warning instead of being sent (`modelQuirks`): `reasoningEffort: none`
+dropped with a warning instead of being sent (`modelQuirks`): `reasoning_effort: none`
 on Claude Opus 5.5, Sonnet 5.5 and Fable/Mythos 5.x (thinking cannot be disabled;
 use `low`), and `temperature` on Claude models from Opus 4.7 on.
 
@@ -120,20 +120,20 @@ const { value, usage } = await llm.generateStructured({
 
 ### What every call does
 
-- **Timeout and abort.** Each model request gets one deadline (`timeoutMs` of the
+- **Timeout and abort.** Each model request gets one deadline (`timeout_ms` of the
   role, or the per-call override) that covers its transient retries. The deadline is
   combined with the caller's `signal`. The call settles when either fires, even if
   the provider ignores the signal. A request that times out is tried once more with a
-  fresh deadline (within `retry.maxAttempts`; a timeout while waiting out a backoff is
+  fresh deadline (within `retry.max_attempts`; a timeout while waiting out a backoff is
   final), so a call can take up to twice its timeout. Errors: `LlmTimeoutError`
   (`code: 'timeout'`) and `LlmAbortedError` (`code: 'aborted'`, `name: 'AbortError'`).
   An aborted call is never retried.
 - **Retries.** 408, 409, 425, 429, 5xx and network errors are retried with
   full-jitter exponential backoff (honouring `Retry-After`), up to
-  `retry.maxAttempts`. Other errors fail at once. The SDK's own retries are off.
+  `retry.max_attempts`. Other errors fail at once. The SDK's own retries are off.
   The final error is `LlmProviderError` (`code: 'provider'`, `statusCode`, `attempts`).
 - **Empty replies.** A reply with no text that the token limit or a content filter
-  did not cause is requested again, up to `retry.maxAttempts`. Each empty reply is
+  did not cause is requested again, up to `retry.max_attempts`. Each empty reply is
   charged and recorded; structured output's repair retry is kept for wrong replies.
 - **Structured output on every provider.** The Zod schema is turned into a JSON
   Schema that every provider accepts: `propertyNames` (emitted for `z.record`,
@@ -149,7 +149,7 @@ const { value, usage } = await llm.generateStructured({
 - **Prompt caching.** The system prompt and any message with `cache: true` are marked
   as cache breakpoints: Anthropic `cacheControl` (also Claude on Vertex) and Bedrock
   `cachePoint`. OpenAI and Gemini cache automatically. Turn it off per provider with
-  `promptCache: false`.
+  `prompt_cache: false`.
 - **Cost.** Usage (input, output, cache read, cache write tokens) is priced from
   `DEFAULT_PRICING` or `models.pricing`, and recorded in the `CostMeter` with role,
   model, test id, step, attempt and duration. A request cut off by its timeout or
@@ -160,7 +160,7 @@ const { value, usage } = await llm.generateStructured({
 ## Budgets and reports
 
 `CostMeter` holds every call for a run. Before each request `LlmClient` reserves the
-call's estimated cost (input estimated from the prompt, plus `maxOutputTokens`, or
+call's estimated cost (input estimated from the prompt, plus `max_output_tokens`, or
 1024 output tokens when unset) with `await reserve(testId, estimate, signal)`. A call
 is refused with `BudgetExceeded` (`scope: 'test' | 'run'`) only once actual spend
 reaches a limit. When spend plus the reservations of other in-flight calls plus its

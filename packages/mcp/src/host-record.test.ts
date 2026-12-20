@@ -42,7 +42,7 @@ test('stepOf words each action and makes device steps for network and biometrics
 });
 
 test('testYaml quotes texts safely', () => {
-  const yaml = testYaml({ name: 'a: b', steps: ['Type "x: y # z" in the "Email" field', { device: { network: 'offline' } }], visible: ['- dash'] });
+  const yaml = testYaml({ name: 'a: b', steps: ['Type "x: y # z" in the "Email" field', { device: { network: 'offline' } }], asserts: [{ visible: '- dash' }] });
   assert.match(yaml, /^# Recorded from a host-agent session/);
   assert.match(yaml, /name: "a: b"|name: 'a: b'/);
   assert.match(yaml, /- device:\n\s+network: offline/);

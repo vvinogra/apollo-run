@@ -173,7 +173,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     this.readinessTimeoutMs = opts.readinessTimeoutMs ?? DEFAULT_DEVICE_READINESS_TIMEOUT_MS;
     this.readinessPollMs = opts.readinessPollMs ?? 1_000;
     const env = helperInstallFromEnv();
-    this.helperInstall = { consent: opts.helperInstall?.consent ?? env.consent, allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
+    this.helperInstall = { allowUnverified: opts.helperInstall?.allowUnverified ?? env.allowUnverified };
     this.tools = { xcodebuild: 'xcodebuild', iproxy: 'iproxy', idevicesyslog: 'idevicesyslog', ...opts.tools };
     this.pickDevicePort = opts.pickDevicePort ?? (() => randomInt(DEVICE_PORT_RANGE.start, DEVICE_PORT_RANGE.end + 1));
   }
@@ -189,7 +189,7 @@ export class IosDeviceDriver extends GrpcDriverBase {
     try {
       // xcodebuild installs the runner from the build products; this checks
       // consent and the runner's checksum before anything reaches the device.
-      const installs = new InstallPolicy({ ownPackages: [this.runnerBundleId], cliFlag: this.helperInstall.consent });
+      const installs = new InstallPolicy({ ownPackages: [this.runnerBundleId] });
       await installHelper(installs, { packageId: this.runnerBundleId, file: runnerApp, sha256: this.artifacts.runnerSha256 },
         this.helperInstall.allowUnverified, async () => undefined, signal);
     } catch (e) {

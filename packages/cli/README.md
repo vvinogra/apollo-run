@@ -6,21 +6,42 @@ See `openspec/specs/` for the requirements this package implements.
 
 ## `apollo-run init`
 
-Starts a workspace in the current directory: `.apollo/env/dev.yaml` (the app ids, from `--android`
-and `--ios`, else the placeholder `com.example.app`) and `.apollo/tests/smoke/app-opens.yaml`, a
+Starts a workspace in the current directory: `.apollo/env/dev.yaml` (the app ids) and `.apollo/tests/smoke/app-opens.yaml`, a
 first test. An `apollo.config.yaml` already there decides the folders (`paths:`). It never
 overwrites a file. `--model <provider/model>` also writes the user-level models config
 (`~/.config/apollo/config.yaml`) when that file does not exist yet. It refuses the home directory
 and a directory inside another workspace (exit 2).
 
+The app ids come from `--android` and `--ios`, else from the project: the `applicationId` of the
+Android app module's Gradle file (Groovy or Kotlin DSL, with its flavors and build-type suffixes)
+and the `PRODUCT_BUNDLE_IDENTIFIER` of the Xcode project's app target (test targets, extensions and
+unresolved `$(...)` values left out). It looks up to three levels down, skipping `node_modules`,
+`Pods` and build output, so native projects and the Flutter and React Native layouts
+(`android/app/build.gradle(.kts)`, `ios/Runner.xcodeproj`, `ios/<Name>.xcodeproj`) are all found.
+With several candidates it asks which one on the terminal, or uses the first and lists the rest when
+there is no terminal. With none, the env file gets the placeholder `com.example.app`.
+
 ```bash
-apollo-run init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo-run init --model anthropic/claude-sonnet-5-5
 ```
+
+## `apollo-run list [paths...]`
+
+Lists the tests as `apollo-run run` would compile them (id, file, tags, platforms or device roles)
+and the suites, without running anything or reading a secret. `--tag`, `--platform` and `--env`
+narrow and compile it as `run` does; `--json` prints the MCP `list_tests` shape. A file that does not
+compile is listed with its error, and the command exits 2.
+
+## `apollo-run devices`
+
+Lists the devices this machine can test on (id, platform, kind, name, OS, state) with the device
+pool `run` uses. `--platform android|ios` lists one platform without calling the other's tools;
+`--json` prints them as JSON. Pass an id to `run --device`.
 
 ## `apollo-run doctor`
 
 Checks this machine and says how to fix each problem: Node.js, the workspace and env files, the
-models config and provider keys (names only), driver install consent, adb, the Android SDK and
+models config and provider keys (names only), adb, the Android SDK and
 devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmdump. The checks are
 the MCP server's `diagnose`; nothing is changed. `--platform android|ios` limits them, `--json`
 prints the report as JSON. Exits 0 when no check failed (warnings allowed), 1 when one failed.
@@ -30,7 +51,19 @@ prints the report as JSON. Exits 0 when no check failed (warnings allowed), 1 wh
 Runs the selected tests (all tests when no paths are given) and writes `junit.xml`, `summary.md`,
 `summary.json` and per-test `tests/<id>/events.jsonl` (plus screenshots) to `--artifacts`
 (default `./artifacts`). Run `apollo-run --help` for the flags. Exit codes: 0 passed, 1 a test failed,
-2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
+2 usage or config error, 3 a test errored (no device, a device, driver or install failure, a refused
+action), 4 stopped (the run cost limit or a cancel), 130 on a second Ctrl-C. When several apply the
+first of 2, 4, 3, 1 wins. `summary.json` (`schemaVersion: 2`) carries it as `exitCode` and
+`outcome` (`passed`, `failed`, `config_error`, `infra_error`, `stopped`).
+
+`--cache replay|update|off` sets the replay cache mode (default `replay`). `--device <id>` may be
+repeated: the run leases only those devices, shards share them, and a multi-device test leases one
+per role (it needs as many as it has roles). Without `--platform`, the run is planned for their
+platform when they all have one.
+
+Limits: the user-level config's `limits:` section (`max_run_cost_usd`, `max_cost_usd`, `timeout_s`,
+`max_actions`) sets ceilings that `--max-run-cost-usd`, `--max-cost-usd`, `--timeout-s` and
+`--max-actions` may only lower. The MCP server reads the same section.
 
 Selection: `--suite <name|file>` runs a suite, by name from the suites dir (`smoke` is
 `.apollo/suites/smoke.yaml`) or by a file path relative to the current directory (any value with a
@@ -53,7 +86,7 @@ simulator (Xcode lists every one) or an unauthorized or needs-action device does
 fails on it at once; the reason then names the devices (the first three, by id, never by name) and
 what to do about each (`no usable ios device (sim-1 is shut down: boot it first; phone-2 is
 unauthorized: not paired: unlock the device and tap Trust); connect or boot one, ...`). A skip never
-changes the exit code; a run whose every test was skipped has no tests and exits 2, with a problem
+changes the exit code; a run whose every test was skipped has no tests and exits 3, with a problem
 that names the platforms with no usable device. Ctrl-C while the devices are listed
 cancels the run without waiting for discovery to time out.
 
@@ -63,9 +96,7 @@ Ctrl-C (or SIGTERM):
   reports)`). The device drivers stop at once on that signal (their on-device driver processes,
   port forwards and recorders), so the step in progress is cut short instead of finishing. No
   more tests start, each started test's artifacts and the reports are written, and the run exits
-  2 (a cancelled run). Changed with `--record-video`: before, the drivers exited the process on
-  the first signal, so a run on real devices exited 130 on the first Ctrl-C, with no reports; it
-  now exits 2.
+  4 (stopped).
 - A second one exits 130 without waiting for the run, once the device pool has released its
   devices (at most 2 s). So does one that comes while the devices are released at the end of the
   run.
@@ -87,8 +118,10 @@ whose HOME is, or is inside, the repository: `apollo.config.yaml` in it, its `.a
 `tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever
 the cwd, although `~/.apollo/` alone never makes HOME a workspace.
 
-A config file without a `models:` section is the models config itself, minus its `mcp:` section
-(the MCP server's run limits, see packages/mcp/README.md) and its `allow:` key (below). An
+Models config keys are snake_case in every file (`timeout_ms`, `base_url`, `api_key_env`,
+`headers_env`, `reasoning_effort`, `max_attempts`, ...); a camelCase key is an error that names its
+snake_case spelling. A config file without a `models:` section is the models config itself, minus
+its `limits:` section (above) and its `allow:` key (below). An
 `allow:` in a `--models` file grants nothing: it is ignored with a warning.
 
 Agent opt-ins (`--allow <list>`, comma-separated, repeat to add): by default the agent may not
@@ -122,7 +155,7 @@ launched are force-stopped and the device goes to its home screen. A pass or a f
 assertion's or the agent's) gives the device back as it is. A retry leases a device only after that
 reset. When a reset fails, or the on-device driver could not be confirmed stopped, a warning names
 the device (and its role in a multi-device test) and the pool does not lease it again for the rest
-of the run; a test left with no device is `not run: no device` (exit 2), with why the reset failed.
+of the run; a test left with no device is `not run: no device` (exit 3), with why the reset failed.
 The warning is also in `summary.json` (`problems`, with `warning: true`) and in the test's
 `<system-err>` in `junit.xml`; it does not change the exit code by itself. The quarantine lasts for
 this run only: another `apollo-run run` may lease the device. A cleanup error on release is only a

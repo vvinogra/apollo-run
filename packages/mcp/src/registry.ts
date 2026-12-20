@@ -11,7 +11,8 @@
  *   `output` and keys it does not declare are dropped, so a tool cannot leak a field by accident.
  *   Object keys are never renamed: a result with a secret in a key, or one that no longer matches
  *   `output` once its secrets are masked, is a generic tool error (details, redacted, to stderr);
- * - an error becomes a tool error result (`isError`) with a redacted message, never a stack;
+ * - an error becomes a tool error result (`isError`) with a redacted message, never a stack, that
+ *   starts with its code (errors.ts: `busy: ...`; `failed` for an error that is no ToolError);
  * - `ctx.signal` aborts when the client cancels the call or the server shuts down, and shutdown
  *   waits (bounded) for running calls to finish their cleanup;
  * - `ctx.progress` sends progress notifications when the client asked for them (a `progressToken`),
@@ -24,6 +25,7 @@
 import type { Workspace } from '@apollo-run/spec';
 import type { CallToolResult, ImageContent, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { errorCode } from './errors.js';
 import type { RunService } from './runs.js';
 
 /** Tool names: lower snake case, as the host shows them (`mcp__apollo__run_test`). */
@@ -279,14 +281,15 @@ async function callTool(tool: AnyTool, args: unknown, ctx: ToolContext, host: To
     raw = await tool.run(args as Record<string, unknown>, ctx);
   } catch (err) {
     const message = host.redact(describe(err));
-    host.log(`tool ${tool.name} failed: ${message}`);
-    return toolError(message);
+    const code = errorCode(err);
+    host.log(`tool ${tool.name} failed (${code}): ${message}`);
+    return toolError(`${code}: ${message}`);
   }
   // A bug in the tool, not the caller: details go to stderr only (host.log redacts the line), and
   // the caller gets a generic message that cannot quote a value.
   const invalid = (problem: string): CallToolResult => {
     host.log(`tool ${tool.name} ${problem}`);
-    return toolError(`internal error: ${tool.name} produced an invalid result`);
+    return toolError(`failed: internal error: ${tool.name} produced an invalid result`);
   };
   // Redact before anything reads the result, so a schema failure never sees or reports a secret.
   // Values only: renaming a key could merge two keys or break a schema.

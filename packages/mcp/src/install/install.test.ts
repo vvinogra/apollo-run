@@ -622,8 +622,8 @@ test('host-mode skills name only real tools, and use the debugging tools', () =>
   const dir = bundledSkillsDir();
   const tools = new Set(BUILTIN_TOOLS.map((t) => t.name));
   const uses: Record<string, string[]> = {
-    'apollo-reproduce-bug': ['wait_for', 'network_fault', 'app_state', 'perf', 'record', 'export_report', 'save_as_test', 'logs', 'network'],
-    'apollo-fix-app': ['wait_for', 'network_fault', 'app_state', 'perf', 'export_report', 'install_app', 'logs', 'network'],
+    'apollo-reproduce-bug': ['wait_for', 'network_fault', 'app_state', 'perf', 'record', 'export_bug_report', 'save_as_test', 'logs', 'network'],
+    'apollo-fix-app': ['wait_for', 'network_fault', 'app_state', 'perf', 'export_bug_report', 'install_app', 'logs', 'network'],
   };
   for (const [name, expected] of Object.entries(uses)) {
     const text = read(path.join(dir, name, 'SKILL.md'));

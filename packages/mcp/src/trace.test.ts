@@ -155,7 +155,7 @@ async function refused(w: World, args: Record<string, unknown>, why: RegExp): Pr
 }
 
 async function run(w: World, args: Record<string, unknown>): Promise<RunStatus> {
-  const result = await w.client.callTool({ name: 'run_test', arguments: args });
+  const result = await w.client.callTool({ name: 'run_tests', arguments: args });
   assert.equal(result.isError, undefined, result.isError ? text(result) : '');
   return result.structuredContent as RunStatus;
 }

@@ -10,7 +10,7 @@ import type { Driver } from '../types.js';
  *   APOLLO_SMOKE_IOS=<simulator udid>  npm test -w @apollo-run/devices
  * Driver artifacts come from APOLLO_ANDROID_DRIVER_APK / APOLLO_ANDROID_TEST_APK
  * / APOLLO_IOS_RUNNER_APP or the default build output paths. Naming a device
- * here is consent to install the driver helpers on it; a dev build without
+ * installs the driver helpers on it; a dev build without
  * apollo-checksums.json also needs APOLLO_ALLOW_UNVERIFIED_HELPERS=1.
  */
 async function smoke(driver: Driver): Promise<void> {
@@ -34,14 +34,14 @@ async function smoke(driver: Driver): Promise<void> {
 
 const android = process.env['APOLLO_SMOKE_ANDROID'];
 test('smoke: Android emulator', { skip: !android && 'set APOLLO_SMOKE_ANDROID=<serial>' }, async () => {
-  const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: { consent: true } }).start();
+  const driver = await new AndroidDriver({ device: { id: android!, platform: 'android', kind: 'emulator', name: android!, osVersion: '' }, helperInstall: {} }).start();
   try { await smoke(driver); } finally { await driver.dispose(); }
 });
 
 const ios = process.env['APOLLO_SMOKE_IOS'];
 test('smoke: iOS simulator', { skip: !ios && 'set APOLLO_SMOKE_IOS=<udid>' }, async (t) => {
   const started = Date.now();
-  const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: { consent: true } }).start();
+  const driver = await new IosSimulatorDriver({ device: { id: ios!, platform: 'ios', kind: 'simulator', name: ios!, osVersion: '' }, helperInstall: {} }).start();
   // CI gives the runner a long readiness budget; print the real start time so a slowdown shows.
   t.diagnostic(`iOS driver started in ${Math.round((Date.now() - started) / 1000)}s`);
   try { await smoke(driver); } finally { await driver.dispose(); }

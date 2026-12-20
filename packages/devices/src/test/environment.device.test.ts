@@ -79,7 +79,7 @@ const httpProxy = async (): Promise<string> => shell('settings', 'get', 'global'
 test('environment actions on an Android emulator', { skip }, async (t) => {
   const driver = await new AndroidDriver({
     device: { id: serial!, platform: 'android', kind: 'emulator', name: serial!, osVersion: '' },
-    helperInstall: { consent: true },
+    helperInstall: {},
   }).start();
   const dir = mkdtempSync(path.join(tmpdir(), 'apollo-env-device-'));
   try {

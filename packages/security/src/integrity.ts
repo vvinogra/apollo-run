@@ -1,12 +1,11 @@
 /**
- * Helper artifacts (driver APKs, the iOS runner) are installed only with
- * explicit consent and only after their SHA-256 matches a pinned value.
+ * Helper artifacts (driver APKs, the iOS runner) are installed only after their SHA-256 matches a
+ * pinned value, and only apollo-run's own helpers are ever installed or removed.
  *
  * artemis auto-installed a helper APK signed with a committed debug key on
  * every device (#119 asks for a checksum), and its vendored client silently
- * uninstalled Maestro from the device. Here installing needs consent
- * (the apollo CLI and MCP server pass `APOLLO_ALLOW_HELPER_INSTALL=1` as `cliFlag`), and the
- * policy refuses to uninstall any package that is not one of our own helpers.
+ * uninstalled Maestro from the device. Here the checksum is pinned, and the policy refuses to
+ * install or uninstall any package that is not one of our own helpers.
  */
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -51,38 +50,21 @@ export interface HelperArtifact {
   sha256: string;
 }
 
-export interface InstallConsentSources {
-  /** `allowHelperInstall` from apollo config. */
-  config?: { allowHelperInstall?: boolean };
-  /** Explicit consent from the caller (the apollo CLI and MCP server: `APOLLO_ALLOW_HELPER_INSTALL=1`). */
-  cliFlag?: boolean;
-}
-
-/** Consent is explicit: only a literal `true` in config or the CLI flag counts. */
-export function hasInstallConsent(src: InstallConsentSources): boolean {
-  return src.cliFlag === true || src.config?.allowHelperInstall === true;
-}
-
-export interface InstallPolicyOptions extends InstallConsentSources {
+export interface InstallPolicyOptions {
   /** Package ids we ship. Only these may ever be uninstalled. */
   ownPackages: readonly string[];
 }
 
 export class InstallPolicy {
-  readonly consent: boolean;
   private readonly own: ReadonlySet<string>;
 
   constructor(opts: InstallPolicyOptions) {
-    this.consent = hasInstallConsent(opts);
     this.own = new Set(opts.ownPackages);
   }
 
-  /** Throws ConsentRequired unless the user opted in. */
+  /** Throws ConsentRequired for anything that is not one of our own helpers. */
   assertMayInstall(artifact: HelperArtifact): void {
     if (!this.own.has(artifact.packageId)) throw new ConsentRequired(`${artifact.packageId} is not an apollo-run helper`);
-    if (!this.consent) {
-      throw new ConsentRequired(`installing ${artifact.packageId} on the device needs consent: set APOLLO_ALLOW_HELPER_INSTALL=1 in the environment apollo runs in`);
-    }
   }
 
   /** Only our own helpers may be removed; never another tool (artemis removed Maestro). */
@@ -91,7 +73,7 @@ export class InstallPolicy {
   }
 
   /**
-   * Check consent, verify the checksum, then call `install`. The file is
+   * Check the package is ours, verify the checksum, then call `install`. The file is
    * hashed right before install; callers should not swap it afterwards.
    */
   async installVerified(artifact: HelperArtifact, install: (file: string) => Promise<void>, signal?: AbortSignal): Promise<void> {

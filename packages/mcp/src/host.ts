@@ -30,7 +30,7 @@
  *
  * Host mode types no secrets: a `${secrets.*}` or `${memory.*}` placeholder anywhere in an action
  * is refused before anything is performed (`placeholderRefusal`). The host agent types only what
- * it already knows; secrets are for tests (`run_test`). The secret values of every env of the
+ * it already knows; secrets are for tests (`run_tests`). The secret values of every env of the
  * workspace are still masked, as defence in depth: added to the server's redactor (8 characters or
  * more) and to the session's own mask (`HostSession.mask`, 3 or more, the env loader's minimum; one
  * under 8 characters only as a whole word, not next to a letter or digit: `secretMask`), which
@@ -66,9 +66,10 @@ import { usableDevices, type DeviceFilter, type DeviceInfo, type Driver, type Ob
 import type { Env } from '@apollo-run/providers';
 import { ALLOW_NAMES } from '@apollo-run/runner';
 import { createRedactor, REDACTED, secretForms } from '@apollo-run/security';
-import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type LoadedEnv, type Workspace } from '@apollo-run/spec';
+import { assertRealWithin, compileTestSource, isWithin, listEnvNames, nonTestPaths, TestCase, loadEnvFile, resolveEnv, secretPlaceholder, YamlSource, type Assertion, type LoadedEnv, type Workspace } from '@apollo-run/spec';
 import { z } from 'zod';
 import { describeTarget, MAX_RECORDED_ACTS, recordIntent, recordLine, stepOf, testYaml, type RecordedAct, type SavedStep } from './host-record.js';
+import { ToolError, type ToolErrorCode } from './errors.js';
 import { HostNetworkCapture, selectRequests, type HostRequest, type NetworkQuery } from './host-network.js';
 import { HostLogCapture, maskTokens, selectLogLines, type LogQuery, type LogResult } from './host-logs.js';
 import {
@@ -208,7 +209,7 @@ export const SYSTEM_APP_IDS: readonly RegExp[] = [
   /^(com\.microsoft\.msedge|com\.brave\.ios\.browser|com\.duckduckgo\.mobile\.ios|org\.mozilla\.ios\.firefox|com\.google\.chrome\.ios)$/i,
 ];
 /** The refusal of an action that holds a `${secrets.*}` or `${memory.*}` placeholder. */
-export const HOST_NO_SECRETS = 'host mode does not type secrets; use a test with secrets: and run_test';
+export const HOST_NO_SECRETS = 'host mode does not type secrets; use a test with secrets: and run_tests';
 /** A `${secrets.` or `${memory.` placeholder's start. */
 const PLACEHOLDER = /\$\{\s*(secrets|memory)\s*\./i;
 
@@ -357,8 +358,8 @@ export interface SaveAsTestRequest {
   file: string;
   /** Record numbers to keep, in this order (default: all). */
   steps?: readonly number[];
-  visible?: readonly string[];
-  notVisible?: readonly string[];
+  /** assert: checks appended after the steps, in the test DSL's own shape. */
+  assert?: readonly Assertion[];
   tags?: readonly string[];
   overwrite?: boolean;
   dryRun?: boolean;
@@ -441,7 +442,7 @@ export class HostSession {
   recordedCount = 0;
   /** The session's screen recordings (`record`, host-recording.ts), once one was started; stopped at release. */
   recordings: HostRecordings | undefined;
-  /** What install_app last installed (export_report names the build). */
+  /** What install_app last installed (export_bug_report names the build). */
   installed: { appId: string; version: string | null } | undefined;
 
   constructor(
@@ -467,8 +468,15 @@ export class HostSession {
 }
 
 /** Why `act` did nothing: the call is a tool error. */
-export class HostRefusal extends Error {
+/**
+ * A refusal of a host tool call: nothing was done. Its code defaults to `not_allowed` for a
+ * "refused by policy" message (an opt-in the user did not give) and `refused` otherwise.
+ */
+export class HostRefusal extends ToolError {
   override readonly name = 'HostRefusal';
+  constructor(message: string, code?: ToolErrorCode) {
+    super(code ?? (message.startsWith('refused by policy') ? 'not_allowed' : 'refused'), message);
+  }
 }
 
 /** Host-agent sessions of one server process. See the top of this file. */
@@ -502,14 +510,14 @@ export class HostSessions {
    * time), at shutdown, and when every matching device is leased by a run of this server.
    */
   async acquire(req: AcquireRequest, ctx: HostCallContext): Promise<HostSession> {
-    if (this.#closed) throw new HostRefusal('the server is shutting down; no device is leased');
+    if (this.#closed) throw new HostRefusal('the server is shutting down; no device is leased', 'unavailable');
     if (this.#session) {
       throw new HostRefusal(
         `host session ${this.#session.id} already holds device ${this.#session.device.id}: one session at a time; ` +
           `use it, or call release_device with session "${this.#session.id}" first`,
-      );
+      'busy');
     }
-    if (this.#acquiring) throw new HostRefusal('another acquire_device call is leasing a device; wait for it');
+    if (this.#acquiring) throw new HostRefusal('another acquire_device call is leasing a device; wait for it', 'busy');
     this.#acquiring = true;
     try {
       return await this.#acquire(req, ctx);
@@ -519,7 +527,7 @@ export class HostSessions {
   }
 
   async #acquire(req: AcquireRequest, ctx: HostCallContext): Promise<HostSession> {
-    if (req.app !== undefined && !APP_ID.test(req.app)) throw new HostRefusal(`app "${req.app}" is not a package name or bundle id`);
+    if (req.app !== undefined && !APP_ID.test(req.app)) throw new HostRefusal(`app "${req.app}" is not a package name or bundle id`, 'invalid');
     let workspace: Workspace | undefined;
     try {
       workspace = await ctx.workspace();
@@ -540,7 +548,7 @@ export class HostSessions {
     let appPlatforms: Platform[] | undefined;
     if (req.app !== undefined) {
       if (!allowOtherApps) {
-        if (isSystemApp(req.app)) throw new HostRefusal(systemAppRefusal(req.app));
+        if (isSystemApp(req.app)) throw new HostRefusal(systemAppRefusal(req.app), 'not_allowed');
         appPlatforms = appPlatformsOf(envAppIds([env, ...envs]), req.app, req.platform);
       }
     } else if (!appless) {
@@ -563,7 +571,7 @@ export class HostSessions {
     let network: HostNetworkCapture | undefined;
     try {
       ctx.signal.throwIfAborted();
-      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       const device = driver.device;
       if (appPlatforms && !appPlatforms.includes(device.platform)) {
         const what = req.app !== undefined ? `app "${req.app}" is not the ${device.platform} app of any env of this workspace` : `the session's env names no ${device.platform} app`;
@@ -571,9 +579,9 @@ export class HostSessions {
       }
       const envApp = env?.app[device.platform];
       const appIds = req.app !== undefined ? [req.app] : envApp && APP_ID.test(envApp) ? [envApp] : [];
-      if (appIds.length === 0 && !appless) throw new HostRefusal(`${noAppRefusal(env, device.platform)}; the device was given back`);
+      if (appIds.length === 0 && !appless) throw new HostRefusal(`${noAppRefusal(env, device.platform)}; the device was given back`, 'not_allowed');
       const system = allowOtherApps ? undefined : appIds.find(isSystemApp);
-      if (system !== undefined) throw new HostRefusal(`${systemAppRefusal(system)}; the device was given back`);
+      if (system !== undefined) throw new HostRefusal(`${systemAppRefusal(system)}; the device was given back`, 'not_allowed');
       // Host mode types no secret; the envs' values only go to the server's redactor (as for a
       // run; 8 characters or more) and to the session's mask (3 or more), so whatever a screen or
       // an error shows of them is masked in every result.
@@ -584,16 +592,16 @@ export class HostSessions {
       session.installable = appIds[0] !== undefined && !isSystemApp(appIds[0]) && envAppIds([env, ...envs])[device.platform].has(appIds[0]);
       session.mask = secretMask(secrets);
       ctx.signal.throwIfAborted();
-      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       // The device log, for `logs`: a driver that cannot capture it leaves a capture saying why.
       logs = await HostLogCapture.start(driver, ctx.signal);
       session.logs = logs;
       if (logs.unavailable !== undefined) this.#deps.log(`host session ${id}: ${logs.unavailable}`);
       ctx.signal.throwIfAborted();
-      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+      if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       session.faultsAllowed = names.includes('network-faults');
       if (req.captureNetwork) {
-        if (device.platform === 'ios' && !names.includes('ios-network-capture')) throw new HostRefusal(`${IOS_CAPTURE_OPT_IN}; the device was given back`);
+        if (device.platform === 'ios' && !names.includes('ios-network-capture')) throw new HostRefusal(`${IOS_CAPTURE_OPT_IN}; the device was given back`, 'not_allowed');
         try {
           const ios = device.platform === 'ios'
             ? await planIosCapture(device, { bundleId: appIds[0], appFile: env?.appFile?.ios }, this.#deps.iosNetwork ?? {}, ctx.signal)
@@ -611,7 +619,7 @@ export class HostSessions {
           this.#deps.log(`host session ${id}: WARNING: mitmdump listens on 0.0.0.0:${network.listening.port ?? '?'} (every network interface of this machine) for a real iPhone's Wi-Fi proxy, with proxy authentication, serving only the first device that authenticates, until release`);
         }
         ctx.signal.throwIfAborted();
-        if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back');
+        if (this.#closed) throw new HostRefusal('the server is shutting down; the device was given back', 'unavailable');
       }
       if (appIds[0] !== undefined && device.platform === 'android' && driver.setLockedPackage) {
         // adb commands (launch, stop, clear, permissions, deep links) stay inside the app for the lease.
@@ -690,12 +698,14 @@ export class HostSessions {
           : `the session's env names only ${appPlatforms.length === 1 ? `an ${appPlatforms[0]}` : 'an android and an ios'} app (its app:)`;
         throw new HostRefusal(
           `${what}, and ${req.deviceId ? `device ${req.deviceId} is ${named[0]!.platform}` : `no ${appPlatforms.join(' or ')} device is connected`}`,
-        );
+        'no_device',
+      );
       }
       throw new HostRefusal(
         req.deviceId
           ? `device ${req.deviceId} is not connected${req.platform ? ` as an ${req.platform} device` : ''}; list_devices shows the devices`
           : `no ${platform ?? ''}${platform ? ' ' : ''}device is connected; start an emulator or simulator, or plug one in (diagnose says what is missing)`,
+        'no_device',
       );
     }
     const leased = new Set(pool.leased?.() ?? []);
@@ -706,7 +716,7 @@ export class HostSessions {
     if (free.length === 0 && busy.length > 0) {
       const every = busy.length === matching.length ? 'every matching device' : 'every usable matching device';
       const which = busy.length === 1 ? `device ${busy[0]!.id} is` : `${every} (${busy.map((d) => d.id).join(', ')}) is`;
-      throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`);
+      throw new HostRefusal(`${which} in use by a run of this server; wait for the run to end (get_run) or stop it (stop_run), then acquire again`, 'busy');
     }
     const ready = free.find((d) => (d.state ?? 'ready') === 'ready');
     // None ready: the pool waits for a booting one, or says why none can be used.
@@ -718,8 +728,8 @@ export class HostSessions {
     const session = this.#session;
     if (session && session.id === id) return session;
     const ended = this.#ended.get(id);
-    if (ended !== undefined) throw new HostRefusal(`host session ${id} has ended (${ended}); call acquire_device for a new one`);
-    throw new HostRefusal(`no host session ${id}; call acquire_device first`);
+    if (ended !== undefined) throw new HostRefusal(`host session ${id} has ended (${ended}); call acquire_device for a new one`, 'not_found');
+    throw new HostRefusal(`no host session ${id}; call acquire_device first`, 'not_found');
   }
 
   /** Release the session's device. Resolves once the device is given back; idempotent for a known session. */
@@ -733,7 +743,7 @@ export class HostSessions {
         const reminder = this.#reminders.get(id);
         return { deviceId: null, alreadyEnded: ended, ...(reminder ? { reminder } : {}) };
       }
-      throw new HostRefusal(`no host session ${id}`);
+      throw new HostRefusal(`no host session ${id}`, 'not_found');
     }
     await this.#end(session, reason);
     const reminder = this.#reminders.get(id);
@@ -918,7 +928,7 @@ export class HostSessions {
   ): Promise<{ action: string; performed: string[]; error: string | null; observation: HostObservation; screenshot: HostScreenshot }> {
     return this.#call(session, ctx, `act ${action.type}`, async (signal, scrub) => {
       const placeholder = placeholderRefusal(action);
-      if (placeholder !== undefined) throw new HostRefusal(placeholder);
+      if (placeholder !== undefined) throw new HostRefusal(placeholder, 'not_allowed');
       const { intent, targets } = toIntent(action);
       const platform = session.device.platform;
       const violation = policyViolation(intent, session.policy);
@@ -1017,7 +1027,7 @@ export class HostSessions {
         );
       }
       if (query.scope === 'app' && app === undefined) throw new HostRefusal('this session has no app, so there are no app lines: use scope "all"');
-      const from = query.since === 'session' ? 0 : query.since === 'last_act' ? capture.marks.act : capture.marks.logs;
+      const from = query.since === 'session' ? 0 : query.since === 'last_act' ? capture.marks.act : capture.marks.read;
       const learned = capture.learned;
       // The app's processes may be named before this call's window (a `Start proc` line): learned from every line.
       if (app !== undefined) await capture.learn(app);
@@ -1033,7 +1043,7 @@ export class HostSessions {
       for (const pid of pids) learned.pids.add(pid);
       const filter = query.scope === 'app' && app !== undefined ? { appId: app, pids: learned.pids, processes: learned.processes } : undefined;
       const result = selectLogLines(read.lines, query, filter, scrub.text, read.cut, read.offsets);
-      capture.marks.logs = read.end;
+      capture.marks.read = read.end;
       // Crashes mapped back to source with the build's symbols (host-symbols.ts), else with a note.
       const root = await ctx.workspace().then((w) => w.root, () => undefined);
       const crashes = await symbolicateCrashes(session, result.crashes, { signal, scrub: (t) => maskTokens(scrub.text(t)), ...(root !== undefined ? { root } : {}) });
@@ -1062,8 +1072,10 @@ export class HostSessions {
         };
       }
       if (await this.#device(session, (s) => capture.check(scrub.text, s), signal)) this.#deps.log(`host session ${session.id}: mitmdump stopped; ${capture.stoppedNote}`);
-      const { requests, matched } = selectRequests(capture.poll(scrub.text), query, capture.actMs);
-      return { capture: capture.running ? null : 'stopped: see problems', requests, matched, problems: [...capture.problems], faults: faultsOf(capture.faults, scrub.text) };
+      const all = capture.poll(scrub.text);
+      const { requests, matched } = selectRequests(all, query, capture.actMs, { firstNumber: capture.logged - all.length, readMark: capture.readMark });
+      capture.readMark = capture.logged;
+      return { capture: capture.running ? null : 'stopped: see warnings', requests, matched, problems: [...capture.problems], faults: faultsOf(capture.faults, scrub.text) };
     });
   }
 
@@ -1079,13 +1091,13 @@ export class HostSessions {
       }
       const capture = session.network;
       if (!capture) throw new HostRefusal('network_fault needs a captured session: release_device, then acquire_device with captureNetwork: true');
-      if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see network\'s problems); release_device and acquire again to set faults');
+      if (!capture.faultsLoaded || !capture.running) throw new HostRefusal('the network capture is not running (see network\'s warnings); release_device and acquire again to set faults');
       try {
         const scope = faultScopeRefusal(validateFaultRules(rules), capture.setup?.mode === 'simulator');
         if (scope) throw new HostRefusal(`refused: ${scope}`);
         return { faults: faultsOf(capture.setFaults(rules), scrub.text) };
       } catch (err) {
-        if (err instanceof RangeError) throw new HostRefusal(`invalid fault rules: ${err.message}`);
+        if (err instanceof RangeError) throw new HostRefusal(`invalid fault rules: ${err.message}`, 'invalid');
         throw err;
       }
     });
@@ -1113,8 +1125,8 @@ export class HostSessions {
           throw new HostRefusal(`install_app installs only an app a workspace env names for ${session.device.platform} (app:), and not a system app; ${app} is not one`);
         }
         const install = session.driver.installApp?.bind(session.driver);
-        if (!install) throw new HostRefusal(`the ${session.device.platform} driver of ${session.device.id} cannot install apps`);
-        if (req.clearState && !req.launch) throw new HostRefusal('clearState applies to the launch: drop it, or launch');
+        if (!install) throw new HostRefusal(`the ${session.device.platform} driver of ${session.device.id} cannot install apps`, 'unavailable');
+        if (req.clearState && !req.launch) throw new HostRefusal('clearState applies to the launch: drop it, or launch', 'invalid');
         if (req.clearState && !session.policy.allowClearState) {
           throw new HostRefusal('refused by policy: clearState needs the clear-state opt-in (in the allow: list of the user-level config)');
         }
@@ -1137,7 +1149,7 @@ export class HostSessions {
             file = await realpath(resolved);
             await assertRealWithin(workspace.root, file, `app file "${req.file}"`);
           } catch (err) {
-            throw new HostRefusal((err as NodeJS.ErrnoException).code === 'ENOENT' ? `app file "${req.file}" does not exist` : messageOf(err));
+            throw new HostRefusal((err as NodeJS.ErrnoException).code === 'ENOENT' ? `app file "${req.file}" does not exist` : messageOf(err), 'not_found');
           }
           shown = path.relative(workspace.root, resolved);
         } else {
@@ -1218,7 +1230,7 @@ export class HostSessions {
     if (req.steps) {
       const byN = new Map(recorded.map((r) => [r.n, r]));
       const missing = req.steps.filter((n) => !byN.has(n));
-      if (missing.length) throw new HostRefusal(`no recorded step ${missing.join(', ')}; the recorded steps are ${recorded[0]!.n}-${recorded.at(-1)!.n} (dryRun lists them)`);
+      if (missing.length) throw new HostRefusal(`no recorded step ${missing.join(', ')}; the recorded steps are ${recorded[0]!.n}-${recorded.at(-1)!.n} (dryRun lists them)`, 'not_found');
       picked = req.steps.map((n) => byN.get(n)!);
     }
     const steps: SavedStep[] = [];
@@ -1228,20 +1240,22 @@ export class HostSessions {
       if (s.step !== undefined) steps.push(s.step);
     }
     if (steps.length === 0) throw new HostRefusal(`no step can be saved: ${warnings.join('; ')}`);
-    const given = (texts: readonly string[] | undefined, what: string): string[] =>
-      (texts ?? []).map((t) => {
-        const masked = scrub(t);
-        if (masked !== t) warnings.push(`a ${what} text held a secret value and shows ${REDACTED}`);
-        return masked;
-      });
+    // Every string of a check is masked; a check that held a secret says which kind it was.
+    const asserts = (req.assert ?? []).map((a) => {
+      const kind = Object.keys(a)[0]!;
+      const json = JSON.stringify(a);
+      const masked = JSON.parse(JSON.stringify(a, (_k, v: unknown) => (typeof v === 'string' ? scrub(v) : v))) as Assertion;
+      if (JSON.stringify(masked) !== json) warnings.push(`a ${kind} check held a secret value and shows ${REDACTED}`);
+      return masked;
+    });
     const name = scrub(req.name);
     if (name !== req.name) warnings.push(`the name held a secret value and shows ${REDACTED}`);
-    const yaml = testYaml({ name, ...(req.tags ? { tags: req.tags } : {}), steps, visible: given(req.visible, 'visible'), notVisible: given(req.notVisible, 'not_visible') });
+    const yaml = testYaml({ name, ...(req.tags ? { tags: req.tags } : {}), steps, asserts });
     const recordedLines = recorded.map(recordLine);
     const workspace = await ctx.workspace();
     const rel = req.file.replace(/\\/g, '/');
     if (path.isAbsolute(req.file) || rel.split('/').includes('..') || !/\.ya?ml$/i.test(rel) || rel.includes('#')) {
-      throw new HostRefusal(`file "${req.file}" must be a relative .yaml or .yml path inside the tests directory (${path.relative(workspace.root, workspace.testsDir) || '.'}), without .. or #`);
+      throw new HostRefusal(`file "${req.file}" must be a relative .yaml or .yml path inside the tests directory (${path.relative(workspace.root, workspace.testsDir) || '.'}), without .. or #`, 'invalid');
     }
     const file = path.resolve(workspace.testsDir, rel);
     try {
@@ -1337,7 +1351,7 @@ export class HostSessions {
         throw scrubError(err, scrub.message);
       }
     }
-    if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another observe or act call; wait for it`);
+    if (session.busy) throw new HostRefusal(`host session ${session.id} is busy with another observe or act call; wait for it`, 'busy');
     const base = this.#deps.callTimeoutMs ?? HOST_CALL_TIMEOUT_MS;
     const limitMs = longMs !== undefined ? Math.max(base, longMs) : base;
     const timeout = AbortSignal.timeout(limitMs);
@@ -1393,7 +1407,7 @@ export class HostSessions {
       throw new HostRefusal(
         `the previous action is still running on the device (${pending.what} was cut short, but its driver call has not returned); ` +
           'nothing was done: try again in a moment, or release_device gives the device back and resets it',
-      );
+      'busy');
     }
   }
 
@@ -1541,7 +1555,7 @@ function listedIn(session: HostSession, targets: readonly HostTarget[]): LastObs
   if (!last) throw new HostRefusal('no observation yet: call observe, then name an element by its [index]');
   for (const t of targets) {
     if ('index' in t && !last.listed.has(t.index)) {
-      throw new HostRefusal(`element [${t.index}] is not listed in the last observation (#${last.seq}); use an index it lists, a point, or observe again`);
+      throw new HostRefusal(`element [${t.index}] is not listed in the last observation (#${last.seq}); use an index it lists, a point, or observe again`, 'invalid');
     }
   }
   return last;
@@ -1583,7 +1597,7 @@ function groundTargets(
       return { kind: 'planner-index', point: bars ? intoSafeArea(g.point, g.node, bars, actOn, scrub) : g.point, index: g.index, node: g.node };
     }
     if (screen && (t.x >= screen.width || t.y >= screen.height)) {
-      throw new HostRefusal(`point (${t.x}, ${t.y}) is outside the ${screen.width}x${screen.height} screen`);
+      throw new HostRefusal(`point (${t.x}, ${t.y}) is outside the ${screen.width}x${screen.height} screen`, 'invalid');
     }
     const normalized = screen
       ? { x: Math.round((t.x / screen.width) * NORMALIZED_MAX), y: Math.round((t.y / screen.height) * NORMALIZED_MAX) }
@@ -1853,10 +1867,11 @@ function appPlatformsOf(apps: Record<Platform, Set<string>>, app: string, platfo
     throw new HostRefusal(
       `app "${app}" is not the app of any env of this workspace (${known.length ? `their apps: ${known.join(', ')}` : 'no env names an app'}); ` +
         `leave app out for the env's app; ${optIn}`,
+      'not_allowed',
     );
   }
   if (platform && !platforms.includes(platform)) {
-    throw new HostRefusal(`app "${app}" is not the ${platform} app of any env of this workspace (it is their ${platforms.join(' and ')} app); ${optIn}`);
+    throw new HostRefusal(`app "${app}" is not the ${platform} app of any env of this workspace (it is their ${platforms.join(' and ')} app); ${optIn}`, 'not_allowed');
   }
   return platform ? [platform] : platforms;
 }
@@ -2036,9 +2051,9 @@ function scrubError(err: unknown, scrub: (text: string) => string): unknown {
 function envAppPlatforms(env: LoadedEnv | undefined, platform: Platform | undefined): Platform[] {
   const apps = env?.app ?? {};
   const named = (['android', 'ios'] as const).filter((p) => (platform === undefined || p === platform) && apps[p] !== undefined && APP_ID.test(apps[p]));
-  if (named.length === 0) throw new HostRefusal(noAppRefusal(env, platform));
+  if (named.length === 0) throw new HostRefusal(noAppRefusal(env, platform), 'not_allowed');
   const usable = named.filter((p) => !isSystemApp(apps[p]!));
-  if (usable.length === 0) throw new HostRefusal(systemAppRefusal(apps[named[0]!]!));
+  if (usable.length === 0) throw new HostRefusal(systemAppRefusal(apps[named[0]!]!), 'not_allowed');
   return usable;
 }
 
@@ -2264,7 +2279,7 @@ export function toIntent(action: HostAction): { intent: ActionIntent; targets: H
     raw[key] = 'index' in t ? { description: `element [${t.index}]`, index: t.index } : { description: `point (${t.x}, ${t.y})`, index: null };
   }
   const parsed = ActionIntent.safeParse(raw);
-  if (!parsed.success) throw new HostRefusal(`invalid action: ${z.prettifyError(parsed.error)}`);
+  if (!parsed.success) throw new HostRefusal(`invalid action: ${z.prettifyError(parsed.error)}`, 'invalid');
   const intent = parsed.data;
   const targets = intent.type === 'drag' ? [action.target!, action.to!] : action.target ? [action.target] : [];
   return { intent, targets };

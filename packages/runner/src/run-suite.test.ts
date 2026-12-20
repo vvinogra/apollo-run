@@ -126,7 +126,7 @@ test('acquireDriver fails: that test is an infra error, the rest still run, repo
     return acquire(test, signal);
   };
   const out = await runSuite(h.input);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
   assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'passed', undefined], ['b', 'error', 'infra'], ['c', 'passed', undefined]]);
   assert.match(out.results[1]!.message, /no device: no emulator matched/);
   assert.deepEqual(h.released.map((r) => r.testId), ['a', 'c'], 'nothing to release for b');
@@ -145,7 +145,7 @@ test('the run cost limit leaves later tests not started: exit 2, listed as skipp
   const h = await harness(['a', 'b', 'c'], { a: [tap(0.01), done(0.02)] }, { budget: { maxCostUsdPerRun: 0.02 } });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
   assert.deepEqual(out.results.map((r) => r.testId), ['a']);
   assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted, n.file]), [['b', 'budget', 'b.yaml'], ['c', 'budget', 'c.yaml']]);
   assert.deepEqual(h.acquired, ['a'], 'no device leased for a test that does not start');
@@ -161,7 +161,7 @@ test('a cancelled run: nothing starts, exit 2', async (t) => {
   const h = await harness(['a', 'b'], {}, { signal: cancel.signal });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
   assert.equal(out.cancelled, true);
   assert.deepEqual(out.notStarted.map((n) => n.notStarted), ['cancelled', 'cancelled']);
   assert.deepEqual(h.acquired, []);
@@ -227,7 +227,7 @@ test('a sink that fails: the result is kept, a sink problem makes it exit 2', as
   });
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
   assert.deepEqual(out.results.map((r) => r.status), ['passed', 'passed']);
   assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['sink', 'a']]);
 });
@@ -258,7 +258,7 @@ test('a release that fails is a device problem: exit 2', async (t) => {
   const out = await runSuite(h.input);
   assert.equal(out.results[0]!.status, 'passed');
   assert.deepEqual(out.problems.map((p) => p.kind), ['device']);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 });
 
 test('a programmer error is rethrown after the device is reset and the reports are written; unreached tests are aborted', async (t) => {
@@ -333,7 +333,7 @@ test('every sink that is opened is finished exactly once, on every path', async 
   assert.deepEqual(h.released, [{ testId: 'ok', reset: false }, { testId: 'reused', reset: false }, { testId: 'sinkfail', reset: false }],
     'the lease is released when startTest or the sink factory throws');
   assert.equal(abortListeners(cancel.signal), 0, "sinkfail's started budget was disposed");
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 
   // The programmer error, and a cancel that lands while acquire is in flight.
   const boom = sinkLog();
@@ -365,7 +365,7 @@ test('acquire that rejects because of a cancel: not started, no sink', async (t)
   assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['a', 'cancelled']]);
   assert.deepEqual(out.results, []);
   assert.deepEqual(sinks.opened, []);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
 });
 
 // ---- duplicate ids ----
@@ -383,7 +383,7 @@ test('duplicate test ids: the second is an infra error with no device or sink, a
   assert.deepEqual(h.acquired, ['a']);
   assert.deepEqual(sinks.opened, ['a']);
   assert.deepEqual(sinks.finished, ['a']);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
   const json = await summary(out);
   assert.deepEqual(json.tests.map((x) => [x.id, x.file, x.status, x.type]), [['a', 'a.yaml', 'passed', null], ['a', 'a2.yaml', 'error', 'infra']]);
   assert.equal(out.budget.tests.length, 1, 'only the test that resolved its budget is in the budget report');
@@ -430,7 +430,7 @@ test('an invalid test budget is an infra error for that test only; it gets no de
   assert.match(out.results[1]!.message, /^not run: .*timeout_s/);
   assert.deepEqual(h.acquired, ['a', 'c']);
   assert.deepEqual(sinks.opened, ['a', 'c']);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 });
 
 // ---- cancel and device release ----
@@ -453,7 +453,7 @@ test('a cancel during runTest: that test is cancelled, later tests do not start'
   assert.deepEqual(h.released, [{ testId: 'a', reset: true }], 'a cancelled test resets its device');
   assert.equal(h.finished.length, 1);
   assert.equal(out.cancelled, true);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
 });
 
 test('acquireDriver is raced against the run signal; a lease that arrives late is released before runSuite resolves', async (t) => {
@@ -665,7 +665,7 @@ test('no retry once the run is cancelled', async (t) => {
   assert.deepEqual(h.acquired, ['a']);
   assert.deepEqual([out.results[0]!.status, out.results[0]!.attempts], ['failed', undefined]);
   assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['b', 'cancelled']]);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
 });
 
 test('no retry once the run cost limit is reached; every attempt is charged to the run', async (t) => {
@@ -732,7 +732,7 @@ test('a retry that gets no device keeps the failed result and adds a no-device p
   assert.deepEqual([out.results[0]!.status, out.results[0]!.attempts], ['failed', undefined]);
   assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['no-device', 'a']]);
   assert.match(out.problems[0]!.message, /^retry 1 of test a not run: no device: emulator crashed$/);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 });
 
 test('a DeviceSetupError from acquireDriver keeps its own message (no "no device" prefix); on a retry it is a device problem', async (t) => {
@@ -745,7 +745,7 @@ test('a DeviceSetupError from acquireDriver keeps its own message (no "no device
     return acquire(test, signal);
   };
   const out = await runSuite(h.input);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
   assert.deepEqual(out.results.map((r) => [r.testId, r.status, r.reason]), [['a', 'passed', undefined], ['b', 'error', 'infra']]);
   assert.equal(out.results[1]!.message, 'not run: app_file.ios could not be installed on sim-1: disk full');
   assert.match(await readFile(out.reports!.junit, 'utf8'), /<error message="not run: app_file\.ios could not be installed on sim-1: disk full" type="infra">/);
@@ -1027,7 +1027,7 @@ test('a retry that ends in an error keeps the failed result and its earlier reru
   close(a.retriedCostUsd!, 0.01, "attempts 1 and 3's spend");
   assert.deepEqual(out.problems.map((p) => [p.kind, p.testId]), [['retry', 'a']]);
   assert.match(out.problems[0]!.message, /^retry 2 of test a ended in an error, the failed result stands: /);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
   const json = await summary(out);
   assert.equal(json.tests[0]!.status, 'failed');
   assert.equal(json.tests[0]!.artifacts.length, 3, "every attempt's artifacts are listed");
@@ -1073,7 +1073,7 @@ test('a retry stopped by the run cost limit keeps the failed result, says why in
   assert.deepEqual(a.flakyFailures, ['retry 1 of test a was stopped by the run cost limit, the failed result stands']);
   assert.equal(out.budget.stoppedByRunLimit, 1);
   assert.equal(out.budget.tests[0]!.retryStoppedByRunLimit, true);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
   const json = await summary(out);
   assert.deepEqual(json.tests[0]!.flakyFailures, a.flakyFailures);
   assert.match(await readFile(out.reports!.junit, 'utf8'), /<rerunFailure message="retry 1 of test a was stopped by the run cost limit/);
@@ -1260,7 +1260,7 @@ test('a test with no device does not stop the other shards', async (t) => {
   t.after(() => rm(h.dir, { recursive: true, force: true }));
   const out = await runSuite(h.input);
   assert.deepEqual(out.results.map((r) => [r.testId, r.status]), [['a', 'passed'], ['b', 'error'], ['c', 'passed'], ['d', 'passed']]);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 });
 
 test('a cancel with two shards in flight: both stop, no worker starts another test', async (t) => {
@@ -1280,7 +1280,7 @@ test('a cancel with two shards in flight: both stop, no worker starts another te
   assert.deepEqual(dev.log.filter((l) => l.startsWith('start')), ['start a', 'start b']);
   assert.deepEqual(dev.released.map((r) => r.testId).sort(), ['a', 'b']);
   assert.equal(out.cancelled, true);
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
   assert.equal(abortListeners(cancel.signal), 0, 'runSuite left no listener on the caller signal');
 });
 
@@ -1300,7 +1300,7 @@ test('the run cost limit holds across shards: in-flight tests stop, no worker st
   assert.deepEqual(out.notStarted.map((n) => [n.testId, n.notStarted]), [['c', 'budget'], ['d', 'budget']]);
   close(out.budget.cost.used, meter!.total().costUsd, 'the report charges both shards');
   close(out.budget.cost.used, 0.02, 'both tests were charged');
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 4);
 });
 
 test('a runner error on one shard cancels the test in flight on the other, releases its device, then rethrows', async (t) => {
@@ -1394,5 +1394,5 @@ test('a multi-device lease: devices reach runTest, a timeout with a hung role re
   assert.equal(out.results[1]!.deviceSettled, false);
   assert.deepEqual(h.released, [{ testId: 'ok', reset: false }, { testId: 'hung', reset: true }, { testId: 'badrelease', reset: false }]);
   assert.ok(out.problems.some((p) => p.kind === 'device' && p.testId === 'badrelease' && /bob: dispose failed/.test(p.message)));
-  assert.equal(out.exitCode, 2);
+  assert.equal(out.exitCode, 3);
 });

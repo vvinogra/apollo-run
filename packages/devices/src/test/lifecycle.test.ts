@@ -285,26 +285,17 @@ test('locked package: commands and deep links outside the app under test are ref
 
 function sha(text: string): string { return createHash('sha256').update(text).digest('hex'); }
 
-test('helper install needs consent: nothing is installed without it', async () => {
-  const a = makeAndroid({ helperInstall: { consent: false, allowUnverified: true } });
-  await assert.rejects(a.driver.start(), (e: unknown) => e instanceof DriverNotReadyError && e.reason === 'install_failed' && /needs consent/.test(e.message));
-  assert.ok(!a.host.adbCommands().some((c) => c.startsWith('install')), 'no adb install');
-  const i = makeIos({ helperInstall: { consent: false } });
-  await assert.rejects(i.driver.start(), { reason: 'install_failed' });
-  assert.ok(!i.host.simctlCommands().some((c) => c.startsWith('simctl install')));
-});
-
 test('helper install checks the pinned SHA-256; without one it needs an explicit unverified flag', async () => {
   const art = artifactsDir(); // files contain "apk"
-  const noPin = makeAndroid({ helperInstall: { consent: true, allowUnverified: false }, artifacts: { driverApk: art.driverApk, testApk: art.testApk } });
+  const noPin = makeAndroid({ helperInstall: { allowUnverified: false }, artifacts: { driverApk: art.driverApk, testApk: art.testApk } });
   await assert.rejects(noPin.driver.start(), (e: unknown) => e instanceof DriverNotReadyError && /no pinned SHA-256/.test(e.message));
-  const wrong = makeAndroid({ helperInstall: { consent: true }, artifacts: { driverApk: art.driverApk, testApk: art.testApk, driverSha256: sha('other'), testSha256: sha('apk') } });
+  const wrong = makeAndroid({ helperInstall: {}, artifacts: { driverApk: art.driverApk, testApk: art.testApk, driverSha256: sha('other'), testSha256: sha('apk') } });
   await assert.rejects(wrong.driver.start(), (e: unknown) => e instanceof DriverNotReadyError && /SHA-256 mismatch/.test(e.message));
   assert.ok(!wrong.host.adbCommands().some((c) => c.startsWith('install')));
   // Pinned through the manifest the build script writes.
   writeFileSync(join(art.dir, CHECKSUM_MANIFEST), JSON.stringify({ 'driver.apk': sha('apk'), 'test.apk': sha('apk') }));
   assert.equal(expectedChecksum(art.driverApk), sha('apk'));
-  const good = makeAndroid({ helperInstall: { consent: true }, artifacts: { driverApk: art.driverApk, testApk: art.testApk, driverSha256: expectedChecksum(art.driverApk), testSha256: expectedChecksum(art.testApk) } });
+  const good = makeAndroid({ helperInstall: {}, artifacts: { driverApk: art.driverApk, testApk: art.testApk, driverSha256: expectedChecksum(art.driverApk), testSha256: expectedChecksum(art.testApk) } });
   await good.driver.start();
   assert.equal(good.host.adbCommands().filter((c) => c.startsWith('install')).length, 2);
   await good.driver.dispose();
@@ -323,7 +314,7 @@ test('the helper installed is a private copy of what was hashed (no swap between
   const dir = testTempDir('apollo-toctou-');
   const apk = join(dir, 'driver.apk');
   writeFileSync(apk, 'apk');
-  const policy = new InstallPolicy({ ownPackages: ['dev.apollo.driver'], cliFlag: true });
+  const policy = new InstallPolicy({ ownPackages: ['dev.apollo.driver'] });
   let installed = '';
   await installHelper(policy, { packageId: 'dev.apollo.driver', file: apk, sha256: sha('apk') }, false, async (f) => {
     assert.notEqual(f, apk, 'installs a copy, not the original path');
@@ -338,7 +329,7 @@ test('the helper installed is a private copy of what was hashed (no swap between
   symlinkSync('/etc/hostname', join(app, 'link'));
   const tree = await sha256Artifact(app);
   let copied: string[] = [];
-  await installHelper(new InstallPolicy({ ownPackages: ['dev.apollo.runner'], cliFlag: true }), { packageId: 'dev.apollo.runner', file: app, sha256: tree }, false, async (f) => {
+  await installHelper(new InstallPolicy({ ownPackages: ['dev.apollo.runner'] }), { packageId: 'dev.apollo.runner', file: app, sha256: tree }, false, async (f) => {
     assert.notEqual(f, app);
     copied = readdirSync(f);
   });
@@ -354,9 +345,9 @@ test('iOS runner bundle is checked with the tree hash the build script writes', 
   writeFileSync(join(app, 'Frameworks', 'x.dylib'), 'lib');
   const expected = sha(`${sha('lib')}  Frameworks/x.dylib\n${sha('plist')}  Info.plist\n`);
   assert.equal(await sha256Artifact(app), expected);
-  const bad = makeIos({ helperInstall: { consent: true }, artifacts: { runnerApp: app, runnerSha256: sha('x') } });
+  const bad = makeIos({ helperInstall: {}, artifacts: { runnerApp: app, runnerSha256: sha('x') } });
   await assert.rejects(bad.driver.start(), /SHA-256 mismatch/);
-  const ok = makeIos({ helperInstall: { consent: true }, artifacts: { runnerApp: app, runnerSha256: expected } });
+  const ok = makeIos({ helperInstall: {}, artifacts: { runnerApp: app, runnerSha256: expected } });
   await ok.driver.start();
   assert.ok(ok.host.simctlCommands().some((c) => c.startsWith('simctl install AAAA-BBBB')));
   await ok.driver.dispose();

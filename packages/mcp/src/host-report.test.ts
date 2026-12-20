@@ -1,4 +1,4 @@
-// `export_report`: the host session as one Markdown bug report under .apollo/reports/, masked,
+// `export_bug_report`: the host session as one Markdown bug report under .apollo/reports/, masked,
 // never outside the reports directory and never over a file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,7 +37,7 @@ test('slugOf and fenced', () => {
   assert.equal(fenced('a ``` b ````', 'yaml'), '`````yaml\na ``` b ````\n`````');
 });
 
-test('export_report: after a crash the report holds the device, steps, crash stack, log errors, recordings, screenshot and test YAML, and no secret', async (t) => {
+test('export_bug_report: after a crash the report holds the device, steps, crash stack, log errors, recordings, screenshot and test YAML, and no secret', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'I', 'Shop', 'started'));
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, {
     env: { APP_PASSWORD: PASSWORD },
@@ -49,11 +49,11 @@ test('export_report: after a crash the report holds the device, steps, crash sta
   const session = await acquire(w);
   const { out: obs } = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
   const el = obs.observation.elements;
-  await call(w, 'record', { session, action: 'start' });
+  await call(w, 'record', { session, command: 'start' });
   await call(w, 'act', { session, action: { type: 'input_text', text: EMAIL, target: { index: indexOf(el, 'Email') } } });
   await call(w, 'act', { session, action: { type: 'input_text', text: PASSWORD, target: { index: indexOf(el, 'Password') } } });
   await call(w, 'act', { session, action: { type: 'tap', target: { index: indexOf(el, 'Log in') } } });
-  await call(w, 'record', { session, action: 'stop' });
+  await call(w, 'record', { session, command: 'stop' });
   await logs.append(
     logLine(APP_PID, 'W', 'Auth', `retrying login password=${PASSWORD} for ${EMAIL}`) +
       logLine(APP_PID, 'E', 'Auth', `token ${PASSWORD} rejected`) +
@@ -69,7 +69,7 @@ test('export_report: after a crash the report holds the device, steps, crash sta
   await logs.append(logLine(APP_PID, 'E', 'Shop', 'after the logs call'));
 
   const leaks = (r: CallResult | string): boolean => (typeof r === 'string' ? r : JSON.stringify(r)).includes(PASSWORD);
-  const { out, result } = await call<Reported>(w, 'export_report', { session, title: 'Cart crashes after sign in' });
+  const { out, result } = await call<Reported>(w, 'export_bug_report', { session, title: 'Cart crashes after sign in' });
   assert.equal(out.file, `.apollo/reports/${today()}-cart-crashes-after-sign-in.md`);
   assert.equal(out.screenshot, `.apollo/reports/${today()}-cart-crashes-after-sign-in-final.png`);
   assert.deepEqual(out.sections, ['Device and app', 'Steps', 'Crashes', 'Warnings and errors in the log', 'Recordings', 'Final screen', 'Test']);
@@ -91,34 +91,34 @@ test('export_report: after a crash the report holds the device, steps, crash sta
   const png = await readFile(path.join(w.root, out.screenshot!));
   assert.deepEqual([...png.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 
-  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['after the logs call']);
 
   // The same title again: the next free name, nothing replaced.
-  const { out: second } = await call<Reported>(w, 'export_report', { session, title: 'Cart crashes after sign in' });
+  const { out: second } = await call<Reported>(w, 'export_bug_report', { session, title: 'Cart crashes after sign in' });
   assert.equal(second.file, `.apollo/reports/${today()}-cart-crashes-after-sign-in-2.md`);
   assert.equal(await readFile(path.join(w.root, out.file), 'utf8'), md);
   await call(w, 'release_device', { session });
 });
 
-test('export_report: an existing file is refused and left unchanged; paths outside the reports directory are refused', async (t) => {
+test('export_bug_report: an existing file is refused and left unchanged; paths outside the reports directory are refused', async (t) => {
   const w = await world(t);
   const session = await acquire(w);
   const reports = path.join(w.root, '.apollo', 'reports');
   await mkdir(path.join(reports, 'bugs'), { recursive: true });
   await writeFile(path.join(reports, 'bugs', 'cart.md'), 'mine');
-  await refused(w, 'export_report', { session, title: 'Cart', file: 'bugs/cart.md' }, /exists; export_report never replaces a file/);
+  await refused(w, 'export_bug_report', { session, title: 'Cart', file: 'bugs/cart.md' }, /exists; export_bug_report never replaces a file/);
   assert.equal(await readFile(path.join(reports, 'bugs', 'cart.md'), 'utf8'), 'mine');
   assert.deepEqual(await readdir(path.join(reports, 'bugs')), ['cart.md'], 'no screenshot either');
   // Its screenshot's name taken: refused too.
   await writeFile(path.join(reports, 'shot-final.png'), 'png');
-  await refused(w, 'export_report', { session, title: 'Shot', file: 'shot.md' }, /or its screenshot exists/);
+  await refused(w, 'export_bug_report', { session, title: 'Shot', file: 'shot.md' }, /or its screenshot exists/);
   await assert.rejects(stat(path.join(reports, 'shot.md')), /ENOENT/);
   for (const file of ['../escape.md', '/tmp/abs.md', 'a/../../b.md', 'notes.txt', '.hidden/x.md', 'x#1.md']) {
-    await refused(w, 'export_report', { session, title: 'x', file }, /relative \.md path inside the reports directory/);
+    await refused(w, 'export_bug_report', { session, title: 'x', file }, /relative \.md path inside the reports directory/);
   }
   // Nothing recorded yet: the report still writes, without a test.
-  const { out } = await call<Reported>(w, 'export_report', { session, title: 'Empty', file: 'bugs/empty.md' });
+  const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'Empty', file: 'bugs/empty.md' });
   assert.equal(out.file, '.apollo/reports/bugs/empty.md');
   assert.ok(!out.sections.includes('Test'));
   assert.ok(out.warnings.some((x) => /no device log/.test(x)), out.warnings.join('\n'));
@@ -126,22 +126,22 @@ test('export_report: an existing file is refused and left unchanged; paths outsi
   await call(w, 'release_device', { session });
 });
 
-test('export_report: a reports directory linked outside the workspace is refused', async (t) => {
+test('export_bug_report: a reports directory linked outside the workspace is refused', async (t) => {
   const w = await world(t);
   const outside = await mkdtemp(path.join(tmpdir(), 'apollo-report-out-'));
   t.after(() => rm(outside, { recursive: true, force: true }));
   await symlink(outside, path.join(w.root, '.apollo', 'reports'));
   const session = await acquire(w);
-  await refused(w, 'export_report', { session, title: 'x' }, /must stay inside/);
+  await refused(w, 'export_bug_report', { session, title: 'x' }, /must stay inside/);
   assert.deepEqual(await readdir(outside), []);
   await call(w, 'release_device', { session });
 });
 
-test('export_report: a screen showing a secret value saves no screenshot', async (t) => {
+test('export_bug_report: a screen showing a secret value saves no screenshot', async (t) => {
   const w = await world(t, { '.apollo/env/dev.yaml': DEV_ENV }, { env: { APP_PASSWORD: PASSWORD } });
   const session = await acquire(w);
   w.drivers[0]!.fields.email = PASSWORD;
-  const { out } = await call<Reported>(w, 'export_report', { session, title: 'Secret on screen' });
+  const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'Secret on screen' });
   assert.equal(out.screenshot, null);
   assert.ok(out.warnings.some((x) => /no final screenshot: .*shows a secret value/.test(x)), out.warnings.join('\n'));
   const md = await readFile(path.join(w.root, out.file), 'utf8');
@@ -150,7 +150,7 @@ test('export_report: a screen showing a secret value saves no screenshot', async
   await call(w, 'release_device', { session });
 });
 
-test('export_report: a captureNetwork session lists its failed requests, redacted', async (t) => {
+test('export_bug_report: a captureNetwork session lists its failed requests, redacted', async (t) => {
   const server = http.createServer((req, res) => {
     res.writeHead(req.url?.startsWith('/missing') ? 404 : 200, { 'content-type': 'application/json' });
     res.end('{}');
@@ -183,7 +183,7 @@ test('export_report: a captureNetwork session lists its failed requests, redacte
   const session = await acquire(w, { app: SHOP_APP, captureNetwork: true });
   await fetchVia('/ok');
   await fetchVia('/missing?access_token=s3cr3tvalue');
-  const { out } = await call<Reported>(w, 'export_report', { session, title: 'Missing', file: 'missing.md' });
+  const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'Missing', file: 'missing.md' });
   assert.ok(out.sections.includes('Failed requests'));
   const md = await readFile(path.join(w.root, out.file), 'utf8');
   assert.match(md, /\| GET \| http:\/\/127\.0\.0\.1:\d+\/missing\?access_token=\*\*\* \| 404 \|/);
@@ -191,11 +191,11 @@ test('export_report: a captureNetwork session lists its failed requests, redacte
   await call(w, 'release_device', { session });
 });
 
-test('export_report: a session with no app gets a Crashes section saying they were left out; one with no log capture says none was captured', async (t) => {
+test('export_bug_report: a session with no app gets a Crashes section saying they were left out; one with no log capture says none was captured', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'E', 'AndroidRuntime', 'FATAL EXCEPTION: main'));
   const w = await world(t, {}, { noEnv: true, userConfig: 'allow: [leave-app]\n', driver: logs.decorate });
   const session = await acquire(w, {});
-  const { out } = await call<Reported>(w, 'export_report', { session, title: 'No app', file: 'no-app.md' });
+  const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'No app', file: 'no-app.md' });
   assert.ok(out.sections.includes('Crashes'));
   assert.ok(!out.sections.includes('Warnings and errors in the log'));
   const md = await readFile(path.join(w.root, out.file), 'utf8');
@@ -207,27 +207,27 @@ test('export_report: a session with no app gets a Crashes section saying they we
 
   const w2 = await world(t);
   const s2 = await acquire(w2);
-  const { out: bare } = await call<Reported>(w2, 'export_report', { session: s2, title: 'No log', file: 'no-log.md' });
+  const { out: bare } = await call<Reported>(w2, 'export_bug_report', { session: s2, title: 'No log', file: 'no-log.md' });
   assert.match(await readFile(path.join(w2.root, bare.file), 'utf8'), /## Crashes\n\nNo device log was captured\./);
   await call(w2, 'release_device', { session: s2 });
 });
 
-test('export_report: leaves the agent\'s logs mark (since: last_logs) as it was', async (t) => {
+test('export_bug_report: leaves the agent\'s logs mark (since: last_logs) as it was', async (t) => {
   const logs = fakeLogs(logLine(APP_PID, 'E', 'Shop', 'first'));
   const w = await world(t, {}, { driver: logs.decorate });
   const session = await acquire(w);
   // No logs call yet: the report reads the log, and last_logs still returns everything since the session began.
-  await call(w, 'export_report', { session, title: 'Marks', file: 'marks-1.md' });
-  const { out: all } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  await call(w, 'export_bug_report', { session, title: 'Marks', file: 'marks-1.md' });
+  const { out: all } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(all.lines.map((l) => l.replace(/^.*: /, '')), ['first']);
   await logs.append(logLine(APP_PID, 'E', 'Shop', 'second'));
-  await call(w, 'export_report', { session, title: 'Marks', file: 'marks-2.md' });
-  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_logs' });
+  await call(w, 'export_bug_report', { session, title: 'Marks', file: 'marks-2.md' });
+  const { out: rest } = await call<{ lines: string[] }>(w, 'logs', { session, since: 'last_read' });
   assert.deepEqual(rest.lines.map((l) => l.replace(/^.*: /, '')), ['second']);
   await call(w, 'release_device', { session });
 });
 
-test('export_report: a default name another export takes meanwhile moves on to the next; a given one is refused', async (t) => {
+test('export_bug_report: a default name another export takes meanwhile moves on to the next; a given one is refused', async (t) => {
   let race: string | undefined;
   const w = await world(t, {}, {
     driver: (app) => {
@@ -247,7 +247,7 @@ test('export_report: a default name another export takes meanwhile moves on to t
   const reports = path.join(w.root, '.apollo', 'reports');
   race = path.join(reports, `${today()}-race.md`);
   await mkdir(reports, { recursive: true });
-  const { out } = await call<Reported>(w, 'export_report', { session, title: 'Race' });
+  const { out } = await call<Reported>(w, 'export_bug_report', { session, title: 'Race' });
   assert.equal(out.file, `.apollo/reports/${today()}-race-2.md`);
   assert.equal(out.screenshot, `.apollo/reports/${today()}-race-2-final.png`);
   assert.equal(await readFile(path.join(reports, `${today()}-race.md`), 'utf8'), 'another export');
@@ -255,13 +255,13 @@ test('export_report: a default name another export takes meanwhile moves on to t
   assert.deepEqual((await readdir(reports)).filter((n) => n.endsWith('.png')), [`${today()}-race-2-final.png`], 'the first name\'s screenshot was removed');
 
   race = path.join(reports, 'given.md');
-  await refused(w, 'export_report', { session, title: 'Race', file: 'given.md' }, /given\.md or its screenshot exists; export_report never replaces a file/);
+  await refused(w, 'export_bug_report', { session, title: 'Race', file: 'given.md' }, /given\.md or its screenshot exists; export_bug_report never replaces a file/);
   assert.equal(await readFile(path.join(reports, 'given.md'), 'utf8'), 'another export');
   await assert.rejects(stat(path.join(reports, 'given-final.png')), /ENOENT/);
   await call(w, 'release_device', { session });
 });
 
-test('export_report: refused as busy while another call of the session runs, before any directory is made', async (t) => {
+test('export_bug_report: refused as busy while another call of the session runs, before any directory is made', async (t) => {
   let started: (() => void) | undefined;
   let starts = 0;
   const w = await world(t, {}, {
@@ -278,9 +278,9 @@ test('export_report: refused as busy while another call of the session runs, bef
       }),
   });
   const session = await acquire(w);
-  const pending = call(w, 'record', { session, action: 'start' });
+  const pending = call(w, 'record', { session, command: 'start' });
   await until('the driver start', () => starts === 1);
-  await refused(w, 'export_report', { session, title: 'Busy' }, /is busy with record start; wait for it, then export_report/);
+  await refused(w, 'export_bug_report', { session, title: 'Busy' }, /is busy with record start; wait for it, then export_bug_report/);
   await assert.rejects(stat(path.join(w.root, '.apollo', 'reports')), /ENOENT/);
   started!();
   await pending;

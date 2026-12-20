@@ -87,7 +87,7 @@ function makeDevice(opts: { artifacts?: ReturnType<typeof deviceArtifacts> & { r
     device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(),
     artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp, ...(art.runnerBundleId ? { runnerBundleId: art.runnerBundleId } : {}) }, signals: sig.signals, tempRoot,
     readinessTimeoutMs: opts.readinessTimeoutMs ?? 2_000, readinessPollMs: 10,
-    helperInstall: { consent: true, allowUnverified: true },
+    helperInstall: { allowUnverified: true },
     pickDevicePort: () => devicePorts.shift() ?? 29_999,
   });
   return { driver, host, rpc, state, art, tempRoot, sig };
@@ -207,18 +207,11 @@ test('a runner that reports another device id is an identity mismatch', async ()
   await assert.rejects(driver.start(), (e: Error) => e instanceof DriverNotReadyError && e.reason === 'identity_mismatch');
 });
 
-test('missing device build or consent fails with install_failed before any device command', async () => {
+test('a missing device build fails with install_failed before any device command', async () => {
   const art = deviceArtifacts();
   const { driver, state, host } = makeDevice({ artifacts: { ...art, xctestrun: join(art.products, 'missing.xctestrun') } });
   await assert.rejects(driver.start(), (e: Error) => e instanceof DriverNotReadyError && e.reason === 'install_failed' && /build-drivers-ios\.sh --device/.test(e.message));
   assert.equal(state.calls.length, 0);
-  assert.equal(host.spawned.length, 0);
-  const noConsent = new IosDeviceDriver({
-    device: phone, rpc: new FakeRpc(IOS_HIERARCHY), devicectl: fakeDevicectl({ apps: [], processes: [], calls: [] }), spawn: host.spawn, ports: testPorts(),
-    artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp }, signals: fakeSignals().signals, tempRoot: testTempDir('apollo-devtmp-'),
-    helperInstall: { consent: false, allowUnverified: true },
-  });
-  await assert.rejects(noConsent.start(), (e: Error) => e instanceof DriverNotReadyError && e.reason === 'install_failed' && /consent/.test(e.message));
   assert.equal(host.spawned.length, 0);
 });
 
@@ -476,7 +469,7 @@ test('cleanup does not touch the device after the lease was lost, and ignores a 
   const driver = new IosDeviceDriver({
     device: phone, rpc, devicectl: fakeDevicectl(state), spawn: host.spawn, ports: testPorts(), leaseSignal: lease.signal,
     artifacts: { xctestrun: art.xctestrun, runnerApp: art.runnerApp }, signals: fakeSignals().signals, tempRoot: testTempDir('apollo-devtmp-'),
-    readinessTimeoutMs: 2_000, readinessPollMs: 10, helperInstall: { consent: true, allowUnverified: true },
+    readinessTimeoutMs: 2_000, readinessPollMs: 10, helperInstall: { allowUnverified: true },
   });
   await driver.start();
   state.processes.push({ processIdentifier: 10, executable: `${RUNNER_URL}x` });

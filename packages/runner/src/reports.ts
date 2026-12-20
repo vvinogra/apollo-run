@@ -4,7 +4,7 @@ import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { openInside, safeJoin } from '@apollo-run/security';
 import { formatBudgetSummary, formatDuration, formatUsd, type NotStartedTest, type RunBudgetReport } from './budget-report.js';
-import type { RunProblem } from './exit-codes.js';
+import { outcomeFor, type ExitCode, type RunOutcome, type RunProblem } from './exit-codes.js';
 import type { TestResult } from './run-test.js';
 
 /**
@@ -92,6 +92,8 @@ export interface ReportRun {
    * them, and JUnit puts each in a `<system-err>` line of its test (or of the suite).
    */
   problems?: readonly RunProblem[];
+  /** The run's exit code as far as known when the reports are written (exit-codes.ts); summary.json gives it and its outcome. */
+  exitCode?: ExitCode;
 }
 
 export interface ReportOptions {
@@ -404,14 +406,21 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
 
 /** `summary.json`: the run as data. Every field comes from the same input as the other reports. */
 export interface RunSummaryJson {
-  schemaVersion: 1;
+  schemaVersion: 2;
+  /**
+   * The run's outcome and exit code (exit-codes.ts): passed 0, failed 1, config_error 2,
+   * infra_error 3, stopped 4. Null when the writer did not know it. A failure to write these
+   * reports themselves is not counted (it is in the process exit code only).
+   */
+  outcome: RunOutcome | null;
+  exitCode: ExitCode | null;
   suiteName: string;
   /** ISO 8601 UTC, or null when `startedAt` is not a valid time. */
   startedAt: string | null;
   /** null when not a finite number. */
   durationMs: number | null;
   /**
-   * `skipped` counts every test whose status is `skipped`: those that did not start (exit 2) and
+   * `skipped` counts every test whose status is `skipped`: those that did not start (exit 4) and
    * the `platformSkipped` ones, skipped for the run's platform (no effect on the exit code).
    */
   totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number; platformSkipped: number };
@@ -551,7 +560,9 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     })),
   ];
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    outcome: run.exitCode !== undefined ? outcomeFor(run.exitCode) : null,
+    exitCode: run.exitCode ?? null,
     suiteName: run.suiteName,
     startedAt: started ? `${started}Z` : null,
     durationMs: finite(run.durationMs),

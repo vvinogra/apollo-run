@@ -67,6 +67,8 @@ export interface CliDeps {
   serveReport?: (opts: ServeReportOptions) => Promise<ReportServer>;
   /** `apollo-run doctor`'s checks. Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
+  /** `apollo-run init`: which of several found app ids to use (an index). Default: ask on the terminal, if any. */
+  chooseAppId?: (platform: 'android' | 'ios', candidates: readonly { id: string; source: string }[]) => Promise<number>;
 }
 
 function defaultDeps(): CliDeps {
@@ -101,6 +103,8 @@ Commands:
   doctor           Check this machine (tools, devices, drivers, models, keys) and say how to fix
                    each problem (see "apollo-run doctor --help")
   run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
+  list [paths...]  List the tests and suites without running them (see "apollo-run list --help")
+  devices          List the devices this machine can test on (see "apollo-run devices --help")
   report [dir]     Open a run's reports in the local viewer (default ./artifacts; see
                    "apollo-run report --help")
   mcp serve        Serve the MCP server on stdio (what a coding agent starts)
@@ -122,15 +126,17 @@ Run options:
   --artifacts <dir>        Reports and per-test artifacts (default ./artifacts)
   --env <name>             Env name or file (default: dev, or the only env)
   --max-cost-usd <usd>     Cap on each test's cost
-  --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 2)
+  --max-run-cost-usd <usd> Cost limit for the whole run (default 20); reaching it stops the run (exit 4)
   --timeout-s <s>          Cap on each test's time limit
   --max-actions <n>        Cap on each test's device actions
   --platform android|ios   Only use devices of this platform; tests for the other one are skipped
-  --device <serial>        Use this device; without --platform, tests for the other platform are skipped
+  --device <serial>        Use only this device (repeat to allow several: shards and multi-device tests
+                           lease among them); without --platform, the run is planned for their platform
+                           when they share one
   --models <file>          Models config (trusted unless inside the workspace or its git checkout)
-  --no-cache               Do not read or write the replay cache (.apollo/cache)
-  --update-cache           Run every step live (no replay); rewrite the replay cache of passing tests,
-                           dropping entries past their last step
+  --cache replay|update|off  Replay cache mode (default replay). update: run every step live and
+                           rewrite the cache of passing tests, dropping entries past their last step.
+                           off: do not read or write the cache (.apollo/cache)
   --no-install             Do not install app_file on the leased devices (the app is already installed)
   --capture-network        Record each test's HTTP(S) traffic (Android) into a redacted network.har
                            in its artifacts; needs mitmdump 10.1 or newer (pipx install mitmproxy)
@@ -151,7 +157,7 @@ test), before that device's first test. It refuses a build that does not fit the
 the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
 device during the run: another apollo-run run on this host sharing the device, another job or a person
 breaks it, and apollo does not check again. A failed install makes the tests leased on that device
-infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
+infrastructure errors (exit 3), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
 go on. A driver that cannot install expects the app installed already.
 
@@ -172,7 +178,7 @@ it gives it back: the driver stops, the apps the test launched are force-stopped
 to its home screen. A pass or a failed verdict (an assertion's or the agent's) leaves the device as
 it is. A retry starts only after that reset. A device whose reset fails (or whose driver did not
 stop) is quarantined: one warning names it, also in summary.json and junit.xml, and the run does
-not lease it again; a test left with no device to run on is "not run: no device" (exit 2), naming
+not lease it again; a test left with no device to run on is "not run: no device" (exit 3), naming
 why the reset failed. A cleanup error alone is a warning; the device stays in use.
 
 Video (--record-video): each attempt's screen is recorded from before its first step to after
@@ -186,10 +192,12 @@ a dot-file and renamed to video.mp4 only once kept.
 
 Ctrl-C (or SIGTERM): the first cancels the run. The devices stop at once (their drivers and
 recorders), so the step in progress is cut short; the reports are still written and the run
-exits 2. A second Ctrl-C, or one while the devices are released at the end, exits 130.
+exits 4. A second Ctrl-C, or one while the devices are released at the end, exits 130.
 
-Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error (also a cancelled run),
-130 interrupted (a second Ctrl-C).
+Exit codes: 0 passed, 1 a test failed, 2 usage or config error (bad flag, test, env, suite or models file, or no
+test matched), 3 a test errored (no device, a device, driver or install failed, a refused action),
+4 stopped (the run cost limit, or Ctrl-C), 130 interrupted (a second Ctrl-C).
+summary.json carries the same as "outcome" and "exitCode".
 `;
 
 /** `apollo-run run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
@@ -270,10 +278,9 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
         'timeout-s': { type: 'string' },
         'max-actions': { type: 'string' },
         platform: { type: 'string' },
-        device: { type: 'string' },
+        device: { type: 'string', multiple: true },
         models: { type: 'string' },
-        'no-cache': { type: 'boolean' },
-        'update-cache': { type: 'boolean' },
+        cache: { type: 'string' },
         'no-install': { type: 'boolean' },
         'capture-network': { type: 'boolean' },
         allow: { type: 'string', multiple: true },
@@ -288,13 +295,12 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     if (v !== undefined && v.trim() === '') throw new UsageError(`--${flag} must not be empty`);
     return v;
   };
-  if (values['no-cache'] && values['update-cache']) throw new UsageError('--no-cache and --update-cache cannot be used together');
   const opts: RunOptions = {
     paths: positionals,
     profile: oneOf('profile', values.profile, ['flash', 'pro'] as const) ?? 'flash',
     strict: values.strict ?? false,
     artifacts: nonEmpty('artifacts', values.artifacts) ?? 'artifacts',
-    cache: values['no-cache'] ? 'off' : values['update-cache'] ? 'update' : 'replay',
+    cache: oneOf('cache', values.cache, ['replay', 'update', 'off'] as const) ?? 'replay',
     install: !values['no-install'],
     ...(values['capture-network'] ? { captureNetwork: true } : {}),
     recordVideo: values['record-video'] ?? false,
@@ -311,7 +317,8 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
   const retries = retryCount('retries', values.retries);
   const shards = shardCount('shards', values.shards);
   const platform = oneOf('platform', values.platform, ['android', 'ios'] as const);
-  const device = nonEmpty('device', values.device);
+  const devices = values.device?.map((d) => nonEmpty('device', d) as string);
+  if (devices && new Set(devices).size !== devices.length) throw new UsageError('--device names the same device twice');
   const models = nonEmpty('models', values.models);
   let allow;
   try {
@@ -332,7 +339,7 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...(retries !== undefined ? { retries } : {}),
     ...(shards !== undefined ? { shards } : {}),
     ...(platform ? { platform } : {}),
-    ...(device !== undefined ? { device } : {}),
+    ...(devices?.length ? { devices } : {}),
     ...(models !== undefined ? { models } : {}),
     ...(allow ? { allow } : {}),
   };
@@ -389,6 +396,25 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
       ...(deps.serveReport ? { serveReport: deps.serveReport } : {}),
     });
   }
+  if (command === 'list') {
+    const { listCommand } = await import('./list-command.js');
+    return listCommand(rest, { cwd: deps.cwd, home: deps.home, stdout: deps.stdout, stderr: deps.stderr });
+  }
+  if (command === 'devices') {
+    const { devicesCommand } = await import('./list-command.js');
+    return devicesCommand(rest, {
+      stdout: deps.stdout,
+      stderr: deps.stderr,
+      listDevices: async (platform) => {
+        const pool = deps.createPool({ signals: new SignalCleanup(deps.signals, () => {}), ...(platform ? { platform } : {}) });
+        try {
+          return await pool.list();
+        } finally {
+          await pool.releaseAll?.();
+        }
+      },
+    });
+  }
   if (command === 'doctor' || command === 'init') {
     const common = {
       cwd: deps.cwd,
@@ -400,7 +426,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     };
     if (command === 'init') {
       const { initCommand } = await import('./init-command.js');
-      return initCommand(rest, common);
+      return initCommand(rest, { ...common, ...(deps.chooseAppId ? { choose: deps.chooseAppId } : {}) });
     }
     const { doctorCommand } = await import('./doctor-command.js');
     return doctorCommand(rest, { ...common, ...(deps.runDoctor ? { runDoctor: deps.runDoctor } : {}) });

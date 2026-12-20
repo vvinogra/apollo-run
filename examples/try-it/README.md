@@ -7,7 +7,6 @@ so you can see a run end to end before you point apollo-run at your own app.
 npm install -g apollo-run
 export ANTHROPIC_API_KEY=...            # or the key for the provider you pick
 export APOLLO_MODEL=anthropic/claude-sonnet-5-5       # or set it once with `apollo-run init --model ...` in your project
-export APOLLO_ALLOW_HELPER_INSTALL=1    # lets apollo-run install its driver on the device
 
 git clone --depth 1 https://github.com/vvinogra/apollo-run.git
 cd apollo-run/examples/try-it

@@ -12,7 +12,7 @@ export const REPORT_USAGE = `Usage: apollo-run report [dir] [--port <n>]
 Open a run's reports in the local report viewer: steps, screenshots, verdicts, cost, video.
 
   dir           The artifacts dir of a run (default ./artifacts, what "apollo-run run" writes)
-  --port <n>    Serve on this port (default: a free one)
+  --port <n>    Serve on this port, 1 to 65535 (default: a free one)
   -h, --help    Show this help
 
 The viewer listens on 127.0.0.1 only and needs the token in the printed URL. Ctrl-C stops it.
@@ -92,6 +92,8 @@ export async function reportCommand(args: string[], deps: ReportCommandDeps): Pr
     deps.signals.on('SIGINT', stop);
     deps.signals.on('SIGTERM', stop);
   });
-  await server.close();
+  await server.close().catch((err: unknown) => {
+    deps.stderr.write(`apollo-run report: stopping the viewer: ${err instanceof Error ? err.message : String(err)}\n`);
+  });
   return 0;
 }

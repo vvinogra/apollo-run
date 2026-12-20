@@ -112,3 +112,32 @@ test('report says so when the viewer cannot start', async (t) => {
   assert.equal(code, 2);
   assert.match(s.stderr.text, /could not start the viewer: EADDRINUSE/);
 });
+
+test('report refuses a dir that is a file', async (t) => {
+  const s = setup(t);
+  writeFileSync(path.join(s.root, 'artifacts'), 'not a dir');
+  assert.equal(await main(['report'], s.deps()), 2);
+  assert.match(s.stderr.text, /no artifacts dir at/);
+  assert.equal(s.served.length, 0);
+});
+
+test('report still exits 0 when closing the viewer fails', async (t) => {
+  const s = setup(t);
+  mkdirSync(path.join(s.root, 'artifacts'));
+  const serveReport = async (): Promise<ReportServer> => ({
+    url: 'http://127.0.0.1:1/?token=abc',
+    host: '127.0.0.1',
+    port: 1,
+    token: 'abc',
+    close: async () => Promise.reject(new Error('busy')),
+  });
+  const done = main(['report', '-h'], s.deps({ serveReport }));
+  assert.equal(await done, 0, '-h prints the help');
+  assert.match(s.stdout.text, /Usage: apollo-run report/);
+  s.stdout.text = '';
+  const run = main(['report'], s.deps({ serveReport }));
+  await until(() => s.stdout.text.includes('Ctrl-C'));
+  s.signals.emit('SIGINT', 'SIGINT');
+  assert.equal(await run, 0);
+  assert.match(s.stderr.text, /stopping the viewer: busy/);
+});

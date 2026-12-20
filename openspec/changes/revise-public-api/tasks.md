@@ -19,5 +19,5 @@
 - [x] 2.7 `init` finds the app ids (Gradle, Xcode project; native, Flutter and React Native layouts; asks when there are several)
 
 ## 3. Docs, skills and examples (PR 3)
-- [x] 3.1 README, docs, skills and `examples/ci` for the CLI changes; 0.1 to 0.2 upgrade notes
+- [x] 3.1 README, docs, skills and `examples/ci` for the CLI changes
 - [ ] 3.2 Tests: npm-package e2e and docs examples still pass

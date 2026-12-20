@@ -96,16 +96,41 @@ checkout, because apollo does not trust a models config inside its own checkout)
 | Flag | Default | |
 |---|---|---|
 | `--tasks` | all 116 | Comma-separated task names ([task list](https://google-research.github.io/android_world/task_list.html)) |
-| `--model` | `anthropic/claude-sonnet-5-5` | apollo model for every role |
-| `--models_file` | | A full apollo models config instead (roles, providers, pricing) |
+| `--model` | `anthropic/claude-sonnet-5-5` | apollo model for every role without its own |
+| `--planner_model`, `--grounder_model`, `--verifier_model` | `--model` | apollo model for that role only |
+| `--models_file` | | A full apollo models config instead (roles, providers, pricing); not with the per-role flags |
+| `--allow_mixed_models` | off | Add to an `--output_dir` that holds results from other models |
 | `--profile` | `flash` | apollo agent profile (`pro` adds the validator and verifier) |
 | `--n_task_combinations` | 1 | Random parameter sets per task |
 | `--seed` | 30 | Seed for task parameters, as AndroidWorld's `run.py --seed` uses it |
 | `--step_factor` | 10 | Action cap = complexity x this |
-| `--max_cost_usd_per_task` | $0.05 per allowed action, at least $1 | apollo cost cap per task (a 60-action task gets $3) |
+| `--cost_per_action_usd` | 0.05 | The default cost cap per allowed action |
+| `--max_cost_usd_per_task` | `--cost_per_action_usd` per allowed action, at least $1 | apollo cost cap per task (a 60-action task gets $3) |
 | `--max_total_cost_usd` | 50 | Stop starting tasks past this total, counting what earlier runs into the same `--output_dir` spent |
 | `--agent` | `apollo` | `claude_mcp`: headless Claude Code drives the device through apollo's MCP host tools instead (needs the `claude` CLI signed in) |
 | `--num_shards`, `--shard_index` | 1, 0 | Split the task list over several emulators (`AW_SERIAL=emulator-5556 ... --grpc_port=8556`, each started with its own `-grpc` port) |
+
+### A different planner model
+
+The planner decides every action, so it is the role where a stronger model matters most; the grounder
+(and the verifier, which only `--profile pro` calls) can stay on a cheaper one. For example, Opus 5.5 as the planner and Sonnet 5.5 for the rest:
+
+```bash
+benchmarks/androidworld/run-local.sh --planner_model anthropic/claude-opus-5-5 --cost_per_action_usd 0.10 \
+  --output_dir ~/androidworld-results-opus-planner
+```
+
+With Sonnet 5.5 for every role a task spends about $0.03 an action, under the default cap of $0.05; a
+pricier planner needs a higher `--cost_per_action_usd`, or tasks stop on the cost cap before their action
+cap. The models a run used are in `summary.md` and on every line of `results.jsonl` (with `--models_file`,
+a hash of it; the file itself is copied to `<output_dir>/models.yaml`). Use a new
+`--output_dir` for each model setup: resuming skips tasks already scored, so the harness refuses to add a
+run to results from other models unless you pass `--allow_mixed_models`. Results written before the
+harness recorded models are kept and counted, but a run whose per-role flags change a model is refused
+there too. With
+`--models_file`, the label holds a hash of the file's content, so an edited file counts as another setup. Outside the
+benchmark, apollo takes the same setting as `models.roles.planner.model` in `apollo.config.yaml`, or the
+`APOLLO_MODEL_PLANNER` environment variable.
 
 `run-local.sh` takes `AW_SERIAL` (default `emulator-5554`), `AW_HOME`, `AW_PYTHON`, `AW_SETUP=1`
 (redo the app setup) and `AW_REBUILD=1` (rebuild apollo after a pull).

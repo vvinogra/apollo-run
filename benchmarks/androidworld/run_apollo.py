@@ -66,18 +66,31 @@ _SEED = flags.DEFINE_integer('seed', 30, 'Seed for task parameters (AndroidWorld
 _APOLLO_BIN = flags.DEFINE_string(
     'apollo_bin', str(_REPO_ROOT / 'packages/cli/dist/bin.js'), 'The apollo CLI entry (bin.js).'
 )
-_MODEL = flags.DEFINE_string('model', 'anthropic/claude-sonnet-5-5', 'apollo model for every role.')
-_MODELS_FILE = flags.DEFINE_string('models_file', None, 'A full apollo models config; overrides --model.')
+_MODEL = flags.DEFINE_string('model', 'anthropic/claude-sonnet-5-5', 'apollo model for every role without its own.')
+_ROLE_MODELS = {
+    role: flags.DEFINE_string(f'{role}_model', None, f'apollo model for the {role} role only (default: --model).')
+    for role in ('planner', 'grounder', 'verifier')
+}
+_MODELS_FILE = flags.DEFINE_string(
+    'models_file', None, 'A full apollo models config; overrides --model and the per-role model flags.')
+_ALLOW_MIXED_MODELS = flags.DEFINE_boolean(
+    'allow_mixed_models', False,
+    'Add to an --output_dir that holds results from other models (the summary then blends them).')
 _PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'apollo agent profile.')
 _STEP_FACTOR = flags.DEFINE_float(
     'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
 )
-# A flat $1 stopped the long multi-item tasks (60 actions at about $0.02 each) before their action cap.
-_COST_PER_ACTION_USD = 0.05
+# A flat $1 stopped the long multi-item tasks (60 actions at about $0.03 each) before their action cap.
 _MIN_TASK_COST_USD = 1.0
+_COST_PER_ACTION = flags.DEFINE_float(
+    'cost_per_action_usd', 0.05,
+    'Default cost cap per allowed action of a task (Sonnet 5.5 for every role spends about $0.03 an '
+    'action; raise it for a pricier model, e.g. 0.10 with an Opus planner).',
+    lower_bound=0.01,
+)
 _MAX_COST_PER_TASK = flags.DEFINE_float(
     'max_cost_usd_per_task', None,
-    f'apollo cost cap per task (default: ${_COST_PER_ACTION_USD:.2f} per allowed action, at least '
+    f'apollo cost cap per task (default: --cost_per_action_usd per allowed action, at least '
     f'${_MIN_TASK_COST_USD:.0f}).',
     lower_bound=0.05,
 )
@@ -233,11 +246,71 @@ def _apollo_summary(artifacts: pathlib.Path) -> dict:
   }
 
 
+# apollo's model id: provider/model (packages/providers ModelId), here without spaces or YAML specials.
+_MODEL_ID_RE = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._:@/+-]+$')
+
+
+def _role_models() -> dict[str, str]:
+  """The per-role models given on the command line, checked; empty when none."""
+  roles = {role: flag.value for role, flag in _ROLE_MODELS.items() if flag.value}
+  given = ', '.join(f'--{r}_model' for r in roles)
+  for name, model in [('model', _MODEL.value), *((f'{r}_model', m) for r, m in roles.items())]:
+    if not _MODEL_ID_RE.fullmatch(model):
+      raise app.UsageError(f'--{name} must look like provider/model, got {model!r}')
+  if roles and _AGENT.value != 'apollo':
+    raise app.UsageError(f'{given} only apply to --agent=apollo (claude_mcp uses --claude_model)')
+  if roles and _MODELS_FILE.value:
+    raise app.UsageError(f'give per-role models in the roles section of --models_file, not with {given}')
+  if _MODELS_FILE.value and not pathlib.Path(_MODELS_FILE.value).is_file():
+    raise app.UsageError(f'--models_file {_MODELS_FILE.value} is not a file')
+  if 'verifier' in roles and _PROFILE.value != 'pro':
+    print('Note: --verifier_model has no effect with --profile=flash, which makes no verifier calls.', flush=True)
+  return roles
+
+
+def _models_yaml(default: str, roles: dict[str, str]) -> str:
+  """The apollo models config the harness writes when no --models_file is given."""
+  # 120 s per call: 60 s planner calls timed out now and then and ended the task.
+  lines = ['models:', f'  default: {json.dumps(default)}', '  timeoutMs: 120000', '  retry: { maxAttempts: 3 }']
+  if roles:
+    lines.append('  roles:')
+    lines += [f'    {role}: {{ model: {json.dumps(model)} }}' for role, model in roles.items()]
+  return '\n'.join(lines) + '\n'
+
+
+# apollo's roles, and the variables it reads over its models config (packages/providers config.ts);
+# empty ones are ignored. The harness passes its environment through to apollo.
+_APOLLO_ROLES = ('planner', 'grounder', 'verifier', 'summarizer')
+_MODEL_ENV = ('APOLLO_MODEL', *(f'APOLLO_MODEL_{r.upper()}' for r in _APOLLO_ROLES))
+
+
+def _models_label(roles: dict[str, str]) -> str:
+  """Which models a run used, for results.jsonl and summary.md; the same setup gives the same label."""
+  if _AGENT.value != 'apollo':
+    return f'{_AGENT.value}: {_CLAUDE_MODEL.value}'
+  if _MODELS_FILE.value:
+    # The content, not the name: the same file under another path is the same setup.
+    digest = hashlib.sha256(pathlib.Path(_MODELS_FILE.value).read_bytes()).hexdigest()[:12]
+    env = [f'{k}={os.environ[k]}' for k in _MODEL_ENV if os.environ.get(k)]
+    label = f'models file (sha256 {digest})' + (f' (env {" ".join(env)})' if env else '')
+    return f'{label}, profile pro' if _PROFILE.value == 'pro' else label
+  # The model each role gets (environment over flag over default), listed only where it differs from the
+  # default, and not for the verifier, which flash never calls.
+  default = os.environ.get('APOLLO_MODEL') or _MODEL.value
+  used = {}
+  for role in _APOLLO_ROLES:
+    model = os.environ.get(f'APOLLO_MODEL_{role.upper()}') or roles.get(role) or default
+    if model != default and not (role == 'verifier' and _PROFILE.value != 'pro'):
+      used[role] = model
+  label = ', '.join([default, *(f'{role}: {model}' for role, model in used.items())])
+  return f'{label}, profile pro' if _PROFILE.value == 'pro' else label
+
+
 def _task_cost_cap(max_actions: int) -> float:
   """One task's cost cap: --max_cost_usd_per_task, or a price per allowed action (at least $1)."""
   if _MAX_COST_PER_TASK.value is not None:
     return _MAX_COST_PER_TASK.value
-  return max(_MIN_TASK_COST_USD, round(_COST_PER_ACTION_USD * max_actions, 2))
+  return max(_MIN_TASK_COST_USD, round(_COST_PER_ACTION.value * max_actions, 2))
 
 
 # Step errors that are the agent's own doing, though apollo reports them like infrastructure errors.
@@ -725,12 +798,27 @@ def _main() -> None:
   out = pathlib.Path(_OUTPUT_DIR.value).resolve()
   out.mkdir(parents=True, exist_ok=True)
   models = out / 'models.yaml'
-  if _MODELS_FILE.value:
+  roles = _role_models()
+  label = _models_label(roles)
+  print(f'Models: {label}', flush=True)
+  results_path = out / 'results.jsonl'
+  previous = _read_results(results_path)
+  # Resume skips episodes already scored, so other models' results would count as this run's.
+  earlier = sorted({r['models'] for r in previous if r.get('models')})
+  if earlier and earlier != [label] and not _ALLOW_MIXED_MODELS.value:
+    raise app.UsageError(f'{out} holds results from other models ({"; ".join(earlier)}), and this run uses '
+                         f'{label}: use a new --output_dir, or --allow_mixed_models to add to it.')
+  if any(not r.get('models') for r in previous):
+    # Those runs had no per-role flags, so a run whose flags change a model cannot be their resume.
+    if label != _models_label({}) and not _ALLOW_MIXED_MODELS.value:
+      raise app.UsageError(f'{out} holds results written before the harness recorded models, and per-role '
+                           'models are new: use a new --output_dir, or --allow_mixed_models to add to it.')
+    print(f'Note: some results in {out} were written before the harness recorded models; they are '
+          'kept and counted as they are.', flush=True)
+  if not _MODELS_FILE.value:
+    models.write_text(_models_yaml(_MODEL.value, roles), encoding='utf-8')
+  elif pathlib.Path(_MODELS_FILE.value).resolve() != models.resolve():
     shutil.copyfile(_MODELS_FILE.value, models)
-  else:
-    # 120 s per call: 60 s planner calls timed out now and then and ended the task.
-    models.write_text(f'models:\n  default: {_MODEL.value}\n  timeoutMs: 120000\n  retry: {{ maxAttempts: 3 }}\n',
-                      encoding='utf-8')
 
   env = env_launcher.load_and_setup_env(
       console_port=_CONSOLE_PORT.value,
@@ -748,8 +836,6 @@ def _main() -> None:
     raise ValueError('--shard_index must be from 0 to --num_shards - 1')
   names = names[_SHARD_INDEX.value::_NUM_SHARDS.value]
 
-  results_path = out / 'results.jsonl'
-  previous = _read_results(results_path)
   # Resume: skip episodes already scored; run again the ones that ended in a harness error.
   done = {(r['task'], r['instance']) for r in _latest_per_episode(previous) if not r.get('error')}
   # The total cap covers what earlier runs into this output directory already spent.
@@ -759,7 +845,7 @@ def _main() -> None:
     _keep_app_snapshots(serial, refresh_copy=False)  # Puts the saved app data back after a cold boot.
     _skip_opentracks_intro(serial)
     _keep_app_snapshots(serial, refresh_copy=True)
-    _run_episodes(env, serial, suite, names, out, models, done, total_cost)
+    _run_episodes(env, serial, suite, names, out, models, label, done, total_cost)
   except DeviceLostError as e:
     _write_summary(out)
     raise SystemExit(f'Stopping: {e}. Restart the emulator and run the same command again to resume.') from e
@@ -778,7 +864,7 @@ def _main() -> None:
 
 
 def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, models: pathlib.Path,
-                  done: set[tuple[str, int]], total_cost: float) -> None:
+                  models_label: str, done: set[tuple[str, int]], total_cost: float) -> None:
   from android_world import constants
   from android_world.task_evals.information_retrieval import information_retrieval
 
@@ -798,7 +884,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
         return
       task_type = suite[name]
       seed = _instance_seed(name, instance)
-      record = {'task': name, 'instance': instance, 'seed': seed}
+      record = {'task': name, 'instance': instance, 'seed': seed, 'models': models_label}
       task = None
       try:
         # As AndroidWorld's suite_utils._instantiate_task does it.
@@ -917,6 +1003,9 @@ def _write_summary(out: pathlib.Path) -> None:
     lines.append(f'- Action tasks: {sum(r["success"] for r in other) / len(other):.1%} of {len(other)}')
   if ir:
     lines.append(f'- Information-retrieval tasks: {sum(r["success"] for r in ir) / len(ir):.1%} of {len(ir)}')
+  if any(r.get('models') for r in rows):
+    used = sorted({r.get('models') or 'not recorded' for r in rows})
+    lines.append(f'- Models: {"; ".join(used)}')
   lines += [f'- Harness errors: {errors}', f'- LLM cost: ${cost:.2f}', '',
             '| Task | Result | apollo | Actions cap | Cost | Note |', '|---|---|---|---|---|---|']
   for r in rows:

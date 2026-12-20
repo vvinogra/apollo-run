@@ -1,10 +1,10 @@
 # @apollo-run/cli
 
-The `apollo` command line.
+The `apollo-run` command line.
 
 See `openspec/specs/` for the requirements this package implements.
 
-## `apollo init`
+## `apollo-run init`
 
 Starts a workspace in the current directory: `.apollo/env/dev.yaml` (the app ids, from `--android`
 and `--ios`, else the placeholder `com.example.app`) and `.apollo/tests/smoke/app-opens.yaml`, a
@@ -14,10 +14,10 @@ overwrites a file. `--model <provider/model>` also writes the user-level models 
 and a directory inside another workspace (exit 2).
 
 ```bash
-apollo init --android com.acme.shop --model anthropic/claude-sonnet-5-5
+apollo-run init --android com.acme.shop --model anthropic/claude-sonnet-5-5
 ```
 
-## `apollo doctor`
+## `apollo-run doctor`
 
 Checks this machine and says how to fix each problem: Node.js, the workspace and env files, the
 models config and provider keys (names only), driver install consent, adb, the Android SDK and
@@ -25,11 +25,11 @@ devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmd
 the MCP server's `diagnose`; nothing is changed. `--platform android|ios` limits them, `--json`
 prints the report as JSON. Exits 0 when no check failed (warnings allowed), 1 when one failed.
 
-## `apollo run [paths...]`
+## `apollo-run run [paths...]`
 
 Runs the selected tests (all tests when no paths are given) and writes `junit.xml`, `summary.md`,
 `summary.json` and per-test `tests/<id>/events.jsonl` (plus screenshots) to `--artifacts`
-(default `./artifacts`). Run `apollo --help` for the flags. Exit codes: 0 passed, 1 a test failed,
+(default `./artifacts`). Run `apollo-run --help` for the flags. Exit codes: 0 passed, 1 a test failed,
 2 config or infrastructure error (also a cancelled run), 130 on a second Ctrl-C.
 
 Selection: `--suite <name|file>` runs a suite, by name from the suites dir (`smoke` is
@@ -125,7 +125,7 @@ the device (and its role in a multi-device test) and the pool does not lease it 
 of the run; a test left with no device is `not run: no device` (exit 2), with why the reset failed.
 The warning is also in `summary.json` (`problems`, with `warning: true`) and in the test's
 `<system-err>` in `junit.xml`; it does not change the exit code by itself. The quarantine lasts for
-this run only: another `apollo run` may lease the device. A cleanup error on release is only a
+this run only: another `apollo-run run` may lease the device. A cleanup error on release is only a
 warning on stderr: the device stays in use.
 
 Screenshots cannot be scrubbed. Once a test's events reference a secret (a step whose text uses
@@ -182,25 +182,25 @@ A video holds every frame of the attempt and cannot be scrubbed:
   rewrite that fails (a warning), leaves the file as it was written, with the keys of its last
   rewrite (none before one); a value the app sent URL-encoded is not masked in the HAR.
 
-## `apollo mcp serve | install | uninstall`
+## `apollo-run mcp serve | install | uninstall`
 
-`apollo mcp serve [--workspace <dir>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding
-agent starts. `apollo mcp install --client <claude-code|codex|cursor|vscode|windsurf|gemini>
+`apollo-run mcp serve [--workspace <dir>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding
+agent starts. `apollo-run mcp install --client <claude-code|codex|cursor|vscode|windsurf|gemini>
 [--scope user|project] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
 by default: the entry holds this machine's absolute node and checkout paths), keeping every other
-entry and backing the file up to `~/.apollo/backups/`; `apollo mcp uninstall` removes it again.
+entry and backing the file up to `~/.apollo/backups/`; `apollo-run mcp uninstall` removes it again.
 This workspace package is not published (the npm package `apollo-run` bundles it), and the
-`@apollo-run` npm scope is not ours: never install `@apollo-run/*` from the registry. Run `apollo mcp --help` for the config files; packages/mcp/README.md ("Install") has the
+`@apollo-run` npm scope is not ours: never install `@apollo-run/*` from the registry. Run `apollo-run mcp --help` for the config files; packages/mcp/README.md ("Install") has the
 details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2
 usage error.
 
-## Installing the `apollo` command
+## Installing the `apollo-run` command
 
-From npm: `npm install -g apollo-run` (bins `apollo-run` and `apollo`), or `npx apollo-run`. In a
+From npm: `npm install -g apollo-run` (the `apollo-run` command), or `npx apollo-run`. In a
 checkout:
 
-The build (`npm run build`) marks `dist/bin.js` executable. npm links the `apollo` bin at install
+The build (`npm run build`) marks `dist/bin.js` executable. npm links the `apollo-run` bin at install
 time, and skips it while `dist/bin.js` does not exist yet: after a fresh `npm ci && npm run build`,
 run `node packages/cli/dist/bin.js`, or run `npm ci` again to link the bin, after which
-`npm exec --no -- apollo` works (`--no` keeps npm from installing an unrelated `apollo` package
+`npm exec --no -- apollo-run` works (`--no` keeps npm from installing the published `apollo-run` package
 from the registry when the bin is not linked).

@@ -9,7 +9,7 @@ Based on skills/finalrun-generate-test/SKILL.md.
 Changes: rewritten for apollo-run: the .apollo/ workspace and apollo.config.yaml, env files with
 app ids, app_file, variables and ${ENV_VAR} secrets, deterministic assert steps and selectors,
 remember and device steps, flows, params, suites and multi-device roles, the runner's action
-policy, and validation through the apollo MCP server (list_tests) or `apollo run`.
+policy, and validation through the apollo MCP server (list_tests) or `apollo-run run`.
 -->
 
 # apollo-run test generator
@@ -151,7 +151,7 @@ new variables or secrets.
   its errors (`tests/login.yaml:4:10: retries: ...`): file, line, column and field. Fix and call it
   again until your files compile. `list_tests` reads no secret values, so a missing environment
   variable shows up only when a run starts.
-- Without it: there is no separate check command. `apollo run <your test files>` compiles every
+- Without it: there is no separate check command. `apollo-run run <your test files>` compiles every
   selected test (and checks the referenced secrets are set) before it touches a device, and exits 2
   with the same `file:line:column: field: message` errors. Running it does start the run when
   everything is valid, so ask first (see apollo-use-cli).
@@ -372,6 +372,6 @@ setup:
 
 ## Next steps
 
-After writing or changing files, validate (Step 6) until `list_tests` (or `apollo run`) reports no
+After writing or changing files, validate (Step 6) until `list_tests` (or `apollo-run run`) reports no
 error for them. Then run them with **apollo-use-cli**, or let **apollo-test-and-fix** run, diagnose
 and fix until they pass.

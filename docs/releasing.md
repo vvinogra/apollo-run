@@ -1,6 +1,6 @@
 # Releasing to npm
 
-apollo-run is published to npm as one package, [`apollo-run`](https://www.npmjs.com/package/apollo-run). Users run `npx apollo-run` or `npm install -g apollo-run`, which gives the `apollo-run` and `apollo` commands.
+apollo-run is published to npm as one package, [`apollo-run`](https://www.npmjs.com/package/apollo-run). Users run `npx apollo-run` or `npm install -g apollo-run`, which gives the `apollo-run` command.
 
 ## What gets published
 
@@ -12,7 +12,7 @@ The workspace packages (`@apollo-run/cli`, `@apollo-run/runner`, ...) stay `"pri
 | `dist/app/`, `static/` | the report viewer's browser modules, page and CSS |
 | `prompts/` | the agent prompts |
 | `proto/apollo/driver.proto` | the gRPC protocol of the on-device drivers |
-| `skills/` | the agent skills that `apollo mcp install --with-skills` copies |
+| `skills/` | the agent skills that `apollo-run mcp install --with-skills` copies |
 | `drivers/android/` | the Android driver APKs and `apollo-checksums.json` (release builds only) |
 | `drivers/ios/` | the iOS simulator runner (`apollo-ios-test-Runner.app`, arm64 and x86_64) and `apollo-checksums.json` (release builds only) |
 | `NOTICE`, `LICENSE` | plus the original headers of the files ported from finalrun-agent, which the bundler drops from `dist/bin.js` |

@@ -69,7 +69,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 const firstLine = (err: unknown): string => messageOf(err).split('\n')[0]!;
 
 /**
- * Network capture for a whole run (`apollo run --capture-network`): one mitmproxy CA per run, one
+ * Network capture for a whole run (`apollo-run run --capture-network`): one mitmproxy CA per run, one
  * mitmdump per test attempt.
  *
  * `open` checks that mitmdump is installed and new enough, then starts and stops it once in a

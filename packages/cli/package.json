@@ -3,11 +3,11 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The `apollo` command line.",
+  "description": "The `apollo-run` command line.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "apollo": "dist/bin.js"
+    "apollo-run": "dist/bin.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

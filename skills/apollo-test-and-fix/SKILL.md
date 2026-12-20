@@ -7,7 +7,7 @@ license: Apache-2.0
 Derived from finalrun-agent (https://github.com/final-run/finalrun-agent), Apache-2.0. Modified by apollo-run.
 Based on skills/finalrun-test-and-fix/SKILL.md.
 Changes: rewritten for apollo-run: runs and diagnosis through the apollo MCP server (run_test,
-get_run, inspect_trace and its verdict sources) or `apollo run` and its artifacts, triage by
+get_run, inspect_trace and its verdict sources) or `apollo-run run` and its artifacts, triage by
 verdict source (assertion, verifier, step, replay, budget, infra), and apollo's replay cache.
 -->
 
@@ -55,7 +55,7 @@ Use **apollo-use-cli**. In short:
 - **Ask whether to rebuild the app or use the existing build** before running, and where the build
   is. With a fresh build, point the env file's `app_file` at it (iOS simulators and devices get it
   installed; on Android install it, then run with `install: false` / `--no-install`).
-- **Run only the tests you touched**: `run_test { tests: [...] }` (or `apollo run <files>`), so the
+- **Run only the tests you touched**: `run_test { tests: [...] }` (or `apollo-run run <files>`), so the
   first failure shows up fast. Run a suite only when the user asks, for example before sign-off.
 - Pass `env` when there are several env files and no `dev`, and `platform` or `device` when it
   matters.
@@ -116,7 +116,7 @@ re-run the same tests that failed (not the whole suite unless asked). Go back to
 - **Blocked:** no device or simulator here, a secret or API key only the user can set, the cost
   limit reached, or the user opted out. Say precisely what blocks the loop and give the exact
   command for the user to run themselves, for example
-  `apollo run auth/login.yaml --env staging --platform ios`.
+  `apollo-run run auth/login.yaml --env staging --platform ios`.
 
 ## What this skill does not do
 

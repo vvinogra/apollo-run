@@ -1,4 +1,4 @@
-// The replay cache through `apollo run` end to end (openspec/specs/replay-cache/spec.md; the scenario
+// The replay cache through `apollo-run run` end to end (openspec/specs/replay-cache/spec.md; the scenario
 // map is in runner/src/replay-spec.test.ts): a temp workspace whose env file sets app_file, so the
 // build is hashed and the cache is read; fake devices; a scripted fake planner whose calls are counted.
 import { test } from 'node:test';
@@ -88,7 +88,7 @@ test('CLI round trip: record, replay with no model call, edit a step, rename a b
     },
     testOptions: { graceMs: 50 },
   };
-  /** One `apollo run`: exit code 0, and the test's cache line (replayed, live, healed) and model calls. */
+  /** One `apollo-run run`: exit code 0, and the test's cache line (replayed, live, healed) and model calls. */
   const runOnce = async (planner: FakeStep[]): Promise<{ counts: string; calls: number; count: unknown }> => {
     script = planner;
     calls = 0;

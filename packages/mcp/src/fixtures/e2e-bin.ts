@@ -6,7 +6,7 @@
 //
 //   node e2e-bin.js --workspace <dir> --home <dir> --log <file> [--devices <n>]
 //
-// `--workspace` is where the server looks for the workspace (as `apollo mcp serve --workspace`),
+// `--workspace` is where the server looks for the workspace (as `apollo-run mcp serve --workspace`),
 // `--home` holds the user-level config (none: the defaults), `--devices` is how many Android
 // emulators the pool has (default 1). Every call the pool gets is appended to `--log` as a JSON
 // line, synchronously: the evidence of what was released once the process is gone.

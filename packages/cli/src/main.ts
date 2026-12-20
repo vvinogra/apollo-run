@@ -55,14 +55,14 @@ export interface CliDeps {
   /** RunNetworkCapture options for `--capture-network` (tests: a fake mitmdump). */
   networkCapture?: RunFromOptionsDeps['networkCapture'];
   /**
-   * `apollo mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
+   * `apollo-run mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
    * server owns the process from then on and exits it itself, so the default never resolves.
    */
   serveMcp?(cwd: string): Promise<number>;
-  /** For `apollo mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
+  /** For `apollo-run mcp install`: the platform (VS Code's user dir) and the node binary the entry runs. */
   platform?: NodeJS.Platform;
   nodePath?: string;
-  /** `apollo doctor`'s checks. Default: runDoctor from @apollo-run/runner. */
+  /** `apollo-run doctor`'s checks. Default: runDoctor from @apollo-run/runner. */
   runDoctor?: (opts: DoctorOptions) => Promise<DoctorReport>;
 }
 
@@ -90,17 +90,17 @@ export class UsageError extends Error {
   override readonly name = 'UsageError';
 }
 
-export const USAGE = `Usage: apollo <command> [options]
+export const USAGE = `Usage: apollo-run <command> [options]
 
 Commands:
   init             Start a workspace here: an env file for your app and a first smoke test
-                   (see "apollo init --help")
+                   (see "apollo-run init --help")
   doctor           Check this machine (tools, devices, drivers, models, keys) and say how to fix
-                   each problem (see "apollo doctor --help")
+                   each problem (see "apollo-run doctor --help")
   run [paths...]   Run tests (files, directories or globs under the tests dir; none runs all)
   mcp serve        Serve the MCP server on stdio (what a coding agent starts)
   mcp install      Add the MCP server to a coding agent's config: --client claude-code, codex,
-                   cursor, vscode, windsurf or gemini (see "apollo mcp --help")
+                   cursor, vscode, windsurf or gemini (see "apollo-run mcp --help")
   mcp uninstall    Remove it again
   --version        Print the version
 
@@ -144,7 +144,7 @@ device's driver can install apps (Android emulators and devices, iOS simulators 
 apollo installs it once on each device the run leases (every role's device in a multi-device
 test), before that device's first test. It refuses a build that does not fit the device, or whose app id is not app.<platform> when
 the env file sets app.<platform>. "Once" assumes nothing else reinstalls or removes the app on the
-device during the run: another apollo run on this host sharing the device, another job or a person
+device during the run: another apollo-run run on this host sharing the device, another job or a person
 breaks it, and apollo does not check again. A failed install makes the tests leased on that device
 infrastructure errors (exit 2), with one warning; the device stays in the pool, so a later test
 that leases it fails right after the driver starts, without a second install, while other devices
@@ -187,7 +187,7 @@ Exit codes: 0 passed, 1 a test failed, 2 config or infrastructure error (also a 
 130 interrupted (a second Ctrl-C).
 `;
 
-/** `apollo run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
+/** `apollo-run run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`. */
 export interface RunOptions extends RunFromOptions {
   paths: string[];
   help: boolean;
@@ -241,7 +241,7 @@ function oneOf<T extends string>(flag: string, raw: string | undefined, allowed:
   return raw as T;
 }
 
-/** Parse `apollo run` arguments. Throws UsageError. */
+/** Parse `apollo-run run` arguments. Throws UsageError. */
 export function parseRunArgs(args: readonly string[]): RunOptions {
   let values;
   let positionals;
@@ -360,7 +360,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     return 0;
   }
   if (command === 'mcp') {
-    // Loaded on demand: `apollo run` does not need the MCP server and its SDK.
+    // Loaded on demand: `apollo-run run` does not need the MCP server and its SDK.
     const { CLI_BIN, mcpCommand } = await import('./mcp-command.js');
     return mcpCommand(rest, {
       cwd: deps.cwd,
@@ -369,7 +369,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
       platform: deps.platform ?? process.platform,
       stdout: deps.stdout,
       stderr: deps.stderr,
-      serveMcp: deps.serveMcp ?? (() => Promise.reject(new Error('apollo mcp serve: no server'))),
+      serveMcp: deps.serveMcp ?? (() => Promise.reject(new Error('apollo-run mcp serve: no server'))),
       nodePath: deps.nodePath ?? process.execPath,
       cliBin: CLI_BIN,
     });
@@ -399,7 +399,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     opts = parseRunArgs(rest);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    deps.stderr.write(`apollo run: ${err.message}\nRun "apollo --help" for usage.\n`);
+    deps.stderr.write(`apollo-run run: ${err.message}\nRun "apollo-run --help" for usage.\n`);
     return EXIT_USAGE;
   }
   if (opts.help) {

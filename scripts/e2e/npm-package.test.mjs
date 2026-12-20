@@ -46,10 +46,14 @@ test('the npm package installs without @apollo-run/* and its CLI finds its asset
   const bin = (name) => path.join(project, 'node_modules/.bin', name);
   const { stdout: version } = await run(bin('apollo-run'), ['--version']);
   assert.equal(version.trim(), VERSION);
-  const { stdout: help } = await run(bin('apollo'), ['--help']);
-  assert.match(help, /apollo <command>/);
+  // One command only: `apollo-run` (the MCP server is its `mcp serve` subcommand).
+  assert.deepEqual(manifest.bin, { 'apollo-run': 'dist/bin.js' });
+  assert.equal(existsSync(bin('apollo')), false, 'no `apollo` bin is installed');
+  const { stdout: help } = await run(bin('apollo-run'), ['--help']);
+  assert.match(help, /apollo-run <command>/);
+  assert.match(help, /mcp serve/);
 
-  // `apollo mcp install --with-skills` copies the skills shipped next to dist/ and points the entry at this bin.
+  // `apollo-run mcp install --with-skills` copies the skills shipped next to dist/ and points the entry at this bin.
   const home = path.join(work, 'home');
   await run('mkdir', [home]);
   const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config') };

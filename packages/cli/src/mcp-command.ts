@@ -1,5 +1,5 @@
 /**
- * `apollo mcp serve | install | uninstall`. `serve` hands the process to the MCP server (stdio);
+ * `apollo-run mcp serve | install | uninstall`. `serve` hands the process to the MCP server (stdio);
  * `install` and `uninstall` edit a coding agent's MCP config through @apollo-run/mcp's installer.
  */
 import { statSync } from 'node:fs';
@@ -23,7 +23,7 @@ import {
 export const EXIT_MCP_FAILED = 1;
 const EXIT_USAGE = 2;
 
-export const MCP_USAGE = `Usage: apollo mcp <serve|install|uninstall> [options]
+export const MCP_USAGE = `Usage: apollo-run mcp <serve|install|uninstall> [options]
 
   serve [--workspace <dir>]
       Serve the apollo MCP server on stdio (what a coding agent starts). It finds the workspace
@@ -105,7 +105,7 @@ function parse(args: readonly string[], options: NonNullable<ParseArgsConfig['op
 function workspaceDir(raw: string | undefined, deps: McpCommandDeps): string {
   if (raw === undefined) return deps.cwd;
   if (raw.includes('${')) {
-    deps.stderr.write(`apollo mcp serve: --workspace ${raw} was not expanded by the client; looking for the workspace from ${deps.cwd}\n`);
+    deps.stderr.write(`apollo-run mcp serve: --workspace ${raw} was not expanded by the client; looking for the workspace from ${deps.cwd}\n`);
     return deps.cwd;
   }
   const dir = path.resolve(deps.cwd, raw);
@@ -144,7 +144,7 @@ function printReport(report: InstallReport, server: ServerCommand | undefined, o
   for (const note of report.notes) out.write(`  note: ${note}\n`);
 }
 
-/** `apollo mcp ...`: returns the exit code. */
+/** `apollo-run mcp ...`: returns the exit code. */
 export async function mcpCommand(args: readonly string[], deps: McpCommandDeps): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === undefined || sub === 'help' || sub === '--help' || sub === '-h') {
@@ -191,18 +191,18 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
     return 0;
   } catch (err) {
     if (err instanceof McpUsageError) {
-      deps.stderr.write(`apollo mcp${sub === 'serve' || sub === 'install' || sub === 'uninstall' ? ` ${sub}` : ''}: ${err.message}\nRun "apollo mcp --help" for usage.\n`);
+      deps.stderr.write(`apollo-run mcp${sub === 'serve' || sub === 'install' || sub === 'uninstall' ? ` ${sub}` : ''}: ${err.message}\nRun "apollo-run mcp --help" for usage.\n`);
       return EXIT_USAGE;
     }
     if (err instanceof InstallError || err instanceof ConfigFileError) {
       const nothing = err instanceof ConfigFileError || err.written.length === 0;
-      deps.stderr.write(`apollo mcp ${sub}: ${err.message}\n${nothing ? 'Nothing was written.\n' : ''}`);
+      deps.stderr.write(`apollo-run mcp ${sub}: ${err.message}\n${nothing ? 'Nothing was written.\n' : ''}`);
       return EXIT_MCP_FAILED;
     }
     const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
     if (typeof code === 'string') {
       // An I/O error while planning (a file that cannot be read): nothing was written yet.
-      deps.stderr.write(`apollo mcp ${sub}: ${err instanceof Error ? err.message : String(err)}\nNothing was written.\n`);
+      deps.stderr.write(`apollo-run mcp ${sub}: ${err instanceof Error ? err.message : String(err)}\nNothing was written.\n`);
       return EXIT_MCP_FAILED;
     }
     throw err;

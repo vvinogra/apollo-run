@@ -1,7 +1,7 @@
 /**
  * `diagnose`: what keeps this machine from testing, each problem with its fix. The checks are
  * `runDoctor` from @apollo-run/runner (host tools, devices, drivers, models, workspace), the same
- * `apollo doctor` runs, plus this server's own config (`mcp:` and `allow:`). Read-only: host commands are
+ * `apollo-run doctor` runs, plus this server's own config (`mcp:` and `allow:`). Read-only: host commands are
  * version and list calls with argument arrays and timeouts; key variables are named, never shown.
  */
 import { ALLOW_NAMES, runDoctor, type DoctorCheck, type DoctorStatus } from '@apollo-run/runner';

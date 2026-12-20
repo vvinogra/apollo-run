@@ -1,5 +1,5 @@
 // The report viewer in a real browser: headless Chromium (Playwright) against serveReport on an
-// artifacts dir that `apollo run` wrote. The runs are the CLI's (main() from @apollo-run/cli, as
+// artifacts dir that `apollo-run run` wrote. The runs are the CLI's (main() from @apollo-run/cli, as
 // stub-llm.test.mjs runs it) on fake devices (FakeApp) with scripted models (@apollo-run/agent/testing),
 // so summary.json, events.jsonl, the screenshots and the recording are the runner's own output.
 // Run with `npm run test:e2e-report` (after `npm run build`); `npm test` runs it too.
@@ -136,7 +136,7 @@ class RecordingApp extends FakeApp {
 }
 
 /**
- * `apollo run <args>` in `root`, every device a fresh `App` (the shop app), the models scripted,
+ * `apollo-run run <args>` in `root`, every device a fresh `App` (the shop app), the models scripted,
  * priced at $10 per million input tokens.
  */
 async function apollo(root, args, { App = FakeApp, code = false, expect } = {}) {

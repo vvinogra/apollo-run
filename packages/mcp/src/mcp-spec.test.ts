@@ -12,7 +12,7 @@
 //   packages/mcp/src/stdio.test.ts > a stdio client (${mode} era) lists tools and calls version
 //   packages/mcp/src/stdio.test.ts > stdout carries only JSON-RPC; logs go to stderr; no secret is echoed
 //   packages/mcp/src/e2e.test.ts > stdio e2e: initialize, tools/list with strict schemas, version and list_tests; stdout carries only JSON-RPC; stdin closed exits 0
-//   packages/cli/src/mcp-command.test.ts > apollo mcp serve speaks MCP on stdio and finds the workspace given
+//   packages/cli/src/mcp-command.test.ts > apollo-run mcp serve speaks MCP on stdio and finds the workspace given
 // Scenario: Unknown argument
 //   packages/mcp/src/server.test.ts > unknown arguments are an input error the model can read
 //   packages/mcp/src/server.test.ts > registry: nested objects reject unknown keys too
@@ -56,7 +56,7 @@
 //   packages/mcp/src/trace.test.ts > a running run: the partial trace so far, marked running
 //   packages/mcp/src/trace.test.ts > no summary.json yet: complete lines only (a cut last line is ignored), bad lines counted
 // Scenario: CLI run in progress
-//   packages/mcp/src/trace.test.ts > runId "cli" while a newer apollo run writes artifacts/: the older summary is ignored and only the new attempts shown
+//   packages/mcp/src/trace.test.ts > runId "cli" while a newer apollo-run run writes artifacts/: the older summary is ignored and only the new attempts shown
 // Scenario: Path outside the run
 //   packages/mcp/src/trace.test.ts > invalid ids, traversal and symlinks out of the run are refused
 // Scenario: Screenshot inline

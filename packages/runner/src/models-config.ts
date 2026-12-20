@@ -5,7 +5,7 @@ import { loadProvidersConfig, type Env, type ProvidersConfig } from '@apollo-run
 import { APOLLO_DIR, YamlSource, findWorkspaceRoot, isWithin, realpathOr, type Workspace } from '@apollo-run/spec';
 
 /**
- * Where `apollo run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
+ * Where `apollo-run run` takes its `models:` config from, and how far it trusts it (SECURITY.md,
  * "LLM credentials"). Exactly one source is used, the first that applies:
  *
  *   1. `--models <file>`: trusted when the file is outside the workspace; a file inside the

@@ -21,7 +21,7 @@ export const MAX_TESTS_LISTED = 1_000;
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /**
- * Lists the workspace's tests as `apollo run` would compile them, without reading any secret: the
+ * Lists the workspace's tests as `apollo-run run` would compile them, without reading any secret: the
  * env file is loaded against an empty environment, so its secrets stay unset placeholders. A file
  * that does not compile is listed in `problems`, not a failure of the call.
  */

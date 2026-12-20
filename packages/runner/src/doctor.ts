@@ -1,6 +1,6 @@
 /**
  * Readiness checks for this machine: host tools, devices, drivers, models and the workspace, each
- * with a status and a concrete fix. The MCP server's `diagnose` tool and `apollo doctor` call
+ * with a status and a concrete fix. The MCP server's `diagnose` tool and `apollo-run doctor` call
  * `runDoctor`. Nothing here changes the machine or a device: every host command is a
  * version or list call, run through the injected Runner (`@apollo-run/security` run by default:
  * argument arrays, no shell) with a timeout and the caller's signal; adb shell commands go through
@@ -63,7 +63,7 @@ export interface DoctorOptions {
   home?: string;
   /** The environment apollo runs in (keys, SDK paths, consent). Only names are reported. */
   env: Env;
-  /** The user-level config (models). Default: as `apollo run` finds it. */
+  /** The user-level config (models). Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
   /** Runs every host command. Default: `@apollo-run/security` run. */
   run?: Runner;
@@ -346,7 +346,7 @@ class Doctor {
     const userConfigPath = this.opts.userConfigPath ?? defaultUserConfigPath(this.env, this.opts.home);
     let loaded: Awaited<ReturnType<typeof loadModelsConfig>>;
     try {
-      // Without a workspace (none, or its config does not load), trust is judged from the cwd, as `apollo run` judges it.
+      // Without a workspace (none, or its config does not load), trust is judged from the cwd, as `apollo-run run` judges it.
       loaded = await loadModelsConfig({
         ...(userConfigPath !== undefined ? { userConfigPath } : {}),
         ...(workspace ? { workspace } : {}),
@@ -375,7 +375,7 @@ class Doctor {
       return {
         ...base,
         status: 'warn',
-        summary: `no model is configured (${where}): runs (run_test, apollo run) need one; host-agent observe and act do not`,
+        summary: `no model is configured (${where}): runs (run_test, apollo-run run) need one; host-agent observe and act do not`,
         fix: 'Set models.default to provider/model in ~/.config/apollo/config.yaml (or APOLLO_MODEL) and export that provider\'s key, e.g. ANTHROPIC_API_KEY or OPENAI_API_KEY.',
       };
     }

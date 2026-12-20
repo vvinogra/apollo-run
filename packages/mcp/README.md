@@ -7,13 +7,13 @@ and calls its tools to run, inspect and fix mobile tests. Requirements:
 ## Run
 
 The host starts `apollo-mcp` (`dist/bin.js`) in the project directory. The server finds the apollo
-workspace upward from there, as `apollo run` does (the nearest `.apollo/` or `apollo.config.yaml`).
+workspace upward from there, as `apollo-run run` does (the nearest `.apollo/` or `apollo.config.yaml`).
 
 ```json
 { "mcpServers": { "apollo": { "command": "apollo-mcp" } } }
 ```
 
-`apollo mcp serve` (the CLI, the workspace package `@apollo-run/cli`) runs the same server; `--workspace <dir>` makes it look
+`apollo-run mcp serve` (the CLI, the workspace package `@apollo-run/cli`) runs the same server; `--workspace <dir>` makes it look
 for the workspace from `<dir>` instead of its working directory (a `${...}` the host did not expand
 is ignored with a warning).
 
@@ -29,8 +29,8 @@ their abort listeners run, but does not wait for their cleanup.
 
 ## Install
 
-`apollo mcp install --client <client>` adds the server to a coding agent's MCP config;
-`apollo mcp uninstall --client <client>` takes it out again. Run it from a global install
+`apollo-run mcp install --client <client>` adds the server to a coding agent's MCP config;
+`apollo-run mcp uninstall --client <client>` takes it out again. Run it from a global install
 (`npm install -g apollo-run`) or from a checkout of this repository after `npm run build`; not
 through `npx`, whose cached copy can be removed under the entry.
 
@@ -41,11 +41,11 @@ through `npx`, whose cached copy can be removed under the entry.
 > `"private": true`, and `npm run check:actions` fails CI if one is not.
 
 ```sh
-apollo mcp install --client claude-code                     # ~/.claude.json (user scope, the default)
-apollo mcp install --client codex --dry-run                 # show the change to ~/.codex/config.toml
-apollo mcp install --client claude-code --with-skills       # also copy skills/apollo-* to ~/.claude/skills
-apollo mcp install --client cursor --scope project          # .cursor/mcp.json in the current directory
-apollo mcp uninstall --client cursor --scope project
+apollo-run mcp install --client claude-code                     # ~/.claude.json (user scope, the default)
+apollo-run mcp install --client codex --dry-run                 # show the change to ~/.codex/config.toml
+apollo-run mcp install --client claude-code --with-skills       # also copy skills/apollo-* to ~/.claude/skills
+apollo-run mcp install --client cursor --scope project          # .cursor/mcp.json in the current directory
+apollo-run mcp uninstall --client cursor --scope project
 ```
 
 | `--client` | `--scope user` (default) | `--scope project` | Entry |
@@ -70,7 +70,7 @@ with `--scope project` instead. Windsurf has no project config and no such varia
 `version` finds no workspace, add `"--workspace", "<project dir>"` to the entry's `args`.
 
 **User scope is the default.** The entry runs this checkout: the absolute path of the node binary
-that ran `apollo` (`process.execPath`) and of `packages/cli/dist/bin.js`, with `mcp serve`. Those
+that ran `apollo-run` (`process.execPath`) and of `packages/cli/dist/bin.js`, with `mcp serve`. Those
 paths exist only on this machine, so they belong in your user config. `--scope project` writes them
 into a file in the project, which is often committed (`.mcp.json`, `.vscode/mcp.json`, ...). The
 install then prints a note: do not commit that change; everyone runs the install on their own
@@ -167,7 +167,7 @@ To write a test, the agent uses the `apollo-generate-test` skill (`--with-skills
 
 ### Runs
 
-A run is the run `apollo run` makes: `runFromOptions` in `@apollo-run/runner`, which the CLI calls too,
+A run is the run `apollo-run run` makes: `runFromOptions` in `@apollo-run/runner`, which the CLI calls too,
 with the same options (tags and excludeTags, profile, platform, device, env, retries, shards, strict, per-test caps, run
 cost limit, replay cache, app install: `install: false` is `--no-install`), validated by strict zod
 schemas with bounds. As from the CLI, a run leases one device per role for a multi-device test and
@@ -176,7 +176,7 @@ tool arguments: `--artifacts` (each run writes to `artifacts/mcp/<run id>/` in t
 created before the run starts and never reused: an id whose directory exists, from an earlier
 server say, is replaced by a new one, so runs never overwrite each other) and `--models` (a models file outside the workspace is trusted
 with the user's credentials, so only the user chooses it; runs use the user-level or workspace
-models config, as `apollo run` does without the flag). Envs and suites are taken by name only,
+models config, as `apollo-run run` does without the flag). Envs and suites are taken by name only,
 tests by paths that stay inside the tests directory.
 
 - **Asynchronous.** `run_test` / `run_suite` return a run id (`20261214-093000-a1b2c3`) as soon as
@@ -185,7 +185,7 @@ tests by paths that stay inside the tests directory.
   MCP progress notifications if the client gave a `progressToken`: an increasing counter and a line
   such as `1/2 tests finished; running login (step 3: Tap Login)`. Notifications stop when the
   call returns, as the protocol requires; after that, poll.
-- **Results.** State (`running`, `stopping`, `done`), outcome and `apollo run`'s exit code (0
+- **Results.** State (`running`, `stopping`, `done`), outcome and `apollo-run run`'s exit code (0
   passed, 1 failed, 2 error or cancelled), per-test verdicts as in `summary.json` (status, failure
   type, message, time, cost), totals, the run's spend against its cost limit, problems, report
   paths and the last 100 output lines. A test's artifacts are listed compactly: its `events.jsonl`
@@ -211,14 +211,14 @@ tests by paths that stay inside the tests directory.
   by as much. One run at a time: a second `run_*` call is refused while a run is
   running. Only the user changes these, in the `mcp:`
   section of the user-level config (`$XDG_CONFIG_HOME/apollo/config.yaml`, else
-  `~/.config/apollo/config.yaml`, the file `apollo run` reads its trusted models config from):
+  `~/.config/apollo/config.yaml`, the file `apollo-run run` reads its trusted models config from):
 
   ```yaml
   mcp:
     max_run_cost_usd: 50     # default and ceiling of a run's cost limit, up to 1000
     max_concurrent_runs: 2   # runs at once, 1 to 8
     max_server_cost_usd: 200 # optional: all runs of this server together, up to 10000 (unset: no total)
-  allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `apollo run` reads)
+  allow: [clear-state, leave-app] # opt-ins for runs and host mode alike (the list `apollo-run run` reads)
   ```
 
   The section is validated strictly (a typo is an error); a leftover `mcp.allow` from before the
@@ -229,7 +229,7 @@ tests by paths that stay inside the tests directory.
   apply without a restart.
 - **Opt-ins.** One list, the top-level `allow:` of the same user-level config, grants what the
   agent may not do by default, for this server's runs and its host mode (`acquire_device`, `act`)
-  alike, with the names, validation and trust rule of `apollo run` (`ALLOW_NAMES`,
+  alike, with the names, validation and trust rule of `apollo-run run` (`ALLOW_NAMES`,
   `loadAllowConfig` in `@apollo-run/runner`; see packages/cli/README.md): `clear-state`,
   `device-settings`, `biometrics`, `deep-links`, `set-permissions` (in host mode also more than back
   on a permission prompt), `leave-app` (in host mode also touches in the system bars, staying
@@ -255,7 +255,7 @@ tests by paths that stay inside the tests directory.
   whose reset failed in an earlier run (the server's pool never leases it again) is no alternative
   to the held device, and `acquire_device` neither counts it as a free device beside one a run uses
   nor picks it. A test for a platform with no usable device at all is not refused: the run skips
-  it, as `apollo run` does, with a reason that says what to do (a quarantined device: check it,
+  it, as `apollo-run run` does, with a reason that says what to do (a quarantined device: check it,
   then restart the server).
   `stop_run` also cancels the run while it lists the devices before its first lease.
 - **Stop and shutdown.** `stop_run` aborts the run's signal: the current step finishes, no other
@@ -285,10 +285,10 @@ agent sees what the viewer shows: the same verdict sources (`assertion`, `verifi
 same way.
 
 - **Which run.** `runId` is an MCP run's id (`artifacts/mcp/<run id>/`, from this server or an
-  earlier one) or `cli`: the last `apollo run` started from the workspace root with the default
+  earlier one) or `cli`: the last `apollo-run run` started from the workspace root with the default
   `--artifacts` (`artifacts/summary.json`). CLI runs written elsewhere (`--artifacts out/`, or from
   another directory) have no id the server can name safely and are not read; open them with the
-  report viewer. `apollo run` does not clear `artifacts/`, so while a newer run writes it,
+  report viewer. `apollo-run run` does not clear `artifacts/`, so while a newer run writes it,
   `summary.json` is still the last finished run's: when an events.jsonl of the test written after
   `summary.json` (or as it was) does not agree with it (an attempt the summary does not list, no
   result line, or for the attempt the summary reports another status, via `reportedResultStatus`,
@@ -671,7 +671,7 @@ Names are lower snake case. All four hints (`readOnlyHint`, `destructiveHint`, `
   nothing. What the server enforces itself, whatever the host does: every run has a cost limit no
   higher than the user's (default 20 USD), the runs of one server spend no more than the user's
   `max_server_cost_usd` together (when set), at most one run at a time, no models-config path, no
-  agent opt-ins (`apollo run --allow`: a run gets only the user-level config's `allow:`, under the
+  agent opt-ins (`apollo-run run --allow`: a run gets only the user-level config's `allow:`, under the
   CLI's trust rule), and env, suite and test arguments that cannot name a file outside the
   workspace. `act` taps and types in the app, so it is destructive and open-world too (the app may
   reach the network); it spends nothing, and the planner's policy, widened only by the user-level

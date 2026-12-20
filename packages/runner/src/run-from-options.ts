@@ -17,13 +17,13 @@ import type { ArtifactSink, TestEvent, TestResult } from './run-test.js';
 import { jsonlSink } from './sink.js';
 
 /**
- * One run of a workspace's tests, as `apollo run` does it: find the workspace, plan the run, load
+ * One run of a workspace's tests, as `apollo-run run` does it: find the workspace, plan the run, load
  * the models config (SECURITY.md, "LLM credentials"), wire the replay cache, lease devices from the
  * caller's pool (one per role for a multi-device test), install the env's app build on them, run
  * the suite, write the reports and the per-test events. The CLI and the MCP
  * server both call it, so a run from an agent is the same run as one from a terminal.
  *
- * Text goes to `stdout` and `stderr` exactly as `apollo run` prints it (the models source, skipped
+ * Text goes to `stdout` and `stderr` exactly as `apollo-run run` prints it (the models source, skipped
  * tests, cache warnings, the budget summary, problems, report paths, the exit code), every line
  * scrubbed with the run's vault. It never throws for a spec, config, device or report problem: those
  * are `problems` and exit code 2, as runSuite reports them; only a programmer error rejects.
@@ -51,7 +51,7 @@ import { jsonlSink } from './sink.js';
 /** Most tests one run drives at once (`--shards`). */
 export const MAX_SHARDS = 32;
 
-/** What to run and how: the options of `apollo run` (the CLI parses them from flags, the MCP server from tool arguments). */
+/** What to run and how: the options of `apollo-run run` (the CLI parses them from flags, the MCP server from tool arguments). */
 export interface RunFromOptions {
   /** Test files, directories or globs under the tests dir; none runs every test (or the suite's). */
   paths: readonly string[];
@@ -105,7 +105,7 @@ export interface RunFromOptions {
    */
   captureNetwork?: boolean;
   /**
-   * The live agent's opt-ins the caller grants (`apollo run --allow`), merged with the user-level
+   * The live agent's opt-ins the caller grants (`apollo-run run --allow`), merged with the user-level
    * config's `allow:` (loadAllowConfig). Only a trusted caller sets it: the MCP server never takes
    * it from tool input.
    */
@@ -478,7 +478,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
    * A cleanup-only error (AggregateError: the driver stopped, a log capture or forward did not)
    * leaves it usable: a stderr warning only. The run goes on either way; any other error is
    * rethrown (runSuite makes it a `device` problem). `who` names the device in the warning.
-   * The quarantine lasts for this pool: a later `apollo run` (another process) may lease the device.
+   * The quarantine lasts for this pool: a later `apollo-run run` (another process) may lease the device.
    */
   const giveBack = async (p: DevicePool, driver: Driver, reset: boolean, testId: string, who = driver.device.id): Promise<ReleaseOutcome> => {
     try {

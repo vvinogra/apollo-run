@@ -2,7 +2,7 @@
  * Test runs started by MCP tools. One `RunService` per server process: it owns the device pool
  * (created on first need, shared by every run, released at shutdown), the run limits and the runs
  * themselves, which outlive the tool call that started them. A run is `runFromOptions` from
- * @apollo-run/runner, the same run `apollo run` makes, with its own artifacts directory under
+ * @apollo-run/runner, the same run `apollo-run run` makes, with its own artifacts directory under
  * `artifacts/mcp/<run id>` in the workspace, created (reserved) before the run starts.
  */
 import { randomBytes } from 'node:crypto';
@@ -50,7 +50,7 @@ export interface RunServiceOptions {
   llm?(config: ProvidersConfig, meter: CostMeter, test: CompiledTest): StructuredLlm;
   /** Extra runSuite test options (tests shorten grace periods). */
   testOptions?: Partial<SuiteTestOptions>;
-  /** The user-level config (models, `mcp:` limits). Default: as `apollo run` finds it. */
+  /** The user-level config (models, `mcp:` limits). Default: as `apollo-run run` finds it. */
   userConfigPath?: string;
   /** Replace these limits whatever the user config says (tests). */
   limits?: Partial<RunLimits>;
@@ -108,7 +108,7 @@ export interface RunRequest {
   platform?: 'android' | 'ios';
   device?: string;
   cache?: 'replay' | 'update' | 'off';
-  /** Install the env's app_file on each leased device whose driver can (default true; `apollo run --no-install` is false). */
+  /** Install the env's app_file on each leased device whose driver can (default true; `apollo-run run --no-install` is false). */
   install?: boolean;
 }
 
@@ -183,7 +183,7 @@ export const RunStatus = z.object({
   state: z.enum(['running', 'stopping', 'done']),
   /** Once done: passed (exit 0), failed (exit 1), error (exit 2: config, device or budget problem), cancelled. */
   outcome: z.enum(['passed', 'failed', 'error', 'cancelled']).nullable(),
-  /** `apollo run`'s exit code, once done. */
+  /** `apollo-run run`'s exit code, once done. */
   exitCode: z.number().int().nullable(),
   request: z.object({
     tool: z.enum(['run_test', 'run_suite']),
@@ -235,7 +235,7 @@ export const RunStatus = z.object({
   /** The run's reports and per-test artifacts, relative to the workspace root. */
   artifactsDir: z.string(),
   reports: z.object({ junit: z.string(), summary: z.string(), json: z.string() }).nullable(),
-  /** The last lines `apollo run` would have printed (models source, skipped tests, warnings, budget summary). */
+  /** The last lines `apollo-run run` would have printed (models source, skipped tests, warnings, budget summary). */
   log: z.array(z.string()),
   /** What to do next. */
   next: z.string(),

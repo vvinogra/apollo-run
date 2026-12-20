@@ -22,7 +22,7 @@ export const inspectTraceTool = defineTool({
     'was replayed from the cache or run live, cost, time and failure reason. One step (by default the first that did not pass) ' +
     'comes in detail: planner reasoning, actions, assertions, the screen\'s elements and its screenshot path; includeScreenshot ' +
     `also sends the screenshot as an image (up to ${MAX_INLINE_SCREENSHOT_BYTES / (1024 * 1024)} MiB), unless a secret or remembered value was in that step or an earlier one on its device, or a remembered value was not found to mask (unmaskedMemory). runId is one from run_test, run_suite or get_run, ` +
-    `or "${CLI_RUN_ID}" for the last \`apollo run\` started from the workspace root (${CLI_ARTIFACTS_DIR}/). Works while the run is ` +
+    `or "${CLI_RUN_ID}" for the last \`apollo-run run\` started from the workspace root (${CLI_ARTIFACTS_DIR}/). Works while the run is ` +
     'still running (a partial trace). Read-only.',
   input: z.object({
     runId: TraceRunIdArg.describe(`The run id (from run_test, run_suite or get_run), or "${CLI_RUN_ID}"`),

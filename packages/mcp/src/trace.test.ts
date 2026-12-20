@@ -428,7 +428,7 @@ test('a test skipped for the platform: decided by the platform filter, its reaso
   assert.match(out.next, /The test was skipped for its platform \(its message says why\), so it has no trace\./);
 });
 
-test('runId "cli": the last apollo run under artifacts/ in the workspace', async (t) => {
+test('runId "cli": the last apollo-run run under artifacts/ in the workspace', async (t) => {
   const w = await world(t);
   await refused(w, { runId: 'cli', testId: 'login' }, /no artifacts\/ directory in this workspace/);
   await writeRun(w.root, 'artifacts', { 'tests/login/events.jsonl': jsonl(LOGIN_EVENTS), 'tests/login/screenshot-0002.png': PNG });
@@ -814,7 +814,7 @@ test('remembered values: taken from a later selector that fills them in; later s
   assert.match(out.step?.screenshot?.note ?? '', /^not sent inline: step 1 on this device held a secret or remembered value/);
 });
 
-test('runId "cli" while a newer apollo run writes artifacts/: the older summary is ignored and only the new attempts shown', async (t) => {
+test('runId "cli" while a newer apollo-run run writes artifacts/: the older summary is ignored and only the new attempts shown', async (t) => {
   const w = await world(t);
   const dir = await writeRun(w.root, 'artifacts', {
     'tests/login/events.jsonl': jsonl(LOGIN_EVENTS),

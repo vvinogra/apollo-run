@@ -8,12 +8,12 @@
 // pinned in the package's own dependencies to the exact versions the lockfile tested.
 // Runtime assets that the code finds relative to its own file sit next to dist/:
 //
-//   dist/bin.js        the CLI (bin `apollo-run` and `apollo`), from packages/cli
+//   dist/bin.js        the CLI (bin `apollo-run`), from packages/cli
 //   dist/app/          the report viewer's browser modules (packages/report-web)
 //   static/            the report viewer's page and CSS
 //   prompts/           the agent prompts (packages/agent)
 //   proto/apollo/      driver.proto (gRPC to the on-device drivers)
-//   skills/            the agent skills `apollo mcp install --skills` copies
+//   skills/            the agent skills `apollo-run mcp install --skills` copies
 //   drivers/android/   the driver APKs and apollo-checksums.json, with --android-dir
 //   drivers/ios/       the simulator runner app and apollo-checksums.json, with --ios-dir
 //
@@ -157,7 +157,7 @@ const pkg = {
   description: rootPkg.description,
   license: rootPkg.license,
   type: 'module',
-  bin: { 'apollo-run': 'dist/bin.js', apollo: 'dist/bin.js' },
+  bin: { 'apollo-run': 'dist/bin.js' },
   engines: rootPkg.engines,
   repository: { type: 'git', url: 'git+https://github.com/vvinogra/apollo-run.git' },
   homepage: 'https://github.com/vvinogra/apollo-run#readme',

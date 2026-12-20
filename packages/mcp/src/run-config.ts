@@ -32,7 +32,7 @@ export const MAX_CONFIG_SERVER_COST_USD = 10_000;
 /**
  * What host-agent `act` may do beyond the session's app, on top of the planner's default policy
  * (`flashPolicy`: everything here denied). Only the user grants these, with the top-level `allow:`
- * of the user-level config (the list `apollo run` reads: ALLOW_NAMES, loadAllowConfig); a tool
+ * of the user-level config (the list `apollo-run run` reads: ALLOW_NAMES, loadAllowConfig); a tool
  * argument never does.
  */
 export type HostAllow = Required<Omit<ActionPolicy, 'appIds' | 'allowedActions'>>;
@@ -84,9 +84,9 @@ function movedAllow(old: unknown): string {
 
 /**
  * The run limits: the `mcp:` section of the user-level config (`$XDG_CONFIG_HOME/apollo/config.yaml`
- * or `~/.config/apollo/config.yaml`, the file `apollo run` reads its trusted models config from),
+ * or `~/.config/apollo/config.yaml`, the file `apollo-run run` reads its trusted models config from),
  * over DEFAULT_RUN_LIMITS; and the host-agent opt-ins: the same file's top-level `allow:`
- * (loadAllowConfig, the list and trust rule of `apollo run` and this server's runs) over
+ * (loadAllowConfig, the list and trust rule of `apollo-run run` and this server's runs) over
  * DEFAULT_HOST_ALLOW and no other apps. A user config inside the workspace or its git checkout
  * (HOME in the checkout) arrives through pull requests like the workspace config, so its section
  * and its `allow:` are ignored, with a warning; the workspace config (`apollo.config.yaml`) is never

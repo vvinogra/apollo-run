@@ -1,7 +1,7 @@
 import { ALLOW_NAMES, parseAllow, type AllowName } from '@apollo-run/runner';
 
 /**
- * `apollo run --allow <list>` (appolo-va1.10): the live agent's opt-ins for the run. The names, the
+ * `apollo-run run --allow <list>` (appolo-va1.10): the live agent's opt-ins for the run. The names, the
  * policy they set and the user-level config's `allow:` (with its trust rule) live in @apollo-run/runner
  * (allow.ts), shared with the MCP server; the CLI only parses the flag and passes the names as
  * `RunFromOptions.allow`.

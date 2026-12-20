@@ -1,4 +1,4 @@
-# Run with: apollo run --suite smoke
+# Run with: apollo-run run --suite smoke
 name: Smoke
 description: Fast checks for every build
 tests:

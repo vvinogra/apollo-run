@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end `apollo run` on a booted Android emulator (CI's android-emulator job): installs the
+# End-to-end `apollo-run run` on a booted Android emulator (CI's android-emulator job): installs the
 # sample app, starts the deterministic stub LLM (scripts/e2e/stub-llm.mjs) on loopback, runs the
 # examples/e2e-android workspace through the real CLI, and fails unless the run exits 0.
 #
@@ -40,7 +40,7 @@ status=0
 ) || status=$?
 
 if [ "$status" -ne 0 ]; then
-  echo "--- apollo run exited $status: summary ---"
+  echo "--- apollo-run run exited $status: summary ---"
   cat "$ARTIFACTS/run/summary.md" 2>/dev/null || true
   echo "--- stub LLM log (tail) ---"
   tail -100 "$ARTIFACTS/stub-llm.log" || true

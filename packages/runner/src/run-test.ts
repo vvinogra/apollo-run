@@ -206,7 +206,7 @@ import { DEFAULT_RECORDING_TIMEOUT_MS, SECRET_TEST_NOT_RECORDED, SINK_KEEPS_NO_V
  * `eventErrors`. `finish` is called exactly once; if it throws, runTest rejects with a SinkError
  * that carries the result and the cause.
  *
- * Network capture (`networkCapture`, `apollo run --capture-network`): started on the default
+ * Network capture (`networkCapture`, `apollo-run run --capture-network`): started on the default
  * device (the first role's, in a multi-device test) before the first step, so setup, steps and
  * teardown are all captured. A start that fails makes the test an `infra` error and no step runs
  * (nor teardown); the device is reported unsettled, since a failed attach may have left its proxy. After teardown, and also after an abort or an unexpected error, the session's

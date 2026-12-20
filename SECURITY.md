@@ -95,7 +95,7 @@ enforced by lint and tests:
   See `packages/providers/README.md`.
 - **Agent opt-ins.** Clearing app data, device-wide settings, biometrics,
   deep links, permissions and leaving the app are refused by the agent's
-  action policy unless the run grants them with `apollo run --allow` or an
+  action policy unless the run grants them with `apollo-run run --allow` or an
   `allow:` list in the user-level config. An `allow:` in the workspace
   `apollo.config.yaml`, in a user-level config inside the workspace or its
   git checkout, or in a `--models` file is ignored with a warning. The MCP

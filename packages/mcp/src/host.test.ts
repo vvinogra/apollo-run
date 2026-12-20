@@ -1493,6 +1493,8 @@ test('save_as_test: the session\'s steps become a compiling YAML test in the tes
   assert.match(checks.yaml, /- assert:\n\s+checked: Remember me/);
   assert.match(checks.yaml, /- assert:\n\s+app_in_foreground: com\.acme\.shop/);
   await refused(w, 'save_as_test', { session, name: 'x', file: 'bugs/x.yaml', visible: ['Welcome'] }, /Input validation error/);
+  // The old argument names are gone (0.2): logs takes limit, not maxLines.
+  await refused(w, 'logs', { session, maxLines: 5 }, /Input validation error/);
 
   const { out } = await call<{ file: string; written: boolean; yaml: string }>(
     w, 'save_as_test', { session, name: 'Sign in works', file: 'bugs/sign-in.yaml', steps: [1, 3], assert: [{ visible: `Welcome, ${EMAIL}` }] },

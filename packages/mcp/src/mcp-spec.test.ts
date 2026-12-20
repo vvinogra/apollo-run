@@ -330,6 +330,24 @@
 // Scenario: Measure a scroll
 //   packages/mcp/src/host-perf.test.ts > perf measures a scroll: reset, scroll, read the frames, janky share and memory
 //
+// Requirement: Tool error codes
+// Scenario: Device used by a run
+//   packages/mcp/src/host.test.ts > host-agent: a device a run is using is refused; another one is leased
+// Scenario: Policy refusal
+//   packages/mcp/src/host.test.ts > host-agent: a device a run is using is refused; another one is leased
+// Scenario: Unknown run
+//   packages/mcp/src/runs.test.ts > arguments: paths, names and numbers are validated before anything runs
+//
+// Requirement: Tool interface version
+// Scenario: Skill checks the interface
+//   packages/mcp/src/server.test.ts > version reports the workspace found from cwd, like the CLI
+//
+// Requirement: Uniform host tool arguments
+// Scenario: Requests since the last read
+//   packages/mcp/src/host.test.ts > network: a captureNetwork session lists the requests since the last act, redacted; the proxy is reset at release; off without it
+// Scenario: Old argument name
+//   packages/mcp/src/host.test.ts > save_as_test: the session's steps become a compiling YAML test in the tests dir; masked values, paths and overwrites are guarded
+//
 // Requirement text with no scenario of its own: SIGHUP and SIGINT (stdio.test.ts > ${signal} shuts the
 // server down gracefully), no secret value in results (runs.test.ts > secrets: env secret values never
 // appear in results; ...), the output cap (trace.test.ts > output cap: ...) and `uninstall`

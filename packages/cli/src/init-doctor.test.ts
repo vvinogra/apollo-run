@@ -138,7 +138,7 @@ function report(status: 'ok' | 'fail'): DoctorReport {
       : { id: 'scrcpy', title: 'scrcpy', platform: 'android' as const, status: 'warn' as const, summary: 'not installed', fix: 'brew install scrcpy' },
   ];
   const counts = { ok: 1, warn: status === 'ok' ? 1 : 0, fail: status === 'fail' ? 1 : 0, skip: 0 };
-  return { checks, ok: status === 'ok', counts };
+  return { schemaVersion: 1, checks, ok: status === 'ok', counts };
 }
 
 test('doctor prints each check with its fix and exits 1 when one fails', async (t) => {
@@ -167,6 +167,9 @@ test('doctor exits 0 with warnings, prints JSON with --json, and refuses a bad p
   const json = new Capture();
   assert.equal(await main(['doctor', '--json'], b.deps({ runDoctor, stdout: json })), 0);
   assert.deepEqual(JSON.parse(json.text), report('ok'));
+  // The report's version is its first key, so a script can check it before reading the rest.
+  assert.deepEqual(Object.keys(JSON.parse(json.text) as object)[0], 'schemaVersion');
+  assert.match(json.text, /^\{\n {2}"schemaVersion": 1,\n/);
 
   assert.equal(await main(['doctor', '--platform', 'windows'], b.deps({ runDoctor })), 2);
   assert.match(b.stderr.text, /--platform must be android or ios/);

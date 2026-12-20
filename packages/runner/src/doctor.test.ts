@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { Runner } from '@apollo-run/devices';
 import { MITMDUMP_INSTALL_HINT } from '@apollo-run/network';
 import type { RunOptions, RunResult } from '@apollo-run/security';
-import { runDoctor, type DoctorCheck, type DoctorOptions, type DoctorReport } from './doctor.js';
+import { DOCTOR_SCHEMA_VERSION, runDoctor, type DoctorCheck, type DoctorOptions, type DoctorReport } from './doctor.js';
 
 type Answer = Partial<RunResult> | 'missing' | 'timeout' | ((args: readonly string[]) => Partial<RunResult>);
 
@@ -87,6 +87,14 @@ test('doctor: adb missing fails and says how to install it; the device check is 
   assert.match(byId['android-devices']!.summary, /not checked: adb is not usable/);
   assert.equal(report.ok, false);
   assert.ok(report.counts.fail >= 2);
+});
+
+test('doctor: the report carries schemaVersion 1 as its first key, as `doctor --json` prints it', async (t) => {
+  const { report } = await doctor(t, adb({ 'emulator-5554': 'device' }));
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(DOCTOR_SCHEMA_VERSION, 1);
+  assert.deepEqual(Object.keys(report), ['schemaVersion', 'checks', 'ok', 'counts']);
+  assert.match(JSON.stringify(report, null, 2), /^\{\n {2}"schemaVersion": 1,\n {2}"checks": \[/);
 });
 
 test('doctor: an unauthorized device fails with the prompt to accept; no device says how to start one', async (t) => {

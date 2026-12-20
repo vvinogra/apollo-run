@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { closeSync, openSync, readdirSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, writeFileSync, writeSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -225,6 +225,7 @@ test('--retries overrides a test\'s own retries: fail then pass is flaky (exit 0
 // ---- ci-reporting spec scenarios, end to end through `main` (the runner tests cover them on runSuite) ----
 
 interface SummaryJson {
+  outcome: string | null;
   totals: { tests: number; passed: number; flaky: number; failed: number; errors: number; skipped: number; platformSkipped: number };
   tests: { id: string; status: string; type: string | null; reason: string | null; budgetScope: string | null; message: string | null }[];
   problems: { kind: string; testId: string | null; message: string; warning: boolean }[];
@@ -343,14 +344,15 @@ test('exit code: a failure and an infrastructure error together is 3', async (t)
   assert.deepEqual((await readSummary(w)).tests.map((x) => x.status), ['failed', 'error']);
 });
 
-test('exit code: an empty selection is 2, and the reports are still written', async (t) => {
+test('exit code: an empty selection is 2, and nothing is written (a configuration error)', async (t) => {
   const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
   w.deps.createPool = () => { throw new Error('no pool expected'); };
   // An empty tests dir.
   await rm(path.join(w.root, '.apollo', 'tests', 'a.yaml'));
   assert.equal(await main(['run'], w.deps), 2, w.stderr.text + w.stdout.text);
-  assert.equal((await readSummary(w)).totals.tests, 0);
-  await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  assert.match(w.stderr.text, /^problem \(spec\): /m);
+  assert.ok(!existsSync(path.join(w.root, 'artifacts')), 'no artifacts dir is created');
+  assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)$/m);
 });
 
 test('retries exhausted: every attempt fails, the last is reported failed with rerun failures, exit 1', async (t) => {
@@ -780,16 +782,19 @@ async function runClearState(t: { after(fn: () => Promise<void>): void }, args: 
   });
   const code = await main(['run', '--cache', 'off', ...args], w.deps);
   const cleared = apps.flatMap((a) => a.performed).filter((a) => a.type === 'launch_app' && a.clearState).length;
-  const summary = await readSummary(w) as SummaryJson & { tests: { message: string | null }[] };
-  return { w, code, cleared, test: summary.tests[0]! };
+  // A configuration error (an invalid allow:) writes no summary.
+  const summary = existsSync(path.join(w.root, 'artifacts', 'summary.json'))
+    ? await readSummary(w) as SummaryJson & { tests: { message: string | null }[] }
+    : undefined;
+  return { w, code, cleared, test: summary?.tests[0] };
 }
 
 test('--allow clear-state: a launch_app clearState step is refused without it and runs with it', async (t) => {
   const refused = await runClearState(t, []);
   assert.equal(refused.code, 3, refused.w.stderr.text + refused.w.stdout.text);
   assert.equal(refused.cleared, 0, 'the policy refused it before the device saw it');
-  assert.equal(refused.test.status, 'error');
-  assert.match(refused.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.equal(refused.test?.status, 'error');
+  assert.match(refused.test?.message ?? '', /launch_app with clearState is not allowed/);
   assert.doesNotMatch(refused.w.stdout.text, /^allow:/m);
 
   const allowed = await runClearState(t, ['--allow', 'clear-state']);
@@ -813,7 +818,7 @@ test('allow: the user-level config grants clearState (merged with --allow); the 
   const ws = await runClearState(t, [], { 'apollo.config.yaml': 'allow: [clear-state]\n' });
   assert.equal(ws.code, 3, ws.w.stderr.text + ws.w.stdout.text);
   assert.equal(ws.cleared, 0);
-  assert.match(ws.test.message ?? '', /launch_app with clearState is not allowed/);
+  assert.match(ws.test?.message ?? '', /launch_app with clearState is not allowed/);
   assert.match(ws.w.stderr.text, /^warning: .*apollo\.config\.yaml: allow: is ignored: the workspace config is untrusted; use the user-level config \(apollo-run run also takes --allow\)$/m);
 
   // An invalid allow: in the user-level config is a config problem: nothing runs.
@@ -1822,14 +1827,27 @@ test('findWorkspace uses deps.home: a .apollo dir in the injected home is not a 
   assert.match(w.stderr.text, /No apollo workspace found/);
 });
 
-test('a spec load error is exit 2, nothing runs, reports are still written', async (t) => {
-  const w = await world(t, { '.apollo/tests/a.yaml': 'name: A\nstepz: []\n' });
+test('a spec load error is exit 2, nothing runs, and an earlier run\'s reports are left as they were', async (t) => {
+  const w = await world(t, { '.apollo/tests/a.yaml': TEST_YAML('A') });
+  assert.equal(await main(['run'], w.deps), 0, w.stderr.text + w.stdout.text);
+  const art = path.join(w.root, 'artifacts');
+  const reports = ['junit.xml', 'summary.md', 'summary.json'];
+  const earlier = await Promise.all(reports.map((f) => readFile(path.join(art, f))));
+
+  await writeFile(path.join(w.root, '.apollo', 'tests', 'a.yaml'), 'name: A\nstepz: []\n');
   let acquired = 0;
   w.deps.createPool = () => { acquired++; throw new Error('no pool expected'); };
   assert.equal(await main(['run'], w.deps), 2);
   assert.equal(acquired, 0);
   assert.match(w.stderr.text, /problem \(spec\): .*a\.yaml/);
-  await readFile(path.join(w.root, 'artifacts', 'junit.xml'), 'utf8');
+  // A configuration error writes nothing: the passing run's reports are still there, byte for byte.
+  assert.deepEqual(await Promise.all(reports.map((f) => readFile(path.join(art, f)))), earlier);
+  assert.equal((await readSummary(w)).outcome, 'passed');
+
+  // And with no artifacts dir, none is created.
+  await rm(art, { recursive: true });
+  assert.equal(await main(['run'], w.deps), 2);
+  assert.ok(!existsSync(art));
 });
 
 test('no workspace: spec problem, exit 2', async (t) => {
@@ -2379,7 +2397,7 @@ test('a run whose tag filters leave out every test exits 2 with a spec problem t
     w.deps.createPool = () => { throw new Error('no pool expected'); };
     assert.equal(await main(['run', ...args], w.deps), 2, args.join(' '));
     assert.ok(w.stderr.text.includes(`problem (spec): ${message}\n`), w.stderr.text);
-    assert.deepEqual((await readSummary(w)).problems, [{ kind: 'spec', testId: null, message, warning: false }]);
+    assert.ok(!existsSync(path.join(w.root, 'artifacts')), 'a configuration error writes no reports');
   }
 });
 
@@ -2403,17 +2421,15 @@ test('--platform android with an iOS-only test: junit.xml, summary.json, summary
   assert.match(w.stdout.text, /^run .* 1 started {2}1 skipped \(platform\)$/m, 'the totals line counts it');
   assert.match(w.stdout.text, /^exit code 0$/m);
 
-  // Every selected test skipped: no test ran, so exit 2 as for an empty suite (as before); the reports still list it.
+  // Every selected test skipped: no test ran, so exit 2 as for an empty suite. A configuration
+  // error (the command asks for a platform no selected test runs on), so no report is written:
+  // stdout says which test was skipped and stderr why nothing ran.
   const only = await world(t, iosOnly);
   assert.equal(await main(['run', '--platform', 'android'], only.deps), 2, only.stderr.text + only.stdout.text);
-  const s2 = await readSummary(only);
-  assert.deepEqual([s2.totals.tests, s2.totals.skipped, s2.totals.platformSkipped], [1, 1, 1]);
-  assert.deepEqual(s2.tests.map((x) => [x.id, x.status, x.type, x.message]), [['ios-only', 'skipped', 'platform', reason]]);
-  assert.match(await readFile(path.join(only.root, 'artifacts', 'junit.xml'), 'utf8'), /<testsuite name="proj" tests="1" failures="0" errors="0" skipped="1"/);
-  // A problem says why nothing ran.
+  assert.match(only.stdout.text, new RegExp(`^skipped ios-only: ${reason}$`, 'm'));
   const why = 'no test ran: every selected test was skipped, as none runs on android (--platform android)';
-  assert.deepEqual(s2.problems, [{ kind: 'spec', testId: null, message: why, warning: false }]);
   assert.ok(only.stderr.text.includes(`problem (spec): ${why}\n`), only.stderr.text);
+  assert.ok(!existsSync(path.join(only.root, 'artifacts')), 'no artifacts dir is created');
 });
 
 test('the reason of a test skipped for the platform is scrubbed in junit.xml, summary.json and summary.md', async (t) => {

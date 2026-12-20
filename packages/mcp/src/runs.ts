@@ -3,7 +3,9 @@
  * (created on first need, shared by every run, released at shutdown), the run limits and the runs
  * themselves, which outlive the tool call that started them. A run is `runFromOptions` from
  * @apollo-run/runner, the same run `apollo-run run` makes, with its own artifacts directory under
- * `artifacts/mcp/<run id>` in the workspace, created (reserved) before the run starts.
+ * `artifacts/mcp/<run id>` in the workspace, created (reserved) before the run starts. A run whose
+ * configuration failed writes nothing (runFromOptions), so its reserved directory is removed again;
+ * get_run still reports its outcome and problems, from memory.
  */
 import { ToolError } from './errors.js';
 import { randomBytes } from 'node:crypto';
@@ -238,8 +240,9 @@ export const RunStatus = z.object({
   omittedTests: z.number().int(),
   /** The run's problems; a `warning` (a device quarantined after its reset failed) did not change the exit code. */
   problems: z.array(z.object({ kind: z.string(), testId: z.string().nullable(), message: z.string(), warning: z.boolean() })),
-  /** The run's reports and per-test artifacts, relative to the workspace root. */
+  /** The run's reports and per-test artifacts, relative to the workspace root. It does not exist when the run's configuration failed. */
   artifactsDir: z.string(),
+  /** Null until the run is done, and when it wrote none: its configuration failed (outcome config_error), or writing them failed. */
   reports: z.object({ junit: z.string(), summary: z.string(), json: z.string() }).nullable(),
   /** The last lines `apollo-run run` would have printed (models source, skipped tests, warnings, budget summary). */
   log: z.array(z.string()),
@@ -307,6 +310,11 @@ export class Run {
 
   get ended(): boolean {
     return this.endedAt !== undefined;
+  }
+
+  /** The run's configuration failed before any test started: it wrote nothing, so it has no reports and no trace. */
+  get configFailed(): boolean {
+    return this.#result?.configFailed === true;
   }
 
   /** Spend so far; once ended with a result, the run's total (teardown and retries included). */
@@ -469,7 +477,11 @@ export class Run {
         : null,
       log: this.#log.map(scrub),
       next: this.ended
-        ? `Done. Read ${this.artifactsDir}/summary.md, or each test's events.jsonl under ${this.artifactsDir}/tests/.`
+        ? result?.reports
+          ? `Done. Read ${this.artifactsDir}/summary.md, or each test's events.jsonl under ${this.artifactsDir}/tests/.`
+          : this.configFailed
+            ? 'Done: the run\'s configuration failed before any test started, so it wrote no reports. Fix what problems says, then start it again with run_tests.'
+            : 'Done, with no reports: problems says why.'
         : state === 'stopping'
           ? `Stopping: call get_run with runId "${this.id}" (and waitS) until state is done.`
           : `Running: call get_run with runId "${this.id}" (waitS up to 60 waits for progress), or stop_run to cancel it.`,
@@ -833,6 +845,9 @@ export class RunService {
         },
         observer: { onEvent: (test, event) => run.onEvent(test, event), onResult: (test, result) => run.onResult(test, result) },
       });
+      // A run whose configuration failed wrote nothing: the directory reserved for it goes too
+      // (rmdir removes it only while it is empty), before the run is reported as done.
+      if (result.configFailed) await rmdir(path.join(run.workspace.root, RUNS_DIR, run.id)).catch(() => undefined);
       run.end({ result });
       this.#endedSpentUsd += run.usedUsd;
       this.#deps.log(`run ${run.id} ended: exit code ${result.exitCode} (${outcomeFor(result.exitCode)}${result.cancelled ? ', cancelled' : ''})`);

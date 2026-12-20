@@ -15,7 +15,7 @@ import {
   type TestBudget,
 } from './budget.js';
 import { runBudgetReport, testBudgetReport, type NotStartedTest, type RunBudgetReport, type TestBudgetReport } from './budget-report.js';
-import { EXIT_FAILED, EXIT_OK, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
+import { EXIT_CONFIG, EXIT_FAILED, EXIT_OK, exitCodeFor, testExitCode, type ExitCode, type RunProblem, type RunProblemKind } from './exit-codes.js';
 import { runSummaryJson, writeReports, type ReportNotStarted, type ReportOptions, type ReportSkipped, type ReportTest, type RunSummaryJson } from './reports.js';
 import { redactDeep, TestMemory } from './memory.js';
 import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type RoleDevice, type RunTestInput, type TestResult } from './run-test.js';
@@ -23,6 +23,15 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
 /**
  * Runs a compiled suite and turns it into CI output: results, `junit.xml` / `summary.md` /
  * `summary.json` in the artifacts dir, and an exit code (exitCodeFor, see exit-codes.ts for the table).
+ *
+ * A run whose configuration failed writes nothing (`configFailed`): one that ends with exit code 2
+ * before any test asked for a device. That is the caller's `spec` or `config` problems with no test
+ * to run, an empty suite, an invalid `shards` or run budget config; such a run never reaches
+ * `acquireDriver` or a sink. No report file is written or replaced and the artifacts dir is not
+ * created, so an earlier run's reports stay as they were; the result still has the `summary` and
+ * the `problems`. Everything else writes the reports, whatever the outcome: a run with no usable
+ * device (exit 3), one cancelled before its first test (exit 4), and a `config` problem that came
+ * up after a test asked for a device (a retry's: exit 2, with reports).
  *
  * Sharding (`shards`, default 1): up to `shards` workers take the next test in suite order and run
  * it as below, each test leasing its own device through `acquireDriver` (a pool with fewer free
@@ -108,7 +117,7 @@ import { SinkError, runTest, type ArtifactSink, type NetworkCaptureHook, type Ro
  * write adds a `reports` problem. Each problem is exit 2 or 3 (exit-codes.ts). `problems` lists the run's own (the
  * caller's `problems`, then `config`) first, then each test's in suite order (also with shards),
  * then `reports`. An invalid run budget config adds a
- * `config` problem and runs nothing (every test is `infra`).
+ * `config` problem and runs nothing (every test is `infra`): a configuration error, so nothing is written.
  *
  * Only a programmer error (runTest rejecting with anything but a SinkError, for example a bad
  * `assertionTimeoutMs`) is rethrown, after the test's budget is disposed, its sink (if runTest did
@@ -175,7 +184,7 @@ export interface RunSuiteInput {
   /** Cancels the run: the tests in flight stop with `cancelled`, later tests do not start (on any shard). */
   signal?: AbortSignal;
   clock?: Clock;
-  /** Where junit.xml, summary.md and summary.json go (created if missing). */
+  /** Where junit.xml, summary.md and summary.json go (created if missing), unless the run's configuration failed. */
   artifactsDir: string;
   /**
    * Where each test's events and result go. Default: none. Called once the test will run (device
@@ -214,9 +223,17 @@ export interface RunSuiteResult {
   /** `input.skipped` as the reports list it (reason scrubbed), in input order. */
   skipped: ReportSkipped[];
   problems: RunProblem[];
-  /** The report files; absent when writing them failed (then `problems` has a `reports` entry). */
+  /**
+   * The report files; absent when the run's configuration failed (`configFailed`: nothing is
+   * written) and when writing them failed (then `problems` has a `reports` entry).
+   */
   reports?: { junit: string; summary: string; json: string };
-  /** What `summary.json` holds (also when writing it failed): per-test verdicts, totals, cost. */
+  /**
+   * The run's configuration failed: it ended with exit code 2 before any test asked for a device.
+   * Nothing was written: no report file, no artifacts dir (see the top of this file).
+   */
+  configFailed: boolean;
+  /** What `summary.json` holds (also when it was not written): per-test verdicts, totals, cost. */
   summary: RunSummaryJson;
   budget: RunBudgetReport;
   cancelled: boolean;
@@ -371,6 +388,8 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
   /** Releases of leases that arrived after a cancel; awaited (capped) before the reports. */
   const lateReleases: Promise<unknown>[] = [];
   let programmerError: { error: unknown } | undefined;
+  /** Set once a test asks for a device: from then on the run is past configuration and writes its reports. */
+  let deviceAsked = false;
 
   /**
    * What the run budget, acquires and tests watch: the caller's signal, plus an abort of the tests
@@ -402,6 +421,7 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
     /** `acquireDriver`, raced against the run signal; a lease that arrives after a cancel is released. */
     const acquire = async (test: CompiledTest): Promise<Acquired> => {
       if (runSignal.aborted) return { cancelled: true };
+      deviceAsked = true;
       const pending: Promise<Acquired> = (async () => ({ lease: await input.acquireDriver(test, runSignal) }))()
         .catch((error: unknown) => ({ error }));
       let onAbort!: () => void;
@@ -772,17 +792,22 @@ export async function runSuite(input: RunSuiteInput): Promise<RunSuiteResult> {
       exitCode: exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false }),
     };
     const summary = runSummaryJson(reportRun);
+    // A configuration error (exit 2 before any test asked for a device) writes nothing: an earlier
+    // run's reports stay as they were, and no artifacts dir is created.
+    const configFailed = !deviceAsked && reportRun.exitCode === EXIT_CONFIG;
     let reports: RunSuiteResult['reports'];
-    try {
-      reports = await writeReports(input.artifactsDir, reportRun, input.reportOptions);
-    } catch (err) {
-      problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
+    if (!configFailed) {
+      try {
+        reports = await writeReports(input.artifactsDir, reportRun, input.reportOptions);
+      } catch (err) {
+        problems.push({ kind: 'reports', message: scrub(`writing reports to ${input.artifactsDir} failed: ${messageOf(err)}`) });
+      }
     }
 
     if (programmerError) throw programmerError.error;
     // Skipped tests are not passed: they never change the exit code.
     const exitCode = exitCodeFor({ tests: results, notStarted, cancelled, problems }, { strict: input.strict ?? false });
-    return { results, notStarted, skipped, problems, ...(reports ? { reports } : {}), summary, budget, cancelled, exitCode };
+    return { results, notStarted, skipped, problems, ...(reports ? { reports } : {}), configFailed, summary, budget, cancelled, exitCode };
   } finally {
     signal?.removeEventListener('abort', onCallerAbort);
   }

@@ -44,7 +44,7 @@ Checks this machine and says how to fix each problem: Node.js, the workspace and
 models config and provider keys (names only), adb, the Android SDK and
 devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmdump. The checks are
 the MCP server's `diagnose`; nothing is changed. `--platform android|ios` limits them, `--json`
-prints the report as JSON. Exits 0 when no check failed (warnings allowed), 1 when one failed.
+prints the report as JSON (its first key is `schemaVersion`, 1). Exits 0 when no check failed (warnings allowed), 1 when one failed.
 
 ## `apollo-run run [paths...]`
 
@@ -54,7 +54,10 @@ Runs the selected tests (all tests when no paths are given) and writes `junit.xm
 2 usage or config error, 3 a test errored (no device, a device, driver or install failure, a refused
 action), 4 stopped (the run cost limit or a cancel), 130 on a second Ctrl-C. When several apply the
 first of 2, 4, 3, 1 wins. `summary.json` (`schemaVersion: 2`) carries it as `exitCode` and
-`outcome` (`passed`, `failed`, `config_error`, `infra_error`, `stopped`).
+`outcome` (`passed`, `failed`, `config_error`, `infra_error`, `stopped`); its fields and JSON Schema
+are in [docs/summary-json.md](../../docs/summary-json.md). A run whose configuration fails (exit 2
+before any test starts) writes nothing: no artifacts directory is created, and an earlier run's
+reports are left as they were.
 
 `--cache replay|update|off` sets the replay cache mode (default `replay`). `--device <id>` may be
 repeated: the run leases only those devices, shards share them, and a multi-device test leases one

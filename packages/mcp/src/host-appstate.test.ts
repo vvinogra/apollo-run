@@ -366,7 +366,8 @@ test('app_state db masks expression columns when the query names a secret; a dat
   const expr = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: "SELECT token || '' AS t, substr(password, 1, 99) AS v, unicode(password) AS c, email FROM users" });
   assert.deepEqual(expr.out.rows, [['***', '***', '***', 'ada@example.com']]);
   assert.match(expr.out.note!, /expression columns .* are masked/);
-  assert.doesNotMatch(JSON.stringify(expr.out), /hunter2|tok-abc|104/);
+  // Leave out the random session id: it can hold "104" (unicode('h') of hunter2) by chance.
+  assert.doesNotMatch(JSON.stringify({ ...expr.out, session: undefined }), /hunter2|tok-abc|104/);
   // A query that names no secret still reaches one through * and renamed CTE columns: the schema has
   // secret columns, so every expression column is masked.
   const cte = await call<AppState>(w, 'app_state', { session, kind: 'db', path: 'app.db', query: "WITH t(a, b, c, d) AS (SELECT * FROM users) SELECT c || '' AS v, upper(b) AS e, b FROM t" });

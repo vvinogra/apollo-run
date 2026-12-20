@@ -575,6 +575,25 @@ test('max actions: tapping a field and typing into it is one action; each tap of
     assert.equal(res.status, 'passed', res.reason);
     assert.equal(res.actionsUsed, 1);
   }
+  {
+    // The tap used the step's only action: typing into the field it focused may still follow.
+    const { llm } = fakeLlm({
+      planner: [act({ type: 'tap', target: { description: 'Email', index: 7 } }), act({ type: 'input_text', text: 'ana', target: null }), done('typed')],
+    });
+    const driver = new FakeDriver([login(), login(), typed()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 1 });
+    assert.equal(res.status, 'passed', res.reason);
+    assert.equal(res.actionsUsed, 1);
+    assert.deepEqual(driver.performed.map((a) => a.type), ['tap', 'input_text'], 'the typing ran');
+  }
+  {
+    // Anything but typing after the last action is refused.
+    const { llm } = fakeLlm({ planner: [act({ type: 'tap', target: { description: 'Email', index: 7 } }), act({ type: 'back' })] });
+    const driver = new FakeDriver([login(), login()]);
+    const res = await runFlashStep({ goal: 'x', driver, llm, signal: new AbortController().signal, maxActions: 1 });
+    assert.equal(res.cause, 'max-actions');
+    assert.deepEqual(driver.performed.map((a) => a.type), ['tap']);
+  }
 });
 
 test('actionCost: typing right after a single tap counts with it', () => {

@@ -648,6 +648,16 @@ test('an empty field with no id replays by its hint after the indices shifted, t
   assert.deepEqual(shifted.fields, { last: 'Lovelace' });
 });
 
+test('a replayed tap on a field and the typing after it cost one action, as live', async () => {
+  const { cache, tc } = await recordSignUp();
+  const app = new FakeApp(signUpApp());
+  const second = await run(tc, [], { cache, budgetConfig: { caps: { maxActionsPerTest: 1 } } }, app);
+  assert.equal(second.res.status, 'passed', second.res.message);
+  assert.deepEqual(second.res.steps.map((s) => s.replay?.status), ['hit']);
+  assert.deepEqual(app.performed.map((a) => a.type), ['tap', 'input_text']);
+  assert.equal(second.res.actionsUsed, 1);
+});
+
 test('an empty field with no id that the layout moved is a miss, run live: its hint alone does not tell it from another field of its template', async () => {
   const { cache, tc } = await recordSignUp();
   // A banner now sits above the form: the field is the only one with its hint, but elsewhere than

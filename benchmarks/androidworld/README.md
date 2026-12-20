@@ -122,10 +122,12 @@ benchmarks/androidworld/run-local.sh --planner_model anthropic/claude-opus-5-5 -
 
 With Sonnet 5.5 for every role a task spends about $0.03 an action, under the default cap of $0.05; a
 pricier planner needs a higher `--cost_per_action_usd`, or tasks stop on the cost cap before their action
-cap. The models a run used are in `summary.md` and on every line of `results.jsonl`. Use a new
+cap. The models a run used are in `summary.md` and on every line of `results.jsonl` (with `--models_file`,
+a hash of it; the file itself is copied to `<output_dir>/models.yaml`). Use a new
 `--output_dir` for each model setup: resuming skips tasks already scored, so the harness refuses to add a
-run to results from other models unless you pass `--allow_mixed_models` (results written before the
-harness recorded models are kept as they are, except for a run with per-role flags). With
+run to results from other models unless you pass `--allow_mixed_models`. Results written before the
+harness recorded models are kept and counted, but a run whose per-role flags change a model is refused
+there too. With
 `--models_file`, the label holds a hash of the file's content, so an edited file counts as another setup. Outside the
 benchmark, apollo takes the same setting as `models.roles.planner.model` in `apollo.config.yaml`, or the
 `APOLLO_MODEL_PLANNER` environment variable.

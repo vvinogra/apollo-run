@@ -292,7 +292,8 @@ def _models_label(roles: dict[str, str]) -> str:
     # The content, not the name: the same file under another path is the same setup.
     digest = hashlib.sha256(pathlib.Path(_MODELS_FILE.value).read_bytes()).hexdigest()[:12]
     env = [f'{k}={os.environ[k]}' for k in _MODEL_ENV if os.environ.get(k)]
-    return f'models file (sha256 {digest})' + (f' (env {" ".join(env)})' if env else '')
+    label = f'models file (sha256 {digest})' + (f' (env {" ".join(env)})' if env else '')
+    return f'{label}, profile pro' if _PROFILE.value == 'pro' else label
   # The model each role gets (environment over flag over default), listed only where it differs from the
   # default, and not for the verifier, which flash never calls.
   default = os.environ.get('APOLLO_MODEL') or _MODEL.value
@@ -301,7 +302,8 @@ def _models_label(roles: dict[str, str]) -> str:
     model = os.environ.get(f'APOLLO_MODEL_{role.upper()}') or roles.get(role) or default
     if model != default and not (role == 'verifier' and _PROFILE.value != 'pro'):
       used[role] = model
-  return ', '.join([default, *(f'{role}: {model}' for role, model in used.items())])
+  label = ', '.join([default, *(f'{role}: {model}' for role, model in used.items())])
+  return f'{label}, profile pro' if _PROFILE.value == 'pro' else label
 
 
 def _task_cost_cap(max_actions: int) -> float:
@@ -807,8 +809,8 @@ def _main() -> None:
     raise app.UsageError(f'{out} holds results from other models ({"; ".join(earlier)}), and this run uses '
                          f'{label}: use a new --output_dir, or --allow_mixed_models to add to it.')
   if any(not r.get('models') for r in previous):
-    # Those runs had no per-role flags, so a run with them cannot be their resume.
-    if roles and not _ALLOW_MIXED_MODELS.value:
+    # Those runs had no per-role flags, so a run whose flags change a model cannot be their resume.
+    if label != _models_label({}) and not _ALLOW_MIXED_MODELS.value:
       raise app.UsageError(f'{out} holds results written before the harness recorded models, and per-role '
                            'models are new: use a new --output_dir, or --allow_mixed_models to add to it.')
     print(f'Note: some results in {out} were written before the harness recorded models; they are '

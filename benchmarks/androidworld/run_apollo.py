@@ -73,11 +73,14 @@ _ROLE_MODELS = {
 }
 _MODELS_FILE = flags.DEFINE_string(
     'models_file', None, 'A full apollo models config; overrides --model and the per-role model flags.')
+_ALLOW_MIXED_MODELS = flags.DEFINE_boolean(
+    'allow_mixed_models', False,
+    'Add to an --output_dir that holds results from other models (the summary then blends them).')
 _PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'apollo agent profile.')
 _STEP_FACTOR = flags.DEFINE_float(
     'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
 )
-# A flat $1 stopped the long multi-item tasks (60 actions at about $0.02 each) before their action cap.
+# A flat $1 stopped the long multi-item tasks (60 actions at about $0.03 each) before their action cap.
 _MIN_TASK_COST_USD = 1.0
 _COST_PER_ACTION = flags.DEFINE_float(
     'cost_per_action_usd', 0.05,
@@ -250,12 +253,16 @@ _MODEL_ID_RE = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._:@/+-]+$')
 def _role_models() -> dict[str, str]:
   """The per-role models given on the command line, checked; empty when none."""
   roles = {role: flag.value for role, flag in _ROLE_MODELS.items() if flag.value}
+  given = ', '.join(f'--{r}_model' for r in roles)
   for name, model in [('model', _MODEL.value), *((f'{r}_model', m) for r, m in roles.items())]:
-    if not _MODEL_ID_RE.match(model):
+    if not _MODEL_ID_RE.fullmatch(model):
       raise app.UsageError(f'--{name} must look like provider/model, got {model!r}')
+  if roles and _AGENT.value != 'apollo':
+    raise app.UsageError(f'{given} only apply to --agent=apollo (claude_mcp uses --claude_model)')
   if roles and _MODELS_FILE.value:
-    raise app.UsageError('give per-role models in the roles section of --models_file, not with '
-                         + ', '.join(f'--{r}_model' for r in roles))
+    raise app.UsageError(f'give per-role models in the roles section of --models_file, not with {given}')
+  if 'verifier' in roles and _PROFILE.value != 'pro':
+    print('Note: --verifier_model has no effect with --profile=flash, which makes no verifier calls.', flush=True)
   return roles
 
 
@@ -271,9 +278,15 @@ def _models_yaml(default: str, roles: dict[str, str]) -> str:
 
 def _models_label(roles: dict[str, str]) -> str:
   """Which models a run used, for results.jsonl and summary.md."""
+  if _AGENT.value != 'apollo':
+    return f'{_AGENT.value}: {_CLAUDE_MODEL.value}'
   if _MODELS_FILE.value:
-    return f'models file {pathlib.Path(_MODELS_FILE.value).name}'
-  return ', '.join([_MODEL.value, *(f'{role}: {model}' for role, model in roles.items())])
+    label = f'models file {pathlib.Path(_MODELS_FILE.value).name}'
+  else:
+    label = ', '.join([_MODEL.value, *(f'{role}: {model}' for role, model in roles.items())])
+  # apollo lets these override its models config; the harness passes its environment through.
+  env = [f'{k}={os.environ[k]}' for k in sorted(os.environ) if k == 'APOLLO_MODEL' or k.startswith('APOLLO_MODEL_')]
+  return f'{label} (env {" ".join(env)})' if env else label
 
 
 def _task_cost_cap(max_actions: int) -> float:
@@ -775,6 +788,13 @@ def _main() -> None:
     models.write_text(_models_yaml(_MODEL.value, roles), encoding='utf-8')
   label = _models_label(roles)
   print(f'Models: {label}', flush=True)
+  results_path = out / 'results.jsonl'
+  previous = _read_results(results_path)
+  # Resume skips episodes already scored, so other models' results would count as this run's.
+  earlier = sorted({r.get('models') or 'not recorded' for r in previous})
+  if previous and earlier != [label] and not _ALLOW_MIXED_MODELS.value:
+    raise app.UsageError(f'{out} holds results from other models ({"; ".join(earlier)}), and this run uses '
+                         f'{label}: use a new --output_dir, or --allow_mixed_models to add to it.')
 
   env = env_launcher.load_and_setup_env(
       console_port=_CONSOLE_PORT.value,
@@ -792,8 +812,6 @@ def _main() -> None:
     raise ValueError('--shard_index must be from 0 to --num_shards - 1')
   names = names[_SHARD_INDEX.value::_NUM_SHARDS.value]
 
-  results_path = out / 'results.jsonl'
-  previous = _read_results(results_path)
   # Resume: skip episodes already scored; run again the ones that ended in a harness error.
   done = {(r['task'], r['instance']) for r in _latest_per_episode(previous) if not r.get('error')}
   # The total cap covers what earlier runs into this output directory already spent.

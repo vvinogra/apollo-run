@@ -146,7 +146,7 @@ export const MCP_CLIENTS: Readonly<Record<ClientId, McpClient>> = {
     entry: plain,
     notes: () => [
       restart('Windsurf'),
-      'If the version tool finds no workspace, Windsurf started the server outside the project: add "--workspace", "<project dir>" to its args.',
+      'If get_server_info finds no workspace, Windsurf started the server outside the project: add "--workspace", "<project dir>" to its args.',
     ],
   },
   gemini: {

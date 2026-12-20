@@ -1,5 +1,5 @@
-"""apollo-run's mitmdump addon for host-mode network capture (the MCP server's `network` and
-`network_fault` tools).
+"""apollo-run's mitmdump addon for host-mode network capture (the MCP server's
+`get_network_requests` and `set_network_faults` tools).
 
 Loaded with `mitmdump -s apollo_host.py --set apollo_flows=<file> ...` (@apollo-run/network
 hostAddonArgs). Its options, each off when unset:

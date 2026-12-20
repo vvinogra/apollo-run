@@ -25,7 +25,7 @@ export const DEFAULT_RUN_LIMITS: Readonly<RunLimits> = { maxRunCostUsd: DEFAULT_
 export { MAX_CONCURRENT_RUNS, MAX_CONFIG_RUN_COST_USD, MAX_CONFIG_SERVER_COST_USD } from '@apollo-run/runner';
 
 /**
- * What host-agent `act` may do beyond the session's app, on top of the planner's default policy
+ * What host-agent `act_on_device` may do beyond the session's app, on top of the planner's default policy
  * (`flashPolicy`: everything here denied). Only the user grants these, with the top-level `allow:`
  * of the user-level config (the list `apollo-run run` reads: ALLOW_NAMES, loadAllowConfig); a tool
  * argument never does.
@@ -46,7 +46,7 @@ export interface LoadedRunLimits {
   limits: RunLimits;
   /** The opt-ins the user-level config's `allow:` grants (loadAllowConfig), in ALLOW_NAMES order. */
   names: AllowName[];
-  /** What host-agent `act` may do beyond the session's app (from `names`); DEFAULT_HOST_ALLOW otherwise. */
+  /** What host-agent `act_on_device` may do beyond the session's app (from `names`); DEFAULT_HOST_ALLOW otherwise. */
   allow: HostAllow;
   /** `other-apps`: acquire_device may name an app that is no workspace env's `app:`. Default false. */
   allowOtherApps: boolean;

@@ -39,7 +39,7 @@ npm install -g apollo-run
 apollo-run mcp install --client claude-code --with-skills   # or codex, cursor, vscode, windsurf, gemini
 ```
 
-Install globally first: the MCP entry points at this installed copy, and a copy that `npx` cached can be removed later.
+Install globally first: the MCP entry points at this installed copy, and a copy that `npx` cached can be removed later. The agent gets every tool by default; `--tools tests` (or `device`, or `tests,device`) gives it fewer to load.
 
 ## The `@apollo-run` scope is not ours
 

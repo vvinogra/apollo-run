@@ -103,7 +103,7 @@ test('iOS simulator capture: the CA goes into the simulator keychain and mitmdum
     assert.equal(a[a.indexOf('--listen-host') + 1], '127.0.0.1');
   }
   assert.equal(out.networkSetup?.proxyPassword, null);
-  const { out: netOut } = await call<{ capture: string | null; requests: unknown[] }>(w, 'network', { session: out.session });
+  const { out: netOut } = await call<{ capture: string | null; requests: unknown[] }>(w, 'get_network_requests', { session: out.session });
   assert.equal(netOut.capture, null);
   assert.equal(argsOf(log).length, args.length, 'network restarts nothing');
   const { out: released } = await call<{ reminder?: string }>(w, 'release_device', { session: out.session });
@@ -192,7 +192,7 @@ test('real iPhone capture: mitmdump listens on the LAN with proxy authentication
   const auth = { user: 'apollo', password };
   assert.equal(await viaProxy(port, `${base}/api/feed`, auth), 200);
   assert.equal(await viaProxy(port, `${base}/echo/${password}`, auth), 200);
-  const { out: netOut } = await call<{ requests: { url: string; status: number }[] }>(w, 'network', { session: out.session, since: 'session' });
+  const { out: netOut } = await call<{ requests: { url: string; status: number }[] }>(w, 'get_network_requests', { session: out.session, since: 'session' });
   assert.deepEqual(netOut.requests.map((r) => [r.url.replace(base, ''), r.status]), [['/api/feed', 200], ['/echo/***', 200]], 'the password is masked outside networkSetup');
   assert.equal(argsOf(log).length, 2, 'network restarts nothing (warm-up and the session\'s mitmdump)');
   const { out: released } = await call<{ reminder?: string }>(w, 'release_device', { session: out.session });
@@ -227,7 +227,7 @@ test('real iPhone capture: when mitmdump dies, network says the Wi-Fi proxy stil
   const { w } = await iphoneWorld(t, { mitmMode: 'sigint-300' });
   const { out } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
   await new Promise((r) => setTimeout(r, 600));
-  const { out: net } = await call<{ capture: string | null; warnings: string[] }>(w, 'network', { session: out.session });
+  const { out: net } = await call<{ capture: string | null; warnings: string[] }>(w, 'get_network_requests', { session: out.session });
   assert.match(net.capture ?? '', /^stopped/);
   const problem = net.warnings.find((p) => /mitmdump stopped on its own/.test(p)) ?? '';
   assert.match(problem, /Wi-Fi proxy still points at this Mac.*Configure Proxy > Off/);
@@ -236,11 +236,11 @@ test('real iPhone capture: when mitmdump dies, network says the Wi-Fi proxy stil
   await call(w, 'release_device', { session: out.session });
 });
 
-test('network_fault on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path', async (t) => {
+test('set_network_faults on a real iPhone (the Wi-Fi proxy carries every app) needs a host in each match; an iOS simulator takes a path', async (t) => {
   const { w } = await iphoneWorld(t, { userConfig: 'allow: [ios-network-capture, network-faults]\n' });
   const { out } = await call<{ session: string }>(w, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
-  await refused(w, 'network_fault', { session: out.session, rules: [{ match: '/checkout', status: 500 }] }, /fault rule 1: match must start with the server's host.*every app on the device/);
-  const { out: set } = await call<{ faults: { match: string }[] }>(w, 'network_fault', { session: out.session, rules: [{ match: 'api.example.com/checkout', status: 500 }] });
+  await refused(w, 'set_network_faults', { session: out.session, rules: [{ match: '/checkout', status: 500 }] }, /fault rule 1: match must start with the server's host.*every app on the device/);
+  const { out: set } = await call<{ faults: { match: string }[] }>(w, 'set_network_faults', { session: out.session, rules: [{ match: 'api.example.com/checkout', status: 500 }] });
   assert.deepEqual(set.faults.map((f) => f.match), ['api.example.com/checkout']);
   await call(w, 'release_device', { session: out.session });
 
@@ -251,7 +251,7 @@ test('network_fault on a real iPhone (the Wi-Fi proxy carries every app) needs a
     runs: { host: { networkCapture: { command: process.execPath, commandArgs: [FAKE_MITMDUMP], env: { ...process.env } }, iosNetwork: { confdir: path.join(dir, 'mitmproxy'), run: fakeSimctl(await installedApp(dir, 'ShopApp')).run } } },
   });
   const { out: simOut } = await call<{ session: string }>(sim, 'acquire_device', { app: SHOP_APP, captureNetwork: true });
-  const { out: simSet } = await call<{ faults: { match: string }[] }>(sim, 'network_fault', { session: simOut.session, rules: [{ match: '/checkout', status: 500 }] });
+  const { out: simSet } = await call<{ faults: { match: string }[] }>(sim, 'set_network_faults', { session: simOut.session, rules: [{ match: '/checkout', status: 500 }] });
   assert.deepEqual(simSet.faults.map((f) => f.match), ['/checkout'], 'local capture sees only the app\'s process');
   await call(sim, 'release_device', { session: simOut.session });
 });

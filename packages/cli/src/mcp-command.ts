@@ -6,7 +6,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ParseArgsConfig } from 'node:util';
-import type { ClientId, InstallReport, InstallScope, ServerCommand } from '@apollo-run/mcp';
+import type { ClientId, InstallReport, InstallScope, ServerCommand, ToolGroup } from '@apollo-run/mcp';
 import { EXIT_USAGE, UsageError, closest, didYouMean, parseFlags, usageError, wantsHelp } from './args.js';
 import { MCP_SUBCOMMANDS, MCP_USAGE, commandHelp } from './help.js';
 
@@ -23,8 +23,11 @@ export interface McpCommandDeps {
   platform: NodeJS.Platform;
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
-  /** Runs the MCP server on stdio; it owns the process from then on and exits it itself. */
-  serveMcp(cwd: string): Promise<number>;
+  /**
+   * Runs the MCP server on stdio with the tools of `toolGroups`; it owns the process from then on
+   * and exits it itself.
+   */
+  serveMcp(cwd: string, toolGroups: readonly ToolGroup[]): Promise<number>;
   /** The node binary the installed entry runs (default: this process's). */
   nodePath: string;
   /** This CLI's bin, which the installed entry runs with `mcp serve`. */
@@ -37,10 +40,27 @@ export const CLI_BIN = fileURLToPath(new URL('./bin.js', import.meta.url));
 /**
  * The server command an install writes: this checkout's node and bin, both absolute (on Windows
  * `C:\...\node.exe` and the bin's path), run directly with an argument array, never through a
- * shell, `PATH` or a package registry.
+ * shell, `PATH` or a package registry. `toolGroups` (a selection narrower than every group) adds
+ * `--tools <groups>`; left out, the server exposes every tool, as an entry without the flag does.
  */
-export function serverCommand(nodePath: string, cliBin: string): ServerCommand {
-  return { command: nodePath, args: [cliBin, 'mcp', 'serve'] };
+export function serverCommand(nodePath: string, cliBin: string, toolGroups?: readonly string[]): ServerCommand {
+  return { command: nodePath, args: [cliBin, 'mcp', 'serve', ...(toolGroups ? ['--tools', toolGroups.join(',')] : [])] };
+}
+
+/**
+ * The tool groups `--tools` names (every group when it is not given). The check is the server's own
+ * (`parseToolGroups`): an unknown group, an empty list, or debug without device is a usage error
+ * that lists the groups.
+ */
+async function toolGroupsOf(raw: unknown): Promise<{ groups: ToolGroup[]; every: boolean }> {
+  const { ToolGroupsError, isEveryToolGroup, parseToolGroups } = await import('@apollo-run/mcp');
+  try {
+    const groups = parseToolGroups((raw as string[] | undefined) ?? [], closest);
+    return { groups, every: isEveryToolGroup(groups) };
+  } catch (err) {
+    if (err instanceof ToolGroupsError) throw new UsageError(err.message);
+    throw err;
+  }
 }
 
 function oneOf<T extends string>(flag: string, raw: string | undefined, allowed: readonly T[]): T | undefined {
@@ -113,11 +133,15 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
   }
   try {
     if (sub === 'serve') {
-      const { values } = parse(rest, { workspace: { type: 'string' } });
+      const { values } = parse(rest, { workspace: { type: 'string' }, tools: { type: 'string', multiple: true } });
+      const { groups, every } = await toolGroupsOf(values.tools);
       const dir = workspaceDir(values.workspace as string | undefined, deps);
       deps.debug?.(`mcp serve: looking for the workspace upward from ${dir}${values.workspace === undefined ? ' (the current directory)' : ' (--workspace)'}`);
-      deps.debug?.('mcp serve: starting the MCP server on stdio; from here the server owns the process, and stdout carries the protocol only');
-      return await deps.serveMcp(dir);
+      deps.debug?.(
+        `mcp serve: starting the MCP server on stdio with ${every ? 'every tool group' : `the tool groups ${groups.join(', ')} (--tools)`}; ` +
+          'from here the server owns the process, and stdout carries the protocol only',
+      );
+      return await deps.serveMcp(dir, groups);
     }
     if (sub !== 'install' && sub !== 'uninstall') {
       throw new UsageError(`unknown ${sub.startsWith('-') ? 'option' : 'subcommand'} "${sub}"${didYouMean(sub.startsWith('-') ? undefined : closest(sub, MCP_SUBCOMMANDS))}`);
@@ -126,6 +150,8 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
     const { values } = parse(rest, {
       client: { type: 'string' },
       scope: { type: 'string' },
+      // The entry is the only thing --tools changes, so uninstall (which finds it by name) has no such flag.
+      ...(install ? { tools: { type: 'string' as const, multiple: true } } : {}),
       'dry-run': { type: 'boolean' },
       'with-skills': { type: 'boolean' },
     });
@@ -136,7 +162,9 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
     const scope = oneOf<InstallScope>('scope', values.scope as string | undefined, INSTALL_SCOPES);
     const { name, scopes } = MCP_CLIENTS[client];
     if (scope && !scopes.includes(scope)) throw new UsageError(`${name} has no ${scope} config; use --scope ${scopes.join(' or ')}`);
-    const server = install ? serverCommand(deps.nodePath, deps.cliBin) : undefined;
+    // Checked before anything is planned: a list the server would refuse is never written into an entry.
+    const tools = install ? await toolGroupsOf(values.tools) : undefined;
+    const server = tools ? serverCommand(deps.nodePath, deps.cliBin, tools.every ? undefined : tools.groups) : undefined;
     const options = {
       client,
       ...(scope ? { scope } : {}),

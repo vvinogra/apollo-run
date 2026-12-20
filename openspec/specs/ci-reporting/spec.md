@@ -161,7 +161,7 @@ A test attempt that stopped part-way or may have left a driver call running (an 
 
 #### Scenario: Workspace config that does not load
 - **WHEN** HOME is in the git checkout and the checkout's `apollo.config.yaml` does not load (`paths: 5`)
-- **THEN** the user config is judged against the directory the workspace would be loaded from and the cwd's checkout: its `allow:` grants nothing in a run, host mode or diagnose, with a warning saying why, and its models config is untrusted; outside any checkout it is trusted as before
+- **THEN** the user config is judged against the directory the workspace would be loaded from and the cwd's checkout: its `allow:` grants nothing in a run, host mode or diagnose_setup, with a warning saying why, and its models config is untrusted; outside any checkout it is trusted as before
 
 #### Scenario: Checkout without apollo files
 - **WHEN** the cwd is in a git checkout with no `.apollo/` or `apollo.config.yaml` and HOME is inside it
@@ -264,14 +264,14 @@ A run whose configuration fails SHALL write nothing: it SHALL NOT create the art
 - **THEN** a test fails until the checked-in schema file is regenerated from it
 
 ### Requirement: Doctor report version
-The doctor report, as `apollo-run doctor --json` prints it and as the MCP `diagnose` tool returns it, SHALL carry `schemaVersion` as its first key, `1` for the current shape, under the same compatibility rule as `summary.json`.
+The doctor report, as `apollo-run doctor --json` prints it and as the MCP `diagnose_setup` tool returns it, SHALL carry `schemaVersion` as its first key, `1` for the current shape, under the same compatibility rule as `summary.json`.
 
 #### Scenario: doctor --json
 - **WHEN** `apollo-run doctor --json` runs
 - **THEN** the first key of the JSON it prints is `schemaVersion`, with value 1
 
 #### Scenario: diagnose
-- **WHEN** an agent calls `diagnose`
+- **WHEN** an agent calls `diagnose_setup`
 - **THEN** the result has `schemaVersion: 1`, and the tool's output schema requires it
 
 ### Requirement: Progress on stderr

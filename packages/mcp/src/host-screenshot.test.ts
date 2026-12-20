@@ -74,7 +74,7 @@ const HUGE_PNG = png(800, 700, { noise: true });
 /** A real JPEG whose header says half the fake screen (1080 x 2400). */
 const HALF_JPEG = jpegSaying(BASELINE_JPEG, 540, 1200);
 
-test('a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe, act and wait_for', async (t) => {
+test('a sent screenshot says its pixel size and the factor that turns its pixels into screen units, for PNG and JPEG, in observe_device, act_on_device and wait_for_condition', async (t) => {
   const cam = camera(png(540, 1200));
   const w = await world(t, {}, { driver: cam.decorate });
   const session = await acquire(w);
@@ -82,60 +82,60 @@ test('a sent screenshot says its pixel size and the factor that turns its pixels
   // observe and act say in one sentence which units a point is in, and how to get there from the image.
   const { tools } = await w.client.listTools();
   assert.match(SCREEN_UNITS, /^Points and element bounds are in `screen` units, not screenshot pixels: multiply a position read off the screenshot by screenshot\.scale\.$/);
-  for (const name of ['observe', 'act']) {
+  for (const name of ['observe_device', 'act_on_device']) {
     const description = tools.find((tool) => tool.name === name)?.description ?? '';
     assert.equal(description.split(SCREEN_UNITS).length, 2, `${name} says it once`);
   }
 
   // PNG, half the 1080 x 2400 screen: one image pixel is two screen units.
-  const first = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const first = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.deepEqual(first.out.observation.screen, { width: 1080, height: 2400 });
   assert.deepEqual(first.out.screenshot, { sent: true, mimeType: 'image/png', bytes: cam.image.byteLength, width: 540, height: 1200, scale: 2, quality: null, note: null });
   assert.deepEqual(sentImage(first.result), { bytes: cam.image, mimeType: 'image/png' });
 
   // A baseline JPEG the size of the screen: scale 1.
   cam.image = jpegSaying(BASELINE_JPEG, 1080, 2400);
-  const jpeg = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const jpeg = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.deepEqual(jpeg.out.screenshot, { sent: true, mimeType: 'image/jpeg', bytes: cam.image.byteLength, width: 1080, height: 2400, scale: 1, quality: null, note: null });
   assert.equal(sentImage(jpeg.result).mimeType, 'image/jpeg');
 
   // A progressive JPEG at 70% of the screen, in act's result: the factor is not a round number, and never a constant of the code.
   cam.image = jpegSaying(PROGRESSIVE_JPEG, 756, 1680);
-  const acted = await call<Acted>(w, 'act', { session, action: { type: 'hide_keyboard' }, includeScreenshot: true });
+  const acted = await call<Acted>(w, 'act_on_device', { session, action: { type: 'hide_keyboard' }, includeScreenshot: true });
   assert.deepEqual(acted.out.screenshot, { sent: true, mimeType: 'image/jpeg', bytes: cam.image.byteLength, width: 756, height: 1680, scale: 1.4286, quality: null, note: null });
 
-  // wait_for attaches the same.
+  // wait_for_condition attaches the same.
   cam.image = png(360, 800);
-  const waited = await call<Waited>(w, 'wait_for', { session, gone: 'Never on this screen', timeoutS: 5, includeScreenshot: true });
+  const waited = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Never on this screen', timeoutS: 5, includeScreenshot: true });
   assert.equal(waited.out.matched, true);
   assert.deepEqual(waited.out.screenshot, { sent: true, mimeType: 'image/png', bytes: cam.image.byteLength, width: 360, height: 800, scale: 3, quality: null, note: null });
 
   // An image of another shape than the screen (48 x 80 against 1080 x 2400): its size is said, no factor is guessed.
   cam.image = BASELINE_JPEG;
-  const odd = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const odd = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.deepEqual(odd.out.screenshot, { sent: true, mimeType: 'image/jpeg', bytes: cam.image.byteLength, width: 48, height: 80, scale: null, quality: null, note: null });
 
   // A JPEG whose frame header cannot be found is still sent: without a size or a factor.
   cam.image = jpegWithoutFrame(BASELINE_JPEG);
-  const unread = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const unread = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.deepEqual(unread.out.screenshot, { sent: true, mimeType: 'image/jpeg', bytes: cam.image.byteLength, width: null, height: null, scale: null, quality: null, note: null });
   assert.equal(images(unread.result).length, 1);
 });
 
-test('observe without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image', async (t) => {
+test('observe_device without includeScreenshot sends the image on the first observation and when the foreground app changed; otherwise it sends the element list alone and says how to get the image', async (t) => {
   const cam = camera(png(540, 1200));
   const w = await world(t, {}, { app: shopApp, driver: cam.decorate });
   const session = await acquire(w);
   const app = w.drivers[0]!;
 
-  const first = await call<Observed>(w, 'observe', { session });
+  const first = await call<Observed>(w, 'observe_device', { session });
   assert.equal(first.out.screenshot?.sent, true);
   assert.match(first.out.screenshot?.note ?? '', /^sent as the session's first screenshot; later ones come when the foreground app changes or the element list is sparse \(includeScreenshot: true always sends it, false never\)$/);
   assert.deepEqual([first.out.screenshot?.width, first.out.screenshot?.height, first.out.screenshot?.scale], [540, 1200, 2]);
   assert.equal(images(first.result).length, 1);
 
   // The same app, a list that describes the screen: no image, and the result says why and how to get one.
-  const second = await call<Observed>(w, 'observe', { session });
+  const second = await call<Observed>(w, 'observe_device', { session });
   assert.ok(second.out.observation.listed >= MIN_DESCRIBED_ELEMENTS);
   assert.deepEqual(second.out.screenshot, {
     sent: false,
@@ -154,46 +154,46 @@ test('observe without includeScreenshot sends the image on the first observation
   assert.equal(images(second.result).length, 0);
 
   // true always sends it (and says nothing about why); false never, and says nothing at all.
-  const asked = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const asked = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.equal(asked.out.screenshot?.sent, true);
   assert.equal(asked.out.screenshot?.note, null);
   assert.equal(images(asked.result).length, 1);
-  const never = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const never = await call<Observed>(w, 'observe_device', { session, includeScreenshot: false });
   assert.equal(never.out.screenshot, null);
   assert.equal(images(never.result).length, 0);
 
   // Another app comes to the front. A call that observes without a screenshot in between does not use the change up.
   app.foreground = OTHER_APP;
-  const between = await call<Waited>(w, 'wait_for', { session, gone: 'Never on this screen', timeoutS: 5 });
+  const between = await call<Waited>(w, 'wait_for_condition', { session, gone: 'Never on this screen', timeoutS: 5 });
   assert.equal(between.out.observation.foregroundApp, OTHER_APP);
   assert.equal(between.out.screenshot, null);
-  const other = await call<Observed>(w, 'observe', { session });
+  const other = await call<Observed>(w, 'observe_device', { session });
   assert.equal(other.out.screenshot?.sent, true);
   assert.equal(other.out.screenshot?.note, `sent because the foreground app changed since the last screenshot ("${SHOP_APP}" then)`);
   assert.equal(images(other.result).length, 1);
 
   // Back in the session's app: sent again once, then the list alone.
   app.foreground = SHOP_APP;
-  const back = await call<Observed>(w, 'observe', { session });
+  const back = await call<Observed>(w, 'observe_device', { session });
   assert.equal(back.out.screenshot?.note, `sent because the foreground app changed since the last screenshot ("${OTHER_APP}" then)`);
-  const settled = await call<Observed>(w, 'observe', { session });
+  const settled = await call<Observed>(w, 'observe_device', { session });
   assert.equal(settled.out.screenshot?.sent, false);
   assert.equal(images(settled.result).length, 0);
 });
 
-test('a screenshot another call sent counts: after act showed the screen, observe does not send the same app again', async (t) => {
+test('a screenshot another call sent counts: after act_on_device showed the screen, observe_device does not send the same app again', async (t) => {
   const w = await world(t, {}, { app: shopApp, driver: camera(png(540, 1200)).decorate });
   const session = await acquire(w);
-  const acted = await call<Acted>(w, 'act', { session, action: { type: 'hide_keyboard' }, includeScreenshot: true });
+  const acted = await call<Acted>(w, 'act_on_device', { session, action: { type: 'hide_keyboard' }, includeScreenshot: true });
   assert.equal(acted.out.screenshot?.sent, true);
   assert.equal(acted.out.screenshot?.note, null, 'an image that was asked for carries no reason');
-  const { out, result } = await call<Observed>(w, 'observe', { session });
+  const { out, result } = await call<Observed>(w, 'observe_device', { session });
   assert.equal(out.screenshot?.sent, false);
   assert.match(out.screenshot?.note ?? '', /^not sent: the element list describes this screen/);
   assert.equal(images(result).length, 0);
 
-  // act, wait_for and observe { includeScreenshot: false } send none unless asked.
-  const quiet = await call<Acted>(w, 'act', { session, action: { type: 'hide_keyboard' } });
+  // act, wait_for_condition and observe { includeScreenshot: false } send none unless asked.
+  const quiet = await call<Acted>(w, 'act_on_device', { session, action: { type: 'hide_keyboard' } });
   assert.equal(quiet.out.screenshot, null);
   assert.equal(images(quiet.result).length, 0);
 });
@@ -203,9 +203,9 @@ test('a sparse element list sends the screenshot every time: under 5 elements wi
   const w = await world(t, {}, { app: () => labelsApp(4, 12), driver: camera(png(540, 1200)).decorate });
   const session = await acquire(w);
   const app = w.drivers[0]!;
-  await call<Observed>(w, 'observe', { session });
+  await call<Observed>(w, 'observe_device', { session });
 
-  const sparse = await call<Observed>(w, 'observe', { session });
+  const sparse = await call<Observed>(w, 'observe_device', { session });
   assert.ok(sparse.out.observation.listed >= 16, `the tiles are listed (${sparse.out.observation.listed} elements)`);
   assert.equal(sparse.out.screenshot?.sent, true);
   assert.equal(
@@ -216,17 +216,17 @@ test('a sparse element list sends the screenshot every time: under 5 elements wi
 
   // A fifth line: the list describes the screen.
   app.data.texts = 5;
-  const enough = await call<Observed>(w, 'observe', { session });
+  const enough = await call<Observed>(w, 'observe_device', { session });
   assert.equal(enough.out.screenshot?.sent, false);
   assert.match(enough.out.screenshot?.note ?? '', /^not sent: the element list describes this screen \(5 elements with a text or label/);
 
   // A canvas: nothing to read at all.
   app.data.texts = 0;
-  const canvas = await call<Observed>(w, 'observe', { session });
+  const canvas = await call<Observed>(w, 'observe_device', { session });
   assert.equal(canvas.out.screenshot?.sent, true);
   assert.match(canvas.out.screenshot?.note ?? '', /^sent because the element list is sparse \(0 elements with a text or label/);
   app.data.texts = 1;
-  const one = await call<Observed>(w, 'observe', { session });
+  const one = await call<Observed>(w, 'observe_device', { session });
   assert.match(one.out.screenshot?.note ?? '', /^sent because the element list is sparse \(1 element with a text or label/);
 });
 
@@ -289,7 +289,7 @@ test('a screenshot over the limit is taken once more at a lower JPEG quality and
   const cam = camera(HUGE_PNG, HALF_JPEG);
   const { w, session } = await hugeWorld(t, cam);
 
-  const { out, result } = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const { out, result } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.deepEqual(cam.qualities, [HOST_SMALLER_SCREENSHOT_QUALITY]);
   assert.equal(HOST_SMALLER_SCREENSHOT_QUALITY, 40);
   assert.deepEqual(out.screenshot, {
@@ -305,19 +305,19 @@ test('a screenshot over the limit is taken once more at a lower JPEG quality and
   assert.deepEqual(sentImage(result), { bytes: HALF_JPEG, mimeType: 'image/jpeg' });
 
   // act's screenshot too; and an automatic one says both why it was sent and that it was retaken.
-  const acted = await call<Acted>(w, 'act', { session, action: { type: 'hide_keyboard' }, includeScreenshot: true });
+  const acted = await call<Acted>(w, 'act_on_device', { session, action: { type: 'hide_keyboard' }, includeScreenshot: true });
   assert.equal(acted.out.screenshot?.quality, 40);
   w.drivers[0]!.foreground = OTHER_APP;
-  const auto = await call<Observed>(w, 'observe', { session });
+  const auto = await call<Observed>(w, 'observe_device', { session });
   assert.equal(auto.out.screenshot?.quality, 40);
   assert.match(auto.out.screenshot?.note ?? '', /^sent because the foreground app changed since the last screenshot \("com\.example\.shop" then\); the first screenshot was \d+ bytes, over the \d+ byte limit: this one was taken again at JPEG quality 40$/);
   assert.equal(cam.qualities.length, 3);
 
   // A screenshot observe decides not to send is not taken again.
   w.drivers[0]!.foreground = SHOP_APP;
-  await call<Observed>(w, 'observe', { session });
+  await call<Observed>(w, 'observe_device', { session });
   const before = cam.qualities.length;
-  const listed = await call<Observed>(w, 'observe', { session });
+  const listed = await call<Observed>(w, 'observe_device', { session });
   assert.equal(listed.out.screenshot?.sent, false);
   assert.equal(cam.qualities.length, before);
 });
@@ -326,7 +326,7 @@ test('a screenshot over the limit is not sent when it cannot be made smaller: no
   // A driver without observeAtQuality.
   const plain = camera(HUGE_PNG);
   const a = await hugeWorld(t, plain);
-  const none = await call<Observed>(a.w, 'observe', { session: a.session, includeScreenshot: true });
+  const none = await call<Observed>(a.w, 'observe_device', { session: a.session, includeScreenshot: true });
   assert.deepEqual(none.out.screenshot, {
     sent: false,
     mimeType: 'image/png',
@@ -335,28 +335,28 @@ test('a screenshot over the limit is not sent when it cannot be made smaller: no
     height: null,
     scale: null,
     quality: null,
-    note: `the screenshot is ${HUGE_PNG.byteLength} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit, and this driver cannot take it at a lower quality, so it is not sent; the element list and ui_tree describe the screen`,
+    note: `the screenshot is ${HUGE_PNG.byteLength} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit, and this driver cannot take it at a lower quality, so it is not sent; the element list and get_ui_tree describe the screen`,
   });
   assert.equal(images(none.result).length, 0);
 
   // The lower-quality one is still over the limit.
   const big = camera(HUGE_PNG, HUGE_PNG);
   const b = await hugeWorld(t, big);
-  const still = await call<Observed>(b.w, 'observe', { session: b.session, includeScreenshot: true });
+  const still = await call<Observed>(b.w, 'observe_device', { session: b.session, includeScreenshot: true });
   assert.deepEqual(big.qualities, [40], 'asked once, not in a loop');
   assert.equal(still.out.screenshot?.sent, false);
   assert.equal(
     still.out.screenshot?.note,
-    `the screenshot is ${HUGE_PNG.byteLength} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit, and still ${HUGE_PNG.byteLength} bytes when taken again at JPEG quality 40, so it is not sent; the element list and ui_tree describe the screen`,
+    `the screenshot is ${HUGE_PNG.byteLength} bytes, over the ${MAX_HOST_SCREENSHOT_BYTES} byte limit, and still ${HUGE_PNG.byteLength} bytes when taken again at JPEG quality 40, so it is not sent; the element list and get_ui_tree describe the screen`,
   );
   assert.equal(images(still.result).length, 0);
 
   // The retake fails: the observation is still returned, without the image.
   const broken = camera(HUGE_PNG, new Error('screencap exited 1'));
   const c = await hugeWorld(t, broken);
-  const failed = await call<Observed>(c.w, 'observe', { session: c.session, includeScreenshot: true });
+  const failed = await call<Observed>(c.w, 'observe_device', { session: c.session, includeScreenshot: true });
   assert.equal(failed.out.screenshot?.sent, false);
-  assert.match(failed.out.screenshot?.note ?? '', /over the \d+ byte limit, and taking it again at JPEG quality 40 failed \(.*screencap exited 1.*\), so it is not sent; the element list and ui_tree describe the screen$/);
+  assert.match(failed.out.screenshot?.note ?? '', /over the \d+ byte limit, and taking it again at JPEG quality 40 failed \(.*screencap exited 1.*\), so it is not sent; the element list and get_ui_tree describe the screen$/);
   assert.match(failed.out.observation.elements, /Add to cart/);
   assert.equal(images(failed.result).length, 0);
 });
@@ -371,7 +371,7 @@ test('a lower-quality retake that shows a secret value is not sent', async (t) =
   };
   const files = { '.apollo/env/dev.yaml': 'app:\n  android: com.example.shop\nsecrets:\n  pin: ${APP_PIN}\n' };
   const { w, session } = await hugeWorld(t, cam, files, { APP_PIN: PIN });
-  const { out, result } = await call<Observed>(w, 'observe', { session, includeScreenshot: true });
+  const { out, result } = await call<Observed>(w, 'observe_device', { session, includeScreenshot: true });
   assert.deepEqual(cam.qualities, [40]);
   assert.equal(out.screenshot?.sent, false);
   assert.match(out.screenshot?.note ?? '', /and when it was taken again the screen showed a secret value, so it is not sent/);

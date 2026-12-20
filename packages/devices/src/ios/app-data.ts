@@ -1,5 +1,5 @@
 /**
- * The iOS simulator's side of the host tools app_state and perf: an app's data container is a
+ * The iOS simulator's side of get_app_state and get_app_performance: an app's data container is a
  * directory on this Mac (`simctl get_app_container <udid> <bundle> data`), read in place with every
  * path kept inside it (safeJoin / openInside: no `..`, no symlink out, not even through an
  * intermediate directory); the app's process is a host process, so its memory is its physical

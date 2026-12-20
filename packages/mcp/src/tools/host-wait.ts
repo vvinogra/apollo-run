@@ -1,6 +1,6 @@
 /**
- * `wait_for`: wait in one call for what the app does on its own after an act (a toast, a log
- * line, a request, a spinner that goes away), instead of observing again and again (../host-wait.ts).
+ * `wait_for_condition`: wait in one call for what the app does on its own after an action (a toast,
+ * a log line, a request, a spinner that goes away), instead of observing again and again (../host-wait.ts).
  */
 import { z } from 'zod';
 import { HOST_SESSION_ID, HostObservation, HostScreenshot, type HostCallContext } from '../host.js';
@@ -17,15 +17,16 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
+  toolNames: ctx.toolNames,
 });
 
-export const waitForTool = defineTool({
-  name: 'wait_for',
+export const waitForConditionTool = defineTool({
+  name: 'wait_for_condition',
   title: 'Wait for a log line, a request or an element',
   description:
     'Wait, up to timeoutS, until one condition holds on the session\'s device: give exactly one of `log`, `request`, `element` and ' +
     '`gone`. Only log lines and requests after the call starts count; texts are compared case-insensitively. Returns `matched`, ' +
-    'what matched (`detail`), the time it took and a fresh observation whose [index] values act takes. Running out of time is a ' +
+    'what matched (`detail`), the time it took and a fresh observation whose [index] values act_on_device takes. Running out of time is a ' +
     `normal result (matched: false), not an error. Read-only. ${appContent('what matched and the observation')}`,
   input: z.object({
     session: SessionArg,

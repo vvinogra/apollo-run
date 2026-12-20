@@ -1,5 +1,5 @@
 /**
- * Network capture for a host session (`acquire_device` `captureNetwork`, the `network` tool), on
+ * Network capture for a host session (`acquire_device` `captureNetwork`, the `get_network_requests` tool), on
  * Android: the run capture's mitmdump (@apollo-run/network RunNetworkCapture: a private CA) with
  * the device's proxy pointed at it, for the whole session. mitmdump loads the host addon
  * (addons/apollo_host.py), which appends one line per finished request to a private live flows
@@ -15,7 +15,7 @@
  * real iPhone's proxy listens on the LAN, so it requires proxy authentication (a per-session
  * password, in an htpasswd file in the capture's directory) and serves only the first address that
  * authenticates. With the network-faults opt-in the addon also reads the session's rules file,
- * which `network_fault` rewrites; the file goes with the capture's directory at release.
+ * which `set_network_faults` rewrites; the file goes with the capture's directory at release.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
 import * as net from 'node:net';
@@ -58,12 +58,12 @@ export interface HostRequest {
   requestBytes: number | null;
   responseBytes: number | null;
   mimeType: string | null;
-  /** A network_fault rule changed it (delayed, dropped or answered in place of the server). */
+  /** A set_network_faults rule changed it (delayed, dropped or answered in place of the server). */
   faulted: boolean;
 }
 
 export interface NetworkQuery {
-  /** `last_read`: requests logged after the previous `network` call of the session. */
+  /** `last_read`: requests logged after the previous `get_network_requests` call of the session. */
   since: 'session' | 'last_act' | 'last_read';
   /** Case-insensitive substring of the method and URL. */
   match?: string;
@@ -123,7 +123,7 @@ export function selectRequests(
 }
 
 /**
- * What a `network` result left out, each with what to do about it in the tool's own parameters:
+ * What a `get_network_requests` result left out, each with what to do about it in the tool's own parameters:
  * `left` matching requests before the `limit` tail, and `dropped` requests of the asked window that
  * the session no longer keeps (it keeps its last MAX_HOST_REQUESTS).
  */
@@ -141,7 +141,7 @@ export function networkCutNotes(cut: { left: number; limit: number; dropped: num
   if (cut.dropped > 0) {
     notes.push(
       `${cut.dropped} older request${s(cut.dropped)} of this window ${cut.dropped === 1 ? 'is' : 'are'} no longer kept ` +
-        `(a session keeps its last ${MAX_HOST_REQUESTS}): call network more often with since: "last_read"`,
+        `(a session keeps its last ${MAX_HOST_REQUESTS}): call get_network_requests more often with since: "last_read"`,
     );
   }
   return notes;
@@ -153,7 +153,7 @@ export class HostNetworkCapture {
   actMs = 0;
   /** Requests read from the capture so far, including those dropped past MAX_HOST_REQUESTS. */
   logged = 0;
-  /** `logged` at the agent's previous `network` call: `last_read` keeps the requests after it. */
+  /** `logged` at the agent's previous `get_network_requests` call: `last_read` keeps the requests after it. */
   readMark = 0;
   /** Problems of the capture so far (scrubbed), latest last; at most 10. */
   readonly problems: string[] = [];

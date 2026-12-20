@@ -1,5 +1,5 @@
 /**
- * `network_fault`: make the captured host session's requests fail (../host-network-fault.ts), to
+ * `set_network_faults`: make the captured host session's requests fail (../host-network-fault.ts), to
  * see how the app handles a server error, a slow or dropped connection, or an unexpected body.
  */
 import { z } from 'zod';
@@ -15,6 +15,7 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
+  toolNames: ctx.toolNames,
 });
 
 export const FaultRuleArg = z
@@ -44,15 +45,15 @@ export const FaultSummaryOut = z.object({
   contentType: z.string().nullable(),
 });
 
-export const networkFaultTool = defineTool({
-  name: 'network_fault',
+export const setNetworkFaultsTool = defineTool({
+  name: 'set_network_faults',
   title: 'Make the host session\'s requests fail',
   description:
     'Make requests of a session acquired with captureNetwork: true fail, to see how the app handles it. The call replaces every ' +
     'active rule; [] clears them, and so does release_device. The first rule a request matches applies: after delayMs it drops the ' +
     'connection (drop), or answers with status and/or body without contacting the server, or (delayMs alone) lets the request ' +
-    'through late. The rules apply to every app on the device, so each `match` starts with the app server\'s host. network lists ' +
-    'the active rules (faults) and marks each request one changed (faulted). Needs the user\'s network-faults opt-in.',
+    'through late. The rules apply to every app on the device, so each `match` starts with the app server\'s host. ' +
+    'get_network_requests lists the active rules (faults) and marks each request one changed (faulted). Needs the user\'s network-faults opt-in.',
   input: z.object({
     session: SessionArg,
     rules: z.array(FaultRuleArg).max(MAX_FAULT_RULES).describe('The rules, in order (first match wins); [] clears them'),

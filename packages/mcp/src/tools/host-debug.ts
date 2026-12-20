@@ -1,8 +1,9 @@
 /**
- * Host-agent debugging tools, next to observe and act (./host.ts): `logs` reads the session
- * device's log, filtered to the session's app and masked (`../host-logs.ts`); `save_as_test`
- * writes the session's recorded acts as a YAML test (`../host-record.ts`); `ui_tree` shows the
- * whole view hierarchy; `network` lists the requests a captureNetwork session saw (`../host-network.ts`).
+ * Host-agent tools next to observe_device and act_on_device (./host.ts): `get_app_logs` reads the
+ * session device's log, filtered to the session's app and masked (`../host-logs.ts`);
+ * `save_as_test` writes the session's recorded actions as a YAML test (`../host-record.ts`);
+ * `get_ui_tree` shows the whole view hierarchy; `get_network_requests` lists the requests a
+ * captureNetwork session saw (`../host-network.ts`); `install_app` installs a new build.
  */
 import { z } from 'zod';
 import { DEFAULT_UI_TREE_NODES, HOST_SESSION_ID, HostObservation, MAX_UI_TREE_NODES, type HostCallContext } from '../host.js';
@@ -20,20 +21,21 @@ const hostContext = (ctx: ToolContext): HostCallContext => ({
   addSecret: ctx.addSecret,
   attachImage: (image) => ctx.attachImage(image),
   workspace: ctx.workspace,
+  toolNames: ctx.toolNames,
 });
 
-export const logsTool = defineTool({
-  name: 'logs',
+export const getAppLogsTool = defineTool({
+  name: 'get_app_logs',
   title: 'Read the device log of the host session',
   description:
-    'The session device\'s log (Android logcat, the iOS simulator log or a real iPhone\'s syslog) since the last act (default), the ' +
-    'last logs call or the session\'s start; by default only the session app\'s lines. `crashes` lists crash and ' +
+    'The session device\'s log (Android logcat, the iOS simulator log or a real iPhone\'s syslog) since the last act_on_device call ' +
+    '(default), the previous get_app_logs call or the session\'s start; by default only the session app\'s lines. `crashes` lists crash and ' +
     'app-not-responding reports with their stack traces, mapped back to source when the build\'s symbols are known (the env\'s ' +
     'symbols:, or install_app\'s). Secret values and tokens are masked. When something is left out, warnings says which ' +
     `parameters get it. Read-only. ${appContent('log lines and crash reports')}`,
   input: z.object({
     session: SessionArg,
-    since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Where to start reading: the session start, the last act (default), or the end of the previous logs call'),
+    since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Where to start reading: the session start, the last act_on_device call (default), or the end of the previous get_app_logs call'),
     scope: z.enum(['app', 'all']).optional().describe('The session app\'s lines (default), or every app\'s (needs the user\'s leave-app or other-apps opt-in)'),
     minLevel: z.enum(LOG_LEVELS).optional().describe('Only lines of this level or above'),
     match: z.string().min(1).max(200).optional().describe('Only lines holding this text (case-insensitive, plain text)'),
@@ -101,12 +103,13 @@ const SaveAssertion = z.union([
 export const saveAsTestTool = defineTool({
   name: 'save_as_test',
   title: 'Save the host session\'s steps as a test',
-  description:
-    'Write what this session did as an apollo YAML test, to keep a reproduced bug or a checked flow as a regression test. Each act ' +
+  // run_tests is in another group: named only when the server exposes it.
+  description: (has) =>
+    'Write what this session did as an apollo YAML test, to keep a reproduced bug or a checked flow as a regression test. Each action ' +
     'that ran becomes a plain-language step, its target described from the screen ("Tap the \\"Sign in\\" button"); set_network and ' +
     'biometric become device: steps. `steps` picks recorded steps by number (dryRun lists them) and `assert` adds checks at the ' +
     'end. The file goes inside the workspace tests directory, never over an existing one unless overwrite. Values that were ' +
-    'masked stay *** and are listed in warnings: put ${secrets.*} placeholders there. Run the test with run_tests.',
+    `masked stay *** and are listed in warnings: put \${secrets.*} placeholders there.${has('run_tests') ? ' Run the test with run_tests.' : ''}`,
   input: z.object({
     session: SessionArg,
     name: Text.describe('The test\'s name'),
@@ -153,14 +156,14 @@ export const saveAsTestTool = defineTool({
   },
 });
 
-export const uiTreeTool = defineTool({
-  name: 'ui_tree',
+export const getUiTreeTool = defineTool({
+  name: 'get_ui_tree',
   title: 'The full view hierarchy of the device screen',
   description:
     'Every node of the session device\'s screen as an indented tree: `[index] Role "text" label="..." hint="..." id="..." ' +
-    '@(x,y,width,height) flags pkg=...`; the id is what to search the app\'s source for. Unlike observe it leaves nothing out ' +
+    '@(x,y,width,height) flags pkg=...`; the id is what to search the app\'s source for. Unlike observe_device it leaves nothing out ' +
     '(containers, hidden and off-screen nodes, other windows) up to `limit` nodes, and sends no screenshot. Its indices are not ' +
-    'act\'s: act takes an [index] of the latest observe, or a point inside a node\'s bounds. Known secret values are masked. ' +
+    'act_on_device\'s: that takes an [index] of the latest observation, or a point inside a node\'s bounds. Known secret values are masked. ' +
     `Read-only. ${appContent('the texts in the tree')}`,
   input: z.object({
     session: SessionArg,
@@ -176,18 +179,18 @@ export const uiTreeTool = defineTool({
   },
 });
 
-export const networkTool = defineTool({
-  name: 'network',
+export const getNetworkRequestsTool = defineTool({
+  name: 'get_network_requests',
   title: 'The HTTP(S) requests the host session\'s app made',
   description:
-    'The requests the session device made since the last act (default), the previous network call or the session\'s start: ' +
+    'The requests the session device made since the last act_on_device call (default), the previous get_network_requests call or the session\'s start: ' +
     'method, URL, status (0: no response), time, sizes and response type. Needs a session acquired with captureNetwork: true. ' +
-    'Secret values in headers, queries, bodies and URLs are redacted. `faults` lists the active network_fault rules, and `faulted` ' +
+    'Secret values in headers, queries, bodies and URLs are redacted. `faults` lists the active set_network_faults rules, and `faulted` ' +
     'marks a request a rule changed. When more requests match than are returned, warnings says which parameters get them. ' +
     `Read-only. ${appContent('the requests it lists')}`,
   input: z.object({
     session: SessionArg,
-    since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Requests since the session began, the last act (default), or the previous network call'),
+    since: z.enum(['session', 'last_act', 'last_read']).optional().describe('Requests since the session began, the last act_on_device call (default), or the previous get_network_requests call'),
     match: z.string().min(1).max(200).optional().describe('Only requests whose method or URL holds this text (case-insensitive)'),
     failedOnly: z.boolean().optional().describe('Only status 400 and above, or no response'),
     limit: z.number().int().min(1).max(MAX_NETWORK_REQUESTS).optional().describe(`The last this many matching requests (default ${DEFAULT_NETWORK_REQUESTS})`),
@@ -206,7 +209,7 @@ export const networkTool = defineTool({
         requestBytes: z.number().nullable(),
         responseBytes: z.number().nullable(),
         mimeType: z.string().nullable(),
-        /** A network_fault rule changed it. */
+        /** A set_network_faults rule changed it. */
         faulted: z.boolean(),
       }),
     ),
@@ -216,7 +219,7 @@ export const networkTool = defineTool({
      * result left out (requests over `limit`, requests the session no longer keeps) and which parameters get it.
      */
     warnings: z.array(z.string()),
-    /** The active network_fault rules. */
+    /** The active set_network_faults rules. */
     faults: z.array(FaultSummaryOut),
   }),
   // Read-only: a call reads the running capture's live flows (HostNetworkCapture.poll); mitmdump is not
@@ -251,7 +254,7 @@ export const installAppTool = defineTool({
   input: z.object({
     session: SessionArg,
     file: z.string().min(1).max(1000).optional().describe('The build to install, relative to the workspace root (default: the env\'s app_file)'),
-    symbols: z.string().min(1).max(1000).optional().describe('The build\'s symbols, which map crashes in logs back to source: Android mapping.txt or iOS .app.dSYM, relative to the workspace root (default: the env\'s symbols:, or found next to the build)'),
+    symbols: z.string().min(1).max(1000).optional().describe('The build\'s symbols, which map crash reports back to source: Android mapping.txt or iOS .app.dSYM, relative to the workspace root (default: the env\'s symbols:, or found next to the build)'),
     launch: z.boolean().optional().describe('Launch the app after installing (default true)'),
     clearState: z.boolean().optional().describe('Launch with the app\'s data cleared (needs the user\'s clear-state opt-in)'),
   }),
@@ -266,7 +269,7 @@ export const installAppTool = defineTool({
     observation: HostObservation,
   }),
   // Destructive: it replaces the installed build (and, with clearState, wipes the app's data).
-  // Open-world as act is: it launches the app, which may reach the network.
+  // Open-world as act_on_device is: it launches the app, which may reach the network.
   hints: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   async run(input, ctx) {
     const host = ctx.runs.host;

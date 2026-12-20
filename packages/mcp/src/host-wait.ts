@@ -1,7 +1,7 @@
 /**
- * Waiting and screen changes for host sessions: `wait_for` polls one condition (a log line of the
+ * Waiting and screen changes for host sessions: `wait_for_condition` polls one condition (a log line of the
  * session app, a captured request, an element that appears or is gone) until it holds or its
- * timeout passes; `observe { changes }` returns the elements added and removed since the session's
+ * timeout passes; `observe_device { changes }` returns the elements added and removed since the session's
  * previous observation (`elementChanges`). The device calls themselves run in HostSessions (host.ts),
  * through the session's call machinery: what is here decides what matched and when to stop.
  */
@@ -11,28 +11,28 @@ import type { Observation, UiNode } from '@apollo-run/devices';
 import { z } from 'zod';
 import type { HostRequest } from './host-network.js';
 
-/** wait_for's default and longest timeout, in seconds. */
+/** wait_for_condition's default and longest timeout, in seconds. */
 export const DEFAULT_WAIT_S = 15;
 export const MAX_WAIT_S = 60;
 /** How often a condition is checked (a request condition reads the capture's live flows: nothing restarts). */
 export const WAIT_POLL_MS = 500;
-/** Added to wait_for's timeout for its call's time limit: the last check and the fresh observation. */
+/** Added to wait_for_condition's timeout for its call's time limit: the last check and the fresh observation. */
 export const WAIT_CALL_MARGIN_MS = 30_000;
 
 export const WAIT_KINDS = ['log', 'request', 'element', 'gone'] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
 
-/** One wait_for condition: the text a log line, a request's method or URL, or an element holds. */
+/** One wait_for_condition condition: the text a log line, a request's method or URL, or an element holds. */
 export interface WaitCondition {
   kind: WaitKind;
   text: string;
 }
 
-/** The one condition among wait_for's inputs; an error when there is none or more than one. */
+/** The one condition among wait_for_condition's inputs; an error when there is none or more than one. */
 export function waitCondition(input: Partial<Record<WaitKind, string | undefined>>): WaitCondition {
   const given = WAIT_KINDS.filter((k) => input[k] !== undefined);
   if (given.length !== 1) {
-    throw new Error(`wait_for takes exactly one condition of ${WAIT_KINDS.join(', ')}; ${given.length === 0 ? 'none was given' : `got ${given.join(' and ')}`}`);
+    throw new Error(`wait_for_condition takes exactly one condition of ${WAIT_KINDS.join(', ')}; ${given.length === 0 ? 'none was given' : `got ${given.join(' and ')}`}`);
   }
   const kind = given[0]!;
   return { kind, text: input[kind]! };
@@ -98,9 +98,9 @@ export function findRequest(requests: readonly HostRequest[], text: string, isNe
   return r && `${r.method} ${r.url} ${r.status === 0 ? 'no response' : r.status}`;
 }
 
-// ---- observe { changes } ----
+// ---- observe_device { changes } ----
 
-/** What `observe { changes }` adds to its result. */
+/** What `observe_device { changes }` adds to its result. */
 export const ObservationChanges = z.object({
   /** Element lines that are new since the previous observation, with their [index] (valid for act); empty when `full` (elements lists them all). */
   added: z.array(z.string()),
@@ -117,7 +117,7 @@ export const ObservationChanges = z.object({
 });
 export type ObservationChanges = z.output<typeof ObservationChanges>;
 
-/** The element lines of the session's latest observation (observe, act, wait_for, install_app), by session. */
+/** The element lines of the session's latest observation (observe_device, act_on_device, wait_for_condition, install_app), by session. */
 const previous = new WeakMap<object, readonly string[]>();
 
 /** The `[index] ...` lines of an element list (HostObservation.elements), without its header and notes. */

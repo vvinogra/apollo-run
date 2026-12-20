@@ -78,7 +78,7 @@ pool `run` uses. `--platform android|ios` lists one platform without calling the
 Checks this machine and says how to fix each problem: Node.js, the workspace and env files, the
 models config and provider keys (names only), adb, the Android SDK and
 devices, the driver builds, scrcpy, Xcode, iOS simulators and devices, and mitmdump. The checks are
-the MCP server's `diagnose`; nothing is changed. `--platform android|ios` limits them, `--json`
+the MCP server's `diagnose_setup`; nothing is changed. `--platform android|ios` limits them, `--json`
 prints the report as JSON (its first key is `schemaVersion`, 1). Exits 0 when no check failed (warnings allowed), 1 when one failed.
 
 ## `apollo-run run [paths...]`
@@ -171,7 +171,7 @@ Models config (one source, never merged; see SECURITY.md, "LLM credentials"):
 workspace with a `.git`), so HOME or XDG_CONFIG_HOME pointing anywhere into the checkout does not
 make a config file trusted. When no workspace loads (its `apollo.config.yaml` is invalid, or there
 is none), the directory it would be loaded from and the git checkout of the cwd count instead, for
-the models config and `allow:` alike (the MCP server's `diagnose` too). A home
+the models config and `allow:` alike (the MCP server's `diagnose_setup` too). A home
 directory that is part of a workspace (a copy of a checkout without `.git`, such as a container
 whose HOME is, or is inside, the repository: `apollo.config.yaml` in it, its `.apollo/` holding
 `tests/`, `flows/`, `env/` or `suites/`, or either marker above it) counts as inside too, whatever
@@ -276,11 +276,14 @@ A video holds every frame of the attempt and cannot be scrubbed:
 
 ## `apollo-run mcp serve | install | uninstall`
 
-`apollo-run mcp serve [--workspace <dir>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding
+`apollo-run mcp serve [--workspace <dir>] [--tools <groups>]` runs the MCP server (`@apollo-run/mcp`) on stdio: what a coding
 agent starts. `apollo-run mcp install --client <claude-code|codex|cursor|vscode|windsurf|gemini>
-[--scope user|project] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
+[--scope user|project] [--tools <groups>] [--dry-run] [--with-skills]` adds it to that agent's MCP config (user scope
 by default: the entry holds this machine's absolute node and checkout paths), keeping every other
 entry and backing the file up to `~/.apollo/backups/`; `apollo-run mcp uninstall` removes it again.
+`--tools` names the tool groups the server exposes, comma-separated or repeated: `tests`, `device`,
+`debug`, or `all` (the default); `install` writes it into the entry. An unknown group, or `debug`
+without `device`, is a usage error that lists the groups.
 This workspace package is not published (the npm package `apollo-run` bundles it), and the
 `@apollo-run` npm scope is not ours: never install `@apollo-run/*` from the registry. Run `apollo-run mcp install --help` for the config files; packages/mcp/README.md ("Install") has the
 details. Exit codes: 0 done, 1 refused or failed (nothing written unless it says otherwise), 2

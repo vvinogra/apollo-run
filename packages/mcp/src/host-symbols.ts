@@ -1,5 +1,5 @@
 /**
- * Crash symbolication for a host session (`logs`, and any other surface that returns crashes):
+ * Crash symbolication for a host session (`get_app_logs`, and any other surface that returns crashes):
  * an Android R8 / ProGuard `mapping.txt` retraces obfuscated stack frames and exception class names
  * (pure TypeScript, below), an iOS dSYM symbolicates the app's frames with `xcrun atos` on macOS.
  *
@@ -866,7 +866,7 @@ async function symbolsOf(session: SymbolSession, st: InstallRecord | undefined, 
   };
 }
 
-/** A crash as `logs` returns it, with its symbolication. */
+/** A crash as `get_app_logs` returns it, with its symbolication. */
 export interface SymbolicatedCrash extends Crash {
   /** Some frame or class name was mapped back to source. */
   symbolicated: boolean;
@@ -957,7 +957,7 @@ async function mappingFor(file: string, wanted: Set<string>, signal: AbortSignal
  * Map `crashes` back to source with the session's symbols (see the top of this file): each crash
  * with the symbols of the build installed when it was logged (its `offset`; one without an offset
  * is the latest build's). Never rejects for missing or bad symbols: those crashes are returned as
- * captured with a note. Shared by `logs` and any other tool that returns the session's crashes.
+ * captured with a note. Shared by `get_app_logs` and any other tool that returns the session's crashes.
  */
 export async function symbolicateCrashes(session: SymbolSession, crashes: readonly Crash[], opts: SymbolicateOptions): Promise<SymbolicatedCrash[]> {
   if (crashes.length === 0) return [];

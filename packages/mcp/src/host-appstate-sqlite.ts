@@ -1,5 +1,5 @@
 /**
- * app_state's SQLite query, off the server: `node:sqlite` runs synchronously, so a runaway query
+ * get_app_state's SQLite query, off the server: `node:sqlite` runs synchronously, so a runaway query
  * (an endless recursive CTE, a huge cross join) would freeze the MCP server. It runs in a child
  * Node process instead, killed (SIGKILL) after a timeout or when the tool call is aborted. Not a
  * worker thread: Worker.terminate() cannot stop a thread busy inside SQLite's native code, so the

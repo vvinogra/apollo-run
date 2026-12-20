@@ -1,5 +1,5 @@
 /**
- * Host screen recording (`record`): one recording of the session's device at a time, through the
+ * Host screen recording (`record_screen`): one recording of the session's device at a time, through the
  * driver's startRecording / stopRecording (as a run records a test's video), saved under the
  * workspace's `.apollo/recordings/` as `<session>-<n>.mp4`, never over an existing file. A
  * recording stops when `record stop` asks, at its length cap (`maxS`), and when the session ends
@@ -8,7 +8,7 @@
  * A video cannot be masked as the element list is: whatever the screen shows is in it. Host mode
  * types no secrets, but a screen may still show one; the result says so (RECORDING_NOTE), and an
  * observation that masked a secret value while a recording ran marks it (`secretSeen`, set by
- * HostSessions #record and by the observations act and wait_for take): its stop and export_bug_report
+ * HostSessions #record and by the observations act and wait_for_condition take): its stop and export_bug_report
  * warn about it.
  */
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
@@ -103,7 +103,7 @@ export class HostRecordings {
       const driverStop = Promise.resolve().then(() => this.session.driver.stopRecording());
       // The length cap stops it outside any call: tracked as a call's driver call is, so the next
       // call waits for it (and release resets a device whose recorder has not stopped).
-      if (stoppedBy === 'length cap') trackPending(this.session, `record stop at the length cap of ${running.rel}`, driverStop, { recorderStop: true });
+      if (stoppedBy === 'length cap') trackPending(this.session, `record_screen stop at the length cap of ${running.rel}`, driverStop, { recorderStop: true });
       try {
         await Promise.race([
           driverStop,
@@ -180,10 +180,10 @@ export async function makeDirWithin(root: string, dir: string, what: string): Pr
  * the workspace (a symlink out), and when the driver cannot record.
  */
 export function startRecording(host: HostSessions, session: HostSession, maxS: number, ctx: HostCallContext): Promise<RecordResult> {
-  return host.run(session, ctx, 'record start', async ({ signal, scrub, device }) => {
+  return host.run(session, ctx, 'record_screen start', async ({ signal, scrub, device }) => {
     const recs = (session.recordings ??= new HostRecordings(session));
     if (recs.current && recs.stopping) throw new HostRefusal(`recording ${recs.current.rel} is stopping: try again in a moment`);
-    if (recs.current) throw new HostRefusal(`a recording is already running (${recs.current.rel}): one at a time; record stop first`);
+    if (recs.current) throw new HostRefusal(`a recording is already running (${recs.current.rel}): one at a time; call record_screen with command "stop" first`);
     if (recs.unsettled !== undefined) {
       throw new HostRefusal(
         `the recorder of ${recs.unsettled} did not stop in time and its stop has not returned yet: no new recording until it does; ` +
@@ -241,11 +241,11 @@ export function startRecording(host: HostSessions, session: HostSession, maxS: n
  * else refused. Warns when a secret value was on screen during it.
  */
 export function stopRecording(host: HostSessions, session: HostSession, ctx: HostCallContext): Promise<RecordResult> {
-  return host.run(session, ctx, 'record stop', async ({ scrub }) => {
+  return host.run(session, ctx, 'record_screen stop', async ({ scrub }) => {
     const recs = session.recordings;
     let done = recs?.current ? await recs.stopRunning('stop') : undefined;
     done ??= recs?.done.find((d) => !d.reported && d.stoppedBy === 'length cap');
-    if (!done) throw new HostRefusal('no recording is running: record start first');
+    if (!done) throw new HostRefusal('no recording is running: call record_screen with command "start" first');
     done.reported = true;
     return {
       recording: scrub.text(done.file),

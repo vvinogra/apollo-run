@@ -7,8 +7,8 @@ same emulator, and then asks AndroidWorld whether the task succeeded. apollo nev
 checker; AndroidWorld never sees apollo's own verdict.
 
 With --agent=claude_mcp, headless Claude Code drives the same emulator instead, through apollo's
-MCP host tools (acquire_device, observe, act, release_device), so the model's key or subscription
-token belongs to Claude Code and apollo holds none.
+MCP host tools (acquire_device, observe_device, act_on_device, release_device), so the model's key or
+subscription token belongs to Claude Code and apollo holds none.
 
 Information-retrieval tasks need a typed answer. The goal asks the agent to end its `done` reason
 (or Claude Code's final reply) with `ANSWER: <answer>`; the script reads that line from the run's artifacts and hands it to
@@ -99,7 +99,7 @@ _AGENT = flags.DEFINE_enum(
     'agent', 'apollo', ['apollo', 'claude_mcp'],
     'apollo: `apollo-run run` plans and acts with its own agent (needs an LLM key for --model). '
     'claude_mcp: headless Claude Code drives the device through apollo\'s MCP host tools '
-    '(observe/act); apollo holds no key, Claude Code needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.',
+    '(observe_device/act_on_device); apollo holds no key, Claude Code needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN.',
 )
 _CLAUDE_BIN = flags.DEFINE_string('claude_bin', shutil.which('claude') or 'claude', 'Claude Code CLI (claude_mcp).')
 _CLAUDE_MODEL = flags.DEFINE_string('claude_model', 'sonnet', 'Claude Code --model (claude_mcp).')
@@ -367,15 +367,16 @@ def _run_apollo(ws: pathlib.Path, artifacts: pathlib.Path, models: pathlib.Path,
 
 
 _CLAUDE_PROMPT = """You are being evaluated on an Android task. Drive the Android emulator {serial} with the
-apollo MCP tools only: call acquire_device with deviceId "{serial}" (no app), then observe and act
-until the task is done, then release_device. Each act returns a fresh element list; call observe
-again when you need the screenshot. You have at most {max_actions} act calls. Do not ask questions:
+apollo MCP tools only: call acquire_device with deviceId "{serial}" (no app), then observe_device and
+act_on_device until the task is done, then release_device. Each act_on_device call returns a fresh
+element list; call observe_device again when you need the screenshot. You have at most {max_actions}
+act_on_device calls. Do not ask questions:
 nobody will answer. When you are finished, reply with a short summary.
 
 Task: {goal}
 """
 
-_MCP_TOOLS = ('list_devices', 'acquire_device', 'observe', 'act', 'release_device')
+_MCP_TOOLS = ('list_devices', 'acquire_device', 'observe_device', 'act_on_device', 'release_device')
 
 
 def _run_claude_mcp(ws: pathlib.Path, artifacts: pathlib.Path, serial: str, goal: str,

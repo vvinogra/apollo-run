@@ -1,0 +1,8 @@
+# A workspace you can run on any emulator or simulator, with no app of your own:
+# the tests use the device's built-in Settings app.
+#
+#   cd examples/try-it
+#   apollo-run run --platform android     # or --platform ios on a Mac with a booted simulator
+paths:
+  tests: tests
+  env: env

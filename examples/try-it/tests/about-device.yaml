@@ -1,0 +1,11 @@
+name: Find the OS version in Settings
+tags: [try-it]
+timeout_s: 180
+max_cost_usd: 0.30
+steps:
+  - Open the Settings app
+  - Open the screen that shows information about this phone (on iOS, General then About)
+  - assert:
+      visible: "contains:version"   # "Android version" or "iOS Version"
+expected_state:
+  - The screen shows the device's operating system version

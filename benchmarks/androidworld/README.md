@@ -4,6 +4,9 @@
 benchmark of 116 tasks in 20 real apps on an Android 13 (API 33) emulator. Each task is set up with
 random parameters, and AndroidWorld checks the device state afterwards to decide whether it was done.
 
+**Results:** 69.4% of the 116 tasks with one off-the-shelf model, $33.89 a full run. See
+[RESULTS.md](RESULTS.md) for the setup, the numbers and every kind of failure.
+
 `run_apollo.py` plugs apollo-run in as the agent. For each task it:
 
 1. asks AndroidWorld to set the task up on the emulator;

@@ -21,7 +21,7 @@ steps:
 - **Cheap to run again.** Steps that passed last time replay with no model call (once the env file names your app build).
 - **Made for CI.** It writes JUnit, exits with the right code, retries flaky tests, splits tests across devices, and stops at a cost limit.
 
-[Quickstart](#quickstart) · [Why apollo-run](#why-apollo-run) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
+[Quickstart](#quickstart) · [Try it with no app](examples/try-it) · [Why apollo-run](#why-apollo-run) · [How it compares](docs/comparison.md) · [MCP server](#use-it-from-your-coding-agent-mcp) · [How it works](docs/how-it-works.md)
 
 ## Why apollo-run
 
@@ -36,10 +36,13 @@ steps:
 | **Works inside your coding agent** | One command adds it to Claude Code, Codex, Cursor, VS Code, Windsurf or Gemini CLI. Your agent can run tests, or drive the phone itself with no API key. ([MCP](#use-it-from-your-coding-agent-mcp)) |
 | **Reports you can debug from** | A local report viewer with step timelines, screenshots, video in step with the steps (`--record-video`) and Android network capture (HAR, `--capture-network`). ([reports](docs/how-it-works.md#8-reports)) |
 | **Secrets stay secret** | The model only ever sees `${secrets.email}`, never the value. Values are masked in every report, and a test that uses secrets is not recorded on video. Processes start without a shell, and device commands go through an allowlist. ([security](SECURITY.md)) |
+| **Measured in public** | 69.4% of Google's AndroidWorld benchmark (116 tasks) with one off-the-shelf model and no benchmark tuning, about $0.29 a task. The harness and every kind of failure are in the repo. ([results](benchmarks/androidworld/RESULTS.md)) |
 
 ## Quickstart
 
 You need Node 22.12+ and, for Android, the Android SDK (`adb`). For iOS simulators you need a Mac with Xcode 16+.
+
+Want to see a run before you point it at your app? [examples/try-it](examples/try-it) runs two tests on the Settings app every emulator and simulator already has.
 
 **1. Install** (once per machine):
 

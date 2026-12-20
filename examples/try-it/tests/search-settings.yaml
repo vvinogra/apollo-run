@@ -1,0 +1,11 @@
+name: Search Settings for a setting
+tags: [try-it]
+timeout_s: 180
+max_cost_usd: 0.30
+steps:
+  - Open the Settings app
+  - Search the settings for "Wi-Fi"
+  - assert:
+      visible: "contains:wi-fi"
+expected_state:
+  - Search results that mention Wi-Fi are on screen

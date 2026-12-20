@@ -4,22 +4,24 @@ apollo-run is published to npm as one package, [`apollo-run`](https://www.npmjs.
 
 ## What gets published
 
-The workspace packages (`@apollo-run/cli`, `@apollo-run/runner`, ...) stay `"private": true` and are never published: the `@apollo-run` scope on npm is not owned by this project , so the published package must never make npm fetch `@apollo-run/*` from the registry. [`scripts/pack-npm.mjs`](../scripts/pack-npm.mjs) instead bundles the CLI and every workspace package it uses into one file with esbuild and assembles the package in `.npm-package/`:
+The workspace packages (`@apollo-run/cli`, `@apollo-run/runner`, ...) stay `"private": true` and are never published: the `@apollo-run` scope on npm is not owned by this project , so the published package must never make npm fetch `@apollo-run/*` from the registry. [`scripts/pack-npm.mjs`](../scripts/pack-npm.mjs) instead bundles the CLI and every workspace package it uses with esbuild and assembles the package in `.npm-package/`:
 
 | Path | What |
 | --- | --- |
-| `dist/bin.js` | the CLI with all workspace code; third-party packages stay external and are pinned in `dependencies` to the exact versions `package-lock.json` installed (their own dependencies follow their ranges) |
+| `dist/bin.js`, `dist/<name>-<hash>.js` | the CLI with all workspace code: the entry and the chunks it loads; third-party packages stay external and are pinned in `dependencies` to the exact versions `package-lock.json` installed (their own dependencies follow their ranges) |
 | `dist/app/`, `static/` | the report viewer's browser modules, page and CSS |
 | `prompts/` | the agent prompts |
 | `proto/apollo/driver.proto` | the gRPC protocol of the on-device drivers |
 | `skills/` | the agent skills that `apollo-run mcp install --with-skills` copies |
 | `drivers/android/` | the Android driver APKs and `apollo-checksums.json` (release builds only) |
 | `drivers/ios/` | the iOS simulator runner (`apollo-ios-test-Runner.app`, arm64 and x86_64) and `apollo-checksums.json` (release builds only) |
-| `NOTICE`, `LICENSE` | plus the original headers of the files ported from finalrun-agent, which the bundler drops from `dist/bin.js` |
+| `NOTICE`, `LICENSE` | plus the original headers of the files ported from finalrun-agent, which the bundler drops from the code in `dist/` |
 
-The code finds each asset relative to its own file, so these paths are part of the contract. `packages/agent` (prompts) and `packages/report-web` (viewer) find theirs at the same relative path in both layouts; `packages/devices` (proto, Android APKs, iOS simulator runner) and `packages/mcp` (skills) look in the package layout first and the checkout layout second. The runner for real iOS devices is not shipped: it must be signed with the user's own Apple team, so it is built on their Mac and found through `APOLLO_IOS_DEVICE_XCTESTRUN`. `pack-npm.mjs` fails if `npm pack` would leave out any file of a shipped driver, since the compiled-in checksum covers every file.
+The bundle is split at every dynamic `import()`: a command loads its own chunks and the dependencies they import, and what `dist/bin.js` loads before it runs is only Node's own modules, so `--version`, `--help` and a usage error start as fast as Node does. `pack-npm.mjs` fails, naming the chain of imports, when the entry would load a third-party package at start; the fix is an `import()` in the command that needs it, as in `packages/cli/src/main.ts`. A chunk is named after what it holds (`run-command`, `mcp`, `devices`, `runner`), with a hash of its content.
 
-`npm run test:npm-package` (CI runs it on every PR) packs the package, installs the tarball into an empty project, checks that no `@apollo-run/*` package was installed and the assets are in place, and runs `--version`, `--help` and `mcp install --with-skills` from the installed bins.
+The code finds each asset relative to its own file, so these paths are part of the contract, and every chunk sits in `dist/` itself, next to `bin.js`. `packages/agent` (prompts) and `packages/report-web` (viewer) find theirs at the same relative path in both layouts; `packages/devices` (proto, Android APKs, iOS simulator runner) and `packages/mcp` (skills) look in the package layout first and the checkout layout second. The runner for real iOS devices is not shipped: it must be signed with the user's own Apple team, so it is built on their Mac and found through `APOLLO_IOS_DEVICE_XCTESTRUN`. `pack-npm.mjs` fails if `npm pack` would leave out any file of a shipped driver, since the compiled-in checksum covers every file.
+
+`npm run test:npm-package` (CI runs it on every PR) packs the package, installs the tarball into an empty project, checks that no `@apollo-run/*` package was installed and the assets are in place, and runs `--version`, `--help`, `mcp install --with-skills`, `list` and `doctor --json` from the installed bin. It then runs `--version`, `--help` and two usage errors from a copy of the package that has no dependency installed, which proves the start loads none.
 
 ## Cutting a release
 

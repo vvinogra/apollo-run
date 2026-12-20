@@ -98,6 +98,7 @@ export {
   type TextReading,
 } from './assertion-runner.js';
 export { MemoryError, TestMemory } from './memory.js';
+export { addTiming, formatTimings, mergeTimings, TIMING_PHASES, type PhaseTiming, type PhaseTimings } from './timings.js';
 
 export type Outcome = 'passed' | 'failed' | 'flaky' | 'error' | 'skipped';
 

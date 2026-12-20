@@ -361,6 +361,26 @@ message RawScreenshotResponse {
   int32 screen_height = 5;
 }
 
+// apollo-run: waits on the device until the screen has settled, then returns the
+// observation (the settled frame and the hierarchy) in the same call, so the host
+// does not poll screenshots over the wire. Settled = the UI sent no accessibility
+// event for a short while and two frames in a row match, comparing small greyscale
+// thumbnails with a tolerance (a blinking text caret does not count as a change).
+// `cap_ms` bounds the wait; at the cap the latest frame is returned with stable=false.
+message ObserveWhenStableRequest {
+  int32 poll_ms = 1;            // gap between frames; 0 = driver default (100)
+  int32 cap_ms = 2;             // most time spent waiting; 0 = driver default (5000)
+  optional int32 quality = 3;   // JPEG quality of the returned screenshot
+}
+
+message ObserveWhenStableResponse {
+  ScreenshotResponse observation = 1;
+  bool stable = 2;
+  int32 waited_ms = 3;          // time spent waiting before the frame was taken as settled
+  int32 polls = 4;              // frames compared
+  int32 hierarchy_ms = 5;       // time spent reading the hierarchy
+}
+
 // ============================================================================
 // gRPC Service Definition
 // ============================================================================
@@ -411,6 +431,8 @@ service DriverService {
   
   // Raw screenshot for comparison (stability checking) - faster than base64
   rpc GetRawScreenshot(GetRawScreenshotRequest) returns (RawScreenshotResponse);
+  // apollo-run: settle and observe in one call (capability "observe_when_stable").
+  rpc ObserveWhenStable(ObserveWhenStableRequest) returns (ObserveWhenStableResponse);
   
   // Streaming - Server streaming RPC
   rpc StartStreaming(StartStreamingRequest) returns (stream StreamFrame);

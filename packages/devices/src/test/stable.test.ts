@@ -65,3 +65,51 @@ test('driver.waitForStable does not restart the driver inside the cap', async ()
   assert.equal(host.spawned.length, spawns, 'no restart from inside waitForStable');
   await driver.dispose();
 });
+
+test('a driver with observe_when_stable settles on the device: one call, its frame and timings', async () => {
+  const { driver, rpc } = makeAndroid();
+  rpc.on('getDriverInfo', () => ({ success: true, protocolVersion: 'apollo.driver/1', platform: 'android', osVersion: '14', hierarchyReady: true, capabilities: ['observe_when_stable'], deviceId: rpc.deviceId ?? '' }));
+  const shot = Buffer.from([9, 9, 9]).toString('base64');
+  rpc.on('observeWhenStable', () => ({
+    observation: { success: true, screenshot: shot, hierarchy: rpc.hierarchy, screenWidth: 1080, screenHeight: 2400, foregroundApp: 'com.example.app' },
+    stable: true, waitedMs: 420, polls: 3, hierarchyMs: 80,
+  }));
+  await driver.start();
+  try {
+    const before = rpc.calls.length;
+    const obs = await driver.waitForStable({ capMs: 2_000 });
+    const methods = rpc.calls.slice(before).map((c) => c.method);
+    assert.deepEqual(methods, ['observeWhenStable'], 'no screenshot polling over the wire');
+    assert.deepEqual(rpc.calls.at(-1)?.req, { pollMs: 0, capMs: 2_000, quality: 80 });
+    assert.deepEqual([...obs.screenshot], [9, 9, 9]);
+    assert.equal(obs.stable, true);
+    assert.equal(obs.waitedMs, 420);
+    assert.equal(obs.polls, 3);
+    assert.equal(obs.foregroundApp, 'com.example.app');
+    assert.ok(typeof obs.totalMs === 'number' && typeof obs.observeMs === 'number');
+  } finally {
+    await driver.dispose();
+  }
+});
+
+test('observe_when_stable: a failed observation is an error; UNIMPLEMENTED falls back to polling for good', async () => {
+  const { driver, rpc } = makeAndroid();
+  rpc.on('getDriverInfo', () => ({ success: true, protocolVersion: 'apollo.driver/1', platform: 'android', osVersion: '14', hierarchyReady: true, capabilities: ['observe_when_stable'], deviceId: rpc.deviceId ?? '' }));
+  let unimplemented = false;
+  rpc.on('observeWhenStable', () => {
+    if (unimplemented) throw Object.assign(new Error('unimplemented'), { code: 12 });
+    return { observation: { success: false, message: 'ObserveWhenStable failed: boom', screenWidth: 0, screenHeight: 0 }, stable: false, waitedMs: 0, polls: 0, hierarchyMs: 0 };
+  });
+  await driver.start();
+  try {
+    await assert.rejects(driver.waitForStable({ capMs: 100 }), /boom/);
+    unimplemented = true;
+    const first = await driver.waitForStable({ pollMs: 1, capMs: 200 });
+    assert.equal(first.stable, true);
+    const before = rpc.calls.length;
+    await driver.waitForStable({ pollMs: 1, capMs: 200 });
+    assert.ok(!rpc.calls.slice(before).some((c) => c.method === 'observeWhenStable'), 'not asked again');
+  } finally {
+    await driver.dispose();
+  }
+});

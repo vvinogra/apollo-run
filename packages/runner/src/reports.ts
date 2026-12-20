@@ -6,6 +6,7 @@ import { openInside, safeJoin } from '@apollo-run/security';
 import { formatBudgetSummary, formatDuration, formatUsd, type NotStartedTest, type RunBudgetReport } from './budget-report.js';
 import { outcomeFor, type ExitCode, type RunOutcome, type RunProblem } from './exit-codes.js';
 import type { TestResult } from './run-test.js';
+import { formatTimings, mergeTimings, type PhaseTimings } from './timings.js';
 
 /**
  * Run reports for CI: JUnit XML (`junit.xml`), a Markdown summary for the GitHub step summary
@@ -43,6 +44,8 @@ export interface ReportTest extends Pick<TestResult, 'testId' | 'status' | 'mess
   artifacts?: readonly string[];
   /** Failed, then passed on a retry. */
   flaky?: boolean;
+  /** Where the test's time went per action phase (TestResult.timings). */
+  timings?: PhaseTimings;
   /** Messages of earlier failed attempts (scrubbed), oldest first. JUnit gets one Surefire `<flakyFailure>` (or `<rerunFailure>`) each. */
   flakyFailures?: readonly string[];
   /** How many attempts ran, when the test was retried (TestResult.attempts). */
@@ -398,6 +401,8 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
       : `${hidden.length} tests not shown: ${[...byStatus].map(([s, k]) => `${k} ${s}`).join(', ')}.`);
   }
   if (run.budget) lines.push('', '### Budget', '', fenced(formatBudgetSummary(run.budget)));
+  const timings = mergeTimings(run.tests.map((t) => t.timings));
+  if (timings) lines.push('', '### Time per action phase', '', fenced(formatTimings(timings).join('\n')));
   lines.push('');
   return lines.join('\n');
 }
@@ -427,6 +432,8 @@ export interface RunSummaryJson {
   costUsd: number;
   /** The tests' replay-cache counts summed; null when no test read the cache. */
   cache: RunSummaryJsonCache | null;
+  /** Where the run's time went per action phase, summed over its tests (PhaseTimings); null when none reported any. */
+  timings: PhaseTimings | null;
   tests: RunSummaryJsonTest[];
   /**
    * The run's problems, in the order runSuite reports them: `warning` ones (a device quarantined
@@ -577,6 +584,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
     },
     costUsd: finite(run.tests.reduce((sum, t) => sum + testCost(t), 0)) ?? 0,
     cache: cacheTotals(run.tests),
+    timings: mergeTimings(run.tests.map((t) => t.timings)) ?? null,
     tests,
     problems: (run.problems ?? []).map((p) => ({ kind: p.kind, testId: p.testId ?? null, message: p.message, warning: p.warning ?? false })),
     ...(run.budget ? {

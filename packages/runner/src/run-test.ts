@@ -2,6 +2,7 @@ import { runFlashStep, scrubEvents, secretsForStep, untilAborted, type ActionPol
 import type { Driver, Observation, Platform } from '@apollo-run/devices';
 import { UNKNOWN_APP_VERSION, type CacheScope, type CachedStep, type StepEntryInput } from '@apollo-run/replay';
 import { usdOver, usdReached, type CostMeter, type Role } from '@apollo-run/providers';
+import { addTiming, type PhaseTimings } from './timings.js';
 import { containsSecretPlaceholder, type Assertion, type CompiledTest, type DeviceStepAction, type ResolvedStep, type SecretVault, type SourceRef } from '@apollo-run/spec';
 import { checkAssertionDuration, createAssertionRunner, createTextReader, type AssertionDiff, type AssertionRunner, type TextReader } from './assertion-runner.js';
 import { MemoryError, redactDeep, TestMemory } from './memory.js';
@@ -402,6 +403,8 @@ export interface TestResult {
   network?: NetworkSummary;
   /** How many `sink.onEvent` calls threw (they are swallowed). Omitted when none did. */
   eventErrors?: number;
+  /** Where the test's time went, per phase of an action (teardown included); omitted when no step reported any. */
+  timings?: PhaseTimings;
   /**
    * Set when the replay cache was read: action steps replayed from it (`hits`) and run live
    * (`misses`); of the misses, steps queued to self-heal (`healQueued`, one `replay` `heal-queued`
@@ -928,8 +931,10 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
   let deviceSettled = true;
   let eventErrors = 0;
   let finished = false;
+  const timings: PhaseTimings = {};
   const emit = (e: TestEvent): void => {
     if (finished) return;
+    if (e.type === 'agent') addTiming(timings, e.event);
     try {
       sink.onEvent?.(e);
     } catch {
@@ -1542,6 +1547,7 @@ export async function runTest(input: RunTestInput): Promise<TestResult> {
     ...(network ? { network } : {}),
   };
   if (eventErrors) result.eventErrors = eventErrors;
+  if (Object.keys(timings).length) result.timings = timings;
   if (cacheReads) result.cache = { ...cacheCount, healQueued: heals.length };
   let disposeError: unknown;
   try {

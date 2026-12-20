@@ -17,6 +17,8 @@ export interface ScreenshotResponse extends Ack {
   foregroundApp?: string;
 }
 export interface RawScreenshotResponse extends Ack { screenshot?: Uint8Array; screenWidth: number; screenHeight: number }
+/** apollo-run: ObserveWhenStable. `observation` carries its own success and message. */
+export interface ObserveWhenStableResponse { observation?: ScreenshotResponse; stable: boolean; waitedMs: number; polls: number; hierarchyMs: number }
 export interface TapResponse extends Ack { x: number; y: number }
 export interface RotateResponse extends Ack { orientation: string }
 export interface ScaleResponse extends Ack { scale: number }
@@ -67,6 +69,7 @@ export interface RpcMap {
   getRawScreenshot: [{ quality?: number }, RawScreenshotResponse];
   getHierarchy: [Record<string, never>, ScreenshotResponse];
   getScreenshotAndHierarchy: [{ quality?: number }, ScreenshotResponse];
+  observeWhenStable: [{ pollMs: number; capMs: number; quality?: number }, ObserveWhenStableResponse];
   stopExecution: [Record<string, never>, Ack];
 }
 export type RpcMethod = keyof RpcMap;

@@ -120,8 +120,23 @@ test('Android: the driver implements every DriverService RPC (Swipe was missing:
 
 test('Android: screenshots retry a null UiAutomation.takeScreenshot() ("Failed to capture screenshot")', () => {
   const actions = read(android, 'action/DeviceActions.kt');
-  assert.match(actions, /private fun takeScreenshotWithRetry\(\): Bitmap\?/);
+  assert.match(actions, /(?:private|internal) fun takeScreenshotWithRetry\(\): Bitmap\?/);
   assert.doesNotMatch(actions, /uiAutomation\.takeScreenshot\(\) \?: return null/);
+});
+
+test('Android: typing and erasing inject keys, never one shell `input` process per call (a few hundred ms each)', () => {
+  const actions = read(android, 'action/DeviceActions.kt');
+  assert.doesNotMatch(actions, /executeShellCommand\("input (text|keyevent)/);
+  assert.match(actions, /uiAutomation\.injectInputEvent\(timed, true\)/);
+  assert.match(actions, /pressKeyCode\(KeyEvent\.KEYCODE_PASTE\)/);
+});
+
+test('Android: ObserveWhenStable settles on the device with a tolerant frame compare and is advertised', () => {
+  const observer = read(android, 'action/StableObserver.kt');
+  assert.match(observer, /uiAutomation\.waitForIdle\(A11Y_IDLE_MS, capMs\)/);
+  assert.match(observer, /abs\(a\[i\] - b\[i\]\) > CELL_THRESHOLD/);
+  assert.match(observer, /waitForIdle = false/, 'the hierarchy read skips the second idle wait');
+  assert.match(read(android, 'grpc/DriverState.kt'), /"observe_when_stable"/);
 });
 
 test('Android: injected touches are a finger (TOOL_TYPE_FINGER), not an unknown tool (long press in Files)', () => {

@@ -6,6 +6,7 @@ package app.apollo.android.grpc
 import android.content.res.Resources
 import app.apollo.android.action.ApolloActions
 import app.apollo.android.action.DeviceActions
+import app.apollo.android.action.StableObserver
 import app.apollo.android.data.DeviceCache
 import app.apollo.android.action.DeviceActions.DEFAULT_QUALITY
 import app.apollo.android.action.DeviceActions.getCurrentOrientation
@@ -638,6 +639,47 @@ class DriverServiceImpl : DriverServiceGrpc.DriverServiceImplBase() {
             responseObserver.onNext(response)
             responseObserver.onCompleted()
         }
+    }
+
+    /**
+     * apollo-run: settle and observe in one call (StableObserver): no screenshot polling over the
+     * wire, and the settled frame is the screenshot returned.
+     */
+    override fun observeWhenStable(request: ObserveWhenStableRequest, responseObserver: StreamObserver<ObserveWhenStableResponse>) {
+        debugLog("gRPC: Processing ObserveWhenStable")
+        val call = io.grpc.Context.current()
+        val response = ObserveWhenStableResponse.newBuilder()
+        try {
+            val quality = if (request.hasQuality()) request.quality else DEFAULT_QUALITY
+            val pollMs = if (request.pollMs > 0) request.pollMs.toLong() else StableObserver.DEFAULT_POLL_MS
+            val capMs = if (request.capMs > 0) request.capMs.toLong() else StableObserver.DEFAULT_CAP_MS
+            val screenWidth = getScreenWidth()
+            val screenHeight = getScreenHeight()
+            val result = StableObserver.observe(pollMs, capMs, quality, screenWidth, screenHeight) { call.isCancelled }
+            if (result.hierarchy.length() == 0) throw IllegalStateException("UiAutomation returned no window roots (not connected?)")
+            val foreground = try { DeviceCache.uiAutomation.rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
+            val observation = ScreenshotResponse.newBuilder()
+                .setSuccess(true)
+                .setScreenshot(result.screenshot)
+                .setHierarchy(result.hierarchy.toString())
+                .setScreenWidth(screenWidth)
+                .setScreenHeight(screenHeight)
+                .setDeviceTime(isoOffsetNow())
+                .setTimezone(java.util.TimeZone.getDefault().id)
+                .apply { if (foreground != null) setForegroundApp(foreground) }
+                .build()
+            response.setObservation(observation)
+                .setStable(result.stable)
+                .setWaitedMs(result.waitedMs.toInt())
+                .setPolls(result.polls)
+                .setHierarchyMs(result.hierarchyMs.toInt())
+        } catch (e: Exception) {
+            response.setObservation(
+                ScreenshotResponse.newBuilder().setSuccess(false).setMessage("ObserveWhenStable failed: ${e.message}").build()
+            )
+        }
+        responseObserver.onNext(response.build())
+        responseObserver.onCompleted()
     }
 
     // ==========================================================================

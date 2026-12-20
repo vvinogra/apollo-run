@@ -272,7 +272,8 @@ test('a recorder a signal\'s cleanup stopped before the runner\'s stop: stopRequ
 });
 
 /** The result without what differs from run to run. */
-const verdict = (r: TestResult): unknown => ({ ...r, durationMs: 0, steps: r.steps.map((s) => ({ ...s, durationMs: 0 })) });
+// Timings are wall-clock: they differ between any two runs.
+const verdict = ({ timings: _timings, ...r }: TestResult): unknown => ({ ...r, durationMs: 0, steps: r.steps.map((s) => ({ ...s, durationMs: 0 })) });
 
 test('a device that cannot record: a recording warning, and the same result as without recording', async (t) => {
   const plain = await harness([tap(), done()]);

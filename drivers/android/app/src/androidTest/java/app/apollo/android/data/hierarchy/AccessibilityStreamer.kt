@@ -156,9 +156,13 @@ object AccessibilityStreamer {
      * from the streaming path, which uses the visibility-filtered
      * [getHierarchy] — see its doc comment for the divergence and why it stands.
      */
-    fun getHierarchyForStreamingRefreshed(screenWidth: Int, screenHeight: Int): JSONArray {
+    /**
+     * apollo-run: [waitForIdle] false skips the 500 ms idle wait before the cache refresh, for a
+     * caller that has just waited for the UI to go idle itself (StableObserver).
+     */
+    fun getHierarchyForStreamingRefreshed(screenWidth: Int, screenHeight: Int, waitForIdle: Boolean = true): JSONArray {
         val jsonArray = JSONArray()
-        val roots = getWindowRoots()
+        val roots = getWindowRootsInternal(true, waitForIdle)
         for (root in roots) {
             if (root != null) {
                 val nodeInfoJsonArr =
@@ -369,9 +373,9 @@ object AccessibilityStreamer {
         return null
     }
 
-    private fun refreshAccessibilityCache() {
+    private fun refreshAccessibilityCache(waitForIdle: Boolean = true) {
         try {
-            DeviceCache.uiDevice.waitForIdle(500)
+            if (waitForIdle) DeviceCache.uiDevice.waitForIdle(500)
             InstrumentationRegistry.getInstrumentation().uiAutomation.serviceInfo = null
         } catch (_: NullPointerException) {
         }
@@ -380,9 +384,9 @@ object AccessibilityStreamer {
     /**
      * Get window roots using reflection with fallback - following Finalrun's approach
      */
-    private fun getWindowRootsInternal(refreshCache: Boolean): List<AccessibilityNodeInfo?> {
+    private fun getWindowRootsInternal(refreshCache: Boolean, waitForIdle: Boolean = true): List<AccessibilityNodeInfo?> {
         if(refreshCache) {
-            refreshAccessibilityCache()
+            refreshAccessibilityCache(waitForIdle)
         }
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
 

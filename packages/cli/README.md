@@ -14,14 +14,25 @@ See `openspec/specs/` for the requirements this package implements.
   `apollo-run help <command>` (`apollo-run help mcp install`). `apollo-run run --help` has every run
   flag, the environment variables and the exit codes.
 - `apollo-run help <topic>` explains what is not one command's options: `cache`, `install`, `allow`,
-  `reset`, `video`, `signals`, `exit-codes`, `environment`.
+  `reset`, `video`, `signals`, `exit-codes`, `json`, `environment`.
 - `apollo-run -V` prints the version (also `--version`, `version`, `-v`).
 - A usage error is two lines on stderr and exit code 2: what is wrong, then which `--help` to run.
   A command, subcommand or flag that does not exist gets the closest real one when it is a likely
   typo (`apollo-run: unknown command "rnu". Did you mean "run"?`,
   `apollo-run run: unknown option "--platfrom". Did you mean "--platform"?`); a missing value
   (`--env needs a value`), a value on a flag that takes none and an unexpected argument each say so.
-- Every message starts with `apollo-run` or `apollo-run <command>:`.
+- Every error has one form: `apollo-run <command>: <message>` on stderr, then a hint on its own
+  line when there is one (`errorText` in `args.ts`; errors that share a hint share one hint line).
+  A warning is `warning: <message>`. The exit code is not printed.
+- Every error has a stable code, from one catalogue (`@apollo-run/runner/error-codes`). Text does
+  not show it (text is for people; `--debug` adds an `error code <code>: ...` line); `--json` does.
+- `--json` on `run`, `list`, `devices` and `doctor` means stdout is exactly one JSON document,
+  also when the command fails: its own document, or the error document
+  `{ schemaVersion, exitCode, error: { code, message, hint, retryable } }`, a usage error included.
+  The usage error is written without loading anything (`usageError` in `args.ts` has the two codes
+  the entry needs, and a test holds them to the catalogue), so it stays as fast as `--help`.
+  [docs/machine-readable-output.md](../../docs/machine-readable-output.md) has the documents, the
+  schemas and the code table; `apollo-run help json` the short version.
 - Every command takes `--debug`, also before the command (`apollo-run --debug doctor`), and
   `APOLLO_DEBUG=1` does the same: diagnostic lines on stderr, each `debug: +<seconds>s <text>` with
   the time since the command started. A run logs what it loaded and from where, the model of each
@@ -64,14 +75,16 @@ apollo-run init --model anthropic/claude-sonnet-5-5
 
 Lists the tests as `apollo-run run` would compile them (id, file, tags, platforms or device roles)
 and the suites, without running anything or reading a secret. `--tag`, `--platform` and `--env`
-narrow and compile it as `run` does; `--json` prints the MCP `list_tests` shape. A file that does not
-compile is listed with its error, and the command exits 2.
+narrow and compile it as `run` does; `--json` prints the MCP `list_tests` shape with `schemaVersion`
+(1) as its first key. A file that does not compile is listed with its error, and the command exits
+2. A path that names no test, or no workspace, is an error (with `--json`, the error document).
 
 ## `apollo-run devices`
 
 Lists the devices this machine can test on (id, platform, kind, name, OS, state) with the device
 pool `run` uses. `--platform android|ios` lists one platform without calling the other's tools;
-`--json` prints them as JSON. Pass an id to `run --device`.
+`--json` prints `{ "schemaVersion": 1, "devices": [...] }`. Pass an id to `run --device`. When the
+devices cannot be listed it exits 3 (code `device_listing_failed`).
 
 ## `apollo-run doctor`
 
@@ -100,8 +113,25 @@ position is the test's place in the run's order, so the lines of shards can be t
 are plain text; when stderr is a terminal the status word is coloured (not with `NO_COLOR`) and a
 transient last line shows the step each running test is on (`output.ts` erases it before any other
 line is written and draws it again after; neither with `TERM=dumb`). `--quiet` (`-q`) drops the
-progress lines and the informational lines on stdout (`models:`, `allow:`, `skipped <id>:`), never
-a warning, a problem, the totals, the report paths or `exit code <n>`.
+progress lines, the informational lines on stdout (`models:`, `allow:`, `skipped <id>:`) and the
+next steps, never a warning, an error, the totals or the report paths.
+
+The run ends with: the totals and the report paths (stdout), each problem as an error (stderr),
+and after a run that did not pass and wrote its reports, up to three next steps (stderr): where
+the summary is, `apollo-run report <dir>` and `apollo-run run --last-failed`.
+
+`--json` moves everything above to stderr and writes one JSON document to stdout after the devices
+are released: the run's result (`runResultJson` in the runner; `outcome`, `exitCode`, totals, the
+tests that did not pass, the problems with their codes, the report paths, `next`). A configuration
+error is a result too (`outcome: config_error`); only a usage error, `--last-failed` with no usable
+summary and an unexpected error print the error document.
+
+`--dry-run` prints the plan instead of running (`dryRunFromOptions` in the runner, which calls the
+same `resolveRun` a run starts with, so the two cannot disagree on a problem): the workspace and
+env, the selected and skipped tests, the models, the limits, the devices and whether each test has
+a usable one. It leases no device, installs nothing, calls no model and writes nothing; it exits
+0, or 2 or 3 as the run would before its first test. `run-plan-text.ts` lays the plan out as text;
+with `--json` it is one JSON document.
 
 `summary.json` is written when the run's first test asks for a device and again after every test,
 with `"state": "running"` until the final file (`"done"`); `junit.xml` and `summary.md` are removed
@@ -110,7 +140,7 @@ at that first write and written at the end.
 `--last-failed` runs only the tests that did not pass in the previous run, read from `summary.json`
 in the artifacts dir: status `failed` or `error`, `skipped` for any reason but the platform (not
 finished by a killed run, not started by a stopped one), and `flaky` with `--strict`. The other
-selectors narrow it. No usable summary is a usage error (exit 2); nothing left to rerun is a line
+selectors narrow it. No usable summary is an error (exit 2, code `no_previous_run`); nothing left to rerun is a line
 on stdout and exit 0, with the previous reports untouched; a test that no longer exists is a
 warning. The rerun's reports replace the previous ones, so the next `--last-failed` reruns what
 still does not pass.

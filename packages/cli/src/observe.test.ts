@@ -163,12 +163,18 @@ test('a run writes a line to stderr when it starts, when each test starts and wh
     '[2/3] b: failed (step) in <time>, $0.00 on fake-1 (android): step 1 (Tap Next): error banner shown',
     '[3/3] c: started on fake-1 (android)',
     '[3/3] c: passed in <time>, $0.00 on fake-1 (android)',
+    // The run did not pass: where to look next.
+    'Results: artifacts/summary.md (for a program: artifacts/summary.json)',
+    'Open the report: apollo-run report artifacts',
+    'Rerun what did not pass: apollo-run run --last-failed (with your other flags)',
   ]);
   // Piped: plain text. No colour, no carriage return, no cursor movement.
   assert.doesNotMatch(w.stderr.text, /[\u001b\r]/);
   assert.ok(w.stderr.chunks.every((chunk) => chunk.endsWith('\n')), 'whole lines only');
   assert.doesNotMatch(w.stdout.text, /^\[\d\/3\] |^running 3 tests/m);
-  assert.match(w.stdout.text, /^models: .*\n(.*\n)*reports:\n {2}.*junit\.xml\n {2}.*summary\.md\n {2}.*summary\.json\nexit code 1\n$/);
+  // stdout ends with the report paths: the exit code is the process's, not a line of text.
+  assert.match(w.stdout.text, /^models: .*\n(.*\n)*reports:\n {2}.*junit\.xml\n {2}.*summary\.md\n {2}.*summary\.json\n$/);
+  assert.doesNotMatch(w.stdout.text + w.stderr.text, /exit code/);
 });
 
 test('a retry has its own line, and the test ends flaky', async (t) => {
@@ -183,7 +189,7 @@ test('a retry has its own line, and the test ends flaky', async (t) => {
   ]);
 });
 
-test('--quiet and -q: no progress line and no informational line; warnings, problems, the totals and the exit code stay', async (t) => {
+test('--quiet and -q: no progress line, no informational line and no next-step line; warnings, problems, the totals and the report paths stay', async (t) => {
   for (const flag of ['--quiet', '-q']) {
     const loud = await world(t, { ...THREE, '.apollo/tests/ios.yaml': TEST_YAML('ios', 'platforms: [ios]\n') });
     const quiet = await world(t, { ...THREE, '.apollo/tests/ios.yaml': TEST_YAML('ios', 'platforms: [ios]\n') });
@@ -203,7 +209,8 @@ test('--quiet and -q: no progress line and no informational line; warnings, prob
     assert.match(loud.stdout.text, /^skipped ios: /m);
     assert.doesNotMatch(quiet.stdout.text, /^(models|skipped ios|allow|last-failed): /m);
     assert.match(quiet.stdout.text, /^b .*FAILED/m, 'the budget block is the result, not information');
-    assert.match(quiet.stdout.text, /reports:\n {2}.*junit\.xml\n {2}.*summary\.md\n {2}.*summary\.json\nexit code 1\n$/);
+    assert.match(quiet.stdout.text, /reports:\n {2}.*junit\.xml\n {2}.*summary\.md\n {2}.*summary\.json\n$/);
+    assert.match(loud.stderr.text, /^Results: artifacts\/summary\.md /m, 'the next steps, without --quiet');
   }
 });
 
@@ -344,7 +351,7 @@ test('--last-failed reruns only what did not pass; a second one reruns what stil
   w.stderr.clear();
   assert.equal(await w.run('--last-failed'), 0);
   assert.deepEqual(w.ran, []);
-  assert.equal(w.stdout.text, 'last-failed: nothing to run: no test of the previous run failed (a flaky test counts as passed without --strict) (artifacts/summary.json)\nexit code 0\n');
+  assert.equal(w.stdout.text, 'last-failed: nothing to run: no test of the previous run failed (a flaky test counts as passed without --strict) (artifacts/summary.json)\n');
   assert.equal(w.stderr.text, '');
   assert.deepEqual(untouched(w.artifacts), before);
 });
@@ -366,7 +373,7 @@ test('--last-failed: a flaky test is rerun only with --strict', async (t) => {
   assert.equal(await w.run('--strict'), 0);
   w.stdout.clear();
   assert.equal(await w.run('--last-failed', '--strict'), 0);
-  assert.equal(w.stdout.text, 'last-failed: nothing to run: no test of the previous run failed (artifacts/summary.json)\nexit code 0\n');
+  assert.equal(w.stdout.text, 'last-failed: nothing to run: no test of the previous run failed (artifacts/summary.json)\n');
 });
 
 test('--last-failed after a killed run: the failed test and the ones the run never finished', async (t) => {
@@ -434,21 +441,23 @@ test('--last-failed is narrowed by paths, --tag and --exclude-tag; a test that i
   w.scripts = {};
   assert.equal(await w.run('--last-failed', '--tag', 'nope'), 2);
   assert.deepEqual(w.ran, []);
-  assert.match(w.stderr.text, /^problem \(spec\): --last-failed: none of the 4 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: /m);
-  assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)\nexit code 2\n/m);
+  assert.match(w.stderr.text, /^apollo-run run: --last-failed: none of the 4 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: /m);
+  assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)\n$/m);
   assert.deepEqual(untouched(w.artifacts), before);
 });
 
-test('--last-failed with no usable summary is a usage error that says what to do, and nothing is written', async (t) => {
-  const cases: [string, string | undefined, string[], string][] = [
-    ['no artifacts dir', undefined, [], '--last-failed needs the previous run\'s summary, and there is no artifacts/summary.json: run the tests once without --last-failed, or give the previous run\'s directory with --artifacts'],
-    ['another dir', undefined, ['--artifacts', 'out/ci'], `--last-failed needs the previous run's summary, and there is no ${path.join('out', 'ci', 'summary.json')}: run the tests once without --last-failed, or give the previous run's directory with --artifacts`],
-    ['not JSON', '{"schemaVersion": 2,', [], '--last-failed cannot use artifacts/summary.json: it is not valid JSON; run the tests once without --last-failed to write a new one'],
-    ['not a summary', '"hello"', [], '--last-failed cannot use artifacts/summary.json: it is not a run summary; run the tests once without --last-failed to write a new one'],
-    ['another schemaVersion', '{"schemaVersion": 1, "tests": []}', [], '--last-failed cannot use artifacts/summary.json: it has schemaVersion 1 and this apollo-run reads schemaVersion 2 (another version wrote it); run the tests once without --last-failed to write a new one'],
-    ['no tests', '{"schemaVersion": 2}', [], '--last-failed cannot use artifacts/summary.json: it has no list of tests; run the tests once without --last-failed to write a new one'],
+test('--last-failed with no usable summary is an error that names the file, with a hint that says what to do, and nothing is written', async (t) => {
+  const NONE = 'Run the tests once without --last-failed, or give the previous run\'s directory with --artifacts.';
+  const AGAIN = 'Run the tests once without --last-failed to write a new one.';
+  const cases: [string, string | undefined, string[], string, string][] = [
+    ['no artifacts dir', undefined, [], '--last-failed needs the previous run\'s summary, and there is no artifacts/summary.json', NONE],
+    ['another dir', undefined, ['--artifacts', 'out/ci'], `--last-failed needs the previous run's summary, and there is no ${path.join('out', 'ci', 'summary.json')}`, NONE],
+    ['not JSON', '{"schemaVersion": 2,', [], '--last-failed cannot use artifacts/summary.json: it is not valid JSON', AGAIN],
+    ['not a summary', '"hello"', [], '--last-failed cannot use artifacts/summary.json: it is not a run summary', AGAIN],
+    ['another schemaVersion', '{"schemaVersion": 1, "tests": []}', [], '--last-failed cannot use artifacts/summary.json: it has schemaVersion 1 and this apollo-run reads schemaVersion 2 (another version wrote it)', AGAIN],
+    ['no tests', '{"schemaVersion": 2}', [], '--last-failed cannot use artifacts/summary.json: it has no list of tests', AGAIN],
   ];
-  for (const [what, text, args, message] of cases) {
+  for (const [what, text, args, message, hint] of cases) {
     const w = await world(t, THREE);
     if (text !== undefined) {
       await mkdir(w.artifacts, { recursive: true });
@@ -457,7 +466,7 @@ test('--last-failed with no usable summary is a usage error that says what to do
     }
     const before = untouched(w.root);
     assert.equal(await w.run('--last-failed', ...args), 2, what);
-    assert.equal(w.stderr.text, `apollo-run run: ${message}\nRun "apollo-run run --help" for usage.\n`, what);
+    assert.equal(w.stderr.text, `apollo-run run: ${message}\n${hint}\n`, what);
     assert.equal(w.stdout.text, '', what);
     assert.deepEqual(w.ran, [], what);
     assert.deepEqual(untouched(w.root), before, `${what}: nothing is written or removed`);

@@ -71,6 +71,21 @@ apollo-run run --last-failed   # only the tests that did not pass last time
 apollo-run run --debug         # what was loaded, each step and each model call, on stderr
 ```
 
+The run's last lines say the same: where the summary is, `apollo-run report` and
+`apollo-run run --last-failed`. An error is `apollo-run run: <message>` with a hint on the next
+line.
+
+To see what a command would run before it leases a device or calls a model, and whether a device
+is connected for each test:
+
+```bash
+apollo-run run --suite smoke --dry-run
+```
+
+For a script or a coding agent, `apollo-run run --json` prints the result as one JSON document on
+stdout (the outcome, the tests that did not pass, each problem with a stable code), and
+`--dry-run --json` the plan: [machine-readable-output.md](machine-readable-output.md).
+
 To see a run before you point it at your own app, [examples/try-it](../examples/try-it) runs two
 tests on the Settings app that every emulator and simulator already has.
 

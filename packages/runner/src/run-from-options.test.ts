@@ -11,9 +11,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { FakeApp, SHOP_APP, fakeLlm, reply, type FakeAppSpec, type FakeStep } from '@apollo-run/agent/testing';
 import type { DeviceInfo, DevicePool } from '@apollo-run/devices';
+import { dryRunFromOptions, type DryRunResult } from './dry-run.js';
+import type { ErrorCode } from './error-codes.js';
 import { readLastFailed, type LastFailed } from './last-failed.js';
 import { runFromOptions, type RunFromOptions, type RunFromOptionsDeps, type RunFromOptionsResult } from './run-from-options.js';
 import type { RunSummaryJson } from './reports.js';
+import { resultProblem } from './run-result.js';
 
 function counterApp(): FakeAppSpec {
   return {
@@ -49,6 +52,8 @@ interface World {
   acquired(): number;
   deps: RunFromOptionsDeps;
   run(opts?: Partial<RunFromOptions>, deps?: Partial<RunFromOptionsDeps>): Promise<RunFromOptionsResult>;
+  /** The dry run of the same command (`--dry-run`). */
+  dry(opts?: Partial<RunFromOptions>, deps?: Partial<RunFromOptionsDeps>): Promise<DryRunResult>;
 }
 
 const TEST_YAML = (name: string, extra = ''): string => `name: ${name}\n${extra}steps:\n  - Tap Next\n`;
@@ -93,9 +98,12 @@ async function world(t: { after(fn: () => Promise<void>): void }, files: Record<
     // A mitmdump that is not installed, and a temp root outside the dirs the tests compare.
     networkCapture: { command: path.join(dir, 'no-such-mitmdump'), commandArgs: [], env: {}, tmpRoot, exitTarget: new EventEmitter() as never },
   };
+  const options = (opts: Partial<RunFromOptions>): RunFromOptions => ({ paths: ['a.yaml'], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, ...opts });
   const run = (opts: Partial<RunFromOptions> = {}, extra: Partial<RunFromOptionsDeps> = {}): Promise<RunFromOptionsResult> =>
-    runFromOptions({ paths: ['a.yaml'], profile: 'flash', strict: false, artifacts: 'artifacts', cache: 'replay', install: true, ...opts }, { ...deps, ...extra });
-  return { root, home, userConfigPath, stdout, stderr, acquired: () => acquired, deps, run };
+    runFromOptions(options(opts), { ...deps, ...extra });
+  const dry = (opts: Partial<RunFromOptions> = {}, extra: Partial<RunFromOptionsDeps> = {}): Promise<DryRunResult> =>
+    dryRunFromOptions(options(opts), { ...deps, ...extra });
+  return { root, home, userConfigPath, stdout, stderr, acquired: () => acquired, deps, run, dry };
 }
 
 /** Every entry under `dir`, with its type, mode, size, modification time (ns) and content: what "untouched" means. */
@@ -157,35 +165,39 @@ interface ConfigCase {
   /** Run from a directory with no workspace. */
   noWorkspace?: boolean;
   kind: 'spec' | 'config';
+  /** The problem's code (error-codes.ts). */
+  code: ErrorCode;
   problem: RegExp;
 }
 
 /** One case per thing runFromOptions checks before its first test asks for a device. */
 const CONFIG_CASES: ConfigCase[] = [
-  { name: 'no workspace', noWorkspace: true, kind: 'spec', problem: /./ },
-  { name: 'a test path that does not exist', opts: { paths: ['nope.yaml'] }, kind: 'spec', problem: /nope\.yaml/ },
-  { name: 'a test file that does not compile', files: { '.apollo/tests/bad.yaml': 'name: bad\n' }, opts: { paths: [] }, kind: 'spec', problem: /bad\.yaml/ },
-  { name: 'an env that does not exist', opts: { env: 'nope' }, kind: 'spec', problem: /nope/ },
-  { name: 'a suite that does not exist', opts: { paths: [], suite: 'nope' }, kind: 'spec', problem: /nope/ },
-  { name: 'a models file that does not exist', opts: { models: 'no-models.yaml' }, kind: 'config', problem: /no-models\.yaml/ },
-  { name: 'no test matches the tags', opts: { tags: ['nope'] }, kind: 'spec', problem: /no test matches --tag nope/ },
-  { name: 'every test skipped for the run\'s platform', opts: { paths: ['ios-only.yaml'], platform: 'android' }, kind: 'spec', problem: /no test ran: every selected test was skipped/ },
-  { name: 'an invalid limits: section', userConfig: 'limits:\n  max_cost_usd: -1\n', kind: 'config', problem: /max_cost_usd/ },
-  { name: 'an unknown allow: name', userConfig: 'allow: [no-such-opt-in]\n', kind: 'config', problem: /no-such-opt-in/ },
-  { name: '--capture-network on iOS', opts: { captureNetwork: true, platform: 'ios', paths: ['ios-only.yaml'] }, kind: 'config', problem: /--capture-network works on Android devices only/ },
-  { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', problem: /network capture needs mitmdump/ },
-  { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', problem: /shards must be a positive integer/ },
-  { name: 'a run cost limit that is not a number', opts: { maxRunCostUsd: Number.NaN }, kind: 'config', problem: /./ },
+  { name: 'no workspace', noWorkspace: true, kind: 'spec', code: 'workspace_not_found', problem: /./ },
+  { name: 'a test path that does not exist', opts: { paths: ['nope.yaml'] }, kind: 'spec', code: 'test_not_found', problem: /nope\.yaml/ },
+  { name: 'a test file that does not compile', files: { '.apollo/tests/bad.yaml': 'name: bad\n' }, opts: { paths: [] }, kind: 'spec', code: 'test_invalid', problem: /bad\.yaml/ },
+  { name: 'an env that does not exist', opts: { env: 'nope' }, kind: 'spec', code: 'env_not_found', problem: /nope/ },
+  { name: 'a suite that does not exist', opts: { paths: [], suite: 'nope' }, kind: 'spec', code: 'suite_invalid', problem: /nope/ },
+  { name: 'a models file that does not exist', opts: { models: 'no-models.yaml' }, kind: 'config', code: 'models_config_invalid', problem: /no-models\.yaml/ },
+  { name: 'no test matches the tags', opts: { tags: ['nope'] }, kind: 'spec', code: 'no_test_matched', problem: /no test matches --tag nope/ },
+  { name: 'every test skipped for the run\'s platform', opts: { paths: ['ios-only.yaml'], platform: 'android' }, kind: 'spec', code: 'no_test_matched', problem: /no test ran: every selected test was skipped/ },
+  { name: 'an invalid limits: section', userConfig: 'limits:\n  max_cost_usd: -1\n', kind: 'config', code: 'user_config_invalid', problem: /max_cost_usd/ },
+  { name: 'an unknown allow: name', userConfig: 'allow: [no-such-opt-in]\n', kind: 'config', code: 'user_config_invalid', problem: /no-such-opt-in/ },
+  { name: '--capture-network on iOS', opts: { captureNetwork: true, platform: 'ios', paths: ['ios-only.yaml'] }, kind: 'config', code: 'network_capture_unavailable', problem: /--capture-network works on Android devices only/ },
+  { name: '--capture-network without mitmdump', opts: { captureNetwork: true }, kind: 'config', code: 'network_capture_unavailable', problem: /network capture needs mitmdump/ },
+  { name: 'shards that are not a positive integer', opts: { shards: 0 }, kind: 'config', code: 'run_config_invalid', problem: /shards must be a positive integer/ },
+  { name: 'a run cost limit that is not a number', opts: { maxRunCostUsd: Number.NaN }, kind: 'config', code: 'run_config_invalid', problem: /./ },
   {
     name: '--last-failed when every test that did not pass is gone',
     opts: { paths: [], lastFailed: previous([{ id: 'deleted', file: '.apollo/tests/deleted.yaml' }, { id: 'a[3]', file: '.apollo/tests/a.yaml' }]) },
     kind: 'spec',
+    code: 'no_test_matched',
     problem: /^problem \(spec\): --last-failed: none of the 2 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: 2 no longer exist$/m,
   },
   {
     name: '--last-failed when the selection leaves out every test that did not pass',
     opts: { paths: ['a.yaml'], lastFailed: previous([{ id: 'ios-only', file: '.apollo/tests/ios-only.yaml' }]) },
     kind: 'spec',
+    code: 'no_test_matched',
     problem: /--last-failed: none of the 1 tests that did not pass in the previous run \(artifacts\/summary\.json\) is left to run: 1 left out by the selection \(paths, --suite, --tag, --exclude-tag\)/,
   },
 ];
@@ -220,6 +232,18 @@ for (const c of CONFIG_CASES) {
       assert.equal(result.summary.exitCode, 2);
       assert.match(w.stdout.text, /^reports: none \(the run did not start, so nothing was written\)\nexit code 2\n/m, what);
       assert.doesNotMatch(w.stdout.text, /junit\.xml|summary\.(md|json)/, what);
+      // Each problem has its code (error-codes.ts): what a program reads from `apollo-run run --json`.
+      assert.deepEqual(result.problems.filter((p) => !p.warning).map((p) => p.code), [c.code], what);
+
+      // A dry run of the same command goes through the same code up to the first device request:
+      // it reports the same problems, with the same codes and messages, and ends with the same
+      // exit code. And like the run, it writes nothing and asks for no device.
+      const dry = await w.dry(c.opts, { cwd });
+      assert.deepEqual(dry.plan.problems, result.problems.map((p) => resultProblem(p, result.scrub)), `${what}: the dry run's problems are the run's`);
+      assert.equal(dry.exitCode, result.exitCode, what);
+      assert.deepEqual([dry.plan.exitCode, dry.plan.ready, dry.plan.tests], [2, false, []], what);
+      assert.equal(w.acquired(), 0, `${what}: the dry run asks for no device`);
+      assert.deepEqual({ cwd: await snapshot(cwd), root: await snapshot(w.root), home: await snapshot(w.home) }, before, `${what}: the dry run writes nothing`);
     }
   });
 }

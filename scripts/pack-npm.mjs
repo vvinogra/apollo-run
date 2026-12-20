@@ -26,8 +26,10 @@
 //   proto/apollo/      driver.proto (gRPC to the on-device drivers)
 //   skills/            the agent skills `apollo-run mcp install --skills` copies
 //   addons/            mitmdump addons (packages/network: the host capture addon, apollo_host.py)
-//   schemas/           the JSON Schema of summary.json, summary.v<N>.schema.json (packages/runner/schemas;
-//                      nothing in the bundle reads it: it is there for whoever reads the reports)
+//   schemas/           the JSON Schemas of what a program reads (packages/runner/schemas): summary.json
+//                      (summary.v<N>.schema.json) and what `--json` prints: the result of a run, the plan
+//                      of a dry run and the error document (run-result, run-plan, cli-error). Nothing in
+//                      the bundle reads them: they are there for whoever reads the output
 //   drivers/android/   the driver APKs and apollo-checksums.json, with --android-dir
 //   drivers/ios/       the simulator runner app and apollo-checksums.json, with --ios-dir
 //
@@ -285,4 +287,11 @@ function walk(dir) {
 for (const name of chunks.keys()) if (!inTarball.has(`dist/${name}`)) fail(`npm pack would leave out dist/${name}, a part of the bundle`);
 console.log(`apollo-run@${version} in ${path.relative(process.cwd(), out) || '.'}: ${entryCount} files (dist/bin.js and ${chunks.size - 1} chunks), ${(unpackedSize / 1024 / 1024).toFixed(1)} MB unpacked, ${Object.keys(dependencies).length} dependencies${args['android-dir'] ? ', Android driver' : ', no Android driver (--android-dir)'}${args['ios-dir'] ? ', iOS simulator runner' : ', no iOS runner (--ios-dir)'}`);
 if (!readdirSync(path.join(out, 'skills')).length) fail('no skills copied');
-if (!inTarball.has('schemas/summary.v2.schema.json')) fail('the summary.json schema (schemas/summary.v2.schema.json) is not in the package');
+for (const [file, what] of [
+  ['summary.v2.schema.json', 'the summary.json schema'],
+  ['run-result.v1.schema.json', 'the schema of what `run --json` prints'],
+  ['run-plan.v1.schema.json', 'the schema of what `run --dry-run --json` prints'],
+  ['cli-error.v1.schema.json', 'the schema of the error document'],
+]) {
+  if (!inTarball.has(`schemas/${file}`)) fail(`${what} (schemas/${file}) is not in the package`);
+}

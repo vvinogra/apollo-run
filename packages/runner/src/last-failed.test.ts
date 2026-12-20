@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ERROR_CODES } from './error-codes.js';
 import { LastFailedError, didNotPass, readLastFailed } from './last-failed.js';
 import { runSummaryJson, type ReportTest } from './reports.js';
 import type { TestResult } from './run-test.js';
@@ -104,32 +105,37 @@ test('every test passed: an empty list, not an error', async (t) => {
   assert.deepEqual((await readLastFailed(dir, { strict: true })).tests.map((x) => x.id), ['b']);
 });
 
-test('a summary that cannot be used is a LastFailedError that names the file and says what to do', async (t) => {
+test('a summary that cannot be used is a LastFailedError that names the file, with a hint that says what to do', async (t) => {
   const shown = 'artifacts/summary.json';
-  const cases: [string, string | undefined, RegExp][] = [
-    ['no file', undefined, /^--last-failed needs the previous run's summary, and there is no artifacts\/summary\.json: run the tests once without --last-failed, or give the previous run's directory with --artifacts$/],
-    ['not JSON', '{"schemaVersion": 2, "tests": [', /^--last-failed cannot use artifacts\/summary\.json: it is not valid JSON; run the tests once without --last-failed to write a new one$/],
-    ['an empty file', '', /it is not valid JSON/],
-    ['not an object', '[1, 2]', /^--last-failed cannot use artifacts\/summary\.json: it is not a run summary; run the tests once/],
-    ['null', 'null', /it is not a run summary/],
-    ['another schemaVersion', JSON.stringify({ ...PREVIOUS, schemaVersion: 1 }), /^--last-failed cannot use artifacts\/summary\.json: it has schemaVersion 1 and this apollo-run reads schemaVersion 2 \(another version wrote it\); run the tests once without --last-failed to write a new one$/],
-    ['a later schemaVersion', JSON.stringify({ ...PREVIOUS, schemaVersion: 3 }), /it has schemaVersion 3 and this apollo-run reads schemaVersion 2/],
-    ['no schemaVersion', JSON.stringify({ tests: [] }), /it has no schemaVersion and this apollo-run reads schemaVersion 2/],
-    ['no tests', JSON.stringify({ schemaVersion: 2 }), /it has no list of tests; run the tests once/],
-    ['a test without an id', JSON.stringify({ schemaVersion: 2, tests: [{ id: 'a', status: 'passed' }, { status: 'failed' }] }), /tests\[1\] has no id or status; run the tests once/],
-    ['a test that is not an object', JSON.stringify({ schemaVersion: 2, tests: [null] }), /tests\[0\] has no id or status/],
+  const AGAIN = 'Run the tests once without --last-failed to write a new one.';
+  // What is wrong, and the hint: undefined is the hint of the code (no_previous_run).
+  const cases: [string, string | undefined, RegExp, string | undefined][] = [
+    ['no file', undefined, /^--last-failed needs the previous run's summary, and there is no artifacts\/summary\.json$/, undefined],
+    ['not JSON', '{"schemaVersion": 2, "tests": [', /^--last-failed cannot use artifacts\/summary\.json: it is not valid JSON$/, AGAIN],
+    ['an empty file', '', /it is not valid JSON$/, AGAIN],
+    ['not an object', '[1, 2]', /^--last-failed cannot use artifacts\/summary\.json: it is not a run summary$/, AGAIN],
+    ['null', 'null', /it is not a run summary$/, AGAIN],
+    ['another schemaVersion', JSON.stringify({ ...PREVIOUS, schemaVersion: 1 }), /^--last-failed cannot use artifacts\/summary\.json: it has schemaVersion 1 and this apollo-run reads schemaVersion 2 \(another version wrote it\)$/, AGAIN],
+    ['a later schemaVersion', JSON.stringify({ ...PREVIOUS, schemaVersion: 3 }), /it has schemaVersion 3 and this apollo-run reads schemaVersion 2/, AGAIN],
+    ['no schemaVersion', JSON.stringify({ tests: [] }), /it has no schemaVersion and this apollo-run reads schemaVersion 2/, AGAIN],
+    ['no tests', JSON.stringify({ schemaVersion: 2 }), /it has no list of tests$/, AGAIN],
+    ['a test without an id', JSON.stringify({ schemaVersion: 2, tests: [{ id: 'a', status: 'passed' }, { status: 'failed' }] }), /tests\[1\] has no id or status$/, AGAIN],
+    ['a test that is not an object', JSON.stringify({ schemaVersion: 2, tests: [null] }), /tests\[0\] has no id or status$/, AGAIN],
   ];
-  for (const [what, text, expected] of cases) {
+  for (const [what, text, expected, hint] of cases) {
     const dir = await artifacts(t, text);
     const before = await readdir(dir);
     await assert.rejects(readLastFailed(dir, { shown }), (err: unknown) => {
       assert.ok(err instanceof LastFailedError, what);
       assert.match(err.message, expected, what);
       assert.doesNotMatch(err.message, /\n/, 'one line');
+      assert.equal(err.hint, hint, `${what}: the hint`);
       return true;
     });
     assert.deepEqual(await readdir(dir), before, `${what}: nothing is written`);
   }
+  // The code's own hint says what to do when there is no summary at all.
+  assert.match(ERROR_CODES.no_previous_run.hint, /^Run the tests once without --last-failed, or give the previous run's directory with --artifacts\.$/);
   // A directory where the file should be: said as it is, not as "no summary".
   const dir = await artifacts(t);
   await mkdir(path.join(dir, 'summary.json'));

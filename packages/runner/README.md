@@ -35,6 +35,34 @@ validates the summaries the runner produces against that file. After changing th
 (additions keep `schemaVersion`, breaking changes increase it) are in
 [docs/summary-json.md](../../docs/summary-json.md).
 
+**For a program.** Three more documents have a model, a published schema and tests in the same
+way (`src/cli-output-schema.ts`, `cli-output-schema.test.ts`; the same `npm run schema` writes
+them): the result `apollo-run run --json` prints (`runResultJson` in `src/run-result.ts`,
+`schemas/run-result.v1.schema.json`), the plan `apollo-run run --dry-run --json` prints
+(`dryRunFromOptions` in `src/dry-run.ts`, `schemas/run-plan.v1.schema.json`) and the error document
+(`errorDocument`, `schemas/cli-error.v1.schema.json`).
+[docs/machine-readable-output.md](../../docs/machine-readable-output.md) describes them.
+
+`resolveRun` (`src/run-from-options.ts`) is everything a run does before its first test asks for a
+device: the workspace, the plan, the models config, the user config's limits and allow, the
+`--capture-network` preflight, the listing of the devices a filter needs, the run's budget.
+`runFromOptions` calls it and goes on; `dryRunFromOptions` calls it and stops, so a dry run reports
+the problems a run would, by construction (`run-from-options.test.ts` runs every configuration
+error through both). A dry run then lists the devices and says, per test, whether a usable one is
+connected; it leases, installs, calls and writes nothing.
+
+`src/error-codes.ts` is the catalogue of error codes: every way a command can fail outside a test's
+own result has a stable snake_case code with its exit code, whether it is retryable, a meaning and
+a default hint. `RunProblem` carries `code` and `hint`; `loaderError` maps what the spec and
+models loaders throw. The file imports nothing and has its own subpath
+(`@apollo-run/runner/error-codes`), so `apollo-run list` or `devices` can name a code without
+loading the runner. `error-codes.test.ts` pins every code's exit code and `retryable`: removing a
+code or changing either fails it, and so does a docs table or a help page that disagrees.
+`runFromOptions` ends its log with `problem (<kind>): ...` and `exit code <n>` lines by default,
+which the MCP server's run log keeps; the CLI passes `ending: 'caller'` and prints the errors in
+its own form. `@apollo-run/runner/testing` has the schema validator and a fake run world the tests
+of this package and the CLI share; it is not part of the npm bundle.
+
 `runDoctor` (`src/doctor.ts`) checks what testing on this machine needs (Node.js, workspace and env
 files, models and provider keys by name, driver install consent, adb, the Android SDK, devices,
 driver builds, scrcpy, Xcode, simulators, devicectl, the iOS runners, mitmdump) and returns each

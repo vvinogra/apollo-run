@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/vvinogra/apollo-run/main/packages/runner/schemas/cli-error.v1.schema.json",
+  "title": "apollo-run --json error document (schemaVersion 1)",
+  "description": "What `apollo-run run`, `list`, `devices` and `doctor` write to stdout with `--json` when they cannot write their own document: a usage error, no workspace, devices that cannot be listed, an unexpected error. The person-readable lines still go to stderr.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1,
+      "description": "The version of this format. A change that only adds fields or values keeps it; a change that breaks a reader increases it."
+    },
+    "exitCode": {
+      "type": "integer",
+      "description": "The exit code the command ends with: the same as without `--json`."
+    },
+    "error": {
+      "description": "The error. Only this document has an `error` key: its presence tells it from a command's own document.",
+      "$ref": "#/$defs/error"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "exitCode",
+    "error"
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "The stable code of what went wrong. One of the catalogue's codes (docs/machine-readable-output.md): `usage_error`, `internal_error`, `workspace_not_found`, `workspace_invalid`, `env_not_found`, `env_invalid`, `secret_not_set`, `suite_invalid`, `test_not_found`, `test_selection_invalid`, `no_test_matched`, `test_invalid`, `models_config_invalid`, `model_not_configured`, `user_config_invalid`, `network_capture_unavailable`, `run_config_invalid`, `no_previous_run`, `doctor_failed`, `no_usable_device`, `device_listing_failed`, `device_unavailable`, `device_setup_failed`, `device_release_failed`, `device_quarantined`, `artifacts_write_failed`, `reports_write_failed`, `network_capture_incomplete`, `retry_incomplete`, `run_cancelled`, `run_cost_limit_reached`. New codes may be added: treat one you do not know by `retryable` and the exit code."
+        },
+        "message": {
+          "type": "string",
+          "description": "What went wrong, in a sentence or a few lines, secrets masked. For a person: its wording may change."
+        },
+        "hint": {
+          "description": "What to do next: a command to run or a file to fix. Null when there is nothing to say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retryable": {
+          "type": "boolean",
+          "description": "true: running the same command again, with nothing changed, can succeed (a device that dropped, a cancelled run). false: something must be fixed first."
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "hint",
+        "retryable"
+      ],
+      "description": "Why a command could not do what it was asked."
+    }
+  }
+}

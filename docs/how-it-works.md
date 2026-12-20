@@ -304,7 +304,9 @@ apollo-run run --allow biometrics,deep-links     # agent opt-ins for this run
 apollo-run run --device emulator-5554 --device emulator-5556 --cache update
 apollo-run run --last-failed                     # only what did not pass in the previous run
 apollo-run run --quiet                           # no progress lines; or --debug for diagnostics
-apollo-run list --tag smoke --json               # what would run, without running it
+apollo-run run --suite smoke --dry-run           # the plan: tests, models, limits, devices; nothing runs
+apollo-run run --tag smoke --quiet --json        # stdout is one JSON document: the result
+apollo-run list --tag smoke --json               # the tests and suites, as JSON
 apollo-run devices --platform android            # what it can run on
 ```
 
@@ -321,11 +323,49 @@ The longer explanations are also help topics, so the terminal has them too:
 | `reset` | When a device is reset after a test, and what a failed reset does |
 | `video` | `--record-video`: what is recorded, with what, and when a video is left out |
 | `signals` | Ctrl-C and SIGTERM |
+| `json` | `--json`, the dry run and the error codes ([below](#for-a-program)) |
 | `exit-codes`, `environment` | The two lists below |
 
 A mistyped command or flag is one line with the closest match
 (`apollo-run run: unknown option "--platfrom". Did you mean "--platform"?`) and exit code 2.
 `apollo-run -V` (or `--version`) prints the version.
+
+**Errors.** Every error has one form: `apollo-run <command>: <message>` on stderr, and on the next
+line a hint that says what to do, when there is one. A warning (the command went on) is
+`warning: <message>`. The exit code is the process's exit status and is not printed.
+
+```text
+apollo-run run: test not found: nope.yaml
+Run "apollo-run list" to see the tests; a path is relative to the tests dir (.apollo/tests).
+```
+
+After a run that did not pass, stderr ends with up to three next steps: where the summary is, how
+to open the report (`apollo-run report`) and how to rerun what did not pass
+(`apollo-run run --last-failed`). `--quiet` leaves them out.
+
+### For a program
+
+`apollo-run run --json` writes exactly one JSON document to stdout when the run ends, and
+everything a person reads to stderr. The document is the run's result: `outcome`, `exitCode`, the
+totals, the tests that did not pass (id, status, a one-line message, attempts, device, the
+directory of its artifacts), the problems, the report paths and what to do next. Passed tests are
+counted, not listed; `summary.json` has every test.
+
+`apollo-run run --dry-run` resolves what a run resolves before its first device request, through
+the same code, and prints the plan: the workspace and env, the selected and the skipped tests, the
+model of each role, the limits, the devices and whether each test has a usable one now. It leases
+no device, installs nothing, calls no model and writes nothing, and it exits with the code the run
+would end with before its first test (0, 2 or 3). With `--json` the plan is one JSON document.
+
+Every failure outside a test's own result has a stable `code` with a `message`, a `hint` and a
+`retryable` flag: in the result's and the plan's `problems`, and in the error document
+(`{ "schemaVersion": 1, "exitCode": 2, "error": { ... } }`) that `run`, `list`, `devices` and
+`doctor` print with `--json` when they cannot print their own document, a mistyped flag included.
+Text output does not show the code: it is for people, and `--debug` adds it.
+
+The documents, their JSON Schemas, the code table and the compatibility rule are in
+[machine-readable-output.md](machine-readable-output.md); `apollo-run help json` is the short
+version.
 
 **Watching a run.** While the tests run, `apollo-run run` writes one line to stderr when a test
 starts, when a failed attempt is retried and when a test finishes:
@@ -343,10 +383,10 @@ Every line stands on its own (the test's place in the run's order and the total,
 happened, where), so the lines of shards running at once can be told apart. They are plain text:
 a colour for the status word, and one transient last line with the step each running test is on,
 are written only when stderr is a terminal (`NO_COLOR` turns the colour off, `TERM=dumb` both).
-stdout is unchanged: the `models:` and `skipped` lines before the tests, the totals, the report
-paths and `exit code <n>` after them. `--quiet` (`-q`) drops the progress lines and the
-informational lines, never a warning, a problem or the result. To follow a run from a script, read
-`summary.json` ([8](#8-reports)).
+stdout has the `models:` and `skipped` lines before the tests, and the totals and the report
+paths after them (with `--json` those go to stderr and stdout is the result). `--quiet` (`-q`)
+drops the progress lines, the informational lines and the next steps, never a warning, an error or
+the result. To follow a run from a script while it goes, read `summary.json` ([8](#8-reports)).
 
 **Rerunning failures.** `apollo-run run --last-failed` runs only the tests that did not pass in
 the previous run, which it reads from `summary.json` in the artifacts directory (`--artifacts`):
@@ -354,8 +394,8 @@ the failed and errored ones, the ones a killed or stopped run never finished or 
 `--strict` the flaky ones. Paths, `--suite`, `--tag` and `--exclude-tag` narrow it further. The
 rerun writes its own reports, so the next `--last-failed` reruns what still does not pass; when
 nothing is left it says so and exits 0 without touching the reports. With no usable `summary.json`
-(none, or one another version wrote) it is a usage error. A test that has been deleted since is a
-warning.
+(none, or one another version wrote) it is an error (exit 2, code `no_previous_run`). A test that
+has been deleted since is a warning.
 
 **Debugging.** `--debug` on any command (or `APOLLO_DEBUG=1`) writes diagnostic lines to stderr,
 each starting with `debug:` and the time since the command started. For a run: which workspace,
@@ -373,7 +413,8 @@ are released at the end, exits 130.
 
 Exit codes: 0 passed, 1 a test failed, 2 usage or config error, 3 a test errored outside its
 verdict (no device, a device, driver or install failure, a refused action), 4 stopped (the run cost
-limit or a cancel), 130 a second Ctrl-C. `summary.json` carries the same as `outcome` and `exitCode`.
+limit or a cancel), 130 a second Ctrl-C. `summary.json` and the result of `run --json` carry the
+same as `outcome` and `exitCode`.
 
 Environment variables. These are the public ones; any other `APOLLO_*` variable is internal and
 may change without notice.

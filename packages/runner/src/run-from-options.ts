@@ -3,19 +3,34 @@ import path from 'node:path';
 import type { Profile, StructuredLlm } from '@apollo-run/agent';
 import { DeviceResetError, usableDevices, type DeviceFilter, type DeviceInfo, type DevicePool, type Driver } from '@apollo-run/devices';
 import { ROLES, createLlmClient, resolveRoleModel, type CostMeter, type Env, type ProvidersConfig } from '@apollo-run/providers';
-import { RunNetworkCapture, NETWORK_HAR_FILE, type RunNetworkCaptureOptions } from '@apollo-run/network';
+import { RunNetworkCapture, NETWORK_HAR_FILE, preflightMitmdump, type RunNetworkCaptureOptions } from '@apollo-run/network';
 import { FileReplayCache } from '@apollo-run/replay';
-import { findWorkspace, planRun, toPosix, type CompiledTest, type Platform, type RunPlan, type SecretVault, type SkippedTest, type Workspace } from '@apollo-run/spec';
+import {
+  findWorkspace,
+  loadSuite,
+  planRun,
+  resolveEnv,
+  toPosix,
+  type CompiledTest,
+  type LoadedEnv,
+  type Platform,
+  type RunPlan,
+  type SecretVault,
+  type SkippedTest,
+  type Workspace,
+} from '@apollo-run/spec';
 import { hashAppBuild } from './app-hash.js';
 import { allowPolicy, loadAllowConfig, mergeAllow, type AllowName } from './allow.js';
 import { loadUserLimits, lowerOf, type UserLimits } from './limits.js';
 import { appInstaller } from './app-install.js';
 import { withBuildAppIds } from './build-app-ids.js';
+import type { RunBudgetConfig } from './budget.js';
 import { formatBudgetSummary } from './budget-report.js';
 import { debugEventLine, debugLine, type DebugLog } from './debug.js';
+import { loaderError, type LoadStage } from './error-codes.js';
 import type { RunProblem } from './exit-codes.js';
 import type { LastFailed } from './last-failed.js';
-import { defaultUserConfigPath, loadModelsConfig } from './models-config.js';
+import { defaultUserConfigPath, loadModelsConfig, type ModelsConfigSource } from './models-config.js';
 import { progressReporter, type ProgressOutput } from './progress.js';
 import { runSuite, type DriverLease, type ReleaseOutcome, type RunSuiteResult, type SuiteTestOptions } from './run-suite.js';
 import type { ArtifactSink, TestEvent, TestResult } from './run-test.js';
@@ -218,6 +233,14 @@ export interface RunFromOptionsDeps {
   liveSummary?: boolean;
   /** Least time between two writes of `summary.json` while the run goes (runSuite `liveSummaryIntervalMs`; tests pass 0). */
   liveSummaryIntervalMs?: number;
+  /**
+   * Who prints how the run ended. Default (`'log'`, the MCP server's run log): runFromOptions writes
+   * each problem as `problem (<kind>): <message>` to `stderr`, then the report paths, `run cancelled`
+   * and `exit code <n>` to `stdout`. `'caller'`: it writes none of those, and the caller prints the
+   * result its own way (`apollo-run run`: its error lines and next steps, or the JSON result). The
+   * budget summary is written to `stdout` either way.
+   */
+  ending?: 'log' | 'caller';
 }
 
 export interface RunFromOptionsResult extends RunSuiteResult {
@@ -287,14 +310,15 @@ function unusable(d: DeviceInfo, quarantined: boolean): { what: string; hint?: s
 }
 
 /**
- * Why the pool lists no usable device of `p`, and what to do: `listed` are the devices it lists of
- * `p` (none usable; `quarantined` ones it never leases again), `others` the platforms that have a
+ * Why the pool lists no usable device of `p` (undefined: of any platform), and what to do: `listed`
+ * are the devices it lists of `p` (none usable; `quarantined` ones it never leases again), `others` the platforms that have a
  * usable device. Each device (the first MAX_NAMED_DEVICES) is named by id with its state and, the
  * first time it comes up, its hint (`sim-1 is shut down: boot it first; sim-2 is shut down`).
  */
-function noUsable(p: Platform, listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>, others: readonly Platform[]): string {
+function noUsable(p: Platform | undefined, listed: readonly DeviceInfo[], quarantined: ReadonlyMap<string, string>, others: readonly Platform[]): string {
   const todo = `connect or boot one${others.length === 1 ? `, or pass --platform ${others[0]} to run only the ${others[0]} tests` : ''}`;
-  if (listed.length === 0) return `no ${p} device connected; ${todo}`;
+  const device = p ? `${p} device` : 'device';
+  if (listed.length === 0) return `no ${device} connected; ${todo}`;
   const hinted = new Set<string>();
   const named = listed.slice(0, MAX_NAMED_DEVICES).map((d) => {
     const { what, hint } = unusable(d, quarantined.has(d.id));
@@ -304,7 +328,7 @@ function noUsable(p: Platform, listed: readonly DeviceInfo[], quarantined: Reado
     return `${d.id} ${what}${fresh ? `: ${hint}` : ''}`;
   });
   if (listed.length > MAX_NAMED_DEVICES) named.push(`and ${listed.length - MAX_NAMED_DEVICES} more`);
-  return `no usable ${p} device (${named.join('; ')}); ${todo}`;
+  return `no usable ${device} (${named.join('; ')}); ${todo}`;
 }
 
 /**
@@ -327,6 +351,55 @@ function noDeviceSkip(test: CompiledTest, needs: readonly DeviceNeed[], listed: 
   };
 }
 
+/** Whether a test can lease its devices now (`deviceCheck`). */
+export interface DeviceCheck {
+  usable: boolean;
+  /** The usable devices that fit one of the test's needs. */
+  ids: string[];
+  /** Why not, and what to do; null when `usable`. */
+  reason: string | null;
+}
+
+/**
+ * A dry run's check of one test against the pool's listing: whether every device the test leases
+ * (`deviceNeeds`, one per role) can be one of the usable devices listed, each role its own. `only`
+ * is `--device`. It asks what an acquire would find, without acquiring: a device counts when a
+ * lease would take it or wait for it (`usableDevices`).
+ */
+export function deviceCheck(test: Pick<CompiledTest, 'platforms' | 'devices'>, runPlatform: Platform | undefined, only: readonly string[] | undefined, listed: ListedDevices): DeviceCheck {
+  const needs = deviceNeeds(test, runPlatform);
+  const named = (d: DeviceInfo): boolean => !only?.length || only.includes(d.id);
+  const usable = usableDevices(listed.devices, { quarantinedDevices: () => listed.quarantined }).filter(named);
+  const fits = needs.map((n) => usable.filter((d) => !n.platform || d.platform === n.platform));
+  // Each role its own device: a small matching, the needs with the fewest candidates first.
+  const order = fits.map((_, i) => i).sort((a, b) => fits[a]!.length - fits[b]!.length);
+  const taken = new Set<string>();
+  const assign = (k: number): boolean => {
+    if (k === order.length) return true;
+    for (const d of fits[order[k]!]!) {
+      if (taken.has(d.id)) continue;
+      taken.add(d.id);
+      if (assign(k + 1)) return true;
+      taken.delete(d.id);
+    }
+    return false;
+  };
+  const ids = [...new Set(fits.flat().map((d) => d.id))];
+  if (assign(0)) return { usable: true, ids, reason: null };
+  const short = needs.findIndex((_, i) => fits[i]!.length === 0);
+  if (short === -1) {
+    return { usable: false, ids, reason: `the test leases ${needs.length} devices at once and only ${ids.length} usable ${ids.length === 1 ? 'one fits' : 'fit'}; connect or boot more` };
+  }
+  const need = needs[short]!;
+  const who = need.role !== undefined ? `device role "${need.role}": ` : '';
+  const ofPlatform = listed.devices.filter((d) => !need.platform || d.platform === need.platform);
+  if (only?.length && !ofPlatform.some(named)) {
+    return { usable: false, ids, reason: `${who}${only.length === 1 ? `device ${only[0]} is` : `none of the devices ${only.join(', ')} is`} not connected${need.platform ? ` as an ${need.platform} device` : ''}; "apollo-run devices" lists the ids` };
+  }
+  const others = need.platform ? [...new Set(usable.map((d) => d.platform))].filter((o) => o !== need.platform) : [];
+  return { usable: false, ids, reason: `${who}${noUsable(need.platform, ofPlatform.filter(named), listed.quarantined, only?.length ? [] : others)}` };
+}
+
 /**
  * The problem of a run that has no test left to run (exit 2 or 3 by its kind): why. `platform` is
  * the run's, `noDevice` the tests skipped because no usable device of their platform is connected.
@@ -337,13 +410,14 @@ function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | 
     const platforms = [...new Set(noDevice.flatMap((s) => s.missing))];
     return {
       kind: 'no-device',
+      code: 'no_usable_device',
       message: `no test ran: every selected test is for a platform with no usable device connected (${platforms.join(', ')}); `
         + 'connect or boot one (each skip reason says what to do with the devices that are connected)',
     };
   }
   if (plan.skipped.length) {
     const why = opts.platform ? ` (--platform ${platform})` : `, the platform of --device ${opts.devices?.join(', ')}`;
-    return { kind: 'spec', message: `no test ran: every selected test was skipped, as none runs on ${platform}${why}` };
+    return { kind: 'spec', code: 'no_test_matched', message: `no test ran: every selected test was skipped, as none runs on ${platform}${why}` };
   }
   const filters = [
     ...(opts.tags?.length ? [`--tag ${opts.tags.join(',')}`] : []),
@@ -351,9 +425,9 @@ function nothingToRun(plan: RunPlan, opts: RunFromOptions, platform: Platform | 
     ...(plan.suite?.tags?.length || plan.suite?.exclude_tags?.length ? [`the tags of suite "${plan.suite.name}"`] : []),
   ];
   if (plan.excluded.length) {
-    return { kind: 'spec', message: `no test matches ${filters.join(' and ') || 'the tag filters'} (${plan.excluded.length} left out by tag filters)` };
+    return { kind: 'spec', code: 'no_test_matched', message: `no test matches ${filters.join(' and ') || 'the tag filters'} (${plan.excluded.length} left out by tag filters)` };
   }
-  return { kind: 'spec', message: 'no test to run: the selection holds no test' };
+  return { kind: 'spec', code: 'no_test_matched', message: 'no test to run: the selection holds no test' };
 }
 
 /** Most tests a `--last-failed` warning names; the others are counted. */
@@ -389,8 +463,74 @@ function keepLastFailed(plan: RunPlan, workspace: Workspace, last: LastFailed): 
   };
 }
 
-/** Run the tests `opts` select. See the top of this file. */
-export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
+/** The devices a pool listed, and those it never leases again. */
+export interface ListedDevices {
+  devices: DeviceInfo[];
+  quarantined: ReadonlyMap<string, string>;
+}
+
+/**
+ * Everything a run resolves before its first test asks for a device (`resolveRun`): what
+ * `runFromOptions` goes on to run, and what a dry run prints as its plan (dry-run.ts).
+ */
+export interface ResolvedRun {
+  /** Absolute. Not created here. */
+  artifactsDir: string;
+  /** Undefined when no workspace was found. */
+  workspace?: Workspace;
+  /** The plan after `--last-failed` and the tests skipped for lack of a device. Undefined when the run could not be planned. */
+  plan?: RunPlan;
+  /** The run's platform: `--platform`, else the `--device`'s. */
+  platform?: Platform;
+  /** Undefined when the models config did not load. */
+  models?: ProvidersConfig;
+  modelsSource?: ModelsConfigSource;
+  /** The limits in effect over each test's own: the flags', lowered to the user config's `limits:`. */
+  caps: { maxCostUsd?: number; timeoutS?: number; maxActions?: number; maxRunCostUsd?: number };
+  /** The same as runSuite's budget config. */
+  budget: RunBudgetConfig;
+  /** The opt-ins granted: `--allow` and the user config's `allow:`. */
+  allow: AllowName[];
+  /** The tests the run starts: the plan's selection, or none when there is a problem. */
+  tests: readonly CompiledTest[];
+  /** The run's problems so far; with any of kind `spec` or `config`, nothing runs. */
+  problems: RunProblem[];
+  /** The devices the pool listed, when it was asked and could. */
+  listed?: ListedDevices;
+  /** Why the pool could not list its devices, when it was asked and could not. */
+  listError?: string;
+  /** `--capture-network`, in a run: the capture, opened. A dry run only checks mitmdump. */
+  capture?: RunNetworkCapture;
+  /** Masks the env's secrets (its vault). */
+  scrub(text: string): string;
+  /** A debug line (scrubbed, held until the env is loaded); undefined without `deps.debug`. */
+  debug?: DebugLog;
+  /** An informational line on stdout: left out with `--quiet`, and in a dry run (its plan says it). */
+  info(text: string): void;
+}
+
+/** How `resolveRun` is asked. */
+export interface ResolveOptions {
+  /**
+   * A dry run: no informational line is printed (the plan lists what they say); the devices are
+   * listed in every case, so the plan can say for each test whether one is usable now (a run lists
+   * them only when a test needs one platform); and `--capture-network` only checks that mitmdump
+   * is there and new enough, without starting it (starting it creates the run's CA directory).
+   */
+  dryRun?: boolean;
+}
+
+/**
+ * Everything a run does before its first test asks for a device: find the workspace, load the env
+ * and the suite, plan the run, apply `--last-failed`, load the models config, skip the tests whose
+ * platform has no usable device, read the user-level `limits:` and `allow:`, and check the
+ * `--capture-network` precondition. It writes nothing to disk and leases nothing. Both
+ * `runFromOptions` and a dry run call it, so a dry run reports the problems a run would.
+ *
+ * Each problem gets its code here (error-codes.ts). The loader throws plain errors, so the stage
+ * that failed names the code (`loaderErrorCode`).
+ */
+export async function resolveRun(opts: RunFromOptions, deps: RunFromOptionsDeps, mode: ResolveOptions = {}): Promise<ResolvedRun> {
   const { stdout, stderr, env, cwd } = deps;
   const artifactsDir = path.resolve(cwd, opts.artifacts);
   const problems: RunProblem[] = [];
@@ -398,9 +538,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   // eslint-disable-next-line prefer-const -- `scrub` is used before the plan (and so the vault) is known
   let vault: SecretVault | undefined;
   const scrub = (text: string): string => (vault ? vault.scrub(text) : text);
-  /** An informational line: left out with `--quiet`. */
+  /** An informational line: left out with `--quiet`, and in a dry run. */
   const info = (text: string): void => {
-    if (!opts.quiet) stdout.write(text);
+    if (!opts.quiet && !mode.dryRun) stdout.write(text);
   };
   const emitDebug = (message: string): void => {
     try {
@@ -425,27 +565,40 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     heldDebug = undefined;
     if (deps.debug) for (const message of held) emitDebug(message);
   };
-  debug?.(`run: from ${cwd}, artifacts in ${artifactsDir}`);
+  debug?.(`run: from ${cwd}, artifacts in ${artifactsDir}${mode.dryRun ? ' (dry run: nothing is leased or written)' : ''}`);
   debug?.(`run: options ${JSON.stringify({ ...opts, ...(opts.lastFailed ? { lastFailed: `${opts.lastFailed.tests.length} tests from ${opts.lastFailed.from}` } : {}) })}`);
 
   /**
    * The devices the pool lists, and those it quarantined (a long-lived pool, the MCP server's, never
    * leases again a device whose reset failed in an earlier run); undefined when it cannot list them
-   * (each lease then says why) or the run was cancelled meanwhile (the listing is cancelled with it;
-   * runSuite then ends the run as cancelled, starting no test).
+   * (each lease then says why; `listError` keeps the reason) or the run was cancelled meanwhile (the
+   * listing is cancelled with it; runSuite then ends the run as cancelled, starting no test). Listed
+   * once, however often it is asked.
    */
-  const listDevices = async (): Promise<{ devices: DeviceInfo[]; quarantined: ReadonlyMap<string, string> } | undefined> => {
-    if (deps.signal?.aborted) return undefined;
-    try {
-      const pool = deps.pool();
-      debug?.('devices: listing the devices of the pool');
-      const devices = await pool.list(deps.signal);
-      debug?.(`devices: ${devices.length} listed${devices.length ? `: ${devices.slice(0, 12).map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}${devices.length > 12 ? ', ...' : ''}` : ''}`);
-      return { devices, quarantined: new Map(pool.quarantinedDevices?.() ?? []) };
-    } catch (err) {
-      debug?.(`devices: the pool could not list its devices: ${messageOf(err)}`);
-      return undefined;
-    }
+  let listing: Promise<ListedDevices | undefined> | undefined;
+  let listError: string | undefined;
+  const listDevices = (): Promise<ListedDevices | undefined> => {
+    listing ??= (async () => {
+      if (deps.signal?.aborted) return undefined;
+      try {
+        const pool = deps.pool();
+        debug?.('devices: listing the devices of the pool');
+        const devices = await pool.list(deps.signal);
+        debug?.(`devices: ${devices.length} listed${devices.length ? `: ${devices.slice(0, 12).map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}${devices.length > 12 ? ', ...' : ''}` : ''}`);
+        return { devices, quarantined: new Map(pool.quarantinedDevices?.() ?? []) };
+      } catch (err) {
+        debug?.(`devices: the pool could not list its devices: ${messageOf(err)}`);
+        if (!deps.signal?.aborted) listError = messageOf(err);
+        return undefined;
+      }
+    })();
+    return listing;
+  };
+
+  /** A problem of loading the tests: its code is the stage's, or what the loader's message tells apart. */
+  const loadProblem = (stage: LoadStage, err: unknown): void => {
+    const { code, message } = loaderError(stage, err);
+    problems.push({ kind: 'spec', code, message });
   };
 
   let workspace: Workspace | undefined;
@@ -457,6 +610,10 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   try {
     workspace = await findWorkspace(cwd, { home: deps.home });
     debug?.(`workspace: ${workspace.root} (tests ${workspace.testsDir}, env ${workspace.envDir}, config ${workspace.configPath ?? 'none'})`);
+  } catch (err) {
+    loadProblem('workspace', err);
+  }
+  if (workspace) {
     if (!platform && opts.devices?.length) {
       const listed = (await listDevices())?.devices ?? [];
       const platforms = new Set(opts.devices.map((id) => listed.find((d) => d.id === id)?.platform));
@@ -466,24 +623,35 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     } else if (platform) {
       debug?.(`platform: ${platform} (from --platform)`);
     }
-    plan = await planRun({
-      workspace,
-      selectors: opts.paths,
-      ...(opts.suite !== undefined ? { suite: opts.suite } : {}),
-      ...(opts.tags?.length ? { tags: opts.tags } : {}),
-      ...(opts.excludeTags?.length ? { excludeTags: opts.excludeTags } : {}),
-      ...(opts.env !== undefined ? { env: opts.env } : {}),
-      ...(platform ? { platform } : {}),
-      cwd,
-      processEnv: env,
-    });
-    // An env file that names a build but no app id takes the id from the build (only the run's
-    // platform's build when the run has one).
-    const built = withBuildAppIds(plan.env, platform ? [platform] : undefined);
-    buildNotes = built.notes;
-    plan = { ...plan, env: built.env };
-  } catch (err) {
-    problems.push({ kind: 'spec', message: messageOf(err) });
+    // In stages, the order planRun itself loads in: the env, the suite, then the tests. The stage
+    // that fails names the problem's code.
+    let loadedEnv: LoadedEnv | undefined;
+    let stage: LoadStage = 'env';
+    try {
+      loadedEnv = await resolveEnv(workspace, opts.env, { cwd, processEnv: env });
+      stage = 'suite';
+      if (opts.suite !== undefined) await loadSuite(workspace, opts.suite, cwd);
+      stage = 'plan';
+      plan = await planRun({
+        workspace,
+        selectors: opts.paths,
+        ...(opts.suite !== undefined ? { suite: opts.suite } : {}),
+        ...(opts.tags?.length ? { tags: opts.tags } : {}),
+        ...(opts.excludeTags?.length ? { excludeTags: opts.excludeTags } : {}),
+        env: loadedEnv,
+        ...(platform ? { platform } : {}),
+        cwd,
+        processEnv: env,
+      });
+      // An env file that names a build but no app id takes the id from the build (only the run's
+      // platform's build when the run has one).
+      const built = withBuildAppIds(plan.env, platform ? [platform] : undefined);
+      buildNotes = built.notes;
+      plan = { ...plan, env: built.env };
+    } catch (err) {
+      plan = undefined;
+      loadProblem(stage, err);
+    }
   }
   vault = plan?.env.vault;
   releaseDebug();
@@ -515,6 +683,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     if (running === 0) {
       problems.push({
         kind: 'spec',
+        code: 'no_test_matched',
         message: `--last-failed: none of the ${last.tests.length} tests that did not pass in the previous run (${last.from}) is left to run: `
           + `${[...(kept.outside ? [`${kept.outside} left out by the selection (paths, --suite, --tag, --exclude-tag)`] : []), ...(kept.gone.length ? [`${kept.gone.length} no longer exist`] : [])].join(', ')}`,
       });
@@ -522,6 +691,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }
 
   let models: ProvidersConfig | undefined;
+  let modelsSource: ModelsConfigSource | undefined;
   const userConfigPath = deps.userConfigPath ?? defaultUserConfigPath(env, deps.home);
   try {
     const loaded = await loadModelsConfig({
@@ -533,6 +703,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       ...(deps.home !== undefined ? { home: deps.home } : {}),
     });
     models = loaded.config;
+    modelsSource = loaded.source;
     const { source } = loaded;
     info(`models: ${source.file ? `${source.file} (${source.kind}, ${source.trusted ? 'trusted' : 'untrusted'})` : 'no config file'}\n`);
     if (debug) {
@@ -546,10 +717,17 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
         }
       }
     }
-    // Fail before any device work when the real client has no model to call.
-    if (!deps.llm) resolveRoleModel('planner', models, env);
   } catch (err) {
-    problems.push({ kind: 'config', message: messageOf(err) });
+    problems.push({ kind: 'config', code: 'models_config_invalid', message: messageOf(err) });
+  }
+  // Fail before any device work when the real client has no model to call.
+  if (models && !deps.llm) {
+    try {
+      resolveRoleModel('planner', models, env);
+    } catch (err) {
+      const message = messageOf(err);
+      problems.push({ kind: 'config', code: /^No model for role /.test(message) ? 'model_not_configured' : 'models_config_invalid', message });
+    }
   }
 
   // No run platform: a test for a platform the pool lists no usable device of is skipped like a
@@ -566,6 +744,9 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       if (noDevice.length) plan = { ...plan, selected: plan.selected.filter((t) => !skip.has(t)), skipped: [...plan.skipped, ...skipped] };
     }
   }
+  // A dry run says for each test it would start whether a device is usable now: it lists the
+  // devices also when a run would leave that to the first lease.
+  if (mode.dryRun && plan?.selected.length && !problems.length) await listDevices();
 
   for (const note of buildNotes) stderr.write(`warning: ${scrub(note)}\n`);
   if (plan && workspace) deps.onPlan?.(plan, workspace);
@@ -579,7 +760,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     limits = loaded.limits;
     debug?.(`limits: ${JSON.stringify(limits)} from ${loaded.source}`);
   } catch (err) {
-    problems.push({ kind: 'config', message: messageOf(err) });
+    problems.push({ kind: 'config', code: 'user_config_invalid', message: messageOf(err) });
   }
   const maxCostUsd = lowerOf(opts.maxCostUsd, limits.maxCostUsd);
   const timeoutS = lowerOf(opts.timeoutS, limits.timeoutS);
@@ -600,9 +781,89 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     debug?.(`allow: --allow [${(opts.allow ?? []).join(', ')}], user-level config [${fromConfig.names.join(', ')}]${fromConfig.ignored.length ? `, ${fromConfig.ignored.length} ignored` : ''}`);
     allow = mergeAllow(allow, fromConfig.names);
   } catch (err) {
-    problems.push({ kind: 'config', message: messageOf(err) });
+    problems.push({ kind: 'config', code: 'user_config_invalid', message: messageOf(err) });
   }
   if (allow.length) info(`allow: ${allow.join(', ')}\n`);
+
+  // With a spec or config problem nothing runs, and runSuite writes nothing (a configuration error).
+  let tests = problems.length || !plan || !models ? [] : plan.selected;
+  // Nothing left to run: a problem that says why (no-device 3, spec 2).
+  if (plan && models && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
+  // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
+  // run's CA exists before shards start at once.
+  let capture: RunNetworkCapture | undefined;
+  if (opts.captureNetwork && tests.length) {
+    let ready = false;
+    if (platform === 'ios') {
+      problems.push({ kind: 'config', code: 'network_capture_unavailable', message: '--capture-network works on Android devices only (an iOS simulator shares the host\'s network)' });
+    } else {
+      try {
+        if (mode.dryRun) {
+          const nc = deps.networkCapture;
+          await preflightMitmdump({
+            ...(nc?.command !== undefined ? { command: nc.command } : {}),
+            ...(nc?.commandArgs ? { commandArgs: nc.commandArgs } : {}),
+            ...(deps.signal ? { signal: deps.signal } : {}),
+          });
+        } else {
+          capture = await RunNetworkCapture.open({
+            ...deps.networkCapture,
+            env: deps.networkCapture?.env ?? env,
+            signalCleanup: null,
+            ...(deps.signal ? { signal: deps.signal } : {}),
+          });
+        }
+        ready = true;
+      } catch (err) {
+        // A cancel during the check is the run's cancel (runSuite reports it), not a config problem.
+        const cancelled = deps.signal?.aborted && (err === deps.signal.reason || (err instanceof Error && err.name === 'AbortError'));
+        if (!cancelled) problems.push({ kind: 'config', code: 'network_capture_unavailable', message: messageOf(err).split('\n')[0]! });
+      }
+    }
+    // A cancel keeps the selection: runSuite reports its tests as not started.
+    if (!ready && !(deps.signal?.aborted && !problems.length)) tests = [];
+  }
+
+  const listed = listing ? await listing : undefined;
+  return {
+    artifactsDir,
+    ...(workspace ? { workspace } : {}),
+    ...(plan ? { plan } : {}),
+    ...(platform ? { platform } : {}),
+    ...(models ? { models } : {}),
+    ...(modelsSource ? { modelsSource } : {}),
+    caps: {
+      ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+      ...(timeoutS !== undefined ? { timeoutS } : {}),
+      ...(maxActions !== undefined ? { maxActions } : {}),
+      ...(maxRunCostUsd !== undefined ? { maxRunCostUsd } : {}),
+    },
+    budget: {
+      caps: {
+        ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+        ...(timeoutS !== undefined ? { timeoutS } : {}),
+        ...(maxActions !== undefined ? { maxActionsPerTest: maxActions } : {}),
+      },
+      ...(maxRunCostUsd !== undefined ? { maxCostUsdPerRun: maxRunCostUsd } : {}),
+    },
+    allow,
+    tests,
+    problems,
+    ...(listed ? { listed } : {}),
+    ...(listError !== undefined ? { listError } : {}),
+    ...(capture ? { capture } : {}),
+    scrub,
+    ...(debug ? { debug } : {}),
+    info,
+  };
+}
+
+/** Run the tests `opts` select. See the top of this file. */
+export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsDeps): Promise<RunFromOptionsResult> {
+  const { stdout, stderr, env, cwd } = deps;
+  const resolved = await resolveRun(opts, deps);
+  const { artifactsDir, workspace, plan, platform, models, allow, tests, problems, capture, scrub, debug, info } = resolved;
+  const vault = plan?.env.vault;
 
   const app = plan?.env.app ?? {};
   const appIds = platform ? [app[platform]] : [app.android, app.ios];
@@ -816,33 +1077,6 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
     };
   };
 
-  // With a spec or config problem nothing runs, and runSuite writes nothing (a configuration error).
-  let tests = problems.length || !plan || !config ? [] : plan.selected;
-  // Nothing left to run: a problem that says why (no-device 3, spec 2).
-  if (plan && config && !problems.length && tests.length === 0) problems.push(nothingToRun(plan, opts, platform, noDevice));
-  // Opened before any lease: a missing mitmdump fails the run before a device is touched, and the
-  // run's CA exists before shards start at once.
-  let capture: RunNetworkCapture | undefined;
-  if (opts.captureNetwork && tests.length) {
-    if (platform === 'ios') {
-      problems.push({ kind: 'config', message: '--capture-network works on Android devices only (an iOS simulator shares the host\'s network)' });
-    } else {
-      try {
-        capture = await RunNetworkCapture.open({
-          ...deps.networkCapture,
-          env: deps.networkCapture?.env ?? env,
-          signalCleanup: null,
-          ...(deps.signal ? { signal: deps.signal } : {}),
-        });
-      } catch (err) {
-        // A cancel during the check is the run's cancel (runSuite reports it), not a config problem.
-        const cancelled = deps.signal?.aborted && (err === deps.signal.reason || (err instanceof Error && err.name === 'AbortError'));
-        if (!cancelled) problems.push({ kind: 'config', message: messageOf(err).split('\n')[0]! });
-      }
-    }
-    // A cancel keeps the selection: runSuite reports its tests as not started.
-    if (!capture && !(deps.signal?.aborted && !problems.length)) tests = [];
-  }
   const result = await runSuite({
     suiteName: workspace ? path.basename(workspace.root) : 'apollo',
     tests,
@@ -882,14 +1116,7 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
       };
     },
     llm,
-    budget: {
-      caps: {
-        ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
-        ...(timeoutS !== undefined ? { timeoutS } : {}),
-        ...(maxActions !== undefined ? { maxActionsPerTest: maxActions } : {}),
-      },
-      ...(maxRunCostUsd !== undefined ? { maxCostUsdPerRun: maxRunCostUsd } : {}),
-    },
+    budget: resolved.budget,
     ...(deps.signal ? { signal: deps.signal } : {}),
     artifactsDir,
     sink,
@@ -919,18 +1146,26 @@ export async function runFromOptions(opts: RunFromOptions, deps: RunFromOptionsD
   }));
 
   stdout.write(`${formatBudgetSummary(result.budget)}\n`);
-  // Warnings (a quarantined device) were printed as they happened; they are in the reports too.
-  for (const p of result.problems) if (!p.warning) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);
-  if (result.reports) {
-    stdout.write(`reports:\n  ${result.reports.junit}\n  ${result.reports.summary}\n  ${result.reports.json}\n`);
-  } else if (result.configFailed) {
-    // Said in so many words: files of an earlier run may still be in the artifacts dir.
-    stdout.write('reports: none (the run did not start, so nothing was written)\n');
+  if (deps.ending !== 'caller') {
+    // The run log's form (the MCP server's `get_run` log). Warnings (a quarantined device) were
+    // printed as they happened; they are in the reports too.
+    for (const p of result.problems) if (!p.warning) stderr.write(`problem (${p.kind}): ${scrub(p.message)}\n`);
+    stdout.write(reportLines(result));
+    if (result.cancelled) stdout.write('run cancelled\n');
+    stdout.write(`exit code ${result.exitCode}\n`);
   }
-  if (result.cancelled) stdout.write('run cancelled\n');
-  stdout.write(`exit code ${result.exitCode}\n`);
   debug?.(`run: ended with exit code ${result.exitCode}${result.cancelled ? ' (cancelled)' : ''}, ${result.problems.length} problems`);
   return { ...result, ...(workspace ? { workspace } : {}), ...(plan ? { plan } : {}), artifactsDir, scrub };
+}
+
+/**
+ * Where a run's reports are, as `apollo-run run` and the run log print it: the three paths, or that
+ * there are none because the run did not start. Empty when writing them failed (a problem says so).
+ */
+export function reportLines(result: Pick<RunSuiteResult, 'reports' | 'configFailed'>): string {
+  if (result.reports) return `reports:\n  ${result.reports.junit}\n  ${result.reports.summary}\n  ${result.reports.json}\n`;
+  // Said in so many words: files of an earlier run may still be in the artifacts dir.
+  return result.configFailed ? 'reports: none (the run did not start, so nothing was written)\n' : '';
 }
 
 function quietly(fn: () => void): void {

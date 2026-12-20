@@ -4,14 +4,33 @@
  */
 import { SignalCleanup } from '@apollo-run/devices';
 import path from 'node:path';
-import { LastFailedError, MAX_SHARDS, readLastFailed, runFromOptions, type LastFailed, type RunFromOptions } from '@apollo-run/runner';
+import {
+  LastFailedError,
+  MAX_SHARDS,
+  codedError,
+  dryRunFromOptions,
+  emptyRunPlan,
+  emptyRunResult,
+  errorCodeEntry,
+  problemExitCode,
+  readLastFailed,
+  reportLines,
+  runFromOptions,
+  runResultJson,
+  type ErrorCode,
+  type LastFailed,
+  type RunFromOptions,
+  type RunFromOptionsDeps,
+  type RunProblem,
+} from '@apollo-run/runner';
 import { MAX_RETRIES } from '@apollo-run/spec';
 import { parseAllowFlag } from './allow.js';
-import { UsageError, parseFlags, usageError } from './args.js';
+import { EXIT_USAGE, UsageError, codeLine, commandError, errorText, parseFlags, type CodedShownError } from './args.js';
 import type { CliDeps, CliPool } from './main.js';
 import { createRunOutput, type DebugLog } from './output.js';
 import { defaultCreatePool } from './pool.js';
 import { RUN_FLAGS } from './run-flags.js';
+import { formatRunPlan } from './run-plan-text.js';
 
 /** The second Ctrl-C: 128 + SIGINT. */
 export const EXIT_INTERRUPTED = 130;
@@ -20,8 +39,8 @@ export const RELEASE_ON_EXIT_MS = 2_000;
 
 /**
  * `apollo-run run`'s options: what runFromOptions takes (`paths` are the positionals), plus `--help`,
- * `--last-failed` (the CLI reads the previous summary and hands its tests to runFromOptions) and
- * `--debug` (the entry makes the debug log from it).
+ * `--last-failed` (the CLI reads the previous summary and hands its tests to runFromOptions),
+ * `--debug` (the entry makes the debug log from it), `--json` and `--dry-run`.
  */
 export interface RunOptions extends Omit<RunFromOptions, 'lastFailed'> {
   paths: string[];
@@ -30,6 +49,13 @@ export interface RunOptions extends Omit<RunFromOptions, 'lastFailed'> {
   lastFailed?: boolean;
   /** `--debug`: debug lines on stderr (APOLLO_DEBUG does the same). */
   debug?: boolean;
+  /**
+   * `--json`: stdout carries exactly one JSON document, written when the command ends: the run's
+   * result, or its plan with `--dry-run`. Everything a person reads goes to stderr.
+   */
+  json?: boolean;
+  /** `--dry-run`: resolve the run and print its plan. Nothing is leased, installed, called or written. */
+  dryRun?: boolean;
 }
 
 /** Plain decimals only: Number() would also take `0x10`, `1e-9`, `0b1`, ` 5 ` and `Infinity`. */
@@ -99,6 +125,8 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
     ...(values['last-failed'] ? { lastFailed: true } : {}),
     ...(values.quiet ? { quiet: true } : {}),
     ...(values.debug ? { debug: true } : {}),
+    ...(values.json ? { json: true } : {}),
+    ...(values['dry-run'] ? { dryRun: true } : {}),
     help: values.help ?? false,
   };
   const suite = nonEmpty('suite', values.suite);
@@ -142,41 +170,64 @@ export function parseRunArgs(args: readonly string[]): RunOptions {
 
 /**
  * `--last-failed`: the tests of the previous run that did not pass, from summary.json in the
- * artifacts dir. Reads only; the caller reports a LastFailedError as a usage error.
+ * artifacts dir. Reads only; the caller reports a LastFailedError as the error `no_previous_run`.
  */
 function previousRun(opts: RunOptions, cwd: string): Promise<LastFailed> {
   return readLastFailed(path.resolve(cwd, opts.artifacts), { strict: opts.strict, shown: path.join(opts.artifacts, 'summary.json') });
 }
 
+/** A document as `--json` prints it. */
+const jsonText = (document: unknown): string => `${JSON.stringify(document, null, 2)}\n`;
+
+/** A problem as a run's result or plan lists it: an error with its code, and whether it is only a warning. */
+type ListedProblem = CodedShownError & { warning: boolean };
+
 /**
- * Run the tests `opts` select: returns the exit code. Calls `deps.exit` on a second Ctrl-C only.
- * `debug` gets the run's debug lines (`--debug`, APOLLO_DEBUG).
+ * Run the tests `opts` select, or with `--dry-run` print the plan of that run: returns the exit
+ * code. Calls `deps.exit` on a second Ctrl-C only. `debug` gets the run's debug lines (`--debug`,
+ * APOLLO_DEBUG).
+ *
+ * What is printed, and where (openspec/specs/ci-reporting and cli-setup):
+ * - Without `--json`: the informational lines, the budget summary and the report paths (or the
+ *   plan) on stdout; progress lines, warnings, errors and the next steps on stderr.
+ * - With `--json`: stdout gets exactly one JSON document, written last: the run's result, the plan,
+ *   or the error document when there is no run to report. Every line above goes to stderr.
+ * An error is `apollo-run run: <message>` and its hint on the next line; the exit code is the
+ * process's, never a line of text.
  */
 export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugLog): Promise<number> {
   const { env, cwd } = deps;
-  const { lastFailed: wantsLastFailed, ...runOptions } = opts;
+  const { lastFailed: wantsLastFailed, json, dryRun, ...runOptions } = opts;
+  /** Where the one JSON document goes; undefined without `--json`. */
+  const jsonOut = json ? deps.stdout : undefined;
+  /** Where the lines a run prints on stdout go: stderr with `--json`. */
+  const text = json ? deps.stderr : deps.stdout;
   let lastFailed: LastFailed | undefined;
   if (wantsLastFailed) {
-    // Before anything else: a summary that cannot be used is a usage error, and nothing is written.
+    // Before anything else: a summary that cannot be used is an error, and nothing is written.
     try {
       lastFailed = await previousRun(opts, cwd);
     } catch (err) {
       if (!(err instanceof LastFailedError)) throw err;
-      return usageError(deps.stderr, 'run', err.message);
+      return commandError({ stderr: deps.stderr, json: jsonOut, debug }, 'run', codedError('no_previous_run', err.message, err.hint), EXIT_USAGE);
     }
     debug?.(`last-failed: read ${lastFailed.from}: ${lastFailed.tests.length} of ${lastFailed.total} tests did not pass${lastFailed.unfinished ? '; that run did not end' : ''}`);
     if (lastFailed.tests.length === 0) {
       // Nothing to run is not an error, and the previous reports stay as they are.
       const flaky = opts.strict ? '' : ' (a flaky test counts as passed without --strict)';
-      deps.stdout.write(
-        `last-failed: nothing to run: ${lastFailed.total === 0 ? 'the previous run had no tests' : `no test of the previous run failed${flaky}`} (${lastFailed.from})\nexit code 0\n`,
-      );
+      const message = `nothing to run: ${lastFailed.total === 0 ? 'the previous run had no tests' : `no test of the previous run failed${flaky}`} (${lastFailed.from})`;
+      text.write(`last-failed: ${message}\n`);
+      jsonOut?.write(jsonText(
+        dryRun
+          ? emptyRunPlan({ ...runOptions, lastFailed }, { message, cwd }).plan
+          : emptyRunResult({ message, artifactsDir: path.resolve(cwd, opts.artifacts), cwd }),
+      ));
       return 0;
     }
   }
   // Progress lines and the status line; every write of the run goes through it, so the status line
   // is erased before a line is printed and never ends up inside one.
-  const output = createRunOutput({ stdout: deps.stdout, stderr: deps.stderr, env, ...(opts.quiet ? { quiet: true } : {}), ...(debug ? { debug: true } : {}) });
+  const output = createRunOutput({ stdout: text, stderr: deps.stderr, env, ...(opts.quiet ? { quiet: true } : {}), ...(debug ? { debug: true } : {}) });
   const { stdout, stderr } = output;
   const createPool = deps.createPool ?? defaultCreatePool;
   const controller = new AbortController();
@@ -202,7 +253,9 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
     if (interrupts === 1) {
       // The pool's drivers stop on this signal too (driverSignals below): a step on a real device
       // does not finish, it is cut short as its device stops answering.
-      stderr.write('\napollo-run: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
+      stderr.write(dryRun
+        ? '\napollo-run: cancelling the dry run; press Ctrl-C again to exit now\n'
+        : '\napollo-run: cancelling the run (stopping the devices, writing reports); press Ctrl-C again to exit now\n');
       controller.abort(new Error('cancelled by signal'));
     } else if (interrupts === 2) {
       stderr.write('\napollo-run: exiting now\n');
@@ -228,27 +281,70 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
   // Ref'd on purpose: the run's own timers may be unref'd, and the process must not exit mid-run.
   const keepAlive = setInterval(() => {}, 60_000);
 
+  /**
+   * The end of the command on stderr: each problem that is not a warning as an error (a warning
+   * was written when it happened), and with `--debug` a line that names each one's code.
+   */
+  const reportProblems = (problems: readonly ListedProblem[], exitCodeOf: (index: number) => number | null): void => {
+    if (debug) problems.forEach((p, i) => debug(`${codeLine(p, exitCodeOf(i))}: ${p.message}`));
+    const text = errorText('run', problems.filter((p) => !p.warning));
+    if (text) stderr.write(text);
+  };
+
+  const options: RunFromOptions = { ...runOptions, ...(lastFailed ? { lastFailed } : {}) };
+  const runDeps: RunFromOptionsDeps = {
+    cwd,
+    env,
+    home: deps.home,
+    ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
+    stdout,
+    stderr,
+    // --platform: list only that platform's devices, so a broken simctl cannot fail an Android run.
+    pool: () => (pool ??= createPool({ signals: driverSignals, ...(opts.platform ? { platform: opts.platform } : {}) })),
+    ...(deps.llm ? { llm: deps.llm } : {}),
+    ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),
+    ...(debug ? { debug } : {}),
+    signal: controller.signal,
+  };
+  let exitCode: number;
+  /** The one JSON document of `--json`: written last, once the devices are released. */
+  let printed: string | undefined;
   try {
-    const result = await runFromOptions({ ...runOptions, ...(lastFailed ? { lastFailed } : {}) }, {
-      cwd,
-      env,
-      home: deps.home,
-      ...(deps.userConfigPath !== undefined ? { userConfigPath: deps.userConfigPath } : {}),
-      stdout,
-      stderr,
-      // --platform: list only that platform's devices, so a broken simctl cannot fail an Android run.
-      pool: () => (pool ??= createPool({ signals: driverSignals, ...(opts.platform ? { platform: opts.platform } : {}) })),
-      ...(deps.llm ? { llm: deps.llm } : {}),
-      ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
-      ...(deps.networkCapture ? { networkCapture: deps.networkCapture } : {}),
-      // summary.json is kept up to date while the run goes; an MCP run's is written once (runSuite).
-      liveSummary: true,
-      ...(deps.liveSummaryIntervalMs !== undefined ? { liveSummaryIntervalMs: deps.liveSummaryIntervalMs } : {}),
-      ...(output.progress ? { progress: output.progress } : {}),
-      ...(debug ? { debug } : {}),
-      signal: controller.signal,
-    });
-    return result.exitCode;
+    if (dryRun) {
+      // The run's own code up to its first device request (dryRunFromOptions): the pool is listed, never leased.
+      const dry = await dryRunFromOptions(options, runDeps);
+      const { plan } = dry;
+      exitCode = dry.exitCode;
+      if (jsonOut) printed = jsonText(plan);
+      else stdout.write(formatRunPlan(plan));
+      // The codes' own exit codes: a dry run has none of the problems whose code a run decides later.
+      reportProblems(plan.problems, (i) => errorCodeEntry(plan.problems[i]!.code as ErrorCode).exitCode);
+    } else {
+      const result = await runFromOptions(options, {
+        ...runDeps,
+        ...(deps.testOptions ? { testOptions: deps.testOptions } : {}),
+        // summary.json is kept up to date while the run goes; an MCP run's is written once (runSuite).
+        liveSummary: true,
+        ...(deps.liveSummaryIntervalMs !== undefined ? { liveSummaryIntervalMs: deps.liveSummaryIntervalMs } : {}),
+        ...(output.progress ? { progress: output.progress } : {}),
+        // The run's end is printed here, in the CLI's form; the MCP server keeps the run log's.
+        ending: 'caller',
+      });
+      exitCode = result.exitCode;
+      // The result `--json` prints; the text below is a view of it (its problems, its next steps).
+      const doc = runResultJson(result, { cwd, strict: opts.strict });
+      if (jsonOut) printed = jsonText(doc);
+      const reports = reportLines(result);
+      if (reports) stdout.write(reports);
+      // The run's own problems first, then why a stopped run stopped (the result adds those).
+      const own: readonly RunProblem[] = result.problems;
+      reportProblems(doc.problems, (i) => {
+        const p = own[i];
+        return p ? (p.warning ? null : p.exitCode ?? problemExitCode(p.kind)) : errorCodeEntry(doc.problems[i]!.code as ErrorCode).exitCode;
+      });
+      // Where to look next, after a run that did not pass and wrote its reports.
+      if (!opts.quiet) for (const line of doc.next) stderr.write(`${line}\n`);
+    }
   } finally {
     output.close();
     clearInterval(keepAlive);
@@ -260,4 +356,6 @@ export async function runCommand(opts: RunOptions, deps: CliDeps, debug?: DebugL
     deps.signals.off('SIGINT', onSignal);
     deps.signals.off('SIGTERM', onSignal);
   }
+  if (printed !== undefined) deps.stdout.write(printed);
+  return exitCode;
 }

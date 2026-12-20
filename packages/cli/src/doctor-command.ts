@@ -7,7 +7,7 @@
 import type { Platform } from '@apollo-run/devices';
 import type { Env } from '@apollo-run/providers';
 import type { DoctorCheck, DoctorOptions, DoctorReport, DoctorStatus } from '@apollo-run/runner';
-import { EXIT_USAGE, UsageError, parseFlags, usageError } from './args.js';
+import { EXIT_USAGE, UsageError, commandError, parseFlags, usageError, wantsJson } from './args.js';
 import { DOCTOR_USAGE } from './help.js';
 
 export { DOCTOR_USAGE };
@@ -51,6 +51,8 @@ export function formatReport(report: DoctorReport): string {
 }
 
 export async function doctorCommand(args: readonly string[], deps: DoctorCommandDeps): Promise<number> {
+  // With --json stdout is one JSON document, also for an error: the report, or the error document.
+  const json = wantsJson(args) ? deps.stdout : undefined;
   let values: { platform?: string; json?: boolean; debug?: boolean; help?: boolean };
   try {
     ({ values } = parseFlags({
@@ -61,14 +63,14 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
     }));
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
-    return usageError(deps.stderr, 'doctor', err.message);
+    return usageError(deps.stderr, 'doctor', err.message, 'doctor', json);
   }
   if (values.help) {
     deps.stdout.write(DOCTOR_USAGE);
     return 0;
   }
   if (values.platform !== undefined && values.platform !== 'android' && values.platform !== 'ios') {
-    return usageError(deps.stderr, 'doctor', `--platform must be android or ios, got "${values.platform}"`);
+    return usageError(deps.stderr, 'doctor', `--platform must be android or ios, got "${values.platform}"`, 'doctor', json);
   }
   const platform = values.platform as Platform | undefined;
   // Loaded here, after the flags are checked: a usage error does not wait for the runner.
@@ -86,8 +88,9 @@ export async function doctorCommand(args: readonly string[], deps: DoctorCommand
       ...(deps.debug ? { debug: deps.debug } : {}),
     });
   } catch (err) {
-    deps.stderr.write(`apollo-run doctor: the checks could not run: ${err instanceof Error ? err.message : String(err)}\n`);
-    return EXIT_USAGE;
+    const { codedError } = await import('@apollo-run/runner/error-codes');
+    const error = codedError('doctor_failed', `the checks could not run: ${err instanceof Error ? err.message : String(err)}`);
+    return commandError({ stderr: deps.stderr, json, debug: deps.debug }, 'doctor', error, EXIT_USAGE);
   }
   deps.debug?.(`doctor: ${report.checks.length} checks: ${report.counts.ok} ok, ${report.counts.warn} warn, ${report.counts.fail} fail, ${report.counts.skip} skipped`);
   deps.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : formatReport(report));

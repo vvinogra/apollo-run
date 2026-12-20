@@ -46,8 +46,9 @@ and with `--strict` the `flaky` ones.
 
 **A run whose configuration fails writes nothing.** No `summary.json`, `junit.xml` or `summary.md`,
 no artifacts directory, and nothing is deleted: reports of an earlier run stay as they were. The
-problem is on stderr and the exit code is 2. Configuration is everything checked before the first
-test asks for a device:
+problem is on stderr (and, with `--json`, in the result on stdout) and the exit code is 2.
+`apollo-run run --dry-run` reports the same problems without starting anything. Configuration is
+everything checked before the first test asks for a device:
 
 - the workspace, and the test selection: paths, `--suite`, `--tag`, `--exclude-tag`, `--env`, and
   the test, flow, suite and env files they name;
@@ -58,7 +59,8 @@ test asks for a device:
 
 So after exit code 2, do not read `summary.json`: if one is there, it is an earlier run's (with
 its `junit.xml` and `summary.md`, all three untouched). In CI, check the exit code first, or that
-the file exists in a fresh checkout.
+the file exists in a fresh checkout, or read the result of `apollo-run run --json`, whose `reports`
+is null when the run wrote none.
 
 Two cases that look similar are not configuration errors, and do write the reports: every selected
 test was skipped because no usable device of its platform is connected (exit 3, the tests are
@@ -315,6 +317,10 @@ The schema, the runner's TypeScript types and this page's field lists come from 
 (`packages/runner/src/summary-schema.ts`). Tests fail when the checked-in schema is not what the
 model generates, and validate the summaries the runner produces against the file.
 
+The documents the CLI prints with `--json` have schemas in the same two places
+(`run-result.v1.schema.json`, `run-plan.v1.schema.json`, `cli-error.v1.schema.json`):
+[machine-readable-output.md](machine-readable-output.md).
+
 `summary.json` has no `$schema` key. `schemaVersion` already names the schema
 (`summary.v<schemaVersion>.schema.json`), and a `$schema` value would be a URL frozen into every
 report ever written, with no address the project controls to keep it valid.
@@ -353,3 +359,11 @@ Added to version 2 since it was first published, each as an addition under the r
 `apollo-run doctor --json`, and the MCP server's `diagnose_setup` tool, return a report that follows the
 same rule: `schemaVersion` is its first key, `1` for the current shape (`checks`, `ok`, `counts`;
 `diagnose_setup` adds `next`). New fields and new checks keep the version.
+
+## What the CLI prints
+
+`summary.json` is a file every run writes. What `apollo-run run --json`, `run --dry-run --json`,
+`list --json`, `devices --json` and `doctor --json` print on stdout, and the error codes, are on
+their own page: [machine-readable-output.md](machine-readable-output.md). The result of
+`run --json` is the short form of this file: the outcome, the totals, only the tests that did not
+pass, and the problems with a stable `code` each (a problem here has a `kind`, which is coarser).

@@ -613,6 +613,12 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
         return response
     }
     
+    /// apollo-run: settle and observe in one call. Not implemented on iOS yet: the capability is not
+    /// advertised, so the host polls GetRawScreenshot instead (and falls back on UNIMPLEMENTED).
+    nonisolated func observeWhenStable(request: APObserveWhenStableRequest, context: GRPCCore.ServerContext) async throws -> APObserveWhenStableResponse {
+        throw RPCError(code: .unimplemented, message: "ObserveWhenStable is not implemented on iOS")
+    }
+
     /// Get raw screenshot bytes (no base64 encoding).
     ///
     /// Optimized for comparison-only scenarios like stability checking where base64
@@ -622,12 +628,6 @@ final class DriverServiceImpl: APDriverService.SimpleServiceProtocol {
     /// - Eliminates base64 encoding on device (~10-20ms per screenshot)
     /// - Reduces gRPC transfer size by ~33%
     /// - Eliminates base64 decoding on client (~30-50ms per screenshot)
-    /// apollo-run: settle and observe in one call. Not implemented on iOS yet: the capability is not
-    /// advertised, so the host polls GetRawScreenshot instead (and falls back on UNIMPLEMENTED).
-    nonisolated func observeWhenStable(request: APObserveWhenStableRequest, context: GRPCCore.ServerContext) async throws -> APObserveWhenStableResponse {
-        throw RPCError(code: .unimplemented, message: "ObserveWhenStable is not implemented on iOS")
-    }
-
     nonisolated func getRawScreenshot(request: APGetRawScreenshotRequest, context: GRPCCore.ServerContext) async throws -> APRawScreenshotResponse {
         let quality = request.hasQuality ? Int(request.quality) : Self.defaultScreenshotQuality
         

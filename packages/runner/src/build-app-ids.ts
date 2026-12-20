@@ -16,9 +16,9 @@ const readIds = new Map<string, string>();
  * The id in the build at `file`, read only from a regular file (an `.apk` or `.ipa`) or, on iOS, a
  * directory (an `.app`): a FIFO, socket or device could block the read forever.
  */
-function cachedAppIdOfBuild(platform: Platform, file: string): string {
+function cachedAppIdOfBuild(platform: Platform, file: string): string | undefined {
   const st = statSync(file, { throwIfNoEntry: false });
-  if (!st) throw new Error(`${file} not found`);
+  if (!st) return undefined;
   if (!st.isFile() && !(platform === 'ios' && st.isDirectory())) throw new Error(`${file} is not a build file`);
   const key = `${platform}\0${file}\0${st.size}\0${st.mtimeMs}`;
   let id = readIds.get(key);
@@ -44,7 +44,8 @@ export function withBuildAppIds(env: LoadedEnv, platforms: readonly Platform[] =
     const file = env.appFile?.[platform];
     if (!file || env.app[platform]) continue;
     try {
-      app = { ...(app ?? env.app), [platform]: cachedAppIdOfBuild(platform, file) };
+      const id = cachedAppIdOfBuild(platform, file);
+      if (id !== undefined) app = { ...(app ?? env.app), [platform]: id };
     } catch (err) {
       notes.push(`app.${platform} is not set and could not be read from app_file.${platform}: ${messageOf(err)}`);
     }

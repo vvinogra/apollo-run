@@ -29,16 +29,15 @@ test('withBuildAppIds: an env with app_file and no app id takes the id from the 
   assert.equal(withBuildAppIds(given).env, given, 'an env that names its id is returned as it is');
 });
 
-test('withBuildAppIds: an unreadable build leaves the id unset and says why', async (t) => {
+test('withBuildAppIds: an unreadable build leaves the id unset and says why; a missing one says nothing', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'apollo-build-ids-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const apk = path.join(dir, 'app.apk');
   await writeFile(apk, 'not a zip');
   const out = withBuildAppIds({ ...emptyEnv(), appFile: { android: apk, ios: path.join(dir, 'missing.app') } });
   assert.deepEqual(out.env.app, {});
-  assert.equal(out.notes.length, 2);
+  assert.equal(out.notes.length, 1, out.notes.join('\n'));
   assert.match(out.notes[0]!, /^app\.android is not set and could not be read from app_file\.android: /);
-  assert.match(out.notes[1]!, /^app\.ios is not set and could not be read from app_file\.ios: .*not found/);
 });
 
 test('withBuildAppIds: only the platforms asked for are read; a FIFO is refused, not opened', async (t) => {

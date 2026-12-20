@@ -108,8 +108,9 @@ export function permissionsAction(intent: PermissionsIntent): PermissionsAction 
 
 /**
  * Turn a planner intent plus the groundings of its targets (in `targetsOf(intent)` order) into
- * the actions to perform, in order. Usually one; `input_text` with a target taps the field first.
- * Throws GroundingError when a needed target was not found or the screen size is unknown.
+ * the actions to perform, in order. Usually one; `input_text` with a target taps the field first,
+ * unless the grounded field already has the focus: that tap would only move the cursor and cost
+ * an action. Throws GroundingError when a needed target was not found or the screen size is unknown.
  */
 export function intentToAction(intent: ActionIntent, grounding: readonly TargetGrounding[], observation: Observation): StepAction[] {
   const point = (i: number): Point => {
@@ -122,7 +123,9 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
     case 'long_press': return [{ type: 'long_press', target: point(0), ...(intent.durationMs !== undefined ? { durationMs: intent.durationMs } : {}) }];
     case 'input_text': {
       const type: DriverAction = { type: 'input_text', text: intent.text, ...(intent.clear !== undefined ? { clear: intent.clear } : {}) };
-      return intent.target ? [{ type: 'tap', target: point(0) }, type] : [type];
+      if (!intent.target) return [type];
+      const field = nodeOf(grounding[0]);
+      return field?.focused && field.editable ? [type] : [{ type: 'tap', target: point(0) }, type];
     }
     case 'erase_text': return [{ type: 'erase_text', ...(intent.count !== undefined ? { count: intent.count } : {}) }];
     case 'swipe': {

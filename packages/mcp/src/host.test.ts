@@ -676,6 +676,7 @@ test('host-agent: act judges the foreground on a fresh observation before it per
   ];
   for (const [front, pattern] of cases) {
     app.foreground = SHOP_APP;
+    app.focused = undefined; // a focused field is typed into without the tap
     const before = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
     app.hooks.afterPerform = (a, action) => {
       if (action.type === 'tap') a.foreground = front;
@@ -686,6 +687,16 @@ test('host-agent: act judges the foreground on a fresh observation before it per
     assert.match(acted.out.error ?? '', pattern);
   }
   assert.equal(app.performed.filter((a) => a.type === 'input_text').length, typed, 'nothing was typed');
+
+  // The field already has the focus: no tap, so one observation fewer and one device action.
+  app.foreground = SHOP_APP;
+  app.focused = 'email';
+  const focused = await call<Observed>(w, 'observe', { session, includeScreenshot: false });
+  const observesBefore = app.observes;
+  const typedFocused = await call<Acted>(w, 'act', { session, action: { type: 'input_text', text: 'x', target: { index: indexOf(focused.out.observation.elements, 'hint="Email"') } } });
+  assert.deepEqual(typedFocused.out.performed.map((p) => p.split(' ')[0]), ['input_text']);
+  assert.equal(app.observes - observesBefore, 1);
+  assert.equal(app.fields.email, `${EMAIL}x`);
 
   // With leave-app, acting outside the app is allowed.
   const free = await world(t, {}, { userConfig: 'allow: [leave-app]\n' });

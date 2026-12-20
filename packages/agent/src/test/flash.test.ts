@@ -162,6 +162,22 @@ test('intentToAction covers drag, pinch, wait and pass-through actions', () => {
   assert.throws(() => intentToAction({ type: 'tap', target: { description: 'a', index: null } }, [{ kind: 'not_found', reason: 'gone' }], obs), /not found: gone/);
 });
 
+test('input_text taps its field first unless the field already has the focus', () => {
+  const bounds = { x: 0, y: 400, width: 1080, height: 120 };
+  const field = (extra: Partial<UiNode>) => node({ index: 4, role: 'android.widget.EditText', editable: true, bounds, ...extra });
+  const typed = { type: 'input_text', text: 'ana', clear: true } as const;
+  const intent = { type: 'input_text', text: 'ana', clear: true, target: { description: 'the Name field', index: 4 } } as const;
+  const on = (n: UiNode) => [{ kind: 'planner-index' as const, point: { x: 540, y: 460 }, index: 4, node: n }];
+  assert.deepEqual(intentToAction(intent, on(field({})), observation([])), [{ type: 'tap', target: { x: 540, y: 460 } }, typed]);
+  assert.deepEqual(intentToAction(intent, on(field({ focused: true })), observation([])), [typed]);
+  // A focused element that takes no text (a focused button) still gets the tap.
+  assert.deepEqual(intentToAction(intent, on(field({ focused: true, editable: false })), observation([])), [{ type: 'tap', target: { x: 540, y: 460 } }, typed]);
+  // A field found by a point alone carries no focus state: tapped as before.
+  const point = [{ kind: 'point' as const, point: { x: 540, y: 460 }, normalized: { x: 0.5, y: 0.2 }, reason: '' }];
+  assert.deepEqual(intentToAction(intent, point, observation([])), [{ type: 'tap', target: { x: 540, y: 460 } }, typed]);
+  assert.throws(() => intentToAction(intent, [{ kind: 'not_found', reason: 'gone' }], observation([])), /not found: gone/);
+});
+
 test('abort during a wait ends the step as aborted', async () => {
   const controller = new AbortController();
   const { llm } = fakeLlm({ planner: [act({ type: 'wait', seconds: 30 })] });

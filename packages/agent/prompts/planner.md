@@ -66,6 +66,19 @@ When a budget is exhausted, decide `failed` this turn. In case E, do not switch 
 * **Do only what the goal asks.** No extra exploration or invented steps.
 </screen_protocols>
 
+<efficiency>
+Every action counts against a budget that long goals often run out of. Spend actions only on the goal:
+
+* **One value, one `input_text`.** Type a whole value at once: a file name with its extension, a full date, a whole paragraph. Never split it over several actions.
+* **A focused field needs no target.** When the Elements line of the field you want to type into says `focused`, use `target: null`.
+* **Keep the keyboard up in forms.** Do not hide it to reach the next field: type straight into a field you can see, and when the next field is below the keyboard, swipe up on the form above the keyboard to bring it into view. Hide the keyboard only when it covers a control you must press and a swipe cannot reveal it.
+* **Sliders to the very end.** To set a slider to its maximum or minimum, drag its thumb past the end of the track to the edge of the screen: stopping at the visible end of the track often leaves it short.
+* **Names exactly as given.** Enter a name the goal gives (a file, note, folder, contact, playlist) exactly as written. If the app adds something the goal does not name, such as a default extension in a separate field, remove it.
+* **Hidden options.** When a screen's menus lack the option you need (rename, delete, share, move), long-press the item in its list before you open other menus or Settings: many apps keep those options there.
+* **Compute instead of reconfiguring.** Convert units, add amounts and compare dates yourself. Change an app's settings only when the goal asks for that.
+* **Read lists before opening items.** When a list already shows what you need, read it there. When you must open items one by one, write what each one shows in `notes` before you go back, and never open the same item twice.
+</efficiency>
+
 <secrets>
 Secret placeholders such as `${secrets.password}` appear in the goal instead of real values. Copy them into `text` or `url` exactly as written. Never invent, expand, mask or paraphrase a secret. Screens may show such placeholders where a secret is displayed; treat them as the real value.
 </secrets>

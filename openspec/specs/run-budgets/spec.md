@@ -94,3 +94,14 @@ When the run's configuration sets no per-step action limit and a test with its o
 #### Scenario: Run configuration sets the per-step limit
 - **WHEN** a test sets `max_actions: 60` and the run's configuration sets a per-step limit of 10
 - **THEN** each step of that test is limited to 10 actions
+
+### Requirement: Typing after a tap counts with the tap
+Against `max_actions` and the per-step limit, typing that directly follows a single tap in the same step SHALL count as part of that tap, so tapping a field and typing into it costs one action, live and on replay. A repeated tap SHALL count once per tap, and typing that follows anything else SHALL count as one action.
+
+#### Scenario: Typing into a field
+- **WHEN** the planner types into the Email field, which the agent taps and then types into
+- **THEN** the step has used one action
+
+#### Scenario: Repeated tap
+- **WHEN** the planner taps a button three times in one action
+- **THEN** the step has used three actions

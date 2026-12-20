@@ -8,8 +8,26 @@ import type { StepAction } from './index.js';
 export const DEFAULT_MAX_NO_CHANGE = 4;
 export const DEFAULT_MAX_REPEATS = 4;
 
-/** Device actions one step action stands for: each tap of a repeat counts (as for `maxActions`). */
+/** Device actions one step action stands for: each tap of a repeat counts. */
 export const deviceActionCount = (a: StepAction): number => (a.type === 'tap' ? Math.max(1, a.repeat ?? 1) : 1);
+
+/**
+ * What `action` costs against `maxActions` when `prev` was the step's action before it: typing right
+ * after a single tap counts with that tap, so tapping a field and typing into it is one action (as
+ * AndroidWorld counts its own agents' steps); any other action costs its deviceActionCount.
+ */
+export const actionCost = (action: StepAction, prev: StepAction | undefined): number =>
+  action.type === 'input_text' && prev?.type === 'tap' && (prev.repeat ?? 1) <= 1 ? 0 : deviceActionCount(action);
+
+/** What `actions`, in order after `prev`, cost against `maxActions` (actionCost). */
+export function actionsCost(actions: readonly StepAction[], prev?: StepAction): number {
+  let cost = 0;
+  for (const action of actions) {
+    cost += actionCost(action, prev);
+    prev = action;
+  }
+  return cost;
+}
 
 /**
  * Roles of progress indicators, as the hierarchy parser normalises them (`progress_bar`, iOS

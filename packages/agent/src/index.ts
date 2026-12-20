@@ -89,6 +89,8 @@ export {
 export { ground, grounderMessage, grounderReplyFor, grounderSystemPrompt, toGrounding, GrounderReply, type GroundInput, type GroundResult, type Grounding, type GroundingIntent } from './grounder.js';
 export { centerOf, normalizedToPoint, resolveIndex, GroundingError, NORMALIZED_MAX, type ScreenSize } from './grounding-converter.js';
 export {
+  actionCost,
+  actionsCost,
   deviceActionCount,
   flashPolicy,
   intentToAction,

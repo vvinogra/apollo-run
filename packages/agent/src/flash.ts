@@ -21,11 +21,11 @@ import { keyboardTop } from './keyboard.js';
 import { validateTarget } from './validator.js';
 import { verify, type VerifierAction } from './verifier.js';
 import { checkContextOptions, fitGrounderPrompt, fitPlannerPrompt, fitVerifierPrompt, type ContextOptions, type ContextReduction, type HistoryTurn } from './context.js';
-import { changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
+import { actionCost, actionsCost, changesOnlyPixels, deviceActionCount, NoProgressGuard, screenFingerprint, type ProgressOptions, type Stuck } from './progress.js';
 import { MIN_SCRUBBABLE_SECRET_LENGTH } from '@apollo-run/spec';
 import { scrubEvents, secretsForStep, type ScrubEventsOptions, type StepSecretsSource } from './secrets.js';
 
-export { deviceActionCount };
+export { actionCost, actionsCost, deviceActionCount };
 
 /** Fraction of the scrolled region kept clear at each end of a swipe, so it never starts on a system edge. */
 export const SWIPE_MARGIN = 0.2;
@@ -796,6 +796,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
   const guard = input.progress === false ? undefined : new NoProgressGuard(input.progress);
   checkContextOptions(input.context);
   let used = 0;
+  /** The step's last device action, for actionCost: typing right after a tap counts with the tap. */
+  let lastAction: StepAction | undefined;
   /** Set once the no-progress guard tripped: the planner's next turn may only give a verdict. */
   let stuck: Stuck | undefined;
   let previous: Observation | undefined;
@@ -997,9 +999,9 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
         input.onEvent?.({ type: 'action-failed', intent, error: err.message, cause: 'grounding' });
         continue; // plan again, on the latest screen
       }
-      const needed = steps.reduce((n, a) => n + deviceActionCount(a), 0);
+      const needed = actionsCost(steps, lastAction);
       if (used + needed > maxActions) {
-        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} device action(s) and ${maxActions - used} are left`, 'max-actions');
+        return result('failed', `max actions (${maxActions}) reached: ${intent.type} needs ${needed} action(s) and ${maxActions - used} are left`, 'max-actions');
       }
       const node = nodeOf(groundings[0]);
       const done: StepAction[] = [];
@@ -1008,7 +1010,8 @@ export async function runFlashStep(input: FlashStepInput): Promise<StepResult> {
       let failed: StepAction | undefined;
       for (const action of steps) {
         input.onEvent?.({ type: 'act', action });
-        used += deviceActionCount(action);
+        used += actionCost(action, lastAction);
+        lastAction = action;
         /** Set once the action is handed to the driver: from then on part of it may have run. */
         let sent = false;
         try {

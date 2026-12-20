@@ -325,7 +325,7 @@ test('replayed actions count toward max-actions; an entry needing more than is l
     cache: { store: store2, appVersion: '1' }, budgetConfig: { caps: { maxActionsPerTest: 2 } },
   });
   assert.equal(r2.res.steps[0]!.replay!.status, 'miss');
-  assert.match(r2.res.steps[0]!.replay!.reason!, /needs 3 device action\(s\) and 2 are left/);
+  assert.match(r2.res.steps[0]!.replay!.reason!, /needs 3 action\(s\) and 2 are left/);
   assert.equal(r2.res.status, 'passed', r2.res.message);
   assert.equal(r2.res.actionsUsed, 1);
 });

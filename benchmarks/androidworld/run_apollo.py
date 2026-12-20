@@ -66,18 +66,28 @@ _SEED = flags.DEFINE_integer('seed', 30, 'Seed for task parameters (AndroidWorld
 _APOLLO_BIN = flags.DEFINE_string(
     'apollo_bin', str(_REPO_ROOT / 'packages/cli/dist/bin.js'), 'The apollo CLI entry (bin.js).'
 )
-_MODEL = flags.DEFINE_string('model', 'anthropic/claude-sonnet-5-5', 'apollo model for every role.')
-_MODELS_FILE = flags.DEFINE_string('models_file', None, 'A full apollo models config; overrides --model.')
+_MODEL = flags.DEFINE_string('model', 'anthropic/claude-sonnet-5-5', 'apollo model for every role without its own.')
+_ROLE_MODELS = {
+    role: flags.DEFINE_string(f'{role}_model', None, f'apollo model for the {role} role only (default: --model).')
+    for role in ('planner', 'grounder', 'verifier')
+}
+_MODELS_FILE = flags.DEFINE_string(
+    'models_file', None, 'A full apollo models config; overrides --model and the per-role model flags.')
 _PROFILE = flags.DEFINE_enum('profile', 'flash', ['flash', 'pro'], 'apollo agent profile.')
 _STEP_FACTOR = flags.DEFINE_float(
     'step_factor', 10.0, 'Action budget = complexity * step_factor (AndroidWorld default: 10).'
 )
 # A flat $1 stopped the long multi-item tasks (60 actions at about $0.02 each) before their action cap.
-_COST_PER_ACTION_USD = 0.05
 _MIN_TASK_COST_USD = 1.0
+_COST_PER_ACTION = flags.DEFINE_float(
+    'cost_per_action_usd', 0.05,
+    'Default cost cap per allowed action of a task (Sonnet 5.5 for every role spends about $0.03 an '
+    'action; raise it for a pricier model, e.g. 0.10 with an Opus planner).',
+    lower_bound=0.01,
+)
 _MAX_COST_PER_TASK = flags.DEFINE_float(
     'max_cost_usd_per_task', None,
-    f'apollo cost cap per task (default: ${_COST_PER_ACTION_USD:.2f} per allowed action, at least '
+    f'apollo cost cap per task (default: --cost_per_action_usd per allowed action, at least '
     f'${_MIN_TASK_COST_USD:.0f}).',
     lower_bound=0.05,
 )
@@ -233,11 +243,44 @@ def _apollo_summary(artifacts: pathlib.Path) -> dict:
   }
 
 
+# apollo's model id: provider/model (packages/providers ModelId), here without spaces or YAML specials.
+_MODEL_ID_RE = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._:@/+-]+$')
+
+
+def _role_models() -> dict[str, str]:
+  """The per-role models given on the command line, checked; empty when none."""
+  roles = {role: flag.value for role, flag in _ROLE_MODELS.items() if flag.value}
+  for name, model in [('model', _MODEL.value), *((f'{r}_model', m) for r, m in roles.items())]:
+    if not _MODEL_ID_RE.match(model):
+      raise app.UsageError(f'--{name} must look like provider/model, got {model!r}')
+  if roles and _MODELS_FILE.value:
+    raise app.UsageError('give per-role models in the roles section of --models_file, not with '
+                         + ', '.join(f'--{r}_model' for r in roles))
+  return roles
+
+
+def _models_yaml(default: str, roles: dict[str, str]) -> str:
+  """The apollo models config the harness writes when no --models_file is given."""
+  # 120 s per call: 60 s planner calls timed out now and then and ended the task.
+  lines = ['models:', f'  default: {json.dumps(default)}', '  timeoutMs: 120000', '  retry: { maxAttempts: 3 }']
+  if roles:
+    lines.append('  roles:')
+    lines += [f'    {role}: {{ model: {json.dumps(model)} }}' for role, model in roles.items()]
+  return '\n'.join(lines) + '\n'
+
+
+def _models_label(roles: dict[str, str]) -> str:
+  """Which models a run used, for results.jsonl and summary.md."""
+  if _MODELS_FILE.value:
+    return f'models file {pathlib.Path(_MODELS_FILE.value).name}'
+  return ', '.join([_MODEL.value, *(f'{role}: {model}' for role, model in roles.items())])
+
+
 def _task_cost_cap(max_actions: int) -> float:
   """One task's cost cap: --max_cost_usd_per_task, or a price per allowed action (at least $1)."""
   if _MAX_COST_PER_TASK.value is not None:
     return _MAX_COST_PER_TASK.value
-  return max(_MIN_TASK_COST_USD, round(_COST_PER_ACTION_USD * max_actions, 2))
+  return max(_MIN_TASK_COST_USD, round(_COST_PER_ACTION.value * max_actions, 2))
 
 
 # Step errors that are the agent's own doing, though apollo reports them like infrastructure errors.
@@ -725,12 +768,13 @@ def _main() -> None:
   out = pathlib.Path(_OUTPUT_DIR.value).resolve()
   out.mkdir(parents=True, exist_ok=True)
   models = out / 'models.yaml'
+  roles = _role_models()
   if _MODELS_FILE.value:
     shutil.copyfile(_MODELS_FILE.value, models)
   else:
-    # 120 s per call: 60 s planner calls timed out now and then and ended the task.
-    models.write_text(f'models:\n  default: {_MODEL.value}\n  timeoutMs: 120000\n  retry: {{ maxAttempts: 3 }}\n',
-                      encoding='utf-8')
+    models.write_text(_models_yaml(_MODEL.value, roles), encoding='utf-8')
+  label = _models_label(roles)
+  print(f'Models: {label}', flush=True)
 
   env = env_launcher.load_and_setup_env(
       console_port=_CONSOLE_PORT.value,
@@ -759,7 +803,7 @@ def _main() -> None:
     _keep_app_snapshots(serial, refresh_copy=False)  # Puts the saved app data back after a cold boot.
     _skip_opentracks_intro(serial)
     _keep_app_snapshots(serial, refresh_copy=True)
-    _run_episodes(env, serial, suite, names, out, models, done, total_cost)
+    _run_episodes(env, serial, suite, names, out, models, label, done, total_cost)
   except DeviceLostError as e:
     _write_summary(out)
     raise SystemExit(f'Stopping: {e}. Restart the emulator and run the same command again to resume.') from e
@@ -778,7 +822,7 @@ def _main() -> None:
 
 
 def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, models: pathlib.Path,
-                  done: set[tuple[str, int]], total_cost: float) -> None:
+                  models_label: str, done: set[tuple[str, int]], total_cost: float) -> None:
   from android_world import constants
   from android_world.task_evals.information_retrieval import information_retrieval
 
@@ -798,7 +842,7 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
         return
       task_type = suite[name]
       seed = _instance_seed(name, instance)
-      record = {'task': name, 'instance': instance, 'seed': seed}
+      record = {'task': name, 'instance': instance, 'seed': seed, 'models': models_label}
       task = None
       try:
         # As AndroidWorld's suite_utils._instantiate_task does it.
@@ -917,6 +961,9 @@ def _write_summary(out: pathlib.Path) -> None:
     lines.append(f'- Action tasks: {sum(r["success"] for r in other) / len(other):.1%} of {len(other)}')
   if ir:
     lines.append(f'- Information-retrieval tasks: {sum(r["success"] for r in ir) / len(ir):.1%} of {len(ir)}')
+  used = sorted({r['models'] for r in rows if r.get('models')})
+  if used:
+    lines.append(f'- Models: {"; ".join(used)}')
   lines += [f'- Harness errors: {errors}', f'- LLM cost: ${cost:.2f}', '',
             '| Task | Result | apollo | Actions cap | Cost | Note |', '|---|---|---|---|---|---|']
   for r in rows:

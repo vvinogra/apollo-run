@@ -467,25 +467,94 @@ def _forwarder_alive(env, wait_s: float = 1.5) -> bool:
   return after > before
 
 
+# Android's title for the forwarder's "keeps stopping" or "isn't responding" dialog.
+_FORWARDER_ERROR_WINDOW = re.compile(r'Application (?:Error|Not Responding): ' + re.escape(_FORWARDER) + r'\b')
+
+
+def _forwarder_error_shown(serial: str) -> bool:
+  """True if Android shows the forwarder's crash or not-responding dialog."""
+  code, out, _ = _adb_shell(serial, 'dumpsys', 'window', 'windows')
+  return code == 0 and bool(_FORWARDER_ERROR_WINDOW.search(out))
+
+
+def _close_forwarder_error(serial: str) -> bool:
+  """Closes the forwarder's crash dialog if it is shown. True if one was shown.
+
+  The dialog covers the app the task is scored on, and AndroidWorld's element list then reads it
+  (BrowserMaze scored 0 under it although the page said "Success!"). Only the forwarder's own dialog
+  is closed: another app's crash is part of what the agent left behind.
+  """
+  if not _forwarder_error_shown(serial):
+    return False
+  print('  a11y: the forwarder crashed; closing its dialog', flush=True)
+  _adb(serial, 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS')
+  for _ in range(4):
+    time.sleep(0.5)
+    if not _forwarder_error_shown(serial):
+      return True
+  # Back goes to the dialog only while it has the focus, so check that first.
+  code, out, _ = _adb_shell(serial, 'dumpsys', 'window')
+  focus = next((line for line in out.splitlines() if 'mCurrentFocus' in line), '')
+  if code == 0 and _FORWARDER_ERROR_WINDOW.search(focus):
+    _adb(serial, 'input', 'keyevent', 'KEYCODE_BACK')
+    time.sleep(0.5)
+  if _forwarder_error_shown(serial):
+    print('  a11y: the forwarder\'s crash dialog is still shown', flush=True)
+  return True
+
+
+def _restart_forwarder(serial: str, port: int) -> None:
+  """Starts the forwarder in a new process and points it at the wrapper's gRPC port.
+
+  While apollo's driver held UiAutomation, Android unbound the forwarder but kept its process, and
+  a thread of that unbound instance later crashes the whole process (a NullPointerException in
+  AccessibilityForwarder's init lambda). A rebind inside the same process could so die moments after
+  it looked fine. Stopping the process first leaves nothing of the old instance; Android drops a
+  stopped service from the enabled list, so it is enabled again here.
+  """
+  _adb(serial, 'am', 'force-stop', _FORWARDER)
+  _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', '""')
+  _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
+  _adb(serial, 'settings', 'put', 'secure', 'accessibility_enabled', '1')
+  time.sleep(1.0)
+  _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.SET_GRPC',
+       '--ei', 'port', str(port), '-n', _FORWARDER_FLAGS)
+  _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
+       '-n', _FORWARDER_FLAGS)
+
+
+# A forwarder counts as back once it sent new trees in this many 1-second windows in a row.
+_FORWARDER_STEADY_CHECKS = 3
+
+
+def _forwarder_steady(env, serial: str) -> bool:
+  """True if the forwarder keeps sending trees for a few seconds and has not crashed."""
+  for _ in range(_FORWARDER_STEADY_CHECKS):
+    if not _forwarder_alive(env, wait_s=1.0):
+      return False
+  return not _forwarder_error_shown(serial)
+
+
 def _ensure_a11y(env, serial: str) -> str:
-  """Makes sure AndroidWorld's accessibility forwarder sees the screen again before scoring.
+  """Makes sure AndroidWorld's accessibility forwarder sees the screen again.
 
   While apollo's driver held UiAutomation, Android unbound the other accessibility services, the
-  forwarder included, and AndroidWorld's element list then comes back empty: checks that read the
-  screen (such as ClockStopWatchRunning) fail although the task was done. Rebind the forwarder
-  and point it at the wrapper's gRPC port again, the way android_env starts it, but without
-  android_env's full re-initialisation: that also runs `svc wifi enable` and so undoes tasks
-  such as SystemWifiTurnOff before they are scored.
+  forwarder included, and AndroidWorld's element list then comes back empty or stale: checks that
+  read the screen (ClockTimerEntry, ClockStopWatchPausedVerify, BrowserMaze) fail although the task
+  was done. A forwarder that still sends trees is no proof either: the unbound instance can crash
+  the process moments later. So the forwarder always starts again in a new process, the way
+  android_env starts it, but without android_env's full re-initialisation: that also runs
+  `svc wifi enable` and so undoes tasks such as SystemWifiTurnOff before they are scored.
 
-  Returns 'ok' (it still worked), 'rebound', or 'full_refresh' (the light way failed).
+  Returns 'restarted', 'restarted after crash' (its crash dialog was shown and closed), or
+  'full_refresh' (two restarts did not bring it back).
   """
-  # The driver's process holds UiAutomation until it is gone; rebinding before that is undone.
+  # The driver's process holds UiAutomation until it is gone; a restart before that is undone.
   for _ in range(20):
     if not _adb(serial, 'pidof', 'app.apollo.android'):
       break
     time.sleep(0.5)
-  if _forwarder_alive(env):
-    return 'ok'
+  crashed = _close_forwarder_error(serial)
   # pylint: disable=protected-access
   port = None
   try:
@@ -494,21 +563,23 @@ def _ensure_a11y(env, serial: str) -> str:
     pass
   # pylint: enable=protected-access
   if port is not None:
-    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', '""')
-    _adb(serial, 'settings', 'put', 'secure', 'enabled_accessibility_services', _FORWARDER_SERVICE)
-    _adb(serial, 'settings', 'put', 'secure', 'accessibility_enabled', '1')
-    time.sleep(1.0)
-    _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.SET_GRPC',
-         '--ei', 'port', str(port), '-n', _FORWARDER_FLAGS)
-    _adb(serial, 'am', 'broadcast', '-a', 'accessibility_forwarder.intent.action.ENABLE_ACCESSIBILITY_TREE_LOGS',
-         '-n', _FORWARDER_FLAGS)
-    for _ in range(8):
-      if _forwarder_alive(env, wait_s=1.0):
-        return 'rebound'
-  print('  a11y: forwarder did not come back after the rebind; falling back to a full refresh', flush=True)
+    for _ in range(2):
+      _restart_forwarder(serial, port)
+      for _ in range(8):
+        if _forwarder_alive(env, wait_s=1.0):
+          break
+      if _forwarder_steady(env, serial):
+        return 'restarted after crash' if crashed else 'restarted'
+      crashed = _close_forwarder_error(serial) or crashed
+  print('  a11y: the forwarder did not come back after a restart; falling back to a full refresh', flush=True)
   env.controller.refresh_env()
   time.sleep(2.0)
   return 'full_refresh'
+
+
+def _scored_blind(env, serial: str) -> bool:
+  """True if the forwarder crashed or went silent by the time a task was scored."""
+  return _forwarder_error_shown(serial) or not _forwarder_alive(env, wait_s=1.0)
 
 
 class DeviceLostError(RuntimeError):
@@ -944,6 +1015,12 @@ def _run_episodes(env, serial: str, suite, names: list[str], out: pathlib.Path, 
           record['answer'] = answer
           env.interaction_cache = answer or ''
         score = float(task.is_successful(env))
+        if score != 1.0 and _scored_blind(env, serial):
+          # The forwarder died while AndroidWorld read the screen, so the check saw an empty or old
+          # element list. Nothing has changed on the device since: score it again with a working one.
+          record['first_success'] = score
+          record['a11y_rescored'] = _ensure_a11y(env, serial)
+          score = float(task.is_successful(env))
         record['success'] = score
         if _AGENT.value == 'apollo' and score != 1.0:
           infra = _apollo_infra_error(record)

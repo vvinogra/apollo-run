@@ -8,6 +8,9 @@ import { z } from 'zod';
  * validation in the tests. Every field has a description: it is the schema's, and the text of
  * docs/summary-json.md.
  *
+ * A field added after `schemaVersion` 2 first shipped is optional in the model (`state`,
+ * `totals.notFinished`), so a summary written before it still validates; the runner always writes it.
+ *
  * Compatibility (openspec/specs/ci-reporting, "summary.json schema"): a change that only adds
  * keeps `schemaVersion`: a new field (readers ignore fields they do not know, and the schema does
  * not forbid them), or a new value of a field typed as a plain string here (`type`, `reason`,
@@ -82,7 +85,8 @@ const Test = z
       .describe(
         'What decided the status. For `failed`: `assertion`, `stuck`, `verifier`, `max-actions` or `step`. '
         + 'For `error`: the `reason` (`timeout`, `budget`, `setup`, `cancelled`, `infra`), else `assertion` (an assert could not be evaluated) or `error`. '
-        + 'For `skipped`: `budget`, `cancelled` or `aborted` (the run stopped before the test started), or `platform` '
+        + 'For `skipped`: `budget`, `cancelled` or `aborted` (the run stopped before the test started), `not-finished` '
+        + '(the run was still going when the file was written: only while `state` is `running`), or `platform` '
         + '(skipped for its platform: the run\'s excludes it, or no usable device of it is connected; `message` says why). Null for `passed` and `flaky`. New values may be added.',
       ),
     reason: z
@@ -141,11 +145,19 @@ export const RunSummary = z
     schemaVersion: z
       .literal(SUMMARY_SCHEMA_VERSION)
       .describe('The version of this format. A change that only adds fields or values keeps it; a change that breaks a reader increases it.'),
+    state: z
+      .enum(['running', 'done'])
+      .optional()
+      .describe(
+        'Whether the run had ended when the file was written. `running`: it was still going; the file is rewritten as each test finishes, `outcome` and `exitCode` are null, '
+        + 'and the tests without a result yet are listed as `skipped` with type `not-finished`. A run that was killed leaves its last such file. '
+        + '`done`: the run ended, and this is its final summary. In every file `apollo-run run` writes.',
+      ),
     outcome: z
       .enum(['passed', 'failed', 'config_error', 'infra_error', 'stopped'])
       .nullable()
       .describe(
-        'The run\'s outcome, the name of `exitCode`: `passed` (0), `failed` (1), `config_error` (2), `infra_error` (3), `stopped` (4). Null when the writer did not know it. '
+        'The run\'s outcome, the name of `exitCode`: `passed` (0), `failed` (1), `config_error` (2), `infra_error` (3), `stopped` (4). Null while `state` is `running`, and when the writer did not know it. '
         + 'A run whose configuration fails before its first test writes no summary at all, so `config_error` is rare in a file. A failure to write the reports themselves is not counted.',
       ),
     exitCode: z
@@ -153,14 +165,14 @@ export const RunSummary = z
       .nullable()
       .describe(
         'The exit code of `apollo-run run`: 0 every test passed, 1 a test failed, 2 a usage or configuration error, 3 an infrastructure error (a device, driver, install or provider), '
-        + '4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null when the writer did not know it.',
+        + '4 the run was stopped (its cost limit, or a cancel). When several apply, the first of 2, 4, 3, 1 wins. Null while `state` is `running`, and when the writer did not know it.',
       ),
     suiteName: z.string().describe('The run\'s name: the name of the workspace directory.'),
     startedAt: z.iso
       .datetime({ precision: 0 })
       .nullable()
       .describe('When the run started: ISO 8601, UTC, to the second (`2026-12-20T09:30:00Z`). Null when the writer had no valid time.'),
-    durationMs: z.number().nullable().describe('How long the run took, in milliseconds. Null when the writer had no finite number.'),
+    durationMs: z.number().nullable().describe('How long the run took, in milliseconds (so far, while `state` is `running`). Null when the writer had no finite number.'),
     totals: z
       .strictObject({
         tests: count().describe('Every test listed in `tests`: `passed` + `failed` + `errors` + `skipped`.'),
@@ -168,14 +180,22 @@ export const RunSummary = z
         flaky: count().describe('Of the passed tests, those that failed first and passed on a retry.'),
         failed: count().describe('Tests with status `failed`.'),
         errors: count().describe('Tests with status `error`.'),
-        skipped: count().describe('Tests with status `skipped`: those the run did not start (they make the exit code 4) and the `platformSkipped` ones.'),
+        skipped: count().describe('Tests with status `skipped`: those the run did not start (they make the exit code 4), the `notFinished` ones and the `platformSkipped` ones.'),
         platformSkipped: count().describe('Of the skipped tests, those skipped for their platform. They never change the exit code.'),
+        notFinished: count()
+          .optional()
+          .describe('Of the skipped tests, those with type `not-finished`: without a result yet when the file was written. 0 once `state` is `done`. In every file `apollo-run run` writes.'),
       })
       .describe('How many tests ended how.'),
-    costUsd: z.number().describe('The tests\' model spend in USD: the sum of their `costUsd`.'),
+    costUsd: z.number().describe('The tests\' model spend in USD: the sum of their `costUsd` (of the tests that have finished, while `state` is `running`).'),
     cache: Cache.nullable().describe('The tests\' replay-cache counts, summed. Null when no test read the cache.'),
     timings: Timings.nullable().describe('Where the run\'s time went per action phase, summed over its tests. Null when no test reported any.'),
-    tests: z.array(Test).describe('The tests in suite order, then the tests the run did not start, then the tests skipped for their platform.'),
+    tests: z
+      .array(Test)
+      .describe(
+        'The tests that have a result, in suite order; then the tests the run did not start; then, while `state` is `running`, the tests not finished yet; '
+        + 'then the tests skipped for their platform. Every test of the run is in every file of the run.',
+      ),
     problems: z
       .array(Problem)
       .describe('The run\'s problems, in the order they were found: the run\'s own first, then each test\'s in suite order. Empty when there were none.'),
@@ -190,8 +210,9 @@ export const RunSummary = z
       .describe('The run\'s spend against its cost limit. In every file `apollo-run run` writes.'),
   })
   .describe(
-    'The machine-readable summary of one `apollo-run run`, written as `summary.json` in the artifacts directory when the run ends '
-    + '(a run whose configuration fails before its first test writes nothing).',
+    'The machine-readable summary of one `apollo-run run`, written as `summary.json` in the artifacts directory: when the run starts its first test, '
+    + 'again as each test finishes (`state` is `running`), and when the run ends (`state` is `done`). Each write replaces the file whole. '
+    + 'A run whose configuration fails before its first test writes nothing.',
   );
 
 /** `summary.json`: the run as data. Every field comes from the same input as the other reports. */

@@ -1,0 +1,103 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { PLATFORM_SKIP_TYPE, SUMMARY_JSON_FILE } from './reports.js';
+import { SUMMARY_SCHEMA_VERSION } from './summary-schema.js';
+
+/**
+ * `apollo-run run --last-failed` (openspec/specs/ci-reporting, "Rerun the tests that did not
+ * pass"): which tests of the previous run to run again, read from the `summary.json` it left in
+ * the artifacts dir.
+ *
+ * A test did not pass when its status is `failed` or `error`, `flaky` with `--strict` (a flaky test
+ * fails a strict run), or `skipped` for any reason but its platform: a test a killed run never
+ * finished (`not-finished`, in a summary whose `state` is still `running`) and one a stopped run
+ * did not start (`budget`, `cancelled`, `aborted`). A test skipped for its platform did not fail.
+ *
+ * Nothing is kept beside the summary: the rerun writes its own, so the next `--last-failed` reads
+ * what still does not pass.
+ */
+
+/** One test of the previous run that did not pass. */
+export interface LastFailedTest {
+  id: string;
+  /** The test file relative to the workspace root, as the summary has it; null when it has none. */
+  file: string | null;
+  status: string;
+  type: string | null;
+}
+
+export interface LastFailed {
+  /** The summary that was read, as given (`shown`, else its path). */
+  from: string;
+  /** How many tests the previous run listed. */
+  total: number;
+  /** The previous run did not end (`state: running`): it was killed, or is still going. */
+  unfinished: boolean;
+  /** The tests that did not pass, in the summary's order. */
+  tests: LastFailedTest[];
+}
+
+/** The previous summary cannot be used: its message says which file and what to do. A usage error. */
+export class LastFailedError extends Error {
+  override readonly name = 'LastFailedError';
+}
+
+const AGAIN = 'run the tests once without --last-failed to write a new one';
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+/** Whether a summary's test is run again by `--last-failed`. */
+export function didNotPass(test: { status: string; type?: string | null }, strict: boolean): boolean {
+  if (test.status === 'failed' || test.status === 'error') return true;
+  if (test.status === 'flaky') return strict;
+  return test.status === 'skipped' && test.type !== PLATFORM_SKIP_TYPE;
+}
+
+/**
+ * The tests of the previous run that did not pass, from `summary.json` in `artifactsDir`. Throws a
+ * LastFailedError when there is none, it cannot be read, it is not JSON, it is not a summary, or
+ * its `schemaVersion` is not this version's. Reads only what it needs of each test (`id`, `status`,
+ * `type`, `file`), so a summary with fields added later is still read. `shown` is how messages name
+ * the file (default: its path). Writes nothing.
+ */
+export async function readLastFailed(artifactsDir: string, options: { strict?: boolean; shown?: string } = {}): Promise<LastFailed> {
+  const file = path.join(artifactsDir, SUMMARY_JSON_FILE);
+  const from = options.shown ?? file;
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new LastFailedError(
+        `--last-failed needs the previous run's summary, and there is no ${from}: run the tests once without --last-failed, or give the previous run's directory with --artifacts`,
+      );
+    }
+    throw new LastFailedError(`--last-failed cannot read ${from}: ${messageOf(err)}`);
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    throw new LastFailedError(`--last-failed cannot use ${from}: it is not valid JSON; ${AGAIN}`);
+  }
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
+    throw new LastFailedError(`--last-failed cannot use ${from}: it is not a run summary; ${AGAIN}`);
+  }
+  const summary = doc as { schemaVersion?: unknown; state?: unknown; tests?: unknown };
+  if (summary.schemaVersion !== SUMMARY_SCHEMA_VERSION) {
+    const has = summary.schemaVersion === undefined ? 'no schemaVersion' : `schemaVersion ${JSON.stringify(summary.schemaVersion)}`;
+    throw new LastFailedError(
+      `--last-failed cannot use ${from}: it has ${has} and this apollo-run reads schemaVersion ${SUMMARY_SCHEMA_VERSION} (another version wrote it); ${AGAIN}`,
+    );
+  }
+  if (!Array.isArray(summary.tests)) throw new LastFailedError(`--last-failed cannot use ${from}: it has no list of tests; ${AGAIN}`);
+  const tests: LastFailedTest[] = [];
+  for (const [i, raw] of (summary.tests as unknown[]).entries()) {
+    const t = raw as { id?: unknown; status?: unknown; type?: unknown; file?: unknown } | null;
+    if (typeof t !== 'object' || t === null || typeof t.id !== 'string' || t.id === '' || typeof t.status !== 'string') {
+      throw new LastFailedError(`--last-failed cannot use ${from}: tests[${i}] has no id or status; ${AGAIN}`);
+    }
+    const test: LastFailedTest = { id: t.id, file: typeof t.file === 'string' ? t.file : null, status: t.status, type: typeof t.type === 'string' ? t.type : null };
+    if (didNotPass(test, options.strict ?? false)) tests.push(test);
+  }
+  return { from, total: summary.tests.length, unfinished: summary.state === 'running', tests };
+}

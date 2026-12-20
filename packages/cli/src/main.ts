@@ -14,6 +14,7 @@ import type { DoctorOptions, DoctorReport, RunFromOptionsDeps, SuiteTestOptions 
 import type { CompiledTest } from '@apollo-run/spec';
 import { EXIT_USAGE, UsageError, closest, didYouMean, parseFlags, usageError, wantsHelp, type Output } from './args.js';
 import { COMMANDS, HELP_TOPIC_NAMES, ISSUES_URL, MCP_SUBCOMMANDS, USAGE, commandHelp, helpPage, type Command } from './help.js';
+import { createDebugLog, debugRequested, type DebugLog } from './output.js';
 import { RUN_FLAGS } from './run-flags.js';
 
 export { EXIT_USAGE, UsageError, type Output };
@@ -55,6 +56,8 @@ export interface CliDeps {
   testOptions?: Partial<SuiteTestOptions>;
   /** RunNetworkCapture options for `--capture-network` (tests: a fake mitmdump). */
   networkCapture?: RunFromOptionsDeps['networkCapture'];
+  /** Least time between two writes of summary.json while a run goes (tests: 0, a write after every test). Default: the runner's. */
+  liveSummaryIntervalMs?: number;
   /**
    * `apollo-run mcp serve`: runs the MCP server on stdio, looking for the workspace from `cwd`. The
    * server owns the process from then on and exits it itself, so the default never resolves.
@@ -104,11 +107,38 @@ export function cliVersion(): string {
   }
 }
 
-/** What bin.ts prints when `main` rejects (a bug, not a usage error). Returns the exit code. */
-export function unexpectedError(err: unknown, stderr: Output): number {
-  stderr.write(`apollo-run: unexpected error: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\nPlease report it: ${ISSUES_URL}\n`);
+/** An error's stack trace and those of its causes (`--debug`). */
+function stackOf(err: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = err;
+  for (let depth = 0; current !== undefined && current !== null && depth < 5; depth++) {
+    const text = current instanceof Error ? (current.stack ?? `${current.name}: ${current.message}`) : String(current);
+    parts.push(depth === 0 ? text : `Caused by: ${text}`);
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return parts.join('\n');
+}
+
+/**
+ * What bin.ts prints when `main` rejects (a bug, not a usage error): the error's message and how to
+ * get its stack trace, or with `debug` (`--debug`, `APOLLO_DEBUG=1`) the stack trace and its causes.
+ * Returns the exit code.
+ */
+export function unexpectedError(err: unknown, stderr: Output, opts: { debug?: boolean } = {}): number {
+  if (opts.debug) {
+    stderr.write(`apollo-run: unexpected error: ${stackOf(err)}\nPlease report it: ${ISSUES_URL}\n`);
+    return EXIT_USAGE;
+  }
+  const message = err instanceof Error ? `${err.name && err.name !== 'Error' ? `${err.name}: ` : ''}${err.message}` : String(err);
+  stderr.write(
+    `apollo-run: unexpected error: ${message}\n` +
+      `Run it again with --debug (or APOLLO_DEBUG=1) for the stack trace, and please report it: ${ISSUES_URL}\n`,
+  );
   return EXIT_USAGE;
 }
+
+/** Whether this invocation asked for debug output: bin.ts needs it for an error `main` did not catch. */
+export { debugRequested };
 
 const isCommand = (name: string): name is Command => (COMMANDS as readonly string[]).includes(name);
 
@@ -133,7 +163,11 @@ function helpCommand(args: readonly string[], deps: CliDeps): number {
 /** The CLI entry: returns the exit code. Never calls process.exit, except through `deps.exit` on a second Ctrl-C. */
 export async function main(argv: readonly string[], overrides: Partial<CliDeps> = {}): Promise<number> {
   const deps: CliDeps = { ...defaultDeps(), ...overrides };
-  const [command, ...rest] = argv;
+  // `--debug` may come before the command (`apollo-run --debug doctor`); after it, the command's own flags take it.
+  let args = argv;
+  while (args[0] === '--debug') args = args.slice(1);
+  const debug: DebugLog | undefined = debugRequested(argv, deps.env) ? createDebugLog(deps.stderr) : undefined;
+  const [command, ...rest] = args;
   if (command === undefined) {
     deps.stderr.write(USAGE);
     return EXIT_USAGE;
@@ -159,10 +193,13 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     deps.stdout.write(commandHelp(command, rest) ?? USAGE);
     return 0;
   }
+  debug?.(`apollo-run ${cliVersion()} (node ${process.version}, ${process.platform} ${process.arch}): ${command}, from ${deps.cwd}`);
+  const withDebug = debug ? { debug } : {};
   if (command === 'mcp') {
     // Loaded on demand: `apollo-run run` does not need the MCP server and its SDK.
     const { CLI_BIN, mcpCommand } = await import('./mcp-command.js');
     return mcpCommand(rest, {
+      ...withDebug,
       cwd: deps.cwd,
       home: deps.home,
       env: deps.env,
@@ -177,6 +214,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
   if (command === 'report') {
     const { reportCommand } = await import('./report-command.js');
     return reportCommand(rest, {
+      ...withDebug,
       cwd: deps.cwd,
       stdout: deps.stdout,
       stderr: deps.stderr,
@@ -186,18 +224,29 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
   }
   if (command === 'list') {
     const { listCommand } = await import('./list-command.js');
-    return listCommand(rest, { cwd: deps.cwd, home: deps.home, stdout: deps.stdout, stderr: deps.stderr });
+    return listCommand(rest, { ...withDebug, cwd: deps.cwd, home: deps.home, stdout: deps.stdout, stderr: deps.stderr });
   }
   if (command === 'devices') {
     const { devicesCommand } = await import('./list-command.js');
     return devicesCommand(rest, {
+      ...withDebug,
       stdout: deps.stdout,
       stderr: deps.stderr,
       listDevices: async (platform) => {
         // The device drivers load here, once the flags are known to be fine.
-        const { SignalCleanup, defaultCreatePool } = await import('./pool.js');
-        const createPool = deps.createPool ?? defaultCreatePool;
-        const pool = createPool({ signals: new SignalCleanup(deps.signals, () => {}), ...(platform ? { platform } : {}) });
+        const { SignalCleanup, defaultCreatePool, defaultRunner } = await import('./pool.js');
+        const poolOptions = { signals: new SignalCleanup(deps.signals, () => {}), ...(platform ? { platform } : {}) };
+        let pool: CliPool;
+        if (deps.createPool) {
+          pool = deps.createPool(poolOptions);
+        } else if (debug) {
+          // The listing's adb commands are logged as they run; the iOS tools are named (they are not traced).
+          const { tracedRunner } = await import('@apollo-run/runner');
+          pool = defaultCreatePool({ ...poolOptions, adbRun: tracedRunner(defaultRunner, debug, 'devices ran') });
+          if (platform !== 'android') debug('devices: iOS simulators come from "xcrun simctl list devices --json", real devices from "xcrun devicectl list devices" (once the device runner is built)');
+        } else {
+          pool = defaultCreatePool(poolOptions);
+        }
         try {
           return await pool.list();
         } finally {
@@ -208,6 +257,7 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
   }
   if (command === 'doctor' || command === 'init') {
     const common = {
+      ...withDebug,
       cwd: deps.cwd,
       home: deps.home,
       env: deps.env,
@@ -234,5 +284,5 @@ export async function main(argv: readonly string[], overrides: Partial<CliDeps> 
     return usageError(deps.stderr, 'run', err.message);
   }
   const { runCommand } = await import('./run-command.js');
-  return runCommand(opts, deps);
+  return runCommand(opts, deps, debug);
 }

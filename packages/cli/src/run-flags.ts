@@ -26,5 +26,8 @@ export const RUN_FLAGS = {
   'capture-network': { type: 'boolean' },
   allow: { type: 'string', multiple: true },
   'record-video': { type: 'boolean' },
+  'last-failed': { type: 'boolean' },
+  quiet: { type: 'boolean', short: 'q' },
+  debug: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const satisfies NonNullable<ParseArgsConfig['options']>;

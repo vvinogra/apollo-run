@@ -185,14 +185,38 @@ test('every message starts with apollo-run: no "apollo:" prefix and no "apollo <
   }
 });
 
-test('an unexpected error is reported under the same prefix, with where to report it', () => {
+test('an unexpected error is reported under the same prefix: its message, how to get the stack trace and where to report it', () => {
   const stderr = new Capture();
   assert.equal(unexpectedError(new Error('boom'), stderr), 2);
-  assert.match(stderr.text, /^apollo-run: unexpected error: Error: boom\n/);
-  assert.ok(stderr.text.endsWith(`\nPlease report it: ${ISSUES_URL}\n`));
+  assert.equal(
+    stderr.text,
+    `apollo-run: unexpected error: boom\nRun it again with --debug (or APOLLO_DEBUG=1) for the stack trace, and please report it: ${ISSUES_URL}\n`,
+  );
+  assert.doesNotMatch(stderr.text, /\n\s+at /, 'no stack frame without --debug');
+  // An error of another kind keeps its name; a value that is not an error is printed as it is.
+  const typed = new Capture();
+  unexpectedError(new TypeError('x is not a function'), typed);
+  assert.match(typed.text, /^apollo-run: unexpected error: TypeError: x is not a function\n/);
   const text = new Capture();
   unexpectedError('just a string', text);
-  assert.match(text.text, /^apollo-run: unexpected error: just a string\n/);
+  assert.match(text.text, /^apollo-run: unexpected error: just a string\nRun it again with --debug /);
+});
+
+test('with --debug or APOLLO_DEBUG an unexpected error prints its stack trace and its causes', () => {
+  const stderr = new Capture();
+  const cause = new RangeError('the root cause');
+  assert.equal(unexpectedError(new Error('boom', { cause }), stderr, { debug: true }), 2);
+  assert.match(stderr.text, /^apollo-run: unexpected error: Error: boom\n\s+at /);
+  assert.match(stderr.text, /\nCaused by: RangeError: the root cause\n\s+at /);
+  assert.ok(stderr.text.endsWith(`\nPlease report it: ${ISSUES_URL}\n`));
+  assert.doesNotMatch(stderr.text, /Run it again with --debug/);
+  const text = new Capture();
+  unexpectedError('just a string', text, { debug: true });
+  assert.equal(text.text, `apollo-run: unexpected error: just a string\nPlease report it: ${ISSUES_URL}\n`);
+  // debug: false is the default.
+  const plain = new Capture();
+  unexpectedError(new Error('boom'), plain, { debug: false });
+  assert.doesNotMatch(plain.text, /\n\s+at /);
 });
 
 // ---- 4. Help structure ----
@@ -233,8 +257,18 @@ test('apollo-run run --help is a page for run only: usage, flags, examples, envi
   assert.match(RUN_USAGE, /^Usage: apollo-run run \[paths\.\.\.\] \[options\]\n/);
   assert.doesNotMatch(RUN_USAGE, /^Commands:$/m);
   assert.doesNotMatch(RUN_USAGE, /apollo-run (init|doctor|mcp) /, 'no other command\'s usage');
-  for (const flag of Object.keys(RUN_FLAGS)) assert.match(RUN_USAGE, new RegExp(`^ {2}(-h, )?--${flag}[ |]`, 'm'), `--${flag} is documented`);
-  for (const [, flag] of RUN_USAGE.matchAll(/^ {2}(?:-h, )?--([a-z-]+)/gm)) assert.ok(Object.hasOwn(RUN_FLAGS, flag!), `--${flag} exists`);
+  for (const flag of Object.keys(RUN_FLAGS)) assert.match(RUN_USAGE, new RegExp(`^ {2}(-[a-z], )?--${flag}[ |]`, 'm'), `--${flag} is documented`);
+  for (const [, flag] of RUN_USAGE.matchAll(/^ {2}(?:-[a-z], )?--([a-z-]+)/gm)) assert.ok(Object.hasOwn(RUN_FLAGS, flag!), `--${flag} exists`);
+  // A short form in the help is the flag's own.
+  for (const [, short, flag] of RUN_USAGE.matchAll(/^ {2}-([a-z]), --([a-z-]+)/gm)) {
+    assert.equal((RUN_FLAGS as Record<string, { short?: string }>)[flag!]?.short, short, `-${short} is --${flag}`);
+  }
+  assert.match(RUN_USAGE, /^ {2}-q, --quiet /m);
+  // --last-failed: what it reruns, that the rerun replaces the reports, and an example.
+  assert.match(RUN_USAGE, /^ {2}--last-failed +Only the tests that did not pass in the previous run, read from summary\.json/m);
+  assert.match(RUN_USAGE, /so the next --last-failed reruns\s+what still does not pass/);
+  assert.ok(examples(RUN_USAGE).some((l) => l.startsWith('  apollo-run run --last-failed')), 'an example uses --last-failed');
+  assert.match(RUN_USAGE, /^While the tests run, stderr gets one line when a test starts, is retried and finishes$/m);
   const shown = examples(RUN_USAGE).filter((l) => l.startsWith('  apollo-run run'));
   assert.ok(shown.length >= 4 && shown.length <= 6, `4 to 6 examples, got ${shown.length}`);
   assert.ok(RUN_USAGE.includes(ENVIRONMENT_HELP), 'the Environment section');
@@ -267,6 +301,27 @@ test('every command has its own help page with examples: <command> --help, -h an
   assert.deepEqual(await cli(['mcp', 'help']), { code: 0, out: MCP_USAGE, err: '' });
   assert.deepEqual(await cli(['mcp', 'help', 'install']), { code: 0, out: MCP_INSTALL_USAGE, err: '' });
   assert.deepEqual(await cli(['mcp', '--help', 'uninstall']), { code: 0, out: MCP_UNINSTALL_USAGE, err: '' });
+});
+
+test('--debug is documented on every command\'s page, in the short help and with APOLLO_DEBUG in the Environment section', async () => {
+  for (const [command, page] of PAGES) {
+    const name = command.join(' ');
+    if (name === 'mcp') {
+      assert.match(page, /Every\s+subcommand takes --debug/, 'mcp lists it for its subcommands');
+      continue;
+    }
+    assert.match(page, /^ {2}--debug +\S/m, `${name}: --debug is in the options`);
+    assert.match(page, /^ {2}--debug [^]*?APOLLO_DEBUG=1/m, `${name}: and names APOLLO_DEBUG`);
+    if (name !== 'run') assert.match(page.split('\n\n')[0]!, /\[--debug\]/, `${name}: and in the usage line`);
+    // The flag parses on every command: only its page is printed here, so nothing runs.
+    assert.deepEqual(await cli([...command, '--debug', '--help']), { code: 0, out: page, err: '' }, `${name} --debug --help`);
+    assert.deepEqual(await cli(['--debug', ...command, '--help']), { code: 0, out: page, err: '' }, `--debug ${name} --help`);
+  }
+  assert.match(USAGE, /^ {2}--debug +With any command: diagnostic lines on stderr/m);
+  assert.match(ENVIRONMENT_HELP, /^ {2}APOLLO_DEBUG +Set to 1 for what --debug gives, on any command/m);
+  assert.match(ENVIRONMENT_SUMMARY, /^ {2}APOLLO_DEBUG +Set to 1 for debug lines on stderr \(as --debug\)$/m);
+  const docs = readFileSync(path.join(REPO, 'docs/how-it-works.md'), 'utf8');
+  assert.match(docs, /^\| `APOLLO_DEBUG=1` \| What `--debug` gives, on any command/m, 'and in the docs table of public variables');
 });
 
 test('the help for list, devices and doctor mentions --json', () => {
@@ -314,7 +369,8 @@ test('Environment: the public variables of docs/how-it-works.md, the provider ke
   }
   // Nothing in the help that the docs do not call public.
   for (const [name] of ENVIRONMENT_HELP.matchAll(/APOLLO_[A-Z0-9_]+/g)) assert.ok(table.includes(name.replace(/_$/, '')), `${name} is documented`);
-  for (const name of ['APOLLO_MODEL', 'APOLLO_MODEL_<ROLE>', 'APOLLO_LLM_TIMEOUT_MS', 'APOLLO_TRUSTED_CREDENTIAL_ENVS', 'APOLLO_ANDROID_DRIVER_APK', 'APOLLO_IOS_RUNNER_APP', 'APOLLO_IOS_DEVICE_XCTESTRUN', 'APOLLO_ALLOW_UNVERIFIED_HELPERS', 'ANTHROPIC_API_KEY', 'XDG_CONFIG_HOME']) {
+  assert.ok(documented.includes('APOLLO_DEBUG'), 'APOLLO_DEBUG is a public variable');
+  for (const name of ['APOLLO_MODEL', 'APOLLO_MODEL_<ROLE>', 'APOLLO_LLM_TIMEOUT_MS', 'APOLLO_TRUSTED_CREDENTIAL_ENVS', 'APOLLO_ANDROID_DRIVER_APK', 'APOLLO_IOS_RUNNER_APP', 'APOLLO_IOS_DEVICE_XCTESTRUN', 'APOLLO_ALLOW_UNVERIFIED_HELPERS', 'APOLLO_DEBUG', 'ANTHROPIC_API_KEY', 'XDG_CONFIG_HOME']) {
     assert.ok(ENVIRONMENT_SUMMARY.includes(name), `${name} is in the short Environment section`);
   }
   assert.ok(USAGE.includes(ENVIRONMENT_SUMMARY));
@@ -420,7 +476,22 @@ test('--version, --help and usage errors work with no other package installed', 
     [['mcp', 'instal'], 'apollo-run mcp: unknown subcommand "instal". Did you mean "install"?\nRun "apollo-run mcp --help" for usage.\n'],
   ];
   for (const [args, err] of usage) assert.deepEqual(await light(args), { code: 2, out: '', err }, args.join(' '));
-  // The check itself: a command that does need the runner fails here, as an unexpected error.
+  // --debug is checked without loading anything more: a mistyped flag next to it is still two lines.
+  assert.deepEqual(await light(['--debug', 'doctor', '--jsno']), {
+    code: 2,
+    out: '',
+    err: (await light(['doctor', '--jsno', '--debug'])).err,
+  });
+  assert.match((await light(['doctor', '--jsno', '--debug'])).err, /^debug: \+\d+\.\d{3}s apollo-run 9\.8\.7 .*\napollo-run doctor: unknown option "--jsno"\. Did you mean "--json"\?\nRun "apollo-run doctor --help" for usage\.\n$/);
+  // The check itself: a command that does need the runner fails here, as an unexpected error:
+  // its message and how to get the stack trace, and the stack trace with --debug or APOLLO_DEBUG.
   const needsRunner = await light(['run', '--profile', 'max']);
   assert.match(needsRunner.err, /^apollo-run: unexpected error: .*Cannot find package '@apollo-run\//);
+  assert.match(needsRunner.err, /\nRun it again with --debug \(or APOLLO_DEBUG=1\) for the stack trace, and please report it: /);
+  assert.doesNotMatch(needsRunner.err, /\n\s+at /);
+  assert.equal(needsRunner.code, 2);
+  const withStack = await light(['run', '--profile', 'max', '--debug']);
+  assert.match(withStack.err, /apollo-run: unexpected error: .*Cannot find package '@apollo-run\/[^]*\n\s+at /);
+  assert.doesNotMatch(withStack.err, /Run it again with --debug/);
+  assert.equal(withStack.code, 2);
 });

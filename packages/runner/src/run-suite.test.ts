@@ -104,7 +104,7 @@ test('one of ten tests fails: exit code is 1, every test ran, reports list the f
   assert.deepEqual(h.released, ids.map((testId) => ({ testId, reset: false })));
   assert.equal(h.finished.length, 10);
   const json = await summary(out);
-  assert.deepEqual(json.totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0 });
+  assert.deepEqual(json.totals, { tests: 10, passed: 9, flaky: 0, failed: 1, errors: 0, skipped: 0, platformSkipped: 0, notFinished: 0 });
   assert.equal(json.tests[3]!.file, 't3.yaml');
   const junit = await readFile(out.reports!.junit, 'utf8');
   assert.match(junit, /<testsuites name="smoke" tests="10" failures="1" errors="0" skipped="0"/);
@@ -202,7 +202,7 @@ test('tests skipped for the platform: listed in every report with their reason s
   ]);
   assert.equal(out.budget.platformSkipped, 2);
   const json = await summary(out);
-  assert.deepEqual(json.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2 });
+  assert.deepEqual(json.totals, { tests: 3, passed: 1, flaky: 0, failed: 0, errors: 0, skipped: 2, platformSkipped: 2, notFinished: 0 });
   assert.deepEqual(json.tests.map((x) => [x.id, x.status, x.type, x.message]), [
     ['a', 'passed', null, out.results[0]!.message],
     ['face-id', 'skipped', 'platform', 'test runs on ios only; the device is android'],
@@ -227,7 +227,7 @@ test('tests skipped for the platform: listed in every report with their reason s
   assert.equal(all.configFailed, true);
   assert.equal(all.reports, undefined);
   assert.deepEqual(await readdir(none.dir), []);
-  assert.deepEqual(all.summary.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.deepEqual(all.summary.totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1, notFinished: 0 });
 
   // The same skipped tests with a `no-device` problem (no usable device of their platform) are an
   // infrastructure error, not a configuration error: the reports are written and list them.
@@ -236,7 +236,7 @@ test('tests skipped for the platform: listed in every report with their reason s
   const infra = await runSuite(noDevice.input);
   assert.equal(infra.exitCode, 3);
   assert.equal(infra.configFailed, false);
-  assert.deepEqual((await summary(infra)).totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1 });
+  assert.deepEqual((await summary(infra)).totals, { tests: 1, passed: 0, flaky: 0, failed: 0, errors: 0, skipped: 1, platformSkipped: 1, notFinished: 0 });
   assert.match(await readFile(infra.reports!.junit, 'utf8'), /<testsuites name="smoke" tests="1" failures="0" errors="0" skipped="1"/);
 });
 
@@ -348,7 +348,7 @@ test('a programmer error is rethrown after the device is reset and the reports a
     ['b', 'skipped', 'aborted', 'not started: the runner stopped on an earlier error'],
     ['c', 'skipped', 'aborted', 'not started: the runner stopped on an earlier error'],
   ]);
-  assert.deepEqual(json.totals, { tests: 3, passed: 0, flaky: 0, failed: 0, errors: 1, skipped: 2, platformSkipped: 0 });
+  assert.deepEqual(json.totals, { tests: 3, passed: 0, flaky: 0, failed: 0, errors: 1, skipped: 2, platformSkipped: 0, notFinished: 0 });
   const md = await readFile(path.join(h.input.artifactsDir, 'summary.md'), 'utf8');
   assert.match(md, /2 not started \(runner error\)/);
   assert.doesNotMatch(md, /not started \(cancelled\)/);
@@ -694,7 +694,7 @@ test('fails, then passes on a retry: flaky, exit 0; each attempt has its own dev
   assert.deepEqual(sinks.dirs, [path.join(root, 'tests', 'flows', 'a'), path.join(root, 'attempts', '2', 'flows', 'a'), path.join(root, 'tests', 'b')]);
   assert.deepEqual(sinks.finished, ['flows/a', 'flows/a', 'b'], 'every attempt finishes its own sink');
   const json = await summary(out);
-  assert.deepEqual(json.totals, { tests: 2, passed: 2, flaky: 1, failed: 0, errors: 0, skipped: 0, platformSkipped: 0 });
+  assert.deepEqual(json.totals, { tests: 2, passed: 2, flaky: 1, failed: 0, errors: 0, skipped: 0, platformSkipped: 0, notFinished: 0 });
   assert.equal(json.tests[0]!.status, 'flaky');
   assert.deepEqual(json.tests[0]!.artifacts, ['tests/flows/a/log.txt', 'attempts/2/flows/a/log.txt'], "both attempts' artifacts are listed");
   assert.match(await readFile(out.reports!.junit, 'utf8'), /<flakyFailure message="[^"]*error banner shown[^"]*" type="flaky">/);
@@ -1468,4 +1468,300 @@ test('a multi-device lease: devices reach runTest, a timeout with a hung role re
   assert.deepEqual(h.released, [{ testId: 'ok', reset: false }, { testId: 'hung', reset: true }, { testId: 'badrelease', reset: false }]);
   assert.ok(out.problems.some((p) => p.kind === 'device' && p.testId === 'badrelease' && /bob: dispose failed/.test(p.message)));
   assert.equal(out.exitCode, 3);
+});
+
+// ---- progress, and the reports while a run goes (openspec/specs/ci-reporting) ----
+
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { attemptStartedLine, runStartedLine, testFinishedLine, type RunProgress } from './progress.js';
+
+/** A RunProgress that keeps the lines `apollo-run run` would write, with times and costs made stable. */
+function progressLog(): { progress: RunProgress; lines: string[] } {
+  const lines: string[] = [];
+  const stable = (line: string): string => line.replace(/ in \d+(\.\d+)?(ms|s), \$\d+(\.\d+)?/, ' in <time>, <cost>').replace(/ after \d+(\.\d+)?(ms|s)\b/, ' after <time>');
+  return {
+    lines,
+    progress: {
+      runStarted: (e) => { lines.push(runStartedLine(e)); },
+      attemptStarted: (e) => { lines.push(stable(attemptStartedLine(e))); },
+      testFinished: (e) => { lines.push(stable(testFinishedLine(e))); },
+    },
+  };
+}
+
+test('progress: a start and a finish line per test in run order; a retry has its own line and the finish says flaky; a failure says why', async (t) => {
+  const log = progressLog();
+  const h = await harness([], {}, { progress: log.progress });
+  h.input = { ...h.input, tests: [compiled('a'), withRetries('flows/b', 2), compiled('c'), compiled('d')] };
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  perAttempt(h, { 'flows/b': [[failed()], [tap(0.004), done(0.004)]], c: [[failed()]] });
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    if (test.id === 'd') throw new Error('no emulator matched');
+    return acquire(test, signal);
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 3);
+  assert.deepEqual(log.lines, [
+    'running 4 tests',
+    '[1/4] a: started on fake-1 (android)',
+    '[1/4] a: passed in <time>, <cost> on fake-1 (android)',
+    '[2/4] flows/b: started on fake-1 (android)',
+    '[2/4] flows/b: retry 1 of 2 on fake-1 (android); attempt 1 failed after <time>: step 1 (Tap Next): error banner shown',
+    '[2/4] flows/b: flaky (passed on attempt 2) in <time>, <cost> on fake-1 (android)',
+    '[3/4] c: started on fake-1 (android)',
+    '[3/4] c: failed (step) in <time>, <cost> on fake-1 (android): step 1 (Tap Next): error banner shown',
+    '[4/4] d: error (infra): not run: no device: no emulator matched',
+  ]);
+});
+
+test('progress: a test the run does not start has one line; a run whose configuration fails has none', async (t) => {
+  // The run's cost limit stops it after `a`: b and c are not started.
+  const log = progressLog();
+  const h = await harness(['a', 'b', 'c'], { a: [tap(0.02), done(0.02)] }, { progress: log.progress, budget: { maxCostUsdPerRun: 0.03 } });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  assert.equal((await runSuite(h.input)).exitCode, 4);
+  assert.deepEqual(log.lines.slice(0, 2), ['running 3 tests', '[1/3] a: started on fake-1 (android)']);
+  assert.match(log.lines[2]!, /^\[1\/3\] a: error \(budget\) in <time>, <cost> on fake-1 \(android\): /);
+  assert.deepEqual(log.lines.slice(3), [
+    '[2/3] b: skipped (budget): not started: the run reached its cost limit',
+    '[3/3] c: skipped (budget): not started: the run reached its cost limit',
+  ]);
+
+  // A cancel before the first test: every test has its one line, and no start line.
+  const cancelled = progressLog();
+  const cancel = new AbortController();
+  cancel.abort(new Error('cancelled by signal'));
+  const g = await harness(['a', 'b'], {}, { progress: cancelled.progress, signal: cancel.signal });
+  t.after(() => rm(g.dir, { recursive: true, force: true }));
+  assert.equal((await runSuite(g.input)).exitCode, 4);
+  assert.deepEqual(cancelled.lines, [
+    '[1/2] a: skipped (cancelled): not started: the run was cancelled',
+    '[2/2] b: skipped (cancelled): not started: the run was cancelled',
+  ]);
+
+  // A configuration error: nothing ran, and nothing is said.
+  const config = progressLog();
+  const c = await harness(['a'], {}, { progress: config.progress, shards: 0 });
+  t.after(() => rm(c.dir, { recursive: true, force: true }));
+  assert.equal((await runSuite(c.input)).exitCode, 2);
+  assert.deepEqual(config.lines, []);
+});
+
+test('progress with shards: the lines of tests running at once interleave, and each still says which test, where and how it ended', async (t) => {
+  const log = progressLog();
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const h = await harness(ids, { c: [failed()] }, { progress: log.progress, shards: 3 });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // One device per shard, so a line's device tells the shards apart.
+  let n = 0;
+  h.input.acquireDriver = async (): Promise<DriverLease> => {
+    const driver = new FakeApp(counterApp());
+    Object.assign(driver.device, { id: `emulator-${5554 + 2 * (n++ % 3)}` });
+    return { driver, platform: 'android', release: () => {} };
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 1);
+  assert.equal(log.lines[0], 'running 6 tests, up to 3 at once');
+  const rest = log.lines.slice(1);
+  assert.equal(rest.length, 12, rest.join('\n'));
+  // Every line stands on its own: position and total, the test, what happened, on which device.
+  for (const line of rest) assert.match(line, /^\[[1-6]\/6\] [a-f]: (started|passed in <time>, <cost>|failed \(step\) in <time>, <cost>) on emulator-555[468] \(android\)/, line);
+  // A test's position is its place in the run's order, the same in its start and its finish line.
+  ids.forEach((id, i) => {
+    const own = rest.filter((line) => line.startsWith(`[${i + 1}/6] ${id}: `));
+    assert.equal(own.length, 2, `${id}: ${own.join(' | ')}`);
+    assert.match(own[0]!, /: started on /);
+    assert.match(own[1]!, id === 'c' ? /: failed \(step\) .*: step 1 \(Tap Next\): error banner shown$/ : /: passed in <time>, <cost> on emulator-555[468] \(android\)$/);
+    assert.equal(own[0]!.match(/emulator-\d+/)![0], own[1]!.match(/emulator-\d+/)![0], 'the finish names the device the test ran on');
+  });
+  // They did interleave: some test started before the one before it in the order finished.
+  const firstFinish = rest.findIndex((line) => !line.includes(': started on '));
+  assert.ok(firstFinish >= 2, `at least two tests started before the first one finished: ${rest.join('\n')}`);
+});
+
+/** `summary.json` in `dir`, or undefined when there is none. */
+function summaryOnDisk(dir: string): RunSummaryJson | undefined {
+  const file = path.join(dir, 'summary.json');
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as RunSummaryJson) : undefined;
+}
+
+test('while a run goes: summary.json is the run\'s from its first device request, the previous junit.xml and summary.md are gone, and they come back only at the end', async (t) => {
+  const h = await harness(['a', 'b', 'c'], { b: [failed()] }, { liveSummary: true, liveSummaryIntervalMs: 0 });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const dir = h.input.artifactsDir;
+  // An earlier run's reports, and a file of its own that is not a report.
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'junit.xml'), '<testsuites name="earlier"/>\n');
+  await writeFile(path.join(dir, 'summary.md'), '## earlier\n');
+  await writeFile(path.join(dir, 'summary.json'), JSON.stringify({ schemaVersion: 2, state: 'done', suiteName: 'earlier', tests: [] }));
+  await mkdir(path.join(dir, 'tests', 'old'), { recursive: true });
+  await writeFile(path.join(dir, 'tests', 'old', 'events.jsonl'), '{}\n');
+
+  const seen: Record<string, { files: string[]; summary: RunSummaryJson | undefined }> = {};
+  const look = (at: string): void => {
+    seen[at] = { files: readdirSync(dir).filter((f) => !f.startsWith('.')).sort(), summary: summaryOnDisk(dir) };
+  };
+  const acquire = h.input.acquireDriver;
+  h.input.acquireDriver = async (test, signal) => {
+    look(`${test.id} asks`);
+    return acquire(test, signal);
+  };
+  // The sink is opened once the test has its device.
+  h.input.sink = (test) => {
+    look(`${test.id} runs`);
+    return { finish: () => {} };
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 1);
+
+  // Before the run is past configuration the directory is the previous run's, untouched.
+  assert.deepEqual(seen['a asks']!.files, ['junit.xml', 'summary.json', 'summary.md', 'tests']);
+  assert.equal(seen['a asks']!.summary?.suiteName, 'earlier');
+  // Once the first test has its device: the new run's summary.json, and no junit.xml or summary.md.
+  for (const at of ['a runs', 'b asks', 'b runs', 'c asks', 'c runs']) {
+    assert.deepEqual(seen[at]!.files, ['summary.json', 'tests'], at);
+    const s = seen[at]!.summary!;
+    assert.deepEqual([s.suiteName, s.state, s.outcome, s.exitCode, s.totals.tests], ['smoke', 'running', null, null, 3], at);
+  }
+  const statuses = (at: string): [string, string, string | null][] => seen[at]!.summary!.tests.map((x) => [x.id, x.status, x.type]);
+  assert.deepEqual(statuses('a runs'), [['a', 'skipped', 'not-finished'], ['b', 'skipped', 'not-finished'], ['c', 'skipped', 'not-finished']]);
+  assert.deepEqual(statuses('b asks'), [['a', 'passed', null], ['b', 'skipped', 'not-finished'], ['c', 'skipped', 'not-finished']]);
+  assert.deepEqual(statuses('c asks'), [['a', 'passed', null], ['b', 'failed', 'step'], ['c', 'skipped', 'not-finished']]);
+  assert.deepEqual(seen['c asks']!.summary!.totals, { tests: 3, passed: 1, flaky: 0, failed: 1, errors: 0, skipped: 1, platformSkipped: 0, notFinished: 1 });
+  // What a killed run leaves is the last of those: it parses, says it did not end, and lists what was known.
+  assert.equal(seen['c runs']!.summary!.tests[1]!.message, 'step 1 (Tap Next): error banner shown');
+
+  // The end: the three reports, and summary.json says the run is done.
+  assert.deepEqual(readdirSync(dir).filter((f) => !f.startsWith('.')).sort(), ['junit.xml', 'summary.json', 'summary.md', 'tests']);
+  const final = summaryOnDisk(dir)!;
+  assert.deepEqual([final.state, final.outcome, final.exitCode, final.totals.notFinished], ['done', 'failed', 1, 0]);
+  assert.match(await readFile(path.join(dir, 'junit.xml'), 'utf8'), /<testsuites name="smoke" tests="3" failures="1"/);
+  assert.match(await readFile(path.join(dir, 'summary.md'), 'utf8'), /\*\*3 tests\*\*/);
+  assert.ok(existsSync(path.join(dir, 'tests', 'old', 'events.jsonl')), 'only the reports are replaced');
+  // No temp file of a write is left behind.
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.')), []);
+});
+
+test('a caller that does not ask for it (the MCP server): the reports are written once, at the end, and nothing is touched before', async (t) => {
+  const h = await harness(['a', 'b'], { b: [failed()] });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const dir = h.input.artifactsDir;
+  await mkdir(dir, { recursive: true });
+  const earlier = { 'junit.xml': '<testsuites name="earlier"/>\n', 'summary.md': '## earlier\n', 'summary.json': '{"schemaVersion":2,"suiteName":"earlier","tests":[]}' };
+  for (const [name, text] of Object.entries(earlier)) await writeFile(path.join(dir, name), text);
+
+  const seen: Record<string, Record<string, string>> = {};
+  const look = (at: string): void => {
+    seen[at] = Object.fromEntries(readdirSync(dir).filter((f) => f.includes('.')).sort().map((f) => [f, readFileSync(path.join(dir, f), 'utf8')]));
+  };
+  h.input.sink = (test) => {
+    look(`${test.id} runs`);
+    return { finish: () => {} };
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 1);
+  // While it went: the directory as it was, so a reader that takes summary.json to mean "the run
+  // is over" (get_run's and inspect_trace's readers of a run's own dir) is not told so early.
+  assert.deepEqual(seen['a runs'], earlier);
+  assert.deepEqual(seen['b runs'], earlier);
+  // The end: the three reports, final.
+  const final = summaryOnDisk(dir)!;
+  assert.deepEqual([final.suiteName, final.state, final.outcome, final.totals.notFinished], ['smoke', 'done', 'failed', 0]);
+  assert.match(await readFile(path.join(dir, 'junit.xml'), 'utf8'), /<testsuites name="smoke" tests="2" failures="1"/);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('.')), []);
+});
+
+test('while a run goes with shards: a test that is running is listed as running, one that waits as not started', async (t) => {
+  const h = await harness(['a', 'b', 'c'], {}, { shards: 2, liveSummary: true, liveSummaryIntervalMs: 0 });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // b holds its device until a has finished and its summary is written: c asks for a's device then.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let atC: RunSummaryJson | undefined;
+  h.input.acquireDriver = async (test): Promise<DriverLease> => {
+    if (test.id === 'b') await held;
+    if (test.id === 'c') {
+      atC = summaryOnDisk(h.input.artifactsDir);
+      release();
+    }
+    return { driver: new FakeApp(counterApp()), platform: 'android', release: () => {} };
+  };
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 0);
+  assert.deepEqual(atC?.tests.map((x) => [x.id, x.status, x.message]), [
+    ['a', 'passed', 'all steps passed'],
+    ['b', 'skipped', 'not finished: it was running when this summary was written'],
+    ['c', 'skipped', 'not finished: it had not started when this summary was written'],
+  ]);
+  assert.equal(summaryOnDisk(h.input.artifactsDir)?.state, 'done');
+});
+
+test('a configuration error still writes nothing, also with an earlier run\'s reports in place', async (t) => {
+  const h = await harness(['a'], {}, { shards: 0, liveSummary: true, liveSummaryIntervalMs: 0 });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  const dir = h.input.artifactsDir;
+  await mkdir(dir, { recursive: true });
+  const earlier = { 'junit.xml': '<testsuites name="earlier"/>\n', 'summary.md': '## earlier\n', 'summary.json': '{"schemaVersion":2,"suiteName":"earlier","tests":[]}\n' };
+  for (const [name, text] of Object.entries(earlier)) await writeFile(path.join(dir, name), text);
+  const out = await runSuite(h.input);
+  assert.equal(out.exitCode, 2);
+  assert.equal(out.reports, undefined);
+  assert.deepEqual(h.acquired, []);
+  assert.deepEqual(readdirSync(dir).sort(), Object.keys(earlier).sort());
+  for (const [name, text] of Object.entries(earlier)) assert.equal(await readFile(path.join(dir, name), 'utf8'), text, name);
+});
+
+test('writes of summary.json are spaced: tests that end at once do not each rewrite it, and the final file is complete', async (t) => {
+  const ids = Array.from({ length: 12 }, (_, i) => `t${i}`);
+  const debug: string[] = [];
+  const h = await harness(ids, {}, { liveSummary: true, liveSummaryIntervalMs: 60_000, debug: (message) => { debug.push(message); } });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // No test gets a device, so all twelve are over within a few milliseconds.
+  h.input.acquireDriver = async () => { throw new Error('no emulator matched'); };
+  const started = Date.now();
+  const out = await runSuite(h.input);
+  assert.ok(Date.now() - started < 5_000, 'the run does not wait for a write it held back');
+  const writes = debug.filter((line) => /^reports: (the run is past configuration|wrote .*summary\.json \(state running)/.test(line));
+  assert.equal(writes.length, 1, `only the first write happened while the run went: ${writes.join('\n')}`);
+  const final = summaryOnDisk(h.input.artifactsDir)!;
+  assert.deepEqual([final.state, final.totals.tests, final.totals.errors, final.totals.notFinished], ['done', 12, 12, 0]);
+  assert.equal(out.exitCode, 3);
+});
+
+test('a write of summary.json that fails while the run goes does not fail the run: the final write reports', async (t) => {
+  const debug: string[] = [];
+  const h = await harness(['a'], {}, { liveSummary: true, liveSummaryIntervalMs: 0, debug: (message) => { debug.push(message); } });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  // A file where the artifacts directory should be: no report can be written, at any point.
+  await writeFile(h.input.artifactsDir, 'not a directory');
+  const out = await runSuite(h.input);
+  assert.deepEqual(out.results.map((r) => r.status), ['passed'], 'the test ran all the same');
+  assert.equal(out.reports, undefined);
+  assert.deepEqual(out.problems.map((p) => p.kind), ['reports']);
+  assert.ok(debug.some((line) => /^reports: writing the first summary\.json to .* failed: /.test(line)), debug.join('\n'));
+});
+
+test('debug: model calls are logged from the run\'s meter, and no listener is attached without it', async (t) => {
+  const debug: string[] = [];
+  const h = await harness(['a'], { a: [tap(0.01), done(0.01)] }, { debug: (message) => { debug.push(message); } });
+  t.after(() => rm(h.dir, { recursive: true, force: true }));
+  assert.equal((await runSuite(h.input)).exitCode, 0);
+  const calls = debug.filter((line) => line.startsWith('model call: '));
+  assert.equal(calls.length, 2, debug.join('\n'));
+  for (const line of calls) assert.match(line, new RegExp(`^model call: planner ${PLANNER_MODEL.replace(/[.*+?^$()|[\]\\]/g, '\\$&')} \\d+(ms|s), 10000 in / \\d+ out, \\$0\\.01 \\(test a.*\\)$`));
+  assert.ok(debug.some((line) => /^test a: attempt 1 of 1 starts on fake-1 \(android\)/.test(line)));
+  assert.ok(debug.some((line) => /^test a: attempt 1 ended: passed /.test(line)));
+  assert.ok(debug.some((line) => line === 'release: fake-1 (android) after test a'));
+
+  // A retry is said, with why.
+  const retried: string[] = [];
+  const g = await harness([], {}, { debug: (message) => { retried.push(message); } });
+  g.input = { ...g.input, tests: [withRetries('r', 1)] };
+  t.after(() => rm(g.dir, { recursive: true, force: true }));
+  perAttempt(g, { r: [[failed()], [tap(), done()]] });
+  assert.equal((await runSuite(g.input)).exitCode, 0);
+  assert.ok(retried.some((line) => /^test r: attempt 1 ended: failed /.test(line)), retried.join('\n'));
+  assert.ok(retried.some((line) => /^test r: .*retr/.test(line)), retried.join('\n'));
+  assert.ok(retried.some((line) => /^test r: attempt 2 of 2 starts on /.test(line)));
 });

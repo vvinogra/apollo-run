@@ -78,6 +78,21 @@ export interface ReportSkipped {
 /** summary.json's `type` for a test skipped for the run's platform (ReportSkipped). */
 export const PLATFORM_SKIP_TYPE = 'platform';
 
+/**
+ * A test without a result yet, in the summary a run writes while it goes (`state: running`):
+ * listed as skipped with type `not-finished`. A finished run has none.
+ */
+export interface ReportNotFinished {
+  testId: string;
+  /** A worker had taken it (it was waiting for a device or running) when the summary was written. */
+  running: boolean;
+  file?: string;
+  params?: Readonly<Record<string, string>>;
+}
+
+/** summary.json's `type` for a test that had no result yet when the file was written (ReportNotFinished). */
+export const NOT_FINISHED_TYPE = 'not-finished';
+
 export interface ReportRun {
   suiteName: string;
   tests: readonly ReportTest[];
@@ -87,6 +102,13 @@ export interface ReportRun {
   notStarted?: readonly ReportNotStarted[];
   /** Tests skipped for the run's platform; listed after the tests that did not start. */
   skipped?: readonly ReportSkipped[];
+  /**
+   * `running`: the run is still going, and this is what is known so far (summary.json's `state`;
+   * `exitCode` is then left out). Default `done`.
+   */
+  state?: 'running' | 'done';
+  /** While `state` is `running`: the tests without a result yet; listed after the tests that did not start. */
+  notFinished?: readonly ReportNotFinished[];
   /**
    * The tests dir relative to the repo root (POSIX, e.g. `e2e/tests`). Prefixed to each test's
    * `file` in the JUnit `file` attribute and in `summary.json`, so CI can link the file.
@@ -189,12 +211,16 @@ const NOT_STARTED_TEXT: Record<NotStartedTest['notStarted'], string> = {
   cancelled: 'not started: the run was cancelled',
   aborted: 'not started: the runner stopped on an earlier error',
 };
-const notStartedText = (t: NotStartedTest): string => NOT_STARTED_TEXT[t.notStarted];
+/** Why a test did not start, as the reports say it. */
+export const notStartedText = (t: Pick<NotStartedTest, 'notStarted'>): string => NOT_STARTED_TEXT[t.notStarted];
+/** What the reports say of a test without a result yet. */
+export const notFinishedText = (t: Pick<ReportNotFinished, 'running'>): string =>
+  `not finished: it ${t.running ? 'was running' : 'had not started'} when this summary was written`;
 
 /** Every attempt's spend: the last one's (teardown included) plus the earlier ones'. */
-const testCost = (t: ReportTest): number => (t.meteredCostUsd ?? 0) + (t.teardown?.costUsd ?? 0) + (t.retriedCostUsd ?? 0);
+export const testCost = (t: ReportTest): number => (t.meteredCostUsd ?? 0) + (t.teardown?.costUsd ?? 0) + (t.retriedCostUsd ?? 0);
 /** Every attempt's time. */
-const testDuration = (t: ReportTest): number => t.durationMs + (t.retriedDurationMs ?? 0);
+export const testDuration = (t: ReportTest): number => t.durationMs + (t.retriedDurationMs ?? 0);
 
 // ---- JUnit XML ----
 
@@ -218,7 +244,7 @@ function systemErr(problems: readonly RunProblem[] | undefined, indent: string):
 
 /** The run's problems by test id; `undefined` holds those of no test (or of an id with no case). */
 function problemsByTest(run: ReportRun): Map<string | undefined, RunProblem[]> {
-  const ids = new Set([...run.tests, ...(run.notStarted ?? []), ...(run.skipped ?? [])].map((t) => t.testId));
+  const ids = new Set([...run.tests, ...(run.notStarted ?? []), ...(run.notFinished ?? []), ...(run.skipped ?? [])].map((t) => t.testId));
   const by = new Map<string | undefined, RunProblem[]>();
   for (const p of run.problems ?? []) {
     const key = p.testId !== undefined && ids.has(p.testId) ? p.testId : undefined;
@@ -278,16 +304,18 @@ function skippedcase(t: Named, message: string, prefix: string | undefined, prob
  * run problem (warnings included, such as a device quarantined after its reset failed) is a line
  * `warning (<kind>): ...` or `problem (<kind>): ...` in the `<system-err>` of its test's case, or of
  * the suite when it has no test. No CDATA: text is escaped, and characters XML 1.0 forbids become
- * U+FFFD.
+ * U+FFFD. runSuite writes it only when a run ends; given a run still going (`notFinished`), the
+ * tests without a result are `<skipped>` too.
  */
 export function junitXml(run: ReportRun): string {
   const notStarted = run.notStarted ?? [];
+  const notFinished = run.notFinished ?? [];
   const skipped = run.skipped ?? [];
   const counts = {
-    tests: run.tests.length + notStarted.length + skipped.length,
+    tests: run.tests.length + notStarted.length + notFinished.length + skipped.length,
     failures: run.tests.filter((t) => t.status === 'failed').length,
     errors: run.tests.filter((t) => t.status === 'error').length,
-    skipped: notStarted.length + skipped.length,
+    skipped: notStarted.length + notFinished.length + skipped.length,
     time: seconds(run.durationMs),
   };
   const timestamp = isoTimestamp(run.startedAt);
@@ -298,6 +326,7 @@ export function junitXml(run: ReportRun): string {
     `  <testsuite${attrs({ name: run.suiteName, ...counts, ...(timestamp ? { timestamp } : {}) })}>`,
     ...run.tests.map((t) => testcase(t, run.filePathPrefix, problems.get(t.testId))),
     ...notStarted.map((t) => skippedcase(t, notStartedText(t), run.filePathPrefix, problems.get(t.testId))),
+    ...notFinished.map((t) => skippedcase(t, notFinishedText(t), run.filePathPrefix, problems.get(t.testId))),
     ...skipped.map((t) => skippedcase(t, t.reason, run.filePathPrefix, problems.get(t.testId))),
     ...systemErr(problems.get(undefined), '    '),
     '  </testsuite>',
@@ -337,7 +366,8 @@ function fenced(body: string): string {
   return `${fence}text\n${body.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === '\n' ? c : ' '))}\n${fence}`;
 }
 
-function statusLabel(t: ReportTest): string {
+/** A test's status as the reports name it: `flaky` for a pass that needed a retry. */
+export function statusLabel(t: Pick<ReportTest, 'status' | 'flaky'>): 'passed' | 'flaky' | 'failed' | 'error' {
   if (t.status === 'passed') return t.flaky ? 'flaky' : 'passed';
   return t.status;
 }
@@ -366,6 +396,7 @@ const PLATFORM_SKIP_RANK = 4;
 export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }, options: ReportOptions = {}): string {
   const maxRows = Math.max(0, Math.floor(options.maxRows ?? DEFAULT_MAX_ROWS));
   const notStarted = run.notStarted ?? [];
+  const notFinished = run.notFinished ?? [];
   const skipped = run.skipped ?? [];
   const n = (s: ReportTest['status']): number => run.tests.filter((t) => t.status === s).length;
   const flaky = run.tests.filter((t) => t.status === 'passed' && t.flaky).length;
@@ -376,11 +407,12 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
     `${n('failed')} failed`,
     `${n('error')} errors`,
     // A platform skip: the run's platform, or one with no usable device (a run with no platform).
-    `${notStarted.length + skipped.length} skipped${skipped.length ? ` (${skipped.length} for their platform)` : ''}`,
+    `${notStarted.length + notFinished.length + skipped.length} skipped${skipped.length ? ` (${skipped.length} for their platform)` : ''}`,
   ].join(', ');
   const rows = [
     ...run.tests.map((t) => ({ status: statusLabel(t), rank: rowRank(statusLabel(t)), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | ${statusLabel(t)} | ${mdCell(reasonCell(t))} | ${durationCell(testDuration(t))} | ${formatUsd(testCost(t))} |` })),
     ...notStarted.map((t) => ({ status: 'skipped', rank: rowRank('skipped'), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(notStartedText(t))} | - | - |` })),
+    ...notFinished.map((t) => ({ status: 'skipped', rank: rowRank('skipped'), render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(notFinishedText(t))} | - | - |` })),
     ...skipped.map((t) => ({ status: 'skipped', rank: PLATFORM_SKIP_RANK, render: () => `| ${mdCell(truncate(caseName(t), MAX_TEST_CELL))} | skipped | ${mdCell(`${PLATFORM_SKIP_TYPE}: ${shorten(t.reason)}`)} | - | - |` })),
   ].map((r, i) => ({ ...r, i })).sort((a, b) => a.rank - b.rank || a.i - b.i);
   const shown = rows.slice(0, maxRows);
@@ -388,7 +420,7 @@ export function runSummaryMarkdown(run: ReportRun & { budget?: RunBudgetReport }
   const lines = [
     `## ${mdCell(truncate(run.suiteName, MAX_MESSAGE))}`,
     '',
-    `**${run.tests.length + notStarted.length + skipped.length} tests**: ${totals} in ${durationCell(run.durationMs)}, ${formatUsd(cost)}`,
+    `**${run.tests.length + notStarted.length + notFinished.length + skipped.length} tests**: ${totals} in ${durationCell(run.durationMs)}, ${formatUsd(cost)}`,
     '',
     '| Test | Status | Reason | Duration | Cost |',
     '| --- | --- | --- | ---: | ---: |',
@@ -428,10 +460,15 @@ function cacheTotals(tests: readonly ReportTest[]): RunSummaryJsonCache | null {
   return { hits: sum('hits'), misses: sum('misses'), healQueued: sum('healQueued'), healed: sum('healed') };
 }
 
-/** The run summary as plain data, tests in input order, then the tests that did not start, then those skipped for the platform. */
+/**
+ * The run summary as plain data: tests in input order, then the tests that did not start, then
+ * (for a run still going) those without a result yet, then those skipped for the platform.
+ */
 export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): RunSummaryJson {
   const notStarted = run.notStarted ?? [];
+  const notFinished = run.notFinished ?? [];
   const skipped = run.skipped ?? [];
+  const running = run.state === 'running';
   const n = (s: ReportTest['status']): number => run.tests.filter((t) => t.status === s).length;
   const started = isoTimestamp(run.startedAt);
   const params = (p: Readonly<Record<string, string>> | undefined): Record<string, string> | null =>
@@ -442,7 +479,7 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       name: caseName(t),
       file: filePath(t, run.filePathPrefix) ?? null,
       params: params(t.params),
-      status: statusLabel(t) as RunSummaryJsonTest['status'],
+      status: statusLabel(t),
       type: t.status === 'failed' ? failureType(t) : t.status === 'error' ? errorType(t) : null,
       reason: t.reason ?? null,
       budgetScope: t.budgetScope ?? null,
@@ -473,6 +510,24 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
       artifacts: [],
       flakyFailures: [],
     })),
+    ...notFinished.map((t): RunSummaryJsonTest => ({
+      id: t.testId,
+      name: caseName(t),
+      file: filePath(t, run.filePathPrefix) ?? null,
+      params: params(t.params),
+      status: 'skipped',
+      type: NOT_FINISHED_TYPE,
+      reason: null,
+      budgetScope: null,
+      message: notFinishedText(t),
+      durationMs: null,
+      costUsd: null,
+      retriedCostUsd: null,
+      attempts: null,
+      cache: null,
+      artifacts: [],
+      flakyFailures: [],
+    })),
     ...skipped.map((t): RunSummaryJsonTest => ({
       id: t.testId,
       name: caseName(t),
@@ -494,19 +549,22 @@ export function runSummaryJson(run: ReportRun & { budget?: RunBudgetReport }): R
   ];
   return {
     schemaVersion: SUMMARY_SCHEMA_VERSION,
-    outcome: run.exitCode !== undefined ? outcomeFor(run.exitCode) : null,
-    exitCode: run.exitCode ?? null,
+    state: running ? 'running' : 'done',
+    // A run still going has no outcome yet, whatever the caller thinks it will be.
+    outcome: run.exitCode !== undefined && !running ? outcomeFor(run.exitCode) : null,
+    exitCode: running ? null : run.exitCode ?? null,
     suiteName: run.suiteName,
     startedAt: started ? `${started}Z` : null,
     durationMs: finite(run.durationMs),
     totals: {
-      tests: run.tests.length + notStarted.length + skipped.length,
+      tests: run.tests.length + notStarted.length + notFinished.length + skipped.length,
       passed: n('passed'),
       flaky: run.tests.filter((t) => t.status === 'passed' && t.flaky).length,
       failed: n('failed'),
       errors: n('error'),
-      skipped: notStarted.length + skipped.length,
+      skipped: notStarted.length + notFinished.length + skipped.length,
       platformSkipped: skipped.length,
+      notFinished: notFinished.length,
     },
     costUsd: finite(run.tests.reduce((sum, t) => sum + testCost(t), 0)) ?? 0,
     cache: cacheTotals(run.tests),
@@ -573,6 +631,32 @@ async function writeAtomic(dir: string, name: string, data: string): Promise<str
   return path.join(dir, name);
 }
 
+/** `summary.json`'s text for `run`: two-space indentation and a final newline. */
+const summaryJsonText = (run: ReportRun & { budget?: RunBudgetReport }): string => `${JSON.stringify(runSummaryJson(run), null, 2)}\n`;
+
+/**
+ * A run got past configuration: make its artifacts dir `dir` the new run's. The dir is created if
+ * missing, the previous run's `junit.xml` and `summary.md` are removed (neither can say that a run
+ * is still going, so there is none until it ends) and then `summary.json` is replaced atomically
+ * with `run`'s (`state: running`). In that order, so `summary.json` never describes this run while
+ * the other two still describe the previous one. Returns `summary.json`'s path.
+ */
+export async function startReports(dir: string, run: ReportRun & { budget?: RunBudgetReport }): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const realDir = safeJoin(dir, '.');
+  // Not recursive: a directory at one of these names is left for the final write to report.
+  for (const name of [JUNIT_FILE, SUMMARY_FILE]) await rm(path.join(realDir, name), { force: true });
+  return writeAtomic(dir, SUMMARY_JSON_FILE, summaryJsonText(run));
+}
+
+/**
+ * Replace `summary.json` in `dir` with `run`'s, atomically: what runSuite does after each test
+ * while a run goes. Returns its path.
+ */
+export function writeSummaryJson(dir: string, run: ReportRun & { budget?: RunBudgetReport }): Promise<string> {
+  return writeAtomic(dir, SUMMARY_JSON_FILE, summaryJsonText(run));
+}
+
 /**
  * Write `junit.xml`, `summary.md` and `summary.json` into the artifacts dir `dir` (created if
  * missing), each atomically. Returns their paths (under `dir` as given). A symlink at one of those
@@ -587,6 +671,6 @@ export async function writeReports(
   await mkdir(dir, { recursive: true });
   const junit = await writeAtomic(dir, JUNIT_FILE, junitXml(run));
   const summary = await writeAtomic(dir, SUMMARY_FILE, runSummaryMarkdown(run, options));
-  const json = await writeAtomic(dir, SUMMARY_JSON_FILE, `${JSON.stringify(runSummaryJson(run), null, 2)}\n`);
+  const json = await writeAtomic(dir, SUMMARY_JSON_FILE, summaryJsonText(run));
   return { junit, summary, json };
 }

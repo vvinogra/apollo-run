@@ -31,16 +31,19 @@ prints the URL to open.
 
 ## Live progress
 
-A run that has a `tests/` dir but no summary.json yet is in progress: the runner writes
-summary.json only when the run ends, while the CLI sink appends to each attempt's events.jsonl a
-line at a time. Such a run is listed first, as **Running**, with the number of tests started so far
+A run that has a `tests/` dir but no summary.json yet is in progress: the CLI sink appends to each
+attempt's events.jsonl a line at a time. So is one whose summary.json says `"state": "running"`:
+`apollo-run run` writes that while its run goes (what is known so far, rewritten after each test),
+and the viewer treats it as a summary.json that is not there yet (`isRunningSummary`), in the run
+list, in `/api/progress` and when the page loads a run. The final summary.json (`"state": "done"`,
+or no `state` from an older apollo-run) is the one that ends a run. Such a run is listed first, as **Running**, with the number of tests started so far
 (its suite name, start time, totals and cost are not known yet and are not guessed). Its run and
 test views update in place, without a reload, keeping the selected step and screenshot; a test
 view with no step chosen follows the step that is running. A small **Live** marker shows the
 stream's state. When summary.json appears the page switches to the finished run and stops
 following it.
 
-A run killed before it wrote summary.json would look in progress forever: once none of its
+A run killed before it wrote its final summary.json would look in progress forever: once none of its
 events.jsonl (nor its `tests/` dir) has changed for 10 minutes (`live.unfinishedAfterMs`), it is
 listed and shown as **Unfinished**, not live, and the page stops following it. Written to again,
 it is in progress again: a page showing it asks `/api/progress` again every minute while its tab
@@ -98,7 +101,10 @@ is visible (and at once when the tab is shown again), and follows the run again 
 - A page the server cannot answer for now (503, or not reachable) is loaded again after 2 s, then
   4, 8, up to 30 s: a first load says so meanwhile, a page already shown keeps what it shows.
 - A run written into a dir that still holds an older summary.json shows that summary until the new
-  one replaces it.
+  run's replaces it: for `apollo-run run`, when its first test asks for a device. From then on the
+  run is shown as in progress, from the events.jsonl files in the dir. Those of tests the new run
+  has not started yet (or will not run, with `--last-failed` or a narrower selection) are still the
+  earlier run's, and are shown as that test's progress until the final summary.json is there.
 - The live test view reads an attempt's events.jsonl whole once, then only what was appended
   (`src/app/events-tail.ts`): a `Range` from the start of the last complete line it read, which
   must come back byte for byte. A 416, or a range that does not start with that line (the file

@@ -15,6 +15,8 @@ export const EXIT_LIST_PROBLEMS = 2;
 export interface ListCommandDeps {
   cwd: string;
   home: string;
+  /** `--debug` / APOLLO_DEBUG: gets each debug line (main writes it to stderr). */
+  debug?: (message: string) => void;
   stdout: { write(text: string): unknown };
   stderr: { write(text: string): unknown };
 }
@@ -58,7 +60,7 @@ export function formatListing(listing: TestListing): string {
 }
 
 export async function listCommand(args: readonly string[], deps: ListCommandDeps): Promise<number> {
-  let values: { tag?: string[]; platform?: string; env?: string; json?: boolean; help?: boolean };
+  let values: { tag?: string[]; platform?: string; env?: string; json?: boolean; debug?: boolean; help?: boolean };
   let positionals: string[];
   let platform: 'android' | 'ios' | undefined;
   try {
@@ -71,6 +73,7 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
         platform: { type: 'string' },
         env: { type: 'string' },
         json: { type: 'boolean' },
+        debug: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -89,6 +92,7 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     // Loaded here, after the flags are checked: a usage error does not wait for the test compiler.
     const { findWorkspace, listWorkspaceTests } = await import('@apollo-run/spec');
     const ws = await findWorkspace(deps.cwd, { home: deps.home });
+    deps.debug?.(`list: workspace ${ws.root} (tests ${ws.testsDir}, suites ${ws.suitesDir}, env ${ws.envDir}, config ${ws.configPath ?? 'none'}), found from ${deps.cwd}`);
     listing = await listWorkspaceTests(ws, {
       ...(positionals.length ? { tests: positionals } : {}),
       ...(tags?.length ? { tags } : {}),
@@ -99,19 +103,23 @@ export async function listCommand(args: readonly string[], deps: ListCommandDeps
     deps.stderr.write(`apollo-run list: ${messageOf(err)}\n`);
     return EXIT_USAGE;
   }
+  if (deps.debug) {
+    const files = new Set(listing.tests.map((t) => t.file));
+    deps.debug(`list: read ${files.size} test file${files.size === 1 ? '' : 's'} under ${listing.testsDir} with env ${listing.env ?? 'not loaded'}: ${listing.tests.length} tests, ${listing.suites.length} suites, ${listing.problems.length} problems`);
+  }
   deps.stdout.write(values.json ? `${JSON.stringify(listing, null, 2)}\n` : formatListing(listing));
   return listing.problems.length ? EXIT_LIST_PROBLEMS : 0;
 }
 
 export async function devicesCommand(args: readonly string[], deps: DevicesCommandDeps): Promise<number> {
-  let values: { platform?: string; json?: boolean; help?: boolean };
+  let values: { platform?: string; json?: boolean; debug?: boolean; help?: boolean };
   let platform: 'android' | 'ios' | undefined;
   try {
     ({ values } = parseFlags({
       args: [...args],
       allowPositionals: false,
       strict: true,
-      options: { platform: { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+      options: { platform: { type: 'string' }, json: { type: 'boolean' }, debug: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
     }));
     platform = platformOf(values.platform);
   } catch (err) {
@@ -123,12 +131,15 @@ export async function devicesCommand(args: readonly string[], deps: DevicesComma
     return 0;
   }
   let devices;
+  deps.debug?.(`devices: listing ${platform ?? 'android and ios'} devices`);
   try {
     devices = (await deps.listDevices(platform)).filter((d) => !platform || d.platform === platform);
   } catch (err) {
+    deps.debug?.(`devices: the listing failed: ${messageOf(err)}`);
     deps.stderr.write(`apollo-run devices: ${messageOf(err)}\n`);
     return 3;
   }
+  deps.debug?.(`devices: ${devices.length} found${devices.length ? `: ${devices.map((d) => `${d.id} (${d.platform} ${d.kind}, ${d.state ?? 'ready'})`).join(', ')}` : ''}`);
   const rows = devices.map((d) => ({
     id: d.id,
     platform: d.platform,

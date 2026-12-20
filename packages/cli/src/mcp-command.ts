@@ -16,6 +16,8 @@ export const EXIT_MCP_FAILED = 1;
 
 export interface McpCommandDeps {
   cwd: string;
+  /** `--debug` / APOLLO_DEBUG: gets each debug line (main writes it to stderr). */
+  debug?: (message: string) => void;
   home: string;
   env: Readonly<Record<string, string | undefined>>;
   platform: NodeJS.Platform;
@@ -48,7 +50,7 @@ function oneOf<T extends string>(flag: string, raw: string | undefined, allowed:
 }
 
 function parse(args: readonly string[], options: NonNullable<ParseArgsConfig['options']>): { values: Record<string, unknown> } {
-  return parseFlags({ args: [...args], options: { ...options, help: { type: 'boolean', short: 'h' } }, allowPositionals: false, strict: true });
+  return parseFlags({ args: [...args], options: { ...options, debug: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } }, allowPositionals: false, strict: true });
 }
 
 /**
@@ -112,7 +114,10 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
   try {
     if (sub === 'serve') {
       const { values } = parse(rest, { workspace: { type: 'string' } });
-      return await deps.serveMcp(workspaceDir(values.workspace as string | undefined, deps));
+      const dir = workspaceDir(values.workspace as string | undefined, deps);
+      deps.debug?.(`mcp serve: looking for the workspace upward from ${dir}${values.workspace === undefined ? ' (the current directory)' : ' (--workspace)'}`);
+      deps.debug?.('mcp serve: starting the MCP server on stdio; from here the server owns the process, and stdout carries the protocol only');
+      return await deps.serveMcp(dir);
     }
     if (sub !== 'install' && sub !== 'uninstall') {
       throw new UsageError(`unknown ${sub.startsWith('-') ? 'option' : 'subcommand'} "${sub}"${didYouMean(sub.startsWith('-') ? undefined : closest(sub, MCP_SUBCOMMANDS))}`);
@@ -140,7 +145,9 @@ export async function mcpCommand(args: readonly string[], deps: McpCommandDeps):
       withSkills: values['with-skills'] === true,
       env: { cwd: deps.cwd, home: deps.home, env: deps.env, platform: deps.platform },
     };
+    deps.debug?.(`mcp ${sub}: client ${client}, scope ${scope ?? 'the default'}, home ${deps.home || 'none'}, from ${deps.cwd}${server ? `; the entry runs ${[server.command, ...server.args].join(' ')}` : ''}`);
     const report = await (install ? installMcpServer(options) : uninstallMcpServer(options));
+    deps.debug?.(`mcp ${sub}: ${report.files.map((f) => `${f.action} ${f.path}`).join(', ') || 'no file'}${report.dryRun ? ' (dry run)' : ''}`);
     printReport(report, server, deps.stdout);
     return 0;
   } catch (err) {

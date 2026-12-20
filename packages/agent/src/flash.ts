@@ -55,20 +55,26 @@ function clampToScreen(p: Point, screen: ScreenSize): Point {
   return { x: clamp(p.x, EDGE_INSET, screen.width - 1 - EDGE_INSET), y: clamp(p.y, EDGE_INSET, screen.height - 1 - EDGE_INSET) };
 }
 
-/** The least height of a region a swipe still scrolls by: a shorter one moves too little, or taps. */
-export const minSwipeHeight = (screen: ScreenSize): number => Math.max(screen.height / 8, 150);
+/**
+ * The least height above the keyboard of a region a swipe up or down still scrolls by (a shorter one
+ * moves too little, or taps), and of one a swipe left or right runs through.
+ */
+export const minSwipeHeight = (screen: ScreenSize, direction: 'up' | 'down' | 'left' | 'right'): number =>
+  direction === 'up' || direction === 'down' ? screen.height / 8 : screen.height / 40;
 
 /**
  * The part of `region` above the keyboard's top edge `kb`, when the keyboard covers its lower part.
  * A swipe that starts or ends on a keyboard types (glide typing) or moves the cursor instead of
- * scrolling, so with a keyboard up a form is scrolled in the space above it. When too little of the
- * region is above the keyboard (minSwipeHeight), a GroundingError asks to hide the keyboard first:
- * nothing reaches the device.
+ * scrolling, so with a keyboard up a form is scrolled in the space above it. When the region reaches
+ * under the keyboard and too little of it is above (minSwipeHeight), a GroundingError asks to hide
+ * the keyboard first: nothing reaches the device.
  */
-export function aboveKeyboard(region: UiNode['bounds'], kb: number | undefined, screen: ScreenSize): UiNode['bounds'] {
+export function aboveKeyboard(
+  region: UiNode['bounds'], kb: number | undefined, screen: ScreenSize, direction: 'up' | 'down' | 'left' | 'right' = 'up',
+): UiNode['bounds'] {
   if (kb === undefined || region.y + region.height <= kb) return region;
   const left = kb - region.y;
-  if (left < minSwipeHeight(screen)) {
+  if (left < minSwipeHeight(screen, direction)) {
     throw new GroundingError('off-screen', `only ${Math.max(0, Math.round(left))} px of the swipe's target is above the keyboard: hide the keyboard first`);
   }
   return { ...region, height: left };
@@ -147,7 +153,7 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
     case 'erase_text': return [{ type: 'erase_text', ...(intent.count !== undefined ? { count: intent.count } : {}) }];
     case 'swipe': {
       const screen = requireScreen(observation);
-      const kb = keyboardTop(observation.hierarchy, screen);
+      const kb = keyboardTop(observation.hierarchy, screen, observation.foregroundApp);
       if (!intent.target) {
         // Above a keyboard, the screen below the status bar's reach (a swipe down from near the
         // top edge would open the notification shade).
@@ -160,7 +166,7 @@ export function intentToAction(intent: ActionIntent, grounding: readonly TargetG
       const at = point(0);
       const bounds = nodeOf(grounding[0])?.bounds;
       const region = bounds && bounds.width > 0 && bounds.height > 0 ? bounds : regionAround(at, screen);
-      return [{ type: 'swipe', ...swipePoints(intent.direction, screen, aboveKeyboard(region, kb, screen)) }];
+      return [{ type: 'swipe', ...swipePoints(intent.direction, screen, aboveKeyboard(region, kb, screen, intent.direction)) }];
     }
     case 'drag': return [{ type: 'drag', from: point(0), to: point(1) }];
     case 'pinch': {

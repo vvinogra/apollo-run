@@ -202,8 +202,20 @@ test('swipes stay above an on-screen keyboard', () => {
   assert.throws(() => swipe(low, [low, ime(1500)]), (e: unknown) => e instanceof GroundingError && /only 100 px .* hide the keyboard first/.test(e.message));
   const under = node({ index: 5, role: 'android.widget.ScrollView', package: 'com.example.app', bounds: { x: 0, y: 1700, width: 1080, height: 700 } });
   assert.throws(() => swipe(under, [under, ime(1500)]), /only 0 px/);
+  // Left and right need only a line through the visible part: 222 of a 400 px row is enough.
+  const row = node({ index: 6, role: 'androidx.recyclerview.widget.RecyclerView', package: 'com.example.app', bounds: { x: 0, y: 1278, width: 1080, height: 400 } });
+  const sideways = intentToAction({ type: 'swipe', direction: 'left', target: { description: 'the row', index: 6 } },
+    [{ kind: 'planner-index', point: { x: 540, y: 1400 }, index: 6, node: row }], observation([row, ime(1500)], screen))[0] as { from: { y: number } };
+  assert.equal(sideways.from.y, 1278 + 222 / 2);
+  assert.throws(() => swipe(row, [row, ime(1500)]), /only 222 px/);
+  // The app under test is no keyboard, even when its package says so.
+  const kbApp = node({ index: 7, role: 'android.widget.FrameLayout', package: 'com.example.keyboardtest', bounds: { x: 0, y: 1500, width: 1080, height: 900 } });
+  assert.equal(keyboardTop([kbApp], screen, 'com.example.keyboardtest'), undefined);
+  assert.equal(keyboardTop([kbApp], screen, 'com.other.app'), 1500);
   // A region wholly above the keyboard is left alone.
   assert.deepEqual(aboveKeyboard({ x: 0, y: 100, width: 10, height: 100 }, 1500, screen), { x: 0, y: 100, width: 10, height: 100 });
+  // iOS points: an eighth of an 852-pt screen, no pixel floor.
+  assert.deepEqual(aboveKeyboard({ x: 0, y: 100, width: 390, height: 600 }, 220, { width: 390, height: 852 }), { x: 0, y: 100, width: 390, height: 120 });
 });
 
 test('intentToAction covers drag, pinch, wait and pass-through actions', () => {

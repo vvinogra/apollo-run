@@ -541,7 +541,8 @@ it; `release_device { session }` gives it back.
   set_appearance, set_locale, set_permissions, set_network, biometric, wait), strict, with each
   `target` / `to` an element `{ index }` or a point `{ x, y }` in screen units. It becomes device
   actions as the live loop does (`intentToAction`: input_text with a target taps the field first, a
-  swipe without one scrolls the whole screen). Before anything is performed, `act` observes the
+  swipe without one scrolls the whole screen, and with a keyboard up any swipe stays above it or,
+  with too little room there, is refused). Before anything is performed, `act` observes the
   screen afresh, and judges the action on that observation, never on the last one the host saw
   (which may be stale, or missing): the foreground app, the system bars, and its targets. An index
   must be listed in the latest observation, and is checked against the fresh one

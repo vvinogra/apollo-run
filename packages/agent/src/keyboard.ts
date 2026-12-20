@@ -22,16 +22,18 @@ export const isKeyboardNode = (n: UiNode): boolean =>
 /**
  * The top edge of the on-screen keyboard, or undefined when none is docked. A docked keyboard spans
  * at least half the screen's width, reaches the bottom tenth of the screen, and starts below its top
- * quarter. Nodes hidden from the user and nodes taller than three quarters of the screen (a
- * keyboard window that is mostly transparent) do not set the edge; a floating keyboard does not count.
+ * quarter. Nodes hidden from the user, nodes of the foreground app, and nodes taller than three
+ * quarters of the screen (a keyboard window that is mostly transparent) do not set the edge; a
+ * floating keyboard does not count.
  */
-export function keyboardTop(hierarchy: readonly UiNode[], screen: ScreenSize): number | undefined {
+export function keyboardTop(hierarchy: readonly UiNode[], screen: ScreenSize, foregroundApp?: string): number | undefined {
   let top: number | undefined;
   let bottom = 0;
   let wide = false;
   for (const n of hierarchy) {
     const b = n.bounds;
-    if (!isKeyboardNode(n) || n.visibleToUser === false || b.width <= 0 || b.height <= 0) continue;
+    // The app under test is never the keyboard, even when its package names one (a keyboard app's own screens).
+    if (!isKeyboardNode(n) || (foregroundApp && n.package === foregroundApp) || n.visibleToUser === false || b.width <= 0 || b.height <= 0) continue;
     if (b.y >= screen.height || b.y + b.height <= 0 || b.height > (screen.height * 3) / 4) continue;
     top = top === undefined ? b.y : Math.min(top, b.y);
     bottom = Math.max(bottom, b.y + b.height);
